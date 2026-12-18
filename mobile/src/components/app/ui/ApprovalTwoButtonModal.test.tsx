@@ -37,13 +37,13 @@ describe("ApprovalTwoButtonModal", () => {
     expect(dialog).toHaveAccessibleDescription(props.description);
     expect(dialog).toHaveAttribute("data-component", props["data-component"]);
     expect(dialog).toHaveAttribute("data-source-component", "ApprovalTwoButtonModal");
-    expect(dialog).toHaveClass("flex", "flex-col", "w-[calc(100vw-2.5rem)]", "max-w-[340px]", "min-h-[180px]", "rounded-2xl", "border", "bg-background", "p-5", "shadow-lg");
+    expect(dialog).toHaveClass("flex", "flex-col", "w-[calc(100vw-2.5rem)]", "max-w-[340px]", "min-h-[180px]", "rounded-(--choice-modal-radius)", "border", "bg-background", "p-5", "shadow-lg");
     expect(title.parentElement).toHaveClass("flex", "flex-1", "flex-col", "justify-center", "gap-1");
   });
 
   it.each([
-    ["positive", "default", "bg-primary"],
-    ["destructive", "destructive", "bg-destructive"],
+    ["positive", "default", "bg-(--choice-button-primary-bg)"],
+    ["destructive", "destructive", "bg-(--choice-button-destructive-bg)"],
   ] as const)("renders neutral cancel and %s approval in equal columns", (approvalVariant, buttonVariant, background) => {
     const onOpenChange = jest.fn();
     const onApprove = jest.fn();
@@ -60,7 +60,7 @@ describe("ApprovalTwoButtonModal", () => {
     expect(approve).toHaveAttribute("data-variant", buttonVariant);
     expect(approve).toHaveClass(background);
     for (const button of [cancel, approve]) {
-      expect(button).toHaveClass("h-10", "text-sm", "min-w-0");
+      expect(button).toHaveClass("h-(--choice-button-height)", "text-sm", "min-w-0");
       expect(button).not.toHaveClass("w-1/2");
     }
 
@@ -134,13 +134,13 @@ describe("ApprovalTwoButtonModal", () => {
     const { rerender } = render(<ApprovalTwoButtonModal {...props} {...actions} approvalVariant="positive" />);
 
     const positive = screen.getByRole("button", { name: props.approvalLabel });
-    expect(positive).toHaveClass("bg-primary");
+    expect(positive).toHaveClass("bg-(--choice-button-primary-bg)");
     expect(positive).not.toHaveClass("text-v3-text-secondary");
 
     rerender(<ApprovalTwoButtonModal {...props} {...actions} approvalVariant="destructive" />);
 
     const destructive = screen.getByRole("button", { name: props.approvalLabel });
-    expect(destructive).toHaveClass("bg-destructive");
+    expect(destructive).toHaveClass("bg-(--choice-button-destructive-bg)");
     expect(destructive).not.toHaveClass("text-v3-text-secondary");
   });
 });

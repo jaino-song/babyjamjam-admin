@@ -50,8 +50,8 @@ it("puts neutral cancel before request in equal columns with one visible paragra
   expect(screen.getByText("메시지 전송 권한이 필요합니다. 문자 발신번호 승인 신청을 완료해야 메시지를 발송할 수 있습니다.")).toHaveClass("text-balance");
   expect(cancel.parentElement).toHaveAttribute("data-source-component", "ActionRow");
   expect(cancel.parentElement).toHaveAttribute("data-slot", "action-row");
-  expect(cancel).toHaveClass("h-10", "rounded-full");
-  expect(request).toHaveClass("h-10", "rounded-full");
+  expect(cancel).toHaveClass("h-(--choice-button-height)", "rounded-full");
+  expect(request).toHaveClass("h-(--choice-button-height)", "rounded-full");
   expect(screen.getByRole("dialog")).toHaveFocus();
   expect(screen.getByRole("dialog")).toHaveAttribute("tabindex", "-1");
   expect(screen.getByRole("dialog")).toHaveClass("outline-none");

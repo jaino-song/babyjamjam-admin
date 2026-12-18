@@ -50,7 +50,7 @@ describe("ExpandableSearch accessibility labels", () => {
     const toggle = screen.getByRole("button", { name: "검색 열기" });
     expect(toggle).toHaveClass("h-8", "w-8", "after:-inset-1.5");
     fireEvent.click(toggle);
-    expect(input).toHaveClass("h-[44px]", "rounded-[12px]", "text-base", "px-3", "bg-v3-dim-white", "w-full", "min-w-0", "flex-1");
+    expect(input).toHaveClass("h-(--choice-field-height)", "rounded-(--choice-field-radius)", "text-base", "px-3", "bg-v3-dim-white", "w-full", "min-w-0", "flex-1");
     expect(input).not.toHaveClass("h-auto", "text-sm", "p-0", "w-0");
     expect(input).not.toHaveAttribute("style");
     expect(input).toHaveAttribute("data-component", "mobile_admin_feedback_split-layout_list-panel_tabs_search_input");

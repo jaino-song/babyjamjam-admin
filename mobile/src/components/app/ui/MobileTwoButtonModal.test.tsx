@@ -33,7 +33,7 @@ describe("MobileTwoButtonModal", () => {
     expect(buttons[0]).toHaveTextContent("취소");
     expect(buttons[1]).toHaveTextContent("확인");
     for (const button of buttons) {
-      expect(button).toHaveClass("min-w-0", "h-10", "text-sm");
+      expect(button).toHaveClass("min-w-0", "h-(--choice-button-height)", "text-sm");
       expect(button).not.toHaveClass("flex-1");
       expect(button).not.toHaveClass("flex-[2_1_0]");
     }
@@ -131,7 +131,7 @@ describe("MobileTwoButtonModal", () => {
     expect(cancel).not.toHaveClass("text-v3-text-muted");
     const confirm = screen.getByRole("button", { name: "완료" });
     expect(confirm).toHaveAttribute("data-variant", confirmVariant ?? "destructive");
-    expect(confirm).toHaveClass(confirmVariant === "default" ? "bg-primary" : "bg-destructive");
+    expect(confirm).toHaveClass(confirmVariant === "default" ? "bg-(--choice-button-primary-bg)" : "bg-(--choice-button-destructive-bg)");
   });
 
   it("disables only confirm when confirmDisabled is set without loading", () => {
@@ -236,13 +236,13 @@ describe("MobileTwoButtonModal", () => {
     const { rerender } = render(<MobileTwoButtonModal {...choiceProps} {...actions} confirmVariant="default" />);
 
     const primary = screen.getByRole("button", { name: choiceProps.confirmLabel });
-    expect(primary).toHaveClass("bg-primary");
+    expect(primary).toHaveClass("bg-(--choice-button-primary-bg)");
     expect(primary).not.toHaveClass("text-v3-text-secondary");
 
     rerender(<MobileTwoButtonModal {...choiceProps} {...actions} confirmVariant="destructive" />);
 
     const destructive = screen.getByRole("button", { name: choiceProps.confirmLabel });
-    expect(destructive).toHaveClass("bg-destructive");
+    expect(destructive).toHaveClass("bg-(--choice-button-destructive-bg)");
     expect(destructive).not.toHaveClass("text-v3-text-secondary");
   });
 

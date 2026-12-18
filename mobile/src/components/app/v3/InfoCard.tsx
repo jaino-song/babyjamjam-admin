@@ -18,7 +18,7 @@ export function InfoCard({
     <div
       data-component={dataComponent}
       data-source-component={SOURCE_COMPONENT}
-      className="bg-v3-dim-white rounded-2xl p-4"
+      className="bg-v3-dim-white rounded-(--choice-info-card-radius) p-4"
     >
       <h3
         data-component={dataComponent ? `${dataComponent}_title` : undefined}

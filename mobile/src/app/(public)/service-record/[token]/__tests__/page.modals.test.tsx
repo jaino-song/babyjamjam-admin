@@ -78,7 +78,7 @@ it.each([
     expect(within(dialog).getAllByRole("button")).toEqual([cancel, approve]);
     expect(cancel.parentElement).toHaveClass("grid-cols-2");
     for (const button of [cancel, approve]) {
-        expect(button).toHaveClass("h-10", "text-sm", "min-w-0");
+        expect(button).toHaveClass("h-(--choice-button-height)", "text-sm", "min-w-0");
         expect(button).not.toHaveClass("flex-1");
         expect(button).not.toHaveClass("flex-[2_1_0]");
     }

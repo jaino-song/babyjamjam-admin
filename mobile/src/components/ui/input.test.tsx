@@ -6,7 +6,7 @@ describe("Input Component", () => {
   it("renders default variant correctly", () => {
     const { container } = render(<Input />);
     const input = container.querySelector("input");
-    expect(input).toHaveClass("h-[44px]", "rounded-[12px]", "text-base");
+    expect(input).toHaveClass("h-(--choice-field-height)", "rounded-(--choice-field-radius)", "text-base");
     expect(input).toHaveClass("border-input");
     expect(input).toHaveClass("border-input");
   });
@@ -16,9 +16,9 @@ describe("Input Component", () => {
     const input = container.querySelector("input");
     expect(input).toHaveAttribute("data-source-component", "Input");
     expect(input).toHaveClass(
-      "h-[44px]",
-      "rounded-[12px]",
-      "border-[1.5px]",
+      "h-(--choice-field-height)",
+      "rounded-(--choice-field-radius)",
+      "border-(length:--choice-field-border-width)",
       "border-input",
       "px-[14px]",
       "py-0",
@@ -30,7 +30,7 @@ describe("Input Component", () => {
   it("renders v3-pill variant correctly", () => {
     const { container } = render(<Input variant="v3-pill" />);
     const input = container.querySelector("input");
-    expect(input).toHaveClass("rounded-pill");
+    expect(input).toHaveClass("rounded-(--choice-field-pill-radius)");
     expect(input).toHaveClass("border-input");
   });
 });

@@ -1,5 +1,5 @@
 export const TWO_BUTTON_MODAL_SURFACE =
-  "flex min-h-[180px] w-[calc(100vw-2.5rem)] max-w-[340px] flex-col gap-3 rounded-2xl border bg-background p-5 shadow-lg";
+  "flex min-h-[180px] w-[calc(100vw-2.5rem)] max-w-[340px] flex-col gap-3 rounded-(--choice-modal-radius) border bg-background p-5 shadow-lg";
 export const TWO_BUTTON_MODAL_HEADER = "flex flex-1 flex-col justify-center gap-1";
 export const TWO_BUTTON_MODAL_QUESTION =
   "break-keep [overflow-wrap:anywhere] py-5 text-center text-balance text-sm font-semibold leading-5 text-v3-dark";

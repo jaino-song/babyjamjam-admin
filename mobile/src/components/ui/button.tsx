@@ -5,20 +5,20 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 btn-press",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-(--choice-button-font-weight) transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 btn-press",
   {
     variants: {
       variant: {
         default:
-          "bg-primary text-primary-foreground shadow hover:bg-primary/90",
+          "bg-(--choice-button-primary-bg) text-(color:--choice-button-primary-fg) shadow-(--choice-button-primary-shadow) hover:bg-(--choice-button-primary-hover-bg)",
         destructive:
-          "bg-destructive text-destructive-foreground shadow-sm hover:bg-destructive/90",
+          "bg-(--choice-button-destructive-bg) text-(color:--choice-button-destructive-fg) shadow-(--choice-button-destructive-shadow) hover:bg-(--choice-button-destructive-hover-bg)",
         outline:
-          "border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground",
+          "border-(length:--choice-button-outline-border-width) border-(color:--choice-button-outline-border-color) bg-(--choice-button-outline-bg) shadow-(--choice-button-outline-shadow) hover:bg-(--choice-button-outline-hover-bg) hover:text-(color:--choice-button-outline-hover-fg)",
         neutral:
           "border border-v3-border bg-white text-v3-text-muted shadow-none hover:bg-v3-dim-white hover:text-v3-dark",
         secondary:
-          "bg-secondary text-secondary-foreground shadow-sm hover:bg-secondary/80",
+          "bg-(--choice-button-soft-bg) text-(color:--choice-button-soft-fg) shadow-(--choice-button-soft-shadow) hover:bg-(--choice-button-soft-hover-bg)",
         ghost: "hover:bg-accent hover:text-accent-foreground",
         link: "text-primary underline-offset-4 hover:underline",
         kakao:
@@ -32,10 +32,10 @@ const buttonVariants = cva(
           "rounded-full border-2 border-[hsl(214,100%,34%)] bg-transparent text-[hsl(214,100%,34%)] hover:bg-[hsl(214,80%,95%)] transition-all duration-300",
       },
       size: {
-        default: "h-10 px-4",
-        sm: "h-9 px-3 text-xs",
-        md: "h-10 px-6",
-        lg: "h-10 px-8 text-base",
+        default: "h-(--choice-button-height) px-4",
+        sm: "h-(--choice-button-sm-height) px-3 text-xs",
+        md: "h-(--choice-button-height) px-6",
+        lg: "h-(--choice-button-height) px-8 text-base",
         icon: "relative h-8 w-8 p-0 after:absolute after:-inset-1.5 after:content-['']",
       },
       width: {

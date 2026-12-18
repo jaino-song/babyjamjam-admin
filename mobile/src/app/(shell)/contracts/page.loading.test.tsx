@@ -73,7 +73,7 @@ it.each([false, true])("shares the finalize modal look and uses only a Spinner w
   expect(cancel.parentElement).toHaveClass("grid-cols-2");
   expect(cancel).toHaveAttribute("data-variant", "neutral");
   expect(button).toHaveAttribute("data-variant", "default");
-  expect(button).toHaveClass("h-10", "text-sm", "btn-press");
+  expect(button).toHaveClass("h-(--choice-button-height)", "text-sm", "btn-press");
   fireEvent.click(cancel);
   expect(closeFinalizeDialog).toHaveBeenCalledTimes(busy ? 0 : 1);
   if (busy) {

@@ -56,7 +56,7 @@ describe("HolidaySyncStrip status line", () => {
     expect(title.parentElement).toHaveClass("text-center", "justify-items-center");
     expect(screen.queryByText(/매일 새벽 4시에/)).not.toBeInTheDocument();
     const button = screen.getByRole("button", { name: "지금 동기화" });
-    expect(button).toHaveClass("w-full", "bg-primary");
+    expect(button).toHaveClass("w-full", "bg-(--choice-button-primary-bg)");
     fireEvent.click(button);
     expect(onSync).toHaveBeenCalledTimes(1);
   });

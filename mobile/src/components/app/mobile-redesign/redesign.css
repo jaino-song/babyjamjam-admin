@@ -385,7 +385,7 @@ body:has([data-slot="messages-page"]) [data-slot="messages-content"] {
   min-height: 60px;
   padding: 12px 14px;
   background: white;
-  border-radius: 16px;
+  border-radius: var(--choice-stat-mini-compact-radius);
   box-shadow: 0 4px 24px hsla(214, 50%, 20%, 0.06);
 }
 .stats-grid > .mini-stat:nth-child(1) { animation-delay: 0ms; }
@@ -590,7 +590,7 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
 /* ===== List card ===== */
 .list-card {
   background: white;
-  border-radius: 16px;
+  border-radius: var(--choice-list-card-radius);
   border: 0;
   box-shadow: 0 4px 24px rgba(25, 48, 77, 0.06);
   padding: 20px;
@@ -1968,7 +1968,7 @@ body.mobile-all-route .menu-row {
   background: transparent;
   border: 1px solid #818b98;
   box-shadow: none;
-  border-radius: 16px;
+  border-radius: var(--choice-sheet-info-card-radius);
   padding: 14px 16px;
 }
 .info-card-padded { padding: 16px 18px; }

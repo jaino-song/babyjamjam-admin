@@ -359,5 +359,5 @@ it("outlines the inquiry report and its nested gray cards while preserving their
   expect(report).toHaveClass("[&_.bg-v3-dim-white]:bg-transparent", "[&_.bg-v3-dim-white]:border", "[&_.bg-v3-dim-white]:border-[#818b98]");
   const nestedCards = report?.querySelectorAll('.bg-v3-dim-white');
   expect(nestedCards).toHaveLength(2);
-  nestedCards?.forEach((card) => expect(card).toHaveClass("rounded-2xl"));
+  nestedCards?.forEach((card) => expect(card).toHaveClass("rounded-(--choice-info-card-radius)"));
 });

@@ -108,7 +108,7 @@ export function StatMini({
       data-component={dataComponent}
       data-slot="stat-mini"
       className={cn(
-        "flex flex-1 items-center justify-start gap-4 rounded-2xl bg-white p-4 shadow-v3 transition-[transform,box-shadow] duration-300 ease-[cubic-bezier(0.33,1,0.68,1)] will-change-transform hover:-translate-y-1.5 hover:shadow-v3-hover",
+        "flex flex-1 items-center justify-start gap-4 rounded-(--choice-stat-mini-radius) bg-white p-4 shadow-v3 transition-[transform,box-shadow] duration-300 ease-[cubic-bezier(0.33,1,0.68,1)] will-change-transform hover:-translate-y-1.5 hover:shadow-v3-hover",
         // Component-level animation so stats behave identically across pages.
         "animate-v3-pop-up"
       )}

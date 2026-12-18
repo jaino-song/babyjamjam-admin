@@ -5,7 +5,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const tagPillVariants = cva(
-  "inline-flex items-center justify-center rounded-full px-2.5 py-1 text-[0.68rem] font-medium leading-none whitespace-nowrap shrink-0 transition-colors overflow-hidden",
+  "inline-flex items-center justify-center rounded-full px-(--choice-tag-pill-padding-x) py-(--choice-tag-pill-padding-y) text-(length:--choice-tag-pill-text-size) font-(--choice-tag-pill-font-weight) leading-none whitespace-nowrap shrink-0 transition-colors overflow-hidden",
   {
     variants: {
       variant: {
@@ -17,8 +17,8 @@ const tagPillVariants = cva(
         neutral: "bg-[hsl(220,20%,97%)] text-v3-text-muted",
       },
       size: {
-        default: "px-2.5 py-1 text-[0.68rem]",
-        sm: "px-2.5 py-1 text-[0.68rem]",
+        default: "px-(--choice-tag-pill-padding-x) py-(--choice-tag-pill-padding-y) text-(length:--choice-tag-pill-text-size)",
+        sm: "px-(--choice-tag-pill-padding-x) py-(--choice-tag-pill-padding-y) text-(length:--choice-tag-pill-text-size)",
         lg: "px-3 py-1.5 text-[0.75rem]",
       },
     },

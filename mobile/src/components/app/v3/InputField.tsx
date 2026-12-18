@@ -38,7 +38,7 @@ export function InputField({
     ...inputProps,
     className: cn(
       inputClassName,
-      hasErrorMessage && "border-v3-burgundy bg-v3-burgundy-light focus:border-v3-burgundy",
+      hasErrorMessage && "border-v3-burgundy bg-(--choice-input-field-error-bg) focus:border-v3-burgundy",
     ),
   };
 

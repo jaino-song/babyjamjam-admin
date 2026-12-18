@@ -90,7 +90,7 @@ describe("AgentMobileShell drawer accessibility", () => {
         const drawer = screen.getByRole("dialog", { name: "대화 목록" });
         const newConversation = within(drawer).getByRole("button", { name: "새 대화" });
         expect(within(drawer).getAllByRole("button")[0]).toBe(newConversation);
-        expect(newConversation).toHaveClass("w-full", "rounded-full", "bg-primary");
+        expect(newConversation).toHaveClass("w-full", "rounded-full", "bg-(--choice-button-primary-bg)");
         expect(newConversation.querySelector("svg")).toHaveClass("lucide-square-pen");
         fireEvent.click(newConversation);
         expect(mockResetBranch).toHaveBeenCalledTimes(2);

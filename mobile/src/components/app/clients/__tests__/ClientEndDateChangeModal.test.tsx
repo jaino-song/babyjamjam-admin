@@ -269,7 +269,7 @@ describe("ClientEndDateChangeModal", () => {
 
         const confirm = screen.getByRole("button", { name: "수정 확정" });
         expect(confirm).toHaveAttribute("data-component", `${dc}_confirm-button`);
-        expect(confirm).toHaveClass("bg-primary");
+        expect(confirm).toHaveClass("bg-(--choice-button-primary-bg)");
         expect(confirm).not.toHaveClass("bg-destructive");
     });
 });

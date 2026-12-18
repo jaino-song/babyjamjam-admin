@@ -194,7 +194,7 @@ it("uses shared pill footer actions and exact thirds after the gap", () => {
   expect(cancel.parentElement?.children).toHaveLength(2);
   expect(cancel.nextElementSibling).toBe(submit);
   for (const [button, suffix] of [[cancel, "cancel"], [submit, "submit"]] as const) {
-    expect(button).toHaveClass("h-10", "rounded-full");
+    expect(button).toHaveClass("h-(--choice-button-height)", "rounded-full");
     expect(button).toHaveAttribute("data-component", `mobile_files-upload_screen_root_actions_${suffix}`);
     expect(button).toHaveAttribute("data-slot", "button");
   }

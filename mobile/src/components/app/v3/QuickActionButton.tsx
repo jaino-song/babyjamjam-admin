@@ -56,7 +56,7 @@ export function QuickActionButton({
             data-component={dataComponent}
             data-slot="quick-action-button"
             className={cn(
-                "p-3 rounded-2xl w-full",
+                "p-3 rounded-(--choice-quick-action-radius) w-full",
                 "flex flex-col items-center gap-2",
                 "hover:shadow-v3-hover hover:-translate-y-1 active:scale-95",
                 "transition-[transform,box-shadow] duration-[500ms] will-change-transform",

@@ -9,6 +9,81 @@
    ======================================== */
 
 :root {
+  /* Phase 3 catalog choices; stage 2 removes */
+  --choice-info-card-radius: 28px;
+  --choice-card-radius: 28px;
+  --choice-stat-mini-radius: 28px;
+  --choice-quick-action-radius: 28px;
+  --choice-alert-radius: 28px;
+  --choice-stat-mini-compact-radius: 16px;
+  --choice-list-card-radius: 16px;
+  --choice-sheet-info-card-radius: 16px;
+  --choice-badge-padding-x: 0.5rem;
+  --choice-badge-padding-y: 0.125rem;
+  --choice-badge-text-size: 0.75rem;
+  --choice-badge-line-height: calc(1 / 0.75);
+  --choice-badge-font-weight: 500;
+  --choice-badge-v3-padding-x: 0.75rem;
+  --choice-badge-v3-padding-y: 0.25rem;
+  --choice-status-badge-padding-x: 0.75rem;
+  --choice-status-badge-padding-y: 0.25rem;
+  --choice-status-badge-text-size: .65rem;
+  --choice-status-badge-font-weight: 600;
+  --choice-tag-pill-padding-x: 0.625rem;
+  --choice-tag-pill-padding-y: 0.25rem;
+  --choice-tag-pill-text-size: .68rem;
+  --choice-tag-pill-font-weight: 500;
+  --choice-button-height: 2.5rem;
+  --choice-button-sm-height: 2.25rem;
+  --choice-field-height: 44px;
+  --choice-select-trigger-height: 2.5rem;
+  --choice-select-trigger-sm-height: 2rem;
+  --choice-field-radius: 12px;
+  --choice-field-pill-radius: 50px;
+  --choice-textarea-radius: 12px;
+  --choice-select-trigger-radius: 28px;
+  --choice-select-content-radius: 28px;
+  --choice-select-item-radius: 28px;
+  --choice-select-trigger-text-size: 0.875rem;
+  --choice-select-trigger-line-height: calc(1.25 / 0.875);
+  --choice-select-item-text-size: 0.875rem;
+  --choice-select-item-line-height: calc(1.25 / 0.875);
+  --choice-input-border-width: 1px;
+  --choice-field-border-width: 1.5px;
+  --choice-select-trigger-border-width: 1px;
+  --choice-textarea-border-width: 1px;
+  --choice-input-disabled-opacity: .5;
+  --choice-field-disabled-opacity: .55;
+  --choice-select-trigger-disabled-opacity: .5;
+  --choice-textarea-disabled-opacity: .5;
+  --choice-checkbox-disabled-opacity: .5;
+  --choice-switch-disabled-opacity: .55;
+  --choice-field-disabled-bg: #f6f7f9;
+  --choice-input-error-border-color: hsl(var(--destructive));
+  --choice-select-trigger-error-border-color: hsl(var(--destructive));
+  --choice-input-field-error-bg: hsl(var(--v3-burgundy-light));
+  --choice-button-font-weight: 500;
+  --choice-button-primary-bg: hsl(var(--primary));
+  --choice-button-primary-fg: hsl(var(--primary-foreground));
+  --choice-button-primary-shadow: 0 1px 3px 0 #0000001a, 0 1px 2px -1px #0000001a;
+  --choice-button-primary-hover-bg: color-mix(in oklab, hsl(var(--primary)) 90%, transparent);
+  --choice-button-destructive-bg: hsl(var(--destructive));
+  --choice-button-destructive-fg: hsl(var(--destructive-foreground));
+  --choice-button-destructive-shadow: 0 1px 3px 0 #0000001a, 0 1px 2px -1px #0000001a;
+  --choice-button-destructive-hover-bg: color-mix(in oklab, hsl(var(--destructive)) 90%, transparent);
+  --choice-button-outline-border-width: 1px;
+  --choice-button-outline-border-color: hsl(var(--input));
+  --choice-button-outline-bg: hsl(var(--background));
+  --choice-button-outline-shadow: 0 1px 3px 0 #0000001a, 0 1px 2px -1px #0000001a;
+  --choice-button-outline-hover-bg: hsl(var(--accent));
+  --choice-button-outline-hover-fg: hsl(var(--accent-foreground));
+  --choice-button-soft-bg: hsl(var(--secondary));
+  --choice-button-soft-fg: hsl(var(--secondary-foreground));
+  --choice-button-soft-shadow: 0 1px 3px 0 #0000001a, 0 1px 2px -1px #0000001a;
+  --choice-button-soft-hover-bg: color-mix(in oklab, hsl(var(--secondary)) 80%, transparent);
+  --choice-checkbox-radius: 28px;
+  --choice-modal-radius: 28px;
+
   /* Motion duration scale - by intent, not magnitude */
   --duration-instant: 100ms;
   --duration-affordance: 150ms;
@@ -842,9 +917,12 @@ body {
 }
 
 /* Focus visible styles - exclude form elements (they have their own focus indicators) */
-*:focus-visible:not(input):not(select):not(textarea) {
+*:focus-visible:not(input):not(select):not(textarea):not(:where([data-choice-focus="narrow"] :is([data-slot="button"], [role="checkbox"], [data-slot="select-trigger"]))) {
   outline: 2px solid hsl(var(--primary));
   outline-offset: 2px;
+}
+
+*:focus-visible:not(input):not(select):not(textarea):not(:where([data-choice-focus="narrow"] *)) {
   border-radius: 28px;
 }
 

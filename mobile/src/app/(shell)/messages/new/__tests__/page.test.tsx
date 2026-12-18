@@ -1367,16 +1367,16 @@ describe("NewMessagePage", () => {
     await openTemplateSelect();
     fireEvent.click(screen.getByRole("option", { name: "서비스 안내" }));
 
-    for (const input of [
-      screen.getByLabelText(/휴대 전화번호/),
-      screen.getByLabelText(/산모님 성함/),
-      screen.getByLabelText(/서비스 시작일/),
-    ]) {
+    for (const [input, height] of [
+      [screen.getByLabelText(/휴대 전화번호/), "h-(--choice-field-height)"],
+      [screen.getByLabelText(/산모님 성함/), "h-[44px]"],
+      [screen.getByLabelText(/서비스 시작일/), "h-(--choice-field-height)"],
+    ] as const) {
       expect(input).toHaveAttribute("data-source-component", "Input");
       expect(input).toHaveClass(
-        "h-[44px]",
-        "rounded-[12px]",
-        "border-[1.5px]",
+        height,
+        "rounded-(--choice-field-radius)",
+        "border-(length:--choice-field-border-width)",
         "px-[14px]",
         "py-0",
         "text-base",
