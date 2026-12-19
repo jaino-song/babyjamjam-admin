@@ -55,8 +55,11 @@ it("offers exactly one labelled group per facet, in order, with distinct option 
       const detail = segments.findIndex((part) => part === catalogChoiceCopy.drawn || part.includes(": ") || part.includes('="'));
       expect(button).toHaveAccessibleName(segments.slice(0, detail < 0 ? undefined : detail).join(" · "));
       expect(button).toHaveAttribute("title", candidate.label);
+      expect(candidate.label).not.toContain(demoContent.bar.scopeMark);
       if (row.id === "C15" || (row.scope === "cell" && candidate.attributes)) {
         expect(button).toHaveTextContent(demoContent.bar.scopeMark);
+      } else {
+        expect(button).not.toHaveTextContent(demoContent.bar.scopeMark);
       }
     });
   });

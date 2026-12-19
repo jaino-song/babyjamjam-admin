@@ -81,3 +81,70 @@ it("renders every registry setting in at least one demo screen", () => {
   }
   expect(missing).toEqual([]);
 });
+
+it("places every drawn-look mark on the element its selector needs", () => {
+  const { container } = render(
+    <>
+      <DemoListScreen />
+      <DemoDetailScreen />
+      <DemoFormScreen />
+      <DemoFeedbackScreen />
+    </>,
+  );
+
+  const markKinds = ["content-card", "status-badge", "tag-pill", "error-field"];
+  for (const mark of container.querySelectorAll("[data-demo-kind]")) {
+    const kind = mark.getAttribute("data-demo-kind");
+    expect(markKinds).toContain(kind);
+    // Error styles match descendants. A Radix Select adds a hidden native select beside its trigger.
+    if (kind !== "error-field") {
+      expect(mark.children).toHaveLength(1);
+    }
+  }
+
+  const cardRoots = Array.from(container.querySelectorAll('[data-demo-kind="content-card"] > *'));
+  const expectedCards = {
+    // Card and CardShell both emit source "Card", with distinct radius classes.
+    Card: '[data-source-component="Card"][class*="var(--choice-card-radius)"]',
+    CardShell: '[data-source-component="Card"][class*="var(--choice-card-shell-radius)"]',
+    // SurfaceCard and InfoCard forward their own source names to their underlying roots.
+    SurfaceCard: '[data-source-component="SurfaceCard"]',
+    InfoCard: '[data-source-component="InfoCard"]',
+    // AppContentCard's default variant emits its own radius class on the root.
+    AppContentCard: '[data-source-component="AppContentCard"][class*="var(--choice-content-card-radius)"]',
+  };
+  expect(Object.entries(expectedCards)
+    .filter(([, selector]) => !cardRoots.some((root) => root.matches(selector)))
+    .map(([name]) => name)).toEqual([]);
+
+  const excludedCards = [
+    '[data-source-component="AppContentCard"][class*="var(--choice-content-card-muted-radius)"]',
+    // FormCard also emits the outlined AppContentCard radius on its section root.
+    '[data-source-component="AppContentCard"][class*="var(--choice-content-card-outlined-radius)"]',
+    '[data-slot="stat-mini"]',
+    '[class*="var(--choice-quick-action-radius)"]',
+  ].join(", ");
+  expect(cardRoots.filter((root) => root.matches(excludedCards))
+    .map((root) => root.getAttribute("data-component") ?? root.getAttribute("class"))).toEqual([]);
+
+  for (const kind of ["status-badge", "tag-pill"]) {
+    const markSelector = `[data-demo-kind="${kind}"]`;
+    const rootSelector = `[data-slot="${kind}"]`;
+    expect(container.querySelectorAll(`${markSelector} > ${rootSelector}`).length).toBeGreaterThanOrEqual(2);
+
+    // Both components use the setting-backed text size for sm/default and a fixed size for lg.
+    const smallOrDefault = `${rootSelector}[class*="var(--choice-${kind}-text-size)"]`;
+    for (const badge of container.querySelectorAll(smallOrDefault)) {
+      expect(badge.parentElement).toHaveAttribute("data-demo-kind", kind);
+    }
+  }
+
+  const errorMarkSelector = '[data-demo-kind="error-field"]';
+  const invalidFields = Array.from(container.querySelectorAll('[aria-invalid="true"]'));
+  expect(invalidFields.length).toBeGreaterThanOrEqual(3);
+  expect(invalidFields.filter((field) => !field.closest(errorMarkSelector))
+    .map((field) => field.id)).toEqual([]);
+  for (const mark of container.querySelectorAll(errorMarkSelector)) {
+    expect(mark.querySelector('input, textarea, select, [data-slot="select-trigger"]')).toBeInTheDocument();
+  }
+});
