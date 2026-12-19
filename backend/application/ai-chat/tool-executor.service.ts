@@ -1,7 +1,10 @@
 import { isValidBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
-import { Injectable, Logger, HttpException } from "@nestjs/common";
+import { Injectable, Logger, HttpException, Optional } from "@nestjs/common";
 import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
 import type { ProblemCode, ProblemOutcome } from "@babyjamjam/shared/errors/problem-details";
+import type { ClientTerminationPreview } from "@babyjamjam/shared/types/service-record";
+import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
+import { buildClientTerminationConfirmation } from "application/services/client-termination-confirmation";
 import { ClientService } from "application/services/client.service";
 import { EmployeeService } from "application/services/employee.service";
 import { MessageService } from "application/services/message.service";
@@ -12,6 +15,7 @@ import { BankAccountInfoService } from "application/services/bank-account-info.s
 import { EmployeeScheduleService } from "application/services/employee-schedule.service";
 import type { EformsignProviderPrincipal } from "application/services/eformsign-credential-boundary.service";
 import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import { isCUDTool } from "./tools";
 import {
     ConsumedLegacyChatConfirmationIntent,
@@ -113,6 +117,7 @@ export class ToolExecutorService {
         private readonly bankAccountInfoService: BankAccountInfoService,
         private readonly employeeScheduleService: EmployeeScheduleService,
         private readonly confirmationService?: LegacyChatConfirmationService,
+        @Optional() private readonly clientEndDateChangeService?: ClientEndDateChangeService,
     ) {}
 
     async execute(
@@ -121,6 +126,10 @@ export class ToolExecutorService {
         args: ToolArgs,
         principal?: EformsignProviderPrincipal,
     ): Promise<ToolExecutionResult> {
+        if (args && Object.prototype.hasOwnProperty.call(args, "terminationConfirmed")) {
+            args = { ...args };
+            delete args["terminationConfirmed"];
+        }
         const context = this.normalizeContext(contextOrBranchId);
         const branchid = context.branchId;
         const argKeys = Object.keys(args || {}).sort();
@@ -148,12 +157,54 @@ export class ToolExecutorService {
                 return this.requestConfirmation(toolName, args);
             }
 
+            let payload = args;
+            let terminationMessage: string | undefined;
+            if (toolName === "terminateClientService" || (
+                toolName === "updateClient" && args["serviceStatus"] === SERVICE_STATUS.TERMINATED
+            )) {
+                let clientId: number;
+                try {
+                    clientId = await this.resolveClientId(branchid, args);
+                } catch (error) {
+                    return {
+                        success: false,
+                        error: redactSensitiveLegacyChatContent(sanitizeEformsignErrorMessage(error)),
+                        ...this.problemContext(error, "NOT_APPLIED"),
+                        outcome: "NOT_APPLIED",
+                    };
+                }
+                const client = await this.clientService.findById(branchid, clientId).catch(() => {
+                    this.logger.warn("Could not read the client for the termination confirmation");
+                    return undefined;
+                });
+                if (client === null) {
+                    return { success: false, error: "산모를 찾을 수 없습니다", code: "RESOURCE_NOT_FOUND", outcome: "NOT_APPLIED" };
+                }
+                if (client?.serviceStatus !== SERVICE_STATUS.TERMINATED) {
+                    if (toolName === "updateClient") {
+                        if (Object.keys(this.buildClientUpdateData(args)).some((field) => field !== "serviceStatus")) {
+                            return {
+                                success: false,
+                                error: "중단은 다른 수정과 함께 저장할 수 없어요. 다른 수정을 먼저 저장한 뒤 중단해 주세요.",
+                                code: "REQUEST_CONFLICT",
+                                outcome: "NOT_APPLIED",
+                            };
+                        }
+                        payload = { clientId, serviceStatus: SERVICE_STATUS.TERMINATED, terminationConfirmed: true };
+                    } else {
+                        const reason = args["reason"];
+                        payload = { clientId, terminationConfirmed: true, ...(reason === undefined ? {} : { reason }) };
+                    }
+                    terminationMessage = await this.terminationConfirmationMessage(context, clientId, client?.name);
+                }
+            }
+
             const intent = await this.confirmationService.createIntent(
                 context,
                 toolName,
-                sanitizeLegacyChatToolPayload(args),
+                sanitizeLegacyChatToolPayload(payload),
             );
-            return this.requestConfirmation(toolName, args, intent);
+            return this.requestConfirmation(toolName, args, intent, terminationMessage);
         }
 
         try {
@@ -201,7 +252,7 @@ export class ToolExecutorService {
                 case "getClientsByFilter":
                     return await this.getClientsByFilter(context.branchId, args);
                 case "terminateClientService":
-                    return await this.terminateClientService(context.branchId, args);
+                    return await this.terminateClientService(context.branchId, args, context.userId);
                 case "requestEmployeeReplacement":
                     return await this.requestEmployeeReplacement(context.branchId, args);
                 // Employee filters & actions
@@ -282,9 +333,16 @@ export class ToolExecutorService {
         try {
             switch (toolName) {
                 case "createClient": return await this.createClient(context.branchId, sanitizedArgs);
-                case "updateClient": return await this.updateClient(context.branchId, sanitizedArgs);
+                case "updateClient": {
+                    const payload = intent.payload;
+                    const confirmedTermination = typeof payload["clientId"] === "number"
+                        && payload["serviceStatus"] === SERVICE_STATUS.TERMINATED
+                        && payload["terminationConfirmed"] === true
+                        && Object.keys(payload).length === 3;
+                    return await this.updateClient(context.branchId, sanitizedArgs, confirmedTermination ? context.userId : undefined);
+                }
                 case "deleteClient": return await this.deleteClient(context.branchId, sanitizedArgs);
-                case "terminateClientService": return await this.terminateClientService(context.branchId, sanitizedArgs);
+                case "terminateClientService": return await this.terminateClientService(context.branchId, sanitizedArgs, context.userId);
                 case "requestEmployeeReplacement": return await this.requestEmployeeReplacement(context.branchId, sanitizedArgs);
                 case "createEmployee": return await this.createEmployee(context.branchId, sanitizedArgs);
                 case "updateEmployee": return await this.updateEmployee(context.branchId, sanitizedArgs);
@@ -441,6 +499,7 @@ export class ToolExecutorService {
         toolName: string,
         args: ToolArgs,
         intent?: LegacyChatConfirmationIntentResponse,
+        message?: string,
     ): ToolExecutionResult {
         const clientRef = args['clientId'] ?? args['clientName'] ?? '?';
         const employeeRef = args['employeeId'] ?? args['employeeName'] ?? '?';
@@ -461,7 +520,7 @@ export class ToolExecutorService {
             createAndSendContract: `산모 ${clientRef}에게 계약서를 발송하시겠습니까?`,
         };
 
-        const confirmationMessage = messages[toolName] || `${toolName} 작업을 실행하시겠습니까?`;
+        const confirmationMessage = message ?? messages[toolName] ?? `${toolName} 작업을 실행하시겠습니까?`;
 
         return {
             success: true,
@@ -471,6 +530,27 @@ export class ToolExecutorService {
             confirmationNonce: intent?.nonce,
             confirmationExpiresAt: intent?.confirmationExpiresAt,
         };
+    }
+
+    private async terminationConfirmationMessage(
+        context: LegacyChatToolContext,
+        clientId: number,
+        clientName?: string,
+    ): Promise<string> {
+        let preview: ClientTerminationPreview | undefined;
+        if (this.clientEndDateChangeService) {
+            try {
+                preview = await this.clientEndDateChangeService.previewTermination(context.branchId, clientId, {
+                    actorUserId: context.userId,
+                    now: new Date(),
+                });
+            } catch {
+                this.logger.warn("Could not preview the termination for the confirmation");
+            }
+        }
+
+        const { title, lines } = buildClientTerminationConfirmation({ clientId, clientName, preview });
+        return [title, ...lines].join("\n");
     }
 
     private isMissingArg(value: unknown): boolean {
@@ -823,12 +903,17 @@ export class ToolExecutorService {
         return updateData;
     }
 
-    private async updateClient(branchid: string, args: ToolArgs): Promise<ToolExecutionResult> {
+    private async updateClient(branchid: string, args: ToolArgs, terminationActorUserId?: string): Promise<ToolExecutionResult> {
         const updateData = this.buildClientUpdateData(args);
         if (Object.keys(updateData).length === 0) {
             return { success: false, error: "변경할 내용이 없어요", code: "VALIDATION_FAILED", outcome: "NOT_APPLIED" };
         }
         const clientId = await this.resolveClientId(branchid, args);
+        if (terminationActorUserId !== undefined) {
+            // The consumed, bound intent is the confirmation.
+            updateData["confirmTermination"] = true;
+            updateData["actorUserId"] = terminationActorUserId;
+        }
         const client = await this.clientService.update(
             branchid,
             clientId,
@@ -1076,10 +1161,10 @@ export class ToolExecutorService {
         };
     }
 
-    private async terminateClientService(branchid: string, args: ToolArgs): Promise<ToolExecutionResult> {
+    private async terminateClientService(branchid: string, args: ToolArgs, actorUserId: string): Promise<ToolExecutionResult> {
         const clientId = await this.resolveClientId(branchid, args);
         const reason = this.parseOptionalStringArg(args, "reason");
-        const client = await this.clientService.terminateService(branchid, clientId, reason);
+        const client = await this.clientService.terminateService(branchid, clientId, reason, actorUserId);
         return { success: true, data: { id: client.id, name: client.name, message: "서비스가 종료되었습니다" } };
     }
 

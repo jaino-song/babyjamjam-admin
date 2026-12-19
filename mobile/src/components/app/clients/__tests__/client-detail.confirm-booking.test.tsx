@@ -167,13 +167,10 @@ describe("ClientDetailContent 예약 확정 (rule 고객-04)", () => {
       renderDetail();
 
       await user.click(screen.getByRole("button", CONFIRM_BUTTON));
-      const dialog = await screen.findByRole("dialog");
-      expect(within(dialog).getByText("예약을 확정할까요?")).toBeInTheDocument();
-      expect(
-        within(dialog).getByText(
-          "확정하면 서비스 일정에 따라 상태가 대기·진행·완료로 바뀌고, 제공기록지와 안내 문자가 일정대로 준비됩니다. 확정은 되돌릴 수 없습니다.",
-        ),
-      ).toBeInTheDocument();
+      const dialog = await screen.findByRole("dialog", { name: "예약을 확정할까요?" });
+      const copy = "확정하면 서비스 일정에 따라 상태가 대기·진행·완료로 바뀌고, 제공기록지와 안내 문자가 일정대로 준비됩니다. 확정은 되돌릴 수 없습니다. 예약을 확정할까요?";
+      expect(dialog).toHaveAccessibleDescription(copy);
+      expect(within(dialog).getByText(copy)).toHaveClass("text-balance");
 
       await user.click(within(dialog).getByRole("button", { name: "취소" }));
 

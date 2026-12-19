@@ -14,6 +14,10 @@ export interface CreateClientFactoryParams {
     fullPrice?: string | null;
     grant?: string | null;
     actualPrice?: string | null;
+    originalDuration?: number | null;
+    originalFullPrice?: string | null;
+    originalGrant?: string | null;
+    originalActualPrice?: string | null;
     startDate?: Date | null;
     endDate?: Date | null;
     careCenter?: boolean;
@@ -60,6 +64,15 @@ export class ClientFactory {
             params.bookingConfirmedAt === undefined
                 ? (params.serviceStatus === "pre_booking" ? null : new Date("2024-01-01"))
                 : params.bookingConfirmedAt,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            params.originalDuration,
+            params.originalFullPrice,
+            params.originalGrant,
+            params.originalActualPrice,
         );
     }
 

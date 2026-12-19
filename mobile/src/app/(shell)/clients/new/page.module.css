@@ -300,6 +300,13 @@
   color: hsl(var(--v3-burgundy));
 }
 
+.mixedTermination {
+  margin: 6px 0 0;
+  color: hsl(var(--v3-burgundy));
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
 .slot_pending {
   color: hsl(var(--v3-primary));
 }
@@ -454,6 +461,10 @@
   box-shadow: none;
 }
 
+.pageRoot :is(input, select) {
+  font-size: 14px;
+}
+
 .pageRoot [data-slot="autocomplete"] {
   margin: 0;
 }
@@ -468,7 +479,6 @@
   background: white;
   color: hsl(var(--v3-dark));
   font-family: inherit;
-  font-size: 16px;
   line-height: normal;
   box-shadow: none;
   height: 44px;

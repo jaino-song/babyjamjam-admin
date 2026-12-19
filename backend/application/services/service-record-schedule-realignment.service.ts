@@ -8,11 +8,13 @@ import {
 
 import {
     persistClientMessageAutomationIntent,
+    persistClientDateMessageAutomationIntent,
     persistScheduleMessageAutomationIntent,
 } from "application/services/message-automation-intent-writer";
 import { EMPLOYEE_ASSIGNMENT_AUTOMATION_CHANGED_CANCEL_REASON } from "domain/constants/message-automation-intent";
 import { MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { problemBody } from "application/utils/problem-bodies";
+import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
 import { type KrBusinessDayCalendar } from "domain/utils/business-days";
 
@@ -95,6 +97,15 @@ export function parsePlannedVector(
     }
 }
 
+export async function writeClientSchedulePeriod(
+    tx: Prisma.TransactionClient,
+    scope: { branchId: string; clientId: number },
+    scheduleId: number,
+    period: { startDate?: Date; endDate?: Date },
+): Promise<void> {
+    await tx.employee_schedule.updateMany({ where: { ...scope, id: scheduleId }, data: period });
+}
+
 export async function refreshTokenExpiry(
     tx: Prisma.TransactionClient,
     branchId: string,
@@ -102,6 +113,12 @@ export async function refreshTokenExpiry(
     endDate: Date,
     options: { raiseOnly?: boolean } = {},
 ): Promise<void> {
+    if (typeof tx.admin_audit_event?.findFirst === "function") {
+        const record = await tx.service_record_case.findFirst({
+            where: { branchId, id: caseId }, select: { clientId: true },
+        });
+        if (record?.clientId != null && await readClientRecordCompletionLatch(tx, { branchId, clientId: record.clientId })) return;
+    }
     const expiresAt = getServiceRecordTokenExpiresAt(endDate);
     await tx.service_record_token.updateMany({
         where: { branchId, serviceRecordCaseId: caseId, active: true, revokedAt: null,
@@ -124,6 +141,7 @@ export async function persistReevaluationIntents(
         scheduleIds: ReadonlyArray<number | null>;
         supersededScheduleIds?: readonly number[];
         intentAt: Date;
+        recordCompletion?: boolean;
     },
 ): Promise<void> {
     const transaction = tx as unknown as {
@@ -155,13 +173,21 @@ export async function persistReevaluationIntents(
             },
         });
     }
-    await persistClientMessageAutomationIntent(tx, {
-        branchId: params.branchId,
-        clientId: params.clientId,
-        includePast: false,
-        suppressGreeting: true,
-        intentAt: params.intentAt,
-    });
+    if (params.recordCompletion) {
+        await persistClientDateMessageAutomationIntent(tx, {
+            branchId: params.branchId, clientId: params.clientId, intentAt: params.intentAt,
+            confirmation: "service-record-completion",
+            dateScope: { startDate: false, endDate: true, scheduleIds: [], recordCompletion: true },
+        });
+    } else {
+        await persistClientMessageAutomationIntent(tx, {
+            branchId: params.branchId,
+            clientId: params.clientId,
+            includePast: false,
+            suppressGreeting: true,
+            intentAt: params.intentAt,
+        });
+    }
     const scheduleIds = [...new Set(
         params.scheduleIds.filter((scheduleId): scheduleId is number => (
             typeof scheduleId === "number" && Number.isInteger(scheduleId) && scheduleId > 0 && !superseded.has(scheduleId)

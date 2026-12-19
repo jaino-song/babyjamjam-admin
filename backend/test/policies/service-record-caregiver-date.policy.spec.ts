@@ -7,11 +7,11 @@ const entries = (dates: string[]) => dates.map((serviceDate, i) => ({
 }));
 
 describe("alignPlannedSessionsToCaregiverDate", () => {
-    it("pushes colliding unwritten slots forward, sorts and preserves provenance without mutating input", () => {
+    it("shifts the unwritten suffix by the business-day delta, sorts and preserves provenance without mutating input", () => {
         const input = entries(["2026-07-01", "2026-07-02", "2026-07-03", "2026-07-09"]).reverse();
         const before = JSON.stringify(input);
         const result = alignPlannedSessionsToCaregiverDate(input, 1, "2026-07-03", new Set(), KR_BUILTIN_CALENDAR);
-        expect(result.map((entry) => entry.serviceDate)).toEqual(["2026-07-03", "2026-07-06", "2026-07-07", "2026-07-09"]);
+        expect(result.map((entry) => entry.serviceDate)).toEqual(["2026-07-03", "2026-07-06", "2026-07-07", "2026-07-13"]);
         expect(result[0]).toMatchObject({ originalDate: "2026-07-01", assignmentId: "assignment-0", extra: { retained: true } });
         expect(JSON.stringify(input)).toBe(before);
     });
@@ -32,6 +32,12 @@ describe("alignPlannedSessionsToCaregiverDate", () => {
     it("stops at a written slot even when later unwritten slots could be repaired", () => {
         const result = alignPlannedSessionsToCaregiverDate(entries(["2026-07-01", "2026-07-06", "2026-07-07"]), 1, "2026-07-03", new Set([2]), KR_BUILTIN_CALENDAR);
         expect(result.map((entry) => entry.serviceDate)).toEqual(["2026-07-03", "2026-07-06", "2026-07-07"]);
+    });
+
+    it("keeps a valid submission when the full shift would cross a written slot", () => {
+        const input = entries(["2026-07-01", "2026-07-06", "2026-07-07", "2026-07-08"]);
+        const result = alignPlannedSessionsToCaregiverDate(input, 1, "2026-07-03", new Set([4]), KR_BUILTIN_CALENDAR);
+        expect(result.map((entry) => entry.serviceDate)).toEqual(["2026-07-03", "2026-07-06", "2026-07-07", "2026-07-08"]);
     });
 
     it("uses calendar days when a forward repair crosses into a year without holiday data", () => {

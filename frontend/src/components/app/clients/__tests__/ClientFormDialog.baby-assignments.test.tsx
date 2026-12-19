@@ -12,7 +12,9 @@ import { fetchAuthUser, type AuthUser } from "@/hooks/useGetAuthUser";
 import { DetailPanel } from "@/components/app/v3/DetailPanel";
 import { SteppedWizardStepper } from "@/components/app/v3/SteppedWizardStepper";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { CLIENT_FORM_STEPPER_STEPS, ClientFormDialog, ClientFormPanel } from "../ClientFormDialog";
+import { ClientBabyRecordOwners } from "../ClientBabyRecordOwners";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("next/navigation", () => ({
@@ -21,6 +23,22 @@ jest.mock("next/navigation", () => ({
 }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
 jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn(), post: jest.fn(), patch: jest.fn() } }));
+jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({
+  EmployeeFormDialog: ({ open, onClose, onSuccess }: {
+    open: boolean;
+    onClose: () => void;
+    onSuccess: (employee: Employee) => void;
+  }) => (
+    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
+      <DialogContent data-component="desktop_clients_fixture_employee-registration">
+        <DialogTitle>새 제공인력 등록</DialogTitle>
+        <DialogDescription>제공인력 등록 테스트</DialogDescription>
+        <button type="button" onClick={() => { onSuccess(providers[4]); onClose(); }}>제공인력 등록 완료</button>
+        <button type="button" onClick={onClose}>제공인력 등록 취소</button>
+      </DialogContent>
+    </Dialog>
+  ),
+}));
 
 const providers = ["김봄", "박여름", "이하늘", "최가을", "한겨울"].map((name, index): Employee => ({
   id: 11 + index,
@@ -34,6 +52,12 @@ const providers = ["김봄", "박여름", "이하늘", "최가을", "한겨울"]
 }));
 const roles = ["주 제공인력", "보조 제공인력 1", "보조 제공인력 2", "보조 제공인력 3"];
 const year = 2026;
+// Only Date is faked when a test pins the clock; timers stay real.
+const FAKE_DATE_ONLY = [
+  "nextTick", "setImmediate", "clearImmediate", "setInterval", "clearInterval", "setTimeout", "clearTimeout",
+  "queueMicrotask", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback",
+  "hrtime", "performance",
+] as const;
 const firstBranch = "11111111-1111-4111-8111-111111111111";
 const secondBranch = "22222222-2222-4222-8222-222222222222";
 const originalUserId = "qa-user";
@@ -170,6 +194,22 @@ const previous = () => click("이전");
 const select = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const fetusSelect = () => screen.getByRole("combobox", { name: "태아 유형" });
 const ownerSelect = (row: string) => screen.getByRole("combobox", { name: row + " 담당자" });
+const ownerInput = (row: string) => screen.getByRole("textbox", { name: row + " 담당자" });
+
+function expectStackedRecordOwner(labelText: string, control: HTMLElement) {
+  const label = screen.getByText(labelText, { exact: true });
+  expect(label).toBeVisible();
+  expect(label).toHaveAttribute("for", control.id);
+
+  const row = control.closest('[data-source-component="FormField"]');
+  for (const sideBySideClass of ["min-h-8", "grid-cols-2", "items-center"]) {
+    expect(row).not.toHaveClass(sideBySideClass);
+  }
+  const labelBlock = row?.firstElementChild;
+  expect(labelBlock).toContainElement(label);
+  expect(labelBlock?.nextElementSibling).toContainElement(control);
+  return row;
+}
 
 async function selectProvider(slot: number, employee: Employee) {
   const trigger = screen.getByRole("combobox", { name: roles[slot] });
@@ -184,11 +224,16 @@ async function selectProvider(slot: number, employee: Employee) {
 }
 
 function expectInactiveSlots(capacity: number) {
-  for (const label of roles.slice(capacity)) {
+  for (const label of roles.slice(capacity, 2)) {
     const box = screen.getByRole("textbox", { name: label });
     expect(box).toBeDisabled();
     expect(box).toHaveValue("");
     expect(box).not.toHaveAttribute("placeholder");
+  }
+  for (const label of roles.slice(Math.max(2, capacity))) {
+    expect(screen.queryByText(label, { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: label })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: label })).not.toBeInTheDocument();
   }
   for (const label of roles.slice(0, capacity)) {
     expect(screen.getByRole("combobox", { name: label })).toBeEnabled();
@@ -198,6 +243,7 @@ function expectInactiveSlots(capacity: number) {
 describe("desktop client service-record allocation", () => {
   let queries: QueryClient;
   let currentClient: Client;
+  let recordedSessions: { sessionIndex: number }[];
   let retiredSetting: boolean | undefined;
   let legacyCaseId: string | undefined;
   let isLegacySigned: boolean;
@@ -231,6 +277,7 @@ describe("desktop client service-record allocation", () => {
     alignAuth(firstBranch);
     queries.setQueryData(employeeQueryKeys.lists(), providers);
     currentClient = savedTwins;
+    recordedSessions = [{ sessionIndex: 1 }];
     get.mockReset().mockImplementation(async (url, config) => {
       if (url === "/clients/baby-record-capability" && retiredSetting === false) {
         return { data: { enabled: retiredSetting } };
@@ -256,7 +303,7 @@ describe("desktop client service-record allocation", () => {
         return { data: legacyOverview(legacyCaseId, isLegacySigned, legacyStatus, signedBy) };
       }
       if (url === "/admin/service-records/client/523") return {
-        data: { record: { id: "existing-case", startDate: savedTwins.startDate, sessions: [{ sessionIndex: 1 }] }, assignments: [] },
+        data: { record: { id: "existing-case", startDate: savedTwins.startDate, sessions: recordedSessions }, assignments: [] },
       };
       throw new Error("Unexpected fixture GET " + url);
     });
@@ -265,6 +312,7 @@ describe("desktop client service-record allocation", () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     calendarHook.mockImplementation(defaultCalendar);
     queries.clear();
     clearBranchSelection();
@@ -337,6 +385,147 @@ describe("desktop client service-record allocation", () => {
     ]);
   });
 
+  it("uses input-height switch rows in the modal", async () => {
+    await open({ surface: "dialog" });
+    for (const name of ["산후조리원", "유축기 대여", "메시지 자동 전송", "토요일", "일요일", "공휴일"]) {
+      const row = screen.getByRole("switch", { name }).closest('[data-source-component="FormSwitchRow"]');
+      expect(row).toHaveClass("h-[calc(38px*var(--glint-ui-scale,1))]", "min-h-[calc(38px*var(--glint-ui-scale,1))]");
+    }
+  });
+
+  it("centres the voucher toggle within the modal section", async () => {
+    await open({ surface: "dialog" });
+    expect(screen.getByRole("tablist", { name: "고객 유형" })).toHaveClass("justify-self-center");
+  });
+
+  it.each([
+    ["dialog", 0],
+    ["panel", 1],
+    ["dialog", 2],
+    ["panel", 3],
+  ] as const)("registers a voucher provider from the %s picker in slot %i", async (surface, slot) => {
+    await open({ surface });
+    await chooseGrade("D가2형", surface);
+    select("태아 유형", "QUADRUPLETS_PLUS");
+    fireEvent.change(screen.getByRole("spinbutton", { name: "실제 아기 수" }), { target: { value: "4" } });
+    if (surface === "panel") next();
+
+    const picker = (index: number) => screen.getByRole("combobox", { name: roles[index] });
+    async function openRegistration() {
+      fireEvent.click(picker(slot));
+      fireEvent.click(await screen.findByRole("button", { name: "새 제공인력 등록" }));
+      const dialog = await screen.findByRole("dialog", { name: "새 제공인력 등록" });
+      expect(document.querySelectorAll(
+        '[data-component="desktop_clients_fixture_employee-registration"][data-state="open"]',
+      )).toHaveLength(1);
+      return within(dialog);
+    }
+
+    const registration = await openRegistration();
+    fireEvent.click(registration.getByRole("button", { name: "제공인력 등록 완료" }));
+    await waitFor(() => expect(picker(slot)).toHaveTextContent(providers[4].name));
+    for (const index of roles.keys()) {
+      const clear = within(picker(index)).queryByRole("button", { name: "제공인력 선택 해제" });
+      expect(clear !== null).toBe(index === slot);
+    }
+
+    const reopened = await openRegistration();
+    fireEvent.click(reopened.getByRole("button", { name: "제공인력 등록 취소" }));
+    expect(screen.queryByRole("dialog", { name: "새 제공인력 등록" })).not.toBeInTheDocument();
+    expect(picker(slot)).toHaveTextContent(providers[4].name);
+  });
+
+  it.each<Surface>(["panel", "dialog"])("omits the voucher capacity summary in the %s", async (surface) => {
+    await open({ surface });
+    await chooseGrade("B가2형", surface);
+    select("태아 유형", "TWINS");
+    if (surface === "panel") next();
+
+    expect(screen.queryByText("B가2형 · 쌍생아 · 최대 2명 배정")).not.toBeInTheDocument();
+  });
+
+  it("keeps a saved read-only provider beyond the current capacity and hides an empty slot", async () => {
+    alignAuth(secondBranch);
+    await open({ surface: "dialog", client: {
+      ...savedTwins,
+      providers: [...savedTwins.providers!, { slot: 2, employeeId: providers[2].id }],
+    } });
+
+    const provider = screen.getByRole("textbox", { name: roles[2] });
+    expect(provider).toBeDisabled();
+    await waitFor(() => expect(provider).toHaveValue(providers[2].name));
+    expect(screen.queryByText(roles[3], { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("retains a provider field with a server message after lowering the voucher capacity", async () => {
+    await open({ surface: "dialog" });
+    await chooseGrade("C가2형", "dialog");
+    select("태아 유형", "TRIPLETS");
+    await selectProvider(0, providers[0]);
+    await selectProvider(2, providers[2]);
+    post.mockRejectedValueOnce(allocationConflict(["/providers/1/employeeId"]));
+    click("생성");
+    const message = "허용되지 않는 값이에요.";
+    await waitFor(() => expect(screen.getByRole("combobox", { name: roles[2] })).toHaveAccessibleDescription(message));
+
+    await chooseGrade("B가2형", "dialog");
+    select("태아 유형", "TWINS");
+
+    const provider = screen.getByRole("textbox", { name: roles[2] });
+    expect(provider).toBeDisabled();
+    expect(provider).toHaveAccessibleDescription(message);
+    expect(screen.queryByText(roles[3], { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("uses the section head and provider grid for record-owner controls", async () => {
+    await open({ surface: "dialog", client: savedTwins });
+    const base = "desktop_clients_form-dialog_section-employee_employee-grid_records";
+    const heading = await screen.findByRole("heading", { name: "서비스 제공기록지 담당", level: 3 });
+    expect(heading).toHaveAttribute("data-component", `${base}_head_title-row_title`);
+    expect(heading.parentElement).toHaveAttribute("data-component", `${base}_head_title-row`);
+    const head = heading.parentElement?.parentElement;
+    expect(head).toHaveAttribute("data-component", `${base}_head`);
+    expect(within(head!).getByText("아기별 제공기록지를 작성할 제공인력을 지정해 주세요."))
+      .toHaveAttribute("data-component", `${base}_head_caption`);
+    const grid = head?.nextElementSibling;
+    expect(grid).toHaveAttribute("data-component", `${base}_grid`);
+    expect(grid).toHaveClass("grid-cols-1", "sm:grid-cols-2", "gap-[calc(16px*var(--glint-ui-scale,1))]");
+    const readOnlyRow = expectStackedRecordOwner("첫째 기록지", ownerInput("첫째 기록지"));
+    expect(readOnlyRow?.parentElement).toBe(grid);
+    const selectRow = expectStackedRecordOwner("둘째 기록지", ownerSelect("둘째 기록지"));
+    expect(selectRow?.parentElement).toBe(grid);
+    expect(selectRow).toHaveAttribute("data-component", `${base}_grid_baby-2`);
+  });
+
+  it("keeps a read-only record owner focusable and describes it with its row message", () => {
+    const base = "desktop_clients_form-dialog_section-employee_employee-grid_records";
+    const field = "baby-ordinal-1";
+    render(
+      <QueryClientProvider client={queries}>
+        <ClientBabyRecordOwners
+          base={base}
+          idPrefix="records"
+          locale="ko"
+          rows={[{ field, providerSlot: 0 }]}
+          providers={[{ slot: 0, employeeId: providers[0].id }]}
+          knownEmployees={[providers[0]]}
+          messages={{ [field]: { text: "담당자 확인이 필요해요." } }}
+        />
+      </QueryClientProvider>,
+    );
+
+    const owner = ownerInput("아기 기록지");
+    expect(owner).toHaveAttribute("id", `records-${field}`);
+    expect(owner).toHaveAttribute("data-component", `${base}_grid_baby-1_recipient-name`);
+    expectStackedRecordOwner("아기 기록지", owner);
+    expect(owner).toHaveAttribute("readonly");
+    expect(owner).toHaveClass("bg-muted");
+    expect(owner).toHaveValue("주 제공인력 · 김봄");
+    owner.focus();
+    expect(owner).toHaveFocus();
+    expect(owner).toHaveAccessibleDescription("담당자 확인이 필요해요.");
+  });
+
   it.each<Surface>(["panel", "dialog"])("registers B② severe singleton with secondary ownership through the %s", async (surface) => {
     await open({ surface });
     await chooseGrade("B가2형", surface);
@@ -344,6 +533,8 @@ describe("desktop client service-record allocation", () => {
     if (surface === "panel") next();
     expectInactiveSlots(2);
     expect(ownerSelect("아기 기록지")).toBeDisabled();
+    expect(ownerSelect("아기 기록지").closest('[data-source-component="FormGrid"]'))
+      .toHaveAttribute("data-component", expect.stringMatching(/_records_grid$/));
     expect(ownerSelect("아기 기록지")).toHaveValue("");
     await selectProvider(0, providers[0]);
     await selectProvider(1, providers[1]);
@@ -386,7 +577,8 @@ describe("desktop client service-record allocation", () => {
     next();
     expectInactiveSlots(1);
     await selectProvider(0, providers[0]);
-    expect(screen.getAllByText("주 제공인력 · 김봄")).toHaveLength(2);
+    expect(ownerInput("첫째 기록지")).toHaveValue("주 제공인력 · 김봄");
+    expect(ownerInput("둘째 기록지")).toHaveValue("주 제공인력 · 김봄");
     previous();
     previous();
     click("취소");
@@ -395,7 +587,8 @@ describe("desktop client service-record allocation", () => {
     next();
     expect(fetusSelect()).toHaveValue("TWINS");
     next();
-    expect(screen.getAllByText("주 제공인력 · 김봄")).toHaveLength(2);
+    expect(ownerInput("첫째 기록지")).toHaveValue("주 제공인력 · 김봄");
+    expect(ownerInput("둘째 기록지")).toHaveValue("주 제공인력 · 김봄");
     next();
     click("생성");
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
@@ -462,6 +655,8 @@ describe("desktop client service-record allocation", () => {
   });
 
   it("opens a booked twin case, confirms corrected dates, and saves both changes in exactly one PATCH", async () => {
+    // Keep the service running to exercise the records question while it is active.
+    jest.useFakeTimers({ now: new Date("2026-08-10T12:00:00+09:00"), doNotFake: [...FAKE_DATE_ONLY] });
     patch.mockImplementation(async (_url, body) => {
       const dto = body as UpdateClientDto;
       currentClient = {
@@ -488,10 +683,9 @@ describe("desktop client service-record allocation", () => {
     fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-08-04" } });
     await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-08-18"));
     click("저장");
-    const started = await screen.findByRole("dialog", { name: "서비스 시작 후 변경" });
-    expect(patch).not.toHaveBeenCalled();
-    fireEvent.click(within(started).getByRole("button", { name: "진행" }));
     const records = await screen.findByRole("dialog", { name: "제공기록지 회차 처리" });
+    expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
+    expect(patch).not.toHaveBeenCalled();
     fireEvent.click(within(records).getByRole("button", { name: "모두 옮기기" }));
     await waitFor(() => expect(onSuccess).toHaveBeenCalled());
     expect(patch).toHaveBeenCalledTimes(1);
@@ -507,6 +701,85 @@ describe("desktop client service-record allocation", () => {
     await open({ client: after, initialStep: 2 });
     expect(ownerSelect("둘째 기록지")).toHaveValue("1");
     await waitFor(() => expect(screen.getByRole("combobox", { name: roles[0] })).toHaveTextContent("한겨울"));
+  });
+
+  it.each(["확인", "취소"])("handles %s before the first PATCH for a running service without records", async (action) => {
+    jest.useFakeTimers({ now: new Date("2026-08-10T12:00:00+09:00"), doNotFake: [...FAKE_DATE_ONLY] });
+    recordedSessions = [];
+    const onSuccess = jest.fn();
+    await open({ client: savedTwins, initialStep: 2, onSuccess });
+    await selectProvider(0, providers[4]);
+    select("둘째 기록지 담당자", "1");
+    next();
+    fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-08-04" } });
+    await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-08-18"));
+
+    const confirmsPeriod = action === "확인";
+    if (confirmsPeriod) select("종료일", "2026-08-19");
+    click("저장");
+    const title = confirmsPeriod ? "서비스 기간 확인" : "서비스 시작 후 변경";
+    const confirmation = await screen.findByRole("dialog", { name: title });
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmation).getByRole("button", { name: action }));
+
+    if (confirmsPeriod) {
+      await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+      expect(patch).toHaveBeenCalledTimes(1);
+      expect(patch).toHaveBeenCalledWith("/clients/523", expect.objectContaining({
+        startDate: "2026-08-04", endDate: "2026-08-19", allowBusinessDayMismatch: true,
+        startDateChangeMode: "CONFIRM_STARTED", expectedAllocationVersion: "fixture-version-1",
+      }));
+    } else {
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: title })).not.toBeInTheDocument());
+      expect(patch).not.toHaveBeenCalled();
+      expect(onSuccess).not.toHaveBeenCalled();
+    }
+    expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
+  });
+
+  it("skips 서비스 시작 후 변경 once the service has ended and asks only the records question", async () => {
+    jest.useFakeTimers({ now: new Date("2026-08-20T12:00:00+09:00"), doNotFake: [...FAKE_DATE_ONLY] });
+    const before = (await api.get<Client>("/clients/523")).data;
+    const onSuccess = jest.fn();
+    await open({ client: before, initialStep: 2, onSuccess });
+    await selectProvider(0, providers[4]);
+    select("둘째 기록지 담당자", "1");
+    next();
+    fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-08-04" } });
+    await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-08-18"));
+    click("저장");
+    const records = await screen.findByRole("dialog", { name: "제공기록지 회차 처리" });
+    expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
+    expect(within(records).getByRole("button", { name: "처음부터 시작" })).toBeEnabled();
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.click(within(records).getByRole("button", { name: "모두 옮기기" }));
+    await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(patch.mock.calls[0][1]).toMatchObject({ startDate: "2026-08-04", startDateChangeMode: "MOVE" });
+  });
+
+  it("asks the records question with only 모두 옮기기 for a finalized case before the one PATCH", async () => {
+    const before = (await api.get<Client>("/clients/523")).data;
+    const onSuccess = jest.fn();
+    await open({ client: { ...before, serviceRecordFinalized: true }, initialStep: 2, onSuccess });
+    await selectProvider(0, providers[4]);
+    select("둘째 기록지 담당자", "1");
+    next();
+    fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-08-04" } });
+    await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-08-18"));
+    click("저장");
+    const records = await screen.findByRole("dialog", { name: "제공기록지 회차 처리" });
+    expect(within(records).getByText(
+      "이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?",
+      { selector: "p:not(.sr-only)" },
+    )).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
+    expect(within(records).getByRole("button", { name: "처음부터 시작" })).toBeDisabled();
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.click(within(records).getByRole("button", { name: "모두 옮기기" }));
+    await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(patch.mock.calls[0][1]).toMatchObject({ startDate: "2026-08-04", startDateChangeMode: "MOVE" });
   });
 
   it("retains explicit choices until valid and maps field errors to the correct submitted row and step", async () => {
@@ -565,7 +838,7 @@ describe("desktop client service-record allocation", () => {
 
     select("첫째 기록지 담당자", "0");
     expect(firstOwner).not.toBeInTheDocument();
-    expect(screen.getByText("주 제공인력 · 김봄", { selector: "span" })).toBeVisible();
+    expect(ownerInput("첫째 기록지")).toHaveValue("주 제공인력 · 김봄");
     next();
     click("저장");
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
@@ -667,7 +940,7 @@ describe("desktop client service-record allocation", () => {
       expect(within(field).queryByRole("button", { name: "제공인력 선택 해제" })).not.toBeInTheDocument();
     }
     const owners = screen.getByRole("heading", { name: "서비스 제공기록지 담당" }).closest("section")!;
-    expect(within(owners).getAllByText("미배정")).toHaveLength(babies.length);
+    expect(within(owners).getAllByDisplayValue("미배정")).toHaveLength(babies.length);
     expect(within(owners).queryByRole("button", { name: "담당 변경" })).not.toBeInTheDocument();
     next();
     click("저장");
@@ -703,7 +976,7 @@ describe("desktop client service-record allocation", () => {
     expect(secondary).toBeDisabled();
     expect(secondary).toHaveValue(providers[1].name);
     for (const label of roles.slice(2)) {
-      expect(screen.getByRole("textbox", { name: label })).toHaveValue("");
+      expect(screen.queryByText(label, { exact: true })).not.toBeInTheDocument();
     }
   });
 
@@ -1252,10 +1525,9 @@ describe("desktop client service-record allocation", () => {
     expect(fetusSelect()).toHaveValue("SINGLETON");
     next();
     expectInactiveSlots(1);
-    const owners = screen.getByRole("heading", { name: "서비스 제공기록지 담당" }).closest("section")!;
-    expect(within(owners).getByText("미배정")).toBeVisible();
+    expect(ownerInput("아기 기록지")).toHaveValue("미배정");
     await selectProvider(0, providers[0]);
-    expect(within(owners).getByText("주 제공인력 · 김봄")).toBeVisible();
+    expect(ownerInput("아기 기록지")).toHaveValue("주 제공인력 · 김봄");
     next();
     click("생성");
     await waitFor(() => expect(post).toHaveBeenCalledWith("/clients", expect.objectContaining({
@@ -1283,7 +1555,7 @@ describe("desktop client service-record allocation", () => {
     next();
     const owners = screen.getByRole("heading", { name: "서비스 제공기록지 담당" }).closest("section")!;
     await selectProvider(0, providers[0]);
-    expect(within(owners).getAllByText("주 제공인력 · 김봄")).toHaveLength(count);
+    expect(within(owners).getAllByDisplayValue("주 제공인력 · 김봄")).toHaveLength(count);
     next();
     await waitFor(() => expect(screen.getByRole("button", { name: "생성" })).toBeEnabled());
     click("생성");

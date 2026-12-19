@@ -8,9 +8,11 @@ import { useClientDialogStore } from "@/stores/client-dialog-store";
 
 import { ClientFormDialog } from "../ClientFormDialog";
 
+jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useClients", () => ({
     useCreateClient: jest.fn(),
     useUpdateClient: jest.fn(),
+    useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
 }));
 
 jest.mock("@/hooks/useVoucherData", () => ({

@@ -1,4 +1,5 @@
 import type { FetalType, ProviderSlot } from "@babyjamjam/shared/client/baby-record-allocation";
+import { CLIENT_END_DATE_CHANGE_DECISION_KINDS, type ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
 import { START_DATE_CHANGE_MODES, type StartDateChangeMode } from "@babyjamjam/shared/types/start-date-change";
 import { Allow, ValidateNested, ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, Min, ValidateIf } from "class-validator";
 import { Transform, Type } from "class-transformer";
@@ -220,12 +221,31 @@ class LegacyRecordBindingDto {
     babyOrdinal!: number;
 }
 
+export class ClientEndDateChangeDecisionDto implements ClientEndDateChangeDecision {
+    @IsIn(CLIENT_END_DATE_CHANGE_DECISION_KINDS)
+    kind!: ClientEndDateChangeDecision["kind"];
+
+    @IsString()
+    @Matches(/^[0-9a-f]{64}$/)
+    decisionKey!: string;
+}
+
 export class UpdateClientDto extends ClientAllocationDto {
+    @IsOptional()
+    @IsBoolean()
+    confirmTermination?: boolean;
+
     @ValidateIf((_, value) => value !== undefined)
     @IsObject()
     @ValidateNested()
     @Type(() => LegacyRecordBindingDto)
     legacyRecordBinding?: LegacyRecordBindingDto;
+
+    @ValidateIf((_, value) => value !== undefined)
+    @IsObject()
+    @ValidateNested()
+    @Type(() => ClientEndDateChangeDecisionDto)
+    endDateChange?: ClientEndDateChangeDecisionDto;
 
     @Allow()
     expectedAllocationVersion?: string;
@@ -354,10 +374,25 @@ export class UpdateClientDto extends ClientAllocationDto {
     expectedEndDate?: string | null;
 }
 
+export class ClientEndDateChangePreviewDto {
+    @IsString()
+    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "endDate must be formatted as YYYY-MM-DD" })
+    endDate!: string;
+
+    @IsOptional()
+    @IsDateString()
+    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "expectedEndDate must be formatted as YYYY-MM-DD" })
+    expectedEndDate?: string | null;
+}
+
 /**
  * DTO for terminating a client's service
  */
 export class TerminateServiceDto {
+    @IsOptional()
+    @IsBoolean()
+    confirmTermination?: boolean;
+
     @IsOptional()
     @IsString()
     reason?: string;

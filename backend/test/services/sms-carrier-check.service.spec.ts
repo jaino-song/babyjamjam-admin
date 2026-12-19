@@ -20,6 +20,7 @@ describe("SmsCarrierCheckService", () => {
     const okResult = (rows: Array<{ receiver: string; smsState: string }>) => ({
         resultCode: 1,
         message: "success",
+        complete: true,
         rows: rows.map((row) => ({ mdid: null, sendDate: "2026-10-14 09:00:00", ...row })),
     });
 
@@ -101,7 +102,7 @@ describe("SmsCarrierCheckService", () => {
             expectedMid: "mid-1",
             state: "delivered",
             results: [
-                { receiver: "01012345678", smsState: "발송완료", sendDate: "2026-10-14 09:00:00", verdict: "success" },
+                { receiver: "01012345678", smsState: "발송완료", sendDate: "2026-10-14 09:00:00", verdict: "success", exclusive: true },
             ],
             checkedAt: expect.any(Date),
             failureMessage: null,
@@ -123,6 +124,37 @@ describe("SmsCarrierCheckService", () => {
             state: "failed",
             failureMessage: "통신사 전달 실패: 1234 가입자없음",
         }));
+    });
+
+    it.each([
+        { label: "complete", completeness: { complete: true }, exclusive: true },
+        { label: "incomplete", completeness: { complete: false }, exclusive: false },
+        { label: "missing completeness", completeness: {}, exclusive: false },
+    ])("saves the same failure without postponing for a lookup marked $label", async ({ completeness, exclusive }) => {
+        logRepository.findCarrierChecksDueSystemScope.mockResolvedValue([createLog(2, "01012341234")]);
+        logRepository.saveCarrierCheckResult.mockResolvedValue("saved_status_failed");
+        port.getSmsDeliveryDetails!.mockResolvedValue({
+            resultCode: 1,
+            message: "success",
+            rows: [{ mdid: null, receiver: "01012341234", sendDate: "2026-10-14 09:00:00", smsState: "가입자없음" }],
+            ...completeness,
+        });
+
+        await service.checkDueCarrierResults();
+
+        expect(port.getSmsDeliveryDetails).toHaveBeenCalledTimes(1);
+        expect(logRepository.saveCarrierCheckResult).toHaveBeenCalledTimes(1);
+        expect(logRepository.saveCarrierCheckResult).toHaveBeenCalledWith({
+            id: 2,
+            expectedMid: "mid-2",
+            state: "failed",
+            results: [
+                { receiver: "01012341234", smsState: "가입자없음", sendDate: "2026-10-14 09:00:00", verdict: "failure", exclusive },
+            ],
+            checkedAt: expect.any(Date),
+            failureMessage: "통신사 전달 실패: 1234 가입자없음",
+        });
+        expect(logRepository.postponeCarrierCheck).not.toHaveBeenCalled();
     });
 
     it("saves unconfirmed when the lookup returns no rows", async () => {

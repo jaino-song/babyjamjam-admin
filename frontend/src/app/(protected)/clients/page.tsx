@@ -44,8 +44,8 @@ import type { Client } from "@/lib/client/types";
 import { canEditServiceRecordSchedule, type ClientListTab } from "@/features/clients/types";
 import {
     getClientBadgeAvatarClassName,
+    getClientAvatarBadge,
     getClientBadges,
-    getPrimaryClientBadge,
     prioritizeClientBadges,
 } from "@/lib/client/badges";
 import {
@@ -58,7 +58,10 @@ import { canCreateNewContractDocument } from "@/components/app/contracts/Contrac
 import { ServiceRecordMissingStatMini } from "@/components/app/clients/ServiceRecordMissingStatMini";
 import { ClientDetailPanel, type ClientDetailTabKey } from "@/components/app/clients/ClientDetailPanel";
 import { getClientDisplayLabel } from "@/components/app/clients/client-display";
+import { SERVICE_RECORD_OVERDUE_LABEL } from "@/components/app/clients/service-record-overdue";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
+import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
+import { WarningTriangleIcon } from "@/components/app/ui/warning-triangle-icon";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
 import { AutomationStatusNotice } from "@/components/app/ui/automation-status-notice";
@@ -80,7 +83,7 @@ import {
     ListPanel,
     DetailPanel,
     InfoCard,
-    StatusBadge,
+    ClientListStatus,
     AnimatedSlotList,
     AnimatedSlotListItemContent,
     HeaderActionButton,
@@ -489,7 +492,7 @@ export default function ClientsPage() {
         applyClientSelection(client);
     };
 
-    const handleEdit = async (client: Client, surface: "panel" | "dialog") => {
+    const handleEdit = async (client: Client) => {
         const read = {};
         pendingEditReadRef.current = read;
         const result = await refetchClientFromParam();
@@ -500,7 +503,7 @@ export default function ClientsPage() {
             return;
         }
         setEditingClient(result.data);
-        setFormDialogOpen(surface === "dialog");
+        setFormDialogOpen(true);
         setClientFormActiveStep(0);
     };
 
@@ -730,7 +733,7 @@ export default function ClientsPage() {
         }
     };
 
-    const isDirectoryUnavailable = !directory.isBranchContextReady;
+    const isDirectoryUnavailable = directory.isBranchContextUnavailable;
     const isDirectoryInitialError = isSearchSettled && directory.isInitialError;
     const isDirectoryRefreshError = isSearchSettled && directory.hasStaleData;
     // The matched count only: "89명" for the whole branch, "검색 결과 8명" while a search is applied.
@@ -893,18 +896,16 @@ export default function ClientsPage() {
 	                                                </>
 	                                            );
 	                                        }
-
 	                                        if (!client) return null;
 	                                        const clientBadges = getClientBadges(client);
 	                                        const sortedClientBadges = prioritizeClientBadges(clientBadges);
-	                                        const primaryClientBadge = getPrimaryClientBadge(clientBadges);
-                                            const [firstClientBadge, ...remainingClientBadges] = sortedClientBadges;
+	                                        const avatarClientBadge = getClientAvatarBadge(clientBadges);
 
 	                                        return (
 	                                            <AnimatedSlotListItemContent
 	                                                data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item"
 	                                                icon={Users}
-	                                                iconContainerClassName={getClientBadgeAvatarClassName(primaryClientBadge)}
+	                                                iconContainerClassName={getClientBadgeAvatarClassName(avatarClientBadge)}
 	                                                title={client.name}
 	                                                subtitle={
 	                                                    <>
@@ -916,25 +917,19 @@ export default function ClientsPage() {
 	                                                        ) : null}
 	                                                    </>
 	                                                }
-                                                    status={firstClientBadge ? (
-                                                        <div className="flex items-center gap-[calc(4px*var(--glint-ui-scale,1))]">
-                                                            <StatusBadge
-                                                                status={firstClientBadge.status}
-                                                                label={
-                                                                    firstClientBadge.label
-                                                                        ? getClientDisplayLabel(firstClientBadge.label)
-                                                                        : undefined
-                                                                }
-                                                            />
-                                                            {remainingClientBadges.length > 0 ? (
-                                                                <span
-                                                                    data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status-more"
-                                                                    className="shrink-0 text-[calc(10.4px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
-                                                                >
-                                                                    +{remainingClientBadges.length}
-                                                                </span>
-                                                            ) : null}
-                                                        </div>
+                                                    status={client.servicePeriodMismatch === true ? (
+                                                        <PeriodMismatchIndicator data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status_period-mismatch-warning" />
+                                                    ) : client.serviceRecordOverdue === true ? (
+                                                        <WarningTriangleIcon
+                                                            data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status_record-overdue-warning"
+                                                            label={SERVICE_RECORD_OVERDUE_LABEL}
+                                                        />
+                                                    ) : sortedClientBadges.length > 0 ? (
+                                                        <ClientListStatus
+                                                            data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status_badges"
+                                                            badges={sortedClientBadges}
+                                                            formatLabel={getClientDisplayLabel}
+                                                        />
                                                     ) : undefined}
 			                                            />
 	                                        );
@@ -1027,7 +1022,7 @@ export default function ClientsPage() {
                                         </Button>
                                     </DropdownMenuTrigger>
                                     <DropdownMenuContent align="end" className="min-w-[140px]">
-                                        <DropdownMenuItem onClick={() => void handleEdit(activeSelectedClient, "panel")} className="gap-2">
+                                        <DropdownMenuItem onClick={() => void handleEdit(activeSelectedClient)} className="gap-2">
                                             <Pencil className="w-4 h-4" />
                                             {t(locale, "common.edit")}
                                         </DropdownMenuItem>
@@ -1125,7 +1120,7 @@ export default function ClientsPage() {
                     open={detailModalOpen}
                     onClose={handleDetailModalClose}
                     client={activeSelectedClient}
-                    onEdit={(client) => void handleEdit(client, "dialog")}
+                    onEdit={(client) => void handleEdit(client)}
                     onDelete={handleDeleteRequest}
                 />
 

@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createProblemDetails } from "@babyjamjam/shared/errors/problem-details";
+import type { ClientTerminationPreview } from "@babyjamjam/shared/types/service-record";
 
 import type { Client } from "@/lib/client/types";
 import { api } from "@/lib/api/client";
@@ -12,12 +13,21 @@ import NewClientPage from "./page";
 
 const mockCreateClient = jest.fn();
 const mockUpdateClient = jest.fn();
+const mockTerminateClient = jest.fn();
 const mockPush = jest.fn();
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
 const mockOutOfPocketPrices = [{ id: 1, duration: 15, fullPrice: "1" }];
 const mockEmptyPrices: never[] = [];
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("@/hooks/useBusinessDayCalendar");
 
 jest.mock("next/navigation", () => ({
@@ -33,6 +43,11 @@ jest.mock("@/hooks/useClients", () => ({
   useClient: () => ({ data: mockEditingClient }),
   useCreateClient: () => ({ isPending: false, mutateAsync: mockCreateClient }),
   useUpdateClient: () => ({ isPending: false, mutateAsync: mockUpdateClient }),
+  useTerminateClient: () => ({ mutateAsync: mockTerminateClient, isPending: false, refreshAfterStale: jest.fn() }),
+}));
+
+jest.mock("@/features/clients/api/clients.api", () => ({
+  clientsApi: { previewTermination: jest.fn(async () => ({ data: estimate })), previewEndDateChange: jest.fn() },
 }));
 
 jest.mock("@/hooks/useEmployees", () => ({
@@ -84,6 +99,20 @@ jest.mock("@/lib/eformsign/client-prefill", () => ({
 
 const HELPER = "대기·진행·완료는 고객 상세의 [예약 확정]으로 바뀝니다.";
 const REFUSAL = "이 상태로는 저장할 수 없습니다. 예약 상태는 [예약 확정]으로만 바꿀 수 있습니다.";
+const estimate: Extract<ClientTerminationPreview, { state: "estimate" }> = {
+  state: "estimate",
+  terminatedOn: "2026-11-10",
+  recordWindowClosesAt: "2026-11-10T14:59:59Z",
+  endDate: { before: "2026-11-13", estimate: "2026-11-10", basis: "SETTLE" },
+  sessionCount: { before: 10, estimate: 7 },
+  sessionCut: {
+    duration: { before: 10, after: 7 },
+    fullPrice: { before: "900000", after: "630000" },
+    grant: { before: "400000", after: "280000" },
+    actualPrice: { before: "500000", after: "350000" },
+  },
+  cases: [],
+};
 
 const initialForm = {
   name: "등록 고객",
@@ -245,8 +274,8 @@ describe("mobile client wizard 계약 상태 select (rule 고객-04)", () => {
   });
 
   describe("a server refusal at /serviceStatus", () => {
-    it("shows the authored sentence on the field and in the summary, not the server's text", async () => {
-      mockUpdateClient.mockRejectedValueOnce({
+    it("shows the authored field and summary messages when confirmed 중단 is refused", async () => {
+      mockTerminateClient.mockRejectedValueOnce({
         response: {
           status: 400,
           data: createProblemDetails({
@@ -263,8 +292,14 @@ describe("mobile client wizard 계약 상태 select (rule 고객-04)", () => {
       fireEvent.change(statusSelect(), { target: { value: "terminated" } });
 
       clickSubmit();
+      const confirmation = await screen.findByRole("dialog", { name: "서비스를 중단할까요?" });
+      const confirm = within(confirmation).getByRole("button", { name: "중단하기" });
+      await waitFor(() => expect(confirm).toBeEnabled());
+      fireEvent.click(confirm);
 
       const alert = await screen.findByRole("alert");
+      expect(mockTerminateClient).toHaveBeenCalledWith(7);
+      expect(mockUpdateClient).not.toHaveBeenCalled();
       expect(alert).toHaveTextContent(`계약 상태: ${REFUSAL}`);
       expect(alert).not.toHaveTextContent("RAW SERVER STATUS TEXT");
       // Near the field: its message slot carries the sentence and the select points at it.

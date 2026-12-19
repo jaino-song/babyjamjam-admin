@@ -154,17 +154,16 @@
     },
     "frontend/src/app/(protected)/clients/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "136:10-136:33|pageLocalComponent"
+        "139:10-139:33|pageLocalComponent"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "1026:69-1026:97|visualTailwindInPage",
-        "823:39-827:30|visualTailwindInPage",
-        "885:198-885:360|visualTailwindInPage",
-        "886:78-886:180|visualTailwindInPage",
-        "889:78-889:174|visualTailwindInPage",
-        "890:78-890:213|visualTailwindInPage",
-        "892:74-892:182|visualTailwindInPage",
-        "932:79-932:166|visualTailwindInPage"
+        "1021:69-1021:97|visualTailwindInPage",
+        "826:39-830:30|visualTailwindInPage",
+        "888:198-888:360|visualTailwindInPage",
+        "889:78-889:180|visualTailwindInPage",
+        "892:78-892:174|visualTailwindInPage",
+        "893:78-893:213|visualTailwindInPage",
+        "895:74-895:182|visualTailwindInPage"
       ]
     },
     "frontend/src/app/(protected)/consultations/page.tsx": {
@@ -209,7 +208,7 @@
     },
     "frontend/src/app/(protected)/dashboard/page.tsx": {
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "312:47-312:75|visualTailwindInPage"
+        "260:47-260:75|visualTailwindInPage"
       ]
     },
     "frontend/src/app/(protected)/messages/page.tsx": {
@@ -771,14 +770,14 @@
     },
     "mobile/src/app/(shell)/clients/new/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "131:10-131:15|pageLocalComponent"
+        "197:10-197:15|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "1508:13-1514:14|rawUiElement",
-        "1520:13-1526:14|rawUiElement",
-        "1902:25-1914:26|rawUiElement",
-        "1999:15-2004:16|rawUiElement",
-        "2007:15-2014:16|rawUiElement"
+        "2099:13-2105:14|rawUiElement",
+        "2111:13-2117:14|rawUiElement",
+        "2615:25-2627:26|rawUiElement",
+        "2729:15-2734:16|rawUiElement",
+        "2737:15-2744:16|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/consultations/page.tsx": {
@@ -788,63 +787,56 @@
     },
     "mobile/src/app/(shell)/contracts/new/page.tsx": {
       "ui-architecture/no-raw-ui-in-pages": [
-        "1638:13-1644:14|rawUiElement",
-        "1648:13-1654:14|rawUiElement",
-        "1777:23-1794:25|rawUiElement",
-        "1801:23-1817:25|rawUiElement",
-        "1824:23-1839:25|rawUiElement",
-        "1846:23-1853:25|rawUiElement",
-        "1865:25-1874:26|rawUiElement",
-        "1910:23-1919:25|rawUiElement",
-        "1966:27-1975:29|rawUiElement",
-        "1992:27-1997:28|rawUiElement",
-        "2012:27-2018:28|rawUiElement",
-        "2040:25-2047:26|rawUiElement",
-        "2071:25-2079:27|rawUiElement",
-        "2090:25-2098:27|rawUiElement",
-        "2109:25-2117:27|rawUiElement",
-        "2146:23-2162:25|rawUiElement",
-        "2171:23-2191:25|rawUiElement",
-        "2206:23-2222:25|rawUiElement",
-        "2265:15-2271:16|rawUiElement",
-        "2274:15-2282:16|rawUiElement",
-        "2385:13-2391:14|rawUiElement"
+        "1647:13-1653:14|rawUiElement",
+        "1657:13-1663:14|rawUiElement",
+        "1786:23-1803:25|rawUiElement",
+        "1810:23-1826:25|rawUiElement",
+        "1833:23-1848:25|rawUiElement",
+        "1855:23-1862:25|rawUiElement",
+        "1874:25-1883:26|rawUiElement",
+        "1919:23-1928:25|rawUiElement",
+        "1975:27-1984:29|rawUiElement",
+        "2001:27-2006:28|rawUiElement",
+        "2021:27-2027:28|rawUiElement",
+        "2049:25-2056:26|rawUiElement",
+        "2080:25-2088:27|rawUiElement",
+        "2099:25-2107:27|rawUiElement",
+        "2118:25-2126:27|rawUiElement",
+        "2155:23-2171:25|rawUiElement",
+        "2180:23-2200:25|rawUiElement",
+        "2215:23-2231:25|rawUiElement",
+        "2274:15-2280:16|rawUiElement",
+        "2283:15-2291:16|rawUiElement",
+        "2394:13-2400:14|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/contracts/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "1403:10-1403:24|pageLocalComponent",
-        "1428:10-1428:31|pageLocalComponent",
-        "288:10-288:33|pageLocalComponent"
+        "1410:10-1410:24|pageLocalComponent",
+        "1435:10-1435:31|pageLocalComponent",
+        "295:10-295:33|pageLocalComponent"
       ],
       "ui-architecture/no-page-style-constants": [
-        "237:7-237:32|pageStyleConstant"
+        "244:7-244:32|pageStyleConstant"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "1862:13-1868:14|rawUiElement",
-        "3223:13-3233:15|rawUiElement",
-        "3240:15-3245:16|rawUiElement",
-        "3248:15-3255:16|rawUiElement"
+        "1869:13-1875:14|rawUiElement",
+        "3230:13-3240:15|rawUiElement"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "1663:27-1663:155|visualTailwindInPage",
-        "1673:25-1673:70|visualTailwindInPage",
-        "1681:27-1681:96|visualTailwindInPage",
-        "1689:27-1689:96|visualTailwindInPage",
-        "1701:27-1701:96|visualTailwindInPage",
-        "3214:24-3214:96|visualTailwindInPage",
-        "3215:26-3215:111|visualTailwindInPage",
-        "3216:27-3216:71|visualTailwindInPage",
-        "3217:26-3217:66|visualTailwindInPage",
-        "3220:30-3220:111|visualTailwindInPage",
-        "3226:25-3226:172|visualTailwindInPage",
-        "3235:30-3235:82|visualTailwindInPage",
-        "3242:27-3242:111|visualTailwindInPage",
-        "3250:27-3250:208|visualTailwindInPage",
-        "3277:24-3277:91|visualTailwindInPage",
-        "3278:26-3278:139|visualTailwindInPage",
-        "3285:25-3285:65|visualTailwindInPage",
-        "3293:23-3293:56|visualTailwindInPage"
+        "1670:27-1670:155|visualTailwindInPage",
+        "1680:25-1680:70|visualTailwindInPage",
+        "1688:27-1688:96|visualTailwindInPage",
+        "1696:27-1696:96|visualTailwindInPage",
+        "1708:27-1708:96|visualTailwindInPage",
+        "3221:24-3221:96|visualTailwindInPage",
+        "3227:30-3227:111|visualTailwindInPage",
+        "3233:25-3233:172|visualTailwindInPage",
+        "3242:30-3242:82|visualTailwindInPage",
+        "3288:24-3288:91|visualTailwindInPage",
+        "3289:26-3289:139|visualTailwindInPage",
+        "3296:25-3296:65|visualTailwindInPage",
+        "3304:23-3304:56|visualTailwindInPage"
       ]
     },
     "mobile/src/app/(shell)/dashboard/page.tsx": {
@@ -854,15 +846,15 @@
     },
     "mobile/src/app/(shell)/employees/new/page.tsx": {
       "ui-architecture/no-raw-ui-in-pages": [
-        "386:9-392:10|rawUiElement",
-        "398:9-404:10|rawUiElement",
-        "458:15-472:17|rawUiElement",
-        "490:15-507:17|rawUiElement",
-        "528:19-537:20|rawUiElement",
-        "581:19-595:20|rawUiElement",
-        "623:19-636:20|rawUiElement",
-        "659:11-664:12|rawUiElement",
-        "667:11-674:12|rawUiElement"
+        "389:9-395:10|rawUiElement",
+        "401:9-407:10|rawUiElement",
+        "461:15-475:17|rawUiElement",
+        "493:15-510:17|rawUiElement",
+        "531:19-540:20|rawUiElement",
+        "584:19-598:20|rawUiElement",
+        "626:19-639:20|rawUiElement",
+        "662:11-667:12|rawUiElement",
+        "670:11-677:12|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/logout/page.tsx": {
@@ -873,11 +865,11 @@
     },
     "mobile/src/app/(shell)/messages/new/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "907:10-907:24|pageLocalComponent"
+        "915:10-915:24|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "2355:27-2361:28|rawUiElement",
-        "2638:23-2643:24|rawUiElement"
+        "2359:27-2365:28|rawUiElement",
+        "2642:23-2647:24|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/messages/system-templates/[templateKey]/page.tsx": {

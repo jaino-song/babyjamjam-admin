@@ -34,6 +34,7 @@ export function getClientDateAutomationIntentDedupeKey(branchId: string, clientI
 export interface ClientDateAutomationScope {
     startDate: boolean;
     endDate: boolean;
+    recordCompletion?: true;
     scheduleIds: number[];
 }
 

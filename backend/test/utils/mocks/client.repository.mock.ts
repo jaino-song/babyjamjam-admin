@@ -7,11 +7,13 @@ import {
     ClientWithInitialSchedule,
     ClientListSummary,
     ClientListTab,
+    type DashboardDueCandidate,
+    getClientCalendarDayRange,
     getEffectiveClientServiceStatus,
     getClientListDateRanges,
     IClientRepository,
     InitialClientSchedule,
-    PaginatedResult,
+    type ClientListPage,
 } from "domain/repositories/client.repository.interface";
 import { KR_BUILTIN_CALENDAR, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import type { Prisma } from "@prisma/client";
@@ -87,13 +89,34 @@ export class MockClientRepository implements IClientRepository {
         return Array.from(this.clients.values());
     }
 
+    async findByIds(branchid: string, ids: number[]): Promise<ClientEntity[]> {
+        return Array.from(this.clients.values()).filter((client) =>
+            client.branchId === branchid && ids.includes(client.id),
+        );
+    }
+
+    async findDashboardDueCandidates(branchid: string, now: Date): Promise<DashboardDueCandidate[]> {
+        const { dayStart } = getClientCalendarDayRange(now);
+        return Array.from(this.clients.values())
+            .filter((client) => client.branchId === branchid
+                && ((client.startDate !== null && client.startDate >= dayStart)
+                    || (client.endDate !== null && client.endDate >= dayStart)))
+            .map(({
+                id, startDate, endDate, serviceStatus, bookingConfirmedAt,
+                allowSaturdayService, allowSundayService, allowHolidayService,
+            }) => ({
+                id, startDate, endDate, serviceStatus, bookingConfirmedAt,
+                allowSaturdayService, allowSundayService, allowHolidayService,
+            }));
+    }
+
     async findAllPaginated(
         branchid: string,
         page: number,
         limit: number,
         search?: string,
         tab: ClientListTab = "all",
-    ): Promise<PaginatedResult<ClientEntity>> {
+    ): Promise<ClientListPage> {
         let data = Array.from(this.clients.values()).filter(client => client.branchId === branchid);
 
         // 검색 필터 적용
@@ -128,6 +151,7 @@ export class MockClientRepository implements IClientRepository {
             page,
             limit,
             totalPages,
+            recordCompletion: new Map(),
         };
     }
 
@@ -213,6 +237,15 @@ export class MockClientRepository implements IClientRepository {
             client.birthDate,
             client.phoneNormalized,
             client.bookingConfirmedAt,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            client.originalDuration,
+            client.originalFullPrice,
+            client.originalGrant,
+            client.originalActualPrice,
         );
         this.clients.set(id, newClient);
         return newClient;

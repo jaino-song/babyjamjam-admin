@@ -4,6 +4,14 @@ import { validate } from "class-validator";
 import { ClientController } from "interface/controllers/client.controller";
 import { CreateClientDto, UpdateClientDto } from "interface/dto/client.dto";
 import { ServiceRecordStartDateChangeService } from "application/services/service-record-start-date-change.service";
+import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
+import { ServiceRecordEndDateChangeService } from "application/services/service-record-end-date-change.service";
+import type { ClientEndDateChangeFacts, IServiceRecordEditRepository, ServiceRecordEditSource } from "domain/repositories/service-record-edit.repository.interface";
+import {
+    CLIENT_LIVE_SCHEDULE_ORDER,
+    clientLiveScheduleWhere,
+} from "application/policies/employee-schedule-invariants.policy";
+import { codeOnlyProblemBody } from "application/utils/problem-bodies";
 // These business regressions model the explicit legacy/no-authority dependency.
 // Real authority SQL and paired writer denials run in eformsign-contract-authority-writers.spec.ts.
 jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
@@ -13,13 +21,21 @@ jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
     assertNoUnresolvedAuthorityForDocuments: jest.fn().mockResolvedValue(undefined),
 }));
 
-import { BadRequestException, ConflictException, Logger, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, InternalServerErrorException, Logger, NotFoundException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type { Request, Response } from "express";
 import { normalizeApiError, PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
 import { mapHttpProblem, sendProblemResponse } from "../../infrastructure/filters/problem-response";
 
 import { ClientService } from "../../application/services/client.service";
+import { clientAgentTargetVersion } from "application/usecases/client/client-agent-target";
+import { ClientTargetVersionMismatchError } from "application/usecases/client/update-client.usecase";
+import { SERVICE_END_NOTICE_RULE_ID } from "domain/constants/service-end-notice-message";
+import {
+    CLIENT_TERMINATION_REQUESTED_ACTION,
+    CLIENT_TERMINATION_SKIPPED_ACTION,
+} from "infrastructure/database/utils/client-termination-latch";
+import { CONTRACT_INFO_FIELDS, ClientNoteService } from "../../application/services/client-note.service";
 import { ServiceRecordLifecycleService } from "../../application/services/service-record-lifecycle.service";
 import {
     CreateClientUsecase,
@@ -41,6 +57,7 @@ import type { Prisma } from "@prisma/client";
 import { PrismaService } from "../../infrastructure/database/prisma.service";
 import { createKrBusinessDayCalendar, KOREAN_HOLIDAY_CALENDAR, KR_BUILTIN_CALENDAR } from "../../domain/utils/business-days";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
+import { cutNonVoucher, cutVoucher, neverCut } from "../utils/session-cut-fixture";
 import { findManyFrom, matchesWhere } from "../utils/prisma-where-evaluator";
 import { SbClientRepository } from "infrastructure/database/repositories/sb.client.repository";
 import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
@@ -136,6 +153,7 @@ describe("ClientService", () => {
                 ),
             },
             client: {
+                findFirst: jest.fn(),
                 count: jest.fn().mockResolvedValue(0),
                 update: jest.fn(),
                 updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -149,10 +167,11 @@ describe("ClientService", () => {
                 updateMany: jest.fn().mockResolvedValue({ count: 0 }),
             },
             service_record_case: {
+                findFirst: jest.fn(),
                 findMany: jest.fn().mockResolvedValue([]),
                 update: jest.fn(),
             },
-            service_record_day: { updateMany: jest.fn() },
+            service_record_day: { findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn() },
             area: {
                 findFirst: jest.fn().mockResolvedValue({ id: "incheon" }),
             },
@@ -223,6 +242,7 @@ describe("ClientService", () => {
     const createMockServiceRecordLifecycleService = () => ({
         validatePeriodChange: jest.fn().mockResolvedValue(undefined),
         ensureAllForClient: jest.fn().mockResolvedValue([]),
+        syncFinalizedPeriods: jest.fn().mockResolvedValue(undefined),
         recompute: jest.fn().mockResolvedValue(undefined),
         resolveCalendarBeforeTransaction: jest.fn().mockResolvedValue(undefined),
         markTerminated: jest.fn().mockResolvedValue(undefined),
@@ -252,6 +272,8 @@ describe("ClientService", () => {
         findByIdForUpdate: jest.fn(),
         findAll: jest.fn(),
         findAllPaginated: jest.fn(),
+        findByIds: jest.fn(),
+        findDashboardDueCandidates: jest.fn(),
         getListSummary: jest.fn(),
         create: jest.fn(),
         createWithInitialSchedule: jest.fn(),
@@ -422,7 +444,10 @@ describe("ClientService", () => {
     const createServiceWith = (options: {
         branchLock?: { runExclusive: jest.Mock };
         startDateChange?: { applyInTransaction: jest.Mock };
-    } = {}) => new ClientService(
+        clientNoteService?: ClientNoteService;
+        agentAutomationRecordStore?: Pick<AgentAutomationRecordStoreService, "appendScheduleWriteFence">;
+        previewTermination?: jest.Mock;
+    } = {}, endDateChange?: ServiceRecordEndDateChangeService | { resolveInTransaction: jest.Mock; applyTrimInTransaction?: jest.Mock }) => new ClientService(
         createClientUsecase as unknown as CreateClientUsecase,
         findClientByIdUsecase as unknown as FindClientByIdUsecase,
         listClientsUsecase as unknown as ListClientsUsecase,
@@ -440,10 +465,50 @@ describe("ClientService", () => {
         configService as unknown as ConfigService,
         linkMirroredDocumentByPhoneUsecase as unknown as LinkMirroredEformsignDocByPhoneUsecase,
         undefined,
-        undefined,
+        options.agentAutomationRecordStore as AgentAutomationRecordStoreService | undefined,
         options.branchLock as never,
         options.startDateChange as unknown as ServiceRecordStartDateChangeService,
+        options.clientNoteService,
+        undefined,
+        endDateChange as unknown as ServiceRecordEndDateChangeService,
+        options.previewTermination
+            ? { previewTermination: options.previewTermination } as unknown as ClientEndDateChangeService
+            : undefined,
     );
+
+    const arrangeTermination = (before = createClientEntity()) => {
+        let stored = before;
+        const audit = {
+            create: jest.fn(async ({ data }) => ({ ...data, id: "request-1" })),
+            findFirst: jest.fn(),
+        };
+        const jobs = { findMany: jest.fn().mockResolvedValue([]), updateManyAndReturn: jest.fn().mockResolvedValue([]) };
+        const babies = { findMany: jest.fn().mockResolvedValue([]) };
+        const owners = { findFirst: jest.fn().mockResolvedValue(null), updateMany: jest.fn() };
+        const tokens = {
+            updateMany: jest.fn(),
+            findMany: jest.fn().mockResolvedValue([]),
+        };
+        const tx = Object.assign(prismaService, {
+            admin_audit_event: audit,
+            message_trigger_job: jobs,
+            client_baby: babies,
+            service_record_baby_assignment: owners,
+            service_record_token: tokens,
+        });
+        const db = tx as unknown as Prisma.TransactionClient;
+        findClientByIdUsecase.execute.mockImplementation(async () => stored);
+        clientRepository.findByIdForUpdate.mockImplementation(async () => stored);
+        prismaService.client.findFirst.mockImplementation(async () => stored);
+        prismaService.client.updateMany.mockImplementation(async ({ data }) => {
+            const definedData = Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined));
+            stored = Object.assign(createClientEntity(), stored, definedData);
+            return { count: 1 };
+        });
+        prismaService.employee_schedule.findFirst.mockResolvedValue(null);
+        prismaService.employee_schedule.updateMany.mockResolvedValue({ count: 0 });
+        return { db, audit, jobs, babies, owners, tokens, storedClient: () => stored };
+    };
 
     // ============================================
     // checkPhoneExists
@@ -519,12 +584,26 @@ describe("ClientService", () => {
                 expect(confirmBooking).not.toHaveBeenCalled();
             });
 
-            it.each(["pre_booking", "terminated", undefined])("does not confirm a %s client", async (serviceStatus) => {
+            it.each(["pre_booking", undefined])("does not confirm a %s client", async (serviceStatus) => {
                 createClientUsecase.execute.mockResolvedValue(createClientEntity());
 
                 await service.create(branchId, { ...baseParams, serviceStatus });
 
                 expect(confirmationWritten()).toBeNull();
+            });
+
+            it("W5 refuses a terminated create before reusing a duplicate phone", async () => {
+                clientRepository.findByPhone.mockResolvedValue(createClientEntity());
+
+                await expect(service.create(branchId, {
+                    ...baseParams, serviceStatus: "terminated", reuseExistingClient: true, smsAutomationEnabled: false,
+                })).rejects.toMatchObject({
+                    response: { code: "CLIENT_SERVICE_STATUS_INVALID", reason: "terminated_on_create" },
+                });
+                expect(clientRepository.findByPhone).not.toHaveBeenCalled();
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                expect(prismaService.$transaction).not.toHaveBeenCalled();
+                expect(createClientUsecase.execute).not.toHaveBeenCalled();
             });
 
             it("does not confirm a contract auto-registration that sends waiting", async () => {
@@ -774,7 +853,10 @@ describe("ClientService", () => {
                 }), prismaService);
                 expect(w.startChange.applyInTransaction).toHaveBeenCalledWith(prismaService, {
                     branchId, clientId: 1, decision: w.decision, newStartDate: new Date("2026-12-21T00:00:00Z"),
-                    actorUserId: "actor-id", calendar: expect.anything(),
+                    datePolicy: "slide", actorUserId: "actor-id", calendar: expect.anything(),
+                    previousServiceDays: {
+                        allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
+                    },
                 });
                 expect(prismaService.client.updateMany.mock.invocationCallOrder[0])
                     .toBeLessThan(w.startChange.applyInTransaction.mock.invocationCallOrder[0]!);
@@ -823,7 +905,7 @@ describe("ClientService", () => {
                 await w.withStartChange.update(branchId, 1, w.patch);
                 if (syncedN !== 10) {
                     expect(updateCase).toHaveBeenCalledWith({ where: { id: "case-1", branchId }, data: { requiredSessionCount: 10 } });
-                    expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything());
+                    expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
                 } else {
                     expect(updateCase).not.toHaveBeenCalled();
                     expect(recompute).not.toHaveBeenCalled();
@@ -860,8 +942,8 @@ describe("ClientService", () => {
                 expect(updateCase).toHaveBeenCalledWith({ where: { id: "case-2", branchId }, data: { requiredSessionCount: 12 } });
                 const { recompute } = serviceRecordLifecycleService;
                 expect(recompute).toHaveBeenCalledTimes(2);
-                expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything());
-                expect(recompute).toHaveBeenCalledWith("case-2", prismaService, expect.anything());
+                expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
+                expect(recompute).toHaveBeenCalledWith("case-2", prismaService, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
             });
 
             it("propagates archive/apply failure and never runs lifecycle synchronization afterward", async () => {
@@ -2949,7 +3031,9 @@ describe("ClientService", () => {
                 expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
                 expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
                 expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledTimes(1);
-                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(1, prismaService, expect.anything());
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
+                    1, prismaService, expect.anything(), undefined, expect.any(Function), { deferSessionCut: true },
+                );
                 expect(callOrder(prismaService.client.updateMany))
                     .toBeLessThan(callOrder(serviceRecordLifecycleService.ensureAllForClient));
             });
@@ -3061,6 +3145,39 @@ describe("ClientService", () => {
         });
 
         describe("given existing client and no employee change", () => {
+            it.each([
+                { scenario: "an unchanged re-sent duration", stored: 10, supplied: 10, validated: undefined, written: 10 },
+                { scenario: "an explicitly changed duration", stored: 10, supplied: 12, validated: 12, written: 12 },
+                { scenario: "an explicitly supplied first duration", stored: null, supplied: 12, validated: 12, written: 12 },
+                { scenario: "an omitted duration derived for the client row", stored: null, supplied: undefined, validated: undefined, written: 15 },
+            ])("validates and writes the correct durations for $scenario", async ({ stored, supplied, validated, written }) => {
+                const client = createClientEntity();
+                client.startDate = new Date("2026-12-07");
+                client.duration = stored;
+                findClientByIdUsecase.execute.mockResolvedValue(client);
+
+                await service.update(branchId, client.id, { endDate: "2026-12-28", duration: supplied });
+
+                expect(serviceRecordLifecycleService.validatePeriodChange).toHaveBeenCalledWith(expect.objectContaining({
+                    clientId: client.id, endDate: new Date("2026-12-28"), duration: validated,
+                }), prismaService);
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                    data: expect.objectContaining({ duration: written }),
+                }));
+            });
+
+            it("returns both service-record flags in the updated client", async () => {
+                const client = createClientEntity();
+                findClientByIdUsecase.execute.mockResolvedValue(client);
+                prismaService.service_record_case.findMany.mockResolvedValue([
+                    { clientId: client.id, status: "DOCUMENTS_CREATED" },
+                ]);
+
+                await expect(service.update(branchId, client.id, { address: "Somewhere" })).resolves.toMatchObject({
+                    id: client.id, serviceRecordFinalized: true, serviceRecordCompleted: true,
+                });
+            });
+
             it("runs the internal claim before client writes on the same transaction", async () => {
                 const existingClient = createClientEntity();
                 findClientByIdUsecase.execute.mockResolvedValue(existingClient);
@@ -3072,6 +3189,25 @@ describe("ClientService", () => {
                 expect(beforeWrite.mock.invocationCallOrder[0])
                     .toBeLessThan(prismaService.client.updateMany.mock.invocationCallOrder[0] ?? 0);
                 expect(prismaService.$transaction).toHaveBeenCalledTimes(1);
+            });
+
+            it("moves the finalized cases after a date edit, and leaves them alone otherwise", async () => {
+                const existingClient = createClientEntity();
+                findClientByIdUsecase.execute.mockResolvedValue(existingClient);
+
+                await service.update(branchId, existingClient.id, { address: "Somewhere" });
+                expect(serviceRecordLifecycleService.syncFinalizedPeriods).not.toHaveBeenCalled();
+
+                await service.update(branchId, existingClient.id, { endDate: "2024-05-30" });
+
+                expect(serviceRecordLifecycleService.syncFinalizedPeriods).toHaveBeenCalledTimes(1);
+                expect(serviceRecordLifecycleService.syncFinalizedPeriods).toHaveBeenCalledWith(
+                    existingClient.id, prismaService, branchId,
+                );
+                // Lifecycle sync skips finalized cases, so the finalized pass comes after it.
+                const syncOrder = serviceRecordLifecycleService.ensureAllForClient.mock.invocationCallOrder;
+                expect(syncOrder[syncOrder.length - 1]!)
+                    .toBeLessThan(serviceRecordLifecycleService.syncFinalizedPeriods.mock.invocationCallOrder[0]!);
             });
 
             it("does not write client state when the internal claim rejects", async () => {
@@ -3271,7 +3407,7 @@ describe("ClientService", () => {
                 expect((holidayCalendar.forBranch as jest.Mock).mock.invocationCallOrder[0]!)
                     .toBeLessThan((prismaService.$transaction as jest.Mock).mock.invocationCallOrder[0]!);
                 expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
-                    existingClient.id, expect.anything(), calendar,
+                    existingClient.id, expect.anything(), calendar, undefined, expect.any(Function), { deferSessionCut: true },
                 );
             });
 
@@ -4767,6 +4903,1175 @@ describe("ClientService", () => {
                 expect(prismaService.client.updateMany).toHaveBeenCalledTimes(1);
             });
         });
+
+        describe("required end-date decisions", () => {
+            const endDate = "2026-05-06";
+            const flagged = { endDate, requireEndDateDecision: true };
+            const required = { status: 409, response: { code: "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED" } };
+            const beforeStoredStart = { ...flagged, endDate: "2026-04-02" };
+            const invalidPeriod = {
+                status: 400,
+                response: {
+                    code: "CLIENT_SERVICE_PERIOD_INVALID",
+                    params: {},
+                    outcome: "NOT_APPLIED",
+                    recovery: { action: "NONE", retry: { mode: "NEVER" } },
+                    errors: [{
+                        pointer: "/endDate",
+                        code: "INVALID_VALUE",
+                        detail: "서비스 시작일은 종료일보다 늦을 수 없습니다.",
+                        location: "body",
+                    }],
+                    message: "서비스 시작일은 종료일보다 늦을 수 없습니다.",
+                },
+            };
+            let client: ClientEntity;
+            let lockedClient: Pick<ClientEntity, "startDate" | "endDate" | "duration"> & { branchId: string };
+            let requiresDecisionInTransaction: jest.Mock;
+            let resolveInTransaction: jest.Mock;
+            let withEndDateChange: ClientService;
+
+            beforeEach(() => {
+                client = createClientEntity();
+                client.startDate = new Date("2026-04-03");
+                client.endDate = new Date("2026-04-30");
+                client.duration = 20;
+                client.phone = null;
+                lockedClient = { ...client, branchId };
+                findClientByIdUsecase.execute.mockResolvedValue(client);
+                prismaService.client.findUnique.mockResolvedValue(lockedClient);
+                requiresDecisionInTransaction = jest.fn().mockResolvedValue(true);
+                resolveInTransaction = jest.fn().mockResolvedValue({
+                    kind: "EXTEND", startDate: null, startDateChangeDecision: null, sessionCounts: new Map(),
+                });
+                const endDateChange = { requiresDecisionInTransaction, resolveInTransaction };
+                withEndDateChange = createServiceWith({}, endDateChange);
+            });
+
+            const expectEndDateWrite = () => {
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                    where: { id: 1, branchId }, data: expect.objectContaining({ endDate: new Date(endDate) }),
+                });
+            };
+
+            it("refuses an end-date-only save without a decision when one is required", async () => {
+                await expect(withEndDateChange.update(branchId, 1, flagged)).rejects.toMatchObject(required);
+
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                expect(prismaService.client.update).not.toHaveBeenCalled();
+                expect(resolveInTransaction).not.toHaveBeenCalled();
+            });
+
+            it("answers 409 before the period check when the end precedes the stored start", async () => {
+                await expect(withEndDateChange.update(branchId, 1, beforeStoredStart)).rejects.toMatchObject(required);
+
+                expect(prismaService.$transaction).toHaveBeenCalledTimes(1);
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                expect(prismaService.client.update).not.toHaveBeenCalled();
+                expectNoDateWrites();
+            });
+
+            it("answers 409 before the duration check when the repeated duration no longer fits", async () => {
+                // Even rechecking against the stored period would fail for this contracted duration.
+                client.endDate = lockedClient.endDate = new Date("2026-04-08");
+                await expect(withEndDateChange.update(branchId, 1, {
+                    ...flagged, endDate: "2026-04-07", duration: 20,
+                })).rejects.toMatchObject(required);
+
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            });
+
+            it("throws the kept 400 when no decision is required", async () => {
+                requiresDecisionInTransaction.mockResolvedValue(false);
+                const beforeWrite = jest.fn();
+
+                await expect(withEndDateChange.update(branchId, 1, beforeStoredStart, beforeWrite))
+                    .rejects.toMatchObject(invalidPeriod);
+
+                expect(requiresDecisionInTransaction).toHaveBeenCalledTimes(1);
+                expect(beforeWrite).not.toHaveBeenCalled();
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            });
+
+            it("throws the kept 400 even when the locked row would make the period valid", async () => {
+                lockedClient.startDate = new Date("2026-03-30");
+                requiresDecisionInTransaction.mockResolvedValue(false);
+
+                await expect(withEndDateChange.update(branchId, 1, beforeStoredStart)).rejects.toMatchObject(invalidPeriod);
+
+                expect(requiresDecisionInTransaction).toHaveBeenCalledWith(prismaService, expect.objectContaining({
+                    currentClient: lockedClient,
+                }));
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            });
+
+            it("keeps the pre-lock 400 without the flag", async () => {
+                await expect(withEndDateChange.update(branchId, 1, { endDate: beforeStoredStart.endDate }))
+                    .rejects.toMatchObject(invalidPeriod);
+
+                expect(prismaService.$transaction).not.toHaveBeenCalled();
+            });
+
+            it("keeps the pre-lock 400 with a changed duration", async () => {
+                await expect(withEndDateChange.update(branchId, 1, { ...beforeStoredStart, duration: 19 }))
+                    .rejects.toMatchObject(invalidPeriod);
+
+                expect(prismaService.$transaction).not.toHaveBeenCalled();
+            });
+
+            it("a candidate whose checks pass stores what it stores today", async () => {
+                client.duration = lockedClient.duration = null;
+                requiresDecisionInTransaction.mockResolvedValue(false);
+
+                await withEndDateChange.update(branchId, 1, { endDate });
+                await withEndDateChange.update(branchId, 1, flagged);
+
+                expect(requiresDecisionInTransaction).toHaveBeenCalledTimes(1);
+                expect(prismaService.client.updateMany).toHaveBeenCalledTimes(2);
+                const [unflaggedWrite, flaggedWrite] = prismaService.client.updateMany.mock.calls;
+                expect(unflaggedWrite?.[0].data.duration).toEqual(expect.any(Number));
+                expect(flaggedWrite).toStrictEqual(unflaggedWrite);
+            });
+
+            it("saves as before when the change needs no decision", async () => {
+                requiresDecisionInTransaction.mockResolvedValue(false);
+
+                await withEndDateChange.update(branchId, 1, flagged);
+
+                expect(requiresDecisionInTransaction).toHaveBeenCalledTimes(1);
+                expect(resolveInTransaction).not.toHaveBeenCalled();
+                expectEndDateWrite();
+            });
+
+            it("does not ask when the flag is absent", async () => {
+                await withEndDateChange.update(branchId, 1, { endDate });
+
+                expect(requiresDecisionInTransaction).not.toHaveBeenCalled();
+                expectEndDateWrite();
+            });
+
+            it("does not ask when a decision is sent", async () => {
+                const decision = { kind: "EXTEND", decisionKey: "a".repeat(64) } as const;
+                await withEndDateChange.update(branchId, 1, { ...flagged, endDateChange: decision });
+
+                expect(requiresDecisionInTransaction).not.toHaveBeenCalled();
+                expect(resolveInTransaction).toHaveBeenCalledWith(prismaService, expect.objectContaining({ decision }));
+                expectEndDateWrite();
+            });
+
+            it("passes the locked client and the requested fields", async () => {
+                const startDate = "2026-04-06";
+                const fields = {
+                    duration: 20, allowSaturdayService: true, allowSundayService: false,
+                    allowHolidayService: true, startDateChangeMode: "MOVE",
+                } as const;
+                await expect(withEndDateChange.update(branchId, 1, {
+                    ...flagged, ...fields, startDate, providers: [], allowBusinessDayMismatch: true,
+                })).rejects.toMatchObject(required);
+
+                expect(requiresDecisionInTransaction).toHaveBeenCalledTimes(1);
+                const [tx, request] = requiresDecisionInTransaction.mock.calls[0]!;
+                expect(tx).toBe(prismaService);
+                expect(request.currentClient).toBe(lockedClient);
+                expect(request.calendar).toBe(KR_BUILTIN_CALENDAR);
+                expect(request).toEqual({
+                    branchId, clientId: 1, currentClient: lockedClient, calendar: KR_BUILTIN_CALENDAR,
+                    requested: { ...fields, startDate: new Date(startDate), endDate: new Date(endDate), hasAllocationInput: true },
+                });
+            });
+
+            it("fails closed when the end-date service is not wired", async () => {
+                await expect(service.update(branchId, 1, flagged))
+                    .rejects.toMatchObject({ status: 500, response: { code: "INTERNAL_ERROR" } });
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            });
+
+            it("returns early for a request that carries only the flag", async () => {
+                await withEndDateChange.update(branchId, 1, { requireEndDateDecision: true });
+
+                expect(prismaService.$transaction).not.toHaveBeenCalled();
+                expect(prismaService.$queryRaw).not.toHaveBeenCalled();
+                expect(requiresDecisionInTransaction).not.toHaveBeenCalled();
+            });
+
+            it("asks under the write lock", async () => {
+                await expect(withEndDateChange.update(branchId, 1, flagged)).rejects.toMatchObject(required);
+
+                const lockCalls = prismaService.$queryRaw.mock.invocationCallOrder;
+                const lockedRead = prismaService.client.findUnique.mock.invocationCallOrder[0]!;
+                const classify = requiresDecisionInTransaction.mock.invocationCallOrder[0]!;
+                expect(lockCalls.length).toBeGreaterThan(0);
+                expect(lockCalls[lockCalls.length - 1]).toBeLessThan(lockedRead);
+                expect(lockedRead).toBeLessThan(classify);
+            });
+        });
+
+        describe("confirmed end-date decisions", () => {
+            const storedStart = new Date("2026-04-03");
+            const storedEnd = new Date("2026-04-30");
+            const slideStart = new Date("2026-04-01");
+            const shortEnd = "2026-04-28";
+            const longEnd = "2026-05-06";
+            const caseId = "case-1";
+            const slide = { kind: "SLIDE", decisionKey: "a".repeat(64) } as const;
+            const extend = { ...slide, kind: "EXTEND" } as const;
+            const sessionCounts = new Map([[caseId, 20]]);
+            const startDateChangeDecision = {
+                mode: "CONFIRM_STARTED", previousStartDate: storedStart, recordedSessionCount: 0,
+                cases: [{ caseId, previousStartDate: storedStart, recordedSessionCount: 0 }],
+            };
+            const slideResult = {
+                kind: "SLIDE", startDate: slideStart, startDateChangeDecision, sessionCounts,
+            };
+            const extendResult = {
+                kind: "EXTEND", startDate: null, startDateChangeDecision: null, sessionCounts,
+            };
+            const stale = () => new ConflictException(codeOnlyProblemBody("CLIENT_END_DATE_CHANGE_STALE"));
+            let resolveInTransaction: jest.Mock;
+            let applyInTransaction: jest.Mock;
+            let client: ClientEntity;
+            let withEndDateChange: ClientService;
+
+            beforeEach(() => {
+                client = createClientEntity();
+                client.startDate = storedStart;
+                client.endDate = storedEnd;
+                client.duration = 20;
+                client.phone = null;
+                findClientByIdUsecase.execute.mockResolvedValue(client);
+                prismaService.client.findUnique.mockResolvedValue({ ...client, branchId, fetalConfirmation: null });
+                resolveInTransaction = jest.fn().mockResolvedValue(slideResult);
+                applyInTransaction = jest.fn().mockResolvedValue({ restoreRequiredSessionCount: null });
+                withEndDateChange = createServiceWith({ startDateChange: { applyInTransaction } }, { resolveInTransaction });
+            });
+
+            describe("finalized end-date decisions", () => {
+                function finalizedSave() {
+                    const facts: ClientEndDateChangeFacts = {
+                        client: {
+                            startDate: "2026-04-03", endDate: "2026-04-30", duration: 20, fetalConfirmation: null,
+                            allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
+                            fullPrice: null, grant: null, actualPrice: null,
+                            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+                        },
+                        liveSchedule: null,
+                        cases: [{
+                            caseId, status: "DOCUMENTS_CREATED", version: 7, babyId: null, documentsBlockTrim: true,
+                            submittedDates: ["2026-04-30"], sessionDates: ["2026-04-30"],
+                        }],
+                        babies: [],
+                        hasArchivedSubmission: false,
+                    };
+                    const loadSource = jest.fn().mockResolvedValue(null);
+                    const repository = {
+                        loadClientEndDateChangeFacts: jest.fn(async () => facts),
+                        loadSource,
+                        loadSourceInTransaction: loadSource,
+                    } as unknown as IServiceRecordEditRepository;
+                    const classifier = new ClientEndDateChangeService(holidayCalendar, repository);
+                    const endDateChange = new ServiceRecordEndDateChangeService(classifier, repository);
+                    const save = createServiceWith({ startDateChange: { applyInTransaction } }, endDateChange);
+                    const lifecycle = new ServiceRecordLifecycleService(prismaService as unknown as PrismaService, holidayCalendar);
+                    serviceRecordLifecycleService.validatePeriodChange.mockImplementation(lifecycle.validatePeriodChange.bind(lifecycle));
+                    serviceRecordLifecycleService.syncFinalizedPeriods.mockImplementation(lifecycle.syncFinalizedPeriods.bind(lifecycle));
+
+                    const storedClient = { ...client, branchId, fetalConfirmation: null };
+                    prismaService.client.updateMany.mockImplementation(async ({ data }) => {
+                        if (data.endDate !== undefined) storedClient.endDate = data.endDate;
+                        return { count: 1 };
+                    });
+                    Object.assign(prismaService.client, { findFirst: jest.fn(async () => storedClient) });
+                    Object.assign(prismaService, { service_record_token: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) } });
+                    const record = {
+                        id: caseId, status: "DOCUMENTS_CREATED", startDate: storedStart, endDate: storedEnd,
+                        requiredSessionCount: 20, assignments: [],
+                        days: [{ serviceDate: storedEnd, locked: true, caseSessionIndex: 20, sessionIndex: 20 }],
+                    };
+                    prismaService.service_record_case.findMany.mockResolvedValue([record]);
+                    prismaService.$queryRaw.mockImplementation(async (query: Prisma.Sql) =>
+                        query.sql.includes('FROM "service_record_case"') ? [{ id: record.id }] : [{ id: 1 }]);
+                    const classify = (endDate: string) => classifier.classify(null, loadSource, { branchId, clientId: 1, endDate });
+                    return { facts, classify, save };
+                }
+
+                it("allows an admin end-date extension on a finalized client and moves the finalized case end", async () => {
+                    const { classify, save } = finalizedSave();
+                    const { classification } = await classify(longEnd);
+                    expect(classification).toMatchObject({ kind: "EXTEND", decisionKey: expect.any(String) });
+
+                    await save.update(branchId, 1, {
+                        endDate: longEnd, endDateChange: { kind: "EXTEND", decisionKey: classification.decisionKey! },
+                    });
+
+                    expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                        where: { branchId, id: 1 }, data: expect.objectContaining({ startDate: undefined, endDate: new Date(longEnd) }),
+                    });
+                    expect(prismaService.service_record_case.update).toHaveBeenCalledTimes(1);
+                    expect(prismaService.service_record_case.update).toHaveBeenCalledWith({
+                        where: { id: caseId, branchId },
+                        data: {
+                            startDate: storedStart, endDate: new Date(longEnd), finalizationDueAt: expect.any(Date),
+                            version: { increment: 1 },
+                        },
+                    });
+                    expect(prismaService.service_record_day.updateMany).not.toHaveBeenCalled();
+                    expect(applyInTransaction).not.toHaveBeenCalled();
+                });
+
+                it("refuses an end date before a finalized session with SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION and writes nothing", async () => {
+                    const { save } = finalizedSave();
+
+                    await expect(save.update(branchId, 1, { endDate: shortEnd, requireEndDateDecision: true }))
+                        .rejects.toMatchObject({ response: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" } });
+
+                    expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                    expect(serviceRecordLifecycleService.syncFinalizedPeriods).not.toHaveBeenCalled();
+                    expectNoDateWrites();
+                });
+
+                it.each([
+                    { version: 8 }, { status: "COMPLETED" }, { caseId: "replacement-case" },
+                ])("makes the save stale when a finalized case changes after the preview (%j)", async (change) => {
+                    const { facts, classify, save } = finalizedSave();
+                    const { classification } = await classify(longEnd);
+                    expect(classification).toMatchObject({ kind: "EXTEND", decisionKey: expect.any(String) });
+                    Object.assign(facts.cases[0]!, change);
+
+                    await expect(save.update(branchId, 1, {
+                        endDate: longEnd, endDateChange: { kind: "EXTEND", decisionKey: classification.decisionKey! },
+                    })).rejects.toMatchObject({ response: { code: "CLIENT_END_DATE_CHANGE_STALE" } });
+
+                    expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                    expectNoDateWrites();
+                });
+            });
+
+            it("writes a slide through the start-date change service", async () => {
+                await withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: slide });
+
+                expect(serviceRecordLifecycleService.validatePeriodChange).not.toHaveBeenCalled();
+                expect(applyInTransaction).toHaveBeenCalledWith(prismaService, expect.objectContaining({
+                    branchId, clientId: 1, newStartDate: slideStart, decision: startDateChangeDecision, datePolicy: "consecutive",
+                }));
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                    where: { id: 1, branchId },
+                    data: expect.objectContaining({ startDate: slideStart, endDate: new Date(shortEnd) }),
+                });
+                expect(prismaService.client.updateMany.mock.calls[0]?.[0].data.duration).toBeUndefined();
+                expect(prismaService.$queryRaw.mock.invocationCallOrder[0])
+                    .toBeLessThan(resolveInTransaction.mock.invocationCallOrder[0]!);
+                expect(resolveInTransaction.mock.invocationCallOrder[0])
+                    .toBeLessThan(prismaService.client.updateMany.mock.invocationCallOrder[0]!);
+                expect(prismaService.client.updateMany.mock.invocationCallOrder[0])
+                    .toBeLessThan(applyInTransaction.mock.invocationCallOrder[0]!);
+            });
+
+            it("a SLIDE hands the overlap validator to the start-date writer", async () => {
+                const scheduleId = 7;
+                const liveSchedules = [
+                    { id: scheduleId, startDate: storedStart, endDate: storedEnd },
+                    { id: 8, startDate: new Date("2026-03-01"), endDate: new Date("2026-04-01") },
+                ];
+                prismaService.employee_schedule.findMany.mockResolvedValue(liveSchedules);
+                await withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: slide });
+
+                const [, writerParams] = applyInTransaction.mock.calls[0]! as Parameters<
+                    ServiceRecordStartDateChangeService["applyInTransaction"]
+                >;
+                const validate = writerParams.validateCorrectedPeriods!;
+                expect(validate).toEqual(expect.any(Function));
+                await expect(validate([{ scheduleId, startDate: slideStart, endDate: new Date(shortEnd) }]))
+                    .rejects.toMatchObject({ status: 409, response: { code: "EMPLOYEE_SCHEDULE_OVERLAP" } });
+                await expect(validate([{ scheduleId, startDate: storedStart, endDate: new Date(shortEnd) }]))
+                    .resolves.toBeUndefined();
+                expect(prismaService.employee_schedule.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                    where: expect.objectContaining({ branchId, clientId: 1, replaced: false, terminatedAt: null }),
+                }));
+            });
+
+            it("an ordinary start-date move passes no validator", async () => {
+                serviceRecordLifecycleService.validatePeriodChange.mockResolvedValue({
+                    ...startDateChangeDecision, mode: "MOVE",
+                });
+
+                await withEndDateChange.update(branchId, 1, {
+                    startDate: "2026-04-01", startDateChangeMode: "MOVE",
+                });
+
+                expect(applyInTransaction).toHaveBeenCalledTimes(1);
+                expect(applyInTransaction.mock.calls[0]![1]).not.toHaveProperty("validateCorrectedPeriods");
+                expect(resolveInTransaction).not.toHaveBeenCalled();
+            });
+
+            it("defers the cut when a start-date move restores a legacy count lowered by sync", async () => {
+                const record = { id: caseId, requiredSessionCount: 20 };
+                prismaService.service_record_case.findMany.mockImplementation(async ({ select }) =>
+                    select?.requiredSessionCount ? [{ ...record }] : []);
+                serviceRecordLifecycleService.validatePeriodChange.mockResolvedValue({
+                    ...startDateChangeDecision, mode: "MOVE",
+                });
+                applyInTransaction.mockResolvedValue({ restoreRequiredSessionCount: 20 });
+                serviceRecordLifecycleService.ensureAllForClient.mockImplementation(async () => {
+                    record.requiredSessionCount = 18;
+                    return [{ ...record }];
+                });
+                prismaService.service_record_case.update.mockImplementation(async ({ data }) => Object.assign(record, data));
+
+                await withEndDateChange.update(branchId, 1, { startDate: "2026-04-01", startDateChangeMode: "MOVE" });
+
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
+                    1, prismaService, expect.anything(), undefined, expect.any(Function), { deferSessionCut: true },
+                );
+                expect(prismaService.service_record_case.update).toHaveBeenCalledWith({
+                    where: { id: caseId, branchId }, data: { requiredSessionCount: 20 },
+                });
+                expect(record.requiredSessionCount).toBe(20);
+                expect(prismaService.client.updateMany).toHaveBeenCalledTimes(1);
+                expect(prismaService.client.updateMany.mock.calls[0]![0].data).not.toHaveProperty("originalDuration");
+            });
+
+            it("accepts a slid end before the stored start", async () => {
+                const startDate = new Date("2026-03-06");
+                const endDate = "2026-04-02";
+                resolveInTransaction.mockResolvedValue({ ...slideResult, startDate });
+
+                await withEndDateChange.update(branchId, 1, { endDate, endDateChange: slide });
+
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                    data: expect.objectContaining({ startDate, endDate: new Date(endDate) }),
+                }));
+            });
+
+            it("does not ask to confirm the service period for a decided save", async () => {
+                resolveInTransaction.mockResolvedValue({ ...slideResult, startDate: storedStart });
+
+                await withEndDateChange.update(branchId, 1, { endDate: shortEnd, duration: 20, endDateChange: slide });
+
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                    data: expect.objectContaining({ endDate: new Date(shortEnd) }),
+                }));
+            });
+
+            it("keeps the session count on an extend", async () => {
+                resolveInTransaction.mockResolvedValue(extendResult);
+                serviceRecordLifecycleService.ensureAllForClient.mockResolvedValue([{ id: caseId, requiredSessionCount: 18 }]);
+
+                await withEndDateChange.update(branchId, 1, { endDate: longEnd, endDateChange: extend });
+
+                expect(serviceRecordLifecycleService.validatePeriodChange).toHaveBeenCalledWith({
+                    branchId, clientId: 1, startDate: undefined, endDate: new Date(longEnd),
+                    duration: undefined, startDateChangeMode: undefined,
+                }, prismaService);
+                expect(prismaService.service_record_case.update).toHaveBeenCalledWith({
+                    where: { id: caseId, branchId }, data: { requiredSessionCount: 20 },
+                });
+                expect(applyInTransaction).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                ["aligns the live schedule on an extend of a confirmed client", "CONFIRMED"],
+                ["does not align a live schedule on an extend of an unconfirmed client", "UNCONFIRMED"],
+            ])("%s", async (_label, fetalConfirmation) => {
+                resolveInTransaction.mockResolvedValue(extendResult);
+                const liveSchedule = {
+                    id: 7, primaryEmployeeId: 30, secondaryEmployeeId: null,
+                    startDate: storedStart, endDate: storedEnd, recordTeamSlots: [], recordBabyAssignments: [],
+                };
+                Object.assign(prismaService, { client_baby: {} });
+                prismaService.client.findUnique.mockResolvedValue({ ...client, branchId, fetalConfirmation });
+                prismaService.client.findMany.mockResolvedValue([{
+                    id: 1, fetalConfirmation, babies: [], employeeSchedules: [liveSchedule],
+                }]);
+                prismaService.employee_schedule.findFirst.mockResolvedValueOnce(liveSchedule);
+
+                await withEndDateChange.update(branchId, 1, { endDate: longEnd, endDateChange: extend });
+
+                if (fetalConfirmation === "CONFIRMED") {
+                    expect(prismaService.employee_schedule.updateMany).toHaveBeenCalledWith({
+                        where: { branchId, clientId: 1, id: liveSchedule.id },
+                        data: { startDate: storedStart, endDate: new Date(longEnd) },
+                    });
+                } else {
+                    expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+                    expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+                }
+            });
+
+            describe("live schedule alignment", () => {
+                const trim = { ...slide, kind: "TRIM" } as const;
+                const trimResult = { ...extendResult, kind: "TRIM", classification: { trim: [] } };
+                const repeatedStart = "2026-04-03";
+                const trimEnd = "2026-04-08";
+                const extendEnd = "2026-04-10";
+                const liveSchedule = {
+                    id: 7, primaryEmployeeId: 30, secondaryEmployeeId: null,
+                    startDate: new Date("2026-04-08"), endDate: new Date("2026-04-09"),
+                    recordTeamSlots: [], recordBabyAssignments: [],
+                };
+
+                const arrangeConfirmedClient = (bookingConfirmedAt: Date | null = new Date("2026-04-02"), voucherClient = true) => {
+                    Object.assign(client, { bookingConfirmedAt, endDate: liveSchedule.endDate, duration: 5, voucherClient });
+                    const snapshot = { ...client, branchId, fetalConfirmation: "CONFIRMED", fetalType: null };
+                    Object.assign(prismaService, { client_baby: {} });
+                    prismaService.client.findUnique.mockResolvedValue(snapshot);
+                    prismaService.client.findMany.mockResolvedValue([{
+                        ...snapshot, babies: [], employeeSchedules: [liveSchedule],
+                    }]);
+                    prismaService.employee_schedule.findFirst.mockResolvedValueOnce(liveSchedule);
+                };
+
+                const expectScheduleAlignment = (startDate: Date, endDate: Date) => {
+                    expect(prismaService.employee_schedule.updateMany).toHaveBeenCalledWith({
+                        where: { branchId, clientId: 1, id: liveSchedule.id }, data: { startDate, endDate },
+                    });
+                };
+
+                const expectEndDateOnlyWrite = (endDate: string) => {
+                    expectScheduleAlignment(liveSchedule.startDate, new Date(endDate));
+                    expect(serviceRecordLifecycleService.validatePeriodChange).toHaveBeenCalledWith({
+                        branchId, clientId: 1, startDate: undefined, endDate: new Date(endDate),
+                        duration: undefined, startDateChangeMode: undefined,
+                    }, prismaService);
+                    expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                        where: { id: 1, branchId },
+                        data: expect.objectContaining({ startDate: undefined, endDate: new Date(endDate) }),
+                    });
+                };
+
+                beforeEach(() => {
+                    withEndDateChange = createServiceWith({ startDateChange: { applyInTransaction } }, {
+                        resolveInTransaction, applyTrimInTransaction: jest.fn().mockResolvedValue(undefined),
+                    });
+                });
+
+                it.each([
+                    ["trim", trim, trimResult, trimEnd],
+                    ["extend", extend, extendResult, extendEnd],
+                ] as const)("keeps the live schedule's start when a decided %s repeats the unchanged client start", async (_label, decision, result, endDate) => {
+                    arrangeConfirmedClient();
+                    resolveInTransaction.mockResolvedValue(result);
+
+                    await withEndDateChange.update(branchId, 1, { startDate: repeatedStart, endDate, endDateChange: decision });
+
+                    expectEndDateOnlyWrite(endDate);
+                });
+
+                it("keeps the live schedule's start for a client whose booking is not confirmed yet", async () => {
+                    arrangeConfirmedClient(null);
+                    resolveInTransaction.mockResolvedValue(trimResult);
+
+                    await withEndDateChange.update(branchId, 1, { endDate: trimEnd, endDateChange: trim });
+
+                    expectEndDateOnlyWrite(trimEnd);
+                });
+
+                it("still moves the schedule start for an ordinary save that changes the start", async () => {
+                    arrangeConfirmedClient();
+                    const startDate = "2026-04-06";
+
+                    await withEndDateChange.update(branchId, 1, { startDate });
+
+                    expectScheduleAlignment(new Date(startDate), liveSchedule.endDate);
+                    expect(resolveInTransaction).not.toHaveBeenCalled();
+                });
+
+                it("passes a decided slide to the start-date writer without aligning the live schedule directly", async () => {
+                    arrangeConfirmedClient();
+
+                    await withEndDateChange.update(branchId, 1, { endDate: trimEnd, endDateChange: slide });
+
+                    expect(applyInTransaction).toHaveBeenCalledWith(prismaService, expect.objectContaining({
+                        branchId, clientId: 1, newStartDate: slideStart, decision: startDateChangeDecision,
+                    }));
+                    expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+                    expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+                });
+
+                it("refuses a decided trim that would also replace the caregiver schedule of a confirmed client", async () => {
+                    arrangeConfirmedClient();
+                    resolveInTransaction.mockResolvedValue(trimResult);
+                    prismaService.employee_schedule.create.mockResolvedValue({ id: 8 });
+
+                    await expect(withEndDateChange.update(branchId, 1, {
+                        endDate: trimEnd, endDateChange: trim, primaryEmployeeId: 31,
+                    })).rejects.toMatchObject({
+                        status: 409,
+                        response: clientProblemResponse("REQUEST_CONFLICT", "/endDateChange", "INVALID_VALUE",
+                            "종료일 변경과 제공인력 변경은 따로 저장해 주세요."),
+                    });
+
+                    expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
+                    expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+                    expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+                    expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                });
+
+                it("hands over as an ordinary save when a decided trim changes the caregiver of a client that is not confirmed", async () => {
+                    jest.useFakeTimers().setSystemTime(new Date("2026-04-08T01:00:00Z"));
+                    try {
+                        Object.assign(client, { bookingConfirmedAt: new Date("2026-04-02"), endDate: liveSchedule.endDate, duration: 5, voucherClient: true });
+                        prismaService.client.findUnique.mockResolvedValue({ ...client, branchId, fetalConfirmation: "UNCONFIRMED" });
+                        prismaService.employee_schedule.findFirst.mockResolvedValueOnce(liveSchedule);
+                        prismaService.employee_schedule.create.mockResolvedValue({ id: 8 });
+                        resolveInTransaction.mockResolvedValue(trimResult);
+
+                        await withEndDateChange.update(branchId, 1, {
+                            endDate: trimEnd, endDateChange: trim, primaryEmployeeId: 31,
+                        });
+
+                        expect(prismaService.employee_schedule.update).toHaveBeenCalledWith({
+                            where: { id: liveSchedule.id }, data: { replaced: true, endDate: liveSchedule.startDate },
+                        });
+                        expect(prismaService.employee_schedule.create).toHaveBeenCalledWith({
+                            data: expect.objectContaining({
+                                branchId, clientId: 1, primaryEmployeeId: 31, replaced: false,
+                                startDate: liveSchedule.startDate, endDate: new Date(trimEnd),
+                            }),
+                        });
+                        expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                            where: { id: 1, branchId }, data: expect.objectContaining({ endDate: new Date(trimEnd) }),
+                        });
+                    } finally {
+                        jest.useRealTimers();
+                    }
+                });
+
+                it("points at the end-date decision when a decided trim changes only the secondary caregiver", async () => {
+                    arrangeConfirmedClient();
+                    resolveInTransaction.mockResolvedValue(trimResult);
+                    prismaService.employee_schedule.create.mockResolvedValue({ id: 8 });
+
+                    await expect(withEndDateChange.update(branchId, 1, {
+                        endDate: trimEnd, endDateChange: trim, secondaryEmployeeId: 31,
+                    })).rejects.toMatchObject({
+                        status: 409,
+                        response: clientProblemResponse("REQUEST_CONFLICT", "/endDateChange", "INVALID_VALUE",
+                            "종료일 변경과 제공인력 변경은 따로 저장해 주세요."),
+                    });
+
+                    expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
+                    expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+                    expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+                    expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                });
+
+                it("keeps the self-pay caregiver refusal on its caregiver pointer for a decided end-date change", async () => {
+                    arrangeConfirmedClient(undefined, false);
+                    resolveInTransaction.mockResolvedValue(trimResult);
+
+                    await expect(withEndDateChange.update(branchId, 1, {
+                        endDate: trimEnd, endDateChange: trim, primaryEmployeeId: 31,
+                    })).rejects.toMatchObject({
+                        status: 409,
+                        response: clientProblemResponse("REQUEST_CONFLICT", "/primaryEmployeeId", "INVALID_VALUE",
+                            "현재 아기 및 담당자 배정을 확인해 주세요."),
+                    });
+
+                    expect(resolveInTransaction).toHaveBeenCalled();
+                    expectNoDateWrites();
+                    expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
+                    expect(prismaService.client.update).not.toHaveBeenCalled();
+                    expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                });
+
+                it("reads the live schedule with the shared rule", async () => {
+                    arrangeConfirmedClient();
+                    resolveInTransaction.mockResolvedValue(extendResult);
+
+                    await withEndDateChange.update(branchId, 1, { endDate: extendEnd, endDateChange: extend });
+
+                    expect(prismaService.employee_schedule.findFirst).toHaveBeenNthCalledWith(1, {
+                        where: clientLiveScheduleWhere({ branchId, clientId: 1 }), orderBy: CLIENT_LIVE_SCHEDULE_ORDER,
+                    });
+                });
+            });
+
+            it("passes the allocation flag to the resolver", async () => {
+                resolveInTransaction.mockRejectedValue(stale());
+                await expect(withEndDateChange.update(branchId, 1, {
+                    endDate: shortEnd, endDateChange: slide, providers: [{ slot: 0, employeeId: 30 }],
+                })).rejects.toMatchObject({ status: 409, response: { code: "CLIENT_END_DATE_CHANGE_STALE" } });
+
+                expect(resolveInTransaction).toHaveBeenCalledWith(prismaService, expect.objectContaining({
+                    requested: expect.objectContaining({ hasAllocationInput: true }),
+                }));
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+                expect(applyInTransaction).not.toHaveBeenCalled();
+            });
+
+            it("writes nothing when the decision is stale", async () => {
+                resolveInTransaction.mockRejectedValue(stale());
+                await expect(withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: slide }))
+                    .rejects.toMatchObject({ status: 409, response: { code: "CLIENT_END_DATE_CHANGE_STALE" } });
+
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                expect(applyInTransaction).not.toHaveBeenCalled();
+            });
+
+            it("refuses a decision when the end-date service is not wired", async () => {
+                await expect(service.update(branchId, 1, { endDate: shortEnd, endDateChange: slide }))
+                    .rejects.toBeInstanceOf(InternalServerErrorException);
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            });
+
+            it("returns early for a request that carries only the decision", async () => {
+                const controller = new ClientController(withEndDateChange);
+                await controller.update({ branchId, userId: "user" }, 1, { endDateChange: slide });
+
+                expect(prismaService.$transaction).not.toHaveBeenCalled();
+                expect(prismaService.$queryRaw).not.toHaveBeenCalled();
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                expect(resolveInTransaction).not.toHaveBeenCalled();
+            });
+
+            it("leaves a save without a decision untouched", async () => {
+                await withEndDateChange.update(branchId, 1, { endDate: longEnd });
+
+                expect(resolveInTransaction).not.toHaveBeenCalled();
+                expect(serviceRecordLifecycleService.validatePeriodChange).toHaveBeenCalledTimes(1);
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                    data: expect.objectContaining({ endDate: new Date(longEnd), startDate: undefined }),
+                }));
+            });
+
+            it("accepts a decided extend when the stored duration exceeds the stored period's service days", async () => {
+                // The stored period has 18 weekdays, but the extended period fits the saved 20.
+                client.endDate = new Date(shortEnd);
+                prismaService.client.findUnique.mockResolvedValue({ ...client, branchId, fetalConfirmation: null });
+                resolveInTransaction.mockResolvedValue(extendResult);
+
+                await withEndDateChange.update(branchId, 1, {
+                    endDate: longEnd, duration: client.duration, endDateChange: extend,
+                });
+
+                expect(resolveInTransaction).toHaveBeenCalledTimes(1);
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                    data: expect.objectContaining({ endDate: new Date(longEnd) }),
+                }));
+            });
+
+            describe("trim", () => {
+                const trim = { ...slide, kind: "TRIM" } as const;
+                const trimCases = [{ caseId, before: 20, after: 18, removedSessionIndexes: [19, 20] }];
+                const trimResult = {
+                    kind: "TRIM", startDate: null, startDateChangeDecision: null,
+                    sessionCounts: new Map([[caseId, 18]]), classification: { trim: trimCases },
+                };
+                let tx: ReturnType<typeof createMockPrismaService>;
+                let applyTrimInTransaction: jest.Mock;
+                let commitTransaction: jest.Mock;
+
+                beforeEach(() => {
+                    tx = createMockPrismaService();
+                    tx.client.findUnique.mockResolvedValue({ ...client, branchId, fetalConfirmation: null });
+                    commitTransaction = jest.fn();
+                    prismaService.$transaction.mockImplementation(async (callback) => {
+                        const result = await callback(tx);
+                        commitTransaction();
+                        return result;
+                    });
+                    applyTrimInTransaction = jest.fn().mockResolvedValue(undefined);
+                    resolveInTransaction.mockResolvedValue(trimResult);
+                    withEndDateChange = createServiceWith({ startDateChange: { applyInTransaction } }, {
+                        resolveInTransaction, applyTrimInTransaction,
+                    });
+                });
+
+                function storedCutClient(fields: Partial<ClientEntity> = {}, fetalConfirmation: "CONFIRMED" | null = null) {
+                    // Keep the preflight and locked reads distinct, as they are in production.
+                    client = Object.assign(client, cutNonVoucher, fields);
+                    const row = { ...client, branchId, fetalConfirmation, employeeSchedules: [] };
+                    tx.client.findUnique.mockImplementation(async () => ({ ...row }));
+                    tx.$queryRaw.mockImplementation(async (query: Prisma.Sql) =>
+                        query.sql.includes('FROM "service_record_case"') ? [{ id: query.values[0] }] : [{ id: 1 }]);
+                    Object.assign(tx.client, { findFirst: jest.fn(async () => ({ ...row })) });
+                    tx.client.updateMany.mockImplementation(async ({ data }) => {
+                        for (const [field, value] of Object.entries(data)) {
+                            if (value !== undefined) Object.assign(row, { [field]: value });
+                        }
+                        return { count: 1 };
+                    });
+                    return row;
+                }
+
+                function storedTrimCase(before: number, after: number) {
+                    const record = { id: caseId, requiredSessionCount: before };
+                    tx.service_record_case.findMany.mockResolvedValue([record]);
+                    applyTrimInTransaction.mockImplementation(async () => { record.requiredSessionCount = after; });
+                    resolveInTransaction.mockResolvedValue({
+                        ...trimResult,
+                        sessionCounts: new Map([[caseId, after]]),
+                        classification: { trim: [{ caseId, before, after, removedSessionIndexes: [after + 1, before] }] },
+                    });
+                    return record;
+                }
+
+                async function expectLockedFields(result: Promise<unknown>) {
+                    await expect(result).rejects.toBeInstanceOf(ConflictException);
+                    await expect(result).rejects.toMatchObject({
+                        status: 409, response: { code: "CLIENT_SESSION_CUT_FIELDS_LOCKED" },
+                    });
+                    expect(tx.client.updateMany).not.toHaveBeenCalled();
+                    expect(tx.service_record_case.update).not.toHaveBeenCalled();
+                    expect(applyTrimInTransaction).not.toHaveBeenCalled();
+                }
+
+                it("refuses a changed cut client total from the locked reread before any write", async () => {
+                    storedCutClient();
+                    findClientByIdUsecase.execute.mockResolvedValue({ ...client, ...neverCut });
+                    await expectLockedFields(withEndDateChange.update(branchId, 1, { fullPrice: "950000" }));
+                });
+
+                it("accepts the same normalized cut client prices and writes an unlocked change", async () => {
+                    const row = storedCutClient();
+                    await withEndDateChange.update(branchId, 1, {
+                        type: "A통합1형", fullPrice: "900,000", address: "Updated address",
+                    });
+                    expect(row).toMatchObject({ ...cutNonVoucher, address: "Updated address" });
+                    expect(tx.client.updateMany).toHaveBeenCalledTimes(1);
+                });
+
+                it.each([
+                    [cutVoucher, { type: "A통합2형" }],
+                    [cutVoucher, { voucherClient: false }],
+                    [cutNonVoucher, { duration: 17 }],
+                ])("refuses a changed locked field %j %j", async (fields, patch) => {
+                    storedCutClient(fields);
+                    await expectLockedFields(withEndDateChange.update(branchId, 1, patch));
+                });
+
+                it.each([{ duration: 18 }, { grant: "0" }, { grant: "100000" }])(
+                    "accepts %j without treating a legacy null grant as a price change",
+                    async (patch) => {
+                        const row = storedCutClient({ grant: null });
+                        await withEndDateChange.update(branchId, 1, { ...patch, address: "Updated address" });
+                        expect(row).toMatchObject({ ...cutNonVoucher, address: "Updated address" });
+                    },
+                );
+
+                it("refuses a total change even when the stored grant is legacy null", async () => {
+                    storedCutClient({ grant: null });
+                    await expectLockedFields(withEndDateChange.update(branchId, 1, { fullPrice: "950000" }));
+                });
+
+                it("refuses a price change in the same save as a decided TRIM for a never-cut client", async () => {
+                    storedCutClient({ ...neverCut, duration: 20, fullPrice: "1000000", actualPrice: "1000000" });
+                    const record = storedTrimCase(20, 18);
+                    await expectLockedFields(withEndDateChange.update(branchId, 1, {
+                        endDate: shortEnd, endDateChange: trim, fullPrice: "2000000",
+                    }));
+                    expect(record.requiredSessionCount).toBe(20);
+                });
+
+                it("accepts the stored duration in a decided TRIM with a legacy null grant", async () => {
+                    const row = storedCutClient({ ...neverCut, duration: 20, fullPrice: "1000000", grant: null, actualPrice: "1000000" });
+                    storedTrimCase(20, 18);
+                    await withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: trim, duration: 20 });
+                    expect(row).toMatchObject({ duration: 18, fullPrice: "900000", actualPrice: "900000" });
+                });
+
+                it.each([
+                    [cutNonVoucher, { fullPrice: "950000" }, { fullPrice: "950000", actualPrice: "950000" }],
+                    [cutNonVoucher, { fullPrice: "900,000", type: "A통합1형" }, { fullPrice: "900000", type: null }],
+                    [cutVoucher, { type: "A통합2형" }, { type: "A통합2형" }],
+                    [cutVoucher, { voucherClient: false }, { voucherClient: false, type: null, grant: "0", actualPrice: "2049600" }],
+                    [cutNonVoucher, { duration: 17 }, { duration: 17 }],
+                ])("keeps ordinary updates available before any cut (%j %j)", async (fields, patch, expected) => {
+                    const row = storedCutClient({ ...fields, ...neverCut });
+                    await withEndDateChange.update(branchId, 1, patch);
+                    expect(row).toMatchObject({ ...neverCut, ...expected });
+                    expect(tx.client.updateMany).toHaveBeenCalledTimes(1);
+                });
+
+                it("cuts stored values again when unchanged values accompany a second TRIM", async () => {
+                    const row = storedCutClient({ endDate: new Date(shortEnd) });
+                    storedTrimCase(18, 16);
+                    await withEndDateChange.update(branchId, 1, {
+                        endDate: "2026-04-24", endDateChange: trim, duration: 18,
+                        type: null, voucherClient: false, fullPrice: "900000", grant: "0", actualPrice: "900000",
+                    });
+                    expect(row).toMatchObject({
+                        duration: 16, fullPrice: "800000", grant: "0", actualPrice: "800000",
+                        originalDuration: 20, originalFullPrice: "1000000", originalGrant: "0", originalActualPrice: "1000000",
+                    });
+                });
+
+                it.each([true, false])("stores exactly the previewed cut with a second baby (active %s)", async (secondActive) => {
+                    const row = storedCutClient({
+                        ...neverCut, duration: 20, fullPrice: "1000000", actualPrice: "1000000",
+                    }, "CONFIRMED");
+                    const babies = [{ id: "baby-1", active: true }, { id: "baby-2", active: secondActive }];
+                    const records = babies.map(({ id }, index) => ({
+                        id: `case-${index + 1}`, babyId: id, status: "IN_PROGRESS", version: 7,
+                        startDate: storedStart, endDate: storedEnd, requiredSessionCount: 20,
+                        currentRevisionId: null, currentUsableRevisionId: null, currentUsableDocumentVersion: null,
+                        plannedSessions: null as ServiceRecordEditSource["plannedSessions"],
+                    }));
+                    const startDate = "2026-04-03";
+                    const endDate = "2026-04-30";
+                    const sources: ServiceRecordEditSource[] = records.map((record) => {
+                        const assignmentId = `assignment-${record.id}`;
+                        let date = startDate;
+                        const plannedSessions = Array.from({ length: 20 }, (_, index) => {
+                            const serviceDate = date;
+                            date = KR_BUILTIN_CALENDAR.nextBusinessDay(date);
+                            return {
+                                sessionIndex: index + 1, serviceDate, originalDate: serviceDate, assignmentId,
+                                scheduleId: 9, employeeId: 5, provenanceVersion: "case-7",
+                            };
+                        });
+                        return {
+                            caseId: record.id, caseVersion: 7, formVersion: 1, requiredSessionCount: 20, startDate, endDate,
+                            client: {
+                                id: 1, branchId, name: row.name, duration: 20, startDate, endDate, serviceStatus: row.serviceStatus,
+                            },
+                            header: { momName: null, momBirth: null, babyName: null, babyBirth: null, deliveryType: null, babyWeight: null },
+                            caseLifecycle: {
+                                status: "IN_PROGRESS", completedAt: null, finalizationDueAt: null,
+                                finalizationStartedAt: null, finalizedAt: null, documentsCompletedAt: null,
+                            },
+                            plannedSessions,
+                            assignments: [{
+                                id: assignmentId, branchId, serviceRecordCaseId: record.id, scheduleId: 9, employeeId: 5,
+                                employeeName: "Caregiver", startDate, endDate, replaced: false,
+                                scheduleStartDate: startDate, scheduleEndDate: endDate, scheduleTerminatedAt: null,
+                                primaryEmployeeId: 5, secondaryEmployeeId: null, primaryEmployeeName: "Caregiver",
+                            }],
+                            sessions: [],
+                        };
+                    });
+                    const facts: ClientEndDateChangeFacts = {
+                        client: { ...row, startDate, endDate },
+                        liveSchedule: null, babies, hasArchivedSubmission: true,
+                        cases: records.map(({ id, babyId, status, version }) => ({
+                            caseId: id, babyId, status, version, documentsBlockTrim: false, submittedDates: [], sessionDates: [],
+                        })),
+                    };
+                    const loadSource = jest.fn(async (_branch: string, target: { caseId: string }) =>
+                        sources.find(({ caseId }) => caseId === target.caseId) ?? null);
+                    const repository = {
+                        loadClientEndDateChangeFacts: jest.fn(async () => facts),
+                        loadSource,
+                        loadSourceInTransaction: jest.fn(async (_tx, branchId, target) => loadSource(branchId, target)),
+                    } as unknown as IServiceRecordEditRepository;
+                    const previewService = new ClientEndDateChangeService(holidayCalendar, repository);
+                    const save = createServiceWith({}, new ServiceRecordEndDateChangeService(previewService, repository));
+                    const lifecycle = new ServiceRecordLifecycleService(prismaService as unknown as PrismaService, holidayCalendar);
+                    serviceRecordLifecycleService.ensureAllForClient.mockImplementation(lifecycle.ensureAllForClient.bind(lifecycle));
+                    jest.spyOn(lifecycle, "recompute").mockImplementation(async (id) => records.find((record) => record.id === id)! as never);
+                    Object.assign(tx, {
+                        client_baby: { findMany: jest.fn(async () => babies.filter(({ active }) => active)) },
+                        service_record_baby_assignment: { findMany: jest.fn().mockResolvedValue([]) },
+                        service_record_token: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+                    });
+                    Object.assign(tx.service_record_case, {
+                        findFirst: jest.fn(async ({ where }) => records.find(({ id }) => id === where.id) ?? null),
+                        findUnique: jest.fn(async ({ where }) => records.find(({ id }) => id === where.id) ?? null),
+                    });
+                    tx.service_record_case.findMany.mockResolvedValue(records);
+                    tx.service_record_case.update.mockImplementation(async ({ where, data }) =>
+                        Object.assign(records.find(({ id }) => id === where.id)!, data));
+
+                    const preview = await previewService.preview(branchId, 1, { endDate: shortEnd });
+                    expect(preview).toMatchObject({
+                        kind: "TRIM",
+                        sessionCut: {
+                            duration: { before: 20, after: 18 },
+                            fullPrice: { before: "1000000", after: "900000" },
+                            grant: { before: "0", after: "0" },
+                            actualPrice: { before: "1000000", after: "900000" },
+                        },
+                    });
+                    await save.update(branchId, 1, { endDate: shortEnd, endDateChange: { kind: "TRIM", decisionKey: preview.decisionKey! } });
+                    expect(row).toMatchObject({ duration: 18, fullPrice: "900000", grant: "0", actualPrice: "900000" });
+                    expect(records.map(({ requiredSessionCount }) => requiredSessionCount)).toEqual([18, secondActive ? 18 : 20]);
+                    if (!secondActive) {
+                        expect(tx.service_record_case.update.mock.calls.every(([{ where }]) => where.id !== "case-2")).toBe(true);
+                    }
+                });
+
+                it("applies a trim after the client row and before the record sync", async () => {
+                    const lockedEndDate = "2026-05-01";
+                    tx.client.findUnique.mockResolvedValue({ ...client, endDate: new Date(lockedEndDate), branchId, fetalConfirmation: null });
+                    jest.mocked(holidayCalendar.forBranch).mockResolvedValue(KR_BUILTIN_CALENDAR);
+                    serviceRecordLifecycleService.ensureAllForClient.mockResolvedValue([{ id: caseId, requiredSessionCount: 20 }]);
+
+                    await withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: trim, actorUserId: "actor" });
+
+                    expect(applyTrimInTransaction).toHaveBeenCalledTimes(1);
+                    expect(applyTrimInTransaction).toHaveBeenCalledWith(tx, {
+                        branchId, clientId: 1, trim: trimCases, actorUserId: "actor", calendar: KR_BUILTIN_CALENDAR,
+                        endDate: shortEnd, previousEndDate: lockedEndDate,
+                    });
+                    expect(tx.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                        data: expect.objectContaining({ endDate: new Date(shortEnd), duration: undefined }),
+                    }));
+                    expect(tx.client.updateMany.mock.invocationCallOrder[0])
+                        .toBeLessThan(applyTrimInTransaction.mock.invocationCallOrder[0]!);
+                    expect(applyTrimInTransaction.mock.invocationCallOrder[0])
+                        .toBeLessThan(serviceRecordLifecycleService.ensureAllForClient.mock.invocationCallOrder[0]!);
+                    expect(tx.service_record_case.update).toHaveBeenCalledWith({
+                        where: { id: caseId, branchId }, data: { requiredSessionCount: 18 },
+                    });
+                    expect(serviceRecordLifecycleService.recompute).toHaveBeenCalledWith(caseId, tx, KR_BUILTIN_CALENDAR, expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
+                    expect(applyInTransaction).not.toHaveBeenCalled();
+                });
+
+                it("writes the cut in the trim transaction after count updates and before the contract comparison", async () => {
+                    const storedClient = { ...client, branchId, fullPrice: "1000000", grant: "0", actualPrice: "1000000" };
+                    tx.client.findUnique.mockImplementation(async () => ({ ...storedClient }));
+                    const findFirst = jest.fn(async () => ({ ...storedClient }));
+                    Object.assign(tx.client, { findFirst });
+                    tx.client.updateMany.mockImplementation(async ({ data }) => {
+                        for (const [field, value] of Object.entries(data)) {
+                            if (value !== undefined) Object.assign(storedClient, { [field]: value });
+                        }
+                        return { count: 1 };
+                    });
+                    const record = { id: caseId, requiredSessionCount: 20 };
+                    tx.service_record_case.findMany.mockImplementation(async ({ select }) =>
+                        select?.requiredSessionCount ? [{ ...record }] : []);
+                    applyTrimInTransaction.mockImplementation(async () => { record.requiredSessionCount = 18; });
+                    serviceRecordLifecycleService.ensureAllForClient.mockImplementation(async () => {
+                        record.requiredSessionCount = 19;
+                        return [{ ...record }];
+                    });
+                    tx.service_record_case.update.mockImplementation(async ({ data }) => Object.assign(record, data));
+                    const recordContractInfoChangeInTransaction = jest.fn();
+                    const clientNoteService = { recordContractInfoChangeInTransaction } as unknown as ClientNoteService;
+                    withEndDateChange = createServiceWith({ clientNoteService }, { resolveInTransaction, applyTrimInTransaction });
+
+                    await withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: trim });
+
+                    const cut = {
+                        duration: 18, fullPrice: "900000", grant: "0", actualPrice: "900000",
+                        originalDuration: 20, originalFullPrice: "1000000", originalGrant: "0", originalActualPrice: "1000000",
+                    };
+                    expect(tx.client.updateMany).toHaveBeenCalledTimes(2);
+                    expect(tx.client.updateMany).toHaveBeenLastCalledWith({ where: { id: 1, branchId }, data: cut });
+                    const [capture] = tx.service_record_case.findMany.mock.calls.flatMap(([args], index) =>
+                        args.select?.requiredSessionCount ? [tx.service_record_case.findMany.mock.invocationCallOrder[index]] : []);
+                    const cutOrder = tx.client.updateMany.mock.invocationCallOrder[1]!;
+                    expect(capture).toBeLessThan(applyTrimInTransaction.mock.invocationCallOrder[0]!);
+                    expect(serviceRecordLifecycleService.recompute.mock.invocationCallOrder[0]).toBeLessThan(cutOrder);
+                    expect(cutOrder).toBeLessThan(recordContractInfoChangeInTransaction.mock.invocationCallOrder[0]!);
+                    expect(recordContractInfoChangeInTransaction).toHaveBeenCalledTimes(1);
+                    expect(recordContractInfoChangeInTransaction).toHaveBeenCalledWith(tx, expect.objectContaining({
+                        before: expect.objectContaining({ duration: 20, fullPrice: "1000000", grant: "0", actualPrice: "1000000" }),
+                        after: expect.objectContaining({ duration: 18, fullPrice: "900000", grant: "0", actualPrice: "900000" }),
+                    }));
+                    expect(recordContractInfoChangeInTransaction.mock.invocationCallOrder[0])
+                        .toBeLessThan(commitTransaction.mock.invocationCallOrder[0]!);
+                });
+
+                it("compares the cut days and prices after a legacy period change without a decision", async () => {
+                    const row = storedCutClient({
+                        ...neverCut, duration: 20, fullPrice: "1000000", grant: "0", actualPrice: "1000000",
+                    });
+                    const record = {
+                        id: caseId, babyId: null, status: "IN_PROGRESS",
+                        startDate: storedStart, endDate: storedEnd, requiredSessionCount: 20,
+                        currentRevisionId: null, currentUsableRevisionId: null, currentUsableDocumentVersion: null,
+                        plannedSessions: null,
+                    };
+                    tx.service_record_case.findMany.mockImplementation(async () => [{ ...record }]);
+                    tx.service_record_case.update.mockImplementation(async ({ data }) => Object.assign(record, data));
+                    Object.assign(tx, {
+                        service_record_token: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+                    });
+                    const lifecycle = new ServiceRecordLifecycleService(prismaService as unknown as PrismaService, holidayCalendar);
+                    serviceRecordLifecycleService.ensureAllForClient.mockImplementation(lifecycle.ensureAllForClient.bind(lifecycle));
+                    jest.spyOn(lifecycle, "recompute").mockImplementation(async () => record as never);
+                    const clientNoteService = new ClientNoteService();
+                    const recordChange = jest.spyOn(clientNoteService, "recordContractInfoChangeInTransaction").mockResolvedValue(undefined);
+                    const save = createServiceWith({ clientNoteService }, { resolveInTransaction, applyTrimInTransaction });
+
+                    await save.update(branchId, 1, { endDate: shortEnd });
+
+                    expect(resolveInTransaction).not.toHaveBeenCalled();
+                    expect(applyTrimInTransaction).not.toHaveBeenCalled();
+                    expect(record.requiredSessionCount).toBe(18);
+                    expect(row.duration).toBe(18);
+                    expect(recordChange).toHaveBeenCalledTimes(1);
+                    expect(recordChange).toHaveBeenCalledWith(tx, expect.objectContaining({
+                        before: expect.objectContaining({ duration: 20, fullPrice: "1000000", grant: "0", actualPrice: "1000000" }),
+                        after: expect.objectContaining({ duration: 18, fullPrice: "900000", grant: "0", actualPrice: "900000" }),
+                    }));
+                });
+
+                it("compares the same ten contract fields when a never-cut client's breast-pump flag changes", async () => {
+                    const row = storedCutClient({ ...neverCut, breastPump: false });
+                    const clientNoteService = new ClientNoteService();
+                    const recordChange = jest.spyOn(clientNoteService, "recordContractInfoChangeInTransaction").mockResolvedValue(undefined);
+                    const save = createServiceWith({ clientNoteService });
+
+                    await save.update(branchId, 1, { breastPump: true });
+
+                    expect(row.breastPump).toBe(true);
+                    expect(recordChange).toHaveBeenCalledTimes(1);
+                    const [, { before, after }] = recordChange.mock.calls[0]!;
+                    const expected = Object.fromEntries(CONTRACT_INFO_FIELDS.map((field) => [field, row[field]]));
+                    expect(before).toMatchObject(expected);
+                    expect(after).toMatchObject(expected);
+                });
+
+                it.each([
+                    [slide, slideResult, shortEnd],
+                    [extend, extendResult, longEnd],
+                ] as const)("keeps days, prices and originals when a $kind keeps the stored count", async (decision, result, endDate) => {
+                    const record = { id: caseId, requiredSessionCount: 20 };
+                    tx.service_record_case.findMany.mockImplementation(async ({ select }) =>
+                        select?.requiredSessionCount ? [{ ...record }] : []);
+                    serviceRecordLifecycleService.ensureAllForClient.mockResolvedValue([record]);
+                    resolveInTransaction.mockResolvedValue(result);
+
+                    await withEndDateChange.update(branchId, 1, { endDate, endDateChange: decision });
+
+                    expect(tx.service_record_case.update).not.toHaveBeenCalled();
+                    expect(tx.client.updateMany).toHaveBeenCalledTimes(1);
+                    const data = tx.client.updateMany.mock.calls[0]![0].data;
+                    expect(data).toMatchObject({ duration: undefined, fullPrice: undefined, grant: undefined, actualPrice: undefined });
+                    expect(Object.keys(data).filter((key) => key.startsWith("original"))).toEqual([]);
+                });
+
+                it("keeps days, prices and originals when the trim reports REQUEST_CONFLICT", async () => {
+                    const record = { id: caseId, requiredSessionCount: 20 };
+                    tx.service_record_case.findMany.mockImplementation(async ({ select }) =>
+                        select?.requiredSessionCount ? [{ ...record }] : []);
+                    const conflict = new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+                    applyTrimInTransaction.mockRejectedValue(conflict);
+
+                    await expect(withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: trim })).rejects.toBe(conflict);
+
+                    expect(tx.client.updateMany).toHaveBeenCalledTimes(1);
+                    const data = tx.client.updateMany.mock.calls[0]![0].data;
+                    expect(data).toMatchObject({ duration: undefined, fullPrice: undefined, grant: undefined, actualPrice: undefined });
+                    expect(Object.keys(data).filter((key) => key.startsWith("original"))).toEqual([]);
+                    expect(commitTransaction).not.toHaveBeenCalled();
+                });
+
+                it.each([
+                    [slide, slideResult, shortEnd],
+                    [extend, extendResult, longEnd],
+                ] as const)("does not apply a trim for a slide or an extend ($kind)", async (decision, result, endDate) => {
+                    resolveInTransaction.mockResolvedValue(result);
+                    await withEndDateChange.update(branchId, 1, { endDate, endDateChange: decision });
+                    expect(applyTrimInTransaction).not.toHaveBeenCalled();
+                    expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledTimes(1);
+                });
+
+                it("writes nothing when the trim is refused", async () => {
+                    const conflict = stale();
+                    applyTrimInTransaction.mockRejectedValue(conflict);
+                    await expect(withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: trim })).rejects.toBe(conflict);
+                    expect(applyTrimInTransaction).toHaveBeenCalledTimes(1);
+                    expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
+                    expect(tx.service_record_case.update).not.toHaveBeenCalled();
+                    expect(commitTransaction).not.toHaveBeenCalled();
+                });
+            });
+        });
     });
 
     // ============================================
@@ -4831,24 +6136,289 @@ describe("ClientService", () => {
             });
         });
 
-        it("flags serviceRecordPeriodLocked from one batched finalized-case lookup", async () => {
-            const lockedClient = createClientEntity();
-            const openClient = createClientEntity();
-            Object.assign(lockedClient, { id: 1 });
-            Object.assign(openClient, { id: 2 });
-            listClientsUsecase.execute.mockResolvedValue([lockedClient, openClient]);
-            prismaService.service_record_case.findMany.mockResolvedValue([{ clientId: 1 }]);
+        it("flags each finalized stage from one batched finalized-case lookup", async () => {
+            const clients = [1, 2, 3, 4, 5].map((id) => Object.assign(createClientEntity(), { id }));
+            listClientsUsecase.execute.mockResolvedValue(clients);
+            prismaService.service_record_case.findMany.mockImplementation(async ({ where }) => where.status?.in ? [
+                { clientId: 1, status: "FINALIZING" },
+                { clientId: 2, status: "DOCUMENTS_CREATED" },
+                { clientId: 3, status: "COMPLETED" },
+                { clientId: 4, status: "FINALIZATION_FAILED" },
+            ] : []);
 
             const result = await service.findAll(branchId);
 
-            expect(result.map((client) => [client.id, client.serviceRecordPeriodLocked])).toEqual([[1, true], [2, false]]);
-            expect(prismaService.service_record_case.findMany).toHaveBeenCalledTimes(1);
+            // Only document generation locks the period. Every finalized stage asks to move the
+            // sessions with a new start. Created and completed documents trigger the warning.
+            expect(result.map((client) => [
+                client.id,
+                client.serviceRecordPeriodLocked,
+                client.serviceRecordFinalized,
+                client.serviceRecordCompleted,
+            ])).toEqual([
+                [1, true, true, false],
+                [2, false, true, true],
+                [3, false, true, true],
+                [4, false, true, false],
+                [5, false, false, false],
+            ]);
+            expect(prismaService.service_record_case.findMany.mock.calls.filter(([args]) => args.where.status?.in))
+                .toHaveLength(1);
             expect(prismaService.service_record_case.findMany).toHaveBeenCalledWith({
                 where: {
-                    clientId: { in: [1, 2] },
+                    clientId: { in: [1, 2, 3, 4, 5] },
                     status: { in: ["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"] },
                 },
-                select: { clientId: true },
+                select: { clientId: true, status: true },
+            });
+        });
+
+        describe("servicePeriodMismatch", () => {
+            const periodCase = (overrides: Partial<Pick<Prisma.service_record_caseGetPayload<{
+                include: { baby: { select: { active: true } } };
+            }>, "id" | "branchId" | "clientId" | "status" | "startDate" | "endDate" | "babyId" | "baby"
+                | "requiredSessionCount" | "currentRevisionId" | "currentUsableRevisionId"
+                | "currentUsableDocumentVersion" | "plannedSessions">> = {}) => ({
+                id: "case-1",
+                branchId,
+                clientId: 1,
+                status: "IN_PROGRESS",
+                startDate: new Date("2026-03-16"),
+                endDate: new Date("2026-03-20"),
+                babyId: null,
+                baby: null,
+                requiredSessionCount: 5,
+                currentRevisionId: null,
+                currentUsableRevisionId: null,
+                currentUsableDocumentVersion: null,
+                plannedSessions: null,
+                ...overrides,
+            });
+
+            const periodDay = (overrides: Partial<Pick<Prisma.service_record_dayGetPayload<object>,
+                "id" | "branchId" | "serviceRecordCaseId" | "serviceDate" | "locked" | "periodMismatchKeptAt"
+                | "caseSessionIndex" | "sessionIndex">> = {}) => ({
+                id: "day-1",
+                branchId,
+                serviceRecordCaseId: "case-1",
+                serviceDate: new Date("2026-03-21"),
+                locked: true,
+                periodMismatchKeptAt: null,
+                caseSessionIndex: 5,
+                sessionIndex: 1,
+                ...overrides,
+            });
+
+            const stubCaseRead = (rows: ReturnType<typeof periodCase>[]) =>
+                prismaService.service_record_case.findMany.mockImplementation(findManyFrom(rows));
+            const stubDayRead = (rows: ReturnType<typeof periodDay>[]) =>
+                prismaService.service_record_day.findMany.mockImplementation(findManyFrom(rows));
+            const client = (id: number, allowSaturdayService = false) =>
+                Object.assign(createClientEntity(), { id, allowSaturdayService });
+
+            beforeEach(() => {
+                listClientsUsecase.execute.mockResolvedValue([client(1)]);
+                jest.mocked(holidayCalendar.forBranch).mockResolvedValue(branchCalendar2026([]));
+            });
+
+            // Verify the rows returned by the reader as well as the output bit. The
+            // in-memory guard alone could hide an accidentally widened query.
+            it.each([
+                { name: "one day after the end", day: periodDay(), fetched: true, flag: true },
+                { name: "seven days before the start", day: periodDay({ serviceDate: new Date("2026-03-09") }), fetched: true, flag: true },
+                { name: "seven days after the end", day: periodDay({ serviceDate: new Date("2026-03-27") }), fetched: true, flag: true },
+                { name: "kept", day: periodDay({ periodMismatchKeptAt: new Date("2026-03-22") }), fetched: false, flag: false },
+                { name: "unlocked", day: periodDay({ locked: false }), fetched: false, flag: false },
+                { name: "at the start", day: periodDay({ serviceDate: new Date("2026-03-16") }), fetched: false, flag: false },
+                { name: "at the end", day: periodDay({ serviceDate: new Date("2026-03-20") }), fetched: false, flag: false },
+                { name: "eight days before the start", day: periodDay({ serviceDate: new Date("2026-03-08") }), fetched: false, flag: false },
+                { name: "eight days after the end", day: periodDay({ serviceDate: new Date("2026-03-28") }), fetched: false, flag: false },
+                { name: "from a different case", day: periodDay({ serviceRecordCaseId: "other-case" }), fetched: false, flag: false },
+                { name: "from a different branch", day: periodDay({ branchId: "org-2" }), fetched: false, flag: false },
+                { name: "above the total", day: periodDay({ caseSessionIndex: 6 }), fetched: true, flag: false },
+            ])("applies the day read filter to a day $name", async ({ day, fetched, flag }) => {
+                stubCaseRead([periodCase()]);
+                stubDayRead([day]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(await prismaService.service_record_day.findMany.mock.results[0]?.value).toEqual(fetched ? [day] : []);
+                expect(row?.servicePeriodMismatch).toBe(flag);
+            });
+
+            it.each([
+                ["kept", periodDay({ periodMismatchKeptAt: new Date("2026-03-22") })],
+                ["unlocked", periodDay({ locked: false })],
+                ["in the period", periodDay({ serviceDate: new Date("2026-03-18") })],
+                ["eight days before the start", periodDay({ serviceDate: new Date("2026-03-08") })],
+                ["eight days after the end", periodDay({ serviceDate: new Date("2026-03-28") })],
+                ["above the total", periodDay({ caseSessionIndex: 6 })],
+                ["below one", periodDay({ caseSessionIndex: 0 })],
+                ["above the total using the fallback index", periodDay({ caseSessionIndex: null, sessionIndex: 6 })],
+            ])("rechecks a day returned by Prisma that is %s", async (_name, day) => {
+                stubCaseRead([periodCase()]);
+                prismaService.service_record_day.findMany.mockResolvedValue([day]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(row?.servicePeriodMismatch).toBe(false);
+            });
+
+            it("uses the session index when the case session index is absent", async () => {
+                stubCaseRead([periodCase()]);
+                prismaService.service_record_day.findMany.mockResolvedValue([periodDay({ caseSessionIndex: null })]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(row?.servicePeriodMismatch).toBe(true);
+            });
+
+            it.each([
+                ["FINALIZING", false],
+                ["FINALIZATION_FAILED", false],
+                ["DOCUMENTS_CREATED", false],
+                ["COMPLETED", false],
+                ["TERMINATED_REVIEW_REQUIRED", true],
+                ["MIGRATION_REVIEW_REQUIRED", true],
+            ])("checks period mismatch for %s only when the case is mutable", async (status, flag) => {
+                stubCaseRead([periodCase({ status })]);
+                stubDayRead([periodDay()]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(row?.servicePeriodMismatch).toBe(flag);
+                expect(prismaService.service_record_day.findMany).toHaveBeenCalledTimes(flag ? 1 : 0);
+            });
+
+            it("does not read days for a retired baby", async () => {
+                // The fixture is returned by the case reader, so this tests the in-memory filter.
+                stubCaseRead([periodCase({ babyId: "retired-baby", baby: { active: false } })]);
+                stubDayRead([periodDay()]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(row?.servicePeriodMismatch).toBe(false);
+                expect(prismaService.service_record_day.findMany).not.toHaveBeenCalled();
+            });
+
+            it("flags the household when a non-retired sibling case qualifies", async () => {
+                stubCaseRead([
+                    periodCase({ babyId: "retired-baby", baby: { active: false } }),
+                    periodCase({ id: "case-2", babyId: "active-baby", baby: { active: true } }),
+                ]);
+                const siblingDay = periodDay({ id: "day-2", serviceRecordCaseId: "case-2" });
+                stubDayRead([periodDay(), siblingDay]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(await prismaService.service_record_day.findMany.mock.results[0]?.value).toEqual([siblingDay]);
+                expect(row?.servicePeriodMismatch).toBe(true);
+            });
+
+            it("scopes the case read to the requested branch and client ids, returning a flag for each row", async () => {
+                listClientsUsecase.execute.mockResolvedValue([client(1), client(2)]);
+                const qualifyingCase = periodCase();
+                stubCaseRead([
+                    qualifyingCase,
+                    periodCase({ id: "other-branch", branchId: "org-2", clientId: 2 }),
+                    periodCase({ id: "not-requested", clientId: 3 }),
+                ]);
+                stubDayRead([periodDay(), periodDay({
+                    id: "other-branch-day",
+                    serviceRecordCaseId: "other-branch",
+                })]);
+
+                const rows = await service.findAll(branchId);
+
+                expect(await prismaService.service_record_case.findMany.mock.results[1]?.value).toEqual([qualifyingCase]);
+                expect(rows.map(({ id, servicePeriodMismatch }) => [id, servicePeriodMismatch])).toEqual([[1, true], [2, false]]);
+            });
+
+            it.each(["startDate", "endDate"] as const)("does not read cases without a %s", async (missingDate) => {
+                stubCaseRead([periodCase({ [missingDate]: null })]);
+                stubDayRead([periodDay()]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(await prismaService.service_record_case.findMany.mock.results[1]?.value).toEqual([]);
+                expect(row?.servicePeriodMismatch).toBe(false);
+                expect(prismaService.service_record_day.findMany).not.toHaveBeenCalled();
+            });
+
+            it.each([1, 3])("uses one mismatch case read and one day read for %i clients", async (size) => {
+                const clients = [client(1), client(2), client(3)].slice(0, size);
+                listClientsUsecase.execute.mockResolvedValue(clients);
+                stubCaseRead(clients.map(({ id }) => periodCase({ id: `case-${id}`, clientId: id })));
+                stubDayRead(clients.map(({ id }) => periodDay({ id: `day-${id}`, serviceRecordCaseId: `case-${id}` })));
+
+                const rows = await service.findAll(branchId);
+
+                expect(rows.map((row) => row.servicePeriodMismatch)).toEqual(clients.map(() => true));
+                expect(prismaService.service_record_case.findMany).toHaveBeenCalledTimes(3); // Finalized, mismatch, and completion reads.
+                expect(prismaService.service_record_day.findMany).toHaveBeenCalledTimes(1);
+            });
+
+            it("does not read days when the client has no service-record case", async () => {
+                stubCaseRead([]);
+                stubDayRead([]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(row?.servicePeriodMismatch).toBe(false);
+                expect(prismaService.service_record_day.findMany).not.toHaveBeenCalled();
+            });
+
+            it("does not read cases or days for an empty client list", async () => {
+                listClientsUsecase.execute.mockResolvedValue([]);
+                stubCaseRead([]);
+                stubDayRead([]);
+
+                expect(await service.findAll(branchId)).toEqual([]);
+                expect(prismaService.service_record_case.findMany).not.toHaveBeenCalled();
+                expect(prismaService.service_record_day.findMany).not.toHaveBeenCalled();
+            });
+
+            it("uses the client's Saturday policy to count legacy sessions", async () => {
+                listClientsUsecase.execute.mockResolvedValue([client(1), client(2, true)]);
+                // Friday alone allows one session, but Friday + Saturday allows two.
+                const dates = {
+                    startDate: new Date("2026-03-20"), endDate: new Date("2026-03-21"), requiredSessionCount: null,
+                };
+                stubCaseRead([periodCase(dates), periodCase({ ...dates, id: "case-2", clientId: 2 })]);
+                const day = { serviceDate: new Date("2026-03-22"), caseSessionIndex: 2 };
+                stubDayRead([periodDay(day), periodDay({ ...day, id: "day-2", serviceRecordCaseId: "case-2" })]);
+
+                const rows = await service.findAll(branchId);
+
+                expect(rows.map((row) => row.servicePeriodMismatch)).toEqual([false, true]);
+            });
+
+            it("uses the authoritative total when it exceeds the calendar count", async () => {
+                // Friday is the only business day in the period, but the case owes two sessions.
+                stubCaseRead([periodCase({
+                    startDate: new Date("2026-03-20"), endDate: new Date("2026-03-20"), requiredSessionCount: 2,
+                })]);
+                stubDayRead([periodDay({ caseSessionIndex: 2 })]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(row?.servicePeriodMismatch).toBe(true);
+            });
+
+            it("leaves an unsupported holiday year unflagged without losing other cases", async () => {
+                listClientsUsecase.execute.mockResolvedValue([client(1), client(2)]);
+                stubCaseRead([
+                    periodCase({ startDate: new Date("2010-03-15"), endDate: new Date("2010-03-19"), requiredSessionCount: null }),
+                    periodCase({ id: "case-2", clientId: 2 }),
+                ]);
+                stubDayRead([
+                    periodDay({ serviceDate: new Date("2010-03-20"), caseSessionIndex: 1 }),
+                    periodDay({ id: "day-2", serviceRecordCaseId: "case-2" }),
+                ]);
+
+                const rows = await service.findAll(branchId);
+
+                expect(rows.map((row) => row.servicePeriodMismatch)).toEqual([false, true]);
             });
         });
 
@@ -5910,6 +7480,260 @@ describe("ClientService", () => {
     });
 
     // ============================================
+    // getDashboardDue (dashboard due list and counts)
+    // ============================================
+    describe("getDashboardDue", () => {
+        const now = new Date("2026-12-01T15:30:00.000Z");
+        const counts = { starting: 4, ending: 2, total: 6 };
+        const stats = {
+            activeClients: 8,
+            contractsNotSent: 2,
+            contractsPendingSignature: 1,
+            upcomingThisMonth: 4,
+            upcomingNextMonth: 3,
+        };
+
+        const candidate = (
+            id: number,
+            serviceStatus: string,
+            startDate: string,
+            endDate: string,
+            { confirmed = true, saturday = false } = {},
+        ) => ({
+            id,
+            serviceStatus,
+            startDate: new Date(startDate),
+            endDate: new Date(endDate),
+            bookingConfirmedAt: confirmed ? new Date("2026-11-01") : null,
+            allowSaturdayService: saturday,
+            allowSundayService: false,
+            allowHolidayService: false,
+        });
+
+        const candidates = [
+            candidate(12, "waiting", "2026-12-07", "2026-12-20"),
+            candidate(11, "waiting", "2026-12-04", "2026-12-18"),
+            candidate(10, "waiting", "2026-12-03", "2026-12-17", { confirmed: false }),
+            candidate(9, "waiting", "2026-12-02", "2026-12-04"),
+            candidate(7, "waiting", "2026-12-08", "2026-12-22"),
+            candidate(6, "waiting", "2026-11-20", "2026-12-07"),
+            candidate(5, "active", "2026-11-20", "2026-12-07", { saturday: true }),
+            candidate(4, "active", "2026-11-20", "2026-12-05"),
+            candidate(2, "terminated", "2026-12-03", "2026-12-17"),
+        ];
+
+        let getStatsWithRecordCompletion: jest.SpiedFunction<ClientService["getStatsWithRecordCompletion"]>;
+        let fullRecords: ClientEntity[];
+
+        beforeEach(() => {
+            jest.useFakeTimers().setSystemTime(now);
+            getStatsWithRecordCompletion = jest.spyOn(
+                service as unknown as {
+                    getStatsWithRecordCompletion: ClientService["getStatsWithRecordCompletion"];
+                },
+                "getStatsWithRecordCompletion",
+            ).mockResolvedValue({ stats, recordCompletion: new Map() });
+            jest.mocked(holidayCalendar.forBranch).mockResolvedValue(branchCalendar2026([]));
+            clientRepository.findDashboardDueCandidates.mockResolvedValue(candidates);
+            fullRecords = candidates.map((row) => ClientMapper.toDomain({
+                ...createClientEntity(),
+                ...row,
+                name: `Client ${row.id}`,
+                branchId,
+                copaymentReceivedDate: null,
+            }));
+            clientRepository.findByIds.mockImplementation(async (_branchId, ids) =>
+                fullRecords.filter((client) => ids.includes(client.id)),
+            );
+        });
+
+        afterEach(() => {
+            getStatsWithRecordCompletion.mockRestore();
+            jest.useRealTimers();
+        });
+
+        it("returns branch-wide counts and ordered due rows using the effective status", async () => {
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(result).toMatchObject({
+                asOf: "2026-12-02",
+                windowBusinessDays: 3,
+                stats,
+                counts,
+                total: 6,
+                page: 1,
+                limit: 50,
+                totalPages: 1,
+            });
+            expect(getStatsWithRecordCompletion).toHaveBeenCalledWith(branchId, now);
+            expect(clientRepository.findDashboardDueCandidates).toHaveBeenCalledWith(branchId, now);
+            expect(result.data.map((row) => row.servicePeriodMismatch)).toEqual([false, false, false, false, false, false]);
+            expect(result.data.map(({ id, due }) => ({ id, due }))).toEqual([
+                { id: 9, due: { group: "starting", date: "2026-12-02", businessDaysLeft: 0 } },
+                { id: 10, due: { group: "starting", date: "2026-12-03", businessDaysLeft: 1 } },
+                { id: 11, due: { group: "starting", date: "2026-12-04", businessDaysLeft: 2 } },
+                { id: 12, due: { group: "starting", date: "2026-12-07", businessDaysLeft: 3 } },
+                { id: 4, due: { group: "ending", date: "2026-12-05", businessDaysLeft: 2 } },
+                { id: 6, due: { group: "ending", date: "2026-12-07", businessDaysLeft: 3 } },
+            ]);
+        });
+
+        it("loads only the requested page and keeps selection order when records arrive out of order", async () => {
+            const result = await service.getDashboardDue(branchId, { page: 2, limit: 4 });
+
+            expect(clientRepository.findByIds).toHaveBeenCalledTimes(1);
+            expect(clientRepository.findByIds).toHaveBeenCalledWith(branchId, [4, 6]);
+            expect(result.data.map((client) => client.id)).toEqual([4, 6]);
+            expect(result).toMatchObject({ counts, total: 6, page: 2, limit: 4, totalPages: 2 });
+        });
+
+        it("returns an empty page past the end with the same counts", async () => {
+            const result = await service.getDashboardDue(branchId, { page: 3, limit: 4 });
+
+            expect(result).toMatchObject({ counts, data: [], total: 6, page: 3, limit: 4, totalPages: 2 });
+            expect(clientRepository.findByIds).not.toHaveBeenCalled();
+        });
+
+        it("omits a record that disappears after selection and preserves the counts", async () => {
+            fullRecords = fullRecords.filter((client) => client.id === 6);
+
+            const result = await service.getDashboardDue(branchId, { page: 2, limit: 4 });
+
+            expect(result.data.map((client) => client.id)).toEqual([6]);
+            expect(result).toMatchObject({ counts, total: 6, totalPages: 2 });
+        });
+
+        it("returns the client list row with its due information", async () => {
+            listClientsPaginatedUsecase.execute.mockResolvedValue({
+                data: fullRecords.filter((client) => client.id === 6),
+                recordCompletion: new Map(),
+                total: 1,
+                page: 1,
+                limit: 10,
+                totalPages: 1,
+            });
+            const list = await service.findAllPaginated(branchId, 1, 10);
+
+            const result = await service.getDashboardDue(branchId, { page: 2, limit: 4 });
+
+            const row = result.data.find((client) => client.id === 6);
+            expect(row).toMatchObject({
+                id: 6,
+                name: "Client 6",
+                serviceStatus: "active",
+                badges: expect.any(Array),
+            });
+            expect(row).toEqual({
+                ...list.data[0],
+                due: { group: "ending", date: "2026-12-07", businessDaysLeft: 3 },
+            });
+        });
+
+        it("uses branch holidays when selecting and counting business days", async () => {
+            jest.mocked(holidayCalendar.forBranch).mockResolvedValue(branchCalendar2026(["2026-12-03"]));
+
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(holidayCalendar.forBranch).toHaveBeenCalledWith(branchId);
+            expect(result.data.find((client) => client.id === 7)?.due)
+                .toEqual({ group: "starting", date: "2026-12-08", businessDaysLeft: 3 });
+            expect(result.data.find((client) => client.id === 11)?.due)
+                .toEqual({ group: "starting", date: "2026-12-04", businessDaysLeft: 1 });
+        });
+
+        it("returns zero counts and zero pages for an empty branch", async () => {
+            clientRepository.findDashboardDueCandidates.mockResolvedValue([]);
+
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(result).toMatchObject({
+                counts: { starting: 0, ending: 0, total: 0 },
+                data: [],
+                total: 0,
+                totalPages: 0,
+            });
+            expect(clientRepository.findByIds).not.toHaveBeenCalled();
+        });
+
+        const mockDueCandidates = (rows: typeof candidates) => {
+            clientRepository.findDashboardDueCandidates.mockResolvedValue(rows);
+            fullRecords = rows.map((row) => ClientMapper.toDomain({
+                ...createClientEntity(),
+                ...row,
+                name: `Client ${row.id}`,
+                branchId,
+                copaymentReceivedDate: null,
+            }));
+        };
+
+        it("returns listed start and end business-day counts for clients with Saturday service", async () => {
+            jest.setSystemTime(new Date("2026-12-02T15:30:00.000Z"));
+            mockDueCandidates([
+                candidate(1, "active", "2026-11-20", "2026-12-07", { saturday: true }),
+                candidate(2, "waiting", "2026-12-07", "2026-12-20", { saturday: true }),
+            ]);
+
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(result.asOf).toBe("2026-12-03");
+            expect(result.counts).toEqual({ starting: 1, ending: 1, total: 2 });
+            expect(result.data.map(({ id, due }) => ({ id, due }))).toEqual([
+                { id: 2, due: { group: "starting", date: "2026-12-07", businessDaysLeft: 2 } },
+                { id: 1, due: { group: "ending", date: "2026-12-07", businessDaysLeft: 3 } },
+            ]);
+        });
+
+        it("excludes a past-start waiting client until booking is confirmed", async () => {
+            const unconfirmed = candidate(13, "waiting", "2026-11-20", "2026-12-07", { confirmed: false });
+            mockDueCandidates([...candidates, unconfirmed]);
+
+            const withoutConfirmation = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(withoutConfirmation.counts).toEqual(counts);
+            expect(withoutConfirmation.data.map(({ id }) => id)).toEqual([9, 10, 11, 12, 4, 6]);
+
+            const confirmed = candidate(13, "waiting", "2026-11-20", "2026-12-07");
+            mockDueCandidates([...candidates, confirmed]);
+
+            const withConfirmation = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(withConfirmation.counts).toEqual({ starting: 4, ending: 3, total: 7 });
+            expect(withConfirmation.data.find(({ id }) => id === confirmed.id)?.due)
+                .toEqual({ group: "ending", date: "2026-12-07", businessDaysLeft: 3 });
+        });
+
+        it("selects due starts using the requested branch's calendar", async () => {
+            const requestedCalendar = branchCalendar2026(["2026-12-03"]);
+            const otherCalendar = branchCalendar2026([]);
+            jest.mocked(holidayCalendar.forBranch).mockImplementation(async (requestedBranchId) =>
+                requestedBranchId === branchId ? requestedCalendar : otherCalendar,
+            );
+
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(result.data.find(({ id }) => id === 7)?.due)
+                .toEqual({ group: "starting", date: "2026-12-08", businessDaysLeft: 3 });
+        });
+
+        it.each([
+            { day: "Sunday", serviceDays: { allowSundayService: true }, endDate: "2026-12-07", holidays: [] },
+            { day: "holiday", serviceDays: { allowHolidayService: true }, endDate: "2026-12-08", holidays: ["2026-12-03"] },
+        ])("counts $day service days when selecting due ends", async ({ serviceDays, endDate, holidays }) => {
+            jest.mocked(holidayCalendar.forBranch).mockResolvedValue(branchCalendar2026(holidays));
+            const withServiceDay = { ...candidate(13, "active", "2026-11-20", endDate), ...serviceDays };
+            const withoutServiceDay = candidate(14, "active", "2026-11-20", endDate);
+            mockDueCandidates([withServiceDay, withoutServiceDay]);
+
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(result.counts).toEqual({ starting: 0, ending: 1, total: 1 });
+            expect(result.data.map(({ id, due }) => ({ id, due }))).toEqual([
+                { id: 14, due: { group: "ending", date: endDate, businessDaysLeft: 3 } },
+            ]);
+        });
+    });
+
+    // ============================================
     // getStats (dashboard counts)
     // ============================================
     describe("getStats month boundaries", () => {
@@ -6207,6 +8031,7 @@ describe("ClientService", () => {
             const repositoryPrisma = {
                 client: { findMany: jest.fn(findManyFrom(clients)) },
                 eformsign_doc: { findMany: jest.fn(findManyFrom(docs)) },
+                service_record_case: prismaService.service_record_case,
                 $queryRawUnsafe: jest.fn().mockResolvedValue([{ exists: true }]),
             };
             const realRepository = new SbClientRepository(repositoryPrisma as unknown as PrismaService);
@@ -6334,6 +8159,159 @@ describe("ClientService", () => {
         });
     });
 
+    describe("contract_info_mismatch badge (정보 불일치)", () => {
+        const completedContract = { clientId: 1, documentId: "doc-1", statusType: "003", stepType: null, stepName: null };
+        const withClientNotes = (notes: Array<{ clientId: number; contractDocumentId: string }>) => {
+            const clientNote = {
+                findFirst: jest.fn().mockResolvedValue(null),
+                findMany: jest.fn().mockResolvedValue(notes),
+                create: jest.fn().mockResolvedValue(undefined),
+                update: jest.fn().mockResolvedValue(undefined),
+            };
+            (prismaService as unknown as { client_note: typeof clientNote }).client_note = clientNote;
+            return clientNote;
+        };
+        const keys = (client: { badges: Array<{ key: string }> } | undefined) =>
+            client?.badges.map((badge) => badge.key);
+
+        it("leads the list badges when an open note is about the current completed contract", async () => {
+            const noteService = createServiceWith({ clientNoteService: new ClientNoteService() });
+            withClientNotes([{ clientId: 1, contractDocumentId: "doc-1" }]);
+            listClientsUsecase.execute.mockResolvedValue([createClientEntity()]);
+            prismaService.eformsign_doc.findMany.mockResolvedValue([completedContract]);
+
+            const [client] = await noteService.findAll(branchId);
+
+            expect(client?.badges[0]).toEqual({
+                key: "contract_info_mismatch",
+                status: "review",
+                label: "정보 불일치",
+                tone: "warning",
+                priority: 5,
+            });
+        });
+
+        it("drops the badge once a newer contract replaces the one the note was about", async () => {
+            const noteService = createServiceWith({ clientNoteService: new ClientNoteService() });
+            withClientNotes([{ clientId: 1, contractDocumentId: "doc-old" }]);
+            listClientsUsecase.execute.mockResolvedValue([createClientEntity()]);
+            prismaService.eformsign_doc.findMany.mockResolvedValue([completedContract]);
+
+            const [client] = await noteService.findAll(branchId);
+
+            expect(keys(client)).not.toContain("contract_info_mismatch");
+        });
+
+        it("shows no badge without the note service", async () => {
+            withClientNotes([{ clientId: 1, contractDocumentId: "doc-1" }]);
+            listClientsUsecase.execute.mockResolvedValue([createClientEntity()]);
+            prismaService.eformsign_doc.findMany.mockResolvedValue([completedContract]);
+
+            const [client] = await service.findAll(branchId);
+
+            expect(keys(client)).not.toContain("contract_info_mismatch");
+        });
+
+        it("records the edit on a note when a completed-contract client's address changes", async () => {
+            const noteService = createServiceWith({ clientNoteService: new ClientNoteService() });
+            const clientNote = withClientNotes([]);
+            const existing = createClientEntity();
+            findClientByIdUsecase.execute.mockResolvedValue(existing);
+            prismaService.eformsign_doc.findMany.mockResolvedValue([completedContract]);
+            prismaService.client.findUnique.mockImplementation(async ({ select }) => {
+                // The note reads the saved row back without `id`; the locked reread selects `id`.
+                if (select && !("id" in select) && "actualPrice" in select) {
+                    return {
+                        name: existing.name,
+                        phone: existing.phone,
+                        address: "QA-새 주소",
+                        birthday: existing.birthday,
+                        startDate: existing.startDate,
+                        endDate: existing.endDate,
+                        duration: existing.duration,
+                        fullPrice: existing.fullPrice,
+                        grant: existing.grant,
+                        actualPrice: existing.actualPrice,
+                    };
+                }
+                return Object.keys(select ?? {}).join() === "eDocId" ? { eDocId: null } : null;
+            });
+
+            await noteService.update(branchId, 1, { address: "QA-새 주소" });
+
+            expect(clientNote.create).toHaveBeenCalledWith({
+                data: expect.objectContaining({
+                    branchId,
+                    clientId: 1,
+                    kind: "contract_info_mismatch",
+                    status: "open",
+                    contractDocumentId: "doc-1",
+                    changes: [{ field: "address", contractValue: "Test Address", clientValue: "QA-새 주소" }],
+                }),
+            });
+        });
+        it("applies system completion after the contract mismatch snapshot", async () => {
+            const noteService = createServiceWith({ clientNoteService: new ClientNoteService() });
+            const clientNote = withClientNotes([]);
+            const existing = createClientEntity();
+            const snapshot = { ...existing, name: "QA-완료" };
+            let storedEnd = snapshot.endDate;
+            findClientByIdUsecase.execute.mockResolvedValue(existing);
+            prismaService.eformsign_doc.findMany.mockResolvedValue([completedContract]);
+            prismaService.client.findUnique.mockImplementation(async ({ select }) => {
+                if (select && !("id" in select) && "actualPrice" in select) {
+                    return { ...snapshot, endDate: storedEnd };
+                }
+                return Object.keys(select ?? {}).join() === "eDocId" ? { eDocId: null } : null;
+            });
+            serviceRecordLifecycleService.ensureAllForClient.mockImplementationOnce(async (
+                _id: number, _tx: unknown, _calendar: unknown, _caseId: unknown, onComplete: () => void,
+            ) => {
+                onComplete();
+                return [];
+            });
+            const completion = jest.fn(async () => {
+                storedEnd = new Date("2026-12-03T00:00:00Z");
+                return true;
+            });
+            Object.assign(serviceRecordLifecycleService, {
+                applyCompletionInTransaction: completion,
+                dispatchCompletionMessages: jest.fn(),
+            });
+
+            await noteService.update(branchId, 1, { name: "QA-완료" });
+
+            expect(completion).toHaveBeenCalledWith(prismaService, { branchId, clientId: 1 });
+            const changes = clientNote.create.mock.calls[0]?.[0].data.changes ?? [];
+            expect(changes).not.toEqual(expect.arrayContaining([expect.objectContaining({ field: "endDate" })]));
+            expect(clientNote.create.mock.invocationCallOrder[0]).toBeLessThan(completion.mock.invocationCallOrder[0]!);
+        });
+
+        it("leaves completed-contract information and notes unchanged at the termination press", async () => {
+            const noteService = createServiceWith({ clientNoteService: new ClientNoteService() });
+            const clientNote = withClientNotes([]);
+            const endDate = new Date("2026-11-30");
+            arrangeTermination(Object.assign(createClientEntity(), { endDate }));
+            prismaService.eformsign_doc.findMany.mockResolvedValue([completedContract]);
+
+            const result = await noteService.terminateService(branchId, 1);
+
+            expect(result.endDate).toEqual(endDate);
+            expect(clientNote.create).not.toHaveBeenCalled();
+            expect(prismaService.eformsign_doc.findMany).not.toHaveBeenCalled();
+        });
+
+        it("records no note when a termination runs without the note service", async () => {
+            const clientNote = withClientNotes([]);
+            arrangeTermination();
+            prismaService.eformsign_doc.findMany.mockResolvedValue([completedContract]);
+
+            await service.terminateService(branchId, 1);
+
+            expect(clientNote.create).not.toHaveBeenCalled();
+        });
+    });
+
     // The digest, filters and badge share `isActiveContractSignal`; the list/documentStatus path
     // keeps its own mapping. They must agree for every status code.
     describe("active-contract rule parity", () => {
@@ -6352,6 +8330,20 @@ describe("ClientService", () => {
     });
 
     describe("findById", () => {
+        it.each([
+            [undefined, { originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null }],
+            [{
+                originalDuration: 20, originalFullPrice: "1,000,000원", originalGrant: "", originalActualPrice: "1,000,000",
+            }, {
+                originalDuration: 20, originalFullPrice: "1000000", originalGrant: null, originalActualPrice: "1000000",
+            }],
+        ])("returns the original fields in the client detail response (%j)", async (originals, expected) => {
+            const row = { ...createClientEntity(), copaymentReceivedDate: null, ...originals };
+            findClientByIdUsecase.execute.mockResolvedValue(ClientMapper.toDomain(row));
+
+            await expect(service.findById(branchId, 1)).resolves.toMatchObject(expected);
+        });
+
         it("should delegate to findClientByIdUsecase and attach employee info", async () => {
             // Arrange
             const mockClient = createClientEntity();
@@ -6362,6 +8354,7 @@ describe("ClientService", () => {
 
             // Assert
             expect(findClientByIdUsecase.execute).toHaveBeenCalledWith(branchId, 1);
+            expect(result?.servicePeriodMismatch).toBe(false);
             expect(result).toMatchObject({
                 id: 1,
                 name: "Test Client",
@@ -6566,20 +8559,13 @@ describe("ClientService", () => {
             expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(1, expect.anything(), calendar);
         });
 
-        it("terminateService loads the calendar before the transaction and passes it to the update", async () => {
-            const calendar = branchCalendar2026(["2026-08-26"]);
-            (holidayCalendar.forBranch as jest.Mock).mockResolvedValue(calendar);
-            findClientByIdUsecase.execute.mockResolvedValue(createClientEntity());
-            updateClientUsecase.execute.mockResolvedValue(createClientEntity());
-            prismaService.employee_schedule.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+        it("terminateService reads no calendar and calls no full-entity update", async () => {
+            arrangeTermination();
 
             await service.terminateService(branchId, 1, "Client requested");
 
-            expect(holidayCalendar.forBranch).toHaveBeenCalledWith(branchId, { fresh: true });
-            loadedBeforeTransaction();
-            expect(updateClientUsecase.execute).toHaveBeenCalledWith(
-                branchId, 1, expect.anything(), expect.anything(), calendar,
-            );
+            expect(holidayCalendar.forBranch).not.toHaveBeenCalled();
+            expect(updateClientUsecase.execute).not.toHaveBeenCalled();
         });
 
         it("completeReplacement loads the calendar before the transaction and passes it to the update and the lifecycle", async () => {
@@ -6681,12 +8667,17 @@ describe("ClientService", () => {
             expect(client.bookingConfirmedAt).toEqual(confirmation);
         });
 
-        it("terminateService leaves confirmation out of the whole-entity update payload", async () => {
+        it("terminateService leaves booking confirmation unchanged in the status-only write", async () => {
             const client = confirmedClient();
-            realEntityUpdate(client);
-            await service.terminateService(branchId, client.id);
-            expect(clientRepository.update).toHaveBeenCalled();
-            expect(client.bookingConfirmedAt).toEqual(confirmation);
+            arrangeTermination(client);
+
+            const result = await service.terminateService(branchId, client.id);
+
+            expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                where: { id: client.id, branchId }, data: { serviceStatus: "terminated" },
+            });
+            expect(clientRepository.update).not.toHaveBeenCalled();
+            expect(result.bookingConfirmedAt).toEqual(confirmation);
         });
 
         it("completeReplacement leaves confirmation out of the whole-entity update payload", async () => {
@@ -7022,7 +9013,7 @@ describe("ClientService", () => {
         });
 
         it("row 2: null on a confirmed stored-terminated client stores the derived status, never NULL", async () => {
-            findClientByIdUsecase.execute.mockResolvedValue(confirmedClient({ serviceStatus: "terminated" }));
+            arrangeTermination(confirmedClient({ serviceStatus: "terminated" }));
 
             await service.update(branchId, 1, { serviceStatus: null });
 
@@ -7046,18 +9037,24 @@ describe("ClientService", () => {
             expect(lastUpdateData()["serviceStatus"]).toBeUndefined();
         });
 
-        it("rows 6 and 10 keep today's behaviour: terminated / replacement_requested are stored as sent", async () => {
-            findClientByIdUsecase.execute.mockResolvedValue(unconfirmedClient());
-            await service.update(branchId, 1, { serviceStatus: "terminated" });
-            expect(lastUpdateData()["serviceStatus"]).toBe("terminated");
+        it("row 6: a confirmed press is allowed on an unconfirmed client", async () => {
+            const { audit } = arrangeTermination(unconfirmedClient());
+            const result = await service.update(branchId, 1, { serviceStatus: "terminated", confirmTermination: true });
+            expect(lastUpdateData()).toEqual({ serviceStatus: "terminated" });
+            expect(result.serviceStatus).toBe("terminated");
+            expect(audit.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+                action: CLIENT_TERMINATION_REQUESTED_ACTION,
+            }) });
+        });
 
+        it("row 10: replacement_requested is stored as sent", async () => {
             findClientByIdUsecase.execute.mockResolvedValue(confirmedClient());
             await service.update(branchId, 1, { serviceStatus: "replacement_requested" });
             expect(lastUpdateData()["serviceStatus"]).toBe("replacement_requested");
         });
 
         it("row 7 keeps today's behaviour: pre_booking over a stored terminated unconfirmed client is stored", async () => {
-            findClientByIdUsecase.execute.mockResolvedValue(unconfirmedClient({ serviceStatus: "terminated" }));
+            arrangeTermination(unconfirmedClient({ serviceStatus: "terminated" }));
 
             await service.update(branchId, 1, { serviceStatus: "pre_booking" });
 
@@ -7084,158 +9081,715 @@ describe("ClientService", () => {
     // terminateService
     // ============================================
     describe("terminateService", () => {
-        describe("KST date-only end date", () => {
-            afterEach(() => jest.useRealTimers());
+        const windowBranchId = "11111111-1111-4111-8111-111111111111";
+        const scope = { branchId: windowBranchId, clientId: 1 };
+        const now = new Date("2026-12-10T06:00:00.000Z");
+        const actor = { userId: "22222222-2222-4222-8222-222222222222" };
+        const markerClient = () => Object.assign(createClientEntity(), {
+            startDate: new Date("2026-12-01"), endDate: new Date("2026-12-14"),
+            duration: 10, fullPrice: "2848000", grant: "2614000", actualPrice: "234000",
+        });
+        const windowEmployee = { branchId: windowBranchId, deletedAt: null, phone: "010-0000-0000" };
+        const unboundCase = { id: "case-1", babyId: null, finalizedAt: null };
+        const schedule = {
+            id: 42, primaryEmployeeId: 12, secondaryEmployeeId: null, replaced: false, terminatedAt: null,
+            recordTeamSlots: [], recordBabyAssignments: [], primaryEmployee: windowEmployee,
+        };
+        const earlierStamp = new Date("2026-12-09T06:00:00.000Z");
 
-            it.each([
-                ["future weekday", "2026-10-05T03:00:00Z", "2026-10-12", "2026-10-12"],
-                ["future weekend with zero business days", "2026-10-05T03:00:00Z", "2026-10-10", "2026-10-10"],
-                ["future holiday with zero business days", "2026-10-05T03:00:00Z", "2026-10-09", "2026-10-09"],
-                ["start day before 09:00 KST", "2026-10-05T15:30:00Z", "2026-10-06", "2026-10-06"],
-                ["normal KST day after UTC midnight boundary", "2026-10-05T15:30:00Z", "2026-10-01", "2026-10-06"],
-            ])("terminates on the correct date for %s and preserves contracted duration", async (_, now, start, expectedEnd) => {
-                jest.useFakeTimers().setSystemTime(new Date(now));
-                const client = createClientEntity();
-                client.startDate = new Date(start);
-                client.endDate = new Date("2026-11-30");
-                client.duration = 15;
-                findClientByIdUsecase.execute.mockResolvedValue(client);
-                clientRepository.findByIdForUpdate.mockResolvedValue(client);
-                clientRepository.update.mockImplementation(async (_branch, updated) => updated);
-                const realUpdate = new UpdateClientUsecase(clientRepository, holidayCalendar);
-                updateClientUsecase.execute.mockImplementation(realUpdate.execute.bind(realUpdate));
+        const expectStatusOnlyWrite = () => {
+            expect(prismaService.client.updateMany.mock.calls).toEqual([[
+                { where: { id: 1, branchId }, data: { serviceStatus: "terminated" } },
+            ]]);
+            expect(prismaService.client.update).not.toHaveBeenCalled();
+            expect(clientRepository.update).not.toHaveBeenCalled();
+            expect(updateClientUsecase.execute).not.toHaveBeenCalled();
+        };
 
-                const result = await service.terminateService(branchId, 1);
+        afterEach(() => jest.useRealTimers());
 
-                expect(result.endDate).toEqual(new Date(expectedEnd));
-                expect(result.duration).toBe(15);
-                expect(result.serviceStatus).toBe("terminated");
-                expect(clientRepository.update).toHaveBeenCalledWith(branchId, result, prismaService);
-                expect(serviceRecordLifecycleService.validatePeriodChange).toHaveBeenCalledWith({
-                    branchId,
-                    clientId: 1, endDate: new Date(expectedEnd),
-                }, prismaService);
-                expect(prismaService.employee_schedule.updateMany).toHaveBeenCalledWith({
-                    where: { clientId: 1, branchId, replaced: false, terminatedAt: null },
-                    data: { terminatedAt: new Date(now) },
+        it("W5 refuses a newly terminating update without explicit confirmation", async () => {
+            const { audit } = arrangeTermination(markerClient());
+
+            await expect(service.update(branchId, 1, { serviceStatus: "terminated" })).rejects.toMatchObject({
+                status: 409,
+                response: { code: "REQUEST_CONFLICT", reason: "termination_requires_confirmation" },
+            });
+            expect(prismaService.$transaction).not.toHaveBeenCalled();
+            expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            expect(audit.create).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["name", { name: "Edited" }],
+            ["explicit end-date clear", { endDate: null }],
+            ["primary employee", { primaryEmployeeId: 12 }],
+        ])("W5 refuses a confirmed press with a %s edit", async (_label, edits) => {
+            const { audit } = arrangeTermination(markerClient());
+
+            await expect(service.update(branchId, 1, {
+                ...edits, serviceStatus: "terminated", confirmTermination: true,
+            })).rejects.toMatchObject({
+                status: 409,
+                response: { code: "REQUEST_CONFLICT", reason: "termination_with_other_edits" },
+            });
+            expect(prismaService.$transaction).not.toHaveBeenCalled();
+            expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            expect(audit.create).not.toHaveBeenCalled();
+        });
+
+        it("W5 refuses a confirmed press with a legacy record binding", async () => {
+            arrangeTermination(markerClient());
+            const terminateService = jest.spyOn(service, "terminateService");
+            try {
+                await expect(service.update(
+                    branchId, 1, { serviceStatus: "terminated", confirmTermination: true }, undefined,
+                    {
+                        selection: { caseId: "33333333-3333-4333-8333-333333333333", babyOrdinal: 1 },
+                        actor: { userId: actor.userId, globalRole: "admin", branchRole: "admin" },
+                    },
+                )).rejects.toMatchObject({
+                    status: 409,
+                    response: { code: "REQUEST_CONFLICT", reason: "termination_with_other_edits" },
                 });
-                expect(serviceRecordLifecycleService.markTerminated).toHaveBeenCalledWith(1, prismaService, branchId);
+                expect(prismaService.$transaction).not.toHaveBeenCalled();
+                expect(terminateService).not.toHaveBeenCalled();
+            } finally {
+                terminateService.mockRestore();
+            }
+        });
+
+        it("W5 runs the press with transport fields and reads the termination preview after commit", async () => {
+            jest.useFakeTimers().setSystemTime(now);
+            const { db, audit, jobs } = arrangeTermination(markerClient());
+            jobs.findMany.mockResolvedValue([{ id: "job", ruleId: "auto-end", dedupeKey: "automatic-1", status: "pending" }]);
+            let committed = false;
+            prismaService.$transaction.mockImplementation(async (write) => {
+                const result = await write(db);
+                committed = true;
+                return result;
+            });
+            const termination = { state: "pending" };
+            const previewTermination = jest.fn().mockImplementation(async () => {
+                expect(committed).toBe(true);
+                return termination;
+            });
+            const withPreview = createServiceWith({ previewTermination });
+
+            const result = await withPreview.update(branchId, 1, {
+                serviceStatus: "terminated", confirmTermination: true, actorUserId: actor.userId,
+                requireEndDateDecision: true, expectedEndDate: null, expectedAllocationVersion: "stale",
+                expectedServiceDays: { allowSaturdayService: true, allowSundayService: true, allowHolidayService: true },
+            });
+
+            expectStatusOnlyWrite();
+            expect(holidayCalendar.forBranch).not.toHaveBeenCalled();
+            expect(jobs.updateManyAndReturn).toHaveBeenCalledWith(expect.objectContaining({
+                data: expect.objectContaining({ status: "canceled", cancelReason: "서비스 중단으로 취소" }),
+            }));
+            expect(audit.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+                action: CLIENT_TERMINATION_REQUESTED_ACTION, actorUserId: actor.userId,
+            }) });
+            expect(previewTermination).toHaveBeenCalledWith(branchId, 1, { actorUserId: actor.userId, now });
+            expect(result).toMatchObject({ serviceStatus: "terminated", termination });
+        });
+
+        it("a confirmation flag alone follows the empty update path", async () => {
+            const { audit } = arrangeTermination(markerClient());
+
+            await service.update(branchId, 1, { confirmTermination: true });
+
+            expect(prismaService.$transaction).not.toHaveBeenCalled();
+            expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            expect(audit.create).not.toHaveBeenCalled();
+        });
+
+        it("rejects a terminated echo when the locked client has already reverted", async () => {
+            findClientByIdUsecase.execute.mockResolvedValue(Object.assign(markerClient(), { serviceStatus: "terminated" }));
+            prismaService.client.findUnique.mockResolvedValue(Object.assign(markerClient(), { serviceStatus: "active" }));
+
+            await expect(service.update(branchId, 1, { serviceStatus: "terminated", name: "Edited" }))
+                .rejects.toMatchObject({
+                    status: 409,
+                    response: { code: "REQUEST_CONFLICT", reason: "termination_requires_confirmation" },
+                });
+            expect(prismaService.client.findUnique).toHaveBeenCalledWith(expect.objectContaining({
+                where: { id: 1 }, select: expect.objectContaining({ serviceStatus: true }),
+            }));
+            expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+        });
+
+        it("answers successfully when the termination preview fails after a committed press", async () => {
+            const { audit } = arrangeTermination(markerClient());
+            const previewTermination = jest.fn().mockRejectedValue(new Error("preview failed"));
+            const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+            const withPreview = createServiceWith({ previewTermination });
+            try {
+                const result = await withPreview.terminateService(branchId, 1);
+
+                expectStatusOnlyWrite();
+                expect(audit.create).toHaveBeenCalledTimes(1);
+                expect(result.serviceStatus).toBe("terminated");
+                expect(result).not.toHaveProperty("termination");
+                expect(warn).toHaveBeenCalledWith("Failed to read termination preview for client 1: preview failed");
+            } finally {
+                warn.mockRestore();
+            }
+        });
+
+        const pressWithSchedule = async () => {
+            jest.useFakeTimers().setSystemTime(now);
+            const client = Object.assign(markerClient(), { branchId: windowBranchId, serviceStatus: "active" });
+            const fixture = arrangeTermination(client);
+            const row = {
+                ...schedule, startDate: client.startDate, endDate: client.endDate, terminatedAt: null as Date | null,
+            };
+            prismaService.client.findUnique.mockImplementation(async () => fixture.storedClient());
+            prismaService.employee_schedule.findMany.mockResolvedValue([row]);
+            prismaService.employee_schedule.findFirst.mockImplementation(async ({ where }) => (
+                where.terminatedAt === null && row.terminatedAt !== null ? null : row
+            ));
+            prismaService.employee_schedule.updateMany.mockImplementation(async ({ data }) => {
+                row.terminatedAt = data.terminatedAt;
+                return { count: 1 };
+            });
+            await service.terminateService(windowBranchId, 1);
+            const requested = await fixture.audit.create.mock.results[0]!.value;
+            fixture.audit.findFirst.mockResolvedValueOnce(requested).mockResolvedValueOnce(null);
+            return { ...fixture, row, requested };
+        };
+
+        const expectScheduleAllocationClosed = ({ owners, tokens }: Awaited<ReturnType<typeof pressWithSchedule>>) => {
+            expect(owners.updateMany).toHaveBeenCalledTimes(1);
+            expect(owners.updateMany).toHaveBeenCalledWith({
+                where: { ...scope, scheduleId: schedule.id, activeOwner: true },
+                data: { activeOwner: null, endedAt: expect.any(Date) },
+            });
+            expect(tokens.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({ branchId: windowBranchId, scheduleId: schedule.id }),
+                data: expect.objectContaining({ revokedAt: expect.any(Date) }),
+            }));
+        };
+
+        const expectRevertedInTransaction = async (
+            fixture: Awaited<ReturnType<typeof pressWithSchedule>>,
+            actorUserId: string | null,
+            write: () => Promise<ClientEntity>,
+        ) => {
+            const { db, audit, owners, requested, row } = fixture;
+            const tx = { ...db };
+            prismaService.$transaction.mockImplementationOnce(async (callback) => callback(tx));
+            const resolve = jest.spyOn(service, "resolvePendingTerminationInTransaction");
+            await write();
+
+            expect(resolve).toHaveBeenCalledWith(tx, scope, "reverted", { userId: actorUserId }, expect.any(Date));
+            expectScheduleAllocationClosed(fixture);
+            expect(audit.create).toHaveBeenLastCalledWith({ data: expect.objectContaining({
+                action: CLIENT_TERMINATION_SKIPPED_ACTION, reason: "reverted", actorUserId, correlationId: requested.id,
+            }) });
+            const resolutionOrder = audit.create.mock.invocationCallOrder[1]!;
+            expect(owners.updateMany.mock.invocationCallOrder[0]).toBeLessThan(resolutionOrder);
+            expect(resolutionOrder).toBeLessThan(prismaService.client.updateMany.mock.invocationCallOrder[1]!);
+            expect(row.terminatedAt).toEqual(now);
+        };
+
+        it("S8 resolves an open marker in the update transaction and skips marker reads on later active saves", async () => {
+            const fixture = await pressWithSchedule();
+
+            await expectRevertedInTransaction(fixture, actor.userId, () =>
+                service.update(windowBranchId, 1, { serviceStatus: "active", actorUserId: actor.userId }));
+            expect(fixture.storedClient().serviceStatus).toBe("active");
+            expect(fixture.audit.findFirst).toHaveBeenCalledTimes(2);
+
+            await service.update(windowBranchId, 1, { name: "Later edit" });
+
+            expect(fixture.audit.findFirst).toHaveBeenCalledTimes(2);
+            expect(fixture.audit.create).toHaveBeenCalledTimes(2);
+        });
+
+        it.each([
+            ["name-only edit", { name: "Edited" }, { name: "Edited" }],
+            ["amount edit", { fullPrice: "2500000" }, { fullPrice: "2500000" }],
+            ["terminated echo with a name edit", { serviceStatus: "terminated", name: "Edited" }, { name: "Edited" }],
+        ])("W7 leaves the marker alone on a %s", async (_label, edits, expected) => {
+            const { audit, owners, tokens } = await pressWithSchedule();
+
+            await expect(service.update(windowBranchId, 1, edits)).resolves.toMatchObject({
+                ...expected, serviceStatus: "terminated",
+            });
+            expect(audit.findFirst).not.toHaveBeenCalled();
+            expect(owners.updateMany).not.toHaveBeenCalled();
+            expect(tokens.updateMany).not.toHaveBeenCalled();
+            expect(audit.create).toHaveBeenCalledTimes(1);
+        });
+
+        it("W7 leaves the marker alone on a status-only terminated echo", async () => {
+            const { audit, owners, tokens } = await pressWithSchedule();
+
+            await service.update(windowBranchId, 1, { serviceStatus: "terminated" });
+
+            expect(audit.findFirst).not.toHaveBeenCalled();
+            expect(owners.updateMany).not.toHaveBeenCalled();
+            expect(tokens.updateMany).not.toHaveBeenCalled();
+            expect(audit.create).toHaveBeenCalledTimes(1);
+        });
+
+        it("W8 appends a new requested marker with no window when the only schedule was already stamped", async () => {
+            const { audit, requested } = await pressWithSchedule();
+            expect(requested.afterPayload).toMatchObject({ window: { scheduleId: schedule.id }, stampedScheduleIds: [schedule.id] });
+            await service.update(windowBranchId, 1, { serviceStatus: "active" });
+
+            const nextDay = new Date("2026-12-11T06:00:00.000Z");
+            jest.setSystemTime(nextDay);
+            audit.create.mockImplementationOnce(async ({ data }) => ({ ...data, id: "request-2" }));
+            await service.terminateService(windowBranchId, 1);
+
+            expect(audit.create).toHaveBeenCalledTimes(3);
+            expect(await audit.create.mock.results[2]!.value).toMatchObject({
+                id: "request-2", action: CLIENT_TERMINATION_REQUESTED_ACTION, createdAt: nextDay,
+                afterPayload: { window: null, stampedScheduleIds: [] },
             });
         });
 
-        describe("given existing client", () => {
-            it("should update client status to terminated", async () => {
-                // Arrange
-                const mockClient = createClientEntity();
-                const terminatedClient = new ClientEntity(
-                    1, "Test Client", "Test Address", "010-1234-5678", "A형", 15,
-                    "100000", "50000", "50000", new Date(), new Date(),
-                    false, true, "900101", "terminated", false, null
-                );
-                findClientByIdUsecase.execute.mockResolvedValue(mockClient);
-                updateClientUsecase.execute.mockResolvedValue(terminatedClient);
-                prismaService.employee_schedule.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+        it("replacement resolves the locked terminated client's open marker before writing its new status", async () => {
+            const fixture = await pressWithSchedule();
+            findClientByIdUsecase.execute.mockResolvedValueOnce(Object.assign(markerClient(), { serviceStatus: "active" }));
+            prismaService.employee_schedule.create.mockResolvedValue({ id: 90 });
 
-                // Act
-                const result = await service.terminateService(branchId, 1, "Client requested");
+            await expectRevertedInTransaction(fixture, null, () => service.requestReplacement(windowBranchId, 1, 7));
+            expect(fixture.storedClient().serviceStatus).toBe("replacement_requested");
+        });
 
-                // Assert
-                expect(findClientByIdUsecase.execute).toHaveBeenCalledWith(branchId, 1);
-                expect(updateClientUsecase.execute).toHaveBeenCalledWith(branchId, 1, {
-                    serviceStatus: "terminated",
-                    endDate: expect.any(Date),
-                }, expect.anything(), KR_BUILTIN_CALENDAR);
-                expect(prismaService.employee_schedule.updateMany).toHaveBeenCalledWith({
-                    where: { clientId: 1, branchId, replaced: false, terminatedAt: null },
-                    data: { terminatedAt: expect.any(Date) },
-                });
-                expect(result.serviceStatus).toBe("terminated");
+        it("replacement reads no marker when the locked client is active", async () => {
+            const { audit, storedClient } = arrangeTermination(Object.assign(markerClient(), { serviceStatus: "active" }));
+            findClientByIdUsecase.execute.mockResolvedValueOnce(Object.assign(markerClient(), { serviceStatus: "terminated" }));
+            prismaService.client.findUnique.mockImplementation(async () => storedClient());
+            prismaService.employee_schedule.create.mockResolvedValue({ id: 90 });
+
+            await service.requestReplacement(branchId, 1, 7);
+
+            expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                where: { id: 1, branchId }, data: { serviceStatus: "replacement_requested" },
             });
+            expect(audit.findFirst).not.toHaveBeenCalled();
+            expect(audit.create).not.toHaveBeenCalled();
+        });
 
-            it("should terminate without reason", async () => {
-                // Arrange
-                const mockClient = createClientEntity();
-                const terminatedClient = new ClientEntity(
-                    1, "Test Client", "Test Address", "010-1234-5678", "A형", 15,
-                    "100000", "50000", "50000", new Date(), new Date(),
-                    false, true, "900101", "terminated", false, null
-                );
-                findClientByIdUsecase.execute.mockResolvedValue(mockClient);
-                updateClientUsecase.execute.mockResolvedValue(terminatedClient);
-                prismaService.employee_schedule.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+        it("should update client status to terminated and return unchanged dates and amounts", async () => {
+            const client = markerClient();
+            const { owners, tokens } = arrangeTermination(client);
 
-                // Act
-                await service.terminateService(branchId, 1);
+            const result = await service.terminateService(branchId, 1, "Client requested");
 
-                // Assert
-                expect(updateClientUsecase.execute).toHaveBeenCalledWith(branchId, 1, expect.objectContaining({
-                    serviceStatus: "terminated",
-                }), expect.anything(), KR_BUILTIN_CALENDAR);
+            expect(findClientByIdUsecase.execute).toHaveBeenCalledWith(branchId, 1);
+            expectStatusOnlyWrite();
+            expect(result).toMatchObject({
+                serviceStatus: "terminated", startDate: client.startDate, endDate: client.endDate,
+                duration: 10, fullPrice: "2848000", grant: "2614000", actualPrice: "234000",
+                serviceRecordFinalized: false, serviceRecordCompleted: false,
             });
+            expect(serviceRecordLifecycleService.validatePeriodChange).not.toHaveBeenCalled();
+            expect(serviceRecordLinkService.revoke).not.toHaveBeenCalled();
+            expect(owners.updateMany).not.toHaveBeenCalled();
+            expect(tokens.updateMany).not.toHaveBeenCalled();
+        });
 
-            it("should sync client trigger rules with includePast=false", async () => {
-                // Arrange
-                const mockClient = createClientEntity();
-                const terminatedClient = new ClientEntity(
-                    1, "Test Client", "Test Address", "010-1234-5678", "A형", 15,
-                    "100000", "50000", "50000", new Date(), new Date(),
-                    false, true, "900101", "terminated", false, null
-                );
-                findClientByIdUsecase.execute.mockResolvedValue(mockClient);
-                updateClientUsecase.execute.mockResolvedValue(terminatedClient);
-                prismaService.employee_schedule.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+        it("keeps null duration even when both service dates are stored", async () => {
+            const client = Object.assign(markerClient(), { duration: null });
+            arrangeTermination(client);
+            const realUpdate = new UpdateClientUsecase(clientRepository, holidayCalendar);
+            updateClientUsecase.execute.mockImplementation(realUpdate.execute.bind(realUpdate));
 
-                // Act
-                await service.terminateService(branchId, 1);
+            const result = await service.terminateService(branchId, 1);
 
-                // Assert
-                expect(triggerService.syncClientRulesForClient).toHaveBeenCalledWith(branchId, 1, false);
-            });
+            expectStatusOnlyWrite();
+            expect(result.duration).toBeNull();
+        });
 
-            // Regression: termination used to close schedules by overwriting end_date,
-            // which destroyed the contracted period and wrote start_date > end_date
-            // whenever the service was terminated before it began.
-            it("records termination on its own column instead of overwriting end_date", async () => {
-                const mockClient = createClientEntity();
-                findClientByIdUsecase.execute.mockResolvedValue(mockClient);
-                updateClientUsecase.execute.mockResolvedValue(mockClient);
-                prismaService.employee_schedule.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+        it("should terminate without reason", async () => {
+            const { audit } = arrangeTermination();
 
-                await service.terminateService(branchId, 1);
+            await service.terminateService(branchId, 1);
 
-                const call = prismaService.employee_schedule.updateMany.mock.calls[0][0];
-                expect(call.data).toEqual({ terminatedAt: expect.any(Date) });
-                expect(call.data).not.toHaveProperty("endDate");
-            });
-
-            it("scopes the schedule write to the branch and skips already-terminated rows", async () => {
-                const mockClient = createClientEntity();
-                findClientByIdUsecase.execute.mockResolvedValue(mockClient);
-                updateClientUsecase.execute.mockResolvedValue(mockClient);
-                prismaService.employee_schedule.updateMany = jest.fn().mockResolvedValue({ count: 1 });
-
-                await service.terminateService(branchId, 1);
-
-                expect(prismaService.employee_schedule.updateMany.mock.calls[0][0].where).toEqual({
-                    clientId: 1,
-                    branchId,
-                    replaced: false,
-                    terminatedAt: null,
-                });
+            expectStatusOnlyWrite();
+            expect(audit.create).toHaveBeenCalledWith({
+                data: expect.objectContaining({ action: CLIENT_TERMINATION_REQUESTED_ACTION, actorUserId: null }),
             });
         });
 
-        describe("given non-existent client", () => {
-            it("should throw NotFoundException", async () => {
-                // Arrange
-                findClientByIdUsecase.execute.mockResolvedValue(null);
+        it("should sync client trigger rules with includePast=false", async () => {
+            arrangeTermination();
 
-                // Act & Assert
-                const error = await service.terminateService(branchId, 999).catch((cause: unknown) => cause);
-                expect(error).toBeInstanceOf(NotFoundException);
-                expect((error as NotFoundException).getResponse()).toMatchObject({
-                    code: "RESOURCE_NOT_FOUND",
+            await service.terminateService(branchId, 1);
+
+            expect(triggerService.syncClientRulesForClient).toHaveBeenCalledWith(branchId, 1, false);
+        });
+
+        it("records termination on its own column instead of overwriting end_date", async () => {
+            arrangeTermination();
+
+            await service.terminateService(branchId, 1);
+
+            const call = prismaService.employee_schedule.updateMany.mock.calls[0][0];
+            expect(call.data).toEqual({ terminatedAt: expect.any(Date) });
+            expect(call.data).not.toHaveProperty("endDate");
+        });
+
+        it("scopes the schedule write to the branch and skips already-terminated rows", async () => {
+            arrangeTermination();
+
+            await service.terminateService(branchId, 1);
+
+            expect(prismaService.employee_schedule.updateMany.mock.calls[0][0].where).toEqual({
+                clientId: 1, branchId, replaced: false, terminatedAt: null,
+            });
+        });
+
+        it("should throw NotFoundException", async () => {
+            findClientByIdUsecase.execute.mockResolvedValue(null);
+
+            const error = await service.terminateService(branchId, 999).catch((cause: unknown) => cause);
+
+            expect(error).toBeInstanceOf(NotFoundException);
+            expect((error as NotFoundException).getResponse()).toMatchObject({ code: "RESOURCE_NOT_FOUND" });
+        });
+
+        it("uses the KST day when the write-set locks finish across midnight", async () => {
+            jest.useFakeTimers().setSystemTime(new Date("2026-12-10T14:59:59.999Z"));
+            const { audit } = arrangeTermination();
+            prismaService.$queryRaw.mockImplementation(async () => {
+                jest.setSystemTime(new Date("2026-12-10T15:00:00.000Z"));
+                return [{ id: 1 }];
+            });
+
+            await service.terminateService(branchId, 1);
+
+            expect(audit.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+                createdAt: new Date("2026-12-10T15:00:00.000Z"),
+                afterPayload: expect.objectContaining({ closesAt: "2026-12-11T15:00:00.000Z" }),
+            }) });
+        });
+
+        it("captures binding and snapshot first and appends the marker last in the core", async () => {
+            jest.useFakeTimers().setSystemTime(new Date("2026-12-10T06:00:01.000Z"));
+            const client = markerClient();
+            const { db, audit, jobs } = arrangeTermination(client);
+            const appendScheduleWriteFence = jest.fn();
+            const withFence = createServiceWith({ agentAutomationRecordStore: { appendScheduleWriteFence } });
+            prismaService.client.findFirst.mockImplementation(async ({ select }) =>
+                select.fetalConfirmation ? { fetalConfirmation: null } : client);
+            const schedules = [
+                { ...schedule, id: 39 },
+                { ...schedule, id: 40, replaced: true },
+                { ...schedule, id: 41, terminatedAt: earlierStamp },
+                { ...schedule },
+                { ...schedule, id: 43, terminatedAt: earlierStamp },
+                { ...schedule, id: 44, replaced: true },
+            ];
+            prismaService.employee_schedule.findMany.mockImplementation(async ({ where }) =>
+                schedules.filter((row) => where.replaced === undefined || row.replaced === where.replaced));
+            prismaService.employee_schedule.findFirst.mockImplementation(async ({ where, orderBy }) => schedules
+                .filter((row) => row.replaced === where.replaced && row.terminatedAt === where.terminatedAt)
+                .sort((a, b) => orderBy.id === "desc" ? b.id - a.id : a.id - b.id)[0] ?? null);
+            const cases = [{ id: unboundCase.id, status: "IN_PROGRESS", version: 7, requiredSessionCount: 10 }];
+            prismaService.service_record_case.findMany.mockImplementation(async ({ select }) =>
+                select.requiredSessionCount ? cases : [unboundCase]);
+            prismaService.service_record_case.findFirst.mockResolvedValue(unboundCase);
+            prismaService.employee_schedule.updateMany.mockImplementation(async ({ data }) => {
+                for (const row of schedules) {
+                    if (!row.replaced && row.terminatedAt === null) row.terminatedAt = data.terminatedAt;
+                }
+                return { count: 2 };
+            });
+            serviceRecordLifecycleService.markTerminated.mockImplementation(async () => {
+                cases[0]!.status = "TERMINATED_REVIEW_REQUIRED";
+                cases[0]!.version++;
+            });
+
+            const result = await withFence.terminateInTransaction(db, scope, actor, now, {
+                expectedClientVersion: clientAgentTargetVersion(client),
+            });
+
+            expect(result).toMatchObject({ alreadyTerminated: false, marker: { id: "request-1" } });
+            expect(serviceRecordLinkService.recordClientTransitionInTransaction).toHaveBeenCalledWith(db, windowBranchId, 1, client);
+            expect(client.serviceStatus).toBe("pending");
+            expect(appendScheduleWriteFence).toHaveBeenCalledTimes(1);
+            expect(appendScheduleWriteFence).toHaveBeenCalledWith(db, {
+                ...scope, mutationId: expect.stringMatching(/^[\da-f-]{36}$/), scheduleIds: [39, 40, 41, 42, 43, 44],
+            });
+            const markerCaseReadIndex = prismaService.service_record_case.findMany.mock.calls
+                .findIndex(([{ select }]) => select.requiredSessionCount);
+            const order = [
+                prismaService.employee_schedule.findFirst.mock.invocationCallOrder[0],
+                prismaService.employee_schedule.findMany.mock.invocationCallOrder[0],
+                prismaService.client.updateMany.mock.invocationCallOrder[0],
+                serviceRecordLinkService.recordClientTransitionInTransaction.mock.invocationCallOrder[0],
+                appendScheduleWriteFence.mock.invocationCallOrder[0],
+                prismaService.service_record_case.findMany.mock.invocationCallOrder[markerCaseReadIndex],
+                prismaService.employee_schedule.updateMany.mock.invocationCallOrder[0],
+                serviceRecordLifecycleService.markTerminated.mock.invocationCallOrder[0],
+                jobs.findMany.mock.invocationCallOrder[0],
+                audit.create.mock.invocationCallOrder[0],
+            ];
+            expect(order).toEqual([...order].sort((a, b) => a! - b!));
+            expect(prismaService.employee_schedule.updateMany.mock.calls[0][0].data).toEqual({ terminatedAt: now });
+            expect(serviceRecordLifecycleService.markTerminated).toHaveBeenCalledWith(1, db, windowBranchId);
+            expect(audit.create).toHaveBeenCalledWith({ data: {
+                branchId: windowBranchId, tenantId: windowBranchId, targetType: "client", targetId: "1",
+                action: CLIENT_TERMINATION_REQUESTED_ACTION, source: "client-termination",
+                actorUserId: actor.userId, outcome: "requested", createdAt: now,
+                afterPayload: {
+                    terminatedAt: "2026-12-10T06:00:00.000Z", closesAt: "2026-12-10T15:00:00.000Z",
+                    window: { scheduleId: 42, employeeIds: [12] }, stampedScheduleIds: [39, 42],
+                },
+                beforePayload: {
+                    snapshot: {
+                        client: {
+                            startDate: "2026-12-01", endDate: "2026-12-14", duration: 10,
+                            fullPrice: "2848000", grant: "2614000", actualPrice: "234000",
+                            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+                        },
+                        schedules: [39, 41, 42, 43].map((id) => ({
+                            id, primaryEmployeeId: 12, secondaryEmployeeId: null, teamSlotEmployeeIds: [], ownerAssignments: [],
+                        })),
+                    },
+                    cases: [{ id: unboundCase.id, status: "IN_PROGRESS", version: 7, count: 10 }],
+                },
+            } });
+        });
+
+        it("captures only active team slots and current owners in the snapshot", async () => {
+            const { db } = arrangeTermination(markerClient());
+            const teamSlot = { branchId: windowBranchId, employeeId: 8, active: true };
+            const teamSlots = [teamSlot, { ...teamSlot, employeeId: 9, active: false }];
+            const owner = { branchId: windowBranchId, babyId: "baby-a", employeeId: 8, activeOwner: true, endedAt: null };
+            const assignments = [
+                owner,
+                { ...owner, employeeId: 9, endedAt: earlierStamp },
+                { ...owner, employeeId: 10, activeOwner: false },
+            ];
+            prismaService.employee_schedule.findMany.mockImplementation(async ({ select }) => {
+                const { where: slotWhere } = select.recordTeamSlots;
+                const { where: ownerWhere } = select.recordBabyAssignments;
+                return [{
+                    ...schedule,
+                    recordTeamSlots: teamSlots.filter((row) => row.branchId === slotWhere.branchId
+                        && (slotWhere.active === undefined || row.active === slotWhere.active)),
+                    recordBabyAssignments: assignments.filter((row) => row.branchId === ownerWhere.branchId
+                        && (ownerWhere.activeOwner === undefined || row.activeOwner === ownerWhere.activeOwner)
+                        && (ownerWhere.endedAt === undefined || row.endedAt === ownerWhere.endedAt)),
+                }];
+            });
+
+            const result = await service.terminateInTransaction(db, scope, actor, now);
+
+            expect(result).toMatchObject({
+                alreadyTerminated: false,
+                marker: { snapshot: { schedules: [{
+                    id: schedule.id, teamSlotEmployeeIds: [8], ownerAssignments: ["baby-a:8"],
+                }] } },
+            });
+        });
+
+        it("captures only eligible baby owners, without adding the primary for twins", async () => {
+            const { db, babies } = arrangeTermination();
+            babies.findMany.mockResolvedValue([{ id: "baby-a", active: true }, { id: "baby-b", active: true }]);
+            prismaService.client.findFirst.mockImplementation(async ({ select }) =>
+                select.fetalConfirmation ? { fetalConfirmation: "CONFIRMED" } : markerClient());
+            prismaService.service_record_case.findMany.mockResolvedValue([unboundCase]);
+            const owner = {
+                babyId: "baby-a", employeeId: 8, activeOwner: true, endedAt: null,
+                teamSlot: { active: true }, employee: windowEmployee, baby: { active: true, recordCase: { finalizedAt: null } },
+            };
+            const assignments = [
+                owner, { ...owner, babyId: "baby-b", employeeId: 6 },
+                { ...owner, employeeId: 4, teamSlot: { active: false } },
+                { ...owner, employeeId: 3, endedAt: earlierStamp },
+                { ...owner, employeeId: 2, employee: { ...windowEmployee, deletedAt: earlierStamp } },
+                { ...owner, employeeId: 1, employee: { ...windowEmployee, phone: null } },
+                { ...owner, employeeId: 10, baby: { active: true, recordCase: { finalizedAt: earlierStamp } } },
+                { ...owner, employeeId: 11, baby: { active: true, recordCase: null } },
+            ];
+            prismaService.employee_schedule.findFirst.mockImplementation(async ({ select }) => {
+                const { where } = select.recordBabyAssignments;
+                return { ...schedule, recordBabyAssignments: assignments.filter((row) =>
+                    row.activeOwner === where.activeOwner && row.endedAt === where.endedAt
+                    && row.teamSlot.active === where.teamSlot.active && row.baby.active === where.baby.active) };
+            });
+
+            const result = await service.terminateInTransaction(db, scope, actor, now);
+
+            expect(result).toMatchObject({
+                alreadyTerminated: false, marker: { window: { scheduleId: 42, employeeIds: [6, 8] } },
+            });
+            expect(prismaService.service_record_case.findFirst).not.toHaveBeenCalled();
+        });
+
+        it.each([false, true])("checks singleton unbound ownership and conflicting history=%s", async (conflict) => {
+            const { db, babies, owners } = arrangeTermination();
+            babies.findMany.mockResolvedValue([{ id: "baby-a", active: true }]);
+            prismaService.client.findFirst.mockImplementation(async ({ select }) =>
+                select.fetalConfirmation ? { fetalConfirmation: "CONFIRMED" } : markerClient());
+            prismaService.service_record_case.findMany.mockResolvedValue([unboundCase]);
+            prismaService.service_record_case.findFirst.mockResolvedValue(unboundCase);
+            prismaService.employee_schedule.findFirst.mockResolvedValueOnce({
+                ...schedule, recordBabyAssignments: [{
+                    babyId: "baby-a", employeeId: 12, employee: windowEmployee, baby: { recordCase: null },
+                }],
+            });
+            owners.findFirst.mockResolvedValue(conflict ? { id: "past-other-owner" } : null);
+
+            const result = await service.terminateInTransaction(db, scope, actor, now);
+
+            expect(result).toMatchObject({
+                alreadyTerminated: false, marker: { window: { scheduleId: 42, employeeIds: conflict ? [] : [12] } },
+            });
+            expect(owners.findFirst).toHaveBeenCalledTimes(1);
+        });
+
+        it("excludes the primary from the record window when the unbound case is finalized", async () => {
+            const { db } = arrangeTermination(markerClient());
+            const finalizedCase = {
+                ...unboundCase, finalizedAt: earlierStamp, status: "COMPLETED", version: 7, requiredSessionCount: 10,
+            };
+            prismaService.employee_schedule.findFirst.mockResolvedValue(schedule);
+            prismaService.service_record_case.findMany.mockResolvedValue([finalizedCase]);
+            prismaService.service_record_case.findFirst.mockResolvedValue({ finalizedAt: finalizedCase.finalizedAt });
+
+            const result = await service.terminateInTransaction(db, scope, actor, now);
+
+            expect(prismaService.service_record_case.findFirst).toHaveBeenCalledWith({
+                where: { ...scope, id: finalizedCase.id }, select: { finalizedAt: true },
+            });
+            expect(result).toMatchObject({
+                alreadyTerminated: false, marker: { window: { scheduleId: schedule.id, employeeIds: [] } },
+            });
+        });
+
+        it("writes a marker with no record window when there is no live schedule", async () => {
+            const { db, audit } = arrangeTermination();
+
+            const result = await service.terminateInTransaction(db, scope, { userId: "invalid" }, now);
+
+            expect(result).toMatchObject({
+                alreadyTerminated: false, marker: { window: null, stampedScheduleIds: [], actorUserId: null },
+            });
+            expect(audit.create).toHaveBeenCalledTimes(1);
+        });
+
+        it("cancels automatic jobs with the termination reason and leaves the manual receipt job intact", async () => {
+            const { db, jobs } = arrangeTermination();
+            const job = { id: "automatic", ruleId: "auto-end", dedupeKey: "automatic-1", status: "pending" };
+            jobs.findMany.mockResolvedValue([
+                job, { ...job, id: "survey", ruleId: "auto-survey", dedupeKey: "survey-1", status: "needs_setup" },
+                { ...job, id: "manual", ruleId: SERVICE_END_NOTICE_RULE_ID,
+                    dedupeKey: `${SERVICE_END_NOTICE_RULE_ID}:client:1:manual:${actor.userId}` },
+            ]);
+
+            await service.terminateInTransaction(db, scope, actor, now);
+
+            expect(jobs.updateManyAndReturn).toHaveBeenCalledTimes(1);
+            expect(jobs.updateManyAndReturn).toHaveBeenCalledWith({
+                where: expect.objectContaining({ ...scope, OR: [
+                    { id: "automatic", ruleId: "auto-end", dedupeKey: "automatic-1" },
+                    { id: "survey", ruleId: "auto-survey", dedupeKey: "survey-1" },
+                ] }),
+                data: expect.objectContaining({ status: "canceled", canceledAt: now, cancelReason: "서비스 중단으로 취소" }),
+                select: { id: true },
+            });
+        });
+
+        it("leaves cancellation to the caller when messages is caller", async () => {
+            const { db, jobs, audit } = arrangeTermination();
+
+            await service.terminateInTransaction(db, scope, actor, now, { messages: "caller" });
+
+            expect(jobs.findMany).not.toHaveBeenCalled();
+            expect(jobs.updateManyAndReturn).not.toHaveBeenCalled();
+            expect(audit.create).toHaveBeenCalledTimes(1);
+        });
+
+        it("presses twice with the same answer shape and no second termination write", async () => {
+            const { db, audit, jobs } = arrangeTermination();
+
+            const first = await service.terminateService(branchId, 1);
+            const second = await service.terminateService(branchId, 1);
+
+            expect(second).toEqual(first);
+            expectStatusOnlyWrite();
+            expect(audit.create).toHaveBeenCalledTimes(1);
+            expect(prismaService.employee_schedule.updateMany).toHaveBeenCalledTimes(1);
+            expect(serviceRecordLifecycleService.markTerminated).toHaveBeenCalledTimes(1);
+            expect(serviceRecordLinkService.recordClientTransitionInTransaction).toHaveBeenCalledTimes(1);
+            expect(jobs.findMany).toHaveBeenCalledTimes(1);
+            expect(triggerService.syncClientRulesForClient).toHaveBeenCalledTimes(1);
+            await expect(service.terminateInTransaction(db, { branchId, clientId: 1 }, actor, now))
+                .resolves.toEqual({ alreadyTerminated: true });
+        });
+
+        it("rejects an expected version mismatch before any write", async () => {
+            const { db, audit, jobs } = arrangeTermination();
+            const appendScheduleWriteFence = jest.fn();
+            const withFence = createServiceWith({ agentAutomationRecordStore: { appendScheduleWriteFence } });
+
+            await expect(withFence.terminateInTransaction(db, scope, actor, now, { expectedClientVersion: "stale" }))
+                .rejects.toThrow(ClientTargetVersionMismatchError);
+
+            expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+            expect(serviceRecordLinkService.recordClientTransitionInTransaction).not.toHaveBeenCalled();
+            expect(appendScheduleWriteFence).not.toHaveBeenCalled();
+            expect(serviceRecordLifecycleService.markTerminated).not.toHaveBeenCalled();
+            expect(jobs.findMany).not.toHaveBeenCalled();
+            expect(audit.create).not.toHaveBeenCalled();
+        });
+
+        describe("resolvePendingTerminationInTransaction", () => {
+            const request = {
+                id: "request-1", createdAt: now, actorUserId: actor.userId,
+                afterPayload: {
+                    terminatedAt: now.toISOString(), closesAt: "2026-12-10T15:00:00.000Z",
+                    window: { scheduleId: 42, employeeIds: [12] }, stampedScheduleIds: [41, 42],
+                },
+                beforePayload: { snapshot: { client: {
+                    startDate: null, endDate: null, duration: null, fullPrice: null, grant: null, actualPrice: null,
+                    originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+                }, schedules: [] }, cases: [] },
+            };
+
+            it.each(["reverted", "superseded"] as const)("closes every stamped schedule and records it as %s", async (reason) => {
+                const { db, audit, owners } = arrangeTermination();
+                audit.findFirst.mockResolvedValueOnce(request).mockResolvedValueOnce(null);
+
+                await expect(service.resolvePendingTerminationInTransaction(db, scope, reason, actor, now)).resolves.toBe(true);
+
+                expect(owners.updateMany).toHaveBeenCalledTimes(2);
+                for (const id of [41, 42]) {
+                    expect(owners.updateMany).toHaveBeenCalledWith({
+                        where: { ...scope, scheduleId: id, activeOwner: true },
+                        data: { activeOwner: null, endedAt: expect.any(Date) },
+                    });
+                }
+                expect(audit.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+                    action: CLIENT_TERMINATION_SKIPPED_ACTION, reason, correlationId: request.id, actorUserId: actor.userId,
+                }) });
+                expect(owners.updateMany.mock.invocationCallOrder[1]!).toBeLessThan(audit.create.mock.invocationCallOrder[0]!);
+                expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+                expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+            });
+
+            it.each([null, request])("leaves allocations alone without a pending marker (%p)", async (latest) => {
+                const { db, audit, owners, tokens } = arrangeTermination();
+                audit.findFirst.mockResolvedValueOnce(latest).mockResolvedValueOnce({
+                    id: "resolution-1", action: CLIENT_TERMINATION_SKIPPED_ACTION,
                 });
+
+                await expect(service.resolvePendingTerminationInTransaction(db, scope, "reverted", actor, now)).resolves.toBe(false);
+
+                expect(owners.updateMany).not.toHaveBeenCalled();
+                expect(tokens.updateMany).not.toHaveBeenCalled();
+                expect(audit.create).not.toHaveBeenCalled();
             });
         });
     });
@@ -8081,6 +10635,7 @@ describe("ClientService", () => {
             const mockClients = [createClientEntity()];
             const paginatedResult = {
                 data: mockClients,
+                recordCompletion: new Map(),
                 total: 1,
                 page: 1,
                 limit: 10,
@@ -8092,8 +10647,9 @@ describe("ClientService", () => {
             const result = await service.findAllPaginated(branchId, 1, 10, "Test");
 
             // Assert
-            expect(listClientsPaginatedUsecase.execute).toHaveBeenCalledWith(branchId, 1, 10, "Test");
+            expect(listClientsPaginatedUsecase.execute).toHaveBeenCalledWith(branchId, 1, 10, "Test", undefined, expect.any(Date));
             expect(result.data).toHaveLength(1);
+            expect(result.data[0]?.servicePeriodMismatch).toBe(false);
             expect(result.total).toBe(1);
             expect(result.page).toBe(1);
             expect(result.totalPages).toBe(1);
@@ -8102,6 +10658,7 @@ describe("ClientService", () => {
         it("passes the selected client tab through to the paginated use case", async () => {
             const paginatedResult = {
                 data: [createClientEntity()],
+                recordCompletion: new Map(),
                 total: 1,
                 page: 1,
                 limit: 10,
@@ -8117,6 +10674,7 @@ describe("ClientService", () => {
                 10,
                 "Kim",
                 "active",
+                expect.any(Date),
             );
         });
 
@@ -8124,6 +10682,7 @@ describe("ClientService", () => {
             // Arrange
             const paginatedResult = {
                 data: [],
+                recordCompletion: new Map(),
                 total: 0,
                 page: 1,
                 limit: 10,
@@ -8570,6 +11129,7 @@ describe("ClientService ordinary caregiver authority successors", () => {
             branch: { findUnique: jest.fn(async () => branch) },
             employee_schedule: { findMany: jest.fn<Promise<(typeof schedule)[]>, [query?: { take?: number }]>().mockResolvedValue([schedule]), findFirst: jest.fn(async () => schedule) },
             eformsign_doc: { findMany: jest.fn(async () => []) },
+            service_record_case: { findMany: jest.fn(async () => []) },
             $executeRaw: jest.fn(async () => 1),
             $transaction: jest.fn(async <T,>(work: (transaction: Prisma.TransactionClient) => Promise<T>): Promise<T> => {
                 expect(inTransaction).toBe(false);

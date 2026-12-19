@@ -211,6 +211,11 @@ test("full-flow gate invokes only the local stubbed harness with bounded runtime
     assert.match(workflow, /jobs:\n  full-flow:/);
     assert.match(workflow, /timeout-minutes: 30/);
     assert.match(workflow, /run: pnpm --filter \.\/backend run e2e:full-flow/);
+    assert.match(
+        jobBlock(workflow, "full-flow", "backend-full-flow-ci.yml").join("\n"),
+        /^        run: pnpm --filter \.\/backend run e2e:full-flow\n        env:\n          NODE_OPTIONS: --max-old-space-size=4096$/m,
+        "full-flow E2E step must set the Node heap limit to 4096 MB",
+    );
     assert.match(workflow, /E2E_VENDOR_STUBS:\s*['"]1['"]/);
     assert.match(workflow, /EFORMSIGN_SERVICE_RECORD_TEMPLATE_ID:\s*tpl-test/);
     assert.match(workflow, /services:\n      postgres:/);

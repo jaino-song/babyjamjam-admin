@@ -5,6 +5,8 @@ import {
     SERVICE_RECORD_CASE_STATUS,
     ServiceRecordLifecycleService,
 } from "application/services/service-record-lifecycle.service";
+import { buildTerminationSnapshot } from "application/policies/client-termination-snapshot.policy";
+import { CLIENT_TERMINATION_REQUESTED_ACTION } from "infrastructure/database/utils/client-termination-latch";
 import { INITIAL_TOMBSTONE_EVALUATION_PREFIX } from "application/policies/service-record-initial-finalization.policy";
 import {
     getServiceRecordFinalizationDueAt,
@@ -207,6 +209,31 @@ describe("ServiceRecordLifecycleService", () => {
             } });
         });
 
+        it("reports recorded sessions from all siblings when the first started case has none", async () => {
+            const { record: first } = setup(0);
+            const { record: sibling } = setup(3);
+            const db = { service_record_case: { findMany: jest.fn(async () => [first, sibling]) } };
+            const service = new ServiceRecordLifecycleService(db as unknown as PrismaService, createHolidayCalendarStub());
+
+            await expect(service.validatePeriodChange(change)).rejects.toMatchObject({ response: {
+                code: "SERVICE_RECORD_START_DATE_LOCKED",
+                startDateLock: { serviceStarted: true, recordedSessionCount: 3 },
+            } });
+        });
+
+        it("reports a started sibling even when an unstarted case triggers the lock first", async () => {
+            const { record: first } = setup(3);
+            const { record: sibling } = setup(0);
+            first.startDate = date("2026-07-06");
+            const db = { service_record_case: { findMany: jest.fn(async () => [first, sibling]) } };
+            const service = new ServiceRecordLifecycleService(db as unknown as PrismaService, createHolidayCalendarStub());
+
+            await expect(service.validatePeriodChange(change)).rejects.toMatchObject({ response: {
+                code: "SERVICE_RECORD_START_DATE_LOCKED",
+                startDateLock: { serviceStarted: true, recordedSessionCount: 3 },
+            } });
+        });
+
         it.each(["CONFIRM_STARTED", "RESTART", "MOVE"] as StartDateChangeMode[])("allows %s for a started case without rows", async (mode) => {
             const { service, record } = setup(0);
             await expect(service.validatePeriodChange({ ...change, startDateChangeMode: mode })).resolves.toEqual({
@@ -221,8 +248,37 @@ describe("ServiceRecordLifecycleService", () => {
             });
         });
 
-        it.each(["CONFIRM_STARTED", "RESTART", "MOVE"] as const)("never bypasses finalized state with %s", async (mode) => {
-            const { service } = setup(3, SERVICE_RECORD_CASE_STATUS.COMPLETED);
+        it.each([
+            SERVICE_RECORD_CASE_STATUS.COMPLETED,
+            SERVICE_RECORD_CASE_STATUS.DOCUMENTS_CREATED,
+            SERVICE_RECORD_CASE_STATUS.FINALIZATION_FAILED,
+        ])("moves a %s case's start only with MOVE", async (status) => {
+            const { service, record } = setup(3, status);
+            await expect(service.validatePeriodChange({ ...change, startDateChangeMode: "MOVE" })).resolves.toEqual({
+                mode: "MOVE", previousStartDate: record.startDate, recordedSessionCount: 3,
+            });
+            for (const mode of [undefined, "CONFIRM_STARTED", "RESTART"] as const) {
+                await expect(service.validatePeriodChange({ ...change, startDateChangeMode: mode }))
+                    .rejects.toMatchObject({ response: {
+                        code: "SERVICE_RECORD_START_DATE_LOCKED",
+                        startDateLock: { serviceStarted: true, recordedSessionCount: 3, finalized: true },
+                    } });
+            }
+        });
+
+        it("asks a household with a finalized sibling to move every case", async () => {
+            const { record } = setup(3);
+            const sibling = { ...record, status: SERVICE_RECORD_CASE_STATUS.COMPLETED };
+            const db = { service_record_case: { findMany: jest.fn(async () => [record, sibling]) } };
+            const household = new ServiceRecordLifecycleService(db as unknown as PrismaService, createHolidayCalendarStub());
+            await expect(household.validatePeriodChange({ ...change, startDateChangeMode: "RESTART" }))
+                .rejects.toMatchObject({ response: { startDateLock: { finalized: true } } });
+            await expect(household.validatePeriodChange({ ...change, startDateChangeMode: "MOVE" }))
+                .resolves.toMatchObject({ mode: "MOVE", recordedSessionCount: 6 });
+        });
+
+        it.each(["CONFIRM_STARTED", "RESTART", "MOVE"] as const)("waits for documents being generated with %s", async (mode) => {
+            const { service } = setup(3, SERVICE_RECORD_CASE_STATUS.FINALIZING);
             await expect(service.validatePeriodChange({ ...change, startDateChangeMode: mode }))
                 .rejects.toMatchObject({ response: { code: "SERVICE_RECORD_FINALIZED" } });
         });
@@ -268,7 +324,7 @@ describe("ServiceRecordLifecycleService", () => {
             { requiredSessionCount: 10, caseSessionIndex: null, sessionIndex: null },
             { requiredSessionCount: 0, caseSessionIndex: 1, sessionIndex: 1 },
             { requiredSessionCount: null, caseSessionIndex: 1, sessionIndex: 1 },
-        ])("guards locked rows MOVE will not re-date: %j", async ({ requiredSessionCount, caseSessionIndex, sessionIndex }) => {
+        ])("refuses to leave locked rows past the end when MOVE will not re-date them: %j", async ({ requiredSessionCount, caseSessionIndex, sessionIndex }) => {
             const { service, record } = setup(3, SERVICE_RECORD_CASE_STATUS.IN_PROGRESS, requiredSessionCount);
             record.days = record.days.map((day, index) => index === 0 ? { ...day, caseSessionIndex, sessionIndex } : day);
             const params = { ...change, endDate: date("2026-07-02") };
@@ -278,11 +334,40 @@ describe("ServiceRecordLifecycleService", () => {
                 .resolves.toEqual({ mode: "RESTART", previousStartDate: record.startDate, recordedSessionCount: 3 });
         });
 
-        it.each([undefined, "MOVE", "RESTART", "CONFIRM_STARTED"] as const)("keeps the locked end-date guard with an unchanged start and mode %s", async (mode) => {
+        it.each([undefined, "MOVE", "RESTART", "CONFIRM_STARTED"] as const)("refuses an end date before a locked session with an unchanged start and mode %s", async (mode) => {
             const { service, record } = setup(3);
             await expect(service.validatePeriodChange({
                 ...change, startDate: record.startDate, endDate: date("2026-07-02"), startDateChangeMode: mode,
             })).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" } });
+        });
+
+        it.each([true, false])("refuses an end date before a finalized case's last session (locked=%s) and keeps its N", async (locked) => {
+            const { service, record } = setup(3, SERVICE_RECORD_CASE_STATUS.COMPLETED);
+            record.days = record.days.map((day) => ({ ...day, locked }));
+            await expect(service.validatePeriodChange({
+                ...change, startDate: record.startDate, endDate: date("2026-07-02"),
+            })).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" } });
+            await expect(service.validatePeriodChange({
+                ...change, startDate: record.startDate, endDate: date("2026-07-02"), duration: 11,
+            })).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_FINALIZED" } });
+        });
+
+        it("refuses an end date before a submitted session on a non-finalized case", async () => {
+            // MOVE cannot exempt a locked row outside the re-dateable vector.
+            const { service, record } = setup(1);
+            record.days[0]!.caseSessionIndex = 11;
+            await expect(service.validatePeriodChange({
+                ...change, endDate: date("2026-07-02"), startDateChangeMode: "MOVE",
+            })).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" } });
+        });
+
+        it("allows a completed case end-date edit without a duration and refuses changing 10 sessions to 12", async () => {
+            const { service } = setup(3, SERVICE_RECORD_CASE_STATUS.COMPLETED, 10);
+            const periodChange = { clientId: 1, endDate: date("2026-07-21") };
+
+            await expect(service.validatePeriodChange({ ...periodChange, duration: undefined })).resolves.toBeNull();
+            await expect(service.validatePeriodChange({ ...periodChange, duration: 12 }))
+                .rejects.toMatchObject({ response: { code: "SERVICE_RECORD_FINALIZED" } });
         });
 
         it("allows an unchanged end date with a kept locked session after it", async () => {
@@ -301,7 +386,7 @@ describe("ServiceRecordLifecycleService", () => {
             })).resolves.toBeNull();
         });
 
-        it("rejects a changed end date that remains before a kept locked session", async () => {
+        it("refuses a changed end date that remains before a kept locked session", async () => {
             const { service, record } = setup(3);
             record.days.push({ serviceDate: date("2026-07-23"), locked: true, caseSessionIndex: 4, sessionIndex: 4 });
             await expect(service.validatePeriodChange({
@@ -529,7 +614,7 @@ describe("ServiceRecordLifecycleService", () => {
         [null, null],
         [15, "2026-09-22"],
         [4, "2026-09-08"],
-    ] as const)("uses actual remaining days with stored count %s without rewriting voucher duration", async (stored, caseEnd) => {
+    ] as const)("uses actual remaining days and cuts voucher duration when stored count %s goes down", async (stored, caseEnd) => {
         const startDate = date("2026-09-03");
         const endDate = date("2026-09-08");
         const store = new SequenceStore({
@@ -549,7 +634,14 @@ describe("ServiceRecordLifecycleService", () => {
 
         await expect(service.ensureForClient(1)).resolves.toMatchObject({ requiredSessionCount: 4, endDate });
         expect(store.rows("service_record_case")).toEqual([expect.objectContaining({ requiredSessionCount: 4, endDate })]);
-        expect(store.one("client", { id: 1 })).toMatchObject({ duration: 15, endDate });
+        if (stored === 15) {
+            expect(store.one("client", { id: 1 })).toMatchObject({
+                duration: 4, endDate, fullPrice: null, grant: null, actualPrice: null,
+                originalDuration: 15, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+            });
+        } else {
+            expect(store.one("client", { id: 1 })).toMatchObject({ duration: 15, endDate });
+        }
         if (stored === 4) {
             expect(store.one("service_record_case", { id: "case-1" })).toMatchObject({ version: 2 });
         }
@@ -575,12 +667,19 @@ describe("ServiceRecordLifecycleService", () => {
             status: SERVICE_RECORD_CASE_STATUS.TERMINATED_REVIEW_REQUIRED,
             finalizationDueAt: getServiceRecordFinalizationDueAt(previousEnd),
         };
+        const pricing = {
+            duration: 5, fullPrice: "500000", grant: "100000", actualPrice: "400000",
+            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+        };
         const prisma = {
+            admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
             client: {
                 findUnique: jest.fn().mockResolvedValue({
                     id: 1, branchId: rawQueryBranchId, startDate, endDate, serviceStatus,
                     bookingConfirmedAt: date("2026-01-01"), employeeSchedules: [],
                 }),
+                findFirst: jest.fn().mockResolvedValue(pricing),
+                updateMany: jest.fn().mockResolvedValue({ count: 1 }),
             },
             service_record_case: {
                 findMany: jest.fn().mockResolvedValue([record]),
@@ -599,7 +698,81 @@ describe("ServiceRecordLifecycleService", () => {
             where: { id: rawQueryCaseId, branchId: rawQueryBranchId },
             data: expect.objectContaining({ version: { increment: 1 } }),
         }));
+        if (count === 4) {
+            expect(prisma.client.updateMany).toHaveBeenCalledWith({
+                where: { id: 1, branchId: rawQueryBranchId },
+                data: {
+                    duration: 4, fullPrice: "400000", grant: "80000", actualPrice: "320000",
+                    originalDuration: 5, originalFullPrice: "500000", originalGrant: "100000", originalActualPrice: "400000",
+                },
+            });
+        } else {
+            expect(prisma.client.updateMany).not.toHaveBeenCalled();
+        }
     });
+
+    function legacyPeriodShortening(latched: boolean) {
+        const startDate = date("2026-04-03");
+        const endDate = date("2026-04-28");
+        const pricing = {
+            duration: 20, fullPrice: "1000000", grant: "0", actualPrice: "1000000",
+            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+        };
+        const store = new SequenceStore({
+            tables: {
+                client: [{
+                    id: 1, branchId: "branch-1", startDate, endDate, ...pricing,
+                    serviceStatus: latched ? "completed" : "in_progress", bookingConfirmedAt: startDate,
+                }],
+                service_record_case: [{
+                    id: "case-1", branchId: "branch-1", clientId: 1, startDate, endDate: date("2026-04-30"),
+                    requiredSessionCount: 20, status: SERVICE_RECORD_CASE_STATUS.IN_PROGRESS,
+                    currentRevisionId: null, plannedSessions: null,
+                }],
+            },
+        });
+        const findLatch = jest.fn().mockResolvedValue(latched ? { createdAt: endDate, afterPayload: {} } : null);
+        Object.assign(store, { admin_audit_event: { findFirst: findLatch } });
+        const service = new ServiceRecordLifecycleService(store as unknown as PrismaService, createHolidayCalendarStub());
+        return { store, service };
+    }
+
+    it.each([false, true])("reconciles a legacy period shortening with completion latched=%s", async (latched) => {
+        const { store, service } = legacyPeriodShortening(latched);
+        const before = { ...store.one("client", { id: 1 }) };
+
+        const records = await service.ensureAllForClient(1);
+
+        if (latched) {
+            expect(records).toMatchObject([{ requiredSessionCount: 20 }]);
+            expect(store.one("service_record_case", { id: "case-1" })).toMatchObject({ requiredSessionCount: 20 });
+            expect(store.one("client", { id: 1 })).toEqual(before);
+        } else {
+            expect(records).toMatchObject([{ requiredSessionCount: 18 }]);
+            expect(store.one("service_record_case", { id: "case-1" })).toMatchObject({ requiredSessionCount: 18 });
+            expect(store.one("client", { id: 1 })).toMatchObject({
+                duration: 18, fullPrice: "900000", grant: "0", actualPrice: "900000",
+                originalDuration: 20, originalFullPrice: "1000000", originalGrant: "0", originalActualPrice: "1000000",
+            });
+        }
+    });
+
+    it.each(["ensureAllForClient", "ensureForClient"] as const)(
+        "%s shortens a legacy case without cutting the client when reconciliation is deferred",
+        async (method) => {
+            const { store, service } = legacyPeriodShortening(false);
+            const before = store.snapshot()["client"]![0];
+
+            if (method === "ensureAllForClient") {
+                await service.ensureAllForClient(1, undefined, undefined, undefined, undefined, { deferSessionCut: true });
+            } else {
+                await service.ensureForClient(1, undefined, undefined, undefined, { deferSessionCut: true });
+            }
+
+            expect(store.one("service_record_case", { id: "case-1" })).toMatchObject({ requiredSessionCount: 18 });
+            expect(store.one("client", { id: 1 })).toEqual(before);
+        },
+    );
 
     it("fills a still-null client duration from the actual service period", async () => {
         const record = { id: "case-1" };
@@ -639,6 +812,59 @@ describe("ServiceRecordLifecycleService", () => {
         expect(prisma.service_record_case.create).toHaveBeenCalledWith(expect.objectContaining({
             data: expect.objectContaining({ requiredSessionCount: 6 }),
         }));
+    });
+
+    it.each([
+        { id: "L1", snapshotEnd: "2026-08-10", terminationGuard: undefined, backfills: false },
+        { id: "L2", snapshotEnd: "2026-08-11", terminationGuard: undefined, backfills: true },
+        { id: "L3", snapshotEnd: "2026-08-10", terminationGuard: false, backfills: true },
+    ])("$id guards the null-duration backfill according to the marker and sync options", async ({
+        snapshotEnd, terminationGuard, backfills,
+    }) => {
+        const record = { id: "case-1" };
+        const stored = {
+            id: 1, branchId: "branch-1", serviceStatus: "terminated",
+            startDate: date("2026-08-03"), endDate: date("2026-08-10"), duration: null,
+            fullPrice: null, grant: null, actualPrice: null,
+            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+            bookingConfirmedAt: date("2026-01-01"), employeeSchedules: [],
+        };
+        const marker = {
+            id: "requested", createdAt: date("2026-08-10"), actorUserId: null,
+            beforePayload: { snapshot: buildTerminationSnapshot({ ...stored, endDate: date(snapshotEnd) }, []), cases: [] },
+            afterPayload: {
+                terminatedAt: "2026-08-10T05:00:00.000Z", closesAt: "2026-08-10T15:00:00.000Z",
+                window: null, stampedScheduleIds: [],
+            },
+        };
+        const prisma = {
+            client: {
+                findUnique: jest.fn().mockResolvedValue(stored),
+                findFirst: jest.fn().mockResolvedValue(stored),
+                updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+            },
+            admin_audit_event: {
+                findFirst: jest.fn(async ({ where }: Prisma.admin_audit_eventFindFirstArgs) =>
+                    where?.action === CLIENT_TERMINATION_REQUESTED_ACTION ? marker : null),
+            },
+            employee_schedule: { findMany: jest.fn().mockResolvedValue([]) },
+            service_record_case: {
+                findMany: jest.fn().mockResolvedValue([]),
+                create: jest.fn().mockResolvedValue(record),
+            },
+            service_record_token: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+        };
+        const service = new ServiceRecordLifecycleService(prisma as unknown as PrismaService, createHolidayCalendarStub());
+        jest.spyOn(service, "recompute").mockResolvedValue(record as never);
+
+        await service.ensureAllForClient(1, undefined, undefined, undefined, undefined, { terminationGuard });
+
+        expect(prisma.service_record_case.create).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ requiredSessionCount: 6 }),
+        }));
+        expect(prisma.client.updateMany.mock.calls).toEqual(backfills ? [[{
+            where: { id: 1, branchId: "branch-1", duration: null }, data: { duration: 6 },
+        }]] : []);
     });
 
     it("keeps finalizationDueAt at end date 20:00 KST while extending the active token's expiresAt by the grace period", async () => {
@@ -1321,7 +1547,7 @@ describe("ServiceRecordLifecycleService", () => {
         })).resolves.toBeNull();
     });
 
-    it("rejects shortening the period before a locked service day", async () => {
+    it("refuses shortening the period before a locked service day", async () => {
         const prisma = {
             service_record_case: {
                 findMany: jest.fn().mockResolvedValue([{ babyId: null,
@@ -1342,10 +1568,8 @@ describe("ServiceRecordLifecycleService", () => {
         };
         const service = new ServiceRecordLifecycleService(prisma as unknown as PrismaService, createHolidayCalendarStub());
 
-        await expectConflict(
-            service.validatePeriodChange({ clientId: 1, endDate: date("2026-07-11") }),
-            "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
-        );
+        await expect(service.validatePeriodChange({ clientId: 1, endDate: date("2026-07-11") }))
+            .rejects.toMatchObject({ response: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" } });
     });
 
     it("does not allow clearing or reducing the contracted session count after recording starts", async () => {
@@ -1406,7 +1630,7 @@ describe("ServiceRecordLifecycleService", () => {
         );
     });
 
-    it("rejects any period change for a finalized service record with its own code", async () => {
+    it("allows a finalized record's dates to change but keeps its session count", async () => {
         const prisma = {
             service_record_case: {
                 findMany: jest.fn().mockResolvedValue([{ babyId: null,
@@ -1427,8 +1651,9 @@ describe("ServiceRecordLifecycleService", () => {
         };
         const service = new ServiceRecordLifecycleService(prisma as unknown as PrismaService, createHolidayCalendarStub());
 
+        await expect(service.validatePeriodChange({ clientId: 1, endDate: date("2026-09-29") })).resolves.toBeNull();
         await expectConflict(
-            service.validatePeriodChange({ clientId: 1, endDate: date("2026-09-29") }),
+            service.validatePeriodChange({ clientId: 1, endDate: date("2026-09-29"), duration: 16 }),
             "SERVICE_RECORD_FINALIZED",
         );
         await expect(service.validatePeriodChange({
@@ -2508,5 +2733,58 @@ describe("INITIAL completion-only pointer promotion", () => {
         const f = setup(options);
         await expect(complete(f)).rejects.toBeInstanceOf(ConflictException);
         expect(f.tx.service_record_case.updateMany).not.toHaveBeenCalled();
+    });
+});
+
+describe("ServiceRecordLifecycleService.syncFinalizedPeriods", () => {
+    const branchId = "11111111-1111-4111-8111-111111111111";
+    const setup = (status: string = SERVICE_RECORD_CASE_STATUS.COMPLETED) => {
+        const assignment = {
+            id: "assignment-1", startDate: date("2026-07-01"), endDate: date("2026-07-20"),
+            schedule: { startDate: date("2026-07-01"), endDate: date("2026-07-16") },
+        };
+        const record = {
+            id: "case-1", status, startDate: date("2026-07-01"), endDate: date("2026-07-20"), assignments: [assignment],
+        };
+        const tx = {
+            client: { findFirst: jest.fn(async () => ({ startDate: date("2026-07-01"), endDate: date("2026-07-16") })) },
+            service_record_case: {
+                findMany: jest.fn(async ({ where }: { where: { status: { in: string[] } } }) =>
+                    where.status.in.includes(record.status) ? [record] : []),
+                update: jest.fn(async () => record),
+            },
+            service_record_assignment: { update: jest.fn(async () => assignment) },
+            service_record_token: { updateMany: jest.fn(async () => ({ count: 0 })) },
+        };
+        const service = new ServiceRecordLifecycleService({} as unknown as PrismaService, createHolidayCalendarStub());
+        return { tx, service };
+    };
+
+    it("moves a completed case, its assignments and its links to the client's new end date and keeps its status and N", async () => {
+        const { tx, service } = setup();
+        await service.syncFinalizedPeriods(1, tx as unknown as Prisma.TransactionClient, branchId);
+        expect(tx.service_record_assignment.update).toHaveBeenCalledWith({
+            where: { id: "assignment-1", branchId, serviceRecordCaseId: "case-1" },
+            data: { startDate: date("2026-07-01"), endDate: date("2026-07-16") },
+        });
+        expect(tx.service_record_case.update).toHaveBeenCalledWith({
+            where: { id: "case-1", branchId },
+            data: {
+                startDate: date("2026-07-01"),
+                endDate: date("2026-07-16"),
+                finalizationDueAt: expect.any(Date),
+                version: { increment: 1 },
+            },
+        });
+        expect(tx.service_record_token.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ branchId, serviceRecordCaseId: "case-1", active: true, revokedAt: null }),
+        }));
+    });
+
+    it("leaves a case whose documents are still being generated alone", async () => {
+        const { tx, service } = setup(SERVICE_RECORD_CASE_STATUS.FINALIZING);
+        await service.syncFinalizedPeriods(1, tx as unknown as Prisma.TransactionClient, branchId);
+        expect(tx.service_record_case.update).not.toHaveBeenCalled();
+        expect(tx.service_record_assignment.update).not.toHaveBeenCalled();
     });
 });

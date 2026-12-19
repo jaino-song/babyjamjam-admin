@@ -10,6 +10,10 @@ type ClientRow = {
     fullPrice: string | null;
     grant: string | null;
     actualPrice: string | null;
+    originalDuration?: number | null;
+    originalFullPrice?: string | null;
+    originalGrant?: string | null;
+    originalActualPrice?: string | null;
     copaymentReceivedDate?: Date | null;
     startDate: Date | null;
     endDate: Date | null;
@@ -66,6 +70,10 @@ export class ClientMapper {
             row.allowSundayService ?? false,
             row.allowHolidayService ?? false,
             row.copaymentReceivedDate?.toISOString().slice(0, 10) ?? null,
+            row.originalDuration,
+            row.originalFullPrice,
+            row.originalGrant,
+            row.originalActualPrice,
         );
     }
 

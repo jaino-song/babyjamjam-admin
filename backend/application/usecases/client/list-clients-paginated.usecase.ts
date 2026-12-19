@@ -1,11 +1,10 @@
 import { Inject, Injectable } from "@nestjs/common";
 import {
     CLIENT_REPOSITORY,
+    type ClientListPage,
     ClientListTab,
     IClientRepository,
-    PaginatedResult,
 } from "domain/repositories/client.repository.interface";
-import { ClientEntity } from "domain/entities/client.entity";
 
 @Injectable()
 export class ListClientsPaginatedUsecase {
@@ -20,7 +19,8 @@ export class ListClientsPaginatedUsecase {
         limit: number,
         search?: string,
         tab?: ClientListTab,
-    ): Promise<PaginatedResult<ClientEntity>> {
-        return this.clientRepository.findAllPaginated(branchid, page, limit, search, tab);
+        now?: Date,
+    ): Promise<ClientListPage> {
+        return this.clientRepository.findAllPaginated(branchid, page, limit, search, tab, now);
     }
 }

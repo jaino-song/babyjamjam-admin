@@ -63,3 +63,12 @@ const getServerBranchId = (): null => null;
 export function useActiveBranchId(): string | null {
   return useSyncExternalStore(subscribeToBranchContext, getActiveBranchId, getServerBranchId);
 }
+
+const subscribeToHydration = () => () => undefined;
+const getClientHydration = (): boolean => true;
+const getServerHydration = (): boolean => false;
+
+/** Distinguish the server and hydration snapshot from a missing branch on the client. */
+export function useIsBranchContextHydrated(): boolean {
+  return useSyncExternalStore(subscribeToHydration, getClientHydration, getServerHydration);
+}

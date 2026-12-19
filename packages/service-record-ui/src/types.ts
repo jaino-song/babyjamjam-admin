@@ -26,6 +26,8 @@ export interface ServiceRecordContext {
     org?: { name: string };
     employee?: { id: number; name: string };
     client?: { id: number; name: string };
+    /** KST service-date cutoff and the instant the record link closes. */
+    termination?: { day: string; closesAt: string };
     babyId?: string | null;
     /** Current one-based rank, independent of the baby's immutable ordinal. */
     babyRank?: number | null;

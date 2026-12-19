@@ -51,6 +51,33 @@ describe("expectNoFieldMessageBelowControl", () => {
     expect(() => expectNoFieldMessageBelowControl(container)).toThrow(/전화번호를 확인해 주세요/);
   });
 
+  it("passes for an underneath message rendered after the control", () => {
+    const { container } = render(
+      <div>
+        <label htmlFor="phone">전화번호</label>
+        <input id="phone" />
+        <FieldMessageText tone="error" placement="underneath">전화번호를 확인해 주세요</FieldMessageText>
+      </div>,
+    );
+    expect(() => expectNoFieldMessageBelowControl(container)).not.toThrow();
+  });
+
+  it("still fails for other text after the control when the field also has an underneath message", () => {
+    const { container } = render(
+      <div>
+        <label htmlFor="phone">전화번호</label>
+        <input id="phone" />
+        <FieldMessageText tone="error" placement="underneath">전화번호를 확인해 주세요</FieldMessageText>
+        <FormHelperText>다른 안내 문구</FormHelperText>
+        <FormHelperText data-placement="underneath">메시지 슬롯이 없는 안내 문구</FormHelperText>
+      </div>,
+    );
+    const check = () => expectNoFieldMessageBelowControl(container);
+    expect(check).toThrow(/다른 안내 문구/);
+    expect(check).toThrow(/메시지 슬롯이 없는 안내 문구/);
+    expect(check).not.toThrow(/전화번호를 확인해 주세요/);
+  });
+
   it("ignores unit suffixes, button text and hidden copy", () => {
     const { container } = render(
       <div>

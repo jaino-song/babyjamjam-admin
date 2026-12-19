@@ -232,6 +232,9 @@ describe("MessageTriggerEditor", () => {
     }));
 
     fireEvent.click(screen.getByRole("button", { name: "규칙 삭제" }));
+    const dialog = screen.getByRole("dialog", { name: "자동 전송 규칙을 삭제할까요?" });
+    expect(dialog).toHaveAccessibleDescription("삭제한 규칙은 복구할 수 없어요. 자동 전송 규칙을 삭제할까요?");
+    expect(screen.getByText("삭제한 규칙은 복구할 수 없어요. 자동 전송 규칙을 삭제할까요?")).toHaveClass("text-balance");
     fireEvent.click(screen.getByRole("button", { name: "삭제 확인" }));
 
     await waitFor(() => expect(deleteRule).toHaveBeenCalledWith("rule-1"));

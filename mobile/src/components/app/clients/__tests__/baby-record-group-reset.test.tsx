@@ -73,6 +73,9 @@ it("resetting the selected second case does not reset the first", async () => {
     const reset = await screen.findByRole("button", { name: "제공기록지 링크 재설정" });
     fireEvent.click(reset);
     const modal = await screen.findByRole("dialog", { name: /재설정하시겠습니까/ });
+    const copy = "기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. 제공기록지 링크를 재설정하시겠습니까?";
+    expect(modal).toHaveAccessibleDescription(copy);
+    expect(within(modal).getByText(copy)).toHaveClass("text-balance");
     fireEvent.click(within(modal).getByRole("button", { name: "링크 재설정" }));
     await waitFor(() => expect(jest.mocked(api.post).mock.calls).toEqual([[
         "/admin/service-records/schedules/11/reset-link",

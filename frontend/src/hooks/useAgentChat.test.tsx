@@ -1,10 +1,19 @@
 import { StrictMode, type ReactNode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import type { AgentTask } from "@babyjamjam/shared";
 
 import { useAgentChat, useAgentShellEnabled } from "./useAgentChat";
+
+function renderAgentChat(queryClient = new QueryClient()) {
+    return renderHook(useAgentChat, {
+        wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        ),
+    });
+}
 
 jest.mock("ai", () => ({ DefaultChatTransport: jest.fn() }));
 jest.mock("@ai-sdk/react", () => ({ useChat: jest.fn() }));
@@ -66,7 +75,7 @@ describe("useAgentChat", () => {
             if (url.endsWith("/sessions/session-card")) return { ok: true, json: async () => ({ id: "session-card", messages: resolved ? messages : [] }) } as Response;
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result, unmount } = renderHook(() => useAgentChat());
+        const { result, unmount } = renderAgentChat();
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining("/sessions/session-card"), expect.anything()));
         await act(async () => {
             if (operation === "approve") await result.current.approveAction("action-card", "r1");
@@ -75,7 +84,7 @@ describe("useAgentChat", () => {
         expect(setMessages).toHaveBeenLastCalledWith(messages);
         unmount();
         setMessages.mockClear();
-        const restored = renderHook(() => useAgentChat());
+        const restored = renderAgentChat();
         await waitFor(() => expect(setMessages).toHaveBeenCalledWith(messages));
         restored.unmount();
     });
@@ -99,8 +108,11 @@ describe("useAgentChat", () => {
             return { ok: true, json: async () => payload } as Response;
         });
 
-        const { result } = renderHook(() => useAgentChat(), {
-            wrapper: ({ children }: { children: ReactNode }) => <StrictMode>{children}</StrictMode>,
+        const queryClient = new QueryClient();
+        const { result } = renderHook(useAgentChat, {
+            wrapper: ({ children }: { children: ReactNode }) => (
+                <StrictMode><QueryClientProvider client={queryClient}>{children}</QueryClientProvider></StrictMode>
+            ),
         });
 
         await waitFor(() => expect(setMessages).toHaveBeenCalledWith(restoredMessages));
@@ -138,7 +150,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await staleListStarted;
         await act(async () => {
@@ -165,7 +177,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/sessions", { credentials: "same-origin" }));
 
         await act(async () => { await result.current.approveAction("action-a", "revision-a"); });
@@ -190,7 +202,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/sessions", { credentials: "same-origin" }));
 
         await act(async () => { await result.current.approveAction("action-b", "revision-b"); });
@@ -209,7 +221,7 @@ describe("useAgentChat", () => {
             messages: [], setMessages: jest.fn(), sendMessage, regenerate: jest.fn(), stop: jest.fn(), status: "ready",
         });
         global.fetch = jest.fn().mockResolvedValue({ ok: false } as Response);
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/sessions", { credentials: "same-origin" }));
         act(() => {
@@ -227,7 +239,7 @@ describe("useAgentChat", () => {
             messages: [], setMessages: jest.fn(), sendMessage, regenerate: jest.fn(), stop: jest.fn(), status,
         });
         global.fetch = jest.fn().mockResolvedValue({ ok: false } as Response);
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/sessions", { credentials: "same-origin" }));
         act(() => { result.current.submitStructuredForm("profile-form", { name: "Dana" }); });
@@ -248,7 +260,7 @@ describe("useAgentChat", () => {
             messages: [], setMessages: jest.fn(), sendMessage, regenerate: jest.fn(), stop: jest.fn(), status: "ready",
         });
         global.fetch = jest.fn().mockResolvedValue({ ok: false } as Response);
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/sessions", { credentials: "same-origin" }));
         act(() => { result.current.submitStructuredForm("profile-form", { name: "first" }); });
@@ -285,7 +297,7 @@ describe("useAgentChat", () => {
             if (url.endsWith("/sessions/session-b")) return { ok: true, json: async () => ({ id: "session-b", messages: [{ id: "b" }] }) } as Response;
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         const selectionA = result.current.selectSession("session-a");
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining("session-a"), expect.anything()));
@@ -303,7 +315,7 @@ describe("useAgentChat", () => {
         const stop = jest.fn();
         (useChat as jest.Mock).mockReturnValue({ messages: [], setMessages, sendMessage: jest.fn(), regenerate: jest.fn(), stop, status: "streaming" });
         global.fetch = jest.fn().mockImplementation(async () => ({ ok: true, json: async () => [] } as Response));
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         window.sessionStorage.setItem("agent_session_id", "session-a");
         await act(async () => { await result.current.archiveSession("session-a"); });
@@ -332,7 +344,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/sessions", { credentials: "same-origin" }));
         window.sessionStorage.setItem("agent_session_id", "session-current");
@@ -368,7 +380,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/sessions", { credentials: "same-origin" }));
         window.sessionStorage.setItem("agent_session_id", "session-current");
@@ -401,7 +413,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/sessions", { credentials: "same-origin" }));
         window.sessionStorage.setItem("agent_session_id", "session-current");
@@ -433,7 +445,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/sessions", { credentials: "same-origin" }));
         window.sessionStorage.setItem("agent_session_id", "session-current");
@@ -466,7 +478,7 @@ describe("useAgentChat", () => {
             if (url.endsWith("/sessions/session-c")) return { ok: false, json: async () => ({}) } as Response;
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/sessions", { credentials: "same-origin" }));
         window.sessionStorage.setItem("agent_session_id", "session-b");
@@ -496,7 +508,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/sessions", { credentials: "same-origin" }));
         window.sessionStorage.setItem("agent_session_id", "session-current");
@@ -526,7 +538,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/sessions", { credentials: "same-origin" }));
         window.sessionStorage.setItem("agent_session_id", "session-current");
@@ -555,7 +567,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         const transportConfig = (DefaultChatTransport as jest.Mock).mock.calls[0][0] as { fetch: (input: string, init?: RequestInit) => Promise<Response> };
 
         const pending = transportConfig.fetch("old-stream");
@@ -584,7 +596,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         let first!: Promise<AgentTask | null>;
         act(() => { first = result.current.loadTaskSnapshot(taskId); });
@@ -619,7 +631,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await act(async () => { await result.current.loadTaskSnapshot(taskId); });
         expect(result.current.taskSnapshotState.task?.revision).toBe(1);
@@ -649,7 +661,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         let first!: Promise<AgentTask | null>;
         act(() => { first = result.current.loadTaskSnapshot(taskId); });
@@ -675,7 +687,7 @@ describe("useAgentChat", () => {
             if (url.endsWith(`/tasks/${taskId}`)) return { ok: true, json: async () => makeTask(1) } as Response;
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await act(async () => { await result.current.loadTaskSnapshot(taskId); });
         await act(async () => { await result.current.loadTaskSnapshot(taskId); });
@@ -708,7 +720,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.loadTaskSnapshot(taskId); });
         expect(taskReads).toBe(1);
 
@@ -755,7 +767,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await act(async () => { await result.current.loadTaskSnapshot(taskId); });
         await act(async () => {
@@ -811,7 +823,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.loadTaskSnapshot(taskId); });
 
         let first!: Promise<AgentTask | null>;
@@ -856,7 +868,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.loadTaskSnapshot(taskId); });
 
         await act(async () => {
@@ -910,7 +922,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.loadTaskSnapshot(taskId); });
         let patch!: Promise<AgentTask | null>;
         act(() => { patch = result.current.patchTask(taskId, [{ op: "set", field: "name", value: "Dana" }] as never, { expectedRevision: 1, clientEventId: eventA }); });
@@ -946,7 +958,7 @@ describe("useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.loadTaskSnapshot(taskId); });
 
         let first!: Promise<AgentTask | null>;
@@ -1081,14 +1093,14 @@ describe("useAgentChat confirmed displayed-session metadata", () => {
 
     it("restores a response title even outside the current list", async () => {
         window.sessionStorage.setItem("agent_session_id", "archived-page");
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await waitFor(() => expect(result.current.displayedSession).toEqual({ id: "archived-page", title: "ARCHIVED-PAGE 제목" }));
         expect(setMessages).toHaveBeenLastCalledWith([{ id: "archived-page" }]);
         expect(result.current.sessions).toEqual(list);
     });
 
     it("changes A to B only after selection success and keeps A on a failed selection", async () => {
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.selectSession("a"); });
         expect(result.current.displayedSession?.title).toBe("A 제목");
         const fetchMock = global.fetch as jest.Mock;
@@ -1102,7 +1114,7 @@ describe("useAgentChat confirmed displayed-session metadata", () => {
     });
 
     it("uses authoritative refreshed rename data and clears metadata with active delete/archive/reset", async () => {
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.selectSession("a"); });
         await act(async () => { await result.current.renameSession("a", "제안한 제목"); });
         expect(result.current.displayedSession?.title).toBe("저장된 제목");
@@ -1118,7 +1130,7 @@ describe("useAgentChat confirmed displayed-session metadata", () => {
     });
 
     it("projects the first accepted response id and refreshes the real title on finish", async () => {
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await waitFor(() => expect(result.current.sessions).toHaveLength(2));
         const transport = (DefaultChatTransport as jest.Mock).mock.calls[0][0];
         (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, headers: new Headers({ "x-agent-session-id": "a" }) });
@@ -1130,7 +1142,7 @@ describe("useAgentChat confirmed displayed-session metadata", () => {
     });
 
     it.each(["select", "reset"])("ignores a delayed transport response after %s", async (operation) => {
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await waitFor(() => expect(result.current.sessions).toHaveLength(2));
         const transport = (DefaultChatTransport as jest.Mock).mock.calls[0][0];
         let release!: (response: unknown) => void;
@@ -1142,7 +1154,7 @@ describe("useAgentChat confirmed displayed-session metadata", () => {
     });
 
     it("ignores an older overlapping selection's title as well as its messages", async () => {
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await waitFor(() => expect(result.current.sessions).toHaveLength(2));
         let release!: (response: Response) => void;
         (global.fetch as jest.Mock).mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve; }));
@@ -1154,7 +1166,7 @@ describe("useAgentChat confirmed displayed-session metadata", () => {
         expect(setMessages).toHaveBeenLastCalledWith([{ id: "b" }]);
     });
     it("retains confirmed metadata on failed rename/delete and rejects aborted response projection", async () => {
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.selectSession("a"); });
         (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: false });
         await act(async () => { expect(await result.current.renameSession("a", "실패")).toBe(false); });
@@ -1170,4 +1182,91 @@ describe("useAgentChat confirmed displayed-session metadata", () => {
         expect(result.current.displayedSession?.title).toBe("A 제목");
     });
 
+});
+
+describe("chat termination approvals", () => {
+    const clientUpdate = { id: 22, serviceStatus: "terminated" };
+    const draftConfirm = { id: "draft-22", changes: { serviceStatus: "terminated" } };
+
+    function setupApproval(payload: unknown, failure?: "http" | "network") {
+        window.sessionStorage.clear();
+        const queryClient = new QueryClient();
+        const invalidate = jest.spyOn(queryClient, "invalidateQueries");
+        (useChat as jest.Mock).mockReturnValue({
+            messages: [], setMessages: jest.fn(), sendMessage: jest.fn(), regenerate: jest.fn(), stop: jest.fn(), status: "ready",
+        });
+        global.fetch = jest.fn().mockImplementation(async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.endsWith("/actions/action-terminate/approve")) {
+                if (failure === "network") throw new Error("Connection lost");
+                return { ok: failure !== "http", json: async () => payload } as Response;
+            }
+            if (url.endsWith("/actions/action-terminate")) {
+                return { ok: true, json: async () => ({ status: "succeeded" }) } as Response;
+            }
+            return { ok: true, json: async () => [] } as Response;
+        });
+        const { result } = renderAgentChat(queryClient);
+
+        return {
+            invalidate,
+            approve: () => act(async () => { await result.current.approveAction("action-terminate", "revision-22"); }),
+        };
+    }
+
+    it.each([
+        ["succeeded client update uses the result ID", "clients.update", "succeeded", clientUpdate, 75, 75],
+        ["uncertain client update falls back to the input ID", "clients.update", "uncertain", clientUpdate, undefined, 22],
+        ["succeeded draft confirmation uses the result ID", "drafts.confirm", "succeeded", draftConfirm, 75, 75],
+        ["uncertain draft confirmation uses the result ID", "drafts.confirm", "uncertain", draftConfirm, 75, 75],
+        ["uncertain draft confirmation without a client ID", "drafts.confirm", "uncertain", draftConfirm, undefined, undefined],
+        ["uncertain client update without a client ID", "clients.update", "uncertain", { serviceStatus: "terminated" }, undefined, undefined],
+    ] as const)("refreshes affected views when %s", async (_name, capability, status, input, resultId, clientId) => {
+        const { invalidate, approve } = setupApproval({
+            action: { capability, status, proposal: { input } },
+            result: resultId === undefined ? undefined : { id: resultId },
+        });
+
+        await approve();
+
+        const recordOverview = ["service-records", "client-overview"];
+        const expectedInvalidations = [
+            [{ queryKey: ["clients"] }],
+            [{ queryKey: ["employees"] }],
+            [{ queryKey: clientId === undefined ? recordOverview : [...recordOverview, clientId] }],
+            [{ queryKey: ["message-triggers"] }],
+            [{ queryKey: ["dashboard", "overview"] }],
+            [{ queryKey: ["dashboard"] }, { cancelRefetch: false }],
+        ];
+        expect(invalidate).toHaveBeenCalledTimes(expectedInvalidations.length);
+        expect(invalidate.mock.calls).toEqual(expect.arrayContaining(expectedInvalidations));
+    });
+
+    it.each([
+        ["a normal client update", "clients.update", "succeeded", { id: 22, serviceStatus: "scheduled" }],
+        ["a normal draft confirmation", "drafts.confirm", "succeeded", { id: "draft-22", changes: { serviceStatus: "scheduled" } }],
+        ["a different capability", "clients.create", "succeeded", clientUpdate],
+        ["a failed action", "clients.update", "failed", clientUpdate],
+        ["an executing action", "drafts.confirm", "executing", draftConfirm],
+    ] as const)("does not refresh client views for %s", async (_name, capability, status, input) => {
+        const { invalidate, approve } = setupApproval({
+            action: { capability, status, proposal: { input } },
+            result: { id: 75 },
+        });
+
+        await approve();
+
+        expect(invalidate).not.toHaveBeenCalled();
+    });
+
+    it.each(["http", "network"] as const)("does not refresh client views when the %s approval fails", async (failure) => {
+        const { invalidate, approve } = setupApproval({
+            action: { capability: "clients.update", status: "succeeded", proposal: { input: clientUpdate } },
+            result: { id: 75 },
+        }, failure);
+
+        await approve();
+
+        expect(invalidate).not.toHaveBeenCalled();
+    });
 });

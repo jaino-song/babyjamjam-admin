@@ -12,7 +12,7 @@ import {
     REQUESTED_DOCUMENT_STATUS_TYPES,
 } from "domain/utils/eformsign-customer-signature";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "domain/utils/business-days";
-import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
+import { clientCalendarDate, SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import type { Prisma } from "@prisma/client";
 
 /** The fields the "current contract" rule reads from an `eformsign_doc` row. */
@@ -195,8 +195,8 @@ export const CONTRACT_SEND_BUSINESS_DAYS_THRESHOLD = 6;
 
 /**
  * The single rule behind "발송 필요": a client whose (effective) service is not pre-booking /
- * completed / terminated, with a start date inside the business-day send window and no active
- * contract document. Deliberately ignores 교체 요청.
+ * completed / terminated (or active past its end date), with a start date inside the business-day
+ * send window and no active contract document. Deliberately ignores 교체 요청.
  *
  * The calendar throws for a year outside its supported/synced range. One client with such a date
  * must not fail a whole request, so the error is reported to `onCalendarError` (with the client
@@ -207,6 +207,7 @@ export function isContractSendRequired(
         clientId?: number;
         serviceStatus: string | null;
         startDate: Date | null;
+        endDate: Date | null;
         hasActiveContractDocument: boolean;
         /** The instant "today" is read from (Korean calendar date); defaults to the current time. */
         now?: Date;
@@ -218,6 +219,13 @@ export function isContractSendRequired(
         params.serviceStatus === SERVICE_STATUS.PRE_BOOKING ||
         params.serviceStatus === SERVICE_STATUS.COMPLETED ||
         params.serviceStatus === SERVICE_STATUS.TERMINATED
+    ) {
+        return false;
+    }
+
+    if (
+        params.serviceStatus === SERVICE_STATUS.ACTIVE && params.endDate !== null &&
+        clientCalendarDate(params.endDate) < isoDateInKorea(params.now ?? new Date())
     ) {
         return false;
     }

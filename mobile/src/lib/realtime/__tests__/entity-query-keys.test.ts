@@ -6,7 +6,7 @@ import { QueryClient, type QueryKey } from "@tanstack/react-query";
 import { clientKeys } from "@/features/clients/hooks/keys";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { clientQueryKeys } from "@/hooks/useClients";
-import { dashboardQueryKeys } from "@/hooks/useDashboardAnalytics";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { eformsignQueryKeys } from "@/hooks/useEformsignDocuments";
 import { employeeQueryKeys } from "@/hooks/useEmployees";
 import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
@@ -44,7 +44,7 @@ describe("ENTITY_QUERY_ROOTS", () => {
   });
 
   it("maps each kind to the roots the app's key factories actually use", () => {
-    expect(ENTITY_QUERY_ROOTS.client).toEqual([clientQueryKeys.all, dashboardQueryKeys.analytics().slice(0, 1)]);
+    expect(ENTITY_QUERY_ROOTS.client).toEqual([clientQueryKeys.all, dashboardQueryKeys.dueAll().slice(0, 1)]);
     expect(ENTITY_QUERY_ROOTS.employee).toEqual([employeeQueryKeys.all]);
     expect(ENTITY_QUERY_ROOTS.document).toEqual([
       clientQueryKeys.all,
@@ -53,7 +53,7 @@ describe("ENTITY_QUERY_ROOTS", () => {
       ["eformsign-doc-client-names"],
       ["eformsign-document-detail"],
       ["eformsign-document-details"],
-      dashboardQueryKeys.analytics().slice(0, 1),
+      dashboardQueryKeys.dueAll().slice(0, 1),
     ]);
     expect(ENTITY_QUERY_ROOTS.message).toEqual([
       messageTriggerKeys.all,
@@ -69,6 +69,7 @@ describe("ENTITY_QUERY_ROOTS", () => {
     expect(ENTITY_QUERY_ROOTS.file).toEqual([documentQueryKeys.all, documentCategoryQueryKeys.all]);
     expect(ENTITY_QUERY_ROOTS.holiday).toEqual([
       holidayYearQueryKey("b", 1).slice(0, 1),
+      dashboardQueryKeys.dueAll(),
       holidaySettingsQueryKey("b").slice(0, 1),
       holidayReviewKeys.events("b").slice(0, 1),
       holidayReviewKeys.itemsAll("b").slice(0, 1),

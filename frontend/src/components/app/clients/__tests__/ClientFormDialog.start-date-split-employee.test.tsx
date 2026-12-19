@@ -93,6 +93,14 @@ const client: Client = {
 };
 const startedTitle = "서비스 시작 후 변경";
 const recordsTitle = "제공기록지 회차 처리";
+// "서비스 시작 후 변경" is asked only while the saved service runs (2026-08-26 to 2026-09-14),
+// so the clock is pinned inside it. Only Date is faked; timers stay real.
+const DURING_SERVICE = new Date("2026-09-01T12:00:00+09:00");
+const FAKE_DATE_ONLY = [
+  "nextTick", "setImmediate", "clearImmediate", "setInterval", "clearInterval", "setTimeout", "clearTimeout",
+  "queueMicrotask", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback",
+  "hrtime", "performance",
+] as const;
 
 function lockError(lock?: { serviceStarted: boolean; recordedSessionCount: number }) {
   return {
@@ -109,7 +117,10 @@ function lockError(lock?: { serviceStarted: boolean; recordedSessionCount: numbe
 const partialSaveMessage = "시작일 변경은 저장했지만 담당 인력 변경은 저장하지 못했어요. 창을 닫고 다시 열어 담당 인력을 바꿔 주세요.";
 const employeeClient = { ...client, name: "담당 인력까지 저장한 고객" };
 
-async function submitChangedStartDateAndEmployee(surface: "dialog" | "panel" = "dialog") {
+async function submitChangedStartDateAndEmployee(
+  surface: "dialog" | "panel" = "dialog",
+  confirmDurationMismatch = true,
+) {
   const onClose = jest.fn();
   const onSuccess = jest.fn();
   const props = { open: true, client, onClose, onSuccess };
@@ -124,37 +135,39 @@ async function submitChangedStartDateAndEmployee(surface: "dialog" | "panel" = "
   await act(async () => {
     fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-08-27" } });
   });
-  fireEvent.change(screen.getByLabelText("종료일"), { target: { value: "2026-09-14" } });
+  const endDate = confirmDurationMismatch ? "2026-09-14" : "2026-09-16";
+  fireEvent.change(screen.getByLabelText("종료일"), { target: { value: endDate } });
   const saveButton = screen.getByRole("button", { name: "저장" });
   fireEvent.click(saveButton);
-  const durationModal = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
-  fireEvent.click(within(durationModal).getByRole("button", { name: "확인" }));
+  if (confirmDurationMismatch) {
+    const durationModal = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+    fireEvent.click(within(durationModal).getByRole("button", { name: "확인" }));
+  }
   await waitFor(() => expect(mockUpdateClient).toHaveBeenCalled());
   expect(mockUpdateClient.mock.calls[0][0].dto).toEqual({
     primaryEmployeeId: 99,
-    startDate: "2026-08-27", endDate: "2026-09-14", duration: 15,
-    expectedEndDate: "2026-09-14", allowBusinessDayMismatch: true,
+    startDate: "2026-08-27", endDate, duration: 15,
+    expectedEndDate: "2026-09-14", ...(confirmDurationMismatch ? { allowBusinessDayMismatch: true } : {}),
   });
   return { ...view, ...props, saveButton };
 }
 
 async function confirmRecords(label = "모두 옮기기") {
-  const started = await screen.findByRole("dialog", { name: startedTitle });
-  fireEvent.click(within(started).getByRole("button", { name: "진행" }));
   const records = await screen.findByRole("dialog", { name: recordsTitle });
+  expect(screen.queryByRole("dialog", { name: startedTitle })).not.toBeInTheDocument();
   // Count only the confirmation requests, after the initial locked save.
   mockUpdateClient.mockClear();
   fireEvent.click(within(records).getByRole("button", { name: label }));
   return records;
 }
 
-function expectSplitRequests(mode: string) {
+function expectSplitRequests(mode: string, confirmedDurationMismatch = true) {
   expect(mockUpdateClient).toHaveBeenCalledTimes(2);
   expect(mockUpdateClient.mock.calls[0][0]).toEqual({
     id: client.id,
     dto: {
-      startDate: "2026-08-27", endDate: "2026-09-14", duration: 15,
-      expectedEndDate: "2026-09-14", allowBusinessDayMismatch: true,
+      startDate: "2026-08-27", endDate: confirmedDurationMismatch ? "2026-09-14" : "2026-09-16", duration: 15,
+      expectedEndDate: "2026-09-14", ...(confirmedDurationMismatch ? { allowBusinessDayMismatch: true } : {}),
       startDateChangeMode: mode,
     },
   });
@@ -185,6 +198,11 @@ describe("client start-date confirmation with an employee change", () => {
       .mockRejectedValueOnce(lockError({ serviceStarted: true, recordedSessionCount: 3 }))
       .mockResolvedValueOnce(client)
       .mockResolvedValue(employeeClient);
+    jest.useFakeTimers({ now: DURING_SERVICE, doNotFake: [...FAKE_DATE_ONLY] });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
   });
 
   it.each([
@@ -247,18 +265,19 @@ describe("client start-date confirmation with an employee change", () => {
   });
 
   it.each([
-    ["transport", new Error("transport failed")],
+    ["transport", new Error("transport failed"),
+      "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요."],
     ["server", { response: { status: 500, data: createProblemDetails({
       code: "INTERNAL_ERROR", requestId: "req-unknown", outcome: "UNKNOWN",
-    }) } }],
-  ])("preserves an UNKNOWN %s employee outcome and blocks subsequent saves", async (_kind, failure) => {
+    }) } }, "다시 실행하기 전에 작업 상태를 확인해 주세요."],
+  ] as const)("preserves an UNKNOWN %s employee outcome and blocks subsequent saves", async (_kind, failure, message) => {
     mockUpdateClient.mockReset()
       .mockRejectedValueOnce(lockError({ serviceStarted: true, recordedSessionCount: 3 }))
       .mockResolvedValueOnce(client)
       .mockRejectedValueOnce(failure);
     const { onSuccess, onClose } = await submitChangedStartDateAndEmployee();
     await confirmRecords();
-    expect(await screen.findByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeVisible();
+    expect(await screen.findByText(message)).toBeVisible();
     expect(screen.queryByText(partialSaveMessage)).not.toBeInTheDocument();
     const save = screen.getByRole("button", { name: "저장" });
     expect(save).toBeDisabled();
@@ -315,12 +334,12 @@ describe("client start-date confirmation with an employee change", () => {
       .mockRejectedValueOnce(lockError({ serviceStarted: true, recordedSessionCount: 0 }))
       .mockResolvedValueOnce(client)
       .mockResolvedValueOnce(employeeClient);
-    const { onSuccess } = await submitChangedStartDateAndEmployee();
+    const { onSuccess } = await submitChangedStartDateAndEmployee("dialog", false);
     const started = await screen.findByRole("dialog", { name: startedTitle });
     mockUpdateClient.mockClear();
     fireEvent.click(within(started).getByRole("button", { name: "진행" }));
     await waitFor(() => expect(onSuccess).toHaveBeenCalledWith(employeeClient));
-    expectSplitRequests("CONFIRM_STARTED");
+    expectSplitRequests("CONFIRM_STARTED", false);
   });
 
   it("keeps both choices disabled across both requests and prevents duplicate submissions", async () => {

@@ -90,6 +90,44 @@ describe("AdminServiceRecordService", () => {
         serviceRecordTokens: [],
     });
 
+    describe("planned end date in the overview", () => {
+        const plannedVector = (...dates: string[]) => dates.map((serviceDate, index) => ({
+            sessionIndex: index + 1, serviceDate, originalDate: serviceDate,
+            assignmentId: "assignment-10", scheduleId: 10, employeeId: 7, provenanceVersion: "revision-1",
+        }));
+        const storedEnd = "2026-12-07";
+        const plannedEnd = "2026-12-16";
+        const extendedPlan = plannedVector("2026-12-04", plannedEnd);
+
+        async function loadOverview(plannedSessions: ReturnType<typeof plannedVector> | null, requiredSessionCount: number | null) {
+            const prisma = createPrisma();
+            prisma.service_record_case.findFirst.mockResolvedValue({
+                ...persistedCase,
+                startDate: new Date("2026-12-01"),
+                endDate: new Date(storedEnd),
+                plannedSessions,
+                requiredSessionCount,
+            });
+            const service = new AdminServiceRecordService(prisma as never, createLinkService() as never, createTriggerService() as never, createHolidayCalendarStub());
+            return service.getClientOverview(branchId, 100);
+        }
+
+        it("names the last trusted planned date even beyond the seven-day window", async () => {
+            const overview = await loadOverview(extendedPlan, 2);
+            expect(overview.record).toHaveProperty("plannedEndDate", plannedEnd);
+        });
+
+        it.each([
+            { reason: "a plan ending on the stored end", plannedSessions: plannedVector("2026-12-04", storedEnd), requiredSessionCount: 2 },
+            { reason: "no stored plan", plannedSessions: null, requiredSessionCount: 2 },
+            { reason: "an incomplete vector", plannedSessions: extendedPlan, requiredSessionCount: 3 },
+            { reason: "no required session count", plannedSessions: extendedPlan, requiredSessionCount: null },
+        ])("returns a null planned end for $reason", async ({ plannedSessions, requiredSessionCount }) => {
+            const { record } = await loadOverview(plannedSessions, requiredSessionCount);
+            expect(record?.plannedEndDate).toBeNull();
+        });
+    });
+
     it.each([null, new Date("2026-11-09T06:00:00.000Z")])("includes the ISO keep timestamp in overview sessions: %s", async (keptAt) => {
         const prisma = createPrisma();
         const session = {

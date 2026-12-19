@@ -169,7 +169,8 @@ function coreFixture() {
     };
     const sources = { isMessageAutomationParentEnabled: async () => parent, resolvePersistedRules: jest.fn(async (scope: string) => ({ rules: (await repository.findAll()).filter((rule) => rule.branchId === scope || rule.branchId === null).map((rule) => { if (!parent) rule.isActive = false; return rule; }), parentEnabled: parent })) };
     const templates = { getByKeyForBranch: jest.fn().mockResolvedValue({ customVariables: [] }) };
-    const core = new MessageTriggerService({} as never, {} as never, approval as never, repository as never, { findPendingByRuleIdsAndClientId: async () => [] } as never, {} as never,
+    const core = new MessageTriggerService({} as never, {} as never, approval as never, repository as never,
+        { findPendingByRuleIdsAndClientId: async () => [], findQuietHeldClientJobs: async () => [] } as never, {} as never,
         templates as never, { runExclusive: async <T>(_key: unknown, work: (transaction: Prisma.TransactionClient) => Promise<T>, transaction: Prisma.TransactionClient) => { locks.push("template"); return work(transaction); } } as never,
         { getMessageAutomationPolicyConfig: async () => ({ configuration: { ...defaultMessageAutomationPolicy(), defaultRuleSendTime: "11:45" } }) } as never,
         undefined, activation as never, lock as never, sources as never);
@@ -646,6 +647,7 @@ describe("RULE-2 actual core/template service/repository absence boundary", () =
             branch: { findUnique: jest.fn(async () => ({ id: branch, name: "합성 지점", systemTemplateSnapshot: snapshot })),
                 update: jest.fn(async ({ data }: { data: { systemTemplateSnapshot: unknown } }) => { snapshot = data.systemTemplateSnapshot; }) },
             client: { findFirst: jest.fn(async () => client) }, employee_schedule: { findMany: jest.fn(async () => [schedule]) },
+            service_record_case: { findMany: jest.fn(async () => []) },
             system_template: { findMany: jest.fn(async () => [{ id: "global-caregiver", templateKey: "CAREGIVER_SERVICE_START_NOTICE", content: "GLOBAL MUST NOT LEAK", customVariables: [], createdAt: at, updatedAt: at }]),
                 findUnique: jest.fn(async () => null) },
         });

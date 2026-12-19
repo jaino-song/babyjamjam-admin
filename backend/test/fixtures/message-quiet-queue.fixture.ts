@@ -162,6 +162,17 @@ export function memoryQueue(templateBody?: string) {
                 id: rule["id"], branch_id: rule["branchId"], is_active: rule["isActive"], template_key: rule["templateKey"],
                 target_client_status: rule["targetClientStatus"], retry_on_failure: rule["retryOnFailure"],
             }));
+            if (sql.sql.includes("FROM message_log WHERE branch_id") && sql.sql.includes("ORDER BY id FOR UPDATE")) {
+                const [branchId, jobId] = sql.values;
+                return structuredClone(tables["message_log"]!.filter(log => log["branchId"] === branchId
+                    && log["triggerJobId"] === jobId && log["provider"] === "aligo_sms"));
+            }
+            if (sql.sql.includes('SELECT scheduled_for AS "scheduledFor"') && sql.sql.includes("FOR UPDATE")) {
+                const [id, branchId, claimToken, processingDeadlineAt] = sql.values;
+                const row = tables["message_trigger_job"]!.find(job =>
+                    matches(job, { id, branchId, status: "processing", claimToken, processingDeadlineAt }));
+                return row ? [structuredClone(row)] : [];
+            }
             const row = tables["message_trigger_job"]!.find(job => sql.values.includes(job["id"] as string));
             if (!row) return [];
             if (sql.sql.includes("SET status = 'processing'")) {

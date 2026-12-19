@@ -9,13 +9,23 @@ import {
     formatOutOfPocketDurationLabel,
     getUserErrorMessage,
     resolveProblemPresentation,
+    isMutationFailureMessage,
     normalizeApiError,
+    resolveProblemMessage,
     type ProblemError,
     type ProblemOutcome,
     type ProviderSlot,
     type StartDateChangeMode,
 } from "@babyjamjam/shared";
 import { isValidBirthdayIsoDate, normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
+import { isSessionCutClient } from "@babyjamjam/shared/client/session-cut-display";
+import { SERVICE_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION } from "@babyjamjam/shared/utils/contract-info-changes";
+import { getStartDateChangeStep, type StartDateChangeStep } from "@babyjamjam/shared/utils/start-date-change-step";
+import {
+    isClientEndDateChangeDecisionKind,
+    type ClientEndDateChangeDecision,
+    type ClientEndDateChangePreview,
+} from "@babyjamjam/shared/types/service-record";
 import {
     isRealIsoDate,
     resolveFieldMessage,
@@ -24,6 +34,7 @@ import {
 import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
 import { useClientPhoneDuplicateCheck } from "@/hooks/useClientPhoneDuplicateCheck";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
+import { holdServicePeriod, matchesStoredServiceDayCount, slideServicePeriodEnd, type HeldServicePeriod } from "./service-period-slide";
 import { CalendarLoadNotice } from "@/components/app/holidays/CalendarLoadNotice";
 import { useFieldInputStates } from "@/hooks/useFieldInputStates";
 import {
@@ -33,6 +44,7 @@ import {
     useVoucherYears,
 } from "@/hooks/useVoucherData";
 import type { ClientAllocationWrite, ClientFormData, LegacyRecordBinding, UpdateClientDto } from "@/features/clients/types";
+import { clientsApi } from "@/features/clients/api/clients.api";
 import type { ClientRegistrationScope } from "@/features/clients/api/registration-scope";
 import { getActiveBranchId, useActiveBranchId } from "@/features/system-templates/branch-context";
 import type { AuthUser } from "@/hooks/useGetAuthUser";
@@ -42,6 +54,10 @@ import { readServiceRecordScheduleCode } from "@/features/service-records/types/
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
 import { buildClientUpdatePayload, hasServicePeriodChange, splitEmployeeChangeFromStartDateChange } from "./client-update-payload";
+import { hasOtherClientTerminationEdits } from "./client-termination-edits";
+import { ClientTerminationConfirmation } from "./ClientTerminationConfirmation";
+import { hasTrimPricingEdits, isEndDateOnlyChange } from "./end-date-change";
+import { endDatePreviewDraftSignature } from "./end-date-preview-draft";
 import { readFirstAllocationRecord } from "./first-allocation-record";
 import {
     babyField, CLIENT_PROVIDER_FIELDS, CLIENT_PROVIDER_SLOTS, MAX_CLIENT_BABY_COUNT, clientProviderLabel, clientRecordRankLabel,
@@ -49,7 +65,22 @@ import {
     type ClientBabyField, type ClientProviderField, type ClientProviderIds,
 } from "./client-baby-allocation";
 import { ClientBabyRecordOwners, ClientBabyRetirementList, ClientSavedProviderInput } from "./ClientBabyRecordOwners";
-import { getStartDateLock } from "./start-date-lock";
+import { getStartDateLock, type StartDateLock } from "./start-date-lock";
+import {
+    getContractInfoChangeKey,
+    getContractInfoChanges,
+    getServiceRecordDocumentChanges,
+    isContractLocked,
+    type ContractInfoChangeRow,
+} from "./contract-info-changes";
+import {
+    CONTRACT_AND_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION,
+    CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION,
+    CONTRACT_INFO_CHANGE_CONFIRM_TITLE,
+    ContractInfoChangeList,
+    ContractInfoChangeListGroup,
+    SERVICE_RECORD_DOCUMENT_CHANGE_LIST_TITLE,
+} from "@/components/app/v3/ContractInfoMismatch";
 import { EmployeeAutocomplete } from "./EmployeeAutocomplete";
 import { EmployeeFormDialog } from "@/components/app/employees/EmployeeFormDialog";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
@@ -82,6 +113,8 @@ import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { FormDialogShell } from "@/components/app/ui/FormDialogShell";
+import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
+import { ServiceRecordEditPreviewDialog } from "@/components/app/service-record/ServiceRecordEditPreviewDialog";
 import { FieldMessageText } from "@/components/app/ui/field-message";
 import {
     FormField,
@@ -131,9 +164,20 @@ export type { ClientFormData };
 
 /** Static guidance shown in a field's label-row slot while nothing more urgent applies. */
 const AREA_FIELD_GUIDANCE = "자동문자 입금 계좌에 쓰여요";
+const START_DATE_STARTED_TITLE = "서비스 시작 후 변경";
+const START_DATE_STARTED_DESCRIPTION = "서비스가 이미 시작되었어요. 그래도 변경할까요?";
+const START_DATE_RECORDS_TITLE = "제공기록지 회차 처리";
+const START_DATE_RECORDS_DESCRIPTION =
+    "이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?";
+// Mirrors DATE_EDITABLE_FINALIZED_STATUSES in service-record-lifecycle.service.ts: such a case only
+// moves its sessions with the new start, since starting over would delete the signed ones.
+const FINALIZED_SERVICE_RECORD_STATUSES = new Set<string>(["FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"]);
+
 const OUT_OF_POCKET_PRICE_ERROR = "자부담 요금을 불러오지 못했어요";
 const CLIENT_END_DATE_CHANGED_MESSAGE =
     "그동안 서비스 종료일이 바뀌어 저장하지 않았어요. 창을 닫고 다시 열어 최신 정보로 수정해 주세요.";
+const CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE =
+    "종료일 변경과 제공인력 변경은 따로 저장해 주세요.";
 
 const PANEL_STEP_CONTENT_CLASS_NAME =
     "grid w-full grid-cols-1 gap-[calc(16px*var(--glint-ui-scale,1))] pb-[calc(24px*var(--glint-ui-scale,1))] md:grid-cols-2";
@@ -288,6 +332,7 @@ const CLIENT_FORM_FIELDS: readonly ClientFormField[] = [
     "legacy-record-baby", ...CLIENT_PROVIDER_FIELDS,
 ];
 const SERVICE_STATUS_SAVE_ERROR = "이 상태로는 저장할 수 없습니다. 예약 상태는 [예약 확정]으로만 바꿀 수 있습니다.";
+const MIXED_TERMINATION_EDIT = "중단은 다른 수정과 함께 저장할 수 없어요. 다른 수정을 먼저 저장한 뒤 중단해 주세요.";
 const BOOKING_STATUS_GUIDANCE = "대기·진행·완료는 고객 상세의 [예약 확정]으로 바뀝니다.";
 
 const isClientFormField = (field: string): field is ClientFormField =>
@@ -518,24 +563,30 @@ function resolveAutoEndDate(
     duration: number | null | undefined,
     startDate: string,
     calendar: KrBusinessDayCalendar,
-): { endDate: string; unsupported: boolean } {
-    if (!duration || !isRealIsoDate(startDate)) return { endDate: "", unsupported: false };
+    slide?: () => ReturnType<typeof slideServicePeriodEnd>,
+): { endDate: string; days: number | null; unsupported: boolean } {
+    if (!duration || !isRealIsoDate(startDate)) return { endDate: "", days: null, unsupported: false };
 
     try {
+        const slid = slide?.();
         return {
-            endDate: normalizeDateForDisplayState(calendar.calcEndDateBusinessDays(startDate, duration)),
+            endDate: normalizeDateForDisplayState(slid?.endDate ?? calendar.calcEndDateBusinessDays(startDate, duration)),
+            days: slid?.days ?? duration,
             unsupported: false,
         };
     } catch {
-        return { endDate: "", unsupported: true };
+        return { endDate: "", days: null, unsupported: true };
     }
 }
 
-// 시작일과 서비스 기간으로 종료일을 다시 계산한 폼 값이에요.
-function withAutoEndDate(prev: ClientFormData, calendar: KrBusinessDayCalendar): ClientFormData {
-    const { endDate } = resolveAutoEndDate(prev.duration, prev.startDate ?? "", calendar);
-    return (prev.endDate ?? "") === endDate ? prev : { ...prev, endDate };
-}
+type EndDateCalculation = "start" | "duration" | "service-days";
+
+type ConfirmedEndDateChange = {
+    endDate: string;
+    decision: ClientEndDateChangeDecision;
+    draftSignature: string;
+    sessionCut: ClientEndDateChangePreview["sessionCut"];
+};
 
 function ClientFormContent({
     surface,
@@ -558,6 +609,7 @@ function ClientFormContent({
     const searchParams = useSearchParams();
     const locale = useLocale();
     const isEditMode = !!client;
+    const isCut = client != null && isSessionCutClient(client);
     const queryClient = useQueryClient();
     const selectedBranchId = normalizedBranchId(useActiveBranchId());
     // The directory and calendar already load the authenticated branch. Observe
@@ -630,6 +682,7 @@ function ClientFormContent({
     const [legacyRecordChoice, setLegacyRecordChoice] = useState<{ key: string; ordinal: number } | null>(null);
     const [legacyRecordOptOut, setLegacyRecordOptOut] = useState<{ draft: object; selected: boolean } | null>(null);
     const formId = `clients-form-${surface}`;
+    const fieldMessageId = useCallback((field: ClientInputField) => `${formId}-${field}-helper`, [formId]);
 
     const {
         phoneDigits,
@@ -667,15 +720,45 @@ function ClientFormContent({
     const fields = useFieldInputStates<ClientInputField>();
     const resetFieldStates = fields.reset;
     const [error, setError] = useState<ClientFormErrorState | null>(null);
+    const [endDateServerError, setEndDateServerError] = useState<string | null>(null);
     // Fields whose server error the user already edited away; set again by each new error.
     const [editedServerErrorFields, setEditedServerErrorFields] = useState<ClientFormField[]>([]);
+    const [mixedTerminationDraft, setMixedTerminationDraft] = useState<string | null>(null);
+    const [pendingTermination, setPendingTermination] = useState<{
+        clientId: number;
+        session: ClientFormSession;
+        draftSignature: string;
+    } | null>(null);
     const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
+    // A save that changes a field the completed contract carries waits for this confirmation.
+    // It remembers the period confirmation already given so confirming does not ask for it again.
+    const [pendingContractInfoChange, setPendingContractInfoChange] = useState<{
+        confirmedPeriod?: string;
+        confirmedEndDateChange?: ConfirmedEndDateChange;
+        key: string;
+        rows: ContractInfoChangeRow[];
+        /** Set when the service-record document is completed too: one question covers both. */
+        recordDocument?: { key: string; rows: ContractInfoChangeRow[] };
+    } | null>(null);
+    // A completed service-record document keeps the old name and dates. When the contract is not
+    // completed, a save that changes them asks this on its own, remembering the period answer.
+    const [pendingRecordDocumentChange, setPendingRecordDocumentChange] = useState<{
+        confirmedPeriod?: string;
+        confirmedEndDateChange?: ConfirmedEndDateChange;
+        contractInfoChangeKey?: string;
+        key: string;
+    } | null>(null);
+    const [pendingEndDateChange, setPendingEndDateChange] = useState<{
+        endDate: string;
+        answer: ClientEndDateChangePreview;
+        draftSignature: string;
+    } | null>(null);
     const [pendingStartDateChange, setPendingStartDateChange] = useState<{
         id: number;
         dto: UpdateClientDto;
         firstAllocationKey: string | null;
-        lock: { serviceStarted: boolean; recordedSessionCount: number };
-        step: "started" | "records";
+        lock: StartDateLock;
+        step: StartDateChangeStep;
     } | null>(null);
     const submissionInFlightRef = useRef(false);
     const summaryRef = useRef<HTMLDivElement>(null);
@@ -693,8 +776,7 @@ function ClientFormContent({
     const fourthEmployeeTriggerRef = useRef<HTMLButtonElement>(null);
     const providerTriggerRefs = [primaryEmployeeTriggerRef, secondaryEmployeeTriggerRef, thirdEmployeeTriggerRef, fourthEmployeeTriggerRef] as const;
     const pendingFieldFocusRef = useRef<ClientFocusField | null>(null);
-    const [isEmployeeDialogOpen, setIsEmployeeDialogOpen] = useState(false);
-    const [employeeDialogTarget, setEmployeeDialogTarget] = useState<"primary" | "secondary" | null>(null);
+    const [employeeDialogTarget, setEmployeeDialogTarget] = useState<ProviderSlot | null>(null);
     const contentRef = useRef<HTMLDivElement>(null);
     const formSessionRef = useRef<ClientFormSession>({
         open: false,
@@ -770,7 +852,9 @@ function ClientFormContent({
 
     const focusField = useCallback((field: ClientFocusField) => {
         const fieldStep = clientFieldStep(field);
-        if (surface === "panel" && activeStep !== fieldStep) {
+        // The panel may have left the contract step while the date save was in flight.
+        const needsStepChange = field === "endDate" ? endDateInputRef.current === null : activeStep !== fieldStep;
+        if (surface === "panel" && needsStepChange) {
             pendingFieldFocusRef.current = field;
             setActiveStep(fieldStep);
             return;
@@ -787,6 +871,13 @@ function ClientFormContent({
         fieldFocusTargetRef(field).current?.focus();
     }, [activeStep, fieldFocusTargetRef, surface]);
 
+    useEffect(() => {
+        if (!endDateServerError) return;
+
+        // Scroll after the message renders and any pending panel focus is applied.
+        document.getElementById(fieldMessageId("endDate"))?.scrollIntoView?.({ block: "nearest" });
+    }, [endDateServerError, fieldMessageId]);
+
     // Track if prices were manually edited
     const [pricesManuallyEdited, setPricesManuallyEdited] = useState(false);
     const skipNextEndDateRecalculationRef = useRef(false);
@@ -801,10 +892,11 @@ function ClientFormContent({
         isLoading: isAvailableClientAreasLoading,
     } = useAvailableClientAreas();
     const [voucherYear, setVoucherYear] = useState<number | null>(null);
+    const voucherYearEndDate = isCut ? normalizeDateForDisplayState(client.endDate) : (formData.endDate ?? "");
     const resolvedVoucherYear = useMemo(() => {
         if (voucherYear !== null) return voucherYear;
-        const endDateYear = isRealIsoDate(formData.endDate ?? "")
-            ? Number.parseInt((formData.endDate ?? "").slice(0, 4), 10)
+        const endDateYear = isRealIsoDate(voucherYearEndDate)
+            ? Number.parseInt(voucherYearEndDate.slice(0, 4), 10)
             : NaN;
         if (Number.isFinite(endDateYear) && (voucherYears.length === 0 || voucherYears.includes(endDateYear))) {
             return endDateYear;
@@ -812,7 +904,7 @@ function ClientFormContent({
         const currentYear = new Date().getFullYear();
         if (voucherYears.length === 0 || voucherYears.includes(currentYear)) return currentYear;
         return Math.max(...voucherYears);
-    }, [voucherYear, voucherYears, formData.endDate]);
+    }, [voucherYear, voucherYears, voucherYearEndDate]);
 
     // Fetch voucher price info based on selected type and year
     const { data: voucherPriceInfos, isLoading: isPriceLoading } = useVoucherPriceInfos(formData.type || "", resolvedVoucherYear);
@@ -852,26 +944,28 @@ function ClientFormContent({
         []
     );
 
+    const cutDuration = isCut ? client.duration : null;
     const durationOptions = useMemo(() => {
-        if (!formData.voucherClient) {
-            return (outOfPocketPriceInfos ?? []).map((priceInfo) => ({
+        const options = formData.voucherClient
+            ? availableDurations.map((duration) => ({
+                value: String(duration),
+                label: formatVoucherDurationLabel(duration, availableDurations),
+            }))
+            : (outOfPocketPriceInfos ?? []).map((priceInfo) => ({
                 value: String(priceInfo.duration),
                 label: formatOutOfPocketDurationLabel(priceInfo.duration),
             }));
+        if (cutDuration !== null && !options.some(({ value }) => value === String(cutDuration))) {
+            options.push({ value: String(cutDuration), label: formatOutOfPocketDurationLabel(cutDuration) });
         }
+        return options;
+    }, [availableDurations, cutDuration, formData.voucherClient, outOfPocketPriceInfos]);
 
-        return availableDurations.map((duration) => ({
-            value: String(duration),
-            label: formatVoucherDurationLabel(duration, availableDurations),
-        }));
-    }, [availableDurations, formData.voucherClient, outOfPocketPriceInfos]);
-
-    // A new client's status is chosen freely; only an existing unconfirmed
-    // client waits for [예약 확정] to leave 예약 전.
+    // Only an existing client's service can be terminated.
     const isBookingUnconfirmed = isEditMode && client?.bookingConfirmedAt == null;
     const serviceStatusOptions = useMemo(
         () => SERVICE_STATUS_OPTIONS.filter((status) => {
-            if (!isEditMode) return true;
+            if (!isEditMode) return status.value !== "terminated";
             if (status.value === client?.serviceStatus) return true;
             return isBookingUnconfirmed
                 ? status.value === "pre_booking" || status.value === "terminated"
@@ -912,7 +1006,7 @@ function ClientFormContent({
 
     // Auto-fill prices when type and duration are selected (only if not manually edited)
     useEffect(() => {
-        if (selectedPriceInfo && !pricesManuallyEdited) {
+        if (!isCut && selectedPriceInfo && !pricesManuallyEdited) {
             queueMicrotask(() => {
                 setFormData(prev => {
                     const next = prev.voucherClient
@@ -944,7 +1038,7 @@ function ClientFormContent({
                 });
             });
         }
-    }, [isEditMode, selectedPriceInfo, pricesManuallyEdited]);
+    }, [isCut, isEditMode, selectedPriceInfo, pricesManuallyEdited]);
 
     // 종료일은 고객 정보로 저장되므로 지점 달력을 다 받은 뒤에만 자동 계산해요.
     const {
@@ -956,52 +1050,82 @@ function ClientFormContent({
     } = useBusinessDayCalendar({
         extraYears: getClientCalendarYears(formData.startDate ?? "", formData.endDate ?? ""),
     });
-    // 달력을 기다리는 동안 건너뛴 자동 계산이 있는지. 달력이 준비되면 한 번만 다시 계산해요(달력 객체가 바뀌어도 다시 계산하지 않아요).
-    const pendingAutoEndDateRef = useRef(false);
+    // 달력을 기다리는 동안 보류한 자동 계산의 이유예요. 달력이 준비되면 한 번만 다시 계산해요.
+    const pendingAutoEndDateRef = useRef<EndDateCalculation | null>(null);
     const autoEndDateOwnedRef = useRef(false);
+    const heldServicePeriodRef = useRef<HeldServicePeriod | null>(null);
+    const autoDayCountRef = useRef<number | null>(null);
     const [calendarRefreshFailed, setCalendarRefreshFailed] = useState(false);
     // 고객이 허용한 토·일·공휴일을 서비스일로 보는 달력이에요. 종료일·회차 계산은 모두 이 달력으로 해요.
     const allowSaturdayService = formData.allowSaturdayService ?? false;
     const allowSundayService = formData.allowSundayService ?? false;
     const allowHolidayService = formData.allowHolidayService ?? false;
+    const serviceDays = useMemo(() => ({
+        saturday: allowSaturdayService,
+        sunday: allowSundayService,
+        holiday: allowHolidayService,
+    }), [allowSaturdayService, allowSundayService, allowHolidayService]);
     const serviceCalendar = useMemo(
-        () => businessDayCalendar.withServiceDays({
-            saturday: allowSaturdayService,
-            sunday: allowSundayService,
-            holiday: allowHolidayService,
-        }),
-        [businessDayCalendar, allowSaturdayService, allowSundayService, allowHolidayService],
+        () => businessDayCalendar.withServiceDays(serviceDays),
+        [businessDayCalendar, serviceDays],
     );
-    const businessDayCalendarRef = useRef(serviceCalendar);
-    businessDayCalendarRef.current = serviceCalendar;
 
     // 자동 계산이 달력이 지원하지 않는 연도에 닿아 종료일을 비웠는지. 안내를 보여 주고 저장을 막아요.
     const [isEndDateUnsupported, setIsEndDateUnsupported] = useState(false);
-    const autoEndDateInputsRef = useRef({ duration: formData.duration, startDate: formData.startDate ?? "" });
-    autoEndDateInputsRef.current = { duration: formData.duration, startDate: formData.startDate ?? "" };
+    const autoEndDateInputs = {
+        duration: formData.duration, startDate: formData.startDate ?? "",
+        businessDayCalendar, serviceCalendar, serviceDays, isEditMode,
+    };
+    const autoEndDateInputsRef = useRef(autoEndDateInputs);
+    autoEndDateInputsRef.current = autoEndDateInputs;
+    const previousAutoEndDateInputsRef = useRef<{ duration: typeof formData.duration; startDate: string } | null>(null);
 
-    const recalculateEndDate = useCallback(() => {
-        const calendar = businessDayCalendarRef.current;
-        const { duration, startDate } = autoEndDateInputsRef.current;
+    const recalculateEndDate = useCallback((reason: EndDateCalculation) => {
+        const { duration, startDate, businessDayCalendar, serviceCalendar, serviceDays, isEditMode } = autoEndDateInputsRef.current;
         autoEndDateOwnedRef.current = Boolean(duration) && isRealIsoDate(startDate);
         queueMicrotask(() => {
-            setIsEndDateUnsupported(resolveAutoEndDate(duration, startDate, calendar).unsupported);
-            setFormData(prev => withAutoEndDate(prev, calendar));
+            const held = heldServicePeriodRef.current;
+            const slide = isEditMode && reason === "start" && held
+                ? () => slideServicePeriodEnd({
+                    heldCalendar: businessDayCalendar.withServiceDays(held.serviceDays),
+                    calendar: serviceCalendar,
+                    held,
+                    nextStartDate: startDate,
+                })
+                : undefined;
+            const days = isEditMode && reason === "service-days" ? autoDayCountRef.current ?? duration : duration;
+            const next = resolveAutoEndDate(days, startDate, serviceCalendar, slide);
+            const nextHeld = holdServicePeriod(startDate, next.endDate, serviceDays);
+            if (nextHeld) {
+                heldServicePeriodRef.current = nextHeld;
+                autoDayCountRef.current = next.days;
+            }
+            setIsEndDateUnsupported(next.unsupported);
+            setFormData(prev => (prev.endDate ?? "") === next.endDate ? prev : { ...prev, endDate: next.endDate });
         });
     }, []);
 
     useEffect(() => {
+        const startDate = formData.startDate ?? "";
+        const previous = previousAutoEndDateInputsRef.current;
+        previousAutoEndDateInputsRef.current = { duration: formData.duration, startDate };
         if (skipNextEndDateRecalculationRef.current) {
             autoEndDateOwnedRef.current = false;
             skipNextEndDateRecalculationRef.current = false;
-            pendingAutoEndDateRef.current = false;
+            pendingAutoEndDateRef.current = null;
             return;
         }
+        const reason = previous && previous.duration === formData.duration && previous.startDate !== startDate
+            && pendingAutoEndDateRef.current !== "duration" ? "start" : "duration";
+        if (isEditMode && reason === "duration") {
+            heldServicePeriodRef.current = null;
+            autoDayCountRef.current = null;
+        }
         // 기간이나 시작일이 비면 종료일을 비우는 일이라 달력이 필요 없어요.
-        const needsCalendar = Boolean(formData.duration) && isRealIsoDate(formData.startDate ?? "");
-        pendingAutoEndDateRef.current = needsCalendar && !isCalendarReady;
+        const needsCalendar = Boolean(formData.duration) && isRealIsoDate(startDate);
+        pendingAutoEndDateRef.current = needsCalendar && !isCalendarReady ? reason : null;
         if (pendingAutoEndDateRef.current) return;
-        recalculateEndDate();
+        recalculateEndDate(reason);
         // 입력(기간·시작일)이 바뀔 때만 다시 계산한다. 달력 준비 여부는 아래 effect가 따로 본다.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [formData.duration, formData.startDate]);
@@ -1012,24 +1136,29 @@ function ClientFormContent({
     useEffect(() => {
         if (previousServiceDayKeyRef.current === serviceDayKey) return;
         previousServiceDayKeyRef.current = serviceDayKey;
-        if (!autoEndDateOwnedRef.current && !pendingAutoEndDateRef.current) return;
+        const pending = pendingAutoEndDateRef.current;
+        if (!autoEndDateOwnedRef.current && !pending) return;
+        const reason = pending ?? "service-days";
         if (!isCalendarReady) {
-            pendingAutoEndDateRef.current = true;
+            pendingAutoEndDateRef.current = reason;
             return;
         }
-        recalculateEndDate();
+        pendingAutoEndDateRef.current = null;
+        recalculateEndDate(reason);
         // 서비스일 선택이 바뀔 때만 다시 계산한다.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [serviceDayKey]);
 
     useEffect(() => {
-        if (!isCalendarReady || !pendingAutoEndDateRef.current) return;
-        pendingAutoEndDateRef.current = false;
-        recalculateEndDate();
+        const reason = pendingAutoEndDateRef.current;
+        if (!isCalendarReady || !reason) return;
+        pendingAutoEndDateRef.current = null;
+        recalculateEndDate(reason);
     }, [isCalendarReady, recalculateEndDate]);
 
     // Reset duration/prices when the voucher year changes (same semantics as handleTypeChange)
     const handleVoucherYearChange = (newYear: string) => {
+        if (isCut) return;
         setHasUserEditedSinceOpen(true);
         priceBaselineFrozenRef.current = true;
         const parsedYear = Number(newYear);
@@ -1050,6 +1179,7 @@ function ClientFormContent({
 
     // Reset duration when type changes
     const handleTypeChange = (newType: string) => {
+        if (isCut) return;
         setHasUserEditedSinceOpen(true);
         priceBaselineFrozenRef.current = true;
         clearServerField("type");
@@ -1069,6 +1199,7 @@ function ClientFormContent({
     };
 
     const handleVoucherClientChange = (voucherClient: boolean) => {
+        if (isCut) return;
         setHasUserEditedSinceOpen(true);
         priceBaselineFrozenRef.current = true;
         setPricesManuallyEdited(false);
@@ -1195,6 +1326,14 @@ function ClientFormContent({
             }
             queueMicrotask(() => {
                 formDataBaselineRef.current = nextFormData;
+                heldServicePeriodRef.current = client
+                    ? holdServicePeriod(nextFormData.startDate ?? "", nextFormData.endDate ?? "", {
+                        saturday: nextFormData.allowSaturdayService ?? false,
+                        sunday: nextFormData.allowSundayService ?? false,
+                        holiday: nextFormData.allowHolidayService ?? false,
+                    })
+                    : null;
+                autoDayCountRef.current = null;
                 priceBaselineFrozenRef.current = false;
                 openingTablePricesRef.current = null;
                 setFormData(nextFormData);
@@ -1215,10 +1354,16 @@ function ClientFormContent({
                 setLegacyRecordChoice(null);
                 setEditedServerErrorFields([]);
                 setError(null);
+                setEndDateServerError(null);
                 resetFieldStates();
                 pendingFieldFocusRef.current = null;
                 setPendingDurationConfirmation(null);
+                setPendingContractInfoChange(null);
+                setPendingRecordDocumentChange(null);
+                setPendingEndDateChange(null);
                 setPendingStartDateChange(null);
+                setMixedTerminationDraft(null);
+                setPendingTermination(null);
             });
         }
     }, [clearPrefillName, client, open, prefillName, readAuth, resetFieldStates]);
@@ -1366,7 +1511,7 @@ function ClientFormContent({
         ? hasSavedAllocation ? allocationWasEdited : hasBabyDraftChanges
         : Boolean(formData.type));
     const shouldWriteAllocation = canEditAllocation && wantsAllocation;
-    const areVoucherControlsLocked = Boolean(readOnlyAllocation) || branchChanged;
+    const areVoucherControlsLocked = Boolean(readOnlyAllocation) || branchChanged || isCut;
 
     const babyCopy = (key: string) => t(locale, `clients.form.baby-record.${key}`);
 
@@ -1448,6 +1593,20 @@ function ClientFormContent({
         legacyOptOutDraftRef.current = legacyOptOutDraft;
     }, [firstAllocationSaveKey, legacyOptOutDraft]);
 
+    const endDateDraftSignature = endDatePreviewDraftSignature({
+        formData, babyDraft, voucherYear, boundBabyOrdinal, optsOut,
+    });
+    const endDateDraftSignatureRef = useRef(endDateDraftSignature);
+    useLayoutEffect(() => {
+        endDateDraftSignatureRef.current = endDateDraftSignature;
+    }, [endDateDraftSignature]);
+
+    const isRequestingTermination = Boolean(client && client.serviceStatus !== "terminated" && formData.serviceStatus === "terminated");
+    const showMixedTerminationError = mixedTerminationDraft !== null && mixedTerminationDraft === endDateDraftSignature;
+    if (mixedTerminationDraft !== null && !showMixedTerminationError) setMixedTerminationDraft(null);
+    if (pendingTermination && (!open || branchChanged || client?.id !== pendingTermination.clientId ||
+        pendingTermination.draftSignature !== endDateDraftSignature)) setPendingTermination(null);
+
     const firstAllocationNeedsAttention = recordCheckClientId !== null &&
         (isFirstAllocationRecordLoading || isFirstAllocationRecordUnavailable || (legacyRecord && !legacyRecordBinding && !optsOut));
     const showLegacyRecordLoading = isFirstAllocationRecordLoading && (!hasLegacyRecordChoice || !isSavingFirstAllocation);
@@ -1524,8 +1683,12 @@ function ClientFormContent({
     const handleInputChange = (field: ClientInputField, value: string) => {
         if (field === "endDate") {
             autoEndDateOwnedRef.current = false;
-            pendingAutoEndDateRef.current = false;
+            pendingAutoEndDateRef.current = null;
+            autoDayCountRef.current = null;
+            const held = holdServicePeriod(formData.startDate ?? "", value, serviceDays);
+            if (held) heldServicePeriodRef.current = held;
             setIsEndDateUnsupported(false);
+            setEndDateServerError(null);
         }
         fields.onChange(field, inputValueOf(field), value);
         handleChange(field, value);
@@ -1603,23 +1766,31 @@ function ClientFormContent({
     const inputFieldMessages = Object.fromEntries(
         CLIENT_INPUT_FIELDS.map((field) => [
             field,
-            (isClientFormField(field) ? serverFieldMessages[field] : undefined) ?? resolveInputFieldMessage(field),
+            field === "endDate" && endDateServerError
+                ? { tone: "error", text: endDateServerError }
+                : (isClientFormField(field) ? serverFieldMessages[field] : undefined) ?? resolveInputFieldMessage(field),
         ]),
     ) as Record<ClientInputField, FieldMessageView | null>;
 
     const getFirstProblemField = (candidates: readonly ClientInputField[]): ClientInputField | undefined =>
         candidates.find((field) => resolveInputFieldMessage(field, true)?.tone === "error");
 
-    const fieldMessageId = (field: ClientInputField) => `clients-form-${surface}-${field}-helper`;
-
-    /** The label-row slot content for a field, or null while it has nothing to say. */
-    const renderFieldMessage = (field: ClientInputField, dataComponent: string) => {
+    /** The field message for this placement, or null when it belongs elsewhere or is absent. */
+    const renderFieldMessage = (
+        field: ClientInputField,
+        dataComponent: string,
+        placement: "above" | "underneath" = "above",
+    ) => {
+        const messagePlacement = field === "endDate" && endDateServerError ? "underneath" : "above";
+        if (placement !== messagePlacement) return null;
         const message = inputFieldMessages[field];
         return message ? (
             <FieldMessageText
                 id={fieldMessageId(field)}
                 data-component={dataComponent}
                 tone={message.tone}
+                placement={placement}
+                className={placement === "underneath" ? "scroll-mb-3" : undefined}
             >
                 {message.text}
             </FieldMessageText>
@@ -1691,14 +1862,6 @@ function ClientFormContent({
 
     const renderProviderFields = (sectionBase: string) => (
         <>
-            {canEditAllocation && allocationRules && (
-                <div data-component={`${sectionBase}_voucher-summary`} className="col-span-full">
-                    <span className="text-sm font-semibold text-v3-text-muted">
-                        {[formData.type, allocationDraft.option?.label, babyCopy("capacity").replace("{count}", String(providerCapacity))]
-                            .filter(Boolean).join(" · ")}
-                    </span>
-                </div>
-            )}
             {CLIENT_PROVIDER_SLOTS.map((slot) => {
                 const field = CLIENT_PROVIDER_FIELDS[slot];
                 const fieldBase = `${sectionBase}_provider-${slot}`;
@@ -1706,8 +1869,7 @@ function ClientFormContent({
                 const message = allocationFieldMessage(field);
                 const historicalEmployee = slot === 0 || slot === 1 ? historicalStaff?.[slot] : undefined;
                 const savedExtraProvider = slot >= 2 ? readOnlyAllocation?.providers?.find((provider) => provider.slot === slot) : undefined;
-                const manualTarget = !formData.voucherClient && (slot === 0 || slot === 1)
-                    ? slot === 0 ? "primary" : "secondary" : null;
+                if (slot >= Math.max(2, providerCapacity) && !savedExtraProvider && message === null) return null;
                 return !isProviderSearchBlocked && slot < providerCapacity && !historicalEmployee && (!readOnlyAllocation || slot < 2) ? (
                     <EmployeeAutocomplete
                         key={slot}
@@ -1721,8 +1883,8 @@ function ClientFormContent({
                             const id = providerIds[other];
                             return other !== slot && other < providerCapacity && id !== null ? [id] : [];
                         })}
-                        allowManualEntry={manualTarget !== null}
-                        onManualEntry={manualTarget ? () => openEmployeeDialog(manualTarget) : undefined}
+                        allowManualEntry
+                        onManualEntry={() => setEmployeeDialogTarget(slot)}
                         error={message !== null}
                         helperText={message?.text}
                         triggerButtonRef={providerTriggerRefs[slot]}
@@ -1834,17 +1996,34 @@ function ClientFormContent({
     const serviceStatusMessage = serverFieldMessages.serviceStatus ?? null;
     const serviceStatusMessageId = `clients-form-${surface}-service-status-error`;
     const serviceStatusGuidanceId = `clients-form-${surface}-service-status-guidance`;
+    const mixedTerminationMessageId = `clients-form-${surface}-mixed-termination-error`;
     const serviceStatusDescribedBy = combineAriaDescribedBy(
         serviceStatusMessage ? serviceStatusMessageId : undefined,
         isBookingUnconfirmed ? serviceStatusGuidanceId : undefined,
+        showMixedTerminationError ? mixedTerminationMessageId : undefined,
+    );
+    const renderMixedTerminationMessage = (dataComponent: string) => showMixedTerminationError && (
+        <FieldMessageText id={mixedTerminationMessageId} data-component={dataComponent} tone="error" placement="underneath">
+            {MIXED_TERMINATION_EDIT}
+        </FieldMessageText>
     );
 
     const areaFieldMessage = withGuidance(null, AREA_FIELD_GUIDANCE);
     const areaMessageId = `clients-form-${surface}-area-helper`;
-    const durationFieldMessage: FieldMessageView | null = !formData.voucherClient && isOutOfPocketPriceError
+    const durationFieldMessage: FieldMessageView | null = !isCut && !formData.voucherClient && isOutOfPocketPriceError
         ? { tone: "error", text: OUT_OF_POCKET_PRICE_ERROR }
         : null;
     const durationMessageId = `clients-form-${surface}-duration-helper`;
+    const cutDurationMessageId = `clients-form-${surface}-cut-duration-helper`;
+    const durationDescribedBy = combineAriaDescribedBy(
+        durationFieldMessage ? durationMessageId : undefined,
+        isCut ? cutDurationMessageId : undefined,
+    );
+    const renderCutDurationMessage = (dataComponent: string) => isCut && (
+        <FieldMessageText id={cutDurationMessageId} data-component={dataComponent} tone="hint" placement="underneath">
+            회차 조정으로 바뀐 값이에요
+        </FieldMessageText>
+    );
 
     /** Error state, a11y wiring and focus tracking shared by every inline-validated input. */
     const getInputFieldProps = (field: ClientInputField) => {
@@ -1856,33 +2035,22 @@ function ClientFormContent({
         };
     };
 
-    const openEmployeeDialog = (target: "primary" | "secondary") => {
-        setEmployeeDialogTarget(target);
-        setIsEmployeeDialogOpen(true);
-    };
-
-    const handleEmployeeDialogClose = () => {
-        setIsEmployeeDialogOpen(false);
-        setEmployeeDialogTarget(null);
-    };
-
     const handleEmployeeCreated = (newEmployee: Employee) => {
         setHasUserEditedSinceOpen(true);
-        setFormData(prev => {
-            if (employeeDialogTarget === "primary") {
-                return { ...prev, primaryEmployeeId: newEmployee.id };
-            }
-            if (employeeDialogTarget === "secondary") {
-                return { ...prev, secondaryEmployeeId: newEmployee.id };
-            }
-            return prev;
-        });
+        if (employeeDialogTarget !== null) changeProvider(employeeDialogTarget, newEmployee.id);
     };
 
     // Handle manual price changes
     const handlePriceChange = (field: "fullPrice" | "grant" | "actualPrice", value: string) => {
+        if (isCut) return;
         setPricesManuallyEdited(true);
         handleChange(field, value);
+    };
+
+    const handleDurationChange = (value: string) => {
+        if (isCut) return;
+        handleChange("duration", value ? Number(value) : null);
+        setPricesManuallyEdited(false);
     };
 
     const scrollToTop = () => {
@@ -1907,14 +2075,21 @@ function ClientFormContent({
     };
 
     const setMutationError = (cause: unknown, options: {
+        operation?: "read" | "mutation";
         endDateGuardSent?: boolean;
         allocation?: ClientAllocationWrite;
         rejectedBindingDraft?: object;
     } = {}) => {
         const normalized = normalizeApiError(cause, {
             locale: locale === "en" ? "en-US" : "ko-KR",
-            operation: "mutation",
+            operation: options.operation ?? "mutation",
         });
+
+        if (normalized.status === 409 && normalized.problem?.code === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") {
+            setEndDateServerError(normalized.problem.title);
+            focusField("endDate");
+            return;
+        }
 
         // The save carried the end date this form was opened with and the backend found it moved.
         if (
@@ -1924,6 +2099,20 @@ function ClientFormContent({
         ) {
             setError({
                 message: CLIENT_END_DATE_CHANGED_MESSAGE,
+                fieldErrors: [],
+                requestId: normalized.problem.requestId,
+                outcome: normalized.outcome,
+            });
+            return;
+        }
+
+        if (
+            normalized.status === 409
+            && normalized.problem?.code === "REQUEST_CONFLICT"
+            && normalized.problem.errors?.some(({ pointer }) => pointer === "/endDateChange")
+        ) {
+            setError({
+                message: CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE,
                 fieldErrors: [],
                 requestId: normalized.problem.requestId,
                 outcome: normalized.outcome,
@@ -2001,9 +2190,9 @@ function ClientFormContent({
         setTimeout(scrollToTop, 0);
     };
 
-    // 서비스 기간 검증은 지점 달력으로 하므로 달력이 준비되기 전에는 저장하지 않아요. (빈 갱신만 보내는 옛 고객 수정은 달력을 쓰지 않아요.)
-    // 종료일을 계산하지 못한 채(지원하지 않는 연도)로도 저장하지 않아요. 직접 입력하거나 기간을 바꾸면 풀려요.
-    const isCalendarBlockingSubmit = (!isCalendarReady || isEndDateUnsupported) && !isLegacyNoopEdit;
+    // 서비스 기간을 검증하려면 지점 달력과 지원하는 연도가 필요해요. 중단과 빈 갱신은 달력을 쓰지 않아요.
+    const isCalendarBlockingSubmit = !isRequestingTermination && !isLegacyNoopEdit
+        && (!isCalendarReady || isEndDateUnsupported);
 
     function isCurrentSession(session: ClientFormSession): session is ClientFormSession & ClientRegistrationScope {
         if (!session.open || session !== formSessionRef.current || !session.branchId || session.branchChanged) return false;
@@ -2046,13 +2235,33 @@ function ClientFormContent({
         return false;
     };
 
-    const handleSubmit = async (confirmedPeriod?: string) => {
+    const handleSubmit = async (
+        confirmedPeriod?: string,
+        confirmedContractInfoChangeKey?: string,
+        confirmedRecordDocumentChangeKey?: string,
+        confirmedEndDateChange?: ConfirmedEndDateChange,
+    ) => {
+        // Match the draft used to build the PATCH, even if the calendar refresh waits.
+        const submittedDraftSignature = endDateDraftSignature;
         const session = formSessionRef.current;
         if (submissionInFlightRef.current || error?.outcome === "UNKNOWN" || isCalendarBlockingSubmit
             || (isEditMode && initializedEditClientId !== client?.id)
             || (wantsAllocation && !canEditAllocation)
             || !canWriteInSession(session)) return;
+        if (pendingTermination) return;
         clearFormError();
+        setEndDateServerError(null);
+
+        if (client && isRequestingTermination) {
+            if (allocationWasEdited || legacyRecordBinding || optsOut || hasOtherClientTerminationEdits(getEffectiveBaseline(), formData)) {
+                setMixedTerminationDraft(submittedDraftSignature);
+                focusField("serviceStatus");
+                return;
+            }
+            setMixedTerminationDraft(null);
+            setPendingTermination({ clientId: client.id, session, draftSignature: submittedDraftSignature });
+            return;
+        }
 
         if (isLegacyNoopEdit && client) {
             submissionInFlightRef.current = true;
@@ -2136,21 +2345,29 @@ function ClientFormContent({
             if (firstAllocationSaveKey !== null && !isFirstAllocationSaveCurrent(firstAllocationSaveKey, session)) return;
             setCalendarRefreshFailed(!fresh.ok);
             if (!fresh.ok) return;
-            const freshServiceCalendar = fresh.calendar.withServiceDays({
-                saturday: allowSaturdayService,
-                sunday: allowSundayService,
-                holiday: allowHolidayService,
-            });
+            const freshServiceCalendar = fresh.calendar.withServiceDays(serviceDays);
             let recalculated = false;
             if (autoEndDateOwnedRef.current || pendingAutoEndDateRef.current) {
-                const next = resolveAutoEndDate(formData.duration, formData.startDate ?? "", freshServiceCalendar);
+                const days = isEditMode ? autoDayCountRef.current ?? formData.duration : formData.duration;
+                const startDate = formData.startDate ?? "";
+                const next = resolveAutoEndDate(days, startDate, freshServiceCalendar);
                 setIsEndDateUnsupported(next.unsupported);
                 recalculated = next.endDate !== (formData.endDate ?? "");
-                if (recalculated) setFormData(previous => ({ ...previous, endDate: next.endDate }));
+                if (recalculated) {
+                    const held = holdServicePeriod(startDate, next.endDate, serviceDays);
+                    if (held) {
+                        heldServicePeriodRef.current = held;
+                        autoDayCountRef.current = next.days;
+                    }
+                    setFormData(previous => ({ ...previous, endDate: next.endDate }));
+                }
                 if (next.unsupported) return;
             }
             if (fresh.changed || recalculated) {
                 setPendingDurationConfirmation(null);
+                setPendingContractInfoChange(null);
+                setPendingRecordDocumentChange(null);
+                setPendingEndDateChange(null);
                 setErrorAndScroll(t(locale, "common.calendar-changed-before-save"));
                 return;
             }
@@ -2166,39 +2383,158 @@ function ClientFormContent({
             // say, an address.
             const writesServicePeriod = !(isEditMode && client)
                 || hasServicePeriodChange(formDataBaselineRef.current, formData);
-            const hasDurationMismatch = writesServicePeriod
+            const baseline = getEffectiveBaseline();
+            const allocationVersion = allocationSnapshot?.allocationVersion;
+            const needsEndDatePreview = isEditMode && client
+                && isEndDateOnlyChange(baseline, formData) && !(allocation && allocationVersion);
+            const confirmedPreview = needsEndDatePreview && confirmedEndDateChange?.endDate === normalizedEndDate
+                && confirmedEndDateChange.draftSignature === submittedDraftSignature
+                ? confirmedEndDateChange : undefined;
+            const endDateChange = confirmedPreview?.decision;
+            const requestEndDatePreview = async (id: number, stale?: {
+                cause: unknown;
+                decisionKey: string;
+            }): Promise<boolean> => {
+                setIsCheckingStartDate(true);
+                let answer: ClientEndDateChangePreview;
+                try {
+                    ({ data: answer } = await clientsApi.previewEndDateChange(id, {
+                        endDate: normalizedEndDate,
+                        expectedEndDate: baseline.endDate || null,
+                    }));
+                } catch (cause: unknown) {
+                    if (!isCurrentSession(session)) return false;
+                    if (endDateDraftSignatureRef.current !== submittedDraftSignature) return false;
+                    setPendingDurationConfirmation(null);
+                    const normalized = normalizeApiError(cause, { operation: "read" });
+                    if (normalized.problem?.code === "SERVICE_RECORD_WRITE_TARGET_CHANGED") {
+                        setMutationError(cause, { endDateGuardSent: true });
+                    } else {
+                        setErrorAndScroll(normalized.message);
+                    }
+                    return false;
+                } finally {
+                    if (session === formSessionRef.current) setIsCheckingStartDate(false);
+                }
+                if (!canWriteInSession(session)) return false;
+                if (endDateDraftSignatureRef.current !== submittedDraftSignature) return false;
+                if (stale && (answer.kind === "NONE" || answer.decisionKey === stale.decisionKey)) {
+                    setMutationError(stale.cause, { endDateGuardSent: true });
+                    return false;
+                }
+                if (answer.kind === "NONE") return true;
+                setPendingDurationConfirmation(null);
+                if (answer.kind === "TRIM" && hasTrimPricingEdits(formDataBaselineRef.current, formData, pricesManuallyEdited)) {
+                    setPendingEndDateChange(null);
+                    setErrorAndScroll("종료일을 앞당겨 회차가 줄어드는 저장에서는 금액·바우처 정보를 함께 바꿀 수 없어요. 금액·바우처 변경을 먼저 저장한 뒤 종료일을 바꿔 주세요.");
+                } else if (answer.kind === "REFUSED" && !answer.preview) {
+                    if (answer.refusal?.code === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") {
+                        setEndDateServerError(answer.refusal.title);
+                        focusField("endDate");
+                    } else if (answer.refusal) setErrorAndScroll(`${answer.refusal.title}. ${answer.refusal.detail}`);
+                    else setErrorAndScroll(normalizeApiError(null, { operation: "read" }).message);
+                } else {
+                    setPendingEndDateChange({ endDate: normalizedEndDate, answer, draftSignature: submittedDraftSignature });
+                }
+                return false;
+            };
+            if (needsEndDatePreview && !endDateChange && !(await requestEndDatePreview(client.id))) return;
+
+            const hasDurationMismatch = !endDateChange && writesServicePeriod
                 && businessDays !== null
                 && Number.isSafeInteger(formData.duration)
                 && (formData.duration ?? 0) > 0
                 && formData.duration !== businessDays;
-            // Bind confirmation to these exact values. A changed period or a new
-            // save must be confirmed again; prefill never carries consent.
+            // A new mismatch needs confirmation bound to the exact dates and duration.
             const periodKey = JSON.stringify([normalizedStartDate, normalizedEndDate, formData.duration]);
-            if (hasDurationMismatch && confirmedPeriod !== periodKey) {
+            const confirmedDurationMismatch = hasDurationMismatch && confirmedPeriod === periodKey;
+            if (hasDurationMismatch && !confirmedDurationMismatch &&
+                !matchesStoredServiceDayCount(fresh.calendar, isEditMode && client ? baseline : null, formData.duration, businessDays)) {
                 setPendingDurationConfirmation(periodKey);
                 return;
             }
-            const durationConfirmation = hasDurationMismatch && confirmedPeriod === periodKey
+            const durationConfirmation = hasDurationMismatch
                 ? { allowBusinessDayMismatch: true }
                 : {};
             setPendingDurationConfirmation(null);
+            setPendingEndDateChange(null);
 
             if (isEditMode && client) {
+                // A completed contract or service-record document can no longer change, so saving one
+                // of its fields leaves the client and that document disagreeing. Ask first, bound to
+                // these exact values. The service record carries only contract fields, so when both
+                // documents are completed a save that touches the service record asks once, showing
+                // both lists.
+                const sessionCut = confirmedPreview?.sessionCut;
+                const contractBefore = sessionCut ? {
+                    ...baseline,
+                    duration: sessionCut.duration.before,
+                    fullPrice: sessionCut.fullPrice.before,
+                    grant: sessionCut.grant.before,
+                    actualPrice: sessionCut.actualPrice.before,
+                } : baseline;
+                const contractAfter = sessionCut ? {
+                    ...formData,
+                    duration: sessionCut.duration.after,
+                    fullPrice: sessionCut.fullPrice.after,
+                    grant: sessionCut.grant.after,
+                    actualPrice: sessionCut.actualPrice.after,
+                } : formData;
+                const contractInfoChanges = isContractLocked(client.documentStatus)
+                    ? getContractInfoChanges(contractBefore, contractAfter)
+                    : [];
+                const contractInfoChangeKey = getContractInfoChangeKey(contractInfoChanges);
+                const recordDocumentChanges = client.serviceRecordCompleted === true
+                    ? getServiceRecordDocumentChanges(baseline, formData)
+                    : [];
+                const recordDocumentChangeKey = getContractInfoChangeKey(recordDocumentChanges);
+                const asksRecordDocument = recordDocumentChanges.length > 0
+                    && confirmedRecordDocumentChangeKey !== recordDocumentChangeKey;
+                if (contractInfoChanges.length > 0 && confirmedContractInfoChangeKey !== contractInfoChangeKey) {
+                    setPendingContractInfoChange({
+                        confirmedPeriod,
+                        confirmedEndDateChange,
+                        key: contractInfoChangeKey,
+                        rows: contractInfoChanges,
+                        recordDocument: asksRecordDocument
+                            ? { key: recordDocumentChangeKey, rows: recordDocumentChanges }
+                            : undefined,
+                    });
+                    return;
+                }
+                setPendingContractInfoChange(null);
+                if (asksRecordDocument) {
+                    setPendingRecordDocumentChange({
+                        confirmedPeriod,
+                        confirmedEndDateChange,
+                        contractInfoChangeKey: confirmedContractInfoChangeKey,
+                        key: recordDocumentChangeKey,
+                    });
+                    return;
+                }
+                setPendingRecordDocumentChange(null);
+                const otherConfirmationShown = confirmedDurationMismatch
+                    || contractInfoChanges.length > 0 || recordDocumentChanges.length > 0;
                 // Send only what the user changed since the form was opened. The backend moves the
                 // end date by itself (a delayed session extends it), so a full snapshot would roll
                 // that back. A save that touches the service period carries the end date this form
                 // was opened with, and the backend refuses it if the end date moved since.
-                const allocationVersion = allocationSnapshot?.allocationVersion;
                 const updateDto = buildClientUpdatePayload({
-                    baseline: getEffectiveBaseline(),
+                    baseline,
                     current: formData,
-                    allowBusinessDayMismatch: hasDurationMismatch && confirmedPeriod === periodKey,
+                    allowBusinessDayMismatch: hasDurationMismatch,
                     allocation: allocation && allocationVersion ? {
                         ...allocation,
                         expectedAllocationVersion: allocationVersion,
                         ...(legacyRecordBinding ? { legacyRecordBinding } : {}),
                     } : undefined,
                 });
+                if (endDateChange) updateDto.endDateChange = endDateChange;
+                if (isCut || endDateChange?.kind === "TRIM") {
+                    delete updateDto.fullPrice;
+                    delete updateDto.grant;
+                    delete updateDto.actualPrice;
+                }
                 endDateGuardSent = updateDto.expectedEndDate !== undefined;
                 if (updateDto.providers !== undefined && client.bookingConfirmedAt &&
                     updateDto.startDate !== undefined && updateDto.startDate !== normalizeDateForDisplayState(client.startDate)) {
@@ -2216,18 +2552,21 @@ function ClientFormContent({
                     }
                     const { record } = overview;
                     if (record && Array.isArray(record.sessions) && (record.startDate ?? "") !== (updateDto.startDate ?? "")) {
-                        const lock = {
+                        const finalized = client.serviceRecordFinalized === true
+                            || FINALIZED_SERVICE_RECORD_STATUSES.has(record.status);
+                        const lock: StartDateLock = {
                             serviceStarted: Boolean(record.startDate && isoDateInKorea() >= record.startDate),
                             recordedSessionCount: record.sessions.length,
+                            ...(finalized ? { finalized: true as const } : {}),
                         };
-                        if (lock.serviceStarted || lock.recordedSessionCount > 0) {
-                            setPendingStartDateChange({
-                                id: client.id,
-                                dto: updateDto,
-                                firstAllocationKey: firstAllocationSaveKey,
-                                lock,
-                                step: lock.serviceStarted ? "started" : "records",
-                            });
+                        const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
+                        if (step) {
+                            setPendingStartDateChange({ id: client.id, dto: updateDto, firstAllocationKey: firstAllocationSaveKey, lock, step });
+                            return;
+                        }
+                        if (lock.serviceStarted) {
+                            // The server still needs the started mode when there is no question to show.
+                            await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session, firstAllocationSaveKey);
                             return;
                         }
                     }
@@ -2240,6 +2579,10 @@ function ClientFormContent({
                     updatedClient = await updateClient.mutateAsync({ id: client.id, dto: updateDto });
                 } catch (cause: unknown) {
                     if (!isCurrentSession(session)) return;
+                    if (endDateChange && normalizeApiError(cause).problem?.code === "CLIENT_END_DATE_CHANGE_STALE") {
+                        await requestEndDatePreview(client.id, { cause, decisionKey: endDateChange.decisionKey });
+                        return;
+                    }
                     const lock = optsOut ? null : getStartDateLock(cause);
                     if (!lock) {
                         const rejectedBindingDraft = updateDto.legacyRecordBinding && legacyOptOutDraft && firstAllocationSaveKey !== null &&
@@ -2248,17 +2591,12 @@ function ClientFormContent({
                         setMutationError(cause, { endDateGuardSent, allocation, rejectedBindingDraft });
                         return;
                     }
-                    if (!lock.serviceStarted && lock.recordedSessionCount === 0) {
+                    const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
+                    if (step === null) {
                         await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session, firstAllocationSaveKey);
                         return;
                     }
-                    setPendingStartDateChange({
-                        id: client.id,
-                        dto: updateDto,
-                        firstAllocationKey: firstAllocationSaveKey,
-                        lock,
-                        step: lock.serviceStarted ? "started" : "records",
-                    });
+                    setPendingStartDateChange({ id: client.id, dto: updateDto, firstAllocationKey: firstAllocationSaveKey, lock, step });
                     return;
                 }
                 if (!isCurrentSession(session)) return;
@@ -2410,7 +2748,9 @@ function ClientFormContent({
         || isAwaitingEditInit
         || (!isLegacyNoopEdit && isPhoneCheckBlockingSubmit);
     // 달력은 마지막 단계의 저장 버튼만 막아요. 다음 단계로 가는 것은 달력과 무관해요.
-    const isPanelSubmitBlocked = isPanelActionBlocked || isCalendarBlockingSubmit || isBranchBlockingSubmit;
+    const isSaveBlocked = isSubmitting || isUnknownOutcome || pendingTermination !== null
+        || isCalendarBlockingSubmit || isBranchBlockingSubmit
+        || (!isRequestingTermination && !isLegacyNoopEdit && isPhoneCheckBlockingSubmit);
     const calendarLoadNotice = isCalendarReady && !isEndDateUnsupported && !calendarRefreshFailed ? null : (
         <CalendarLoadNotice
             indicator="spinner"
@@ -2449,7 +2789,11 @@ function ClientFormContent({
         }
 
         setPendingDurationConfirmation(null);
+        setPendingContractInfoChange(null);
+        setPendingRecordDocumentChange(null);
+        setPendingEndDateChange(null);
         setPendingStartDateChange(null);
+        setPendingTermination(null);
         setPendingBabyRetirement(null);
         if (searchParams.get("openClientForm") === "1") {
             router.replace("/clients");
@@ -2478,8 +2822,7 @@ function ClientFormContent({
                 variant="positive"
                 size="sm"
                 onClick={() => void handleSubmit()}
-                disabled={isSubmitting || isUnknownOutcome || isCalendarBlockingSubmit || isBranchBlockingSubmit
-                    || (!isLegacyNoopEdit && isPhoneCheckBlockingSubmit)}
+                disabled={isSaveBlocked}
                 loading={isSubmitting}
                 loadingLabel={isEditMode ? "저장 중" : "등록 중"}
                 data-component={`${base}_submit`}
@@ -2537,7 +2880,7 @@ function ClientFormContent({
                         type="button"
                         size="sm"
                         onClick={() => void handleSubmit()}
-                        disabled={isPanelSubmitBlocked}
+                        disabled={isSaveBlocked || isAwaitingEditInit}
                         loading={isSubmitting}
                         loadingLabel={isEditMode ? "저장 중" : "등록 중"}
                         data-component={`${base}_submit`}
@@ -2725,6 +3068,7 @@ function ClientFormContent({
             >
                 <TogglePill
                     data-component={`${base}_field-voucher-client`}
+                    className="justify-self-center"
                     disabled={areVoucherControlsLocked}
                     value={formData.voucherClient}
                     onValueChange={handleVoucherClientChange}
@@ -2788,18 +3132,15 @@ function ClientFormContent({
                         <div className="relative">
                             <FormNativeSelect
                                 id="clients-form-duration"
-                                aria-describedby={durationFieldMessage ? durationMessageId : undefined}
+                                aria-describedby={durationDescribedBy}
                                 aria-invalid={durationFieldMessage ? true : undefined}
                                 value={formData.duration?.toString() || ""}
                                 options={durationOptions}
                                 placeholder={t(locale, "clients.form.duration")}
-                                onValueChange={(value) => {
-                                    handleChange("duration", value ? Number(value) : null);
-                                    setPricesManuallyEdited(false);
-                                }}
-                                disabled={formData.voucherClient
+                                onValueChange={handleDurationChange}
+                                disabled={(formData.voucherClient
                                     ? !formData.type || isPriceLoading
-                                    : isOutOfPocketPriceLoading || isOutOfPocketPriceError}
+                                    : isOutOfPocketPriceLoading || isOutOfPocketPriceError) || isCut}
                                 wrapDataComponent={`${base}_service-grid_field-duration_select-wrap`}
                                 selectDataComponent={`${base}_service-grid_field-duration_select`}
                                 iconDataComponent={`${base}_service-grid_field-duration_select-icon`}
@@ -2810,6 +3151,7 @@ function ClientFormContent({
                                 </div>
                             )}
                         </div>
+                        {renderCutDurationMessage(`${base}_service-grid_field-duration_cut-helper`)}
                     </FormField>
                 </FormGrid>
             </ClientDialogSection>
@@ -2833,9 +3175,9 @@ function ClientFormContent({
                         <FormTextInputWithSuffix
                             data-component={`${base}_pricing-grid_field-full-price_amount`}
                             id="fullPrice"
-                            value={arePriceInputsLocked ? "" : formatPrice(formData.fullPrice || "")}
+                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.fullPrice || "")}
                             onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
-                            disabled={arePriceInputsLocked}
+                            disabled={arePriceInputsLocked || isCut}
                             suffix="원"
                         />
                     </FormField>
@@ -2848,9 +3190,9 @@ function ClientFormContent({
                         <FormTextInputWithSuffix
                             data-component={`${base}_pricing-grid_field-grant_amount`}
                             id="grant"
-                            value={arePriceInputsLocked ? "" : formatPrice(formData.grant || "")}
+                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.grant || "")}
                             onChange={(e) => handlePriceChange("grant", e.target.value.replace(/,/g, ""))}
-                            disabled={arePriceInputsLocked}
+                            disabled={arePriceInputsLocked || isCut}
                             suffix="원"
                         />
                     </FormField>}
@@ -2863,9 +3205,9 @@ function ClientFormContent({
                         <FormTextInputWithSuffix
                             data-component={`${base}_pricing-grid_field-actual-price_amount`}
                             id="actualPrice"
-                            value={arePriceInputsLocked ? "" : formatPrice(formData.actualPrice || "")}
+                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.actualPrice || "")}
                             onChange={(e) => handlePriceChange("actualPrice", e.target.value.replace(/,/g, ""))}
-                            disabled={arePriceInputsLocked}
+                            disabled={arePriceInputsLocked || isCut}
                             suffix="원"
                         />
                     </FormField>}
@@ -2893,13 +3235,14 @@ function ClientFormContent({
                                 id="clients-form-contract-status"
                                 value={formData.serviceStatus || "pre_booking"}
                                 options={serviceStatusOptions}
-                                aria-invalid={serviceStatusMessage ? true : undefined}
+                                aria-invalid={Boolean(serviceStatusMessage) || showMixedTerminationError || undefined}
                                 aria-describedby={serviceStatusDescribedBy}
                                 onValueChange={(value) => handleChange("serviceStatus", value)}
                                 wrapDataComponent={`${base}_contract-grid_field-contract-status_select-wrap`}
                                 selectDataComponent={`${base}_contract-grid_field-contract-status_select`}
                                 iconDataComponent={`${base}_contract-grid_field-contract-status_select-icon`}
                             />
+                            {renderMixedTerminationMessage(`${base}_contract-grid_field-contract-status_mixed-termination-error`)}
                         </FormField>
                         {isBookingUnconfirmed ? (
                             <FormHelperText id={serviceStatusGuidanceId} data-component={`${base}_contract-grid_booking-guidance`}>
@@ -2944,6 +3287,7 @@ function ClientFormContent({
                             onChange={(e) => handleInputChange("endDate", formatIsoDateInput(e.target.value))}
                             {...getInputFieldProps("endDate")}
                         />
+                        {renderFieldMessage("endDate", `${base}_contract-grid_field-end-date_helper`, "underneath")}
                     </FormField>
                     {calendarLoadNotice ? <div className="lg:col-span-3">{calendarLoadNotice}</div> : null}
                 </FormGrid>
@@ -2960,6 +3304,7 @@ function ClientFormContent({
                 )}>
                     <FormSwitchRow
                         data-component={`${base}_field-care-center`}
+                        size="control"
                         title={t(locale, "clients.form.care-center")}
                         checked={formData.careCenter === true}
                         onToggle={() => handleChange("careCenter", !formData.careCenter)}
@@ -2967,6 +3312,7 @@ function ClientFormContent({
                     />
                     <FormSwitchRow
                         data-component={`${base}_field-breast-pump`}
+                        size="control"
                         title={t(locale, "clients.form.breast-pump")}
                         checked={formData.breastPump}
                         onToggle={() => handleChange("breastPump", !formData.breastPump)}
@@ -2974,6 +3320,7 @@ function ClientFormContent({
                     />
                     <FormSwitchRow
                         data-component={`${base}_section-flags-body_field-message-automation`}
+                        size="control"
                         title={t(locale, "clients.form.message-automation")}
                         checked={smsAutomationChecked}
                         onToggle={toggleSmsAutomation}
@@ -2981,6 +3328,7 @@ function ClientFormContent({
                     />
                     <FormSwitchGroupRow
                         data-component={`${base}_field-service-days`}
+                        size="control"
                         className="lg:col-span-3"
                         optionsClassName="lg:grid-cols-3"
                         title={t(locale, "clients.form.service-days")}
@@ -3208,18 +3556,15 @@ function ClientFormContent({
                 <div className="relative">
                     <FormNativeSelect
                         id="clients-form-panel-duration"
-                        aria-describedby={durationFieldMessage ? durationMessageId : undefined}
+                        aria-describedby={durationDescribedBy}
                         aria-invalid={durationFieldMessage ? true : undefined}
                         value={formData.duration?.toString() || ""}
                         options={durationOptions}
                         placeholder={t(locale, "clients.form.duration")}
-                        onValueChange={(value) => {
-                            handleChange("duration", value ? Number(value) : null);
-                            setPricesManuallyEdited(false);
-                        }}
-                        disabled={formData.voucherClient
+                        onValueChange={handleDurationChange}
+                        disabled={(formData.voucherClient
                             ? !formData.type || isPriceLoading
-                            : isOutOfPocketPriceLoading || isOutOfPocketPriceError}
+                            : isOutOfPocketPriceLoading || isOutOfPocketPriceError) || isCut}
                         wrapDataComponent={`${base}_duration-field_select-wrap`}
                         selectDataComponent={`${base}_duration-field_select`}
                         iconDataComponent={`${base}_duration-field_select-icon`}
@@ -3230,6 +3575,7 @@ function ClientFormContent({
                         </div>
                     )}
                 </div>
+                {renderCutDurationMessage(`${base}_duration-field_cut-helper`)}
             </FormField>
 
             <FormField
@@ -3239,9 +3585,9 @@ function ClientFormContent({
             >
                 <FormTextInput
                     id="fullPrice"
-                    value={arePriceInputsLocked ? "" : formatPrice(formData.fullPrice || "")}
+                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.fullPrice || "")}
                     onChange={(event) => handlePriceChange("fullPrice", event.target.value.replace(/,/g, ""))}
-                    disabled={arePriceInputsLocked}
+                    disabled={arePriceInputsLocked || isCut}
                 />
             </FormField>
 
@@ -3252,9 +3598,9 @@ function ClientFormContent({
             >
                 <FormTextInput
                     id="grant"
-                    value={arePriceInputsLocked ? "" : formatPrice(formData.grant || "")}
+                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.grant || "")}
                     onChange={(event) => handlePriceChange("grant", event.target.value.replace(/,/g, ""))}
-                    disabled={arePriceInputsLocked}
+                    disabled={arePriceInputsLocked || isCut}
                 />
             </FormField>}
 
@@ -3265,9 +3611,9 @@ function ClientFormContent({
             >
                 <FormTextInput
                     id="actualPrice"
-                    value={arePriceInputsLocked ? "" : formatPrice(formData.actualPrice || "")}
+                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.actualPrice || "")}
                     onChange={(event) => handlePriceChange("actualPrice", event.target.value.replace(/,/g, ""))}
-                    disabled={arePriceInputsLocked}
+                    disabled={arePriceInputsLocked || isCut}
                 />
             </FormField>}
         </>
@@ -3286,13 +3632,14 @@ function ClientFormContent({
                         id="clients-form-panel-contract-status"
                         value={formData.serviceStatus || "pre_booking"}
                         options={serviceStatusOptions}
-                        aria-invalid={serviceStatusMessage ? true : undefined}
+                        aria-invalid={Boolean(serviceStatusMessage) || showMixedTerminationError || undefined}
                         aria-describedby={serviceStatusDescribedBy}
                         onValueChange={(value) => handleChange("serviceStatus", value)}
                         wrapDataComponent={`${base}_contract-status-field_select-wrap`}
                         selectDataComponent={`${base}_contract-status-field_select`}
                         iconDataComponent={`${base}_contract-status-field_select-icon`}
                     />
+                    {renderMixedTerminationMessage(`${base}_contract-status-field_mixed-termination-error`)}
                 </FormField>
                 {isBookingUnconfirmed ? (
                     <FormHelperText id={serviceStatusGuidanceId} data-component={`${base}_booking-guidance`}>
@@ -3335,6 +3682,7 @@ function ClientFormContent({
                     maxLength={10}
                     {...getInputFieldProps("endDate")}
                 />
+                {renderFieldMessage("endDate", `${base}_end-date-input_helper`, "underneath")}
             </FormField>
             {calendarLoadNotice ? <div className={PANEL_FULL_FIELD_CLASS_NAME}>{calendarLoadNotice}</div> : null}
 
@@ -3412,7 +3760,7 @@ function ClientFormContent({
                             ))}
                         </ul>
                     ) : null}
-                    {isUnknownOutcome ? (
+                    {isUnknownOutcome && !isMutationFailureMessage(error.message) ? (
                         <p>
                             {resolveProblemPresentation(locale).checkStatus}
                         </p>
@@ -3457,45 +3805,176 @@ function ClientFormContent({
     );
 
     const durationConfirmationDialog = (
-        <Dialog
+        <TwoButtonModal
+            data-component={`${base}_duration-confirmation`}
             open={open && !isBranchBlockingSubmit && pendingDurationConfirmation !== null}
             onOpenChange={(isOpen) => { if (!isOpen) setPendingDurationConfirmation(null); }}
+            size="review"
+            layout="question"
+            onCloseAutoFocus={(event) => {
+                if (!endDateServerError) return;
+                event.preventDefault();
+                endDateInputRef.current?.focus();
+            }}
+            title="서비스 기간 확인"
+            description="서비스 제공 일수 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?"
+            cancelLabel="취소"
+            approvalLabel="확인"
+            approvalDisabled={isSubmitting || isUnknownOutcome}
+            onApprove={() => {
+                if (pendingDurationConfirmation !== null) {
+                    void handleSubmit(pendingDurationConfirmation);
+                }
+            }}
+        />
+    );
+
+    const toChangeListRows = (rows: ContractInfoChangeRow[]) => rows.map((row) => ({
+        key: row.field,
+        label: t(locale, row.labelKey),
+        previous: row.previous,
+        next: row.next,
+    }));
+    const contractInfoChangeConfirmationDialog = (
+        <TwoButtonModal
+            data-component={`${base}_contract-info-change-confirmation`}
+            open={open && !isBranchBlockingSubmit && pendingContractInfoChange !== null}
+            onOpenChange={(isOpen) => { if (!isOpen) setPendingContractInfoChange(null); }}
+            size="review"
+            layout="question"
+            title={CONTRACT_INFO_CHANGE_CONFIRM_TITLE}
+            description={pendingContractInfoChange?.recordDocument
+                ? CONTRACT_AND_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION
+                : CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION}
+            cancelLabel="취소"
+            approvalLabel="수정"
+            approvalDisabled={isSubmitting || isUnknownOutcome}
+            onApprove={() => {
+                if (pendingContractInfoChange !== null) {
+                    void handleSubmit(
+                        pendingContractInfoChange.confirmedPeriod,
+                        pendingContractInfoChange.key,
+                        pendingContractInfoChange.recordDocument?.key,
+                        pendingContractInfoChange.confirmedEndDateChange,
+                    );
+                }
+            }}
         >
-            <FormDialogShell
-                data-component={`${base}_duration-confirmation`}
-                size="compact"
-                title="서비스 기간 확인"
-                description="평일 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?"
-                footer={(
-                    <>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            data-component={`${base}_duration-confirmation_cancel`}
-                            onClick={() => setPendingDurationConfirmation(null)}
-                        >
-                            취소
-                        </Button>
-                        <Button
-                            type="button"
-                            data-component={`${base}_duration-confirmation_confirm`}
-                            disabled={isSubmitting || isUnknownOutcome}
-                            onClick={() => {
-                                if (pendingDurationConfirmation !== null) {
-                                    void handleSubmit(pendingDurationConfirmation);
-                                }
-                            }}
-                        >
-                            확인
-                        </Button>
-                    </>
-                )}
-            >
-                <p data-component={`${base}_duration-confirmation_message`}>
-                    평일 기준으로 서비스 기간이 맞지 않습니다. 그래도 저장할까요?
-                </p>
-            </FormDialogShell>
-        </Dialog>
+            {pendingContractInfoChange ? (
+                <ContractInfoChangeListGroup data-component={`${base}_contract-info-change-confirmation_body_lists`}>
+                    <ContractInfoChangeList
+                        data-component={`${base}_contract-info-change-confirmation_body_changes`}
+                        rows={toChangeListRows(pendingContractInfoChange.rows)}
+                    />
+                    {pendingContractInfoChange.recordDocument ? (
+                        <ContractInfoChangeList
+                            data-component={`${base}_contract-info-change-confirmation_body_record-document-changes`}
+                            title={SERVICE_RECORD_DOCUMENT_CHANGE_LIST_TITLE}
+                            rows={toChangeListRows(pendingContractInfoChange.recordDocument.rows)}
+                        />
+                    ) : null}
+                </ContractInfoChangeListGroup>
+            ) : null}
+        </TwoButtonModal>
+    );
+
+    const terminationConfirmation = pendingTermination && (
+        <ClientTerminationConfirmation
+            clientId={pendingTermination.clientId}
+            data-component={`${base}_termination-confirmation`}
+            isCurrent={() => isCurrentSession(pendingTermination.session)
+                && endDateDraftSignatureRef.current === pendingTermination.draftSignature}
+            beginSubmit={() => {
+                if (submissionInFlightRef.current || !canWriteInSession(pendingTermination.session) ||
+                    endDateDraftSignatureRef.current !== pendingTermination.draftSignature) return false;
+                submissionInFlightRef.current = true;
+                return true;
+            }}
+            endSubmit={() => { submissionInFlightRef.current = false; }}
+            onDone={(updated) => {
+                if (!isCurrentSession(pendingTermination.session)) return;
+                setPendingTermination(null);
+                onSuccess?.(updated);
+                onClose();
+                onDirtyChange?.(false);
+            }}
+            onError={(cause, operation) => {
+                if (!isCurrentSession(pendingTermination.session)) return;
+                setPendingTermination(null);
+                setMutationError(cause, { operation });
+            }}
+            onStale={() => {
+                setPendingTermination(null);
+                setErrorAndScroll(resolveProblemMessage("REQUEST_CONFLICT", locale === "en" ? "en-US" : "ko-KR"));
+            }}
+            onCancel={() => { if (!submissionInFlightRef.current) setPendingTermination(null); }}
+        />
+    );
+
+    const closeEndDateChange = (isOpen: boolean) => {
+        if (!isOpen) setPendingEndDateChange(null);
+    };
+    const confirmEndDateChange = () => {
+        if (!pendingEndDateChange) return;
+        const { endDate, answer: { kind, decisionKey, sessionCut }, draftSignature } = pendingEndDateChange;
+        if (!isClientEndDateChangeDecisionKind(kind) || decisionKey === null) return;
+        setPendingEndDateChange(null);
+        if (endDateDraftSignature !== draftSignature) return;
+        void handleSubmit(undefined, undefined, undefined, { endDate, decision: { kind, decisionKey }, draftSignature, sessionCut });
+    };
+    const answer = pendingEndDateChange?.answer;
+    const slide = answer?.kind === "SLIDE" ? answer : null;
+    const slideBase = `${base}_end-date-change-slide`;
+    const endDateChangeSlideDialog = (
+        <TwoButtonModal
+            open={open && !isBranchBlockingSubmit && slide !== null}
+            onOpenChange={closeEndDateChange}
+            data-component={slideBase}
+            titleDataComponent={`${slideBase}_header_title`}
+            descriptionDataComponent={`${slideBase}_header_description`}
+            cancelButtonDataComponent={`${slideBase}_footer_cancel`}
+            approvalButtonDataComponent={`${slideBase}_footer_approve`}
+            layer="nested"
+            size="detail"
+            title="서비스 기간 변경"
+            isDescriptionVisuallyHidden={false}
+            description={slide && `${slide.sessionCount}일 제공일을 유지한 채 시작일도 변경할까요?`}
+            approvalLabel="수정"
+            approvalDisabled={isSubmitting || isUnknownOutcome}
+            onApprove={confirmEndDateChange}
+        >
+            {slide && (
+                <dl data-component={`${slideBase}_body_dates`} data-slot="dates" className="grid gap-1">
+                    {([
+                        { slot: "start-date", label: "시작일", field: "startDate" },
+                        { slot: "end-date", label: "종료일", field: "endDate" },
+                    ] as const).map(({ slot, label, field }) => {
+                        const rowBase = `${slideBase}_body_dates_${slot}`;
+                        return (
+                            <div key={slot} data-component={rowBase} data-slot={slot} className="flex justify-between gap-4">
+                                <dt data-component={`${rowBase}_label`} data-slot="label">{label}</dt>
+                                <dd data-component={`${rowBase}_value`} data-slot="value">
+                                    <span data-component={`${rowBase}_value_before`} data-slot="before">{slide.period.before[field]?.replaceAll("-", ".") ?? "—"}</span>
+                                    {" → "}
+                                    <span data-component={`${rowBase}_value_after`} data-slot="after">{slide.period.after[field]?.replaceAll("-", ".") ?? "—"}</span>
+                                </dd>
+                            </div>
+                        );
+                    })}
+                </dl>
+            )}
+        </TwoButtonModal>
+    );
+    const endDateChangePreviewDialog = (
+        <ServiceRecordEditPreviewDialog
+            open={open && !isBranchBlockingSubmit && Boolean(answer && !slide)}
+            onOpenChange={closeEndDateChange}
+            data-component={`${base}_end-date-change-preview`}
+            preview={answer?.preview ?? null}
+            sessionCut={answer?.sessionCut}
+            confirmBusy={isSubmitting}
+            onConfirm={answer?.kind === "TRIM" || answer?.kind === "EXTEND" ? confirmEndDateChange : undefined}
+        />
     );
 
     const retirementBase = `${base}_baby-retirement-confirmation`;
@@ -3533,96 +4012,88 @@ function ClientFormContent({
         </Dialog>
     );
 
+    const recordDocumentChangeConfirmationDialog = (
+        <TwoButtonModal
+            data-component={`${base}_record-document-change-confirmation`}
+            open={open && !isBranchBlockingSubmit && pendingRecordDocumentChange !== null}
+            onOpenChange={(isOpen) => { if (!isOpen) setPendingRecordDocumentChange(null); }}
+            size="review"
+            layout="question"
+            title={CONTRACT_INFO_CHANGE_CONFIRM_TITLE}
+            description={SERVICE_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION}
+            cancelLabel="취소"
+            approvalLabel="수정"
+            approvalDisabled={isSubmitting || isUnknownOutcome}
+            onApprove={() => {
+                if (pendingRecordDocumentChange !== null) {
+                    void handleSubmit(
+                        pendingRecordDocumentChange.confirmedPeriod,
+                        pendingRecordDocumentChange.contractInfoChangeKey,
+                        pendingRecordDocumentChange.key,
+                        pendingRecordDocumentChange.confirmedEndDateChange,
+                    );
+                }
+            }}
+        />
+    );
+
     const startDateStartedConfirmationDialog = (
-        <Dialog
+        <TwoButtonModal
+            data-component={`${base}_start-date-started-confirmation`}
             open={open && !isBranchBlockingSubmit && pendingStartDateChange?.step === "started"}
             onOpenChange={(isOpen) => { if (!isOpen) setPendingStartDateChange(null); }}
-        >
-            <FormDialogShell
-                data-component={`${base}_start-date-started-confirmation`}
-                size="compact"
-                title="서비스 시작 후 변경"
-                description="서비스가 이미 시작되었어요. 그래도 변경할까요?"
-                footer={(
-                    <>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            data-component={`${base}_start-date-started-confirmation_cancel`}
-                            disabled={isSubmitting}
-                            onClick={() => setPendingStartDateChange(null)}
-                        >
-                            취소
-                        </Button>
-                        <Button
-                            type="button"
-                            data-component={`${base}_start-date-started-confirmation_proceed`}
-                            disabled={isSubmitting}
-                            onClick={() => {
-                                if (!pendingStartDateChange) return;
-                                if (pendingStartDateChange.lock.recordedSessionCount > 0) {
-                                    setPendingStartDateChange({ ...pendingStartDateChange, step: "records" });
-                                } else {
-                                    void retryStartDateChange("CONFIRM_STARTED");
-                                }
-                            }}
-                        >
-                            진행
-                        </Button>
-                    </>
-                )}
-            >
-                <p data-component={`${base}_start-date-started-confirmation_message`}>
-                    서비스가 이미 시작되었어요. 그래도 변경할까요?
-                </p>
-            </FormDialogShell>
-        </Dialog>
+            onCloseAutoFocus={(event) => {
+                if (!endDateServerError) return;
+                event.preventDefault();
+                endDateInputRef.current?.focus();
+            }}
+            size="review"
+            layout="question"
+            title={START_DATE_STARTED_TITLE}
+            description={START_DATE_STARTED_DESCRIPTION}
+            cancelLabel="취소"
+            cancelDisabled={isSubmitting}
+            cancelButtonDataComponent={`${base}_start-date-started-confirmation_cancel`}
+            approvalLabel="진행"
+            approvalDisabled={isSubmitting}
+            approvalButtonDataComponent={`${base}_start-date-started-confirmation_proceed`}
+            onApprove={() => {
+                void retryStartDateChange("CONFIRM_STARTED");
+            }}
+        />
     );
 
     const startDateRecordsConfirmationDialog = (
-        <Dialog
+        <TwoButtonModal
+            data-component={`${base}_start-date-records-confirmation`}
             open={open && !isBranchBlockingSubmit && pendingStartDateChange?.step === "records"}
             onOpenChange={(isOpen) => { if (!isOpen) setPendingStartDateChange(null); }}
-        >
-            <FormDialogShell
-                data-component={`${base}_start-date-records-confirmation`}
-                size="compact"
-                title="제공기록지 회차 처리"
-                description="이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?"
-                footer={(
-                    <>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            data-component={`${base}_start-date-records-confirmation_restart`}
-                            disabled={isSubmitting}
-                            onClick={() => void retryStartDateChange("RESTART")}
-                        >
-                            처음부터 시작
-                        </Button>
-                        <Button
-                            type="button"
-                            data-component={`${base}_start-date-records-confirmation_move`}
-                            disabled={isSubmitting}
-                            onClick={() => void retryStartDateChange("MOVE")}
-                        >
-                            모두 옮기기
-                        </Button>
-                    </>
-                )}
-            >
-                <p data-component={`${base}_start-date-records-confirmation_message`}>
-                    이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?
-                </p>
-            </FormDialogShell>
-        </Dialog>
+            onCloseAutoFocus={(event) => {
+                if (!endDateServerError) return;
+                event.preventDefault();
+                endDateInputRef.current?.focus();
+            }}
+            size="review"
+            layout="question"
+            title={START_DATE_RECORDS_TITLE}
+            description={START_DATE_RECORDS_DESCRIPTION}
+            cancelLabel="처음부터 시작"
+            onCancel={() => void retryStartDateChange("RESTART")}
+            // Starting over would delete a finalized household's signed sessions, so it only moves them.
+            cancelDisabled={isSubmitting || pendingStartDateChange?.lock.finalized === true}
+            cancelButtonDataComponent={`${base}_start-date-records-confirmation_restart`}
+            approvalLabel="모두 옮기기"
+            approvalDisabled={isSubmitting}
+            approvalButtonDataComponent={`${base}_start-date-records-confirmation_move`}
+            onApprove={() => void retryStartDateChange("MOVE")}
+        />
     );
 
     const panelFooter = panelFormActions;
     const employeeRegistrationDialog = (
         <EmployeeFormDialog
-            open={isEmployeeDialogOpen}
-            onClose={handleEmployeeDialogClose}
+            open={employeeDialogTarget !== null}
+            onClose={() => setEmployeeDialogTarget(null)}
             onSuccess={handleEmployeeCreated}
         />
     );
@@ -3646,7 +4117,12 @@ function ClientFormContent({
                 {panelLayout}
                 {employeeRegistrationDialog}
                 {durationConfirmationDialog}
+                {terminationConfirmation}
+                {endDateChangeSlideDialog}
+                {endDateChangePreviewDialog}
                 {babyRetirementDialog}
+                {contractInfoChangeConfirmationDialog}
+                {recordDocumentChangeConfirmationDialog}
                 {startDateStartedConfirmationDialog}
                 {startDateRecordsConfirmationDialog}
             </>
@@ -3672,7 +4148,12 @@ function ClientFormContent({
             </Dialog>
             {employeeRegistrationDialog}
             {durationConfirmationDialog}
+            {terminationConfirmation}
+            {endDateChangeSlideDialog}
+            {endDateChangePreviewDialog}
             {babyRetirementDialog}
+            {contractInfoChangeConfirmationDialog}
+            {recordDocumentChangeConfirmationDialog}
             {startDateStartedConfirmationDialog}
             {startDateRecordsConfirmationDialog}
         </>

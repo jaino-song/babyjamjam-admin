@@ -1,3 +1,5 @@
+import type { ClientEndDateChangePreview, ClientTerminationPreview } from '@babyjamjam/shared/types/service-record';
+
 import { api } from '@/lib/api/client';
 
 import { parseServiceRecordMissingClients } from './service-record-missing';
@@ -52,6 +54,12 @@ export const clientsApi = {
    */
   update: (id: number, data: UpdateClientDto) => api.patch<Client>(`/clients/${id}`, data),
 
+  previewEndDateChange: (id: number, body: { endDate: string; expectedEndDate?: string | null }) =>
+    api.post<ClientEndDateChangePreview>(`/clients/${id}/end-date-change/preview`, body),
+
+  previewTermination: (id: number) =>
+    api.post<ClientTerminationPreview>(`/clients/${id}/terminate/preview`),
+
   /**
    * Delete client
    */
@@ -61,8 +69,8 @@ export const clientsApi = {
    * Terminate service for a client
    * Changes serviceStatus to 'terminated'
    */
-  terminateService: (id: number, dto?: TerminateServiceDto) =>
-    api.patch<Client>(`/clients/${id}/terminate`, dto ?? {}),
+  terminateService: (id: number, dto: TerminateServiceDto) =>
+    api.patch<Client>(`/clients/${id}/terminate`, dto),
 
   /**
    * Request employee replacement for a client

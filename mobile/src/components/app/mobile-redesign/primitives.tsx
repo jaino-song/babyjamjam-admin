@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { ComponentProps, CSSProperties, ReactNode, RefObject } from "react";
 import { ChevronDown, ChevronRight, FileCheck2, type LucideIcon } from "lucide-react";
 
+import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
 import { StatusPill } from "@/components/app/ui/status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -883,7 +884,15 @@ export function ClientLikeRow({
     >
       <div className={`list-avatar ${avatarToneClass[row.avatarTone ?? "primary"]}`}>{row.initial}</div>
       <div className="list-info flex flex-col">
-        <div className="list-name">{row.name}</div>
+        <div className="list-name">
+          <span
+            className="list-name-text"
+            data-component={`${dataComponent}_name`}
+            data-slot="list-name-text"
+          >
+            {row.name}
+          </span>
+        </div>
         <div className={hasDue ? "list-meta list-meta-due" : "list-meta"}>
           {hasDue ? (
             <>
@@ -895,9 +904,11 @@ export function ClientLikeRow({
           )}
         </div>
       </div>
-      <div className="list-right">
+      <div className="list-right">{row.periodMismatch === true ? (
+        <PeriodMismatchIndicator data-component={`${dataComponent}_period-mismatch-warning`} />
+      ) : (
         <ListRowBadges data-component={`${dataComponent}_badges`} badges={badges} />
-      </div>
+      )}</div>
     </div>
   );
 }

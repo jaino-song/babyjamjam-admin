@@ -28,6 +28,8 @@ const PROBLEM_CODES = [
     "VALIDATION_FAILED",
     "AUTH_REQUIRED",
     "ACCESS_DENIED",
+    "RECEIPT_TEMPLATE_UNAVAILABLE",
+    "MESSAGE_SENDER_NOT_APPROVED",
     "RESOURCE_NOT_FOUND",
     "REQUEST_CONFLICT",
     "METHOD_NOT_ALLOWED",
@@ -46,6 +48,7 @@ const PROBLEM_CODES = [
     "MESSAGE_SEND_REJECTED",
     "MESSAGE_SEND_ALREADY_REQUESTED",
     "MESSAGE_REQUEST_KEY_CONFLICT",
+    "MESSAGE_RESEND_DELIVERY_UNCONFIRMED",
     "MESSAGE_DEFAULT_RULE_DELETE_BLOCKED",
     // Registered client/employee codes (EM-CAT-01 satisfied; spec examples are illustrative). BJJ-319 reconciliation 2026-09-14.
     "CLIENT_SERVICE_PERIOD_INVALID",
@@ -55,6 +58,7 @@ const PROBLEM_CODES = [
     "CLIENT_SERVICE_STATUS_INVALID",
     "CLIENT_AREA_UNAVAILABLE",
     "CLIENT_RETENTION_BLOCKED",
+    "CLIENT_SESSION_CUT_FIELDS_LOCKED",
     "CLIENT_PHONE_ALREADY_REGISTERED",
     "EMPLOYEE_PHONE_ALREADY_REGISTERED",
     "EMPLOYEE_PHONE_HELD_BY_DELETED",
@@ -73,8 +77,13 @@ const PROBLEM_CODES = [
     "REQUEST_STALE",
     // Registered service-record period-lock codes (thrown by validatePeriodChange; shipped identifiers verbatim).
     "SERVICE_RECORD_FINALIZED",
+    "SERVICE_RECORD_IN_HOUSE",
     "SERVICE_RECORD_START_DATE_LOCKED",
     "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
+    "CLIENT_END_DATE_CHANGE_STALE",
+    "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED",
+    "CLIENT_END_DATE_NOT_SERVICE_DAY",
+    "CLIENT_END_DATE_SESSION_COUNT_MISMATCH",
     "SERVICE_RECORD_END_DATE_REQUIRED",
     "SERVICE_RECORD_DURATION_REQUIRED",
     "SERVICE_RECORD_DURATION_CANNOT_DECREASE",
@@ -164,8 +173,8 @@ const READ_FAILURE_MESSAGES = Object.freeze({
     "en-US": "We couldn’t load the requested information.",
 });
 const MUTATION_FAILURE_MESSAGES = Object.freeze({
-    "ko-KR": "변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.",
-    "en-US": "We can’t confirm whether the changes were applied, so check the operation status before trying again.",
+    "ko-KR": "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.",
+    "en-US": "Something went wrong and the request wasn't completed. Please check and try again.",
 });
 const READ_CANCELED_MESSAGES = Object.freeze({
     "ko-KR": "조회 요청을 취소했어요.",
@@ -215,6 +224,28 @@ const PROBLEM_DEFINITIONS = {
         detail: {
             "ko-KR": "이 작업을 할 권한이 없어요.",
             "en-US": "You don’t have permission to perform this operation.",
+        },
+    },
+    RECEIPT_TEMPLATE_UNAVAILABLE: {
+        status: 403,
+        title: {
+            "ko-KR": "영수증 양식을 사용할 수 없어요",
+            "en-US": "Receipt template unavailable",
+        },
+        detail: {
+            "ko-KR": "이 지점의 영수증 양식을 사용할 수 없어요. 관리자에게 양식 등록을 요청해 주세요.",
+            "en-US": "This branch's receipt template is unavailable. Ask an administrator to register it.",
+        },
+    },
+    MESSAGE_SENDER_NOT_APPROVED: {
+        status: 403,
+        title: {
+            "ko-KR": "문자 발신번호 승인이 필요해요",
+            "en-US": "Message sender not approved",
+        },
+        detail: {
+            "ko-KR": "문자 발신번호 승인이 끝나지 않아 보낼 수 없어요. 설정에서 승인 상태를 확인해 주세요.",
+            "en-US": "The SMS sender number is not approved yet. Check the approval status in settings.",
         },
     },
     RESOURCE_NOT_FOUND: {
@@ -427,6 +458,17 @@ const PROBLEM_DEFINITIONS = {
             "en-US": "The request key was already used with different message content.",
         },
     },
+    MESSAGE_RESEND_DELIVERY_UNCONFIRMED: {
+        status: 409,
+        title: {
+            "ko-KR": "이전 문자 전달 여부를 확인할 수 없어요",
+            "en-US": "Previous message delivery is unconfirmed",
+        },
+        detail: {
+            "ko-KR": "이전 번호로 전달됐는지 확인되지 않아 새 번호로 재발송하지 않았어요. 필요하면 새 문자를 보내 주세요.",
+            "en-US": "We couldn’t confirm delivery to the previous number, so we didn’t resend to the new number. Send a new message if needed.",
+        },
+    },
     // Registered client/employee codes (EM-CAT-01 satisfied; spec examples are illustrative). BJJ-319 reconciliation 2026-09-14.
     CLIENT_SERVICE_PERIOD_INVALID: {
         status: 400,
@@ -503,6 +545,17 @@ const PROBLEM_DEFINITIONS = {
         detail: {
             "ko-KR": "연결된 운영 또는 이력 데이터가 있어 고객을 삭제할 수 없어요.",
             "en-US": "This customer has linked operational or history data and cannot be deleted.",
+        },
+    },
+    CLIENT_SESSION_CUT_FIELDS_LOCKED: {
+        status: 409,
+        title: {
+            "ko-KR": "조정된 서비스 일수와 금액을 바꿀 수 없어요",
+            "en-US": "Adjusted service days and amounts are locked",
+        },
+        detail: {
+            "ko-KR": "회차 조정으로 바뀐 서비스 일수·금액은 바꿀 수 없어요.",
+            "en-US": "You cannot change service days or amounts adjusted by a session cut.",
         },
     },
     CLIENT_PHONE_ALREADY_REGISTERED: {
@@ -660,6 +713,17 @@ const PROBLEM_DEFINITIONS = {
             "en-US": "The schedule changed after the request was created, so it cannot be applied. Check the latest state.",
         },
     },
+    SERVICE_RECORD_IN_HOUSE: {
+        status: 410,
+        title: {
+            "ko-KR": "제공기록지는 자체 시스템에서 처리해요",
+            "en-US": "Service records are handled in-house",
+        },
+        detail: {
+            "ko-KR": "이 건의 제공기록지는 이폼사인에서 만들 수 없어요.",
+            "en-US": "An eformsign document cannot be created for this service record.",
+        },
+    },
     // Registered service-record period-lock codes (thrown by validatePeriodChange; shipped identifiers verbatim).
     SERVICE_RECORD_FINALIZED: {
         status: 409,
@@ -686,12 +750,56 @@ const PROBLEM_DEFINITIONS = {
     SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION: {
         status: 409,
         title: {
-            "ko-KR": "종료일을 앞당길 수 없어요",
-            "en-US": "The end date cannot be moved earlier",
+            "ko-KR": "제출된 회차의 날짜보다 이전으로 수정할 수 없어요",
+            "en-US": "The end date cannot be before a submitted session",
         },
         detail: {
-            "ko-KR": "이미 제출된 회차보다 종료일을 앞으로 당길 수 없어요. 마지막 제출 회차 이후 날짜로 정해 주세요.",
-            "en-US": "The end date cannot be earlier than a session that was already submitted. Choose a date after the last submitted session.",
+            "ko-KR": "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
+            "en-US": "The end date must be on or after the date of the last submitted session.",
+        },
+    },
+    CLIENT_END_DATE_CHANGE_STALE: {
+        status: 409,
+        title: {
+            "ko-KR": "변경 내용을 다시 확인해 주세요",
+            "en-US": "Review the change again",
+        },
+        detail: {
+            "ko-KR": "그동안 제공기록지가 바뀌었어요. 변경 내용을 다시 확인해 주세요.",
+            "en-US": "The service record changed in the meantime. Review the change again.",
+        },
+    },
+    CLIENT_END_DATE_CHANGE_DECISION_REQUIRED: {
+        status: 409,
+        title: {
+            "ko-KR": "종료일 변경을 확인해 주세요",
+            "en-US": "Confirm the end date change",
+        },
+        detail: {
+            "ko-KR": "종료일을 바꾸면 서비스 기간이나 회차가 함께 바뀌어요. 고객 수정에서 변경 내용을 확인한 뒤 저장해 주세요.",
+            "en-US": "Changing the end date also changes the service period or the sessions. Review the change in the client edit form before saving.",
+        },
+    },
+    CLIENT_END_DATE_NOT_SERVICE_DAY: {
+        status: 409,
+        title: {
+            "ko-KR": "종료일은 서비스하는 날로 선택해 주세요",
+            "en-US": "Choose a service day as the end date",
+        },
+        detail: {
+            "ko-KR": "고객의 서비스 요일이 아닌 날은 종료일로 정할 수 없어요.",
+            "en-US": "The end date must be a day on which the client receives service.",
+        },
+    },
+    CLIENT_END_DATE_SESSION_COUNT_MISMATCH: {
+        status: 409,
+        title: {
+            "ko-KR": "종료일을 바꿀 수 없어요",
+            "en-US": "The end date cannot be changed",
+        },
+        detail: {
+            "ko-KR": "기록지마다 회차 수가 달라 종료일을 바꿀 수 없어요. 기록지 수정에서 날짜를 바꿔 주세요.",
+            "en-US": "The records have different session counts. Change the dates in the record editor.",
         },
     },
     SERVICE_RECORD_END_DATE_REQUIRED: {
@@ -1365,10 +1473,11 @@ function parseProblemDetailsInternal(value, httpStatus, locale) {
         if (isRecord(startDateLock)) {
             const serviceStarted = readOwn(startDateLock, "serviceStarted").value;
             const recordedSessionCount = readOwn(startDateLock, "recordedSessionCount").value;
+            const finalized = readOwn(startDateLock, "finalized").value;
             if (typeof serviceStarted === "boolean"
                 && typeof recordedSessionCount === "number" && Number.isSafeInteger(recordedSessionCount)
                 && recordedSessionCount >= 0 && recordedSessionCount <= MAX_START_DATE_LOCK_SESSION_COUNT) {
-                parsed.startDateLock = { serviceStarted, recordedSessionCount };
+                parsed.startDateLock = { serviceStarted, recordedSessionCount, ...(finalized === true ? { finalized } : {}) };
             }
         }
     }

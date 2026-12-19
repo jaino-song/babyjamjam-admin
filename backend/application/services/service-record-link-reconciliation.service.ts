@@ -114,8 +114,8 @@ export class ServiceRecordLinkReconciliationService {
                         },
                         {
                             status: "canceled",
-                            // An ended cancellation re-enters this window (endDate >= today)
-                            // only after the end date was extended, so it is safe to repair.
+                            // An ended cancellation can be retried only while both the schedule and
+                            // its client are in the repair window (endDate >= today, or null for the client).
                             // Branch-disabled / pre-booking cancellations are left out on
                             // purpose: they sit inside the window in bulk, would eat the
                             // per-run attempt limit, and have their own re-schedule hooks.
@@ -137,6 +137,7 @@ export class ServiceRecordLinkReconciliationService {
                             // SMS for a client whose service was already terminated.
                             terminatedAt: null,
                             endDate: { gte: today },
+                            client: { is: { OR: [{ endDate: null }, { endDate: { gte: today } }] } },
                             messageTriggerJobs: {
                                 none: {
                                     ruleId: SERVICE_RECORD_LINK_RULE_ID,

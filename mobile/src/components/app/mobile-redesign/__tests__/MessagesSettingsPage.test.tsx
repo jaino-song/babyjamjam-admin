@@ -375,6 +375,8 @@ describe("MessagesSettingsPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "설정 목록으로 돌아가기" }));
     const dialog = await screen.findByRole("dialog", { name: "변경 내용을 취소할까요?" });
+    expect(dialog).toHaveAccessibleDescription("저장하지 않은 변경 내용은 취소됩니다. 변경 내용을 취소할까요?");
+    expect(screen.getByText("저장하지 않은 변경 내용은 취소됩니다. 변경 내용을 취소할까요?")).toHaveClass("text-balance");
     expect(mockBack).not.toHaveBeenCalled();
     fireEvent.keyDown(dialog, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());

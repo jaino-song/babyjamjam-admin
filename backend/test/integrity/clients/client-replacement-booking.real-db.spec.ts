@@ -2,6 +2,7 @@ import { BadRequestException } from "@nestjs/common";
 
 import { SERVICE_STATUS, computeServiceStatus } from "domain/value-objects/service-status.vo";
 import { BOOKING_STATUS_CONFIRM_ONLY_DETAIL } from "application/usecases/client/client-write-validation";
+import { CLIENT_TERMINATION_REQUESTED_ACTION } from "infrastructure/database/utils/client-termination-latch";
 
 import { assertThrowawayTarget, closeIntegrityPrisma, createIntegrityPrisma, describeReal, type IntegrityPrisma } from "../helpers/real-db";
 import { RowTracker } from "../helpers/tracker";
@@ -15,12 +16,11 @@ jest.setTimeout(120_000);
  * SI-CLIENT-02 — completing a replacement must refuse unless the locked
  * client is in `replacement_requested`, without reviving a terminated client.
  *
- * SI-CLIENT-06 — booking confirmation is the only exit from 예약 전, and
- * confirming twice is a no-op. Invariants: a plain save cannot move a client
- * into or out of `pre_booking` (client-write-validation
- * resolveSavedServiceStatus; only `terminated` is deliberately allowed out of
- * an unconfirmed client), `confirmBooking` stores `bookingConfirmedAt` + the
- * date-derived status once, and a second confirm leaves the row untouched.
+ * SI-CLIENT-06 — a plain save cannot move a client into or out of
+ * `pre_booking`. A confirmed termination stores `terminated` and a requested
+ * marker even for an unconfirmed client. `confirmBooking` stores
+ * `bookingConfirmedAt` and the date-derived status once, and a second confirm
+ * leaves the row untouched.
  */
 describeReal("SI-CLIENT-02/06 replacement guard and booking-confirmation exclusivity", () => {
     let handle: IntegrityPrisma;
@@ -156,11 +156,15 @@ describeReal("SI-CLIENT-02/06 replacement guard and booking-confirmation exclusi
 
     invariant(
         "SI-CLIENT-06",
-        "the deliberate exception holds: an unconfirmed client may still be saved as terminated",
+        "a confirmed termination ends an unconfirmed client's service and writes a requested marker",
         async () => {
             const client = await createPeriodClient({ serviceStatus: SERVICE_STATUS.PRE_BOOKING, confirmed: false });
             const service = makeClientService({ prisma: handle.service, raw: handle.raw });
-            await service.update(branchId, client.id, { serviceStatus: SERVICE_STATUS.TERMINATED });
+            const result = await service.update(branchId, client.id, {
+                serviceStatus: SERVICE_STATUS.TERMINATED,
+                confirmTermination: true,
+            });
+            expect(result.serviceStatus).toBe(SERVICE_STATUS.TERMINATED);
             const row = await handle.raw.client.findUniqueOrThrow({
                 where: { id: client.id },
                 select: { serviceStatus: true },
@@ -170,6 +174,17 @@ describeReal("SI-CLIENT-02/06 replacement guard and booking-confirmation exclusi
                     `SI-CLIENT-06: the terminated escape hatch stored "${String(row.serviceStatus)}"`,
                 );
             }
+            const markers = await handle.raw.admin_audit_event.findMany({
+                where: {
+                    tenantId: branchId, branchId, targetType: "client", targetId: String(client.id),
+                    action: CLIENT_TERMINATION_REQUESTED_ACTION,
+                },
+                select: { outcome: true, afterPayload: true },
+            });
+            expect(markers).toEqual([{
+                outcome: "requested",
+                afterPayload: expect.objectContaining({ window: null, stampedScheduleIds: [] }),
+            }]);
         },
     );
 

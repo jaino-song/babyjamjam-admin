@@ -3,34 +3,35 @@
 import React, { useEffect, useMemo, useRef } from "react";
 import Link from "next/link";
 import { LoadingState } from "@/components/app/ui/LoadingState";
+import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
 import { AlertTriangle, Users } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  getClientAvatarBadge,
   getClientBadgeAvatarClassName,
   getClientBadges,
-  getPrimaryClientBadge,
   prioritizeClientBadges,
 } from "@/lib/client/badges";
-import { getDashboardClientDueLabel } from "@/lib/dashboard/client-due";
+import { formatDashboardDueLabel, type DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
 import { cn } from "@/lib/utils";
 import { AnimatedSlotList } from "./AnimatedSlotList";
 import { AnimatedSlotListItemContent } from "./AnimatedSlotListItemContent";
+import { ClientBadgeMark } from "./ClientListStatus";
 import { ListEmptyState } from "./ListEmptyState";
 import { ListPanel } from "./ListPanel";
-import { StatusBadge } from "./StatusBadge";
 import type { Client } from "@/lib/client/types";
-import type { KrBusinessDayCalendar } from "@/lib/date/business-days";
 
-type RecentActivityListItem = {
-  key: string;
+type RecentActivityRow = {
   client: Client;
+  due: DashboardDueInfo;
 };
+
+type RecentActivityListItem = RecentActivityRow & { key: string };
 
 export interface RecentActivitiesPanelProps {
   title?: string;
-  items: Client[];
-  /** Branch calendar for the due labels; the built-in one when omitted. */
-  calendar?: KrBusinessDayCalendar;
+  items: RecentActivityRow[];
+  asOf: string;
   isLoading: boolean;
   isError: boolean;
   onRetry: () => void;
@@ -77,7 +78,7 @@ function ErrorState({ onRetry }: { onRetry: () => void }) {
 export function RecentActivitiesPanel({
   title = "최근 현황",
   items,
-  calendar,
+  asOf,
   isLoading,
   isError,
   onRetry,
@@ -93,9 +94,9 @@ export function RecentActivitiesPanel({
   const sentinelRef = useRef<HTMLDivElement>(null);
   const loadMoreTriggeredRef = useRef(false);
 
-  const listItems = useMemo<RecentActivityListItem[]>(() => items.map((client) => ({
-    key: `recent-${client.id}`,
-    client,
+  const listItems = useMemo<RecentActivityListItem[]>(() => items.map((item) => ({
+    ...item,
+    key: `recent-${item.client.id}`,
   })), [items]);
 
   useEffect(() => {
@@ -143,7 +144,7 @@ export function RecentActivitiesPanel({
       title={title}
       emptyState={
         isListEmpty ? (
-          <ListEmptyState message="종료 1영업일 전인 계약이 없습니다" />
+          <ListEmptyState message="3영업일 내 시작·종료 예정인 고객이 없습니다" />
         ) : undefined
       }
       className={className}
@@ -198,25 +199,21 @@ export function RecentActivitiesPanel({
 
                 const clientBadges = getClientBadges(item.client);
                 const sortedClientBadges = prioritizeClientBadges(clientBadges);
-                const primaryClientBadge = getPrimaryClientBadge(clientBadges);
-                const subtitle = getDashboardClientDueLabel(item.client, { calendar })
-                  ?? `${item.client.type || "일반"} · ${item.client.primaryEmployee?.name || "-"}`;
+                const avatarClientBadge = getClientAvatarBadge(clientBadges);
 
                 return (
                   <AnimatedSlotListItemContent
                     dataComponent="desktop_dashboard_split_activities-panel_list-panel_list_item_content"
                     icon={Users}
-                    iconContainerClassName={getClientBadgeAvatarClassName(primaryClientBadge)}
+                    iconContainerClassName={getClientBadgeAvatarClassName(avatarClientBadge)}
                     title={item.client.name}
-                    subtitle={subtitle}
+                    subtitle={formatDashboardDueLabel(item.due, asOf)}
                     status={
-                      sortedClientBadges.length > 0
+                      item.client.servicePeriodMismatch === true ? (
+                        <PeriodMismatchIndicator data-component="desktop_dashboard_split_activities-panel_list-panel_list_item_content-status_period-mismatch-warning" />
+                      ) : sortedClientBadges.length > 0
                         ? sortedClientBadges.map((badge) => (
-                            <StatusBadge
-                              key={badge.key}
-                              status={badge.status}
-                              label={badge.label}
-                            />
+                            <ClientBadgeMark key={badge.key} badge={badge} />
                           ))
                         : null
                     }

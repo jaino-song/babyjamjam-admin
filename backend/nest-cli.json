@@ -5,6 +5,7 @@
   "compilerOptions": {
     "deleteOutDir": true,
     "assets": [
+      "infrastructure/pdf/templates/service-record-form.png",
       "infrastructure/pdf/fonts/NanumMyeongjo.ttf",
       "infrastructure/pdf/fonts/OFL-NanumMyeongjo.txt"
     ]

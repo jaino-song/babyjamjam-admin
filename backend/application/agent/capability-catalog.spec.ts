@@ -11,6 +11,12 @@ import type { AgentCapabilityProviderContract } from "./capability.types";
 import { createHolidayCalendarStub } from "../../test/utils/holiday-calendar.stub";
 
 describe("capability catalog", () => {
+    it("versions the new termination confirmations independently of client creation", () => {
+        expect(CAPABILITY_CATALOG_BY_NAME.get("clients.update")?.version).toBe("1.1.0");
+        expect(CAPABILITY_CATALOG_BY_NAME.get("drafts.confirm")?.version).toBe("1.1.0");
+        expect(CAPABILITY_CATALOG_BY_NAME.get("clients.create")?.version).toBe("1.0.0");
+    });
+
     it("allows all tenant roles on approved reference reads while preserving narrower capabilities", () => {
         const allTenantRoles = ["owner", "admin", "manager", "user"];
 

@@ -78,7 +78,7 @@ const SERVICE_STATUS_OPTIONS = [
     { value: "replacement_requested", label: "대체 요청" },
     { value: "active", label: "진행 중" },
     { value: "completed", label: "완료" },
-    { value: "terminated", label: "종료" },
+    { value: "terminated", label: "중단" },
 ] as const;
 
 type EditableField = ClientWriteField | AutomationInputField;
@@ -309,6 +309,9 @@ export function MobileTaskControls({ "data-component": dataComponent, task, task
     const showResume = commandAllowed(task, "resume");
     const showPrepareReview = commandAllowed(task, "prepare-review");
     const showCancel = commandAllowed(task, "cancel");
+    const statusOptions = task.kind === "clients.create" && values.serviceStatus !== "terminated"
+        ? SERVICE_STATUS_OPTIONS.filter(({ value }) => value !== "terminated")
+        : SERVICE_STATUS_OPTIONS;
 
     return (
         <section data-component={dataComponent} data-source-component="MobileTaskControls" data-slot="task-controls" aria-label="업무 초안 컨트롤" className="mt-3 min-w-0 rounded-xl border p-3">
@@ -343,7 +346,7 @@ export function MobileTaskControls({ "data-component": dataComponent, task, task
                                 data-component={sub("edit-field_serviceStatus_control")}
                                 id={`${dataComponent}-serviceStatus`}
                                 value={typeof values.serviceStatus === "string" ? values.serviceStatus : ""}
-                                options={SERVICE_STATUS_OPTIONS}
+                                options={statusOptions}
                                 placeholder="서비스 상태 선택"
                                 disabled={busy}
                                 onValueChange={(value) => setField("serviceStatus", value)}
@@ -408,7 +411,7 @@ export function MobileTaskControls({ "data-component": dataComponent, task, task
                 data-component={sub("cancel-confirmation")}
                 open={cancelOpen}
                 title="업무 초안을 취소할까요?"
-                description="취소한 초안은 다시 실행할 수 없습니다."
+                description="취소한 초안은 다시 실행할 수 없습니다. 업무 초안을 취소할까요?"
                 cancelLabel="돌아가기"
                 confirmLabel="초안 취소"
                 loading={localBusy}

@@ -157,7 +157,11 @@ export function useKeepPeriodMismatch() {
         mutationFn: ({ clientId, sessionIndexes, caseId }: { clientId: number; sessionIndexes: number[]; caseId?: string }) =>
             serviceRecordsApi.keepPeriodMismatch(clientId, sessionIndexes, ...(caseId ? [caseId] : [])).then((response) => response.data),
         onSuccess: async (_, { clientId }) => {
-            await queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(clientId) });
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(clientId) }),
+                queryClient.invalidateQueries({ queryKey: clientKeys.lists() }),
+                queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() }),
+            ]);
         },
     });
 }

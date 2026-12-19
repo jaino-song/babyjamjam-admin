@@ -9,6 +9,7 @@ import { IAligoSmsApiPort } from "domain/ports/aligo-sms-api.port";
 // /list/, /sms_list/ 응답의 start_date/limit_day 날짜 의미, receiver 형식, LMS msg 잘림,
 // 이력 지연을 live API로 확인한 뒤에만 true로 바꾼다.
 export const ALIGO_HISTORY_ABSENT_AUTO_RESEND = false;
+export const ALIGO_HISTORY_NO_SUBSCRIBER_REASON = "발송 실패: 잘못된 번호";
 export const ALIGO_HISTORY_PAGE_CAP = 10;
 export const ALIGO_HISTORY_SMS_CALL_CAP = 30;
 export const ALIGO_HISTORY_PAGE_SIZE = 500;
@@ -211,7 +212,7 @@ export function decideAligoHistoryOutcome(
         retry: result.kind === "ABSENT" && autoResend && log.triggerJobId !== null
             && log.branchId !== null && log.canRetry() && policyEnabled ? "schedule" : "none",
         reason: result.kind === "DELIVERED" ? "Aligo 이력 발송 확인"
-            : result.kind === "NO_SUBSCRIBER" ? "발송 실패: 잘못된 번호" : "발송 실패: 응답 없음",
+            : result.kind === "NO_SUBSCRIBER" ? ALIGO_HISTORY_NO_SUBSCRIBER_REASON : "발송 실패: 응답 없음",
         ...("mid" in result ? { mid: result.mid } : {}),
     };
 }

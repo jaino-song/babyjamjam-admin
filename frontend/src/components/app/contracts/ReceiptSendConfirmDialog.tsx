@@ -53,7 +53,7 @@ export function ReceiptSendConfirmDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isPending}>
+          <Button variant="outline" className="text-v3-text-secondary" onClick={() => onOpenChange(false)} disabled={isPending}>
             취소
           </Button>
           <Button

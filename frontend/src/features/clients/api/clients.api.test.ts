@@ -17,3 +17,14 @@ describe("clientsApi.confirmBooking", () => {
     await expect(clientsApi.confirmBooking(75)).rejects.toBe(failure);
   });
 });
+
+describe("clientsApi.terminateService", () => {
+  it("PATCHes the termination endpoint with explicit confirmation and the optional reason", async () => {
+    const response = { data: { id: 75, serviceStatus: "terminated" } };
+    jest.mocked(api.patch).mockResolvedValueOnce(response);
+
+    await expect(clientsApi.terminateService(75, { confirmTermination: true, reason: "Requested" })).resolves.toBe(response);
+
+    expect(api.patch).toHaveBeenCalledWith("/clients/75/terminate", { confirmTermination: true, reason: "Requested" });
+  });
+});

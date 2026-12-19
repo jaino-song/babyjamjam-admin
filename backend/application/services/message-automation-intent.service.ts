@@ -211,8 +211,8 @@ export class MessageAutomationIntentService {
                 await this.releaseIntent(claim);
                 return false;
             }
-            await this.triggerService.reconcileServiceRecordDateRules(params.branchId, params.clientId, params.dateScope);
-            if (!(await this.isBranchApproved(params.branchId))) {
+            const reconciled = await this.triggerService.reconcileServiceRecordDateRules(params.branchId, params.clientId, params.dateScope);
+            if (reconciled === false || !(await this.isBranchApproved(params.branchId))) {
                 await this.releaseIntent(claim);
                 return false;
             }

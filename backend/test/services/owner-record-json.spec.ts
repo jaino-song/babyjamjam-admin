@@ -142,6 +142,10 @@ function harness() {
             const work = queue.then(async () => {
                 const working = structuredClone(db);
                 const tx = {
+                    system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+                        if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+                        return null;
+                    } },
                     $executeRaw: jest.fn(async ({ sql }: Prisma.Sql) => {
                         if (sql.includes("pg_advisory_xact_lock")) trace.push("idempotency-lock");
                         return 1;
@@ -480,6 +484,42 @@ describe("owner record JSON confirmation", () => {
             "lock:service_record_edit_draft", "lock:service_record_revision", "write-document", "close-draft", "commit", "emit"];
         expect(h.trace.filter((entry, index, all) => order.includes(entry) && all.indexOf(entry) === index)).toEqual(order);
         expect(h.emit).toHaveBeenCalledWith({ branchId: BRANCH, clientId: CLIENT, caseId: CASE, caseVersion: 8 });
+    });
+
+    it("an owner-JSON content edit on a record of a shared household confirms without a household part", async () => {
+        const h = harness();
+        const req = await h.request([edit()]);
+        h.db.cases.push({ ...h.db.cases[0]!, id: OTHER_CASE, babyId: null, days: [] });
+        const buildConfirmPlan = jest.spyOn(AdminServiceRecordEditService.prototype as unknown as {
+            buildConfirmPlan(args: { source: { sharedHousehold?: boolean } }): object;
+        }, "buildConfirmPlan");
+        try {
+            await expect(h.editor.confirmOwnerRecordJson(principal, target, req))
+                .resolves.toMatchObject({ status: "confirmed", caseId: CASE, caseVersion: 8 });
+            expect(buildConfirmPlan).toHaveBeenCalledTimes(1);
+            expect(buildConfirmPlan).toHaveBeenCalledWith(expect.objectContaining({
+                source: expect.objectContaining({ sharedHousehold: true }),
+            }));
+            expect(buildConfirmPlan.mock.results[0]?.value).not.toHaveProperty("household");
+            expect(h.db.cases[0]?.days[0]?.notes).toBe("corrected");
+        } finally {
+            buildConfirmPlan.mockRestore();
+        }
+    });
+
+    it("an owner-JSON request whose serviceDate differs from the stored slot on a shared-household record is refused and writes nothing", async () => {
+        const h = harness();
+        const req = await h.request([{ ...fill(2), serviceDate: "2026-09-08" }]);
+        h.db.cases.push({ ...h.db.cases[0]!, id: OTHER_CASE, babyId: null, days: [] });
+        const before = structuredClone(h.db);
+
+        await expect(h.editor.confirmOwnerRecordJson(principal, target, req)).rejects.toBeInstanceOf(ConflictException);
+        expect(h.db).toEqual(before);
+        expect(h.caseWrite).not.toHaveBeenCalled();
+        expect(h.dayWrite).not.toHaveBeenCalled();
+        expect(h.dayInsert).not.toHaveBeenCalled();
+        expect(h.periodWrite).not.toHaveBeenCalled();
+        expect(h.emit).not.toHaveBeenCalled();
     });
 
     it.each([edit(), fill(), fill(3)])("commits a single $op at index $sessionIndex", async (operation) => {

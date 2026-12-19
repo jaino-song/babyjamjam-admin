@@ -4,6 +4,7 @@ import { serviceRecordResetTarget } from "@babyjamjam/shared/utils";
 import type { ServiceRecordLinkResetSelection } from "./ServiceRecordLinkResetDialog";
 
 import { ServiceRecordCasePicker } from "@/components/app/service-record/ServiceRecordCasePicker";
+import { ServiceRecordFormDialog } from "@/components/app/service-record/ServiceRecordFormDialog";
 import { serviceRecordEditorPath } from "@/features/service-records/utils/case-selection";
 import Link from "next/link";
 
@@ -59,6 +60,7 @@ import {
 import { ServiceRecordHeaderCard } from "@/features/service-records/components/ServiceRecordHeaderCard";
 import type { Client } from "@/features/clients/types";
 import { useKeepPeriodMismatch, useFitPeriodMismatch, useSendServiceRecordLink } from "@/features/service-records/hooks/use-service-records";
+import { PERIOD_MISMATCH_WARNING_TITLE } from "@/features/service-records/period-mismatch-text";
 import type {
     ServiceRecordAssignment,
     ServiceRecordCase,
@@ -393,6 +395,7 @@ function ClientServiceRecordsTabContent({
                         >
                             <RecordStatusCard
                                 record={record}
+                                clientId={clientId}
                                 isRefreshing={isTextRefreshing}
                                 viewHref={layout === "desktop" && clientId != null
                                     ? serviceRecordEditorPath(clientId, selectedCaseId)
@@ -452,6 +455,7 @@ function ClientServiceRecordsTabContent({
                             periodMismatchActionsLocked={PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES.has(record.status)}
                             startDate={record.startDate}
                             endDate={record.endDate}
+                            plannedEndDate={record.plannedEndDate}
                             totalSessions={record.totalSessions}
                             sessions={record.sessions}
                             plannedSessions={hasAuthoritativeProjection ? projectionEntries : undefined}
@@ -730,10 +734,12 @@ function ServiceRecordValueSkeleton() {
 
 function RecordStatusCard({
     record,
+    clientId,
     isRefreshing,
     viewHref,
 }: {
     record: ServiceRecordCase;
+    clientId: number | null;
     isRefreshing: boolean;
     /** Same destination as the client menu's 제공기록지 보기 item. */
     viewHref: string | null;
@@ -741,6 +747,8 @@ function RecordStatusCard({
     const dataComponent = useClientServiceRecordsDataComponent("overview-grid", "status-card");
     const authUserQuery = useGetAuthUser();
     const canViewServiceRecord = canManageBranchFromAuthQuery(authUserQuery);
+    const [isFormOpen, setFormOpen] = useState(false);
+    const formTriggerRef = useRef<HTMLButtonElement>(null);
     const status = getRecordStatusMeta(record.status);
     const { activeSessions } = partitionSessionsByPeriod(
         record.startDate,
@@ -777,7 +785,7 @@ function RecordStatusCard({
                 isRefreshing={isRefreshing}
             />
             {viewHref && canViewServiceRecord && (
-                <div className="mt-[calc(14px*var(--glint-ui-scale,1))] flex flex-col items-end">
+                <div className="mt-[calc(14px*var(--glint-ui-scale,1))] grid grid-cols-[repeat(auto-fit,minmax(min(7rem,100%),1fr))] gap-2">
                     <Button
                         asChild
                         variant="positive"
@@ -790,6 +798,31 @@ function RecordStatusCard({
                             제공기록지 보기
                         </a>
                     </Button>
+                    <Button
+                        ref={formTriggerRef}
+                        type="button"
+                        variant="positive-outline"
+                        size="sm"
+                        width="lg"
+                        className="shrink-0"
+                        data-component={`${dataComponent}_actions_form`}
+                        onClick={() => setFormOpen(true)}
+                    >
+                        문서로 보기
+                    </Button>
+                    {isFormOpen && clientId != null && (
+                        <ServiceRecordFormDialog
+                            key={`${clientId}:${record.id}`}
+                            data-component={`${dataComponent}_form-dialog`}
+                            clientId={clientId}
+                            caseId={record.id}
+                            onClose={() => setFormOpen(false)}
+                            onCloseAutoFocus={(event) => {
+                                event.preventDefault();
+                                formTriggerRef.current?.focus({ preventScroll: true });
+                            }}
+                        />
+                    )}
                 </div>
             )}
         </InfoCard>
@@ -1299,13 +1332,10 @@ function TokenVerificationValue({ assignment }: { assignment: ServiceRecordAssig
     return token?.verifiedAt ? "완료" : "미완료";
 }
 
-// Mirrors IMMUTABLE_FINALIZATION_STATUSES in backend/application/services/service-record-lifecycle.service.ts
-// used by service-record-period-mismatch.service.ts.
+// Mirrors service-record-period-mismatch.service.ts: a finalized case keeps or fits its
+// out-of-period sessions too, and only the seconds of document generation wait.
 const PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES = new Set<string>([
     "FINALIZING",
-    "FINALIZATION_FAILED",
-    "DOCUMENTS_CREATED",
-    "COMPLETED",
 ]);
 
 function ServiceSessionsCard({
@@ -1315,6 +1345,7 @@ function ServiceSessionsCard({
     periodMismatchActionsLocked = false,
     startDate,
     endDate,
+    plannedEndDate,
     totalSessions: configuredSessions,
     sessions,
     plannedSessions,
@@ -1331,6 +1362,7 @@ function ServiceSessionsCard({
     periodMismatchActionsLocked?: boolean;
     startDate: string | null;
     endDate: string | null;
+    plannedEndDate?: string | null;
     totalSessions: number;
     sessions: ServiceRecordSession[];
     plannedSessions?: ReadonlyArray<ServiceRecordPlannedSession>;
@@ -1388,7 +1420,7 @@ function ServiceSessionsCard({
         : [];
     const unkeptSessions = mismatchSessions.filter((session) => session.periodMismatchKeptAt == null);
     const mismatchIndexes = new Set(mismatchSessions.map((session) => session.sessionIndex));
-    const question = getPeriodMismatchQuestion(unkeptSessions, startDate, endDate);
+    const question = getPeriodMismatchQuestion(unkeptSessions, startDate, endDate, plannedEndDate);
 
     const updatePeriod = async (action: "keep" | "fit") => {
         if (periodRequestInFlight.current || isPeriodPending || !canManagePeriod) return;
@@ -1506,7 +1538,7 @@ function ServiceSessionsCard({
                         className="mb-[calc(12px*var(--glint-ui-scale,1))]"
                     >
                         <AlertTitle data-component={`${dataComponent}_out-of-period-alert_title`}>
-                            서비스 기간 밖에 기록된 회차가 있어요
+                            {PERIOD_MISMATCH_WARNING_TITLE}
                         </AlertTitle>
                         <AlertDescription data-component={`${dataComponent}_out-of-period-alert_description`}>
                             {unkeptSessions.map((session) => (
@@ -1633,7 +1665,7 @@ function SessionRow({
                         <div className="min-w-0">
                             <div className="text-[calc(13px*var(--glint-ui-scale,1))] font-semibold text-v3-dark">{slot.sessionIndex}회차</div>
                             <div className="mt-0.5 flex flex-wrap gap-x-[calc(8px*var(--glint-ui-scale,1))] text-[calc(11.5px*var(--glint-ui-scale,1))] text-v3-text-muted">
-                                <span data-slot="revised-date">날짜 미정</span>
+                                <span data-slot="revised-date">{slot.expectedDate ? `예정 ${formatDateKo(slot.expectedDate)}` : "날짜 미정"}</span>
                                 {getOriginalDateLabel(slot.plannedSession, slot.expectedDate) ? (
                                     <span data-slot="original-date">원본 {formatDateKo(slot.plannedSession?.originalDate ?? null)}</span>
                                 ) : null}
@@ -2066,10 +2098,19 @@ function isPeriodMismatch(session: ServiceRecordSession, start: string | null, e
     return Boolean(session.locked && date && first && last && (date < first || date > last));
 }
 
-function getPeriodMismatchQuestion(sessions: ServiceRecordSession[], start: string | null, end: string | null): string {
+function getPeriodMismatchQuestion(
+    sessions: ServiceRecordSession[],
+    start: string | null,
+    end: string | null,
+    plannedEndDate?: string | null,
+): string {
     const dates = sessions.map((session) => datePartOf(session.serviceDate)!).sort();
     const early = dates.find((date) => date < (datePartOf(start) ?? ""));
-    const late = dates.findLast((date) => date > (datePartOf(end) ?? "9999"));
+    const storedEnd = datePartOf(end) ?? "9999";
+    const latestLate = dates.findLast((date) => date > storedEnd);
+    const late = typeof plannedEndDate === "string" && plannedEndDate > storedEnd && (!latestLate || plannedEndDate > latestLate)
+        ? plannedEndDate
+        : latestLate;
     const target = (date: string) => `${formatDateKo(date)}${dateDirectionParticle(date)}`;
     if (early && late) return `고객 정보의 서비스 시작일을 ${target(early)}, 종료일을 ${target(late)} 바꿀까요?`;
     if (early) return `고객 정보의 서비스 시작일을 ${target(early)} 바꿀까요?`;

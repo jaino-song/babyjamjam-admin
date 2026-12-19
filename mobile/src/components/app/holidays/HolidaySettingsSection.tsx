@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -70,6 +71,7 @@ export function HolidaySettingsSection({ branchId, branchName }: HolidaySettings
       queryClient.invalidateQueries({ queryKey: settingsQueryKey(branchId) }),
       // The business-day calendar hook (`["holidays", branchId, year]`) must see the change too.
       queryClient.invalidateQueries({ queryKey: ["holidays", branchId] }),
+      queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() }),
     ]);
   }
 

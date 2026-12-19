@@ -1,10 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
 import { Cron } from "@nestjs/schedule";
-import {
-    isTransientPrismaConnectivityError,
-    summarizePrismaError,
-} from "infrastructure/database/prisma-error.utils";
+import { isTransientPrismaConnectivityError, summarizePrismaError } from "infrastructure/database/prisma-error.utils";
 import { captureServiceRecordError } from "infrastructure/observability/service-record-sentry";
 import { SchedulerExecutionGuard } from "./scheduler-execution.guard";
 import { SchedulerLeaseService } from "./scheduler-lease.service";
@@ -26,7 +22,6 @@ export class ServiceRecordFinalizationSchedulerService {
     });
 
     constructor(
-        private readonly configService: ConfigService,
         private readonly finalizationService: ServiceRecordFinalizationService,
         private readonly schedulerLease: SchedulerLeaseService,
     ) {}
@@ -37,32 +32,36 @@ export class ServiceRecordFinalizationSchedulerService {
             return;
         }
 
-        if (this.configService.get<string>("SERVICE_RECORD_AUTO_FINALIZE_ENABLED") !== "true") {
-            return;
-        }
         const runToken = this.executionGuard.tryStart();
         if (!runToken) return;
 
         try {
+            try {
+                await this.finalizationService.backfillCompletedClients();
+            } catch (error) {
+                if (isTransientPrismaConnectivityError(error)) throw error;
+                this.reportFailure(error, "Completion backfill");
+            }
             const count = await this.finalizationService.processDueCases();
             if (count > 0) {
                 this.logger.log(`[Service Record Finalization] Finalized ${count} service records`);
             }
         } catch (error) {
-            captureServiceRecordError(error, {
-                operation: "auto-finalize",
-                handled: true,
-            });
-            if (isTransientPrismaConnectivityError(error)) {
-                this.executionGuard.enterCooldown(summarizePrismaError(error));
-                return;
-            }
-            this.logger.error(
-                "[Service Record Finalization] Run failed",
-                error instanceof Error ? error.stack : String(error),
-            );
+            this.reportFailure(error, "Run");
         } finally {
             this.executionGuard.finish(runToken);
         }
+    }
+
+    private reportFailure(error: unknown, phase: "Completion backfill" | "Run"): void {
+        captureServiceRecordError(error, { operation: "auto-finalize", handled: true });
+        if (isTransientPrismaConnectivityError(error)) {
+            this.executionGuard.enterCooldown(summarizePrismaError(error));
+            return;
+        }
+        this.logger.error(
+            `[Service Record Finalization] ${phase} failed`,
+            error instanceof Error ? error.stack : String(error),
+        );
     }
 }

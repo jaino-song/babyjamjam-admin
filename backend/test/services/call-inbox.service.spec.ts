@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, NotFoundException, NotImplementedException } from "@nestjs/common";
 import { CallInboxService } from "application/services/call-inbox.service";
+import { GlobalValidationPipe } from "infrastructure/pipes/global-validation.pipe";
 import { ConfirmDraftDto, ConfirmNewClientDraftDto } from "interface/dto/call-inbox.dto";
 import { createHash } from "node:crypto";
 
@@ -301,6 +302,160 @@ describe("CallInboxService", () => {
         clientId: 142,
     };
 
+    describe("client update termination", () => {
+        let status: string;
+
+        beforeEach(() => {
+            status = "PENDING";
+            prisma.client.findFirst.mockResolvedValue({ serviceStatus: "active" });
+            prisma.client_draft.findFirst.mockImplementation(async () => ({ ...clientUpdateDraft, status }));
+            prisma.client_draft.updateMany.mockImplementation(async ({ data }) => {
+                status = data.status;
+                return { count: 1 };
+            });
+            prisma.client_draft.update.mockImplementation(async ({ data }) => {
+                status = data.status;
+                return {};
+            });
+            clientService.update.mockResolvedValue({});
+        });
+
+        it("applies a confirmed termination alone with the reviewer as actor", async () => {
+            await expect(service.confirm("branch-1", "user-1", "draft-1", {
+                changes: { serviceStatus: "terminated", ignored: "outside the allowlist" },
+                confirmTermination: true,
+                expectedClientId: 142,
+            })).resolves.toEqual({ clientId: 142 });
+
+            expect(prisma.client.findFirst).toHaveBeenCalledWith({
+                where: { id: 142, branchId: "branch-1", deletedAt: null },
+                select: { serviceStatus: true },
+            });
+            expect(clientService.update).toHaveBeenCalledWith("branch-1", 142, {
+                serviceStatus: "terminated",
+                confirmTermination: true,
+                actorUserId: "user-1",
+            });
+            expect(status).toBe("CONFIRMED");
+        });
+
+        it.each([
+            [{ changes: { serviceStatus: "terminated" }, expectedClientId: 141 }, "termination_requires_confirmation"],
+            [{
+                changes: { serviceStatus: "terminated", startDate: "2026-06-23" },
+                confirmTermination: true,
+            }, "termination_with_other_edits"],
+        ])("refuses %j while leaving the draft PENDING", async (dto, reason) => {
+            await expect(service.confirm("branch-1", "user-1", "draft-1", dto)).rejects.toMatchObject({
+                status: 409,
+                response: expect.objectContaining({ code: "REQUEST_CONFLICT", reason }),
+            });
+            expect(status).toBe("PENDING");
+            expect(prisma.client_draft.updateMany).not.toHaveBeenCalled();
+            expect(prisma.client_draft.update).not.toHaveBeenCalled();
+            expect(clientService.update).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["the confirmation omits the target", 142, "active", { changes: { serviceStatus: "terminated" }, confirmTermination: true }],
+            ["the draft is linked to a different active client", 143, "active", { changes: { serviceStatus: "terminated" }, confirmTermination: true, expectedClientId: 142 }],
+            ["the draft is linked to a different already-terminated client", 143, "terminated", { changes: { serviceStatus: "terminated" }, confirmTermination: true, expectedClientId: 142 }],
+            ["an ordinary update supplies a different target", 143, "active", { changes: { name: "QA-고객" }, expectedClientId: 142 }],
+            ["the draft was unlinked", null, "active", { changes: { serviceStatus: "terminated" }, confirmTermination: true, expectedClientId: 142 }],
+        ])("refuses before claiming when %s", async (_scenario, clientId, serviceStatus, dto) => {
+            prisma.client_draft.findFirst.mockResolvedValue({ ...clientUpdateDraft, clientId, status });
+            prisma.client.findFirst.mockResolvedValue({ serviceStatus });
+
+            await expect(service.confirm("branch-1", "user-1", "draft-1", dto)).rejects.toMatchObject({
+                status: 409,
+                response: expect.objectContaining({ code: "REQUEST_CONFLICT", reason: "termination_target_changed" }),
+            });
+            expect(status).toBe("PENDING");
+            expect(prisma.client_draft.updateMany).not.toHaveBeenCalled();
+            expect(prisma.client_draft.update).not.toHaveBeenCalled();
+            expect(clientService.update).not.toHaveBeenCalled();
+        });
+
+        it("refuses a re-link between target validation and the atomic claim", async () => {
+            const relinked = { ...clientUpdateDraft, clientId: 143, status };
+            prisma.client_draft.updateMany.mockImplementationOnce(async ({ where, data }) => {
+                prisma.client_draft.findFirst.mockResolvedValueOnce(relinked);
+                if (where.clientId !== undefined && where.clientId !== relinked.clientId) {
+                    return { count: 0 };
+                }
+                status = data.status;
+                return { count: 1 };
+            });
+
+            await expect(service.confirm("branch-1", "user-1", "draft-1", {
+                changes: { serviceStatus: "terminated" }, confirmTermination: true, expectedClientId: 142,
+            })).rejects.toMatchObject({
+                status: 409,
+                response: expect.objectContaining({ code: "REQUEST_CONFLICT", reason: "termination_target_changed" }),
+            });
+            expect(prisma.client_draft.updateMany).toHaveBeenCalledWith({
+                where: { id: "draft-1", status: "PENDING", clientId: 142 },
+                data: { status: "CONFIRMING", confirmingStartedAt: expect.any(Date) },
+            });
+            expect(prisma.client_draft.findFirst).toHaveBeenCalledTimes(2);
+            expect(status).toBe("PENDING");
+            expect(prisma.client_draft.update).not.toHaveBeenCalled();
+            expect(clientService.update).not.toHaveBeenCalled();
+        });
+
+        it("keeps REQUEST_NOT_PENDING when another operation wins the claim", async () => {
+            prisma.client_draft.updateMany.mockImplementationOnce(async () => {
+                status = "CONFIRMING";
+                return { count: 0 };
+            });
+
+            await expect(service.confirm("branch-1", "user-1", "draft-1", {
+                changes: { serviceStatus: "terminated" }, confirmTermination: true, expectedClientId: 142,
+            })).rejects.toMatchObject({
+                status: 409,
+                response: expect.objectContaining({ code: "REQUEST_NOT_PENDING" }),
+            });
+            expect(prisma.client_draft.findFirst).toHaveBeenCalledTimes(2);
+            expect(prisma.client_draft.update).not.toHaveBeenCalled();
+            expect(clientService.update).not.toHaveBeenCalled();
+        });
+
+        it("keeps ordinary update arguments when the client is already terminated", async () => {
+            prisma.client.findFirst.mockResolvedValue({ serviceStatus: "terminated" });
+            const changes = { serviceStatus: "terminated", phone: "01012345678" };
+
+            await expect(service.confirm("branch-1", "user-1", "draft-1", { changes }))
+                .resolves.toEqual({ clientId: 142 });
+
+            expect(clientService.update).toHaveBeenCalledWith("branch-1", 142, changes);
+            expect(status).toBe("CONFIRMED");
+        });
+    });
+
+    it("validates the termination flag as a boolean through the global pipe", async () => {
+        const pipe = new GlobalValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
+        const metadata = { type: "body", metatype: ConfirmDraftDto } as const;
+        const changes = { serviceStatus: "terminated" };
+
+        await expect(pipe.transform({ changes, confirmTermination: true }, metadata))
+            .resolves.toMatchObject({ changes, confirmTermination: true });
+        await expect(pipe.transform({ changes, confirmTermination: "true" }, metadata))
+            .rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it("validates the expected client ID as a positive integer through the global pipe", async () => {
+        const pipe = new GlobalValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
+        const metadata = { type: "body", metatype: ConfirmDraftDto } as const;
+        const changes = { serviceStatus: "terminated" };
+
+        await expect(pipe.transform({ changes, expectedClientId: 142 }, metadata))
+            .resolves.toMatchObject({ changes, expectedClientId: 142 });
+        for (const expectedClientId of [0, 1.5, "142"]) {
+            await expect(pipe.transform({ changes, expectedClientId }, metadata))
+                .rejects.toBeInstanceOf(BadRequestException);
+        }
+    });
+
     it("confirmClientUpdate: applies allowlisted changes via ClientService.update and marks CONFIRMED", async () => {
         prisma.client_draft.findFirst.mockResolvedValue(clientUpdateDraft);
         prisma.client_draft.updateMany.mockResolvedValue({ count: 1 });
@@ -312,6 +467,10 @@ describe("CallInboxService", () => {
         });
 
         expect(result).toEqual({ clientId: 142 });
+        expect(prisma.client_draft.updateMany).toHaveBeenCalledWith({
+            where: { id: "draft-1", status: "PENDING" },
+            data: { status: "CONFIRMING", confirmingStartedAt: expect.any(Date) },
+        });
         // hairColor must be dropped (not in PROPOSAL_FIELDS)
         expect(clientService.update).toHaveBeenCalledWith("branch-1", 142, {
             startDate: "2026-06-23",
@@ -574,6 +733,41 @@ describe("CallInboxService", () => {
                 where: { id: "draft-1" },
                 data: expect.objectContaining({ status: "CONFIRMED", reviewedById: "user-1" }),
             }));
+        });
+
+        it("applies an approved, confirmed termination with the reviewer as actor", async () => {
+            prisma.client_draft.findFirst.mockResolvedValue(clientUpdateDraft);
+            prisma.client_draft.updateMany.mockResolvedValue({ count: 1 });
+            prisma.client.findFirst.mockResolvedValue({ serviceStatus: "active" });
+
+            await expect(service.confirmApprovedTarget("branch-1", "user-1", "draft-1", {
+                changes: { serviceStatus: "terminated" },
+                confirmTermination: true,
+            }, expectedVersion())).resolves.toEqual({ clientId: 142 });
+
+            expect(clientService.update).toHaveBeenCalledWith("branch-1", 142, {
+                serviceStatus: "terminated",
+                confirmTermination: true,
+                actorUserId: "user-1",
+            });
+            expect(prisma.client_draft.update).toHaveBeenCalledWith(expect.objectContaining({
+                data: expect.objectContaining({ status: "CONFIRMED", reviewedById: "user-1" }),
+            }));
+        });
+
+        it("refuses an approved termination without the flag before locking or claiming", async () => {
+            prisma.client_draft.findFirst.mockResolvedValue(clientUpdateDraft);
+            prisma.client.findFirst.mockResolvedValue({ serviceStatus: "active" });
+
+            await expect(service.confirmApprovedTarget("branch-1", "user-1", "draft-1", {
+                changes: { serviceStatus: "terminated" },
+            }, expectedVersion())).rejects.toMatchObject({
+                status: 409,
+                response: expect.objectContaining({ code: "REQUEST_CONFLICT", reason: "termination_requires_confirmation" }),
+            });
+            expect(prisma.$queryRawUnsafe).not.toHaveBeenCalled();
+            expect(prisma.client_draft.updateMany).not.toHaveBeenCalled();
+            expect(clientService.update).not.toHaveBeenCalled();
         });
 
         it("rolls a claimed draft back to PENDING when the client update fails", async () => {

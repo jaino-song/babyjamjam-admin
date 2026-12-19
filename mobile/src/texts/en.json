@@ -246,6 +246,7 @@
     "no-data": "No clients registered.",
     "load-error": "고객 목록을 불러오는데 실패했어요.",
     "delete-confirm": "A deleted client disappears from the list and cannot be restored.",
+    "delete-confirm-question": "Delete this client?",
     "delete-success": "Client deleted",
     "delete-success-description": "The client has been deleted.",
     "delete-fail": "고객을 삭제하지 못했어요",

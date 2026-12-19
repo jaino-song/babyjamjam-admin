@@ -88,13 +88,67 @@ export interface AppContentCardProps extends Omit<React.HTMLAttributes<HTMLEleme
   sourceComponent?: AppContentCardSourceComponent;
 }
 
+type AppContentCardHeadProps = Pick<AppContentCardProps,
+  "title" | "description" | "titleVariant" | "titleElement" | "titleTrailing"
+  | "titleClassName" | "descriptionClassName" | "className" | "data-component"
+> & {
+  titleRowDataComponent: string;
+  titleDataComponent: string;
+  descriptionDataComponent: string;
+};
+
+export function AppContentCardHead({
+  title,
+  description,
+  titleVariant = "default",
+  titleElement: TitleElement = "h2",
+  titleTrailing,
+  className,
+  titleClassName,
+  descriptionClassName,
+  titleRowDataComponent,
+  titleDataComponent,
+  descriptionDataComponent,
+  "data-component": dataComponent,
+}: AppContentCardHeadProps) {
+  if (!title && !description) return null;
+  const titleClass =
+    titleVariant === "eyebrow"
+      ? APP_CONTENT_CARD_EYEBROW_TITLE_CLASS_NAME
+      : APP_CONTENT_CARD_TITLE_CLASS_NAME;
+
+  return (
+    <div data-component={dataComponent} className={cn("grid gap-[calc(3px*var(--glint-ui-scale,1))]", className)}>
+      {title ? (
+        <div
+          data-component={titleRowDataComponent}
+          className="flex items-center gap-[calc(8px*var(--glint-ui-scale,1))]"
+        >
+          <TitleElement data-component={titleDataComponent} className={cn(titleClass, titleClassName)}>
+            {title}
+          </TitleElement>
+          {titleTrailing}
+        </div>
+      ) : null}
+      {description ? (
+        <p
+          data-component={descriptionDataComponent}
+          className={cn(APP_CONTENT_CARD_DESCRIPTION_CLASS_NAME, descriptionClassName)}
+        >
+          {description}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function AppContentCard({
   as = "div",
   title,
   description,
   variant = "default",
-  titleVariant = "default",
-  titleElement = "h2",
+  titleVariant,
+  titleElement,
   titleTrailing,
   className,
   contentClassName,
@@ -117,12 +171,6 @@ export function AppContentCard({
       : variant === "outlined"
         ? APP_CONTENT_CARD_OUTLINED_CLASS_NAME
         : APP_CONTENT_CARD_CLASS_NAME;
-  const titleClass =
-    titleVariant === "eyebrow"
-      ? APP_CONTENT_CARD_EYEBROW_TITLE_CLASS_NAME
-      : APP_CONTENT_CARD_TITLE_CLASS_NAME;
-  const TitleElement = titleElement;
-
   return (
     <Component
       {...props}
@@ -130,35 +178,20 @@ export function AppContentCard({
       data-source-component={sourceComponent}
       className={cn("grid gap-[calc(12px*var(--glint-ui-scale,1))]", variantClassName, className)}
     >
-      {title || description ? (
-        <div
-          data-component={headerDataComponent ?? `${dataComponent}_head`}
-          className={cn("grid gap-[calc(3px*var(--glint-ui-scale,1))]", headerClassName)}
-        >
-          {title ? (
-            <div
-              data-component={`${dataComponent}_head_title-row`}
-              className="flex items-center gap-[calc(8px*var(--glint-ui-scale,1))]"
-            >
-              <TitleElement
-                data-component={titleDataComponent ?? `${dataComponent}_head_title-row_title`}
-                className={cn(titleClass, titleClassName)}
-              >
-                {title}
-              </TitleElement>
-              {titleTrailing}
-            </div>
-          ) : null}
-          {description ? (
-            <p
-              data-component={descriptionDataComponent ?? `${dataComponent}_head_caption`}
-              className={cn(APP_CONTENT_CARD_DESCRIPTION_CLASS_NAME, descriptionClassName)}
-            >
-              {description}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
+      <AppContentCardHead
+        data-component={headerDataComponent ?? `${dataComponent}_head`}
+        titleRowDataComponent={`${dataComponent}_head_title-row`}
+        titleDataComponent={titleDataComponent ?? `${dataComponent}_head_title-row_title`}
+        descriptionDataComponent={descriptionDataComponent ?? `${dataComponent}_head_caption`}
+        title={title}
+        description={description}
+        titleVariant={titleVariant}
+        titleElement={titleElement}
+        titleTrailing={titleTrailing}
+        className={headerClassName}
+        titleClassName={titleClassName}
+        descriptionClassName={descriptionClassName}
+      />
 
       <div
         data-component={bodyDataComponent ?? `${dataComponent}_body`}

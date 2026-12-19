@@ -846,6 +846,7 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
   gap: 5px;
 }
 .list-name,
+.list-name-text,
 .list-meta {
   min-width: 0;
   max-width: 100%;
@@ -1881,6 +1882,24 @@ body.mobile-all-route .menu-row {
   gap: 4px;
   min-height: 28px;
   align-items: center;
+}
+.client-detail-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: hsl(var(--status-warning-fg));
+}
+.client-detail-notice > svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.client-detail-notice-text {
+  min-width: 0;
 }
 .client-detail-subtitle {
   font-size: 0.72rem;

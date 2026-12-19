@@ -11,7 +11,7 @@ export interface DashboardAnalytics {
   /** Server count of waiting clients starting anywhere in the current month. */
   upcomingThisMonth: number | null;
   upcomingNextMonth: number | null;
-  /** Clients starting within the next seven days, counted with the same rule as the dashboard list. */
+  /** Clients starting within the next seven days. The dashboard no longer displays this count. */
   upcomingWithinWeek: number | null;
 }
 
