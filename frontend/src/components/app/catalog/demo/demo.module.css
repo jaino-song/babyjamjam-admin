@@ -1,0 +1,112 @@
+.demo-layout,
+.screen,
+.choice-bar {
+  display: grid;
+  gap: calc(16px*var(--glint-ui-scale,1));
+  min-width: 0;
+}
+
+.demo-layout {
+  padding: calc(24px*var(--glint-ui-scale,1));
+}
+
+.navigation,
+.choice-options,
+.action-row,
+.badge-row,
+.toolbar,
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(8px*var(--glint-ui-scale,1));
+  min-width: 0;
+}
+
+.choice-rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(300px*var(--glint-ui-scale,1))), 1fr));
+  align-items: start;
+  gap: calc(16px*var(--glint-ui-scale,1));
+}
+
+.choice-row,
+.choice-group {
+  display: grid;
+  min-width: 0;
+  gap: calc(6px*var(--glint-ui-scale,1));
+}
+
+.choice-option {
+  max-width: 100%;
+  height: auto;
+  min-height: calc(32px*var(--glint-ui-scale,1));
+  padding-block: calc(4px*var(--glint-ui-scale,1));
+  white-space: normal;
+}
+
+.long-choice-label {
+  max-height: calc(112px*var(--glint-ui-scale,1));
+  overflow: auto;
+}
+
+.long-choice-label,
+.choice-group {
+  overflow-wrap: anywhere;
+}
+
+.toolbar > * {
+  flex: 1 1 calc(150px*var(--glint-ui-scale,1));
+  min-width: 0;
+}
+
+.stats,
+.alerts,
+.form-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(220px*var(--glint-ui-scale,1))), 1fr));
+  align-items: start;
+  gap: calc(12px*var(--glint-ui-scale,1));
+}
+
+.form-columns {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(340px*var(--glint-ui-scale,1))), 1fr));
+}
+
+.client-rows,
+.detail-content,
+.dialog-fields {
+  display: grid;
+  gap: calc(12px*var(--glint-ui-scale,1));
+  min-width: 0;
+}
+
+.client-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(12px*var(--glint-ui-scale,1));
+  padding: calc(16px*var(--glint-ui-scale,1));
+}
+
+.client-summary {
+  flex: 1 1 calc(165px*var(--glint-ui-scale,1));
+  min-width: 0;
+}
+
+.pagination {
+  justify-content: flex-end;
+}
+
+.detail-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: calc(16px*var(--glint-ui-scale,1));
+}
+
+@media (min-width: 1280px) {
+  .detail-columns {
+    grid-template-columns: minmax(0, calc(320px*var(--glint-ui-scale,1))) minmax(0, 1fr);
+  }
+}

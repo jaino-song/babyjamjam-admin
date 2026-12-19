@@ -2212,6 +2212,76 @@
           "PageChoiceSwitcher"
         ],
         "note": "Catalog-only. Page-wide previews for portaled parts."
+      },
+      {
+        "name": "DesktopDemoShell",
+        "import": "@/components/app/catalog/demo/DesktopDemoShell",
+        "file": "frontend/src/components/app/catalog/demo/DesktopDemoShell.tsx",
+        "layer": "organism",
+        "exports": [
+          "DesktopDemoShell"
+        ],
+        "note": "Catalog-only. Shared layout and pick state for the desktop demo routes."
+      },
+      {
+        "name": "DemoChoiceBar",
+        "import": "@/components/app/catalog/demo/DemoChoiceBar",
+        "file": "frontend/src/components/app/catalog/demo/DemoChoiceBar.tsx",
+        "layer": "organism",
+        "exports": [
+          "DemoChoiceBar"
+        ],
+        "note": "Catalog-only. Candidate controls for the desktop demo screens."
+      },
+      {
+        "name": "DemoMark",
+        "import": "@/components/app/catalog/demo/DemoMark",
+        "file": "frontend/src/components/app/catalog/demo/DemoMark.tsx",
+        "layer": "organism",
+        "exports": [
+          "DemoMark"
+        ],
+        "note": "Catalog-only. Boxless marker for drawn looks in desktop demo content."
+      },
+      {
+        "name": "DemoListScreen",
+        "import": "@/components/app/catalog/demo/DemoListScreen",
+        "file": "frontend/src/components/app/catalog/demo/DemoListScreen.tsx",
+        "layer": "organism",
+        "exports": [
+          "DemoListScreen"
+        ],
+        "note": "Catalog-only. Static customer list used to preview desktop choices."
+      },
+      {
+        "name": "DemoDetailScreen",
+        "import": "@/components/app/catalog/demo/DemoDetailScreen",
+        "file": "frontend/src/components/app/catalog/demo/DemoDetailScreen.tsx",
+        "layer": "organism",
+        "exports": [
+          "DemoDetailScreen"
+        ],
+        "note": "Catalog-only. Static customer detail used to preview desktop choices."
+      },
+      {
+        "name": "DemoFormScreen",
+        "import": "@/components/app/catalog/demo/DemoFormScreen",
+        "file": "frontend/src/components/app/catalog/demo/DemoFormScreen.tsx",
+        "layer": "organism",
+        "exports": [
+          "DemoFormScreen"
+        ],
+        "note": "Catalog-only. Static customer form used to preview desktop choices."
+      },
+      {
+        "name": "DemoFeedbackScreen",
+        "import": "@/components/app/catalog/demo/DemoFeedbackScreen",
+        "file": "frontend/src/components/app/catalog/demo/DemoFeedbackScreen.tsx",
+        "layer": "organism",
+        "exports": [
+          "DemoFeedbackScreen"
+        ],
+        "note": "Catalog-only. Interactive dialogs, alerts and toasts used to preview desktop choices."
       }
     ],
     "mobile": [
