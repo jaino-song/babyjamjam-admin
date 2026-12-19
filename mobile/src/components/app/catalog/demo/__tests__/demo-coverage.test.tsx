@@ -101,26 +101,64 @@ it("renders every registry setting in at least one demo screen", () => {
 });
 
 it("marks the eligible content cards, badges and every invalid field", () => {
-  const list = render(<DemoListScreen />);
-  expect(list.container.querySelectorAll('[data-demo-kind="status-badge"] > span.rounded-\\[50px\\]'))
-    .toHaveLength(2);
-  expect(list.container.querySelectorAll('[data-demo-kind="tag-pill"] > [data-slot="tag-pill"]'))
-    .toHaveLength(2);
-  expect(list.container.querySelector('[data-demo-kind="content-card"] > .list-card')).toBeNull();
-  list.unmount();
+  const { container } = render(
+    <>
+      <DemoListScreen />
+      <DemoDetailScreen />
+      <DemoFormScreen />
+      <DemoFeedbackScreen />
+    </>,
+  );
+  const elementName = (element: Element) =>
+    element.getAttribute("data-component") || element.getAttribute("class") || element.localName;
 
-  const detail = render(<DemoDetailScreen />);
-  expect(detail.container.querySelector('[data-demo-kind="content-card"] > [data-source-component="InfoCard"]:not(.info-card)'))
-    .toBeInTheDocument();
-  expect(detail.container.querySelector('[data-demo-kind="content-card"] > .info-card')).toBeNull();
-  detail.unmount();
+  const cardMarkSelector = '[data-demo-kind="content-card"]';
+  const cardMarkChildren = Array.from(container.querySelectorAll(`${cardMarkSelector} > *`));
+  expect(cardMarkChildren.length).toBeGreaterThan(0);
+  // The radius class distinguishes Card from other surfaces with the bg-card utility.
+  const cardShape = '.bg-card[class~="rounded-(--choice-card-radius)"]';
+  const infoCardShape = '[data-source-component="InfoCard"]:not(.info-card)';
+  const cardSelector = `${cardShape}, ${infoCardShape}`;
+  const invalidCardMarkChildren = cardMarkChildren.filter((child) => !child.matches(cardSelector)).map(elementName);
+  expect(invalidCardMarkChildren).toEqual([]);
 
-  const form = render(<DemoFormScreen />);
-  expect(form.container.querySelector('[data-demo-kind="content-card"] > .bg-card')).toBeInTheDocument();
-  const errors = Array.from(form.container.querySelectorAll('[aria-invalid="true"]'));
-  expect(errors).toHaveLength(3);
-  for (const field of errors) expect(field.closest('[data-demo-kind="error-field"]')).toBeInTheDocument();
-  for (const mark of form.container.querySelectorAll('[data-demo-kind="error-field"]')) {
-    expect(mark.querySelectorAll('[aria-invalid="true"]')).toHaveLength(1);
+  const cards = Array.from(container.querySelectorAll(cardSelector));
+  expect(cards.length).toBeGreaterThan(0);
+  const unmarkedCards = cards.filter((card) => !card.parentElement?.matches(cardMarkSelector)).map(elementName);
+  expect(unmarkedCards).toEqual([]);
+  expect(container.querySelector(`${cardMarkSelector} > ${cardShape}`)).toBeInTheDocument();
+  expect(container.querySelector(`${cardMarkSelector} > ${infoCardShape}`)).toBeInTheDocument();
+
+  const badgeSelectors = {
+    "status-badge": String.raw`span.rounded-\[50px\][class~="text-(length:--choice-status-badge-text-size)"]`,
+    "tag-pill": '[data-slot="tag-pill"][class~="text-(length:--choice-tag-pill-text-size)"]',
+  };
+  for (const [kind, badgeSelector] of Object.entries(badgeSelectors)) {
+    const badgeMarkChildren = Array.from(container.querySelectorAll(`[data-demo-kind="${kind}"] > *`));
+    expect(badgeMarkChildren.length).toBeGreaterThan(0);
+    const invalidBadgeMarkChildren = badgeMarkChildren.filter((child) => !child.matches(badgeSelector)).map(elementName);
+    expect(invalidBadgeMarkChildren).toEqual([]);
+    expect(badgeMarkChildren).toHaveLength(2);
   }
+
+  const singleChildMarks = Array.from(container.querySelectorAll(
+    ':is([data-demo-kind="content-card"], [data-demo-kind="status-badge"], [data-demo-kind="tag-pill"])',
+  ));
+  expect(singleChildMarks.length).toBeGreaterThan(0);
+  const marksWithWrongChildCount = singleChildMarks.filter((mark) => mark.childElementCount !== 1)
+    .map((mark) => ({ kind: mark.getAttribute("data-demo-kind"), children: Array.from(mark.children, elementName) }));
+  expect(marksWithWrongChildCount).toEqual([]);
+
+  const errorMarkSelector = '[data-demo-kind="error-field"]';
+  const errors = Array.from(container.querySelectorAll('[aria-invalid="true"]'));
+  expect(errors).toHaveLength(3);
+  const unmarkedErrors = errors.filter((field) => !field.closest(errorMarkSelector)).map(elementName);
+  expect(unmarkedErrors).toEqual([]);
+
+  // Radix Select may render a hidden native select alongside the marked trigger.
+  const errorMarks = Array.from(container.querySelectorAll(errorMarkSelector));
+  expect(errorMarks.length).toBeGreaterThan(0);
+  const invalidErrorMarks = errorMarks.filter((mark) => mark.querySelectorAll('[aria-invalid="true"]').length !== 1)
+    .map((mark) => ({ mark: elementName(mark), children: Array.from(mark.children, elementName) }));
+  expect(invalidErrorMarks).toEqual([]);
 });

@@ -49,6 +49,7 @@ it("offers exactly one labelled group per facet, in order, with distinct option 
   openBar();
   const groups = screen.getAllByRole("group");
   const facets = MOBILE_CHOICE_ROWS.flatMap((row) => row.facets.map((facet, index) => ({ row, facet, index })));
+  expect(facets.length).toBeGreaterThan(0);
   expect(groups).toHaveLength(facets.length);
   facets.forEach(({ row, facet, index }, groupIndex) => {
     const group = groups[groupIndex];
@@ -56,6 +57,7 @@ it("offers exactly one labelled group per facet, in order, with distinct option 
     expect(group).toHaveAttribute("data-demo-choice-row", row.id);
     expect(group).toHaveAttribute("data-demo-choice-facet", String(index));
     const buttons = within(group).getAllByRole("button");
+    expect(facet.candidates.length).toBeGreaterThan(0);
     expect(buttons.map((button) => button.getAttribute("data-demo-choice-option")))
       .toEqual(facet.candidates.map(({ id }) => id));
     expect(buttons[0]).toHaveAttribute("data-demo-choice-option", "today");
@@ -67,8 +69,11 @@ it("offers exactly one labelled group per facet, in order, with distinct option 
       const detail = segments.findIndex((part) => part === catalogChoiceCopy.drawn || part.includes(": ") || part.includes("="));
       expect(button).toHaveAccessibleName(segments.slice(0, detail < 0 ? undefined : detail).join(" · "));
       expect(button).toHaveAttribute("title", candidate.label);
+      expect(candidate.label).not.toContain(demoContent.bar.scopeMark);
       if (row.id === "C15" || (row.scope === "cell" && candidate.attributes)) {
         expect(button).toHaveTextContent(demoContent.bar.scopeMark);
+      } else {
+        expect(button).not.toHaveTextContent(demoContent.bar.scopeMark);
       }
     });
   });
