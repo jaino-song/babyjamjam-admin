@@ -3610,6 +3610,76 @@
           "PageChoiceSwitcher"
         ],
         "note": "Catalog-only. Mobile development component comparisons."
+      },
+      {
+        "name": "MobileDemoShell",
+        "layer": "organism",
+        "import": "@/components/app/catalog/demo/MobileDemoShell",
+        "file": "mobile/src/components/app/catalog/demo/MobileDemoShell.tsx",
+        "exports": [
+          "MobileDemoShell"
+        ],
+        "note": "Catalog-only. Mobile development demo pages."
+      },
+      {
+        "name": "DemoChoiceBar",
+        "layer": "organism",
+        "import": "@/components/app/catalog/demo/DemoChoiceBar",
+        "file": "mobile/src/components/app/catalog/demo/DemoChoiceBar.tsx",
+        "exports": [
+          "DemoChoiceBar"
+        ],
+        "note": "Catalog-only. Mobile development demo pages."
+      },
+      {
+        "name": "DemoMark",
+        "layer": "organism",
+        "import": "@/components/app/catalog/demo/DemoMark",
+        "file": "mobile/src/components/app/catalog/demo/DemoMark.tsx",
+        "exports": [
+          "DemoMark"
+        ],
+        "note": "Catalog-only. Mobile development demo pages."
+      },
+      {
+        "name": "DemoListScreen",
+        "layer": "organism",
+        "import": "@/components/app/catalog/demo/DemoListScreen",
+        "file": "mobile/src/components/app/catalog/demo/DemoListScreen.tsx",
+        "exports": [
+          "DemoListScreen"
+        ],
+        "note": "Catalog-only. Mobile development demo pages."
+      },
+      {
+        "name": "DemoDetailScreen",
+        "layer": "organism",
+        "import": "@/components/app/catalog/demo/DemoDetailScreen",
+        "file": "mobile/src/components/app/catalog/demo/DemoDetailScreen.tsx",
+        "exports": [
+          "DemoDetailScreen"
+        ],
+        "note": "Catalog-only. Mobile development demo pages."
+      },
+      {
+        "name": "DemoFormScreen",
+        "layer": "organism",
+        "import": "@/components/app/catalog/demo/DemoFormScreen",
+        "file": "mobile/src/components/app/catalog/demo/DemoFormScreen.tsx",
+        "exports": [
+          "DemoFormScreen"
+        ],
+        "note": "Catalog-only. Mobile development demo pages."
+      },
+      {
+        "name": "DemoFeedbackScreen",
+        "layer": "organism",
+        "import": "@/components/app/catalog/demo/DemoFeedbackScreen",
+        "file": "mobile/src/components/app/catalog/demo/DemoFeedbackScreen.tsx",
+        "exports": [
+          "DemoFeedbackScreen"
+        ],
+        "note": "Catalog-only. Mobile development demo pages."
       }
     ]
   }

@@ -1,36 +1,44 @@
 .cell {}
 
-.cell[data-choice-card-surface] :is([data-choice-kind="content-card"] > *, :global(.list-card), :global(.info-card)) {
+.cell[data-choice-card-surface] :is([data-choice-kind="content-card"] > *, :global(.list-card), :global(.info-card)),
+.cell[data-choice-card-surface] [data-demo-kind="content-card"] > * {
   background-color: white;
   border: 0;
   box-shadow: none;
 }
 
-.cell[data-choice-card-surface="border-gray"] :is([data-choice-kind="content-card"] > *, :global(.list-card), :global(.info-card)) {
+.cell[data-choice-card-surface="border-gray"] :is([data-choice-kind="content-card"] > *, :global(.list-card), :global(.info-card)),
+.cell[data-choice-card-surface="border-gray"] [data-demo-kind="content-card"] > * {
   border: 1px solid #818b98;
 }
 
-.cell[data-choice-card-surface="border-light"] :is([data-choice-kind="content-card"] > *, :global(.list-card), :global(.info-card)) {
+.cell[data-choice-card-surface="border-light"] :is([data-choice-kind="content-card"] > *, :global(.list-card), :global(.info-card)),
+.cell[data-choice-card-surface="border-light"] [data-demo-kind="content-card"] > * {
   border: 1px solid hsl(var(--v3-border));
 }
 
-.cell[data-choice-card-surface="shadow"] :is([data-choice-kind="content-card"] > *, :global(.list-card), :global(.info-card)) {
+.cell[data-choice-card-surface="shadow"] :is([data-choice-kind="content-card"] > *, :global(.list-card), :global(.info-card)),
+.cell[data-choice-card-surface="shadow"] [data-demo-kind="content-card"] > * {
   box-shadow: var(--shadow-card);
 }
 
-.cell[data-choice-card-surface="fill"] :is([data-choice-kind="content-card"] > *, :global(.list-card), :global(.info-card)) {
+.cell[data-choice-card-surface="fill"] :is([data-choice-kind="content-card"] > *, :global(.list-card), :global(.info-card)),
+.cell[data-choice-card-surface="fill"] [data-demo-kind="content-card"] > * {
   background-color: hsl(var(--v3-dim-white));
 }
 
-.cell[data-choice-badge-line-height="12"] :is([data-catalog-sample^="badge/app-ui-status-badge/"], [data-catalog-sample^="badge/app-ui-tag-pill/"]) > [data-catalog-sample-body] > * {
+.cell[data-choice-badge-line-height="12"] :is([data-catalog-sample^="badge/app-ui-status-badge/"], [data-catalog-sample^="badge/app-ui-tag-pill/"]) > [data-catalog-sample-body] > *,
+.cell[data-choice-badge-line-height="12"] :is([data-demo-kind="status-badge"], [data-demo-kind="tag-pill"]) > * {
   line-height: 12px;
 }
 
-.cell[data-choice-badge-line-height="14"] :is([data-catalog-sample^="badge/app-ui-status-badge/"], [data-catalog-sample^="badge/app-ui-tag-pill/"]) > [data-catalog-sample-body] > * {
+.cell[data-choice-badge-line-height="14"] :is([data-catalog-sample^="badge/app-ui-status-badge/"], [data-catalog-sample^="badge/app-ui-tag-pill/"]) > [data-catalog-sample-body] > *,
+.cell[data-choice-badge-line-height="14"] :is([data-demo-kind="status-badge"], [data-demo-kind="tag-pill"]) > * {
   line-height: 14px;
 }
 
-.cell[data-choice-badge-line-height="16"] :is([data-catalog-sample^="badge/app-ui-status-badge/"], [data-catalog-sample^="badge/app-ui-tag-pill/"]) > [data-catalog-sample-body] > * {
+.cell[data-choice-badge-line-height="16"] :is([data-catalog-sample^="badge/app-ui-status-badge/"], [data-catalog-sample^="badge/app-ui-tag-pill/"]) > [data-catalog-sample-body] > *,
+.cell[data-choice-badge-line-height="16"] :is([data-demo-kind="status-badge"], [data-demo-kind="tag-pill"]) > * {
   line-height: 16px;
 }
 
@@ -40,6 +48,8 @@
 }
 
 .cell[data-choice-error-fill="light"] [data-catalog-sample$="/error"]
+  :is(input, textarea, select, [data-slot="select-trigger"]):not([class~="bg-(--choice-input-field-error-bg)"]),
+.cell[data-choice-error-fill="light"] [data-demo-kind="error-field"]
   :is(input, textarea, select, [data-slot="select-trigger"]):not([class~="bg-(--choice-input-field-error-bg)"]) {
   background-color: hsl(var(--v3-burgundy-light));
 }
