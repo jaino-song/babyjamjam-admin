@@ -48,7 +48,8 @@ function candidate(
     id,
     label: [
       title,
-      ...(attributes ? [copy.drawn] : []),
+      ...(Object.keys(attributes ?? {}).some((name) => name !== "data-choice-error-border") ? [copy.drawn] : []),
+      ...(attributes?.["data-choice-error-border"] ? [copy.errorBorderDrawn] : []),
       ...details,
     ].join(" · "),
     values,
@@ -117,7 +118,7 @@ function errorBorder(fill: boolean) {
     fill ? "error-light" : "error-border",
     `${fill ? copy.candidates.errorLight : copy.candidates.errorBorder} · ${copy.errorRingUnchanged}`,
     settings("C7", "hsl(var(--v3-burgundy))", ({ name }) => name.endsWith("-error-border-color")),
-    fill ? { "data-choice-error-fill": "light" } : undefined,
+    { "data-choice-error-border": "burgundy", ...(fill ? { "data-choice-error-fill": "light" } : {}) },
   );
 }
 

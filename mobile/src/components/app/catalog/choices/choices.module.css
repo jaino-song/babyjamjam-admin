@@ -99,3 +99,11 @@
 .cell[data-choice-field-font="inherit"] :is(input, textarea, select, [data-slot="select-trigger"]) {
   font-family: inherit;
 }
+
+.cell[data-choice-keep-card-corners="true"] [data-slot="quick-action-button"]:focus-visible {
+  border-radius: var(--choice-quick-action-radius);
+}
+
+.cell[data-choice-keep-checkbox-corners="true"] [role="checkbox"]:focus-visible {
+  border-radius: var(--choice-checkbox-radius);
+}

@@ -1,7 +1,7 @@
 import type { ToasterLook } from "@/components/ui/toaster-look";
 import { CHOICE_SETTINGS, type ChoiceRowId } from "../choice-settings";
 import type { ChoiceCandidate, ChoiceRowSpec } from "../choices/choice-candidates";
-import { smallTextMinimumValues } from "../choices/small-text-minimum";
+import { lineHeightFloorPx, smallTextMinimumValues } from "../choices/small-text-minimum";
 
 export type DemoPageId = "list" | "detail" | "form" | "feedback";
 export type DemoPicks = Readonly<Record<string, string>>;
@@ -64,6 +64,7 @@ export function resolveDemoPicks(rows: readonly ChoiceRowSpec[], picks: DemoPick
     toasterLook: null,
   };
   let minimum: 11 | 12 | undefined;
+  let badge: ChoiceCandidate | undefined;
 
   for (const row of rows) {
     const cellAttributes = new Map<string, Set<string>>();
@@ -82,6 +83,7 @@ export function resolveDemoPicks(rows: readonly ChoiceRowSpec[], picks: DemoPick
         Object.assign(applied.rootValues, rootValuesFor(candidate));
       }
 
+      if (row.id === "C3") badge = candidate;
       if (row.id === "C13") applied.toasterLook = candidate.toasterLook ?? null;
       for (const [name, value] of Object.entries(candidate.attributes ?? {})) {
         if (row.scope === "page") {
@@ -100,6 +102,12 @@ export function resolveDemoPicks(rows: readonly ChoiceRowSpec[], picks: DemoPick
 
   if (minimum !== undefined) {
     Object.assign(applied.rootValues, smallTextMinimumValues(minimum, applied.rootValues));
+    const badgeLineHeight = badge?.attributes?.["data-choice-badge-line-height"];
+    const badgeSize = badge?.values["--choice-badge-text-size"];
+    if (badgeLineHeight && badgeSize) {
+      const floor = lineHeightFloorPx(Number(badgeLineHeight), parseFloat(badgeSize), minimum);
+      applied.rootValues["--catalog-badge-line-height-floor"] = `${floor}px`;
+    }
   }
   return applied;
 }

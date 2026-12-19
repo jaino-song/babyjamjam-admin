@@ -38,6 +38,10 @@ function candidate(
       if (setting.today.includes(`var(${name})`)) values[setting.name] = setting.today;
     }
   }
+  const attributeNames = Object.keys(attributes ?? {});
+  const focusCornerAttributes = attributeNames.filter((name) => name.startsWith("data-choice-keep-"));
+  const hasOtherDrawnLook = attributeNames.some((name) =>
+    name !== "data-choice-focus" && !focusCornerAttributes.includes(name));
   const details = [
     ...Object.entries(values).map(([name, value]) => `${name}: ${value}`),
     ...Object.entries(attributes ?? {}).map(([name, value]) => `${name}="${value}"`),
@@ -47,7 +51,8 @@ function candidate(
     id,
     label: [
       title,
-      ...(Object.keys(attributes ?? {}).some((name) => name !== "data-choice-focus") ? [copy.drawn] : []),
+      ...(hasOtherDrawnLook ? [copy.drawn] : []),
+      ...(focusCornerAttributes.length ? [copy.focusCornersKept] : []),
       ...details,
     ].join(" · "),
     values,
@@ -92,7 +97,7 @@ function controlHeight(buttonHeight: 40 | 44) {
   const all44 = buttonHeight === 44;
   return candidate(
     all44 ? "height-44" : "fields-44-buttons-40",
-    `${all44 ? copy.candidates.height44 : copy.candidates.fields44Buttons40} · ${copy.smallHeightsUnchanged} · ${copy.iconUnchanged}`,
+    `${all44 ? copy.candidates.height44 : copy.candidates.fields44Buttons40} · ${copy.smallHeightsUnchanged} · ${copy.iconUnchanged} · ${copy.pillHeightUnchanged}`,
     settings("C4", ({ name }) => name === "--choice-button-height" ? `${buttonHeight}px` : "44px",
       ({ name }) => !name.endsWith("-sm-height")),
   );
@@ -109,6 +114,7 @@ function fieldCorners(dropdown: number, item: number) {
       "--choice-select-content-radius": `${dropdown}px`,
       "--choice-select-item-radius": `${item}px`,
     },
+    { "data-choice-keep-select-corners": "true" },
   );
 }
 
@@ -180,7 +186,7 @@ const bundledBody = `var(--font-pretendard-catalog), "Pretendard Variable", Pret
 
 export const MOBILE_CHOICE_ROWS: readonly ChoiceRowSpec[] = [
   row("C1", "cell", facet("corners", ...[16, 20, 28].map((px) =>
-    candidate(`radius-${px}`, `${px}px`, settings("C1", `${px}px`))))),
+    candidate(`radius-${px}`, `${px}px`, settings("C1", `${px}px`), { "data-choice-keep-card-corners": "true" })))),
   row("C2", "cell", facet("surface",
     candidate("border-gray", copy.candidates.borderGray, {}, { "data-choice-card-surface": "border-gray" }),
     candidate("border-light", copy.candidates.borderLight, {}, { "data-choice-card-surface": "border-light" }),
@@ -216,9 +222,11 @@ export const MOBILE_CHOICE_ROWS: readonly ChoiceRowSpec[] = [
   row("C9", "cell", facet("weight", candidate("weight-600", "600", settings("C9", "600")))),
   row("C10", "cell", ...desktopButtonLooks),
   row("C11", "cell", facet("shape", candidate(
-    "square", copy.candidates.square, settings("C11", "4px"),
+    "square", copy.candidates.square, settings("C11", "4px"), { "data-choice-keep-checkbox-corners": "true" },
   ))),
-  row("C12", "page", facet("corners", candidate("radius-24", "24px", settings("C12", "24px")))),
+  row("C12", "page", facet("corners", candidate(
+    "radius-24", "24px", settings("C12", "24px"), { "data-choice-keep-modal-corners": "true" },
+  ))),
   row("C13", "page", facet("toast",
     candidate("card-12", copy.candidates.card12, settings("C13", "12px"), undefined, "card"),
     candidate("card-16", copy.candidates.card16, settings("C13", "16px"), undefined, "card"),

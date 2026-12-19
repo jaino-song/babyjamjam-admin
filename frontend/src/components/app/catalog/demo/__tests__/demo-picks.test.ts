@@ -118,3 +118,19 @@ it("uses the later row when two rows write the same value", () => {
   expect(resolveDemoPicks(syntheticRows, { "C2/0": "chosen", "C1/0": "chosen" }).rootValues)
     .toEqual({ "--choice-demo": "C2" });
 });
+
+it.each([
+  ["size-10", "minimum-11", "12px"],
+  ["size-10", "minimum-12", "12px"],
+  ["size-11", "minimum-11", "14px"],
+  ["size-11", "minimum-12", "14px"],
+  ["size-12", "minimum-11", "14.666666666666666px"],
+  ["size-12", "minimum-12", "16px"],
+])("sets the drawn badge line-height floor for %s and %s only when combined", (size, minimum, floor) => {
+  const c3 = choose("C3", 0, size);
+  const c14 = choose("C14", 0, minimum);
+  const property = "--catalog-badge-line-height-floor";
+  expect(resolveDemoPicks(rows, { ...c3, ...c14 }).rootValues[property]).toBe(floor);
+  expect(resolveDemoPicks(rows, c3).rootValues).not.toHaveProperty(property);
+  expect(resolveDemoPicks(rows, c14).rootValues).not.toHaveProperty(property);
+});

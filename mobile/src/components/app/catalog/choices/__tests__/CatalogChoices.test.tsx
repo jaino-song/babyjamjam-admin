@@ -33,3 +33,12 @@ it("gives every cell sample a valid id", () => {
     }
   }
 });
+
+it("shows the filled pill input in all three C4 cells", () => {
+  const { container } = render(<CatalogChoices />);
+  const cells = container.querySelectorAll('[data-choice-row="C4"] [data-choice-cell]');
+  expect(cells).toHaveLength(3);
+  for (const cell of cells) {
+    expect(cell.querySelector('[data-catalog-sample="input/ui-input/v3-pill/-/filled"] input')).toBeInTheDocument();
+  }
+});

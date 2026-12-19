@@ -1,0 +1,29 @@
+html[data-choice-keep-select-corners="true"] [data-slot="select-trigger"]:not([data-state="open"]):focus-visible {
+  border-radius: var(--choice-select-trigger-radius);
+}
+
+/* Joined trigger and popper edges stay square. */
+html[data-choice-keep-select-corners="true"] [data-slot="select-trigger"][data-state="open"]:focus-visible {
+  border-radius: var(--choice-select-trigger-radius) var(--choice-select-trigger-radius) 0 0;
+}
+
+html[data-choice-keep-select-corners="true"] [data-slot="select-content"]:not([data-side="top"], [data-side="bottom"]):focus-visible {
+  border-radius: var(--choice-select-content-radius);
+}
+
+html[data-choice-keep-select-corners="true"] [data-slot="select-content"][data-side="top"]:focus-visible {
+  border-radius: var(--choice-select-content-radius) var(--choice-select-content-radius) 0 0;
+}
+
+html[data-choice-keep-select-corners="true"] [data-slot="select-content"][data-side="bottom"]:focus-visible {
+  border-radius: 0 0 var(--choice-select-content-radius) var(--choice-select-content-radius);
+}
+
+html[data-choice-keep-select-corners="true"] [data-slot="select-item"]:focus-visible {
+  border-radius: var(--choice-select-item-radius);
+}
+
+/* Both Radix dialog surfaces carry this utility, including MobileTwoButtonModal. */
+html[data-choice-keep-modal-corners="true"] [role="dialog"][class~="rounded-(--choice-modal-radius)"]:focus-visible {
+  border-radius: var(--choice-modal-radius);
+}

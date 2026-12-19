@@ -44,9 +44,10 @@ const heightFields = [
   "input/ui-select/-/sm/selected",
 ];
 
+const pillField = "input/ui-input/v3-pill/-/filled";
 const fields = [
   ...heightFields,
-  "input/ui-input/v3-pill/-/filled",
+  pillField,
   "input/ui-textarea/-/-/filled",
 ];
 
@@ -169,7 +170,7 @@ export function renderChoiceSamples(id: ChoiceRowId, facetIndex: number, base: s
     case "C3":
       return badges.map((sample) => inventory(sample, base));
     case "C4":
-      return [...buttons, ...heightFields].map((sample) => inventory(sample, base));
+      return [...buttons, ...heightFields, pillField].map((sample) => inventory(sample, base));
     case "C7":
       return [
         ...stateFields,

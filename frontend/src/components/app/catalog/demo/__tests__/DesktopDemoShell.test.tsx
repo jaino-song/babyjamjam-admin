@@ -128,3 +128,26 @@ it("removes only shell changes on reset and unmount, and starts at today on remo
     expect(button).toHaveAttribute("aria-pressed", "true");
   }
 });
+
+it("positions the scroll root to contain the form's hidden absolute controls", () => {
+  const { container } = render(<DesktopDemoShell><div>Child route</div></DesktopDemoShell>);
+  expect(container.firstElementChild).toHaveClass("relative", "overflow-y-auto");
+});
+
+it("cleans up the combined badge line height on reset, unmount and remount", () => {
+  const property = "--catalog-badge-line-height-floor";
+  const { container, unmount } = render(<DesktopDemoShell><div>Child route</div></DesktopDemoShell>);
+  const chooseBoth = () => {
+    fireEvent.click(option("C3", "size-12"));
+    fireEvent.click(option("C14", "minimum-12"));
+    expect(root.style.getPropertyValue(property)).toBe("16px");
+  };
+  chooseBoth();
+  fireEvent.click(container.querySelector<HTMLElement>("[data-demo-reset]")!);
+  expect(root.style.getPropertyValue(property)).toBe("");
+  chooseBoth();
+  unmount();
+  expect(root.style.getPropertyValue(property)).toBe("");
+  render(<DesktopDemoShell><div>New visit</div></DesktopDemoShell>);
+  expect(root.style.getPropertyValue(property)).toBe("");
+});

@@ -29,21 +29,26 @@
 
 .cell[data-choice-badge-line-height="12"] :is([data-catalog-sample^="badge/app-ui-status-badge/"], [data-catalog-sample^="badge/app-ui-tag-pill/"]) > [data-catalog-sample-body] > *,
 .cell[data-choice-badge-line-height="12"] :is([data-demo-kind="status-badge"], [data-demo-kind="tag-pill"]) > * {
-  line-height: calc(12px * var(--glint-ui-text-scale, 1));
+  line-height: max(calc(12px * var(--glint-ui-text-scale, 1)), var(--catalog-badge-line-height-floor, 0px));
 }
 
 .cell[data-choice-badge-line-height="14"] :is([data-catalog-sample^="badge/app-ui-status-badge/"], [data-catalog-sample^="badge/app-ui-tag-pill/"]) > [data-catalog-sample-body] > *,
 .cell[data-choice-badge-line-height="14"] :is([data-demo-kind="status-badge"], [data-demo-kind="tag-pill"]) > * {
-  line-height: calc(14px * var(--glint-ui-text-scale, 1));
+  line-height: max(calc(14px * var(--glint-ui-text-scale, 1)), var(--catalog-badge-line-height-floor, 0px));
 }
 
 .cell[data-choice-badge-line-height="16"] :is([data-catalog-sample^="badge/app-ui-status-badge/"], [data-catalog-sample^="badge/app-ui-tag-pill/"]) > [data-catalog-sample-body] > *,
 .cell[data-choice-badge-line-height="16"] :is([data-demo-kind="status-badge"], [data-demo-kind="tag-pill"]) > * {
-  line-height: calc(16px * var(--glint-ui-text-scale, 1));
+  line-height: max(calc(16px * var(--glint-ui-text-scale, 1)), var(--catalog-badge-line-height-floor, 0px));
 }
 
 .cell[data-choice-disabled-fill="gray"] :is(input, textarea, select):disabled {
   background-color: hsl(220 20% 97%);
+}
+
+.cell[data-choice-error-border="burgundy"] [data-catalog-sample^="input/ui-title-textarea-molecule/"][data-catalog-sample$="/error"] textarea:not(:focus-visible),
+.cell[data-choice-error-border="burgundy"] [data-catalog-sample^="input/ui-title-select-molecule/"][data-catalog-sample$="/error"] [data-slot="select-trigger"]:not(:focus-visible) {
+  border-color: hsl(var(--v3-burgundy));
 }
 
 .cell[data-choice-error-fill="light"] [data-catalog-sample$="/error"] :is(input, textarea, select),

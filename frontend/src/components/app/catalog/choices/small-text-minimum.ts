@@ -28,12 +28,19 @@ const roleSizes = {
   "title-page": [28, 36],
 } as const;
 
+const scale = "var(--glint-ui-text-scale, 1)";
+const pixelLength = /^\d+(?:\.\d+)?px$/;
+const scaledLineHeight = /^calc\((\d+(?:\.\d+)?px) \* (.+)\)$/;
+
+export function lineHeightFloorPx(lineHeight: number, sizePx: number, minimum: number): number {
+  return lineHeight * Math.min(1, minimum / sizePx);
+}
+
 export function smallTextMinimumValues(
   minPx: 11 | 12,
   base?: Readonly<Record<string, string>>,
 ): Record<string, string> {
   const values: Record<string, string> = {};
-  const scale = "var(--glint-ui-text-scale, 1)";
   const sizeFloor = (size: string) => `max(calc(${size} * ${scale}), min(${size}, ${minPx}px))`;
 
   for (const [token, size] of Object.entries(tailwindSizes)) {
@@ -50,14 +57,20 @@ export function smallTextMinimumValues(
     if (name.endsWith("-text-size")) {
       // The consuming utility still multiplies by the text scale.
       values[name] = `max(${original}, calc(min(${original}, ${minPx}px) / ${scale}))`;
-    } else if (name.endsWith("-line-height") && /^\d+(?:\.\d+)?px$/.test(original)) {
+    } else if (name.endsWith("-line-height")) {
+      const match = base?.[name]?.match(scaledLineHeight);
+      const scaledLength = match?.[2] === scale ? match[1] : undefined;
+      const length = scaledLength ?? original;
+      if (!pixelLength.test(length)) continue;
+
       // Registry line-height settings are consumed directly.
       const sizeName = name.replace(/-line-height$/, "-text-size");
       const size = base?.[sizeName] ?? CHOICE_SETTINGS.find((setting) => setting.name === sizeName)?.today;
       if (!size) continue;
       const sizePx = parseFloat(size) * (size.endsWith("rem") ? 16 : 1);
-      const floor = parseFloat(original) * Math.min(1, minPx / sizePx);
-      values[name] = `max(calc(${original} * ${scale}), ${floor}px)`;
+      const floor = lineHeightFloorPx(parseFloat(length), sizePx, minPx);
+      const scaled = scaledLength ? original : `calc(${original} * ${scale})`;
+      values[name] = `max(${scaled}, ${floor}px)`;
     }
   }
   return values;

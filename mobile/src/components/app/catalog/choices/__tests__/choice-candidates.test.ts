@@ -1,3 +1,4 @@
+import { catalogChoiceCopy as copy } from "../../catalog-sample-content";
 import { CHOICE_SETTINGS } from "../../choice-settings";
 import { MOBILE_CHOICE_ROWS } from "../choice-candidates";
 
@@ -25,6 +26,10 @@ const attributes: Record<string, readonly string[]> = {
   "data-choice-disabled-fill": ["gray"],
   "data-choice-error-fill": ["light"],
   "data-choice-focus": ["narrow"],
+  "data-choice-keep-card-corners": ["true"],
+  "data-choice-keep-select-corners": ["true"],
+  "data-choice-keep-checkbox-corners": ["true"],
+  "data-choice-keep-modal-corners": ["true"],
   "data-choice-button-look": ["primary", "outline", "destructive"],
   "data-choice-field-focus": ["glow-10", "glow-25", "ring"],
   "data-choice-field-font": ["inherit"],
@@ -123,3 +128,40 @@ it.each(["--ring", "--v3-text-muted"])("redeclares settings derived from %s", (n
     }
   }
 });
+
+it("marks exactly the corner candidates whose previews preserve keyboard focus corners", () => {
+  const marked = MOBILE_CHOICE_ROWS.flatMap(({ id: row, facets }) => facets.flatMap(({ candidates }) =>
+    candidates.flatMap(({ id, attributes, label }) => Object.entries(attributes ?? {})
+      .filter(([name]) => name.startsWith("data-choice-keep-"))
+      .map(([name, value]) => {
+        const parts = label.split(" · ");
+        expect(parts).toContain(
+          "키보드 포커스에서도 이 모서리를 유지합니다(카탈로그에서 그린 미리보기). 지금 앱은 포커스된 요소의 모서리를 28px로 바꿉니다.",
+        );
+        expect(parts).not.toContain(copy.drawn);
+        return [row, id, name, value];
+      }))));
+  expect(marked).toEqual([
+    ["C1", "radius-16", "data-choice-keep-card-corners", "true"],
+    ["C1", "radius-20", "data-choice-keep-card-corners", "true"],
+    ["C1", "radius-28", "data-choice-keep-card-corners", "true"],
+    ["C5", "fields-12-dropdowns-16-rows-12", "data-choice-keep-select-corners", "true"],
+    ["C5", "fields-12-dropdowns-22-rows-16", "data-choice-keep-select-corners", "true"],
+    ["C11", "square", "data-choice-keep-checkbox-corners", "true"],
+    ["C12", "radius-24", "data-choice-keep-modal-corners", "true"],
+  ]);
+});
+
+it.each([["height-44", "44px"], ["fields-44-buttons-40", "40px"]])(
+  "states the pill height exception in C4 %s and keeps the existing settings",
+  (id, buttonHeight) => {
+    const candidate = MOBILE_CHOICE_ROWS.find(({ id }) => id === "C4")!.facets[0].candidates
+      .find((choice) => choice.id === id)!;
+    expect(candidate.label).toContain("필 형태 입력은 46px을 유지합니다.");
+    expect(candidate.values).toEqual({
+      "--choice-button-height": buttonHeight,
+      "--choice-select-trigger-height": "44px",
+      "--choice-field-height": "44px",
+    });
+  },
+);

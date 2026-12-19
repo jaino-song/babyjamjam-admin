@@ -66,6 +66,7 @@ export const catalogChoiceCopy = {
   wholePage: "이 선택은 아래 컴포넌트 목록을 포함한 페이지 전체에 적용됩니다.",
   portalToday: "이 셀에서 연 드롭다운에는 셀의 선택이 적용되지 않습니다. 페이지 전체 선택이 없으면 현재 디자인으로 표시됩니다.",
   drawn: "카탈로그에서 그린 미리보기",
+  errorBorderDrawn: "제목 있는 텍스트 영역과 제목 있는 선택 상자의 테두리는 카탈로그에서 그렸습니다.",
   toasterLook: "토스트 모양",
   rows: {
     C1: "카드 모서리",

@@ -1,3 +1,4 @@
+import { catalogChoiceCopy as copy } from "../../catalog-sample-content";
 import { CHOICE_SETTINGS } from "../../choice-settings";
 import { DESKTOP_CHOICE_ROWS } from "../choice-candidates";
 import { smallTextMinimumValues } from "../small-text-minimum";
@@ -28,6 +29,7 @@ const attributes: Record<string, readonly string[]> = {
   "data-choice-touch-text": ["16"],
   "data-choice-disabled-fill": ["gray"],
   "data-choice-error-fill": ["light"],
+  "data-choice-error-border": ["burgundy"],
   "data-choice-ring": ["navy", "primary", "light-blue"],
   "data-choice-field-focus": ["glow-10", "glow-25", "ring"],
   "data-choice-field-font": ["inherit"],
@@ -102,4 +104,17 @@ it.each(["--ring", "--v3-text-muted"])("redeclares settings derived from %s", (n
       expect(values[derived]).toBe(today);
     }
   }
+});
+
+it("identifies the two candidates with catalog-drawn borders on titled error fields", () => {
+  const marked = DESKTOP_CHOICE_ROWS.flatMap(({ id: row, facets }) => facets.flatMap(({ candidates }) =>
+    candidates.filter(({ attributes }) => attributes?.["data-choice-error-border"] !== undefined)
+      .map(({ id, attributes, label }) => {
+        const parts = label.split(" · ");
+        expect(attributes?.["data-choice-error-border"]).toBe("burgundy");
+        expect(parts).toContain("제목 있는 텍스트 영역과 제목 있는 선택 상자의 테두리는 카탈로그에서 그렸습니다.");
+        expect(parts.includes(copy.drawn)).toBe(id === "error-light");
+        return [row, id];
+      })));
+  expect(marked).toEqual([["C7", "error-border"], ["C7", "error-light"]]);
 });

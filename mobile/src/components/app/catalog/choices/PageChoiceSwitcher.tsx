@@ -7,6 +7,7 @@ import { catalogChoiceCopy as copy } from "../catalog-sample-content";
 import styles from "../catalog.module.css";
 import type { ChoiceRowId } from "../choice-settings";
 import type { ChoiceCandidate, ChoiceRowSpec } from "./choice-candidates";
+import "./page-choices.css";
 
 function removeChoice(root: HTMLElement, candidate: ChoiceCandidate) {
   for (const name of Object.keys(candidate.values)) root.style.removeProperty(name);

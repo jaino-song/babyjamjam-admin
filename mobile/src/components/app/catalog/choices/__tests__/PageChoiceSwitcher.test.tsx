@@ -100,3 +100,30 @@ it("restores the root after selecting today and after unmount while preserving u
   const remount = render(<PageChoiceSwitcher rows={rows} />);
   for (const { id } of rows) expect(option(remount.container, id, "today")).toHaveAttribute("aria-pressed", "true");
 });
+
+it("clears select focus corners independently of modal focus corners and clears both on unmount", () => {
+  const { container, unmount } = render(<PageChoiceSwitcher rows={rows} />);
+  const selectAttribute = "data-choice-keep-select-corners";
+  const modalAttribute = "data-choice-keep-modal-corners";
+  expect(root).not.toHaveAttribute(selectAttribute);
+  expect(root).not.toHaveAttribute(modalAttribute);
+
+  fireEvent.click(option(container, "C5", "fields-12-dropdowns-16-rows-12"));
+  expect(root).toHaveAttribute(selectAttribute, "true");
+  fireEvent.click(option(container, "C12", "radius-24"));
+  expect(root).toHaveAttribute(modalAttribute, "true");
+  fireEvent.click(option(container, "C5", "today"));
+  expect(root).not.toHaveAttribute(selectAttribute);
+  expect(root).toHaveAttribute(modalAttribute, "true");
+  const modal = rows.find(({ id }) => id === "C12")!.facets[0].candidates[1];
+  for (const [name, value] of Object.entries(modal.values)) {
+    expect(root.style.getPropertyValue(name)).toBe(value);
+  }
+
+  fireEvent.click(option(container, "C5", "fields-12-dropdowns-22-rows-16"));
+  expect(root).toHaveAttribute(selectAttribute, "true");
+  unmount();
+  expect(root).not.toHaveAttribute(selectAttribute);
+  expect(root).not.toHaveAttribute(modalAttribute);
+  for (const name of Object.keys(modal.values)) expect(root.style.getPropertyValue(name)).toBe("");
+});

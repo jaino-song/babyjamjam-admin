@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { catalogPretendard } from "../choices/catalog-fonts";
 import { MOBILE_CHOICE_ROWS } from "../choices/choice-candidates";
 import choices from "../choices/choices.module.css";
+import "../choices/page-choices.css";
 import { DemoChoiceBar } from "./DemoChoiceBar";
 import { demoContent } from "./demo-content";
 import { applyPick, resolveDemoPicks, type DemoPageId, type DemoPicks } from "./demo-picks";

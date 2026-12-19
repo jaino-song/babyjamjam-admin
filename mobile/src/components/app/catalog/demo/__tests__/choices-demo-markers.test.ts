@@ -34,8 +34,10 @@ function splitSelectors(list: string): string[] {
 }
 
 it("recovers the exact base stylesheet by removing the demo selectors and their separators", () => {
-  const original = css.replace(ruleSelectors, (list) =>
-    splitSelectors(list).filter((selector) => !selector.includes("data-demo-kind")).join(","));
+  const original = css
+    .replace(ruleSelectors, (list) =>
+      splitSelectors(list).filter((selector) => !selector.includes("data-demo-kind")).join(","))
+    .replace(/\n\.cell\[data-choice-keep-(?:card|checkbox)-corners="true"\][^{}]* \{[^{}]*\}\n/g, "");
   expect(createHash("sha256").update(original).digest("hex")).toBe(baseHash);
 });
 
@@ -64,4 +66,37 @@ it("adds one equivalent demo selector to each of the nine affected rules only", 
   }
   expect(changed).toBe(9);
   expect(css.match(/data-demo-kind/g)).toHaveLength(12);
+});
+
+it.each([
+  ["card", '[data-slot="quick-action-button"]', "--choice-quick-action-radius"],
+  ["checkbox", '[role="checkbox"]', "--choice-checkbox-radius"],
+])("preserves %s focus corners only within the selected cell or demo scope", (kind, selector, setting) => {
+  expect(css).toContain([
+    `.cell[data-choice-keep-${kind}-corners="true"] ${selector}:focus-visible {`,
+    `  border-radius: var(${setting});`,
+    "}",
+  ].join("\n"));
+});
+
+it("scopes portaled focus corners to C5 and C12 picks and preserves the joined select edges", () => {
+  const pageCss = readFileSync(join(process.cwd(), "src/components/app/catalog/choices/page-choices.css"), "utf8");
+  const select = 'html[data-choice-keep-select-corners="true"]';
+  const modal = 'html[data-choice-keep-modal-corners="true"]';
+  const trigger = "var(--choice-select-trigger-radius)";
+  const content = "var(--choice-select-content-radius)";
+  const rules = [...pageCss.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]+)\}/g)];
+  expect(rules.flatMap(([, list, declarations]) => splitSelectors(list).map((selector) => {
+    expect(selector.trim()).toMatch(/^html\[data-choice-/);
+    expect(declarations.trim()).toMatch(/^border-radius: [^;!]+;$/);
+    return [selector.trim(), declarations.trim()];
+  }))).toEqual([
+    [`${select} [data-slot="select-trigger"]:not([data-state="open"]):focus-visible`, `border-radius: ${trigger};`],
+    [`${select} [data-slot="select-trigger"][data-state="open"]:focus-visible`, `border-radius: ${trigger} ${trigger} 0 0;`],
+    [`${select} [data-slot="select-content"]:not([data-side="top"], [data-side="bottom"]):focus-visible`, `border-radius: ${content};`],
+    [`${select} [data-slot="select-content"][data-side="top"]:focus-visible`, `border-radius: ${content} ${content} 0 0;`],
+    [`${select} [data-slot="select-content"][data-side="bottom"]:focus-visible`, `border-radius: 0 0 ${content} ${content};`],
+    [`${select} [data-slot="select-item"]:focus-visible`, "border-radius: var(--choice-select-item-radius);"],
+    [`${modal} [role="dialog"][class~="rounded-(--choice-modal-radius)"]:focus-visible`, "border-radius: var(--choice-modal-radius);"],
+  ]);
 });

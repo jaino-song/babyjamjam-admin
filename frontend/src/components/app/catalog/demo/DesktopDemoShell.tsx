@@ -38,7 +38,7 @@ export function DesktopDemoShell({ children }: { children: ReactNode }) {
   }, [applied]);
 
   return (
-    <div data-component={component} data-source-component="DesktopDemoShell" className="h-full min-h-0 overflow-y-auto">
+    <div data-component={component} data-source-component="DesktopDemoShell" className="relative h-full min-h-0 overflow-y-auto">
       <div className={styles["demo-layout"]} data-slot="demo-layout">
         <nav
           aria-label={demoContent.navigation.label}

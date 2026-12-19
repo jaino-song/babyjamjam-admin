@@ -34,8 +34,14 @@ function splitSelectors(list: string): string[] {
 }
 
 it("recovers the exact base stylesheet by removing the demo selectors and their separators", () => {
-  const original = css.replace(ruleSelectors, (list) =>
-    splitSelectors(list).filter((selector) => !selector.includes("data-demo-kind")).join(","));
+  let original = css
+    .replace(ruleSelectors, (list) =>
+      splitSelectors(list).filter((selector) => !selector.includes("data-demo-kind")).join(","))
+    .replace(/\n\.cell\[data-choice-error-border="burgundy"\][^{}]* \{[^{}]*\}\n/g, "");
+  for (const height of [12, 14, 16]) {
+    const scaled = `calc(${height}px * var(--glint-ui-text-scale, 1))`;
+    original = original.replace(`max(${scaled}, var(--catalog-badge-line-height-floor, 0px))`, scaled);
+  }
   expect(createHash("sha256").update(original).digest("hex")).toBe(baseHash);
 });
 
@@ -63,4 +69,24 @@ it("adds one equivalent demo selector to each of the eleven affected rules only"
   }
   expect(changed).toBe(11);
   expect(css.match(/\.cell[^{}]*data-demo-kind/g)).toHaveLength(11);
+});
+
+it("draws the burgundy borders only for the two error molecules outside keyboard focus", () => {
+  const scope = '.cell[data-choice-error-border="burgundy"]';
+  expect(css).toContain([
+    `${scope} [data-catalog-sample^="input/ui-title-textarea-molecule/"][data-catalog-sample$="/error"] textarea:not(:focus-visible),`,
+    `${scope} [data-catalog-sample^="input/ui-title-select-molecule/"][data-catalog-sample$="/error"] [data-slot="select-trigger"]:not(:focus-visible) {`,
+    "  border-color: hsl(var(--v3-burgundy));",
+    "}",
+  ].join("\n"));
+});
+
+it.each([12, 14, 16])("floors the drawn %ipx line height for both catalog and demo badges", (height) => {
+  const scope = `.cell[data-choice-badge-line-height="${height}"]`;
+  expect(css).toContain([
+    `${scope} :is([data-catalog-sample^="badge/app-ui-status-badge/"], [data-catalog-sample^="badge/app-ui-tag-pill/"]) > [data-catalog-sample-body] > *,`,
+    `${scope} :is([data-demo-kind="status-badge"], [data-demo-kind="tag-pill"]) > * {`,
+    `  line-height: max(calc(${height}px * var(--glint-ui-text-scale, 1)), var(--catalog-badge-line-height-floor, 0px));`,
+    "}",
+  ].join("\n"));
 });

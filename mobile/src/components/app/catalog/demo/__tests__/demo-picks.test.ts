@@ -29,6 +29,7 @@ it("routes settings, drawn looks, fonts and toaster look to their intended desti
   expect(applied.rootValues["--choice-select-trigger-text-size"]).toBe("16px");
   expect(applied.rootAttributes).toEqual({});
   expect(applied.scopeAttributes).toEqual({
+    "data-choice-keep-card-corners": "true",
     "data-choice-card-surface": "fill",
     "data-choice-field-font": "inherit",
   });
@@ -46,7 +47,7 @@ const allOptions = rows.flatMap(({ id, facets }) => facets.flatMap(({ candidates
 it.each(allOptions)("resolves %s/%i/%s alone to the candidate's effective values", (row, index, id, candidate) => {
   const { rootValues, rootAttributes, scopeStyle, scopeAttributes, toasterLook } =
     resolveDemoPicks(rows, choose(row, index, id));
-  expect(rootAttributes).toEqual({});
+  expect(rootAttributes).toEqual(rows.find(({ id }) => id === row)?.scope === "page" ? candidate.attributes ?? {} : {});
   const expected: Record<string, string> = { ...candidate.values, ...candidate.attributes };
   for (const variable of ["--ring", "--v3-text-muted"]) {
     if (variable in candidate.values) {
@@ -141,4 +142,21 @@ it("uses the later row when two rows write the same value", () => {
   }));
   expect(resolveDemoPicks(syntheticRows, { "C2/0": "chosen", "C1/0": "chosen" }).rootValues)
     .toEqual({ "--choice-demo": "C2" });
+});
+
+it("puts select and modal markers on the root and card and checkbox markers on the demo scope", () => {
+  const applied = resolveDemoPicks(rows, {
+    ...choose("C1", 0, "radius-20"),
+    ...choose("C5", 0, "fields-12-dropdowns-16-rows-12"),
+    ...choose("C11", 0, "square"),
+    ...choose("C12", 0, "radius-24"),
+  });
+  expect(applied.rootAttributes).toEqual({
+    "data-choice-keep-select-corners": "true",
+    "data-choice-keep-modal-corners": "true",
+  });
+  expect(applied.scopeAttributes).toEqual({
+    "data-choice-keep-card-corners": "true",
+    "data-choice-keep-checkbox-corners": "true",
+  });
 });

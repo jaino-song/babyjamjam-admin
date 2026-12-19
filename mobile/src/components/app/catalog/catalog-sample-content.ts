@@ -74,6 +74,7 @@ export const catalogChoiceCopy = {
   wholePage: "이 선택은 아래 컴포넌트 목록을 포함한 페이지 전체에 적용됩니다.",
   portalToday: "이 셀에서 연 드롭다운에는 셀의 선택이 적용되지 않습니다. 페이지 전체 선택이 없으면 현재 디자인으로 표시됩니다.",
   drawn: "카탈로그에서 그린 미리보기",
+  focusCornersKept: "키보드 포커스에서도 이 모서리를 유지합니다(카탈로그에서 그린 미리보기). 지금 앱은 포커스된 요소의 모서리를 28px로 바꿉니다.",
   toasterLook: "토스트 모양",
   rows: {
     C1: "카드 모서리",
@@ -148,6 +149,7 @@ export const catalogChoiceCopy = {
   },
   iconUnchanged: "아이콘 버튼은 32px, 터치 영역은 44px입니다.",
   smallHeightsUnchanged: "작은 버튼은 36px, 작은 선택 상자는 32px입니다.",
+  pillHeightUnchanged: "필 형태 입력은 46px을 유지합니다.",
   fieldPillUnchanged: "필 형태 입력의 모서리는 50px을 유지합니다.",
   errorRingUnchanged: "오류 상태의 포커스 링은 현재와 같습니다.",
   bodyText: "본문과 입력 글꼴",
