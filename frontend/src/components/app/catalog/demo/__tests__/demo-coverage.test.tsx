@@ -92,8 +92,13 @@ it("places every drawn-look mark on the element its selector needs", () => {
     </>,
   );
 
+  const elementName = (element: Element) =>
+    element.getAttribute("data-component") || element.getAttribute("class") || element.localName;
+
   const markKinds = ["content-card", "status-badge", "tag-pill", "error-field"];
-  for (const mark of container.querySelectorAll("[data-demo-kind]")) {
+  const marks = container.querySelectorAll("[data-demo-kind]");
+  expect(marks.length).toBeGreaterThan(0);
+  for (const mark of marks) {
     const kind = mark.getAttribute("data-demo-kind");
     expect(markKinds).toContain(kind);
     // Error styles match descendants. A Radix Select adds a hidden native select beside its trigger.
@@ -102,7 +107,9 @@ it("places every drawn-look mark on the element its selector needs", () => {
     }
   }
 
-  const cardRoots = Array.from(container.querySelectorAll('[data-demo-kind="content-card"] > *'));
+  const cardMarkSelector = '[data-demo-kind="content-card"]';
+  const cardMarkChildren = Array.from(container.querySelectorAll(`${cardMarkSelector} > *`));
+  expect(cardMarkChildren.length).toBeGreaterThan(0);
   const expectedCards = {
     // Card and CardShell both emit source "Card", with distinct radius classes.
     Card: '[data-source-component="Card"][class*="var(--choice-card-radius)"]',
@@ -113,28 +120,34 @@ it("places every drawn-look mark on the element its selector needs", () => {
     // AppContentCard's default variant emits its own radius class on the root.
     AppContentCard: '[data-source-component="AppContentCard"][class*="var(--choice-content-card-radius)"]',
   };
+  const cardSelector = Object.values(expectedCards).join(", ");
+  const invalidCardMarkChildren = cardMarkChildren.filter((child) => !child.matches(cardSelector)).map(elementName);
+  expect(invalidCardMarkChildren).toEqual([]);
+
   expect(Object.entries(expectedCards)
-    .filter(([, selector]) => !cardRoots.some((root) => root.matches(selector)))
+    .filter(([, selector]) => !cardMarkChildren.some((child) => child.matches(selector)))
     .map(([name]) => name)).toEqual([]);
 
-  const excludedCards = [
-    '[data-source-component="AppContentCard"][class*="var(--choice-content-card-muted-radius)"]',
-    // FormCard also emits the outlined AppContentCard radius on its section root.
-    '[data-source-component="AppContentCard"][class*="var(--choice-content-card-outlined-radius)"]',
-    '[data-slot="stat-mini"]',
-    '[class*="var(--choice-quick-action-radius)"]',
-  ].join(", ");
-  expect(cardRoots.filter((root) => root.matches(excludedCards))
-    .map((root) => root.getAttribute("data-component") ?? root.getAttribute("class"))).toEqual([]);
+  const cards = Array.from(container.querySelectorAll(cardSelector));
+  expect(cards.length).toBeGreaterThan(0);
+  const unmarkedCards = cards.filter((card) => !card.parentElement?.matches(cardMarkSelector)).map(elementName);
+  expect(unmarkedCards).toEqual([]);
 
   for (const kind of ["status-badge", "tag-pill"]) {
     const markSelector = `[data-demo-kind="${kind}"]`;
     const rootSelector = `[data-slot="${kind}"]`;
-    expect(container.querySelectorAll(`${markSelector} > ${rootSelector}`).length).toBeGreaterThanOrEqual(2);
 
     // Both components use the setting-backed text size for sm/default and a fixed size for lg.
     const smallOrDefault = `${rootSelector}[class*="var(--choice-${kind}-text-size)"]`;
-    for (const badge of container.querySelectorAll(smallOrDefault)) {
+    const badges = container.querySelectorAll(smallOrDefault);
+    expect(badges.length).toBeGreaterThanOrEqual(2);
+
+    const badgeMarkChildren = Array.from(container.querySelectorAll(`${markSelector} > *`));
+    expect(badgeMarkChildren.length).toBeGreaterThanOrEqual(2);
+    const invalidBadgeMarkChildren = badgeMarkChildren.filter((child) => !child.matches(smallOrDefault)).map(elementName);
+    expect(invalidBadgeMarkChildren).toEqual([]);
+
+    for (const badge of badges) {
       expect(badge.parentElement).toHaveAttribute("data-demo-kind", kind);
     }
   }
@@ -144,7 +157,9 @@ it("places every drawn-look mark on the element its selector needs", () => {
   expect(invalidFields.length).toBeGreaterThanOrEqual(3);
   expect(invalidFields.filter((field) => !field.closest(errorMarkSelector))
     .map((field) => field.id)).toEqual([]);
-  for (const mark of container.querySelectorAll(errorMarkSelector)) {
+  const errorMarks = container.querySelectorAll(errorMarkSelector);
+  expect(errorMarks.length).toBeGreaterThan(0);
+  for (const mark of errorMarks) {
     expect(mark.querySelector('input, textarea, select, [data-slot="select-trigger"]')).toBeInTheDocument();
   }
 });
