@@ -1,6 +1,7 @@
 "use client";
 
 import type {
+    ServiceRecordScreen,
     ServiceRecordWizardProps,
     ServiceRecordWizardSlots,
 } from "@babyjamjam/service-record-ui";
@@ -8,7 +9,8 @@ import type {
 import { MobileServiceRecordScreen } from "./screen/MobileServiceRecordScreen";
 import type { ServiceRecordLinkInvalidReason } from "@/lib/service-records/page-helpers";
 
-export type MobileServiceRecordWizardProps = Omit<ServiceRecordWizardProps, "slots" | "hasServiceDateMismatch"> & {
+export type MobileServiceRecordWizardProps = Omit<ServiceRecordWizardProps, "slots" | "hasServiceDateMismatch" | "screen"> & {
+    screen: ServiceRecordScreen | "load-failed";
     slots?: Omit<ServiceRecordWizardSlots, "provider" | "signature" | "serviceDateChangeModal"> & {
         serviceDateSheet?: React.ReactNode;
         deleteModal?: React.ReactNode;
@@ -20,6 +22,8 @@ export type MobileServiceRecordWizardProps = Omit<ServiceRecordWizardProps, "slo
     phoneNotice?: string | null;
     /** Mobile-only: why the link is unusable; `not_found` shows the wrong-link copy instead of the expired one. */
     invalidReason?: ServiceRecordLinkInvalidReason | null;
+    onRetryLoad?: () => void;
+    loadFailedAfterWrite?: boolean;
 };
 
 // Rollback: render the package's `ServiceRecordWizard` here again, with the `provider` / `signature` slots (ProviderInfo / SignaturePad).

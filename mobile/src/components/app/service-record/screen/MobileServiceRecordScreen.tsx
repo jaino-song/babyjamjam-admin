@@ -8,6 +8,7 @@ import {
 } from "@babyjamjam/service-record-ui";
 
 import { ServiceRecordStepHeader } from "@/components/app/v3/ServiceRecordStepHeader";
+import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { DEFAULT_PROVIDER_NAME, ProviderInfo } from "@/components/service-record/provider-info";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/lib/i18n/translations";
@@ -19,6 +20,8 @@ import {
     DONE_TITLE,
     INVALID_COPY,
     INVALID_TITLE,
+    LOAD_FAILED_AFTER_WRITE_COPY,
+    LOAD_FAILED_COPY,
     LOADING_COPY,
     SCREEN_TITLE,
     WRONG_LINK_COPY,
@@ -126,6 +129,8 @@ export function MobileServiceRecordScreen({
     onDeleteSession,
     serviceDateError,
     invalidReason,
+    onRetryLoad,
+    loadFailedAfterWrite,
 }: MobileServiceRecordScreenProps) {
     const child = (suffix: string) => `${root}_${suffix}`;
     // The how-to guide opens by itself over a first-time service-info step (no saved header on the
@@ -147,7 +152,7 @@ export function MobileServiceRecordScreen({
     // Phone and header interaction state also lives at wizard level (SRW:523-528), so it survives history navigation.
     const phoneState = usePhoneFieldState(phone);
     const headerState = useHeaderFieldState(header);
-    const progress = getWizardProgress(screen, pageIdx);
+    const progress = getWizardProgress(screen === "load-failed" ? "invalid" : screen, pageIdx);
     const verified = screen === "service" || screen === "overview" || screen === "day" || screen === "done";
     const rank = context?.babyRank;
     const title = verified && context?.babyId && (context.babyCount ?? 0) > 1 && rank && rank > 0
@@ -193,6 +198,16 @@ export function MobileServiceRecordScreen({
                         </div>
                         <p className="text-base text-v3-text-muted">{invalidReason === "not_found" ? WRONG_LINK_COPY : INVALID_COPY}</p>
                     </div>
+                </StatusBody>
+            )}
+
+            {screen === "load-failed" && (
+                <StatusBody data-component={child("body")}>
+                    <QueryErrorState
+                        dataComponent={child("body_load-failed")}
+                        description={loadFailedAfterWrite ? LOAD_FAILED_AFTER_WRITE_COPY : LOAD_FAILED_COPY}
+                        onRetry={() => onRetryLoad?.()}
+                    />
                 </StatusBody>
             )}
 

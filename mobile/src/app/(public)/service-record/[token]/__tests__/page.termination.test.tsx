@@ -1,10 +1,12 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import * as Sentry from "@sentry/nextjs";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { MobileServiceRecordWizardProps } from "@/components/app/service-record/ServiceRecordWizard";
 import { INVALID_COPY } from "@/components/app/service-record/screen/ids";
 import { useTokenBusinessDayCalendar } from "@/hooks/useTokenBusinessDayCalendar";
 import { KR_BUILTIN_CALENDAR } from "@/lib/date/business-days";
 import ServiceRecordPage from "../page";
 
+jest.mock("@sentry/nextjs", () => ({ withScope: jest.fn(), captureException: jest.fn() }));
 jest.mock("next/navigation", () => ({ useParams: () => ({ token: "test-token" }) }));
 jest.mock("@/hooks/useTokenBusinessDayCalendar");
 jest.mock("@/components/app/service-record/ServiceRecordWizard", () => ({
@@ -51,17 +53,18 @@ const BANNER = "서비스가 중단되었어요. 오늘 23:59까지 12월 10일�
 const AUTH_NOTICE = "안전을 위해 휴대폰 번호를 다시 확인해 주세요.";
 const MISMATCH = "휴대폰 번호가 일치하지 않아요";
 const originalFetch = global.fetch;
+const withScope = jest.mocked(Sentry.withScope);
 
 function jsonResponse(data: unknown, status = 200): Response {
     return { ok: status >= 200 && status < 300, status, json: async () => data } as Response;
 }
 
-function installFetch(routes: Record<string, () => Response | Promise<Response>> = {}, context = jsonResponse(CONTEXT)) {
+function installFetch(routes: Record<string, (init?: RequestInit) => Response | Promise<Response>> = {}, context = jsonResponse(CONTEXT)) {
     const link = jest.fn(() => jsonResponse({ valid: true }));
-    const responses = { "/link": link, "/context": () => context, ...routes };
-    const fetch = jest.fn<ReturnType<typeof global.fetch>, Parameters<typeof global.fetch>>(async (input) => {
+    const responses: typeof routes = { "/link": link, "/context": () => context, ...routes };
+    const fetch = jest.fn<ReturnType<typeof global.fetch>, Parameters<typeof global.fetch>>(async (input, init) => {
         const route = Object.entries(responses).find(([suffix]) => String(input).endsWith(suffix))?.[1];
-        return route ? route() : jsonResponse({}, 404);
+        return route ? route(init) : jsonResponse({}, 404);
     });
     global.fetch = fetch;
     return fetch;
@@ -75,6 +78,31 @@ function deferredResponse() {
     let resolve: (response: Response) => void = () => undefined;
     const response = new Promise<Response>((done) => { resolve = done; });
     return { response, resolve };
+}
+
+/** Never answers; rejects only when the page aborts the request. */
+function hungRequest(init?: RequestInit) {
+    return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+    });
+}
+
+/** Answers with headers at once; the body rejects with a plain AbortError when the page aborts, as some browsers do. */
+function hungBody(init?: RequestInit) {
+    const json = () => hungRequest(init).catch(() => { throw new DOMException("Aborted", "AbortError"); });
+    return { ...jsonResponse({}), json } as Response;
+}
+
+const HUNG_READS = [["before the headers", hungRequest], ["during the body", hungBody]] as const;
+
+function expectOneTimeoutReport(operation: string) {
+    expect(withScope).toHaveBeenCalledTimes(1);
+    const scope = { setLevel: jest.fn(), setTag: jest.fn(), setContext: jest.fn(), setFingerprint: jest.fn() };
+    const report: unknown = withScope.mock.calls[0]?.[0];
+    if (typeof report !== "function") throw new Error("No scope callback");
+    report(scope);
+    expect(scope.setTag).toHaveBeenCalledWith("operation", operation);
+    expect(scope.setTag).toHaveBeenCalledWith("error_kind", "timeout");
 }
 
 function expectStep(step: string) {
@@ -112,6 +140,7 @@ function click(name: string) {
 
 beforeEach(() => {
     jest.useFakeTimers({ now: PRESS_TIME });
+    withScope.mockReset();
     window.sessionStorage.clear();
     window.history.replaceState(null, "", "/service-record/test-token");
     jest.mocked(useTokenBusinessDayCalendar).mockReturnValue({ calendar: KR_BUILTIN_CALENDAR, ready: true, error: null, retry: jest.fn() });
@@ -811,4 +840,115 @@ it.each(["write", "context"] as const)("ignores a late %s success after the link
     await act(async () => { pending.resolve(jsonResponse(CONTEXT)); });
     expectUnavailable();
     expect(context).toHaveBeenCalledTimes(pendingCall === "write" ? 1 : 2);
+});
+
+it.each(["save header", "submit", "delete"] as const)("shows no error dialog when a pending %s fails after the link closes", async (write) => {
+    let fail: (error: Error) => void = () => undefined;
+    const pending = () => new Promise<Response>((_resolve, reject) => { fail = reject; });
+    const initial = write === "save header"
+        ? { ...CONTEXT, header: null }
+        : { ...CONTEXT, totalSessions: 2, sessions: write === "delete" ? [LOCKED_DAY] : [] };
+    const fetch = installFetch({
+        "/link": linkResponses(() => jsonResponse({ valid: false })),
+        "/header": pending,
+        "/sessions/1/submit": pending,
+        "/sessions/1": pending,
+    }, jsonResponse(initial));
+    await renderPage(write === "save header" ? "service" : "overview");
+    if (write === "save header") await click("save header");
+    else {
+        await click("open day");
+        await click(write === "delete" ? "open delete modal" : "open submit modal");
+        await click(write === "delete" ? "삭제" : "확인");
+    }
+    expect(fetch.mock.calls.filter(([, init]) => init?.method)).toHaveLength(1);
+    await advance(UNTIL_CUTOFF);
+    expectUnavailable();
+
+    await act(async () => { fail(new TypeError("Failed to fetch")); });
+    expectUnavailable();
+    expect(screen.queryByText("요청을 완료하지 못했습니다.")).toBeNull();
+});
+
+it.each([
+    ["closed", 401, "invalid"],
+    ["still open", 200, "overview"],
+] as const)("rechecks after KST midnight when a post-submit reload spans it and the link is %s", async (_state, status, step) => {
+    jest.setSystemTime(TWO_MINUTES_TO_MIDNIGHT_KST);
+    const reload = deferredResponse();
+    const link = linkResponses(() => jsonResponse({ valid: false }));
+    const context = jest.fn((): Response | Promise<Response> => jsonResponse(OPEN_CONTEXT, status))
+        .mockReturnValueOnce(jsonResponse(OPEN_CONTEXT)).mockReturnValueOnce(reload.response);
+    installFetch({ "/link": link, "/context": context, "/sessions/1/submit": () => jsonResponse({}) });
+    await renderPage();
+    await click("open day");
+    await advance(UNTIL_MIDNIGHT_REFRESH - 1000);
+    await click("open submit modal");
+    await click("확인");
+    expect(context).toHaveBeenCalledTimes(2);
+
+    await advance(1000);
+    await advance(3000);
+    expect(context).toHaveBeenCalledTimes(2);
+    await act(async () => { reload.resolve(jsonResponse({ ...OPEN_CONTEXT })); });
+    await advance(1000);
+    expect(context).toHaveBeenCalledTimes(3);
+    expectStep(step);
+
+    // One owed check, not a repeating one.
+    await advance(60_000);
+    expect(context).toHaveBeenCalledTimes(3);
+});
+
+it.each(HUNG_READS)("stops waiting for a link re-check that hangs %s after a refused post-submit reload", async (_when, hang) => {
+    const context = jest.fn(() => jsonResponse({}, 401)).mockReturnValueOnce(jsonResponse(OPEN_CONTEXT));
+    const hungLink = jest.fn((init?: RequestInit): Response | Promise<Response> => hang(init))
+        .mockReturnValueOnce(jsonResponse({ valid: true }));
+    installFetch({ "/link": hungLink, "/context": context, "/sessions/1/submit": () => jsonResponse({}) });
+    await renderPage();
+    await click("open day");
+    await click("open submit modal");
+    await click("확인");
+    expect(screen.getByTestId("busy")).toHaveTextContent("true");
+
+    await advance(19_999);
+    expectStep("day");
+    await advance(1);
+    expectStep("phone");
+    expect(screen.getByTestId("busy")).toHaveTextContent("false");
+    expectOneTimeoutReport("public-link");
+});
+
+it("does not report a link re-check whose body times out after the page unmounts", async () => {
+    const context = jest.fn(() => jsonResponse({}, 401)).mockReturnValueOnce(jsonResponse(OPEN_CONTEXT));
+    const hungLink = jest.fn((init?: RequestInit): Response | Promise<Response> => hungBody(init))
+        .mockReturnValueOnce(jsonResponse({ valid: true }));
+    installFetch({ "/link": hungLink, "/context": context, "/sessions/1/submit": () => jsonResponse({}) });
+    await renderPage();
+    await click("open day");
+    await click("open submit modal");
+    await click("확인");
+    expect(hungLink).toHaveBeenCalledTimes(2);
+
+    cleanup();
+    await advance(20_000);
+    expect(withScope).not.toHaveBeenCalled();
+});
+
+it.each(HUNG_READS)("lets later refreshes run after a background refresh that hangs %s times out", async (_when, hang) => {
+    const context = jest.fn((init?: RequestInit): Response | Promise<Response> => hang(init))
+        .mockReturnValueOnce(jsonResponse(OPEN_CONTEXT));
+    installFetch({ "/context": context });
+    await renderPage();
+    await triggerRefresh();
+    await advance(19_999);
+    await triggerRefresh();
+    expect(context).toHaveBeenCalledTimes(2);
+
+    await advance(1);
+    expectOneTimeoutReport("context");
+    context.mockReturnValue(jsonResponse(CONTEXT));
+    await triggerRefresh();
+    expect(context).toHaveBeenCalledTimes(3);
+    expect(screen.getByText(BANNER)).toBeInTheDocument();
 });

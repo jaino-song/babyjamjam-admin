@@ -103,6 +103,30 @@ describe("MobileServiceRecordScreen", () => {
             render(<MobileServiceRecordScreen {...makeProps({ screen: "invalid", context: null })} />);
             expect(q("body_invalid-center_title")).toHaveTextContent("링크를 사용할 수 없습니다");
             expect(screen.getByText("만료되었거나 더 이상 유효하지 않은 링크입니다. 지점에 문의해 주세요.")).toBeInTheDocument();
+            expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        });
+
+        it("renders the load failure with a retry action and the same header as invalid", () => {
+            const onRetryLoad = jest.fn();
+            const { rerender } = render(<MobileServiceRecordScreen {...makeProps({ screen: "invalid" })} />);
+            const invalidHeader = q("top-bar")?.outerHTML;
+            rerender(<MobileServiceRecordScreen {...makeProps({ screen: "load-failed", onRetryLoad })} />);
+
+            const alert = screen.getByRole("alert");
+            expect(alert).toBe(q("body_load-failed"));
+            expect(within(alert).getByText("불러오지 못했습니다")).toBeInTheDocument();
+            expect(within(alert).getByText("잠시 후 다시 시도해 주세요.")).toBeInTheDocument();
+            expect(screen.queryByText("링크를 사용할 수 없습니다")).not.toBeInTheDocument();
+            expect(q("top-bar")?.outerHTML).toBe(invalidHeader);
+            fireEvent.click(within(alert).getByRole("button", { name: "다시 시도" }));
+            expect(onRetryLoad).toHaveBeenCalledTimes(1);
+        });
+
+        it("tells the caregiver the write went through if only the reload failed", () => {
+            render(<MobileServiceRecordScreen {...makeProps({ screen: "load-failed", loadFailedAfterWrite: true })} />);
+            const alert = within(screen.getByRole("alert"));
+            expect(alert.getByText("요청은 처리됐어요. 잠시 후 다시 시도해 주세요.")).toBeInTheDocument();
+            expect(alert.queryByText("잠시 후 다시 시도해 주세요.")).not.toBeInTheDocument();
         });
 
         it("shows the wrong-link copy when the link matches no record", () => {
