@@ -45,6 +45,7 @@ const MOM_APPROVAL_APPROVED = "approved";
 const AUTH_LOST_PHONE_NOTICE = "안전을 위해 휴대폰 번호를 다시 확인해 주세요.";
 const LINK_RECHECK_DELAY_MS = 60_000;
 const CONTEXT_REFRESH_INTERVAL_MS = 5 * 60_000;
+const MIDNIGHT_RECHECK_DELAY_MS = 1000;
 const KST_OFFSET_MS = 9 * 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const MAX_WINDOW_TIMER_MS = 24 * 60 * 60 * 1000 - 1;
@@ -206,6 +207,23 @@ function getServiceRecordRequestContext(path: string, method: string) {
         method,
         path: `/api/service-record/[Filtered]${path}`,
     };
+}
+
+/** Limits one read that has no retries, including its body, to the same time as a retried attempt. */
+async function readOnce<T>(
+    read: (init: RequestInit, getTimeoutReason: GetTimeoutReason) => Promise<T>,
+): Promise<T> {
+    const controller = new AbortController();
+    let timeoutReason: DOMException | undefined;
+    const timer = setTimeout(() => {
+        timeoutReason = new DOMException("The operation timed out.", "TimeoutError");
+        controller.abort(timeoutReason);
+    }, READ_ATTEMPT_TIMEOUT_MS);
+    try {
+        return await read({ signal: controller.signal }, () => timeoutReason);
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 async function readWithRetry<T>(
@@ -418,9 +436,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const recheckLinkUnavailable = useCallback(() => {
         async function checkLink() {
             try {
-                const response = await api("/link", {}, false);
-                if (!response.ok) return false;
-                const data: unknown = await response.json();
+                const data = await readOnce<unknown>(async (init, getTimeoutReason) => {
+                    const response = await api("/link", init, false, getTimeoutReason);
+                    return response.ok ? response.json() : null;
+                });
                 return data !== null && typeof data === "object" && "valid" in data && data.valid === false;
             } catch {
                 return false;
@@ -524,6 +543,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
 
         let active = true;
         let midnightTimer: number;
+        let midnightRecheckTimer: number;
         let midnightRefreshPending = false;
 
         async function fetchContext() {
@@ -531,14 +551,16 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             // A normal context load takes precedence, including while a link re-check is pending.
             const isCurrent = () => active && !closed.current && generation === contextGeneration.current;
             try {
-                const response = await api("/context");
+                const { status, data } = await readOnce(async (init, getTimeoutReason) => {
+                    const response = await api("/context", init, true, getTimeoutReason);
+                    const body: TokenServiceRecordContext | null = response.ok && isCurrent() ? await response.json() : null;
+                    return { status: response.status, data: body };
+                });
                 if (!isCurrent()) return;
-                if (response.status === 401 || response.status === 403) {
+                if (status === 401 || status === 403) {
                     await redirectAfterAuthLoss("replace", null, isCurrent);
                     if (isCurrent()) active = false;
-                } else if (response.ok) {
-                    const data: TokenServiceRecordContext = await response.json();
-                    if (!isCurrent()) return;
+                } else {
                     const termination = data?.termination;
                     if (termination) {
                         active = false;
@@ -571,6 +593,12 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 if (!midnightRefreshPending) return;
                 midnightRefreshPending = false;
             }
+            if (contextIsStale.current) {
+                // The reload's answer can predate midnight, so keep this check until it commits.
+                window.clearTimeout(midnightRecheckTimer);
+                midnightRecheckTimer = window.setTimeout(() => { void refreshAtMidnight(); }, MIDNIGHT_RECHECK_DELAY_MS);
+                return;
+            }
             refreshOnReturn();
         }
 
@@ -593,6 +621,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             midnightRefreshPending = false;
             window.clearInterval(timer);
             window.clearTimeout(midnightTimer);
+            window.clearTimeout(midnightRecheckTimer);
             document.removeEventListener("visibilitychange", refreshWhenVisible);
             window.removeEventListener("focus", refreshOnReturn);
         };
