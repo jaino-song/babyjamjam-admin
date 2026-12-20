@@ -29,8 +29,15 @@ import {
     type ServiceRecordLinkInvalidReason,
 } from "@/lib/service-records/page-helpers";
 import {
+    getReadRetryDelay,
+    isTransientReadStatus,
+    MAX_READ_RETRIES,
+    READ_ATTEMPT_TIMEOUT_MS,
+} from "@/lib/service-records/transient-read";
+import {
     captureServiceRecordError,
     captureServiceRecordResponseError,
+    captureServiceRecordUnreadableBody,
     getServiceRecordOperation,
 } from "@/lib/observability/capture-service-record-error";
 
@@ -38,6 +45,7 @@ const MOM_APPROVAL_APPROVED = "approved";
 const AUTH_LOST_PHONE_NOTICE = "안전을 위해 휴대폰 번호를 다시 확인해 주세요.";
 const LINK_RECHECK_DELAY_MS = 60_000;
 const CONTEXT_REFRESH_INTERVAL_MS = 5 * 60_000;
+const MIDNIGHT_RECHECK_DELAY_MS = 1000;
 const KST_OFFSET_MS = 9 * 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const MAX_WINDOW_TIMER_MS = 24 * 60 * 60 * 1000 - 1;
@@ -163,8 +171,123 @@ function isRecordFinalizedStatus(recordStatus?: string | null): boolean {
  */
 type TokenServiceRecordContext = ServiceRecordContext & { serviceDays?: ServiceDayPolicy };
 
-type Screen = "loading" | "invalid" | "phone" | "service" | "overview" | "day" | "done";
+type Screen = "loading" | "invalid" | "load-failed" | "phone" | "service" | "overview" | "day" | "done";
 type HistoryMode = "none" | "push" | "replace";
+
+type ReadRun = { isCurrent: () => boolean; wait: (ms: number) => Promise<void> };
+type ReadControl = { generation: number; cancelWait?: () => void };
+type GetTimeoutReason = () => DOMException | undefined;
+type FailedLoad = { historyMode: HistoryMode; afterWrite: boolean };
+type ReadResult<T> =
+    | { kind: "ok"; data: T }
+    | { kind: "definitive"; status: number; data: T | null }
+    | { kind: "exhausted" }
+    | { kind: "stopped" };
+
+function beginRead(control: ReadControl, isAlive: () => boolean): ReadRun {
+    const generation = ++control.generation;
+    control.cancelWait?.();
+    return {
+        isCurrent: () => isAlive() && generation === control.generation,
+        wait: (ms) => new Promise<void>((resolve) => {
+            const finish = () => {
+                clearTimeout(timer);
+                control.cancelWait = undefined;
+                resolve();
+            };
+            const timer = setTimeout(finish, ms);
+            control.cancelWait = finish;
+        }),
+    };
+}
+
+function getServiceRecordRequestContext(path: string, method: string) {
+    return {
+        operation: getServiceRecordOperation(path, method),
+        method,
+        path: `/api/service-record/[Filtered]${path}`,
+    };
+}
+
+/** Limits one read that has no retries, including its body, to the same time as a retried attempt. */
+async function readOnce<T>(
+    path: string,
+    request: (path: string, init: RequestInit, getTimeoutReason: GetTimeoutReason) => Promise<Response>,
+    isCurrent: () => boolean,
+): Promise<{ status: number; data: T | null }> {
+    const controller = new AbortController();
+    let timeoutReason: DOMException | undefined;
+    const timer = setTimeout(() => {
+        timeoutReason = new DOMException("The operation timed out.", "TimeoutError");
+        controller.abort(timeoutReason);
+    }, READ_ATTEMPT_TIMEOUT_MS);
+    try {
+        const response = await request(path, { signal: controller.signal }, () => timeoutReason);
+        const { status } = response;
+        if (!response.ok || !isCurrent()) return { status, data: null };
+        try {
+            const data: T = await response.json();
+            return { status, data };
+        } catch (error) {
+            // The request wrapper reports a timeout before the headers, but not one during the body.
+            if (timeoutReason && isCurrent()) {
+                captureServiceRecordError(timeoutReason, getServiceRecordRequestContext(path, "GET"));
+            }
+            throw error;
+        }
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+async function readWithRetry<T>(
+    path: string,
+    request: (path: string, init: RequestInit, getTimeoutReason: GetTimeoutReason) => Promise<Response>,
+    run: ReadRun,
+): Promise<ReadResult<T>> {
+    for (let retry = 0; run.isCurrent(); retry++) {
+        const controller = new AbortController();
+        // Older engines abort without exposing the reason on the signal.
+        let timeoutReason: DOMException | undefined;
+        const timer = setTimeout(() => {
+            if (run.isCurrent()) {
+                timeoutReason = new DOMException("The operation timed out.", "TimeoutError");
+                controller.abort(timeoutReason);
+            }
+        }, READ_ATTEMPT_TIMEOUT_MS);
+        try {
+            const response = await request(path, { signal: controller.signal }, () => timeoutReason);
+            if (!run.isCurrent()) break;
+            if (!isTransientReadStatus(response.status)) {
+                if (!response.ok) {
+                    const data: T | null = path === "/link" ? await response.json().catch(() => null) : null;
+                    return { kind: "definitive", status: response.status, data };
+                }
+                try {
+                    const data: T = await response.json();
+                    return run.isCurrent() ? { kind: "ok", data } : { kind: "stopped" };
+                } catch {
+                    if (run.isCurrent()) {
+                        const requestContext = getServiceRecordRequestContext(path, "GET");
+                        if (controller.signal.aborted) {
+                            captureServiceRecordError(timeoutReason, requestContext);
+                        } else {
+                            captureServiceRecordUnreadableBody(response, requestContext);
+                        }
+                    }
+                }
+            }
+        } catch {
+            // The request wrapper already reports rejected fetches.
+        } finally {
+            clearTimeout(timer);
+        }
+        if (!run.isCurrent()) break;
+        if (retry === MAX_READ_RETRIES) return { kind: "exhausted" };
+        await run.wait(getReadRetryDelay(retry));
+    }
+    return { kind: "stopped" };
+}
 
 interface WizardHistoryTarget {
     screen: "phone" | "service" | "overview" | "day" | "done";
@@ -227,15 +350,24 @@ function readWizardHistory(): WizardHistoryTarget | null {
 
 export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; token: string }) {
     const mounted = useRef(false);
+    const readControl = useRef<ReadControl>({ generation: 0 });
+    const contextIsStale = useRef(false);
+    const openLink = useRef<((mode: HistoryMode, afterWrite?: boolean) => Promise<void>) | null>(null);
+    const failedLoadMode = useRef<HistoryMode>("replace");
     const closed = useRef(false);
     const pendingLinkRecheck = useRef<Promise<boolean> | null>(null);
     const contextGeneration = useRef(0);
     const refreshingContext = useRef<Promise<void> | null>(null);
     useLayoutEffect(() => {
+        const control = readControl.current;
         mounted.current = true;
-        return () => { mounted.current = false; };
+        return () => {
+            mounted.current = false;
+            control.cancelWait?.();
+        };
     }, []);
     const [invalidReason, setInvalidReason] = useState<ServiceRecordLinkInvalidReason | null>(null);
+    const [loadFailedAfterWrite, setLoadFailedAfterWrite] = useState(false);
 
     // A pasted link with trailing junk resolves to the clean token: show the clean URL so a reload or share uses it.
     useEffect(() => {
@@ -264,10 +396,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const [serviceDateError, setServiceDateError] = useState<string | null>(null);
     const navigateTo = useCallback((
         nextScreen: Screen,
-        options: { mode?: HistoryMode; day?: number; pageIdx?: number } = {},
+        options: { mode?: HistoryMode; day?: number; pageIdx?: number; failedLoad?: FailedLoad } = {},
     ) => {
         if (!mounted.current || (closed.current && nextScreen !== "invalid")) return;
         setScreen(nextScreen);
+        if (options.failedLoad) {
+            failedLoadMode.current = options.failedLoad.historyMode;
+        }
+        setLoadFailedAfterWrite(options.failedLoad?.afterWrite ?? false);
         // The submit dialog describes the day that was open when it was raised; any navigation retires it.
         setSubmitModalOpen(false);
         setDateSheetOpen(false);
@@ -285,10 +421,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             path: string,
             init: RequestInit = {},
             includeJsonHeaders = true,
+            getTimeoutReason?: GetTimeoutReason,
         ) => {
-            const method = init.method ?? "GET";
-            const monitoredPath = `/api/service-record/[Filtered]${path}`;
-            const operation = getServiceRecordOperation(path, method);
+            const requestContext = getServiceRecordRequestContext(path, init.method ?? "GET");
 
             try {
                 const url = `/api/service-record/${token}${path}`;
@@ -300,20 +435,12 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                             ...(init.headers ?? {}),
                         },
                     })
-                    : await fetch(url);
+                    : await (init.signal ? fetch(url, { signal: init.signal }) : fetch(url));
 
-                captureServiceRecordResponseError(response, {
-                    operation,
-                    method,
-                    path: monitoredPath,
-                });
+                captureServiceRecordResponseError(response, requestContext);
                 return response;
             } catch (error) {
-                captureServiceRecordError(error, {
-                    operation,
-                    method,
-                    path: monitoredPath,
-                });
+                captureServiceRecordError(getTimeoutReason?.() ?? error, requestContext);
                 throw error;
             }
         },
@@ -323,9 +450,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const recheckLinkUnavailable = useCallback(() => {
         async function checkLink() {
             try {
-                const response = await api("/link", {}, false);
-                if (!response.ok) return false;
-                const data: unknown = await response.json();
+                const { data } = await readOnce<unknown>(
+                    "/link", (path, init, getTimeoutReason) => api(path, init, false, getTimeoutReason),
+                    () => mounted.current && !closed.current,
+                );
                 return data !== null && typeof data === "object" && "valid" in data && data.valid === false;
             } catch {
                 return false;
@@ -429,6 +557,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
 
         let active = true;
         let midnightTimer: number;
+        let midnightRecheckTimer: number;
         let midnightRefreshPending = false;
 
         async function fetchContext() {
@@ -436,14 +565,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             // A normal context load takes precedence, including while a link re-check is pending.
             const isCurrent = () => active && !closed.current && generation === contextGeneration.current;
             try {
-                const response = await api("/context");
+                const { status, data } = await readOnce<TokenServiceRecordContext>(
+                    "/context", (path, init, getTimeoutReason) => api(path, init, true, getTimeoutReason), isCurrent,
+                );
                 if (!isCurrent()) return;
-                if (response.status === 401 || response.status === 403) {
+                if (status === 401 || status === 403) {
                     await redirectAfterAuthLoss("replace", null, isCurrent);
                     if (isCurrent()) active = false;
-                } else if (response.ok) {
-                    const data: TokenServiceRecordContext = await response.json();
-                    if (!isCurrent()) return;
+                } else {
                     const termination = data?.termination;
                     if (termination) {
                         active = false;
@@ -456,7 +585,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         }
 
         function refreshOnReturn() {
-            if (!active || closed.current || refreshingContext.current) return;
+            // A reload after a write owns the stale context until its fresh copy commits.
+            if (!active || closed.current || contextIsStale.current || refreshingContext.current) return;
             refreshingContext.current = fetchContext().finally(() => {
                 refreshingContext.current = null;
             });
@@ -474,6 +604,12 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 await refreshingContext.current;
                 if (!midnightRefreshPending) return;
                 midnightRefreshPending = false;
+            }
+            if (contextIsStale.current) {
+                // The reload's answer can predate midnight, so keep this check until it commits.
+                window.clearTimeout(midnightRecheckTimer);
+                midnightRecheckTimer = window.setTimeout(() => { void refreshAtMidnight(); }, MIDNIGHT_RECHECK_DELAY_MS);
+                return;
             }
             refreshOnReturn();
         }
@@ -497,6 +633,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             midnightRefreshPending = false;
             window.clearInterval(timer);
             window.clearTimeout(midnightTimer);
+            window.clearTimeout(midnightRecheckTimer);
             document.removeEventListener("visibilitychange", refreshWhenVisible);
             window.removeEventListener("focus", refreshOnReturn);
         };
@@ -523,23 +660,33 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         () => (serviceDays ? calendar.withServiceDays(serviceDays) : calendar),
         [calendar, serviceDays],
     );
-    const loadContext = useCallback(async (historyMode: HistoryMode = "replace", { afterWrite = false } = {}) => {
-        if (closed.current) return;
+    const loadContext = useCallback(async (
+        historyMode: HistoryMode = "replace",
+        { afterWrite = false, run }: { afterWrite?: boolean; run?: ReadRun } = {},
+    ) => {
+        if (closed.current) return false;
         contextGeneration.current += 1;
-        const res = await api("/context");
-        if (!mounted.current || closed.current) return;
-        if (!res.ok) {
-            const authLost = res.status === 401 || res.status === 403;
+        if (afterWrite) contextIsStale.current = true;
+        const readRun = run ?? beginRead(readControl.current, () => mounted.current && !closed.current);
+        const result = await readWithRetry<TokenServiceRecordContext>(
+            "/context", (path, init, getTimeoutReason) => api(path, init, true, getTimeoutReason), readRun,
+        );
+        if (!readRun.isCurrent() || result.kind === "stopped") return false;
+        if (result.kind === "exhausted") {
+            navigateTo("load-failed", { mode: "none", failedLoad: { historyMode, afterWrite } });
+            return false;
+        }
+        if (result.kind === "definitive") {
+            const authLost = result.status === 401 || result.status === 403;
             if (afterWrite && authLost) {
-                await redirectAfterAuthLoss(historyMode);
-                return;
+                await redirectAfterAuthLoss(historyMode, null, readRun.isCurrent);
+                return false;
             }
             setCtx(null);
             navigateTo(authLost ? "phone" : "invalid", { mode: historyMode });
-            return;
+            return false;
         }
-        const data: TokenServiceRecordContext = await res.json();
-        if (!mounted.current || closed.current) return;
+        const { data } = result;
         const stored = readStoredFormState(token);
         const serverHeader = (data.header as Record<string, string>) ?? {};
         const nextHeader = data.header
@@ -554,37 +701,63 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             setEditing(false);
             setMomSignature(null);
             navigateTo("done", { mode: historyMode });
-            return;
+            return true;
         }
 
         setEditing(false);
         setMomSignature(null);
         navigateTo(data.header ? "overview" : "service", { mode: historyMode });
+        return true;
     }, [api, navigateTo, redirectAfterAuthLoss, token]);
 
     // Validate the public link first, then restore a previously verified browser session.
     useEffect(() => {
         let alive = true;
-        (async () => {
-            try {
-                const res = await api("/link", {}, false);
-                const data = await res.json();
-                if (!alive) return;
-                if (!data?.valid) {
-                    setInvalidReason(data?.reason === "not_found" ? "not_found" : "unavailable");
-                    navigateTo("invalid", { mode: "replace" });
-                    return;
-                }
-                await loadContext("replace");
-            } catch {
-                if (alive) navigateTo("invalid", { mode: "replace" });
+        const control = readControl.current;
+        async function open(historyMode: HistoryMode, afterWrite = false) {
+            if (!alive || !mounted.current) return;
+            const run = beginRead(control, () => alive && mounted.current && !closed.current);
+            navigateTo("loading", { mode: "none" });
+            type LinkBody = { valid?: unknown; reason?: unknown } | null;
+            const result = await readWithRetry<LinkBody>(
+                "/link", (path, init, getTimeoutReason) => api(path, init, false, getTimeoutReason), run,
+            );
+            if (!run.isCurrent() || result.kind === "stopped") return;
+            if (result.kind === "exhausted") {
+                navigateTo("load-failed", { mode: "none", failedLoad: { historyMode, afterWrite } });
+                return;
             }
-        })();
-        return () => { alive = false; };
+            const { data } = result;
+            if (result.kind !== "ok" || !data?.valid) {
+                setInvalidReason(data?.reason === "not_found" ? "not_found" : "unavailable");
+                navigateTo("invalid", { mode: historyMode });
+                return;
+            }
+            try {
+                await loadContext(historyMode, { afterWrite, run });
+            } catch {
+                if (run.isCurrent()) navigateTo("invalid", { mode: historyMode });
+            }
+        }
+        // Manual retry uses the same open sequence for this effect's token and lifetime.
+        openLink.current = open;
+        void open("replace");
+        return () => {
+            alive = false;
+            openLink.current = null;
+            control.generation++;
+            control.cancelWait?.();
+        };
     }, [api, loadContext, navigateTo, token]);
+
+    // Keep history blocked until the fresh or cleared context commits.
+    useEffect(() => {
+        contextIsStale.current = false;
+    }, [ctx]);
 
     useEffect(() => {
         const handlePopState = () => {
+            if (contextIsStale.current) return;
             const pathToken = /^\/service-record\/([^/]+)\/?$/.exec(window.location.pathname)?.[1];
             if (closed.current || !ctx || !pathToken || normalizeServiceRecordLinkToken(pathToken) !== token) return;
             const target = readWizardHistory();
@@ -679,6 +852,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             const res = await api("/verify", {
                 method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone }),
             });
+            if (!res.ok) throw new Error(`Phone verification failed with status ${res.status}`);
             const data = await res.json();
             if (!mounted.current || closed.current) return;
             if (data?.ok === true) {
@@ -722,7 +896,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     async function saveHeader() {
         setBusy(true);
         try {
-            const response = await api("/header", { method: "PUT", body: JSON.stringify(header) });
+            const request = { method: "PUT", body: JSON.stringify(header) };
+            let response: Response;
+            try {
+                response = await api("/header", request);
+            } catch {
+                if (mounted.current && !closed.current) setErrorNotificationMessage("저장됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 저장해 주세요.");
+                return;
+            }
             if (!mounted.current || closed.current) return;
             if (!response.ok) {
                 if (handleAuthLost(response)) return;
@@ -783,7 +964,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 momApproval: MOM_APPROVAL_APPROVED,
                 ...(!currentSession?.clientSignature && clientSignature ? { clientSignature } : {}),
             };
-            const res = await api(`/sessions/${day}/submit`, { method: "POST", body: JSON.stringify(body) });
+            const request = { method: "POST", body: JSON.stringify(body) };
+            let res: Response;
+            try {
+                res = await api(`/sessions/${day}/submit`, request);
+            } catch {
+                if (mounted.current && !closed.current) setErrorNotificationMessage("제출됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 제출해 주세요.");
+                return;
+            }
             if (!mounted.current || closed.current) return;
             if (!res.ok) {
                 if (handleAuthLost(res)) return;
@@ -815,8 +1003,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             setSubmitModalOpen(false);
             setEditing(false);
             setMomSignature(null);
-            await loadContext("push", { afterWrite: true });
-            if (wasEditing && mounted.current && !closed.current) {
+            const loaded = await loadContext("push", { afterWrite: true });
+            if (loaded && wasEditing && mounted.current && !closed.current) {
                 toast({
                     variant: "success",
                     title: `${submittedDay}회차 수정이 저장됐어요`,
@@ -835,7 +1023,13 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (busy || !ctx?.sessions.some((row) => row.sessionIndex === deletedDay)) return;
         setBusy(true);
         try {
-            const res = await api(`/sessions/${deletedDay}`, { method: "DELETE" });
+            let res: Response;
+            try {
+                res = await api(`/sessions/${deletedDay}`, { method: "DELETE" });
+            } catch {
+                if (mounted.current && !closed.current) setErrorNotificationMessage("삭제됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.");
+                return;
+            }
             if (!mounted.current || closed.current) return;
             if (handleAuthLost(res)) return;
             if (!res.ok) {
@@ -846,8 +1040,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             }
             clearStoredSessionDraft(token, deletedDay);
             setDeleteModalOpen(false);
-            await loadContext("push", { afterWrite: true });
-            if (mounted.current && !closed.current) toast({ variant: "success", title: `${deletedDay}회차 기록을 삭제했어요` });
+            const loaded = await loadContext("push", { afterWrite: true });
+            if (loaded && mounted.current && !closed.current) toast({ variant: "success", title: `${deletedDay}회차 기록을 삭제했어요` });
         } catch {
             if (mounted.current && !closed.current) setErrorNotificationMessage("기록을 삭제하지 못했어요.");
         } finally {
@@ -889,6 +1083,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             phoneFieldError={phoneFieldError}
             phoneNotice={phoneNotice}
             invalidReason={invalidReason}
+            loadFailedAfterWrite={loadFailedAfterWrite}
+            onRetryLoad={() => { void openLink.current?.(failedLoadMode.current, loadFailedAfterWrite); }}
             context={ctx}
             header={header}
             day={day}

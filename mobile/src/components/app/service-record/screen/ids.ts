@@ -118,6 +118,8 @@ export const LOADING_COPY = "불러오는 중…";
 /** SRW:711-712 */
 export const INVALID_TITLE = "링크를 사용할 수 없습니다";
 export const INVALID_COPY = "만료되었거나 더 이상 유효하지 않은 링크입니다. 지점에 문의해 주세요.";
+export const LOAD_FAILED_COPY = "잠시 후 다시 시도해 주세요.";
+export const LOAD_FAILED_AFTER_WRITE_COPY = "요청은 처리됐어요. 잠시 후 다시 시도해 주세요.";
 /** Mobile-only: the link matches no record at all (mistyped or garbled), unlike an expired one. */
 export const WRONG_LINK_COPY = "잘못된 링크입니다. 다시 확인해 주세요.";
 /** SRW:1044 */
