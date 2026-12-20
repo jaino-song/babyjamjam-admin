@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { MobileServiceRecordWizardProps } from "@/components/app/service-record/ServiceRecordWizard";
 import { ReviewStep } from "@/components/app/service-record/screen/ReviewStep";
 import { toast } from "@/hooks/use-toast";
@@ -19,6 +19,7 @@ jest.mock("@/hooks/useTokenBusinessDayCalendar", () => ({
 jest.mock("@/components/app/service-record/ServiceRecordWizard", () => ({
     MobileServiceRecordWizard: (props: MobileServiceRecordWizardProps) => <div>
         <span data-testid="screen">{props.screen}</span>
+        <span data-testid="load-failed-after-write">{String(props.loadFailedAfterWrite)}</span>
         <span data-testid="page-index">{props.pageIdx}</span>
         <span data-testid="date-error">{props.serviceDateError}</span>
         <button onClick={() => props.onOpenDay(1, true)}>edit 1</button>
@@ -36,6 +37,7 @@ const json = (data: unknown, status = 200) => ({ ok: status < 400, status, json:
 const original = { sessionIndex: 1, serviceDate: "2026-11-02", locked: true, clientSignature: "saved" };
 const mockFetch = jest.fn();
 let sessions = [original];
+let contextErrorResponse: Response | undefined;
 let submitResponse: Response;
 let deleteResponse: Response;
 
@@ -44,17 +46,23 @@ beforeEach(() => {
     window.sessionStorage.clear();
     window.history.replaceState(null, "", "/service-record/test-token");
     sessions = [original];
+    contextErrorResponse = undefined;
     submitResponse = json({});
     deleteResponse = json({ deleted: true, sessionIndex: 1 });
     mockFetch.mockImplementation(async (input: string, init?: RequestInit) => {
         if (input.endsWith("/link")) return json({ valid: true });
-        if (input.endsWith("/context")) return json({ totalSessions: 3, startDate: "2026-11-02", endDate: "2026-11-17", header: {}, sessions });
+        if (input.endsWith("/context")) return contextErrorResponse ?? json({ totalSessions: 3, startDate: "2026-11-02", endDate: "2026-11-17", header: {}, sessions });
         if (input.endsWith("/submit")) return submitResponse;
         if (init?.method === "DELETE") { if (deleteResponse.ok) sessions = []; return deleteResponse; }
         return json({}, 404);
     });
     global.fetch = mockFetch;
 });
+
+afterEach(() => {
+    jest.useRealTimers();
+});
+
 async function openEdit() {
     render(<ServiceRecordPage />);
     await waitFor(() => expect(screen.getByTestId("screen")).toHaveTextContent("overview"));
@@ -166,6 +174,30 @@ it("cancel leaves the record and DELETE untouched; confirm deletes then reloads 
     expect(toast).toHaveBeenCalledWith({ variant: "success", title: "1회차 기록을 삭제했어요" });
 });
 
+it("shows an after-write load failure without a success toast when the delete reload exhausts its retries", async () => {
+    await openEdit();
+    contextErrorResponse = json({}, 503);
+    jest.useFakeTimers();
+
+    fireEvent.click(screen.getByText("delete"));
+    fireEvent.click(screen.getByRole("button", { name: "삭제" }));
+    for (const wait of [0, 1000, 2000, 4000]) {
+        await act(async () => { await jest.advanceTimersByTimeAsync(wait); });
+    }
+
+    expect(screen.getByTestId("screen")).toHaveTextContent(/^load-failed$/);
+    expect(screen.getByTestId("load-failed-after-write")).toHaveTextContent(/^true$/);
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "1회차 기록을 삭제했어요" }));
+
+    const calls = mockFetch.mock.calls;
+    const isDelete = ([, init]: typeof calls[number]) => init?.method === "DELETE";
+    expect(calls.filter(isDelete)).toHaveLength(1);
+    const deleteIndex = calls.findIndex(isDelete);
+    expect(calls.slice(deleteIndex + 1).filter(([url, init]) =>
+        url.endsWith("/context") && (init?.method ?? "GET") === "GET",
+    )).toHaveLength(4);
+});
+
 it("captures a failed DELETE as a delete-session response error", async () => {
     deleteResponse = json({}, 500);
     await openEdit();
@@ -175,6 +207,41 @@ it("captures a failed DELETE as a delete-session response error", async () => {
         expect.objectContaining({ status: 500 }),
         expect.objectContaining({ operation: "delete-session", method: "DELETE" }),
     ));
+});
+
+it("shows that deletion is unconfirmed when DELETE gets no answer", async () => {
+    const storageKey = "daily-service-record-draft:test-token";
+    const storedDraft = JSON.stringify({ drafts: { 1: { pageIdx: 0, draft: { notes: "keep draft" } } } });
+    window.sessionStorage.setItem(storageKey, storedDraft);
+    await openEdit();
+    mockFetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const requestsBeforeDelete = mockFetch.mock.calls.length;
+    const historyBeforeDelete = window.location.search;
+    fireEvent.click(screen.getByText("delete"));
+    fireEvent.click(screen.getByRole("button", { name: "삭제" }));
+
+    const notification = await screen.findByRole("dialog", { name: "요청을 완료하지 못했습니다." });
+    expect(within(notification).getByText("삭제됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.")).toBeVisible();
+    expect(document.querySelector('[data-component="mobile_service-record_wizard_delete-modal"]'))
+        .toHaveAttribute("data-state", "open");
+    expect(mockFetch.mock.calls.slice(requestsBeforeDelete)).toEqual([
+        ["/api/service-record/test-token/sessions/1", { method: "DELETE", headers: { "Content-Type": "application/json" } }],
+    ]);
+    expect(toast).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem(storageKey)).toBe(storedDraft);
+    expect(window.location.search).toBe(historyBeforeDelete);
+    fireEvent.click(within(notification).getByRole("button", { name: "확인" }));
+    expect(screen.getByRole("button", { name: "삭제" })).toBeEnabled();
+});
+
+it("keeps the existing fallback for a DELETE answered 500 with an empty body", async () => {
+    deleteResponse = { ...json({}, 500), json: async () => { throw new SyntaxError("Empty body"); } };
+    await openEdit();
+    fireEvent.click(screen.getByText("delete"));
+    fireEvent.click(screen.getByRole("button", { name: "삭제" }));
+
+    const notification = await screen.findByRole("dialog", { name: "요청을 완료하지 못했습니다." });
+    expect(within(notification).getByText("기록을 삭제하지 못했어요.")).toBeVisible();
 });
 
 it.each([1, 3])("deleting day %s clears only that day's stored draft", async (deletedDay) => {
