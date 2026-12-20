@@ -213,7 +213,7 @@ function getServiceRecordRequestContext(path: string, method: string) {
 async function readOnce<T>(
     path: string,
     request: (path: string, init: RequestInit, getTimeoutReason: GetTimeoutReason) => Promise<Response>,
-    isCurrent: () => boolean = () => true,
+    isCurrent: () => boolean,
 ): Promise<{ status: number; data: T | null }> {
     const controller = new AbortController();
     let timeoutReason: DOMException | undefined;
@@ -452,6 +452,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             try {
                 const { data } = await readOnce<unknown>(
                     "/link", (path, init, getTimeoutReason) => api(path, init, false, getTimeoutReason),
+                    () => mounted.current && !closed.current,
                 );
                 return data !== null && typeof data === "object" && "valid" in data && data.valid === false;
             } catch {

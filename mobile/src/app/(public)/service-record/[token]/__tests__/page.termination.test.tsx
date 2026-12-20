@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/nextjs";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { MobileServiceRecordWizardProps } from "@/components/app/service-record/ServiceRecordWizard";
 import { INVALID_COPY } from "@/components/app/service-record/screen/ids";
 import { useTokenBusinessDayCalendar } from "@/hooks/useTokenBusinessDayCalendar";
@@ -87,9 +87,10 @@ function hungRequest(init?: RequestInit) {
     });
 }
 
-/** Answers with headers at once; the body rejects only when the page aborts the request. */
+/** Answers with headers at once; the body rejects with a plain AbortError when the page aborts, as some browsers do. */
 function hungBody(init?: RequestInit) {
-    return { ...jsonResponse({}), json: () => hungRequest(init) } as Response;
+    const json = () => hungRequest(init).catch(() => { throw new DOMException("Aborted", "AbortError"); });
+    return { ...jsonResponse({}), json } as Response;
 }
 
 const HUNG_READS = [["before the headers", hungRequest], ["during the body", hungBody]] as const;
@@ -916,6 +917,22 @@ it.each(HUNG_READS)("stops waiting for a link re-check that hangs %s after a ref
     expectStep("phone");
     expect(screen.getByTestId("busy")).toHaveTextContent("false");
     expectOneTimeoutReport("public-link");
+});
+
+it("does not report a link re-check whose body times out after the page unmounts", async () => {
+    const context = jest.fn(() => jsonResponse({}, 401)).mockReturnValueOnce(jsonResponse(OPEN_CONTEXT));
+    const hungLink = jest.fn((init?: RequestInit): Response | Promise<Response> => hungBody(init))
+        .mockReturnValueOnce(jsonResponse({ valid: true }));
+    installFetch({ "/link": hungLink, "/context": context, "/sessions/1/submit": () => jsonResponse({}) });
+    await renderPage();
+    await click("open day");
+    await click("open submit modal");
+    await click("확인");
+    expect(hungLink).toHaveBeenCalledTimes(2);
+
+    cleanup();
+    await advance(20_000);
+    expect(withScope).not.toHaveBeenCalled();
 });
 
 it.each(HUNG_READS)("lets later refreshes run after a background refresh that hangs %s times out", async (_when, hang) => {
