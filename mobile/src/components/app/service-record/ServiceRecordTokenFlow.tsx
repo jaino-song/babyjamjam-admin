@@ -211,8 +211,10 @@ function getServiceRecordRequestContext(path: string, method: string) {
 
 /** Limits one read that has no retries, including its body, to the same time as a retried attempt. */
 async function readOnce<T>(
-    read: (init: RequestInit, getTimeoutReason: GetTimeoutReason) => Promise<T>,
-): Promise<T> {
+    path: string,
+    request: (path: string, init: RequestInit, getTimeoutReason: GetTimeoutReason) => Promise<Response>,
+    isCurrent: () => boolean = () => true,
+): Promise<{ status: number; data: T | null }> {
     const controller = new AbortController();
     let timeoutReason: DOMException | undefined;
     const timer = setTimeout(() => {
@@ -220,7 +222,19 @@ async function readOnce<T>(
         controller.abort(timeoutReason);
     }, READ_ATTEMPT_TIMEOUT_MS);
     try {
-        return await read({ signal: controller.signal }, () => timeoutReason);
+        const response = await request(path, { signal: controller.signal }, () => timeoutReason);
+        const { status } = response;
+        if (!response.ok || !isCurrent()) return { status, data: null };
+        try {
+            const data: T = await response.json();
+            return { status, data };
+        } catch (error) {
+            // The request wrapper reports a timeout before the headers, but not one during the body.
+            if (timeoutReason && isCurrent()) {
+                captureServiceRecordError(timeoutReason, getServiceRecordRequestContext(path, "GET"));
+            }
+            throw error;
+        }
     } finally {
         clearTimeout(timer);
     }
@@ -436,10 +450,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const recheckLinkUnavailable = useCallback(() => {
         async function checkLink() {
             try {
-                const data = await readOnce<unknown>(async (init, getTimeoutReason) => {
-                    const response = await api("/link", init, false, getTimeoutReason);
-                    return response.ok ? response.json() : null;
-                });
+                const { data } = await readOnce<unknown>(
+                    "/link", (path, init, getTimeoutReason) => api(path, init, false, getTimeoutReason),
+                );
                 return data !== null && typeof data === "object" && "valid" in data && data.valid === false;
             } catch {
                 return false;
@@ -551,11 +564,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             // A normal context load takes precedence, including while a link re-check is pending.
             const isCurrent = () => active && !closed.current && generation === contextGeneration.current;
             try {
-                const { status, data } = await readOnce(async (init, getTimeoutReason) => {
-                    const response = await api("/context", init, true, getTimeoutReason);
-                    const body: TokenServiceRecordContext | null = response.ok && isCurrent() ? await response.json() : null;
-                    return { status: response.status, data: body };
-                });
+                const { status, data } = await readOnce<TokenServiceRecordContext>(
+                    "/context", (path, init, getTimeoutReason) => api(path, init, true, getTimeoutReason), isCurrent,
+                );
                 if (!isCurrent()) return;
                 if (status === 401 || status === 403) {
                     await redirectAfterAuthLoss("replace", null, isCurrent);

@@ -1,5 +1,5 @@
 import { StrictMode } from "react";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { useTokenBusinessDayCalendar } from "@/hooks/useTokenBusinessDayCalendar";
@@ -630,7 +630,9 @@ describe("service-record page load failures", () => {
         const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
         render(<ServiceRecordPage />);
         await advance();
-        await verifyPhone(user);
+        await user.type(screen.getByLabelText("휴대폰 번호"), "01000000000");
+        // The mismatch re-checks the link; advance() below settles both answers inside act.
+        fireEvent.click(screen.getByRole("button", { name: "확인하기" }));
         await advance(7000);
 
         expect(screen.getByText(PHONE_MISMATCH)).toBeInTheDocument();
@@ -846,7 +848,8 @@ describe("service-record page load failures", () => {
         await user.click(screen.getByRole("button", { name: /(?:^|\s)1\s*제출완료$/ }));
         await user.click(screen.getByRole("button", { name: "기록 삭제" }));
         const deleteDialog = screen.getByRole("dialog", { name: "1회차 기록을 삭제할까요?" });
-        await user.click(within(deleteDialog).getByRole("button", { name: "삭제" }));
+        // The refusal re-checks the link; advance() below settles both answers inside act.
+        fireEvent.click(within(deleteDialog).getByRole("button", { name: "삭제" }));
         await advance();
         expect(window.location.search).toBe("?step=phone");
 
