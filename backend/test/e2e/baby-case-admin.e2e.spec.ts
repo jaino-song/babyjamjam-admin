@@ -56,7 +56,13 @@ function assertTarget(): void {
     }
 }
 
-async function seedFamily(db: PrismaService, options: { twins: boolean; submit?: boolean; sharedProvider?: boolean; secondAssignmentVersion?: number }) {
+async function seedFamily(db: PrismaService, options: {
+    twins: boolean;
+    submit?: boolean;
+    sharedProvider?: boolean;
+    secondAssignmentVersion?: number;
+    writtenLastSessionForCase?: 1 | 2;
+}) {
     const unique = randomUUID();
     const branch = await db.branch.create({ data: { name: "QA-Admin records", slug: `qa-admin-records-${unique}` } });
     const { id: branchId } = branch;
@@ -116,6 +122,7 @@ async function seedFamily(db: PrismaService, options: { twins: boolean; submit?:
         const days = options.submit === false ? [] : await db.service_record_day.createManyAndReturn({ data: [
             { sessionIndex: 1, serviceDate: START },
             { sessionIndex: 2, serviceDate: at("2026-09-08") },
+            ...(options.writtenLastSessionForCase === index + 1 ? [{ sessionIndex: 5, serviceDate: END }] : []),
         ].map(({ sessionIndex, serviceDate }) => ({
             branchId, serviceRecordCaseId: record.id, scheduleId: schedule.id, employeeId: employee.id,
             employeeNameSnapshot: `QA-Author ${index + 1}`, caseSessionIndex: sessionIndex, sessionIndex, serviceDate,
@@ -596,7 +603,7 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
         });
 
         it("moving the last session earlier shrinks the household for both records", async () => {
-            const fixture = await seedFamily(db, { twins: true });
+            const fixture = await seedFamily(db, { twins: true, writtenLastSessionForCase: 2 });
             const [first, second] = fixture.cases;
             await seedTokens(fixture, ORIGINAL_TOKEN_EXPIRY);
 
@@ -641,7 +648,7 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
         });
 
         it("one persisted record of a two-baby client keeps the client and the schedule", async () => {
-            const fixture = await seedFamily(db, { twins: true });
+            const fixture = await seedFamily(db, { twins: true, writtenLastSessionForCase: 1 });
             const [first, second] = fixture.cases;
             const { id: secondCaseId, babyId: secondBabyId } = second!.record;
             expect(secondBabyId).not.toBeNull();
@@ -670,7 +677,7 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
         });
 
         it("a household preview without the display header is blocked and its confirm writes nothing", async () => {
-            const fixture = await seedFamily(db, { twins: true });
+            const fixture = await seedFamily(db, { twins: true, writtenLastSessionForCase: 1 });
             const before = await periodSnapshot(fixture);
 
             const { preview, saved, savedStatus } = await moveAndConfirm(fixture, fixture.cases[0]!, {
@@ -766,8 +773,8 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
             expect(revision.payload).toMatchObject({ startDate: "2026-09-07", endDate: "2026-09-14" });
         });
 
-        it("an unmoved legacy sibling stores its dates and keeps its count after a client date save", async () => {
-            const fixture = await seedFamily(db, { twins: true, sharedProvider: true });
+        it("an unmoved legacy sibling stores its dates and keeps its count when an undecided trim is refused", async () => {
+            const fixture = await seedFamily(db, { twins: true, sharedProvider: true, writtenLastSessionForCase: 1 });
             const [first, second] = fixture.cases;
             const extended = await moveAndConfirm(fixture, first!, {
                 sessionIndex: 5, toDate: "2026-09-14", shiftFollowing: false,
@@ -792,15 +799,12 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
             ]);
 
             const http = await as(fixture);
-            await http.patch(`/clients/${fixture.clientId}`)
-                .send({ endDate: "2026-09-09", allowBusinessDayMismatch: true }).expect(200);
+            const { body } = await http.patch(`/clients/${fixture.clientId}`)
+                .send({ endDate: "2026-09-09", allowBusinessDayMismatch: true }).expect(409);
+            expect(body).toMatchObject({ code: "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED" });
 
             const afterSave = await periodSnapshot(fixture);
-            for (const key of ["first", "second"] as const) {
-                expect(afterSave[key].requiredSessionCount).toBe(5);
-                expect(afterSave[key].plannedSessions).toEqual(beforeSave[key].plannedSessions);
-                expect(afterSave[key].days).toEqual(beforeSave[key].days);
-            }
+            expect(afterSave).toEqual(beforeSave);
         });
 
         it("keeping an explicit second case leaves sibling mismatch and household dates untouched", async () => {

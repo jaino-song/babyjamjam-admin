@@ -4,6 +4,9 @@ import {
 import { BadRequestException, ConflictException, Injectable, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { createHash, randomBytes } from "crypto";
+import { lockClientForScheduleWrite } from "application/policies/employee-schedule-invariants.policy";
+import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
+import { isRecordWindowOpen, readLatestTerminationState } from "infrastructure/database/utils/client-termination-latch";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { runSystemScope } from "infrastructure/tenant/run-system-scope";
 import { tenantContextStore } from "infrastructure/tenant/tenant-context.store";
@@ -121,7 +124,7 @@ export class ServiceRecordTokenService {
     private async currentProvider(
         record: Pick<ServiceRecordLinkTokenParams, "branchId" | "scheduleId" | "employeeId" | "serviceRecordCaseId">,
         db: Prisma.TransactionClient,
-        options: { lockCase?: boolean; throwOnFinalized?: boolean } = {},
+        options: { lockCase?: boolean; throwOnFinalized?: boolean; terminationWindow?: { now: Date } } = {},
     ) {
         return tenantContextStore.run({ origin: "http", branchId: record.branchId }, async () => {
             const { branchId, scheduleId, employeeId } = record;
@@ -175,15 +178,32 @@ export class ServiceRecordTokenService {
                 return null;
             }
 
-            const current = await db.employee_schedule.findFirst({
+            const select = { id: true, primaryEmployeeId: true, client: { select: { serviceStatus: true, fetalConfirmation: true } } } as const;
+            let current = await db.employee_schedule.findFirst({
                 where: {
                     clientId, branchId, replaced: false, terminatedAt: null,
                     client: { branchId, deletedAt: null },
                 },
                 orderBy: { id: "desc" },
-                select: { id: true, primaryEmployeeId: true, client: { select: { serviceStatus: true, fetalConfirmation: true } } },
+                select,
             });
-            if (!current || current.id !== scheduleId || current.client.serviceStatus === "terminated") return null;
+            if (!current || current.id !== scheduleId || current.client.serviceStatus === "terminated") {
+                if (!options.terminationWindow) return null;
+                const client = current?.client ?? await db.client.findFirst({
+                    where: { id: clientId, branchId, deletedAt: null },
+                    select: { serviceStatus: true },
+                });
+                if (client?.serviceStatus !== "terminated") return null;
+                const state = await readLatestTerminationState(db, { branchId, clientId });
+                const window = state?.requested.window;
+                if (!isRecordWindowOpen(state, options.terminationWindow.now)
+                    || window?.scheduleId !== scheduleId || !window.employeeIds.includes(employeeId)) return null;
+                current = await db.employee_schedule.findFirst({
+                    where: { id: scheduleId, clientId, branchId, replaced: false, client: { branchId, deletedAt: null, serviceStatus: "terminated" } },
+                    select,
+                });
+                if (!current) return null;
+            }
 
             let employee: { name: string; phone: string | null } | null;
             if (babyId) {
@@ -308,7 +328,8 @@ export class ServiceRecordTokenService {
     private async persistLink(params: ServiceRecordLinkTokenParams, activate: boolean, transaction?: Prisma.TransactionClient): Promise<{ linkToken: string }> {
         const persist = async (tx: Prisma.TransactionClient) => {
             const current = await this.currentProvider(params, tx, { lockCase: true, throwOnFinalized: true });
-            if (!current || current.phoneHash !== this.hash(this.normalizePhone(params.expectedPhone))) {
+            if (!current || current.phoneHash !== this.hash(this.normalizePhone(params.expectedPhone))
+                || await readClientRecordCompletionLatch(tx, { branchId: params.branchId, clientId: current.clientId })) {
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
 
@@ -359,7 +380,8 @@ export class ServiceRecordTokenService {
     ): Promise<{ linkToken: string } | null> {
         const reuse = async (tx: Prisma.TransactionClient) => {
             const current = await this.currentProvider(params, tx, { lockCase: true });
-            if (!current || current.phoneHash !== this.hash(this.normalizePhone(params.expectedPhone))) return null;
+            if (!current || current.phoneHash !== this.hash(this.normalizePhone(params.expectedPhone))
+                || await readClientRecordCompletionLatch(tx, { branchId: params.branchId, clientId: current.clientId })) return null;
             await this.usesBackfilledScalarCredential(tx, params, current);
             const where = {
                 ...await this.credentialScope(tx, params, current),
@@ -395,7 +417,8 @@ export class ServiceRecordTokenService {
                 || candidate.scheduleId !== params.scheduleId || candidate.employeeId !== params.employeeId) return false;
 
             const current = await this.currentProvider(params, tx, { lockCase: true });
-            if (!current || current.phoneHash !== expectedPhoneHash) return false;
+            if (!current || current.phoneHash !== expectedPhoneHash
+                || await readClientRecordCompletionLatch(tx, { branchId: params.branchId, clientId: current.clientId })) return false;
             await this.usesBackfilledScalarCredential(tx, params, current);
             const scope = await this.credentialScope(tx, params, current);
             const record = await tx.service_record_token.findFirst({
@@ -423,8 +446,9 @@ export class ServiceRecordTokenService {
 
     async resolveLink(linkToken: string) {
         const record = await this.findByLinkToken(linkToken, this.prismaService);
-        if (!record?.active || record.revokedAt || record.expiresAt.getTime() <= Date.now()) return null;
-        const current = await this.currentProvider(record, this.prismaService);
+        const now = new Date();
+        if (!record?.active || record.revokedAt || record.expiresAt.getTime() <= now.getTime()) return null;
+        const current = await this.currentProvider(record, this.prismaService, { terminationWindow: { now } });
         if (!current) return null;
         const unchangedPhone = record.expectedPhoneHash === current.phoneHash;
         if (unchangedPhone && (record.lockedAt || record.failedAttempts >= SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS)) return null;
@@ -537,12 +561,18 @@ export class ServiceRecordTokenService {
         return this.prismaService.$transaction(async (tx) => {
             const candidate = await this.findByLinkToken(linkToken, tx);
             if (!candidate) return this.unavailable("invalid_token");
-            const current = await this.currentProvider(candidate, tx, { lockCase: true });
+            // Read once after the owning locks have been acquired. Live links
+            // keep checking expiry after the challenge row is locked.
+            let checkedAt: Date | undefined;
+            const nowForCheck = () => checkedAt ??= new Date();
+            const current = await this.currentProvider(candidate, tx, {
+                lockCase: true, terminationWindow: { get now() { return nowForCheck(); } },
+            });
             if (!current) return this.unavailable("invalid_token");
             const record = await this.findAndLockByLinkToken(linkToken, tx);
             if (!record) return this.unavailable("invalid_token");
             return tenantContextStore.run({ origin: "http", branchId: record.branchId }, async (): Promise<VerifyPhoneResult> => {
-                const now = new Date();
+                const now = nowForCheck();
                 if (!record.active || record.revokedAt
                     || record.scheduleId !== candidate.scheduleId || record.employeeId !== candidate.employeeId
                     || record.serviceRecordCaseId !== candidate.serviceRecordCaseId) return this.unavailable("invalid_token");
@@ -665,10 +695,11 @@ export class ServiceRecordTokenService {
         const record = await runSystemScope(async () => await this.prismaService.service_record_token.findUnique({
             where: { accessTokenHash: this.hash(accessToken) },
         }));
-        if (!record || !isServiceRecordAccessTokenUsable(record)) {
+        const now = new Date();
+        if (!record || !isServiceRecordAccessTokenUsable(record, now.getTime())) {
             return null;
         }
-        const current = await this.currentProvider(record, this.prismaService);
+        const current = await this.currentProvider(record, this.prismaService, { terminationWindow: { now } });
         if (!current || current.phoneHash !== record.expectedPhoneHash) return null;
         return {
             tokenId: record.id,
@@ -687,22 +718,26 @@ export class ServiceRecordTokenService {
     /** Called after the entry service has acquired the owning write set. */
     async currentEmployeeForWrite(tx: Prisma.TransactionClient, ctx: ServiceRecordTokenContext, caseId: string) {
         const token = await this.lockAccessTokenForWrite(tx, ctx.tokenId);
-        if (!token || !isServiceRecordAccessTokenUsable(token)
+        const now = new Date();
+        if (!token || !isServiceRecordAccessTokenUsable(token, now.getTime())
             || token.branchId !== ctx.branchId || token.scheduleId !== ctx.scheduleId
             || token.employeeId !== ctx.employeeId || token.accessTokenHash !== ctx.accessTokenHash) return null;
-        const current = await this.currentProvider(token, tx);
+        const current = await this.currentProvider(token, tx, { terminationWindow: { now } });
         return current?.target.caseId === caseId && current.phoneHash === token.expectedPhoneHash
             ? { name: current.employeeName } : null;
     }
 
     async extendExpiryForSchedule(scheduleId: number, newExpiresAt: Date, tx?: Prisma.TransactionClient): Promise<void> {
-        const db = tx ?? this.prismaService;
-        const schedule = await db.employee_schedule.findUnique({ where: { id: scheduleId }, select: { branchId: true } });
-        if (!schedule?.branchId) return;
-        await db.service_record_token.updateMany({
-            where: { scheduleId, branchId: schedule.branchId, active: true, revokedAt: null },
-            data: { expiresAt: newExpiresAt },
-        });
+        const write = async (db: Prisma.TransactionClient) => {
+            const schedule = await db.employee_schedule.findUnique({ where: { id: scheduleId }, select: { branchId: true, clientId: true } });
+            if (!schedule?.branchId || !await this.mayUpdateExpiry(db, schedule.branchId, schedule.clientId)) return;
+            await db.service_record_token.updateMany({
+                where: { scheduleId, branchId: schedule.branchId, active: true, revokedAt: null },
+                data: { expiresAt: newExpiresAt },
+            });
+        };
+        if (tx || typeof this.prismaService.$transaction !== "function") await write(tx ?? this.prismaService);
+        else await this.prismaService.$transaction(write);
     }
 
     async extendExpiryForCase(
@@ -711,20 +746,29 @@ export class ServiceRecordTokenService {
         tx?: Prisma.TransactionClient,
         options: { onlyRaise?: boolean } = {},
     ): Promise<void> {
-        const db = tx ?? this.prismaService;
-        const record = await db.service_record_case.findUnique({ where: { id: serviceRecordCaseId }, select: { branchId: true } });
-        if (!record) return;
-        await db.service_record_token.updateMany({
-            where: {
-                serviceRecordCaseId,
-                branchId: record.branchId,
-                active: true,
-                revokedAt: null,
-                // onlyRaise: an earlier end date must not cut short a link already sent.
-                ...(options.onlyRaise ? { expiresAt: { lt: newExpiresAt } } : {}),
-            },
-            data: { expiresAt: newExpiresAt },
-        });
+        const write = async (db: Prisma.TransactionClient) => {
+            const record = await db.service_record_case.findUnique({ where: { id: serviceRecordCaseId }, select: { branchId: true, clientId: true } });
+            if (!record || !await this.mayUpdateExpiry(db, record.branchId, record.clientId)) return;
+            await db.service_record_token.updateMany({
+                where: {
+                    serviceRecordCaseId,
+                    branchId: record.branchId,
+                    active: true,
+                    revokedAt: null,
+                    // onlyRaise: an earlier end date must not cut short a link already sent.
+                    ...(options.onlyRaise ? { expiresAt: { lt: newExpiresAt } } : {}),
+                },
+                data: { expiresAt: newExpiresAt },
+            });
+        };
+        if (tx || typeof this.prismaService.$transaction !== "function") await write(tx ?? this.prismaService);
+        else await this.prismaService.$transaction(write);
+    }
+
+    private async mayUpdateExpiry(db: Prisma.TransactionClient, branchId: string, clientId: number | null): Promise<boolean> {
+        if (clientId == null) return true;
+        if (typeof db.$queryRaw === "function" && !await lockClientForScheduleWrite(db, branchId, clientId)) return false;
+        return !await readClientRecordCompletionLatch(db, { branchId, clientId });
     }
 
     /**

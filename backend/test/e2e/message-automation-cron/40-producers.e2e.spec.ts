@@ -256,7 +256,6 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
                 phone: clientPhone(clientTag),
                 primaryEmployeeId: employee.id,
                 voucherClient: false,
-                duration: 10,
                 fullPrice: "1,000,000원",
                 startDate: kstDate(0),
                 endDate: kstDate(16),
@@ -1785,7 +1784,7 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
                 consent: { choice: "yes", binding: { recipientRef: question.recipientSetRef, templateRef: question.templateSetRef, effectDigest: question.effectDigest, policyDigest: question.policyDigest, consentEventId: randomUUID() } }, noSend: false, impact });
             expect(artifact).not.toBeNull();
             await prisma.agent_action.create({ data: { id: actionId, sessionId, userId: MESSAGE_CRON_OWNER_USER_ID, branchId: MESSAGE_CRON_BRANCH_ID, taskId, taskRevision: 2,
-                capability: "clients.update", capabilityVersion: "1.0.0", risk: "external-side-effect", status: "executing", proposal: { _taskAutomation: artifact } as Prisma.InputJsonValue,
+                capability: "clients.update", capabilityVersion: "1.1.0", risk: "external-side-effect", status: "executing", proposal: { _taskAutomation: artifact } as Prisma.InputJsonValue,
                 proposalRevision: "fixture", inputHash: artifact!.inputHash, targetVersion: inspection.targetVersion, authorizationContext: { approvalPolicy: "strong" }, expiresAt: fixtureExpiresAt,
                 idempotencyKey: randomUUID(), requestDedupeKey: randomUUID(), dedupeExpiresAt: fixtureExpiresAt } });
             context.taskAutomation = artifact!; context.approvedTargetVersion = inspection.targetVersion;

@@ -3,6 +3,7 @@ import {
   getUserErrorMessage,
   normalizeApiError,
   resolveProblemPresentation,
+  isMutationFailureMessage,
   type NormalizedApiError,
 } from "@babyjamjam/shared";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -385,6 +386,13 @@ function isDuplicateCheck(value: unknown): value is MessageDeliverySmsDuplicateC
     && new Set(value.matchIds).size === value.matchIds.length
     && (value.latestSentAt === null || (typeof value.latestSentAt === "string" && Number.isFinite(Date.parse(value.latestSentAt))))
     && typeof value.payloadHash === "string" && Boolean(value.payloadHash.trim());
+}
+
+function describeDuplicateConfirmation(checks: { check: MessageDeliverySmsDuplicateCheckResponse }[] = []) {
+  const count = checks.reduce((total, { check }) => total + check.matchIds.length, 0);
+  if (!count) return "최신 중복 확인 결과로 다시 발송을 요청하시겠어요?";
+  const latestDuplicateAt = checks.flatMap(({ check }) => check.latestSentAt ?? []).sort().at(-1);
+  return `동일한 메시지 ${count}건이 확인되었습니다.${latestDuplicateAt ? ` 최근 발송: ${latestDuplicateAt}.` : ""} 다시 요청하시겠어요?`;
 }
 
 function smsOutcomeMessage(response: SendResponse): string {
@@ -959,6 +967,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
     submission: SmsSubmission;
     checks: Array<{ key: string; check: MessageDeliverySmsDuplicateCheckResponse }>;
   } | null>(null);
+  const [shownDuplicateDescription, setShownDuplicateDescription] = useState(describeDuplicateConfirmation);
   const submissionRef = useRef<SmsSubmission | null>(null);
   const recipientRequestKeys = useRef(new Map<string, { signature: string; key: string }>());
   useEffect(() => {
@@ -1762,6 +1771,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
       setSendError(null);
       setSendRetryFingerprint(null);
       if (requireConfirmation || checks.some(({ check }) => check.matchIds.length > 0)) {
+        setShownDuplicateDescription(describeDuplicateConfirmation(checks));
         setDuplicateConfirmation({ submission, checks });
       } else {
         inFlightRef.current = true;
@@ -2110,10 +2120,6 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
     void checkDuplicates(submissionRef.current!);
   };
 
-  const latestDuplicateAt = duplicateConfirmation?.checks
-    .flatMap(({ check }) => check.latestSentAt ?? [])
-    .sort().at(-1);
-
   const visibleErrorMessage = (errorMessage ? getUserErrorMessage(errorMessage) : null)
     ?? (showValidationIssues && validationIssue && !issueHasSlot ? validationIssue.message : null);
 
@@ -2140,9 +2146,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
         open={Boolean(duplicateConfirmation && duplicateConfirmation.submission.fingerprint === sendPayloadFingerprint)}
         onOpenChange={(open) => { if (!open) setDuplicateConfirmation(null); }}
         title="중복 발송을 확인해 주세요"
-        description={duplicateConfirmation?.checks.some(({ check }) => check.matchIds.length)
-          ? `동일한 메시지 ${duplicateConfirmation.checks.reduce((total, { check }) => total + check.matchIds.length, 0)}건이 확인되었습니다.${latestDuplicateAt ? ` 최근 발송: ${latestDuplicateAt}.` : ""} 다시 요청하시겠어요?`
-          : "최신 중복 확인 결과로 다시 발송을 요청하시겠어요?"}
+        description={shownDuplicateDescription}
         isDescriptionVisuallyHidden={false}
         approvalLabel="확인 후 발송"
         onApprove={() => {
@@ -2688,9 +2692,11 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
                     || sendError.outcome === "PARTIALLY_APPLIED"
                     || sendError.recovery?.action === "CHECK_STATUS" ? (
                     <>
-                      <p data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_send-outcome_description_check-status">
-                        {resolveProblemPresentation("ko-KR").checkStatus}
-                      </p>
+                      {!isMutationFailureMessage(sendError.message) ? (
+                        <p data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_send-outcome_description_check-status">
+                          {resolveProblemPresentation("ko-KR").checkStatus}
+                        </p>
+                      ) : null}
                       <Button
                         asChild
                         variant="link"

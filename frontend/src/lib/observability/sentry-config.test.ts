@@ -61,6 +61,13 @@ describe("Sentry privacy filters", () => {
     ).toBe("/api/admin/service-records/client/[Filtered]");
   });
 
+  it("redacts both identifiers from a service-record form page URL", () => {
+    const caseId = "123e4567-e89b-42d3-a456-426614174000";
+    const sanitized = sanitizeSentryUrl(`/api/admin/service-records/client/523/form-pages/2?caseId=${caseId}`);
+
+    expect(sanitized).toBe("/api/admin/service-records/client/[Filtered]/form-pages/2");
+  });
+
   it("removes user identity and request payloads", () => {
     const event: Event = {
       transaction: "GET /api/clients?phone=01012345678",

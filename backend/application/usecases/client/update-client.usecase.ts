@@ -1,6 +1,8 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { clientCodeOnlyProblemBody, clientProblemBody } from "application/usecases/client/client-write-validation";
 import { ClientEntity } from "domain/entities/client.entity";
+import { ClientSessionCutFieldsLockedError } from "domain/errors/client-session-cut-fields-locked.error";
 import { CLIENT_REPOSITORY, IClientRepository } from "domain/repositories/client.repository.interface";
 import type { Prisma } from "@prisma/client";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
@@ -65,7 +67,11 @@ export class UpdateClientUsecase {
             throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
         }
 
-        client.update(updates, branchCalendar);
+        try {
+            client.update(updates, branchCalendar);
+        } catch (error) {
+            rethrowClientUpdateError(error);
+        }
         return this.clientRepository.update(branchid, client, transaction);
     }
 
@@ -93,13 +99,22 @@ export class UpdateClientUsecase {
             updates,
             branchCalendar,
             transaction,
-        );
+        ).catch(rethrowClientUpdateError);
         if (updated) return updated;
         // A null result is intentionally treated as an approval conflict. The
         // repository performed the existence check and target comparison while
         // holding the row lock; do not add an unlocked read or update fallback.
         throw new ClientTargetVersionMismatchError();
     }
+}
+
+function rethrowClientUpdateError(error: unknown): never {
+    if (error instanceof ClientSessionCutFieldsLockedError) {
+        throw new ConflictException(clientCodeOnlyProblemBody(
+            "CLIENT_SESSION_CUT_FIELDS_LOCKED", PROBLEM_CATALOG.CLIENT_SESSION_CUT_FIELDS_LOCKED.detail["ko-KR"],
+        ));
+    }
+    throw error;
 }
 
 function assertNonNullableClientPatch(updates: UpdateClientParams): void {

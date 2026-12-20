@@ -14,10 +14,17 @@ describe("problem details public contract", () => {
         { serviceStarted: true, recordedSessionCount: 3 },
         { serviceStarted: false, recordedSessionCount: 0 },
         { serviceStarted: true, recordedSessionCount: 10000 },
+        { serviceStarted: true, recordedSessionCount: 3, finalized: true },
     ])("keeps the bounded start-date lock extension %j", (startDateLock) => {
         const problem = createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: REQUEST_ID });
         expect(parseProblemDetails({ ...problem, startDateLock: { ...startDateLock, secret: "dropped" }, unknown: true }, 409))
             .toEqual({ ...problem, startDateLock });
+    });
+
+    it.each([false, "true", 1, null])("keeps the start-date lock but only a true finalized flag: %j", (finalized) => {
+        const problem = createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: REQUEST_ID });
+        expect(parseProblemDetails({ ...problem, startDateLock: { serviceStarted: true, recordedSessionCount: 3, finalized } }, 409))
+            .toEqual({ ...problem, startDateLock: { serviceStarted: true, recordedSessionCount: 3 } });
     });
 
     it.each([
@@ -42,6 +49,15 @@ describe("problem details public contract", () => {
         const problem = createProblemDetails({ code: "SERVICE_RECORD_FINALIZED", requestId: REQUEST_ID });
         const startDateLock = { serviceStarted: true, recordedSessionCount: 3 };
         expect(parseProblemDetails({ ...problem, startDateLock }, 409)).toEqual(problem);
+    });
+
+    it("registers the in-house service record problem as Gone", () => {
+        const problem = createProblemDetails({ code: "SERVICE_RECORD_IN_HOUSE", requestId: REQUEST_ID });
+        expect(problem).toMatchObject({
+            status: 410,
+            type: "https://github.com/jaino-song/babyjamjam-admin/blob/main/docs/error-management.md#service-record-in-house",
+        });
+        expect(parseProblemDetails(problem, 410)).toEqual(problem);
     });
 
     it("ignores an inherited start-date lock extension", () => {
@@ -215,7 +231,9 @@ describe("problem details public contract", () => {
         expect(normalized.status).toBeUndefined();
         expect(normalized.problem).toBeUndefined();
         expect("requestId" in normalized).toBe(false);
-        expect(normalized.message).toBe("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.");
+        expect(normalized.message).toBe("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.");
+        expect(normalizeApiError(new Error("database failed"), { locale: "en-US", operation: "mutation" }).message)
+            .toBe("Something went wrong and the request wasn't completed. Please check and try again.");
     });
 
     it("uses safe read messages for empty, HTML, and transport responses", () => {
@@ -252,6 +270,7 @@ describe("problem details public contract", () => {
             "MESSAGE_SEND_REJECTED",
             "MESSAGE_SEND_ALREADY_REQUESTED",
             "MESSAGE_REQUEST_KEY_CONFLICT",
+            "MESSAGE_RESEND_DELIVERY_UNCONFIRMED",
         ];
         for (const code of smsCodes) {
             const problem = createProblemDetails({ code, requestId: REQUEST_ID });
@@ -269,6 +288,8 @@ describe("catalog coverage", () => {
         "VALIDATION_FAILED",
         "AUTH_REQUIRED",
         "ACCESS_DENIED",
+        "RECEIPT_TEMPLATE_UNAVAILABLE",
+        "MESSAGE_SENDER_NOT_APPROVED",
         "RESOURCE_NOT_FOUND",
         "REQUEST_CONFLICT",
         "METHOD_NOT_ALLOWED",
@@ -287,6 +308,7 @@ describe("catalog coverage", () => {
         "MESSAGE_SEND_REJECTED",
         "MESSAGE_SEND_ALREADY_REQUESTED",
         "MESSAGE_REQUEST_KEY_CONFLICT",
+        "MESSAGE_RESEND_DELIVERY_UNCONFIRMED",
         "CLIENT_SERVICE_PERIOD_INVALID",
         "CLIENT_SERVICE_PERIOD_UNCOMPUTABLE",
         "CLIENT_DURATION_OUT_OF_RANGE",
@@ -294,6 +316,7 @@ describe("catalog coverage", () => {
         "CLIENT_SERVICE_STATUS_INVALID",
         "CLIENT_AREA_UNAVAILABLE",
         "CLIENT_RETENTION_BLOCKED",
+        "CLIENT_SESSION_CUT_FIELDS_LOCKED",
         "CLIENT_PHONE_ALREADY_REGISTERED",
         "EMPLOYEE_PHONE_ALREADY_REGISTERED",
         "EMPLOYEE_ACTIVE_ASSIGNMENT_BLOCKED",
@@ -309,6 +332,10 @@ describe("catalog coverage", () => {
         "SERVICE_RECORD_FINALIZED",
         "SERVICE_RECORD_START_DATE_LOCKED",
         "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
+        "CLIENT_END_DATE_CHANGE_STALE",
+        "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED",
+        "CLIENT_END_DATE_NOT_SERVICE_DAY",
+        "CLIENT_END_DATE_SESSION_COUNT_MISMATCH",
         "SERVICE_RECORD_END_DATE_REQUIRED",
         "SERVICE_RECORD_DURATION_REQUIRED",
         "SERVICE_RECORD_DURATION_CANNOT_DECREASE",
@@ -355,6 +382,27 @@ describe("catalog coverage", () => {
         expect(entry.detail["en-US"]).toEqual(expect.any(String));
     });
 
+    it("names the submitted-session limit and retires the old Korean title", () => {
+        expect(PROBLEM_CATALOG.SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION.title["ko-KR"])
+            .toBe("제출된 회차의 날짜보다 이전으로 수정할 수 없어요");
+        expect(Object.values(PROBLEM_CATALOG).map(({ title }) => title["ko-KR"]))
+            .not.toContain("종료일을 앞당길 수 없어요");
+    });
+
+    it("allows the last submitted session's date in both refusal details", () => {
+        expect(PROBLEM_CATALOG.SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION.detail).toEqual({
+            "ko-KR": "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
+            "en-US": "The end date must be on or after the date of the last submitted session.",
+        });
+    });
+
+    it("round-trips the re-addressing conflict at status 409", () => {
+        const code = "MESSAGE_RESEND_DELIVERY_UNCONFIRMED";
+        const problem = createProblemDetails({ code, requestId: REQUEST_ID });
+        expect(problem).toMatchObject({ code, status: 409 });
+        expect(parseProblemDetails(problem, 409)).toEqual(problem);
+    });
+
     const CLIENT_STATUS_400_CODES: Array<[ProblemCode, string]> = [
         ["CLIENT_SERVICE_PERIOD_INVALID", "client-service-period-invalid"],
         ["CLIENT_SERVICE_PERIOD_UNCOMPUTABLE", "client-service-period-uncomputable"],
@@ -373,6 +421,7 @@ describe("catalog coverage", () => {
 
     const CLIENT_STATUS_409_CODES: Array<[ProblemCode, string]> = [
         ["CLIENT_RETENTION_BLOCKED", "client-retention-blocked"],
+        ["CLIENT_SESSION_CUT_FIELDS_LOCKED", "client-session-cut-fields-locked"],
         ["CLIENT_PHONE_ALREADY_REGISTERED", "client-phone-already-registered"],
     ];
 
@@ -381,6 +430,11 @@ describe("catalog coverage", () => {
         expect(entry.status).toBe(409);
         expect(entry.statuses).toEqual([409]);
         expect(entry.type).toBe(`https://github.com/jaino-song/babyjamjam-admin/blob/main/docs/error-management.md#${anchor}`);
+    });
+
+    it("explains the session cut field lock in Korean", () => {
+        expect(PROBLEM_CATALOG.CLIENT_SESSION_CUT_FIELDS_LOCKED.detail["ko-KR"])
+            .toBe("회차 조정으로 바뀐 서비스 일수·금액은 바꿀 수 없어요.");
     });
 
     const EMPLOYEE_STATUS_409_CODES: Array<[ProblemCode, string]> = [
@@ -475,6 +529,10 @@ describe("catalog coverage", () => {
         ["SERVICE_RECORD_FINALIZED", "service-record-finalized"],
         ["SERVICE_RECORD_START_DATE_LOCKED", "service-record-start-date-locked"],
         ["SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION", "service-record-end-date-before-locked-session"],
+        ["CLIENT_END_DATE_CHANGE_STALE", "client-end-date-change-stale"],
+        ["CLIENT_END_DATE_CHANGE_DECISION_REQUIRED", "client-end-date-change-decision-required"],
+        ["CLIENT_END_DATE_NOT_SERVICE_DAY", "client-end-date-not-service-day"],
+        ["CLIENT_END_DATE_SESSION_COUNT_MISMATCH", "client-end-date-session-count-mismatch"],
         ["SERVICE_RECORD_END_DATE_REQUIRED", "service-record-end-date-required"],
         ["SERVICE_RECORD_DURATION_REQUIRED", "service-record-duration-required"],
         ["SERVICE_RECORD_DURATION_CANNOT_DECREASE", "service-record-duration-cannot-decrease"],

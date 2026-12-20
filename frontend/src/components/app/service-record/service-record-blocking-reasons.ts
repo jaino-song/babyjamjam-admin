@@ -54,6 +54,7 @@ const BLOCKING_REASON_COPY: Readonly<Record<string, string>> = {
     NON_SERVICE_DAY: "서비스일이 아닌 날짜가 있어요.",
     SCHEDULE_COUNT_MISMATCH: "제공일 개수가 회차 수와 맞지 않아요.",
     DATE_MOVE_REQUIRED: "회차의 제공일은 날짜 이동으로 바꿔 주세요.",
+    UNWRITTEN_SESSION_DATE_LOCKED: "작성되지 않은 회차의 날짜는 바꿀 수 없어요.",
     UNSUPPORTED_HOLIDAY_YEAR: "공휴일 정보를 확인할 수 없는 연도가 있어요.",
     INVALID_SCHEDULE_VECTOR: GENERIC_BLOCKING_REASON,
     SHARED_HOUSEHOLD_SERVICE_DAYS: "아기별 기록지가 여러 개인 가정은 여기서 서비스 요일을 바꿀 수 없어요.",

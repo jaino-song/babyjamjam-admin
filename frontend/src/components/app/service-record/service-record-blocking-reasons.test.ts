@@ -66,6 +66,13 @@ describe("describeScheduleBlockingReasons", () => {
         ])[0].text).toBe("고를 수 있는 기간이 아니에요.");
     });
 
+    it("explains why an unwritten session date move was refused", () => {
+        const [line] = describeScheduleBlockingReasons([
+            { code: "UNWRITTEN_SESSION_DATE_LOCKED", message: "This session has not been written", sessionIndex: 10 },
+        ]);
+        expect(line.text).toBe("작성되지 않은 회차의 날짜는 바꿀 수 없어요.");
+    });
+
     it("shows the shared-household service-days reason without a session suffix", () => {
         expect(describeScheduleBlockingReasons([
             { code: "SHARED_HOUSEHOLD_SERVICE_DAYS", message: "Service days cannot be changed for this household" },

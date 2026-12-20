@@ -116,9 +116,13 @@ describe("useConfirmBooking and other client mutations", () => {
     await expectDueInvalidation(useDeleteClient, 12);
   });
 
-  it("invalidates the dashboard due list after ending service", async () => {
+  it("sends explicit confirmation and invalidates the dashboard due list after ending service", async () => {
     mockPatch.mockResolvedValueOnce({ data: { id: 12 } });
-    await expectDueInvalidation(useTerminateService, { id: 12 });
+    await expectDueInvalidation(
+      useTerminateService,
+      { id: 12, dto: { confirmTermination: true } },
+    );
+    expect(mockPatch).toHaveBeenCalledWith("/clients/12/terminate", { confirmTermination: true });
   });
 
   it("invalidates the dashboard due list after requesting a replacement", async () => {

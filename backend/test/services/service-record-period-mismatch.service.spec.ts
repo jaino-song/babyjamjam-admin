@@ -1,12 +1,17 @@
 import { Prisma } from "@prisma/client";
 import { AdminServiceRecordService } from "application/services/admin-service-record.service";
-import { IMMUTABLE_FINALIZATION_STATUSES } from "application/services/service-record-lifecycle.service";
-import { ServiceRecordPeriodMismatchService } from "application/services/service-record-period-mismatch.service";
+import {
+    DATE_EDITABLE_FINALIZED_STATUSES,
+    IMMUTABLE_FINALIZATION_STATUSES,
+    ServiceRecordLifecycleService,
+} from "application/services/service-record-lifecycle.service";
+import { isOutOfPeriodDay, ServiceRecordPeriodMismatchService } from "application/services/service-record-period-mismatch.service";
 import {
     persistClientMessageAutomationIntent,
     persistScheduleMessageAutomationIntent,
 } from "application/services/message-automation-intent-writer";
 import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
+import type { IServiceRecordEditRepository, ServiceRecordEditSource } from "domain/repositories/service-record-edit.repository.interface";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 
 jest.mock("application/services/message-automation-intent-writer", () => ({
@@ -29,6 +34,7 @@ const clone = <T>(row: T): T => {
 const day = (index: number, iso: string, overrides: Record<string, unknown> = {}) => ({
     id: `day-${index}`, branchId, serviceRecordCaseId: caseId, caseSessionIndex: index as number | null,
     sessionIndex: index + 10, locked: true, serviceDate: date(iso), periodMismatchKeptAt: null as Date | null,
+    submittedAt: null as Date | null,
     scheduleId: 10, notes: "keep notes", ...overrides,
 });
 const plannedVector = (...dates: string[]) => dates.map((serviceDate, index) => ({
@@ -43,8 +49,9 @@ function world(days = [day(1, "2026-11-06")]) {
     const record = {
         id: caseId, branchId, clientId, babyId: null as string | null, status: "IN_PROGRESS", requiredSessionCount: 5 as number | null,
         startDate: date("2026-11-09") as Date | null, endDate: date("2026-11-13") as Date | null,
+        finalizationDueAt: new Date("2026-11-13T11:00:00.000Z"), version: 3, assignments: [],
         plannedSessions: null as Prisma.JsonValue | null, currentRevisionId: null,
-        currentUsableRevisionId: null, currentUsableDocumentVersion: null,
+        currentUsableRevisionId: null, currentUsableDocumentVersion: null, completedAt: null as Date | null,
     };
     const records = [record];
     const babies: Array<{ id: string; ordinal: number; active: boolean; branchId: string; clientId: number }> = [];
@@ -62,16 +69,28 @@ function world(days = [day(1, "2026-11-06")]) {
     const whereMatches = (where: Record<string, unknown>, row: Record<string, unknown>): boolean =>
         Object.entries(where).every(([key, value]) => {
             if (key === "OR" && Array.isArray(value)) return value.some((condition) => whereMatches(condition, row));
+            if (key === "AND" && Array.isArray(value)) return value.every((condition) => whereMatches(condition, row));
             if (value && typeof value === "object" && "in" in value) return (value.in as unknown[]).includes(row[key]);
+            if (value && typeof value === "object" && "notIn" in value) return !(value.notIn as unknown[]).includes(row[key]);
+            if (value && typeof value === "object" && "not" in value) return row[key] !== value.not;
             if (value && typeof value === "object" && "lt" in value) {
                 return row[key] instanceof Date && (row[key] as Date).getTime() < (value.lt as Date).getTime();
             }
             if (key === "client" && value && typeof value === "object") {
                 return row["clientId"] === clientId && whereMatches(value as Record<string, unknown>, client);
             }
+            if (key === "serviceRecordCase" && value && typeof value === "object") {
+                return records.some((record) => record.id === row["serviceRecordCaseId"]
+                    && whereMatches(value as Record<string, unknown>, record));
+            }
+            if (key === "schedule" && value && typeof value === "object") {
+                return schedules.some((schedule) => schedule.id === row["scheduleId"]
+                    && whereMatches(value as Record<string, unknown>, schedule));
+            }
             return row[key] === value;
         });
     const tx = {
+        admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
         $queryRaw: jest.fn(async (sql: Prisma.Sql) => {
             const text = sql.strings.join("");
             const table = text.match(/FROM "([^"]+)"/)?.[1] ?? "unknown";
@@ -92,7 +111,9 @@ function world(days = [day(1, "2026-11-06")]) {
                 order.push("case");
                 const target = records.find((row) => whereMatches(where, row));
                 if (!target) throw new Error("Unknown case in fixture");
-                Object.assign(target, data);
+                const { version, ...fields } = data;
+                Object.assign(target, fields);
+                if (version) target.version += version.increment;
                 return clone(target);
             }),
         },
@@ -131,7 +152,7 @@ function world(days = [day(1, "2026-11-06")]) {
     const lifecycle = {
         ensureForClient: jest.fn(async () => {
             order.push("ensure");
-            return recap(record);
+            return IMMUTABLE_FINALIZATION_STATUSES.has(record.status) ? clone(record) : recap(record);
         }),
         ensureAllForClient: jest.fn(async () => {
             order.push("ensureAll");
@@ -141,12 +162,15 @@ function world(days = [day(1, "2026-11-06")]) {
                     ? clone(row) : recap(row));
         }),
         recompute: jest.fn().mockResolvedValue(undefined),
+        syncFinalizedPeriods: jest.fn(async () => { order.push("syncFinalized"); }),
     };
     const fence = { appendScheduleWriteFence: jest.fn(async () => { order.push("fence"); }) };
-    const service = new ServiceRecordPeriodMismatchService(lifecycle as never, fence as never);
+    const editRepository = { loadSourceInTransaction: jest.fn<Promise<ServiceRecordEditSource | null>,
+        Parameters<IServiceRecordEditRepository["loadSourceInTransaction"]>>().mockResolvedValue(null) };
+    const service = new ServiceRecordPeriodMismatchService(lifecycle as never, editRepository, fence as never);
     const params = { branchId, clientId, calendar: KR_BUILTIN_CALENDAR };
     const keep = (sessionIndexes = [1], branch = branchId) => service.keepInTransaction(tx as never, { ...params, branchId: branch, sessionIndexes });
-    const fit = (branch = branchId) => service.fitInTransaction(tx as never, { ...params, branchId: branch });
+    const fit = (branch = branchId) => service.fitInTransaction(tx as never, { ...params, branchId: branch }, { actor: "admin" });
     const triggers = {
         syncEmployeeAssignmentRulesForSchedule: jest.fn().mockImplementation(async () => { order.push("syncSchedule"); }),
         syncClientRulesForClient: jest.fn().mockImplementation(async () => { order.push("syncClient"); }),
@@ -158,7 +182,7 @@ function world(days = [day(1, "2026-11-06")]) {
     }) };
     const holidayCalendar = createHolidayCalendarStub();
     const admin = new AdminServiceRecordService(prisma as never, {} as never, triggers as never, holidayCalendar, undefined, undefined, service);
-    return { tokens, record, records, babies, client, days, schedules, tx, service, keep, fit, order, lifecycle, fence, admin, prisma, triggers, holidayCalendar };
+    return { tokens, record, records, babies, client, days, schedules, tx, service, keep, fit, order, lifecycle, fence, admin, prisma, triggers, holidayCalendar, editRepository };
 }
 
 function household(days: ReturnType<typeof day>[], { unbound = false } = {}) {
@@ -189,6 +213,227 @@ const noWrites = (w: ReturnType<typeof world>) => {
 describe("ServiceRecordPeriodMismatchService", () => {
     beforeEach(() => jest.clearAllMocks());
 
+    describe("provider projection fit", () => {
+        function setup(twins = true) {
+            const w = household([]);
+            if (!twins) {
+                w.records.shift();
+                w.babies.length = 0;
+                w.record.babyId = null;
+                w.client.fetalConfirmation = "UNCONFIRMED";
+            }
+            const startDate = "2026-12-23";
+            const endDate = "2026-12-30";
+            for (const row of [w.client, ...w.records, ...w.schedules]) {
+                row.startDate = date(startDate);
+                row.endDate = date(endDate);
+            }
+            w.record.requiredSessionCount = 3;
+            w.record.plannedSessions = plannedVector(startDate, "2026-12-24", "2026-12-29");
+            w.sibling.plannedSessions = plannedVector(startDate, "2026-12-24", endDate);
+            w.editRepository.loadSourceInTransaction.mockImplementation(async (_tx, _branch, target) => {
+                const row = w.records.find(({ id }) => id === target.caseId)!;
+                w.order.push(`readSource:${row.id}`);
+                return {
+                    caseId: row.id, caseVersion: row.version, startDate, endDate,
+                    requiredSessionCount: row.requiredSessionCount, plannedSessions: row.plannedSessions,
+                    client: { startDate, endDate },
+                    sessions: w.days.filter(({ serviceRecordCaseId }) => serviceRecordCaseId === row.id)
+                        .map((day) => ({ ...day, sessionIndex: day.caseSessionIndex, serviceDate: day.serviceDate.toISOString().slice(0, 10) })),
+                    assignments: [{ id: "assignment-10", scheduleId: 10, employeeId: 7, startDate, endDate, replaced: false }],
+                } as unknown as ServiceRecordEditSource;
+            });
+            const fit = () => w.service.fitInTransaction(w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR },
+                { actor: "provider", extendEndOnly: true });
+            return { ...w, fit };
+        }
+
+        it("uses the later of the two locked twin projections", async () => {
+            const w = setup();
+            await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-12-30", changed: false });
+            expect(w.editRepository.loadSourceInTransaction.mock.calls).toEqual([
+                [w.tx, branchId, { clientId, caseId }], [w.tx, branchId, { clientId, caseId: siblingId }],
+            ]);
+            expect(w.order.lastIndexOf("lock:service_record_case")).toBeLessThan(w.order.indexOf(`readSource:${caseId}`));
+            noWrites(w);
+        });
+
+        it("uses a finalized twin's stored end as the floor without reprojecting it", async () => {
+            const w = setup();
+            w.sibling.status = "COMPLETED";
+            w.sibling.endDate = date("2026-12-31");
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-12-31", changed: true, scheduleIds: [10] });
+            expect(w.editRepository.loadSourceInTransaction.mock.calls).toEqual([[w.tx, branchId, { clientId, caseId }]]);
+            expect(w.client.endDate).toEqual(date("2026-12-31"));
+        });
+
+        it("uses a retired finalized twin's stored end in a singleton fit", async () => {
+            const w = setup();
+            w.babies[0]!.active = false;
+            w.sibling.status = "COMPLETED";
+            w.sibling.endDate = date("2026-12-31");
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-12-31", changed: true, scheduleIds: [10] });
+
+            expect(w.editRepository.loadSourceInTransaction.mock.calls).toEqual([[w.tx, branchId, { clientId, caseId }]]);
+            expect(w.client.endDate).toEqual(date("2026-12-31"));
+            expect(w.lifecycle.ensureAllForClient).not.toHaveBeenCalled();
+        });
+
+        it("extends for a late submit when the participant's projection is blocked", async () => {
+            const w = setup(false);
+            w.days.push(day(3, "2026-12-31", { employeeId: 7 }));
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-12-31", changed: true, scheduleIds: [10] });
+            expect(w.client.endDate).toEqual(date("2026-12-31"));
+        });
+
+        it("keeps the stored end when one twin's projection is blocked", async () => {
+            const w = setup();
+            w.record.plannedSessions = plannedVector("2026-12-23", "2026-12-24", "2026-12-28");
+            w.sibling.plannedSessions = [];
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-12-30", changed: false });
+            noWrites(w);
+        });
+
+        it("shrinks the client, twin cases and schedule when both projections agree", async () => {
+            const w = setup();
+            w.sibling.plannedSessions = w.record.plannedSessions;
+            w.tokens.forEach((token) => { token.expiresAt = date("2027-01-08"); });
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-12-29", changed: true, scheduleIds: [10] });
+            expect([w.client, ...w.records, ...w.schedules].map(({ endDate }) => endDate))
+                .toEqual(Array(4).fill(date("2026-12-29")));
+            expect(w.tokens.map(({ expiresAt }) => expiresAt)).toEqual(Array(2).fill(date("2027-01-08")));
+        });
+
+        it.each([
+            { state: "a locked session", locked: true, endDate: "2026-12-30", changed: false },
+            { state: "only a draft", locked: false, endDate: "2026-12-29", changed: true },
+        ])("fits when the migration-review twin has $state on the stored end", async ({ locked, endDate, changed }) => {
+            const w = setup();
+            w.sibling.status = "MIGRATION_REVIEW_REQUIRED";
+            w.days.push(day(3, "2026-12-30", { serviceRecordCaseId: siblingId, locked }));
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate, changed });
+
+            expect(w.editRepository.loadSourceInTransaction.mock.calls).toEqual([[w.tx, branchId, { clientId, caseId }]]);
+            expect(w.lifecycle.ensureForClient).not.toHaveBeenCalled();
+            expect([w.record, w.client, ...w.schedules].map((row) => row.endDate)).toEqual(Array(3).fill(date(endDate)));
+        });
+
+        it.each([
+            { state: "locked", locked: true, submittedAt: null },
+            { state: "submitted but unlocked", locked: false, submittedAt: date("2026-12-30") },
+        ])("keeps the singleton end for a $state session of a retired baby", async ({ locked, submittedAt }) => {
+            const w = setup();
+            w.babies[0]!.active = false;
+            w.days.push(day(3, "2026-12-30", { serviceRecordCaseId: siblingId, locked, submittedAt }));
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-12-30", changed: false });
+
+            expect(w.tx.service_record_case.findMany).not.toHaveBeenCalledWith(expect.objectContaining({
+                select: expect.objectContaining({ plannedSessions: true }),
+            }));
+            expect(w.editRepository.loadSourceInTransaction.mock.calls).toEqual([[w.tx, branchId, { clientId, caseId }]]);
+            noWrites(w);
+        });
+
+        it.each([
+            { state: "locked", locked: true, submittedAt: null, endDate: "2026-12-30", changed: false },
+            { state: "submitted but unlocked", locked: false, submittedAt: date("2026-12-30"), endDate: "2026-12-30", changed: false },
+            { state: "a draft", locked: false, submittedAt: null, endDate: "2026-12-28", changed: true },
+        ])("fits when a schedule's legacy session without a case id is $state", async ({ locked, submittedAt, endDate, changed }) => {
+            const w = setup(false);
+            w.record.plannedSessions = plannedVector("2026-12-23", "2026-12-24", "2026-12-28");
+            w.days.push(day(3, "2026-12-30", { serviceRecordCaseId: null, caseSessionIndex: null, locked, submittedAt }));
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate, changed });
+            expect([w.record, w.client, ...w.schedules].map((row) => row.endDate)).toEqual(Array(3).fill(date(endDate)));
+        });
+
+        it.each([
+            { decision: "kept", periodMismatchKeptAt: date("2027-01-01"), endDate: "2026-12-30", changed: false },
+            { decision: "unkept", periodMismatchKeptAt: null, endDate: "2026-12-31", changed: true },
+        ])("fits the household with a $decision late session on the sibling", async ({ periodMismatchKeptAt, endDate, changed }) => {
+            const w = setup();
+            w.sibling.plannedSessions = null;
+            w.days.push(day(3, "2026-12-31", { serviceRecordCaseId: siblingId, employeeId: 7, periodMismatchKeptAt }));
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate, changed });
+
+            expect([w.client, ...w.records, ...w.schedules].map((row) => row.endDate)).toEqual(Array(4).fill(date(endDate)));
+        });
+
+        it("does not shrink a projection after an early target session is kept", async () => {
+            const w = setup(false);
+            w.record.plannedSessions = null;
+            w.days.push(day(1, "2026-12-22", { employeeId: 7, periodMismatchKeptAt: date("2026-12-23") }));
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-12-30", changed: false });
+
+            noWrites(w);
+        });
+
+        it("keeps the admin fit end without reading the shorter projection", async () => {
+            const w = setup(false);
+
+            await expect(w.service.fitInTransaction(w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR },
+                { actor: "admin" })).resolves.toMatchObject({ endDate: "2026-12-30", changed: false });
+
+            expect(w.editRepository.loadSourceInTransaction).not.toHaveBeenCalled();
+            noWrites(w);
+        });
+    });
+
+    it("provider fit does no writes when the locked client is terminated", async () => {
+        const w = world([day(5, "2026-11-16")]);
+        w.tx.client.findFirst.mockResolvedValueOnce({ ...w.client });
+        w.client.serviceStatus = "terminated";
+        const original = clone({ record: w.record, client: w.client, schedules: w.schedules });
+
+        await expect(w.service.fitInTransaction(w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR },
+            { actor: "provider", extendEndOnly: true })).resolves.toEqual({
+            startDate: "2026-11-09", endDate: "2026-11-13", changed: false, scheduleIds: [],
+        });
+        noWrites(w);
+        expect(w.lifecycle.recompute).not.toHaveBeenCalled();
+        expect(persistScheduleMessageAutomationIntent).not.toHaveBeenCalled();
+        expect({ record: w.record, client: w.client, schedules: w.schedules }).toEqual(original);
+    });
+
+    it("admin fit still corrects a terminated client's period", async () => {
+        const w = world();
+        w.client.serviceStatus = "terminated";
+
+        await expect(w.fit()).resolves.toMatchObject({ changed: true, startDate: "2026-11-06" });
+        expect(w.fence.appendScheduleWriteFence).toHaveBeenCalled();
+        expect(w.tx.client.updateMany).toHaveBeenCalled();
+        expect(w.client.serviceStatus).toBe("terminated");
+    });
+
+    it("writes completed when fitting the period after all records are submitted", async () => {
+        const completedAt = new Date("2026-12-08T03:00:00Z");
+        const w = world([day(1, "2026-12-08")]);
+        const originalPeriod = { startDate: date("2026-12-09"), endDate: date("2026-12-20") };
+        Object.assign(w.record, originalPeriod, { completedAt, requiredSessionCount: 1 });
+        Object.assign(w.client, originalPeriod, { serviceStatus: "active" });
+        Object.assign(w.schedules[0]!, originalPeriod);
+        jest.useFakeTimers({ now: new Date("2026-12-10T03:00:00Z") });
+        try {
+            await expect(w.fit()).resolves.toMatchObject({ changed: true, startDate: "2026-12-08", endDate: "2026-12-20" });
+        } finally {
+            jest.useRealTimers();
+        }
+
+        expect(w.tx.client.updateMany).toHaveBeenCalledWith({
+            where: { id: clientId, branchId },
+            data: { startDate: date("2026-12-08"), endDate: date("2026-12-20"), serviceStatus: "completed" },
+        });
+    });
+
     it("keeps overview indexes, scopes the write and preserves the first timestamp on retry", async () => {
         const w = world();
         await expect(w.keep()).resolves.toEqual({ keptSessionIndexes: [1] });
@@ -204,7 +449,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
     });
 
     it.each([
-        day(1, "2026-11-09"), day(1, "2026-11-13"), day(1, "2026-11-01"), day(1, "2026-11-21"),
+        day(1, "2026-11-09"), day(1, "2026-11-13"),
         day(1, "2026-11-06", { locked: false }), day(0, "2026-11-06"), day(6, "2026-11-06"),
     ])("rejects an ineligible day atomically: %j", async (row) => {
         const w = world([row]);
@@ -225,8 +470,19 @@ describe("ServiceRecordPeriodMismatchService", () => {
         await expect(w.keep([3])).resolves.toEqual({ keptSessionIndexes: [3] });
     });
 
-    it.each(["2026-11-02", "2026-11-20"])("includes the seven-day calendar boundary: %s", async (iso) => {
-        await expect(world([day(1, iso)]).keep()).resolves.toEqual({ keptSessionIndexes: [1] });
+    it.each(["2026-11-02", "2026-11-20"])("flags a session 7 days outside the period: %s", async (iso) => {
+        const row = day(1, iso);
+        const w = world([row]);
+        expect(isOutOfPeriodDay(row, w.record, 5)).toBe(true);
+        await expect(w.keep()).resolves.toEqual({ keptSessionIndexes: [1] });
+    });
+
+    it.each(["2026-11-01", "2026-11-21", "2026-12-21"])("does not flag a session 8 or more days outside the period: %s", async (iso) => {
+        const row = day(1, iso);
+        const w = world([row]);
+        expect(isOutOfPeriodDay(row, w.record, 5)).toBe(false);
+        await expect(w.keep()).rejects.toMatchObject({ response: { code: "VALIDATION_FAILED" } });
+        noWrites(w);
     });
 
     it.each(["keep", "fit"] as const)("returns 404 for another branch or missing case on %s", async (method) => {
@@ -257,12 +513,65 @@ describe("ServiceRecordPeriodMismatchService", () => {
         }
     });
 
-    it.each([...IMMUTABLE_FINALIZATION_STATUSES])("refuses both writes on immutable %s cases", async (status) => {
+    it("refuses both writes while the documents are being generated", async () => {
         const w = world();
-        w.record.status = status;
+        w.record.status = "FINALIZING";
         await expect(w.keep()).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_FINALIZED" } });
         await expect(w.fit()).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_FINALIZED" } });
         noWrites(w);
+    });
+
+    it.each([...IMMUTABLE_FINALIZATION_STATUSES])("still refuses a provider fit on an immutable %s case", async (status) => {
+        const w = world([day(5, "2026-11-16")]);
+        w.record.status = status;
+        await expect(w.service.fitInTransaction(w.tx as never, {
+            branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR,
+        }, { actor: "provider", extendEndOnly: true }))
+            .rejects.toMatchObject({ response: { code: "SERVICE_RECORD_FINALIZED" } });
+        noWrites(w);
+    });
+
+    it.each([...DATE_EDITABLE_FINALIZED_STATUSES])("lets an admin keep or fit the period of a %s case", async (status) => {
+        const kept = world();
+        kept.record.status = status;
+        await expect(kept.admin.keepPeriodMismatch(branchId, clientId, [1])).resolves.toEqual({ keptSessionIndexes: [1] });
+        expect(kept.record.status).toBe(status);
+
+        const fitted = world();
+        fitted.record.status = status;
+        await expect(fitted.admin.fitPeriodMismatch(branchId, clientId)).resolves.toEqual({ startDate: "2026-11-06", endDate: "2026-11-13" });
+        expect(fitted.client).toMatchObject({ startDate: date("2026-11-06"), endDate: date("2026-11-13") });
+        expect(fitted.record).toMatchObject({
+            status, startDate: date("2026-11-06"), endDate: date("2026-11-13"), requiredSessionCount: 5,
+        });
+        // Lifecycle sync skips a finalized case, so its assignments follow the widened schedule here.
+        expect(fitted.lifecycle.syncFinalizedPeriods).toHaveBeenCalledWith(clientId, fitted.tx, branchId);
+        expect(fitted.order.indexOf("ensure")).toBeLessThan(fitted.order.indexOf("syncFinalized"));
+    });
+
+    it("recomputes finalizationDueAt and bumps version when an admin fits a non-household DOCUMENTS_CREATED case", async () => {
+        const w = world([day(5, "2026-11-16")]);
+        w.record.status = "DOCUMENTS_CREATED";
+        const { startDate, endDate, version } = w.record;
+        const lifecycle = new ServiceRecordLifecycleService(w.prisma as never, w.holidayCalendar);
+        const periodsSeenBySync: Array<{ startDate: Date | null; endDate: Date | null }> = [];
+        w.lifecycle.syncFinalizedPeriods.mockImplementationOnce(async () => {
+            periodsSeenBySync.push({ startDate: w.record.startDate, endDate: w.record.endDate });
+            await lifecycle.syncFinalizedPeriods(clientId, w.tx as never, branchId);
+        });
+
+        await expect(w.admin.fitPeriodMismatch(branchId, clientId)).resolves.toEqual({ startDate: "2026-11-09", endDate: "2026-11-16" });
+
+        expect(periodsSeenBySync).toEqual([{ startDate, endDate }]);
+        expect(w.record).toMatchObject({
+            endDate: date("2026-11-16"), finalizationDueAt: new Date("2026-11-16T11:00:00.000Z"), version: version + 1,
+        });
+    });
+
+    it("does not run the finalized sync for a case that is still open", async () => {
+        const w = world();
+        await w.fit();
+        expect(w.lifecycle.syncFinalizedPeriods).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -281,7 +590,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
         expect(w.days).toEqual(beforeDays);
         expect(w.record.plannedSessions).toEqual(beforePlan);
         expect(w.tx.service_record_day.updateMany).not.toHaveBeenCalled();
-        expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything());
+        expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
         expect(w.tx.service_record_token.updateMany).toHaveBeenCalledWith({
             where: { branchId, serviceRecordCaseId: caseId, active: true, revokedAt: null,
                 expiresAt: { lt: new Date(expectedExpiry) } },
@@ -353,6 +662,28 @@ describe("ServiceRecordPeriodMismatchService", () => {
         expect(w.lifecycle.recompute).toHaveBeenCalledTimes(1);
     });
 
+    it("does not cut the client when fitting restores a temporarily lowered legacy count", async () => {
+        const w = world([day(6, "2026-11-16")]);
+        w.record.requiredSessionCount = 7;
+        Object.assign(w.client, {
+            duration: 7, fullPrice: "700000", grant: "0", actualPrice: "700000",
+            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+        });
+        w.lifecycle.ensureForClient.mockImplementationOnce(async () => w.tx.service_record_case.update({
+            where: { id: caseId, branchId },
+            data: { startDate: w.client.startDate, endDate: w.client.endDate, requiredSessionCount: 6 },
+        }));
+
+        await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-11-16", changed: true });
+
+        expect(w.record.requiredSessionCount).toBe(7);
+        expect(w.tx.client.updateMany).toHaveBeenCalledTimes(1);
+        expect(w.client).toMatchObject({
+            duration: 7, fullPrice: "700000", grant: "0", actualPrice: "700000",
+            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+        });
+    });
+
     it("reuses overview's derived total when legacy N is null", async () => {
         const w = world([day(5, "2026-11-16"), day(6, "2026-11-17")]);
         w.record.requiredSessionCount = null;
@@ -370,7 +701,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
         expect(w.schedules[0]!.startDate).toEqual(date("2026-11-06"));
         expect(w.schedules[1]!.startDate).toEqual(date("2026-11-10"));
         expect(w.schedules[0]!.endDate).toEqual(date("2026-11-10"));
-        expect(w.lifecycle.ensureForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything());
+        expect(w.lifecycle.ensureForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything(), expect.any(Function), { deferSessionCut: true });
     });
 
     it("copies the shared lock, overlap, fence, writes, lifecycle order, then syncs only after commit", async () => {
@@ -412,8 +743,19 @@ describe("ServiceRecordPeriodMismatchService", () => {
         const fit = (w: ReturnType<typeof world>, extendEndOnly: boolean) => w.service.fitInTransaction(
             w.tx as never,
             { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR },
-            extendEndOnly ? { extendEndOnly: true } : undefined,
+            { actor: extendEndOnly ? "provider" : "admin", extendEndOnly },
         );
+
+        it("leaves a latched client unchanged when a late day would otherwise extend the period", async () => {
+            const w = world([day(5, "2026-11-16")]);
+            w.tx.admin_audit_event.findFirst.mockResolvedValue({ createdAt: new Date("2026-11-13") });
+
+            await expect(fit(w, true)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: "2026-11-13", changed: false, scheduleIds: [],
+            });
+            noWrites(w);
+            expect(w.tx.service_record_token.updateMany).not.toHaveBeenCalled();
+        });
 
         it.each([true, false])("fits a single case with both mismatches (extendEndOnly=%s)", async (extendEndOnly) => {
             const w = world([day(1, "2026-11-06"), day(5, "2026-11-16")]);
@@ -455,7 +797,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.client.endDate).toEqual(date(newHouseholdEnd));
             expect(w.schedules[0]!.endDate).toEqual(date(newHouseholdEnd));
             expect(w.lifecycle.recompute).toHaveBeenCalledTimes(1);
-            expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything());
+            expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
             expect(w.order.at(-1)).toBe("recompute");
         });
 
@@ -484,7 +826,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
 
     describe("planned end candidates", () => {
         const fit = (w: ReturnType<typeof world>, extendEndOnly = false) => w.service.fitInTransaction(
-            w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR }, { extendEndOnly },
+            w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR }, { actor: extendEndOnly ? "provider" : "admin", extendEndOnly },
         );
         const lateDate = "2026-11-16";
         const unchanged = { startDate: "2026-11-09", endDate: "2026-11-13", changed: false, scheduleIds: [] };
@@ -580,7 +922,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
 
     describe("household period fit", () => {
         const fit = (w: ReturnType<typeof world>, extendEndOnly = false) => w.service.fitInTransaction(
-            w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR }, { extendEndOnly },
+            w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR }, { actor: extendEndOnly ? "provider" : "admin", extendEndOnly },
         );
         const expectPeriod = (w: ReturnType<typeof world>, startDate: string, endDate: string) => {
             const period = { startDate: date(startDate), endDate: date(endDate) };
@@ -716,7 +1058,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.fence.appendScheduleWriteFence).toHaveBeenCalledWith(w.tx, expect.objectContaining({ branchId, clientId, scheduleIds: [10] }));
             expect(w.lifecycle.ensureForClient).not.toHaveBeenCalled();
             expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledTimes(1);
-            expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything());
+            expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything(), undefined, expect.any(Function), { deferSessionCut: true });
             expect(w.tx.client.updateMany.mock.invocationCallOrder[0]).toBeLessThan(w.lifecycle.ensureAllForClient.mock.invocationCallOrder[0]!);
             for (const [id, requiredSessionCount] of [[caseId, 5], [siblingId, 3]] as const) {
                 expect(w.tx.service_record_case.update).toHaveBeenCalledWith({
@@ -785,6 +1127,18 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.lifecycle.ensureForClient).not.toHaveBeenCalled();
             expect(w.tx.service_record_case.update).toHaveBeenCalledWith({
                 where: { id: caseId, branchId }, data: expect.objectContaining({ requiredSessionCount: 5, version: { increment: 1 } }),
+            });
+        });
+
+        it("updates the deadline and version directly when household lifecycle skips a finalized target", async () => {
+            const w = household([day(5, "2026-11-16")]);
+            w.record.status = "DOCUMENTS_CREATED";
+            const { version } = w.record;
+
+            await expect(fit(w)).resolves.toMatchObject({ endDate: "2026-11-16", changed: true });
+
+            expect(w.record).toMatchObject({
+                endDate: date("2026-11-16"), finalizationDueAt: new Date("2026-11-16T11:00:00.000Z"), version: version + 1,
             });
         });
     });

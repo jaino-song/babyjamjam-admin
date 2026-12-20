@@ -12,6 +12,7 @@ import type {
     ServiceRecordRevisionHistoryResponse as SharedRevisionHistoryResponse,
 } from "@babyjamjam/shared/types/service-record";
 import type { InitialNoProviderDocumentProjection } from "domain/constants/service-record-initial-no-provider-document";
+import type { SessionCutRule } from "domain/services/client-session-cut";
 import type { Prisma } from "@prisma/client";
 import type { HolidayCalendarReadData } from "./holiday-calendar.repository.interface";
 
@@ -658,6 +659,71 @@ export interface ServiceRecordEditTransactionContext {
     readonly tx: Prisma.TransactionClient;
 }
 
+export interface ClientEndDateChangeFacts {
+    client: {
+        startDate: string | null;
+        endDate: string | null;
+        duration: number | null;
+        fullPrice: string | null;
+        grant: string | null;
+        actualPrice: string | null;
+        originalDuration: number | null;
+        originalFullPrice: string | null;
+        originalGrant: string | null;
+        originalActualPrice: string | null;
+        allowSaturdayService: boolean;
+        allowSundayService: boolean;
+        allowHolidayService: boolean;
+        fetalConfirmation: string | null;
+    };
+    liveSchedule: { scheduleId: number; startDate: string; endDate: string } | null;
+    cases: Array<{
+        caseId: string;
+        status: string;
+        version: number;
+        babyId: string | null;
+        documentsBlockTrim: boolean;
+        submittedDates: string[];
+        sessionDates: string[];
+    }>;
+    babies: Array<{ id: string; active: boolean }>;
+    hasArchivedSubmission: boolean;
+}
+
+export interface ClientTerminationFacts {
+    client: Omit<ClientEndDateChangeFacts["client"], "fetalConfirmation"> & { serviceStatus: string | null };
+    hasLiveSchedule: boolean;
+    cases: Array<{
+        caseId: string;
+        status: string;
+        version: number;
+        babyId: string | null;
+        requiredSessionCount: number | null;
+        finalizedAt: string | null;
+        documentsBlockTrim: boolean;
+        hasCurrentRevision: boolean;
+        rows: Array<{ sessionIndex: number; serviceDate: string; submitted: boolean }>;
+    }>;
+    babies: ClientEndDateChangeFacts["babies"];
+}
+
+export type ClientTerminationPreviewMarker =
+    | {
+        kind: "pending";
+        actorUserId: string | null;
+        cases: Array<{ id: string; status: string }>;
+        terminatedAt: Date;
+        recordWindowClosesAt: Date | null;
+        snapshotComparison: { changed: boolean; differences: string[] } | null;
+    }
+    | {
+        kind: "settled" | "skipped";
+        resolvedAt: Date;
+        reason: string | null;
+        beforePayload: unknown;
+        afterPayload: unknown;
+    };
+
 export interface IServiceRecordEditRepository {
     /** Return the one active draft, creating it atomically when absent. */
     createOrResumeDraft(input: CreateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
@@ -700,12 +766,41 @@ export interface IServiceRecordEditRepository {
         branchId: string,
         target: { clientId?: number; caseId?: string; writable?: boolean },
     ): Promise<ServiceRecordEditSource | null>;
+    loadSourceInTransaction(
+        tx: Prisma.TransactionClient,
+        branchId: string,
+        target: { clientId?: number; caseId?: string; writable?: boolean },
+    ): Promise<ServiceRecordEditSource | null>;
+    loadClientEndDateChangeFacts(
+        tx: Prisma.TransactionClient | null,
+        branchId: string,
+        clientId: number,
+    ): Promise<ClientEndDateChangeFacts | null>;
+    loadClientTerminationFacts(
+        tx: Prisma.TransactionClient | null,
+        branchId: string,
+        clientId: number,
+    ): Promise<ClientTerminationFacts | null>;
+    loadClientTerminationPreviewMarker(branchId: string, clientId: number): Promise<ClientTerminationPreviewMarker | null>;
+    loadSessionCutRule(
+        branchId: string, clientId: number, options: { requestedEndDate: string | null },
+    ): Promise<{ rule: SessionCutRule; counts: Map<string, number | null> }>;
     /** Compare-and-swap a draft's changes and increment its version. */
     updateDraft(input: UpdateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
     /** Compare-and-swap the active draft to a terminal discarded state. */
     discardDraft(input: DiscardServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
     /** Append an immutable revision, allocating the next case-local number under a row lock. */
     appendRevision(input: AppendServiceRecordRevisionInput): Promise<ServiceRecordRevision>;
+    appendEndDateTrimRevisionInTransaction(tx: Prisma.TransactionClient, input: {
+        branchId: string;
+        clientId: number;
+        serviceRecordCaseId: string;
+        expectedRevisionId: string;
+        requiredSessionCount: number;
+        actorUserId: string;
+        endDate: string;
+        previousEndDate: string | null;
+    }): Promise<{ status: "appended"; revisionId: string; revisionNumber: number } | { status: "blocked" } | { status: "unreadable" }>;
     /** Read branch/client-scoped revision history and safe operation summaries. */
     /** Includes the advisory regeneration blocker for the current INITIAL generation. */
     listRevisionHistory(branchId: string, clientId: number, caseId?: string): Promise<ServiceRecordRevisionHistoryResponse | null>;

@@ -112,6 +112,20 @@ describe("EmployeeAutocomplete refresh behavior", () => {
     mockRefetch.mockClear();
   });
 
+  it("keeps the legacy input id and aria attributes without external field props", () => {
+    render(<SingleEmployeeAutocomplete />);
+    const input = screen.getByRole("combobox", { name: "관리사" });
+    expect(input).toHaveAttribute("id", "employee");
+    expect(input).not.toHaveAttribute("aria-label");
+    expect(input).not.toHaveAttribute("aria-labelledby");
+    expect(input).not.toHaveAttribute("aria-invalid");
+    expect(input).toHaveAttribute("aria-expanded", "false");
+    expect(input).toHaveAttribute("aria-autocomplete", "list");
+    const descriptionId = input.getAttribute("aria-describedby");
+    expect(descriptionId).toBeTruthy();
+    expect(document.getElementById(descriptionId ?? "")).toBeEmptyDOMElement();
+  });
+
   it("refreshes the shared list when reopened and preserves selected/excluded IDs", () => {
     const { rerender } = render(<AssignmentFields />);
 

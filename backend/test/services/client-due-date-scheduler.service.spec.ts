@@ -13,6 +13,7 @@ jest.mock("infrastructure/observability/service-record-sentry", () => ({
 
 describe("ClientDueDateSchedulerService", () => {
     const createMockPrismaService = () => ({
+        service_record_case: { findMany: jest.fn().mockResolvedValue([]) },
         client: {
             findMany: jest.fn().mockResolvedValue([]),
             updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -40,6 +41,47 @@ describe("ClientDueDateSchedulerService", () => {
         jest.clearAllMocks();
     });
 
+    it("keeps a completed status when copying a start date for a client with submitted records", async () => {
+        const today = new Date("2026-12-09");
+        const snapshot = { serviceStatus: "completed", endDate: new Date("2026-12-20"), bookingConfirmedAt: new Date("2026-12-01") };
+        prismaService.client.findMany.mockResolvedValue([{ id: 7, branchId: "branch-1", dueDate: today, ...snapshot }]);
+        prismaService.service_record_case.findMany.mockResolvedValue([
+            { clientId: 7, completedAt: today, status: "READY_TO_FINALIZE" },
+        ]);
+
+        await expect(service.copyUpcomingDueDatesToStartDates(today)).resolves.toBe(1);
+
+        expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+            where: { id: 7, dueDate: today, startDate: null, ...snapshot },
+            data: { startDate: today, serviceStatus: "completed" },
+        });
+    });
+
+    it("D1 skips a terminated client before reading the calendar or opening a transaction", async () => {
+        const today = new Date("2026-12-01");
+        const { prisma, lifecycle, state, branchId } = createLifecycleTransactionProbe();
+        const calendar = jest.spyOn(lifecycle, "resolveCalendarBeforeTransaction");
+        prisma.client.findMany.mockResolvedValue([{
+            id: 1, branchId, dueDate: new Date("2026-12-04"), startDate: null, serviceStatus: "terminated",
+        }]);
+        const scheduler = new ClientDueDateSchedulerService(
+            prisma as unknown as PrismaService, createSchedulerLeaseMock(), undefined, lifecycle,
+        );
+
+        await expect(scheduler.copyUpcomingDueDatesToStartDates(today)).resolves.toBe(0);
+        expect(prisma.client.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: {
+                deletedAt: null, startDate: null,
+                dueDate: { gte: today, lte: new Date("2026-12-08") },
+                OR: [{ serviceStatus: null }, { serviceStatus: { not: "terminated" } }],
+            },
+        }));
+        expect(calendar).not.toHaveBeenCalled();
+        expect(state.forBranchWhileOpen).toEqual([]);
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+        expect(prisma.client.updateMany).not.toHaveBeenCalled();
+    });
+
     describe.each([false, true])("status recomputation (transactional=%s)", (transactional) => {
         const today = new Date("2026-06-12T00:00:00.000Z");
         const endDate = new Date("2026-06-19T00:00:00.000Z");
@@ -47,7 +89,6 @@ describe("ClientDueDateSchedulerService", () => {
 
         it.each([
             ["waiting", confirmedAt, "active"],
-            ["terminated", confirmedAt, "terminated"],
             ["replacement_requested", confirmedAt, "replacement_requested"],
             ["pre_booking", null, "pre_booking"],
         ])("recomputes %s with confirmation=%s to %s", async (stored, bookingConfirmedAt, expected) => {
@@ -132,6 +173,7 @@ describe("ClientDueDateSchedulerService", () => {
                     lte: new Date("2026-06-19T00:00:00.000Z"),
                 },
                 startDate: null,
+                OR: [{ serviceStatus: null }, { serviceStatus: { not: "terminated" } }],
             },
             select: { id: true, branchId: true, dueDate: true, serviceStatus: true, endDate: true, bookingConfirmedAt: true },
         });
@@ -164,6 +206,7 @@ describe("ClientDueDateSchedulerService", () => {
                     lte: new Date("2026-06-20T00:00:00.000Z"),
                 },
                 startDate: null,
+                OR: [{ serviceStatus: null }, { serviceStatus: { not: "terminated" } }],
             },
             select: { id: true, branchId: true, dueDate: true, serviceStatus: true, endDate: true, bookingConfirmedAt: true },
         });
@@ -225,6 +268,7 @@ describe("ClientDueDateSchedulerService", () => {
                     lte: new Date("2026-06-19T00:00:00.000Z"),
                 },
                 startDate: null,
+                OR: [{ serviceStatus: null }, { serviceStatus: { not: "terminated" } }],
             },
             select: { id: true, branchId: true, dueDate: true, serviceStatus: true, endDate: true, bookingConfirmedAt: true },
         });

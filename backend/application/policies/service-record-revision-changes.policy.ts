@@ -102,9 +102,12 @@ export function buildServiceRecordRevisionChanges(revision: {
     for (const sessionIndex of indices) {
         const left = rowsBefore.get(sessionIndex);
         const right = rowsAfter.get(sessionIndex);
-        const serviceDateBefore = date(left, plansBefore.get(sessionIndex));
-        const serviceDateAfter = date(right, plansAfter.get(sessionIndex));
-        const kind = !left && right ? "added" : left && !right ? "removed" : "changed";
+        const planBefore = plansBefore.get(sessionIndex);
+        const planAfter = plansAfter.get(sessionIndex);
+        const serviceDateBefore = date(left, planBefore);
+        const serviceDateAfter = date(right, planAfter);
+        const kind = !left && right ? "added"
+            : !right && (left || (planBefore && !planAfter)) ? "removed" : "changed";
         const changes: ServiceRecordRevisionFieldChange[] = [];
         if (!left && !right) {
             push(changes, "session.serviceDate", serviceDateBefore, serviceDateAfter);

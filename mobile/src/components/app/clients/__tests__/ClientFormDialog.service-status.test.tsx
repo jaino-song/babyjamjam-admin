@@ -13,9 +13,11 @@ import { ClientFormDialog } from "../ClientFormDialog";
 // Rule 고객-04: a new client is always 예약 전; a save can no longer move a client between 예약 전 and
 // 대기·진행·완료, so the form's status select offers only what the server accepts.
 
+jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useClients", () => ({
     useCreateClient: jest.fn(),
     useUpdateClient: jest.fn(),
+    useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
 }));
 
 jest.mock("@/hooks/useVoucherData", () => ({

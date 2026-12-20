@@ -112,6 +112,7 @@
   --v3-dark: 214 40% 18%;
   --v3-text: 214 25% 28%;
   --v3-text-muted: 214 10% 55%;
+  --v3-text-secondary: 214 12% 42%;
   --v3-border: 214 20% 92%;
   --v3-selectable-border: 214 16% 82%;
 
@@ -302,6 +303,7 @@
   --color-v3-dark: hsl(var(--v3-dark));
   --color-v3-text: hsl(var(--v3-text));
   --color-v3-text-muted: hsl(var(--v3-text-muted));
+  --color-v3-text-secondary: hsl(var(--v3-text-secondary));
   --color-v3-border: hsl(var(--v3-border));
   --color-v3-selectable-border: hsl(var(--v3-selectable-border));
   --color-v3-dim-white: hsl(var(--v3-dim-white));

@@ -1,3 +1,5 @@
+import type { ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
+
 // Employee summary for client responses
 export interface EmployeeSummary {
     id: number;
@@ -8,7 +10,13 @@ export interface EmployeeSummary {
 // Document status type for eformsign documents
 export type DocumentStatus = 'created' | 'opened' | 'completed' | 'requested' | 'revoke_requested' | 'rejected' | 'revoked' | 'deleted' | 'voided' | null;
 
-export type ClientBadgeKey = "contract_required" | "contract_status" | "breast_pump" | "service_status" | "care_center";
+export type ClientBadgeKey =
+    | "contract_info_mismatch"
+    | "contract_required"
+    | "contract_status"
+    | "breast_pump"
+    | "service_status"
+    | "care_center";
 export type ClientBadgeTone = "danger" | "success" | "primary" | "warning" | "neutral";
 export type ClientBadgeStatus =
     | "active"
@@ -55,6 +63,10 @@ export interface Client {
     fullPrice: string | null;
     grant: string | null;
     actualPrice: string | null;
+    originalDuration?: number | null;
+    originalFullPrice?: string | null;
+    originalGrant?: string | null;
+    originalActualPrice?: string | null;
     readonly copaymentReceivedDate?: string | null;
     startDate: string | null;
     endDate: string | null;
@@ -77,9 +89,15 @@ export interface Client {
     latestContractDocumentId?: string | null;
     badges?: ClientBadge[];
     actionRequired?: ClientActionRequired | null;
-    /** 서비스 기록이 확정 단계라 시작일·종료일·서비스 기간을 바꿀 수 없어요. */
+    /** 제공기록지 문서를 만드는 몇 초 동안이라 시작일·종료일·서비스 기간을 잠시 바꿀 수 없어요. */
     serviceRecordPeriodLocked?: boolean;
+    /** 제공기록지가 확정 단계예요. 시작일을 옮기면 제출·서명된 회차도 새 시작일로 함께 옮겨요. */
+    serviceRecordFinalized?: boolean;
+    /** 제공기록지 전자문서가 완료됐어요. 이름·시작일·종료일을 고쳐도 그 문서는 바뀌지 않아요. */
+    serviceRecordCompleted?: boolean;
     servicePeriodMismatch?: boolean;
+    /** 종료일이 지났는데 제공기록지가 모두 제출되지 않았어요. */
+    serviceRecordOverdue?: boolean;
     fetalType?: FetalType | null;
     fetalConfirmation?: FetalTypeConfirmation | null;
     babyCount?: number | null;
@@ -159,6 +177,8 @@ export type ClientFormData = Omit<CreateClientFields, "allowBusinessDayMismatch"
 
 // Update client DTO - Frontend sends employeeId, backend converts to scheduleId
 interface UpdateClientFields {
+    /** Set only after the service termination confirmation. */
+    confirmTermination?: boolean;
     /** Set only after an explicit start-date change confirmation for this save. */
     startDateChangeMode?: StartDateChangeMode;
     name?: string;
@@ -199,13 +219,14 @@ export interface LegacyRecordBinding {
     babyOrdinal: number;
 }
 
-export type UpdateClientDto = UpdateClientFields & (
+export type UpdateClientDto = UpdateClientFields & { endDateChange?: ClientEndDateChangeDecision } & (
     | (LegacyClientProviders & { legacyRecordBinding?: never })
     | (AllocationProviders & { expectedAllocationVersion: string; legacyRecordBinding?: LegacyRecordBinding })
 );
 
 // DTO for terminating service
 export interface TerminateServiceDto {
+    confirmTermination: true;
     reason?: string;
 }
 

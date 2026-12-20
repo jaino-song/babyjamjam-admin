@@ -1,9 +1,11 @@
 /**
- * Assertions for the "one slot per field" contract: every field message sits in
- * the label row above its control and nothing renders below a control.
+ * Assertions for the "one slot per field" contract: field messages sit above
+ * their control unless the message slot is explicitly marked underneath.
+ * No other text may render below the control.
  */
 
 const MESSAGE_SELECTOR = '[data-slot="field-message"], [data-slot="field-error-message"]';
+const UNDERNEATH_MESSAGE_SELECTOR = `:is(${MESSAGE_SELECTOR})[data-placement="underneath"]`;
 const CONTROL_SELECTOR = 'input, select, textarea, [role="combobox"], [role="switch"]';
 
 export function getFieldMessages(root: ParentNode): HTMLElement[] {
@@ -43,7 +45,7 @@ function getFieldContainer(control: HTMLElement): HTMLElement | null {
     return container;
 }
 
-/** Text nodes that follow `control` in DOM order inside `container`, minus actions and hidden copy. */
+/** Text after `control`, excluding actions, hidden copy, suffixes and underneath messages. */
 function getTextAfterControl(control: HTMLElement, container: HTMLElement): string[] {
     const texts: string[] = [];
     const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
@@ -54,6 +56,7 @@ function getTextAfterControl(control: HTMLElement, container: HTMLElement): stri
         if (control.contains(node)) continue;
         const parent = node.parentElement;
         if (parent?.closest(NON_MESSAGE_TEXT_SELECTOR)) continue;
+        if (parent?.closest(UNDERNEATH_MESSAGE_SELECTOR)) continue;
         texts.push(text);
     }
     return texts;
@@ -63,12 +66,14 @@ function getTextAfterControl(control: HTMLElement, container: HTMLElement): stri
  * Fails when anything is rendered below a field's control: a field message
  * placed after its control, or ANY other text after it in the field container
  * (helper text, notes, hints), whether or not it carries a message `data-slot`.
+ * A message slot marked `data-placement="underneath"` and its own text are
+ * exempt, but other text in the same field is still checked.
  * Text inside buttons, hidden copy and `*_suffix` unit labels is not a message.
  * A container that holds several controls is judged by its last control only.
  */
 export function expectNoFieldMessageBelowControl(root: ParentNode): void {
     const offenders: string[] = getFieldMessages(root)
-        .filter((message) => getControlOfMessage(message) === null)
+        .filter((message) => !message.matches(UNDERNEATH_MESSAGE_SELECTOR) && getControlOfMessage(message) === null)
         .map((message) => message.textContent ?? "");
 
     const controls = Array.from(root.querySelectorAll<HTMLElement>(CONTROL_SELECTOR)).filter(isVisibleControl);

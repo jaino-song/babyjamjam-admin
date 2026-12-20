@@ -1,3 +1,4 @@
+import { readClientRecordCompletionLatch, loadLatchedClientIds } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { SERVICE_END_NOTICE_RECEIPT_URL_TEMPLATE_VARIABLE } from "domain/constants/service-end-notice-message";
 import { BranchSystemTemplateSnapshotError } from "domain/entities/branch-system-template-snapshot";
 import { SmsTriggerDeliverySkipError } from "./sms-trigger-payload-enricher.registry";
@@ -12,6 +13,7 @@ import {
 } from "domain/constants/receipt-job-recovery";
 import { CanceledAutomationRetrySettingsService } from "./canceled-automation-retry-settings.service";
 import { isStandaloneReceiptJob } from "domain/entities/standalone-receipt-request";
+import { RECEIPT_LINK_KIND } from "domain/repositories/receipt-link-token.repository.interface";
 import { parseMessageQuietHold, publicMessageVariables } from "domain/message-policy-evaluator";
 import { MANUAL_SMS_TEMPLATE_KEY, MANUAL_SMS_RULE_PREFIX } from "domain/constants/message-trigger-catalog";
 import { agentAutomationCoverageScope } from "application/agent/agent-automation-coverage";
@@ -85,6 +87,8 @@ import {
     isSenderApprovalCancellation,
     expiredPendingJobCancelReason,
     CLIENT_RECIPIENT_PHONE_CHANGED_REASON,
+    CLIENT_TERMINATION_MESSAGE_CANCEL_REASON,
+    isClientServiceDateMessageRule,
     MISSING_CATCH_UP_PREDECESSOR_CANCEL_REASON,
     MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON,
     PAST_OCCURRENCE_GRACE_MS,
@@ -112,6 +116,8 @@ import { isManualMessageTriggerJob, isManualMessageTriggerRule } from "domain/co
 import { AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY, isReservedAutomationJob } from "domain/constants/agent-automation-storage";
 import { SERVICE_RECORD_LINK_ENDED_REASON, SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RULE_ID, getServiceRecordServiceEndedAt } from "domain/constants/service-record-link-message";
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import {
     MESSAGE_TRIGGER_JOB_REPOSITORY,
     IMessageTriggerJobRepository,
@@ -1296,14 +1302,46 @@ export class MessageTriggerService {
                 where: { branchId, id: { in: triggerJobIds } },
                 select: {
                     id: true,
+                    branchId: true,
+                    clientId: true,
                     ruleId: true,
                     scheduledFor: true,
+                    templateKey: true,
+                    dedupeKey: true,
                     recipientType: true,
+                    recipientPhone: true,
+                    employeeScheduleId: true,
+                    standaloneRequestId: true,
+                    standaloneIssuedTokenId: true,
                     payload: true,
                 },
             })
             : [];
         const jobsById = new Map(jobs.map((job) => [job.id, job]));
+        const receiptMessages = new Map<number, string>();
+        const smsDelivery = this.smsDelivery;
+        if (smsDelivery) {
+            const receipts = visibleLogs.flatMap((log) => {
+                const job = log.triggerJobId ? jobsById.get(log.triggerJobId) : undefined;
+                const candidate = job && smsDelivery.standaloneReceiptHistoryCandidate(branchId, clientId, log, job);
+                return candidate ? [candidate] : [];
+            });
+            if (receipts.length > 0) {
+                const tokens = await this.prisma.receipt_link_token.findMany({
+                    where: {
+                        branchId, clientId, kind: RECEIPT_LINK_KIND.STANDALONE,
+                        id: { in: [...new Set(receipts.map(({ tokenId }) => tokenId))] },
+                        jobId: { in: [...new Set(receipts.map(({ job }) => job.id))] },
+                    },
+                    select: { id: true, branchId: true, clientId: true, jobId: true, kind: true, linkTokenHash: true },
+                }).catch(() => []);
+                const tokensById = new Map(tokens.map((token) => [token.id, token]));
+                for (const receipt of receipts) {
+                    const message = smsDelivery.readStandaloneReceiptHistoryMessage(receipt, tokensById.get(receipt.tokenId));
+                    if (message !== undefined) receiptMessages.set(receipt.log.id, message);
+                }
+            }
+        }
         const rules = visibleLogs.length > 0 || terminalJobs.length > 0
             ? await this.ruleRepository.findAll(branchId)
             : [];
@@ -1322,7 +1360,7 @@ export class MessageTriggerService {
                     receiver: log.receiver,
                     clientId: log.clientId,
                     recipientPhone: log.recipientPhone ?? log.receiver,
-                    messageBody: log.messageBody,
+                    messageBody: receiptMessages.get(log.id) ?? log.messageBody,
                     variables: publicMessageVariables(log.variables),
                     status: log.status,
                     resentByLogId: null,
@@ -2362,14 +2400,10 @@ export class MessageTriggerService {
         if (epoch?.getTime() !== parent.recoveryEpoch.getTime()) return null;
         const client = await this.readClientAutomationSource(branchId, clientId, tx);
         if (!client) return null;
-        const recipe = buildClientMessageRecipe(rule, client, parent.scheduledFor);
+        const recipe = buildClientMessageRecipe(rule, client, parent.scheduledFor, { manual: isManualMessageTriggerJob(parent) });
         if (!recipe) return null;
-        const statusFacts = rule.targetClientStatus === "all" ? null : await tx.client.findFirst({
-            where: { id: clientId, branchId, deletedAt: null },
-            select: { serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true },
-        });
         return { job: MessageTriggerJobEntity.create({ ...recipe, branchId }),
-            targetMatches: targetClientStatusAllowsSend(rule.targetClientStatus, statusFacts) };
+            targetMatches: await targetClientStatusAllowsSend(tx, rule.targetClientStatus, branchId, clientId) };
     }
 
     private async lockReceiptRule(tx: Prisma.TransactionClient, branchId: string, ruleId: string) {
@@ -2891,8 +2925,11 @@ export class MessageTriggerService {
             MessageTriggerEventType.SERVICE_END,
         ]);
 
-        const caregiverRules = allRules.filter((rule) => isCaregiverTriggerTemplate(rule.templateKey));
-        const rules = allRules.filter((rule) => rule.recipientType === MessageTriggerRecipientType.CLIENT
+        const regularRules = client.serviceRecordCompletedForDispatchAt
+            ? allRules.filter((rule) => rule.eventType !== MessageTriggerEventType.SERVICE_END)
+            : allRules;
+        const caregiverRules = regularRules.filter((rule) => isCaregiverTriggerTemplate(rule.templateKey));
+        const rules = regularRules.filter((rule) => rule.recipientType === MessageTriggerRecipientType.CLIENT
             && (!intentOptions?.taskOrigin || this.referenceIncludesClientRule(intentOptions.taskAutomationReference, branchId, client, rule)));
         const quietHeldJobs = includePast ? [] : await this.findClientJobsToKeepOnQuietHold(branchId, clientId, rules);
         const heldIds = new Set(quietHeldJobs.map(({ id }) => id));
@@ -3054,22 +3091,26 @@ export class MessageTriggerService {
         });
     }
 
-    /** Date edits reconcile current sources without invoking the generic client's broad cancellation path. */
-    async reconcileServiceRecordDateRules(branchId: string, clientId: number, scope: ClientDateAutomationScope): Promise<void> {
+    /** Reconcile current date sources. A false result leaves the completion intent available for retry. */
+    async reconcileServiceRecordDateRules(branchId: string, clientId: number, scope: ClientDateAutomationScope): Promise<void | false> {
+        if (scope.recordCompletion && !await this.messageSenderApprovalService.isApproved(branchId)) return false;
         await this.refreshReceiptChildren(branchId, { clientId });
         await this.wakeReceiptRecovery(branchId, clientId);
         if (!this.messageAutomationBranchLockService) throw new ServiceUnavailableException("Message automation lock is not configured");
-        await this.messageAutomationBranchLockService.runExclusive(branchId, async (tx) => {
+        const readyToDispatch = await this.messageAutomationBranchLockService.runExclusive(branchId, async (tx) => {
             await lockServiceRecordWriteSet(tx, { branchId, clientId });
             const client = await this.readClientAutomationSource(branchId, clientId, tx);
-            if (!client) return;
+            if (!client || (scope.recordCompletion && !client.serviceRecordCompletedForDispatchAt)) return;
             const rules = (await this.ruleRepository.findAll(branchId, tx)).filter((rule) => rule.branchId === branchId
                 && rule.isActive && !isManualMessageTriggerRule(rule) && [MessageTriggerEventType.CLIENT_CREATED,
                     MessageTriggerEventType.SERVICE_START, MessageTriggerEventType.SERVICE_END,
                     ...(scope.scheduleIds.length ? [MessageTriggerEventType.EMPLOYEE_ASSIGNED] : [])].includes(rule.eventType));
-            if (!rules.length) return;
+            const affectedRules = rules.filter((rule) => scope.recordCompletion
+                ? rule.eventType === MessageTriggerEventType.SERVICE_END
+                : !client.serviceRecordCompletedForDispatchAt || rule.eventType !== MessageTriggerEventType.SERVICE_END);
+            if (!affectedRules.length) return;
             // Source locks precede rule/job locks, matching dispatch authorization. Lock even empty scopes against new claims.
-            const ids = rules.map((rule) => rule.id).sort();
+            const ids = affectedRules.map((rule) => rule.id).sort();
             await tx.$queryRaw(Prisma.sql`SELECT id FROM "message_trigger_rule"
                 WHERE branch_id = ${branchId}::uuid AND id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`);
             await tx.$queryRaw(Prisma.sql`SELECT id FROM "message_trigger_job"
@@ -3097,7 +3138,7 @@ export class MessageTriggerService {
                 // Repeated intents retain the accepted catch-up slot for this source occurrence.
                 const catchUp = job && family.find((row) => ["pending", "processing"].includes(row.status)
                     && row.payload.catchUp?.originalScheduledFor === job.scheduledFor.toISOString());
-                if (job && catchUp) {
+                if (job && catchUp && !scope.recordCompletion) {
                     job.scheduledFor = catchUp.scheduledFor;
                     job.dedupeKey = catchUp.dedupeKey;
                     job.payload.catchUp = catchUp.payload.catchUp;
@@ -3105,7 +3146,7 @@ export class MessageTriggerService {
                 const current = job ? family.find((row) => row.dedupeKey === job.dedupeKey)
                     ?? (rule.offsetType === MessageTriggerOffsetType.IMMEDIATE ? family.find((row) => row.status === "pending") : undefined) : undefined;
                 // Immediate rules have no date-derived send time; retain their accepted reservation.
-                if (job && current && rule.offsetType === MessageTriggerOffsetType.IMMEDIATE) {
+                if (job && current && rule.offsetType === MessageTriggerOffsetType.IMMEDIATE && !scope.recordCompletion) {
                     job.scheduledFor = current.scheduledFor;
                     job.dedupeKey = current.dedupeKey;
                 }
@@ -3127,7 +3168,8 @@ export class MessageTriggerService {
                     && reversible(operatorDestination) && operatorDestination.status === "canceled"
                     && operatorDestination.cancelReason === CLIENT_DATE_AUTOMATION_CHANGED_REASON;
                 if (family.some((row) => reversible(row) && row.status === "processing"
-                    && (!job || row.dedupeKey !== job.dedupeKey || !sameSource(row, job)))) {
+                    && (!job || row.dedupeKey !== job.dedupeKey || !sameSource(row, job)
+                        || (scope.recordCompletion && row.scheduledFor.getTime() !== job.scheduledFor.getTime())))) {
                     throw new ConflictException("Message date reconciliation is waiting for a processing reservation");
                 }
                 // Permanent key conflicts keep the needs_setup row in place without automatic replacement.
@@ -3136,6 +3178,7 @@ export class MessageTriggerService {
                 const operatorMoveBlocked = operatorReservation && job && (operatorReservations.length !== 1
                     || (operatorDestination && !reclaimableOperatorDestination));
                 const currentEquivalent = current && job && sameSource(current, job)
+                    && (!scope.recordCompletion || current.payload.serviceRecordCompletion === true)
                     && current.scheduledFor.getTime() === job.scheduledFor.getTime()
                     && ["pending", "processing"].includes(current.status);
                 // Refreshing an accepted same-key occurrence is not a new catch-up send.
@@ -3153,6 +3196,14 @@ export class MessageTriggerService {
                     if (stale.length) {
                         await tx.message_trigger_job.updateMany({
                             where: { branchId, clientId, ruleId: rule.id, id: { in: stale.map((row) => row.id) }, status: "pending", canceledByUser: false },
+                            data: { status: "canceled", canceledAt: new Date(), cancelReason: CLIENT_DATE_AUTOMATION_CHANGED_REASON,
+                                claimToken: null, nextAttemptAt: null },
+                        });
+                    }
+                    if (scope.recordCompletion && !job && operatorReservations.length) {
+                        await tx.message_trigger_job.updateMany({
+                            where: { branchId, clientId, ruleId: rule.id, id: { in: operatorReservations.map(({ id }) => id) },
+                                status: "needs_setup", canceledByUser: false },
                             data: { status: "canceled", canceledAt: new Date(), cancelReason: CLIENT_DATE_AUTOMATION_CHANGED_REASON,
                                 claimToken: null, nextAttemptAt: null },
                         });
@@ -3201,13 +3252,13 @@ export class MessageTriggerService {
                     }
                 } });
             };
-            for (const rule of rules.filter((row) => row.recipientType === MessageTriggerRecipientType.CLIENT && !isCaregiverTriggerTemplate(row.templateKey))) {
+            for (const rule of affectedRules.filter((row) => row.recipientType === MessageTriggerRecipientType.CLIENT && !isCaregiverTriggerTemplate(row.templateKey))) {
                 const family = old.filter((row) => row.ruleId === rule.id && row.employeeScheduleId === null && row.recipientType === rule.recipientType);
                 const job = this.buildClientJob(rule, client);
                 await reconcile(rule, job, family, (scope.startDate && rule.eventType === MessageTriggerEventType.SERVICE_START)
                     || (scope.endDate && rule.eventType === MessageTriggerEventType.SERVICE_END));
             }
-            const careRules = rules.filter((rule) => isCaregiverTriggerTemplate(rule.templateKey));
+            const careRules = affectedRules.filter((rule) => isCaregiverTriggerTemplate(rule.templateKey));
             if (careRules.length) {
                 if (!this.caregiverRecipients) throw new ServiceUnavailableException("Caregiver recipient resolver is not configured");
                 const set = await this.caregiverRecipients.resolve(branchId, clientId, careRules, tx);
@@ -3225,7 +3276,7 @@ export class MessageTriggerService {
                 const schedule = await tx.employee_schedule.findFirst({ where: { id: scheduleId, branchId, clientId },
                     include: { client: true, primaryEmployee: true, secondaryEmployee: true } });
                 if (!schedule) continue;
-                for (const rule of rules.filter((row) => row.eventType === MessageTriggerEventType.EMPLOYEE_ASSIGNED)) {
+                for (const rule of affectedRules.filter((row) => row.eventType === MessageTriggerEventType.EMPLOYEE_ASSIGNED)) {
                     const job = schedule.replaced ? null : this.buildEmployeeAssignmentJob(rule, schedule);
                     const family = old.filter((row) => row.ruleId === rule.id && row.employeeScheduleId === scheduleId
                         && row.recipientType === rule.recipientType);
@@ -3233,11 +3284,17 @@ export class MessageTriggerService {
                 }
             }
             // Batch moved occurrences together so branch rule ordering and spacing remain intact.
-            await this.applyRetroactiveSendConfig(branchId, catchUpCandidates, undefined, tx);
+            if (!scope.recordCompletion) await this.applyRetroactiveSendConfig(branchId, catchUpCandidates, undefined, tx);
             // Materialize predecessors first, as required by the existing catch-up authority gate.
             reconciliations.sort((a, b) => (a.job?.scheduledFor.getTime() ?? 0) - (b.job?.scheduledFor.getTime() ?? 0));
             for (const { apply } of reconciliations) await apply();
+            if (!scope.recordCompletion) return [];
+            const keys = new Set(reconciliations.flatMap(({ job }) => job ? [job.dedupeKey] : []));
+            const pending = await this.jobRepository.findForClientAutomationReview(branchId, clientId, ids, tx);
+            return pending.filter((row) => row.status === "pending" && row.payload.serviceRecordCompletion
+                && keys.has(row.dedupeKey)).map(({ id }) => id);
         });
+        for (const id of readyToDispatch ?? []) await this.dispatchPendingJobNow(id, { expectedBranchId: branchId });
     }
 
     private async retainExistingMixedBatchClientSlots(branchId: string, candidates: ClientRuleJobCandidate[], batchAt: Date,
@@ -3288,12 +3345,15 @@ export class MessageTriggerService {
         if (!this.caregiverRecipients || !this.messageAutomationBranchLockService) throw new ServiceUnavailableException(codeOnlyProblemBody("DEPENDENCY_UNAVAILABLE"));
         if (options?.taskOrigin && !options.taskAutomationReference) return;
         await this.messageAutomationBranchLockService.runExclusive(branchId, async (tx) => {
-            const rules = (await this.ruleRepository.findAll(branchId, tx)).filter((rule) => rule.branchId === branchId && rule.isActive && isCaregiverTriggerTemplate(rule.templateKey));
+            const latched = await readClientRecordCompletionLatch(tx, { branchId, clientId });
+            const rules = (await this.ruleRepository.findAll(branchId, tx)).filter((rule) => rule.branchId === branchId && rule.isActive
+                && isCaregiverTriggerTemplate(rule.templateKey) && (!latched || rule.eventType !== MessageTriggerEventType.SERVICE_END));
             const set = await this.caregiverRecipients!.resolve(branchId, clientId, rules, tx);
             if (!set.complete) throw new ServiceUnavailableException(codeOnlyProblemBody("DEPENDENCY_UNAVAILABLE"));
             const groupIds = [...new Set(rules.map((rule) => rule.groupId!))];
             const allChildren = (await Promise.all(groupIds.map((id) => this.ruleRepository.findGroupRules(branchId, id, tx, true)))).flat();
-            const old = await this.jobRepository.findForClientAutomationReview(branchId, clientId, allChildren.map((rule) => rule.id), tx);
+            const old = await this.jobRepository.findForClientAutomationReview(branchId, clientId, allChildren
+                .filter((rule) => !latched || rule.eventType !== MessageTriggerEventType.SERVICE_END).map((rule) => rule.id), tx);
             if (old.length > 500) throw new ServiceUnavailableException(codeOnlyProblemBody("DEPENDENCY_UNAVAILABLE"));
             const candidates = set.recipients.filter((row) => row.recipe);
             for (const stale of old.filter((job) => (job.status === "pending" || job.status === "processing") && !candidates.some((row) => row.recipe!.dedupeKey === job.dedupeKey))) {
@@ -3712,6 +3772,7 @@ export class MessageTriggerService {
                 type: true,
                 startDate: true,
                 endDate: true,
+                serviceStatus: true,
                 serviceEndNoticeSentAt: true,
                 duration: true,
                 fullPrice: true,
@@ -3722,7 +3783,10 @@ export class MessageTriggerService {
             },
         }) as ClientTriggerSource[];
 
+        const latched = new Set(rule.eventType === MessageTriggerEventType.SERVICE_END
+            ? await loadLatchedClientIds(transaction ?? this.prisma, branchId, clients.map(({ id }) => id)) : []);
         for (const client of clients) {
+            if (latched.has(client.id)) continue;
             const job = this.buildClientJob(rule, client);
             await this.persistPendingJob(job, rule, includePast, rule.jobsStale, false, transaction);
         }
@@ -4744,6 +4808,8 @@ export class MessageTriggerService {
             return true;
         }
 
+        if (!isManualMessageTriggerJob(job) && await this.cancelTerminatedClientServiceDateJob(job)) return true;
+
         let linkClient: { serviceStatus: string | null; startDate: Date | null; endDate: Date | null; bookingConfirmedAt: Date | null } | null = null;
         if (automaticRecordLink && !usesRecordLinkFence) {
             // 늦게 등록한 링크 문자는 명목 예약 시각을 유지하고 종료일까지 발송한다.
@@ -4761,7 +4827,12 @@ export class MessageTriggerService {
                 await this.persistTriggerJobStatus(job, "persist ended service record link job");
                 return true;
             }
-            if (getServiceRecordServiceEndedAt(schedule.endDate).getTime() <= Date.now()) {
+            const now = new Date();
+            const status = schedule.client && job.branchId && job.clientId !== null
+                ? await loadClientServiceStatus(this.prisma, job.branchId, job.clientId, schedule.client, now)
+                : null;
+            if (status === "completed" || status === "terminated" || getServiceRecordServiceEndedAt(schedule.endDate) <= now
+                || (schedule.client?.endDate && getServiceRecordServiceEndedAt(schedule.client.endDate) <= now)) {
                 job.cancel(SERVICE_RECORD_LINK_ENDED_REASON);
                 await this.persistTriggerJobStatus(job, "persist ended service record link job");
                 return true;
@@ -5106,7 +5177,7 @@ export class MessageTriggerService {
                 }
             } else if (job.employeeScheduleId === null) {
                 const client = await this.readClientAutomationSource(job.branchId, job.clientId);
-                if (client) recipe = buildClientMessageRecipe(rule, client, now);
+                if (client) recipe = buildClientMessageRecipe(rule, client, now, { manual: isManualMessageTriggerJob(job) });
             } else {
                 const schedule = (await this.readClientAutomationSchedules(job.branchId, job.clientId))
                     .find((source) => source.id === job.employeeScheduleId);
@@ -5189,6 +5260,21 @@ export class MessageTriggerService {
         return true;
     }
 
+    private async cancelTerminatedClientServiceDateJob(job: MessageTriggerJobEntity): Promise<boolean> {
+        const { branchId, clientId, employeeScheduleId, ruleId } = job;
+        if (!branchId || clientId === null || employeeScheduleId !== null) return false;
+        const rule = await this.ruleRepository.findByIdIncludingGlobal(branchId, ruleId);
+        if (!rule || !isClientServiceDateMessageRule(rule)) return false;
+        const client = await this.prisma.client.findFirst({
+            where: { branchId, id: clientId, deletedAt: null },
+            select: { serviceStatus: true },
+        });
+        if (client?.serviceStatus !== SERVICE_STATUS.TERMINATED) return false;
+        job.cancel(CLIENT_TERMINATION_MESSAGE_CANCEL_REASON);
+        await this.persistTriggerJobStatus(job, "persist terminated client skipped job");
+        return true;
+    }
+
     /**
      * 규칙 메시지-04 send-time gate. A routine whose 대상 고객 상태 is not 전체
      * only sends while the job's client is in that EFFECTIVE status (the same
@@ -5206,12 +5292,7 @@ export class MessageTriggerService {
         // branch-scoped findById cannot be used here.
         const rule = await this.ruleRepository.findByIdIncludingGlobal(job.branchId, job.ruleId);
         const { targetClientStatus } = ruleSendPolicyFrom(rule);
-        if (targetClientStatus === "all") return false;
-        const client = await this.prisma.client.findFirst({
-            where: { id: job.clientId, branchId: job.branchId },
-            select: { serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true },
-        });
-        if (targetClientStatusAllowsSend(targetClientStatus, client)) return false;
+        if (await targetClientStatusAllowsSend(this.prisma, targetClientStatus, job.branchId, job.clientId)) return false;
         job.cancel(TARGET_CLIENT_STATUS_MISMATCH_REASON);
         await this.persistTriggerJobStatus(job, "persist target client status skipped job");
         return true;
@@ -5877,7 +5958,8 @@ export class MessageTriggerService {
             const originalScheduledFor = job.payload.catchUp?.originalScheduledFor ?? job.scheduledFor.toISOString();
             changed = !current || current.recipientType !== job.recipientType || current.templateKey !== job.templateKey
                 || current.employeeScheduleId !== job.employeeScheduleId || current.recipientPhone !== job.recipientPhone
-                || (rule.offsetType !== MessageTriggerOffsetType.IMMEDIATE && rule.eventType !== MessageTriggerEventType.EMPLOYEE_ASSIGNED
+                || ((current?.payload.serviceRecordCompletion || rule.offsetType !== MessageTriggerOffsetType.IMMEDIATE)
+                    && rule.eventType !== MessageTriggerEventType.EMPLOYEE_ASSIGNED
                     && current.scheduledFor.toISOString() !== originalScheduledFor)
                 || agentBindingHash(agentAutomationSourcePayload({ ...job.payload, catchUp: undefined }, job.templateKey))
                     !== agentBindingHash(agentAutomationSourcePayload({ ...current.payload, catchUp: undefined }, current.templateKey));

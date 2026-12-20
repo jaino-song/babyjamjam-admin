@@ -86,13 +86,13 @@ function createFakeDatabase() {
         }),
     };
 
+    const findClients = async ({ where }: { where?: Row } = {}) => clients.filter((row) => matchesWhere(row, where));
+    const countClients = async ({ where }: { where?: Row } = {}) => clients.filter((row) => matchesWhere(row, where)).length;
     const clientModel = {
         findFirst: jest.fn(async ({ where }: { where: Row }) =>
             clients.find((row) => matchesWhere(row, where)) ?? null),
-        findMany: jest.fn(async ({ where }: { where?: Row } = {}) =>
-            clients.filter((row) => matchesWhere(row, where))),
-        count: jest.fn(async ({ where }: { where?: Row } = {}) =>
-            clients.filter((row) => matchesWhere(row, where)).length),
+        findMany: jest.fn(findClients),
+        count: jest.fn(countClients),
         create: jest.fn(async ({ data }: { data: Row }) => {
             // client_branch_phone_normalized_key
             if (data.phoneNormalized != null && clients.some((row) =>
@@ -132,17 +132,25 @@ function createFakeDatabase() {
         return [{ count }];
     });
 
+    const pageTransaction = {
+        client: { findMany: jest.fn(findClients), count: jest.fn(countClients) },
+        service_record_case: { findMany: jest.fn().mockResolvedValue([]) },
+    };
     const prisma: { client: typeof clientModel } & Record<string, unknown> = {
         client: clientModel,
         employee_schedule: scheduleModel,
         message_trigger_job: jobModel,
         $queryRaw: queryRaw,
         $queryRawUnsafe: jest.fn().mockResolvedValue([{ exists: true }]),
-        $transaction: jest.fn(async (callback: (transaction: unknown) => Promise<unknown>): Promise<unknown> => callback(prisma)),
+        $transaction: jest.fn(async (
+            callback: (transaction: unknown) => Promise<unknown>,
+            options?: { isolationLevel: string },
+        ): Promise<unknown> => callback(options?.isolationLevel === "RepeatableRead" ? pageTransaction : prisma)),
     };
 
     return {
         prisma,
+        pageTransaction,
         clients,
         schedules,
         jobs,
@@ -390,10 +398,10 @@ describe("client tombstone (고객-06)", () => {
 
         it("search never returns a tombstone, plain or by Korean initials", async () => {
             // `contains` is beyond the evaluator, so the plain text search is checked on its predicate.
-            db.prisma.client.findMany.mockResolvedValueOnce([live]);
-            db.prisma.client.count.mockResolvedValueOnce(1);
+            db.pageTransaction.client.findMany.mockResolvedValueOnce([live]);
+            db.pageTransaction.client.count.mockResolvedValueOnce(1);
             await repository.findAllPaginated(BRANCH, 1, 10, "산모");
-            expect(db.prisma.client.findMany.mock.calls.at(-1)?.[0]?.where).toMatchObject({
+            expect(db.pageTransaction.client.findMany.mock.calls.at(-1)?.[0]?.where).toMatchObject({
                 branchId: BRANCH,
                 deletedAt: null,
             });

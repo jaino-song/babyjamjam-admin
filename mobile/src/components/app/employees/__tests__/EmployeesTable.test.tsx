@@ -376,8 +376,9 @@ describe('EmployeesTable', () => {
       await user.click(screen.getByText('김철수').closest('tr')!);
       await user.click(await screen.findByRole('button', { name: '삭제 요청' }));
 
-      expect(await screen.findByText(message)).toBeInTheDocument();
-      expect(screen.getByRole('dialog', { name: title })).toBeInTheDocument();
+      const dialog = await screen.findByRole('dialog', { name: title });
+      expect(dialog).toHaveAccessibleDescription(`${message} ${title}`);
+      expect(screen.getByText(`${message} ${title}`)).toHaveClass('text-balance');
       expect(mockDeleteMutation.mutateAsync).not.toHaveBeenCalled();
     });
   });

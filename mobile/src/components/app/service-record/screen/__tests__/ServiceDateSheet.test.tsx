@@ -300,6 +300,11 @@ it("allows inclusive window edges and blocks weekends, holidays, and unloaded ye
     expect(classifyServiceDate("2026-10-23", rules)).toBe("blocked");
     expect(classifyServiceDate("2026-11-24", rules)).toBe("available");
     expect(classifyServiceDate("2026-11-25", rules)).toBe("blocked");
+    const termination = { day: "2026-11-19", closesAt: "2026-11-19T15:00:00.000Z" };
+    const terminatedRules = { ...rules, context: { ...rules.context, termination } };
+    expect(classifyServiceDate("2026-11-19", terminatedRules)).toBe("available");
+    expect(classifyServiceDate("2026-11-20", terminatedRules)).toBe("blocked");
+    expect(classifyServiceDate("2026-11-20", rules)).toBe("available");
     expect(classifyServiceDate("2026-11-07", rules)).toBe("blocked");
     expect(classifyServiceDate("2026-11-08", rules)).toBe("blocked");
     expect(classifyServiceDate("2026-11-09", rules)).toBe("blocked");
@@ -307,6 +312,20 @@ it("allows inclusive window edges and blocks weekends, holidays, and unloaded ye
     expect(classifyServiceDate("2027-01-04", { ...rules, context: { ...rules.context, startDate: null, endDate: null } })).toBe("blocked");
     const enabled = { ...rules, calendar: calendar.withServiceDays({ saturday: true, sunday: true, holiday: true }) };
     for (const date of ["2026-11-07", "2026-11-08", "2026-11-09"]) expect(classifyServiceDate(date, enabled)).toBe("available");
+});
+
+it("keeps the saved date and the original gap allowance after the termination day", () => {
+    const rules = props();
+    const terminatedRules = {
+        ...rules,
+        context: {
+            ...rules.context,
+            termination: { day: "2026-11-19", closesAt: "2026-11-19T15:00:00.000Z" },
+            sessions: [{ sessionIndex: 3, serviceDate: "2026-11-23", locked: true }],
+        },
+    };
+    expect(classifyServiceDate("2026-11-19", terminatedRules)).toBe("available");
+    expect(classifyServiceDate("2026-11-23", { ...terminatedRules, day: 3 })).toBe("current");
 });
 
 it("uses nearest stored rows, including drafts, for both order bounds", () => {
@@ -367,6 +386,18 @@ it("limits month navigation to window months and cancels without applying a sele
     fireEvent.click(screen.getByRole("button", { name: "취소" }));
     expect(p.onClose).toHaveBeenCalledTimes(1);
     expect(p.onSelect).not.toHaveBeenCalled();
+});
+
+it.each([
+    ["2026-12-17", "2026-11-19", "2026년 11월", "다음 달 12월"],
+    [null, "2026-11-19", "2026년 11월", "다음 달 12월"],
+    ["2026-11-17", "2026-12-10", "2026년 11월", "다음 달 12월"],
+])("limits the initial month and next month with end %s and termination %s", (endDate, terminationDay, month, nextLabel) => {
+    jest.setSystemTime(new Date("2026-12-21T03:00:00Z"));
+    const context = { ...props().context, endDate, termination: { day: terminationDay, closesAt: `${terminationDay}T15:00:00Z` } };
+    render(<ServiceDateSheet {...props({ context })} />);
+    expect(screen.getByText(month)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: nextLabel })).toBeDisabled();
 });
 
 it("opens with the pending pick selected and lets it return to the stored 현재 day", () => {

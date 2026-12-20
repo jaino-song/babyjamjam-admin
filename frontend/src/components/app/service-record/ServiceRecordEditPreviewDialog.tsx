@@ -3,10 +3,13 @@
 import { X } from "lucide-react";
 import { REVIEW_EMPTY_LABEL } from "@babyjamjam/service-record-ui";
 import type {
+    ClientEndDateChangePreview,
     ServiceRecordEditHouseholdRecordRef,
     ServiceRecordEditPreviewHousehold,
     ServiceRecordEditPreviewHouseholdSession,
     ServiceRecordEditPreviewPeriod,
+    ServiceRecordEditPreviewView,
+    ServiceRecordSessionCountChange,
 } from "@babyjamjam/shared/types/service-record";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -17,7 +20,6 @@ import { Spinner } from "@/components/ui/spinner";
 import type {
     ServiceRecordEditConfirmResponse,
     ServiceRecordEditPreviewImpactedAssignment,
-    ServiceRecordEditPreviewResponse,
 } from "@/features/service-records/types";
 
 import type { PendingChangeRow, PendingSessionChange } from "./pending-session-changes";
@@ -25,11 +27,13 @@ import { describeScheduleBlockingReasons, formatSessionIndices } from "./service
 
 const SOURCE_COMPONENT = "ServiceRecordEditPreviewDialog";
 const DEFAULT_DATA_COMPONENT = "desktop_service-record-admin_edit-preview-dialog";
+const SESSION_BOX_CLASS_NAME = "border-[1.5px] border-v3-primary! rounded-[calc(14px*var(--glint-ui-scale,1))] bg-white px-[calc(12px*var(--glint-ui-scale,1))] pt-[calc(10px*var(--glint-ui-scale,1))] pb-[calc(12px*var(--glint-ui-scale,1))] first:mt-[calc(14px*var(--glint-ui-scale,1))]";
 
 export interface ServiceRecordEditPreviewDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
-    preview: ServiceRecordEditPreviewResponse | null;
+    preview: ServiceRecordEditPreviewView | null;
+    sessionCut?: ClientEndDateChangePreview["sessionCut"];
     caseLabels?: Readonly<Record<string, string>>;
     busy?: boolean;
     sessionChanges?: ReadonlyArray<PendingSessionChange>;
@@ -72,6 +76,11 @@ function hasPeriodChange({ before, after }: ServiceRecordEditPreviewPeriod): boo
     return before.startDate !== after.startDate || before.endDate !== after.endDate;
 }
 
+function formatSessionCountChange(count: ServiceRecordSessionCountChange | undefined) {
+    if (!count || count.before === count.after) return undefined;
+    return { before: `${count.before}회`, after: `${count.after}회` };
+}
+
 function buildHouseholdRows(
     household: ServiceRecordEditPreviewHousehold,
     recordLabel: (record: ServiceRecordEditHouseholdRecordRef) => string,
@@ -81,7 +90,7 @@ function buildHouseholdRows(
         key: string;
         label: string;
         period?: ServiceRecordEditPreviewPeriod;
-        session?: ServiceRecordEditPreviewHouseholdSession;
+        values?: { before: string; after: string };
     }[] = [];
     if (hasPeriodChange(household.client)) {
         rows.push({ key: "client", label: "고객 정보의 서비스 기간", period: household.client });
@@ -89,11 +98,21 @@ function buildHouseholdRows(
     for (const schedule of household.schedules) {
         rows.push({ key: `schedule:${schedule.scheduleId}`, label: `${formatAssignmentName(schedule.employeeName)} 일정`, period: schedule });
     }
-    for (const { record, edited, period, assignmentPeriods, storesPlan, sessions, signedSessions } of household.records) {
+    for (const { record, edited, period, assignmentPeriods, storesPlan, sessions, signedSessions, removedSessionIndexes, sessionCount } of household.records) {
         if (edited) continue;
         const label = `${recordLabel(record)} 기록지`;
         if (hasPeriodChange(period)) {
             rows.push({ key: `period:${record.caseId}`, label: `${label} 기간`, period });
+        }
+        if (removedSessionIndexes?.length) {
+            rows.push({
+                key: `removed-sessions:${record.caseId}`,
+                label: `${label} · ${formatSessionIndices(removedSessionIndexes)} 삭제`,
+            });
+        }
+        const countChange = formatSessionCountChange(sessionCount);
+        if (countChange) {
+            rows.push({ key: `session-count:${record.caseId}`, label: `${label} · 회차 수`, values: countChange });
         }
         for (const assignment of assignmentPeriods) {
             rows.push({
@@ -122,7 +141,7 @@ function buildHouseholdRows(
             rows.push({
                 key: `session:${record.caseId}:${session.sessionIndex}`,
                 label: `${label} · ${session.sessionIndex}회차 서비스 제공일`,
-                session,
+                values: { before: formatSessionDate(session.before), after: formatSessionDate(session.after) },
             });
         }
         if (signedSessions?.length) {
@@ -180,6 +199,33 @@ function formatSessionDate(value: string | undefined): string {
 
 type PreviewChangeRow = PendingChangeRow & { afterOnly?: boolean };
 
+function buildSessionCutRows(sessionCut: ClientEndDateChangePreview["sessionCut"]): PreviewChangeRow[] {
+    if (!sessionCut) return [];
+
+    const { duration } = sessionCut;
+    const rows: PreviewChangeRow[] = [];
+    if (duration.before !== duration.after) {
+        rows.push({ key: "duration", label: "서비스 일수", before: `${duration.before}일`, after: `${duration.after}일` });
+    }
+
+    const formatAmount = (amount: string | null) => {
+        if (!amount) return "-";
+        const value = Number.parseInt(amount.replace(/,/g, ""), 10);
+        return Number.isNaN(value) ? "-" : `${value.toLocaleString("ko-KR")}원`;
+    };
+    for (const [field, label] of [
+        ["fullPrice", "총 서비스 금액"],
+        ["grant", "정부지원금"],
+        ["actualPrice", "본인부담금"],
+    ] as const) {
+        const { before, after } = sessionCut[field];
+        if (before !== after) {
+            rows.push({ key: field, label, before: formatAmount(before), after: formatAmount(after) });
+        }
+    }
+    return rows;
+}
+
 function ChangeRows({ rows, dataComponent }: { rows: ReadonlyArray<PreviewChangeRow>; dataComponent: string }) {
     return (
         <div data-component={dataComponent} data-slot="change-rows" data-source-component="ChangeRows" className="flex flex-col gap-[calc(6px*var(--glint-ui-scale,1))]">
@@ -207,6 +253,7 @@ export function ServiceRecordEditPreviewDialog({
     open,
     onOpenChange,
     preview,
+    sessionCut,
     caseLabels,
     busy = false,
     sessionChanges = [],
@@ -227,7 +274,7 @@ export function ServiceRecordEditPreviewDialog({
     const editedRecord = household?.records.find((record) => record.edited);
     const servicePeriod = editedRecord
         ? (hasPeriodChange(editedRecord.period) ? editedRecord.period : undefined)
-        : preview?.period;
+        : (preview?.period && hasPeriodChange(preview.period) ? preview.period : undefined);
     const blockingReasons = preview?.blockingReasons ?? [];
     const hasBlockingReasons = blockingReasons.length > 0;
     const contentChanges = preview?.contentChanges ?? {
@@ -244,6 +291,8 @@ export function ServiceRecordEditPreviewDialog({
     const closeDisabled = busy || confirmBusy;
     const sessionIndexes = new Set(sessionChanges.map((change) => change.sessionIndex));
     for (const index of contentChanges.changedSessionIndexes) sessionIndexes.add(index);
+    const removedSessionIndexes = new Set(preview?.removedSessionIndexes);
+    for (const index of removedSessionIndexes) sessionIndexes.add(index);
     const beforeDates = new Map(preview?.before.sessions.map((session) => [session.sessionIndex, session.serviceDate]) ?? []);
     const afterDates = new Map(preview?.after.sessions.map((session) => [session.sessionIndex, session.serviceDate]) ?? []);
     const movedSessionIndexes = new Set<number>();
@@ -280,10 +329,13 @@ export function ServiceRecordEditPreviewDialog({
             .map((period) => ({ assignmentId: period.assignmentId, label: formatAssignmentName(period.employeeName), period })),
     ];
     const groups = [...sessionIndexes].sort((left, right) => left - right).map((sessionIndex) => {
+        const beforeDate = beforeDates.get(sessionIndex);
+        const afterDate = afterDates.get(sessionIndex);
+        const removed = removedSessionIndexes.has(sessionIndex);
         const rows: PreviewChangeRow[] = [
-            ...(beforeDates.get(sessionIndex) !== afterDates.get(sessionIndex) ? [{
+            ...(removed || beforeDate !== afterDate ? [{
                 key: "service-date", label: "서비스 제공일",
-                before: formatSessionDate(beforeDates.get(sessionIndex)), after: formatSessionDate(afterDates.get(sessionIndex)),
+                before: formatSessionDate(beforeDate), after: removed ? "삭제" : formatSessionDate(afterDate),
             }] : []),
             ...(sessionChanges.find((change) => change.sessionIndex === sessionIndex)?.rows ?? []),
         ];
@@ -292,6 +344,11 @@ export function ServiceRecordEditPreviewDialog({
         }
         return { sessionIndex, rows };
     }).filter((group) => group.rows.length > 0);
+    const sessionCountChange = formatSessionCountChange(preview?.sessionCount);
+    const sessionCountRows = [
+        ...(sessionCountChange ? [{ key: "session-count", label: "회차 수", ...sessionCountChange }] : []),
+        ...buildSessionCutRows(sessionCut),
+    ];
     const periodChanged = preview !== null && (preview.before.startDate !== preview.after.startDate
         || preview.before.endDate !== preview.after.endDate);
     // Match confirm's contract/receipt operations; snapshot jobs alone need no operator section.
@@ -301,9 +358,11 @@ export function ServiceRecordEditPreviewDialog({
     const receiptAffected = periodChanged && (receipt?.evidence !== "observed" || receipt.tokenIds.length > 0);
     const documentsAffected = !household && (contractAffected || receiptAffected);
     const affectedSignatureSessions = preview?.signatureMetadata.sessions.filter((session) => session.hasSignature
+        && !removedSessionIndexes.has(session.sessionIndex)
         && (sessionIndexes.has(session.sessionIndex) || contentChanges.changedSessionIndexes.includes(session.sessionIndex))) ?? [];
     const signatureReviewRequired = preview?.signatureMetadata.treatment === "manual_review" && affectedSignatureSessions.length > 0;
-    const hasPreviewChanges = groups.length > 0 || contentChanges.headerChanged || movedAssignments.length > 0
+    const hasPreviewChanges = groups.length > 0 || sessionCountRows.length > 0 || contentChanges.headerChanged
+        || Boolean(servicePeriod) || assignmentRows.length > 0
         || signatureReviewRequired || documentsAffected || householdRows.length > 0;
 
     return (
@@ -403,12 +462,19 @@ export function ServiceRecordEditPreviewDialog({
                             ) : null}
                             {groups.map((group) => (
                                 <section key={group.sessionIndex} data-component={`${dataComponent}_content_dates_session-${group.sessionIndex}`} data-slot="session-change"
-                                    className="border-[1.5px] border-v3-primary! rounded-[calc(14px*var(--glint-ui-scale,1))] bg-white px-[calc(12px*var(--glint-ui-scale,1))] pt-[calc(10px*var(--glint-ui-scale,1))] pb-[calc(12px*var(--glint-ui-scale,1))] first:mt-[calc(14px*var(--glint-ui-scale,1))]">
+                                    className={SESSION_BOX_CLASS_NAME}>
                                     <h3 data-component={`${dataComponent}_content_dates_session-${group.sessionIndex}_title`} data-slot="session-heading"
                                         className="mb-[calc(6px*var(--glint-ui-scale,1))] w-fit rounded-[calc(6px*var(--glint-ui-scale,1))] bg-v3-primary-light px-[calc(7px*var(--glint-ui-scale,1))] py-[calc(2px*var(--glint-ui-scale,1))] text-[length:calc(12px*var(--glint-ui-scale,1))] leading-[calc(16px*var(--glint-ui-scale,1))] font-extrabold text-v3-primary">{group.sessionIndex}회차</h3>
                                     <ChangeRows dataComponent={`${dataComponent}_content_dates_session-${group.sessionIndex}_rows`} rows={group.rows} />
                                 </section>
                             ))}
+                            {sessionCountRows.length > 0 ? (
+                                <section data-component={`${dataComponent}_content_dates_session-count`} data-slot="session-count"
+                                    className={SESSION_BOX_CLASS_NAME}>
+                                    <ChangeRows dataComponent={`${dataComponent}_content_dates_session-count_rows`}
+                                        rows={sessionCountRows} />
+                                </section>
+                            ) : null}
                             {contentChanges.headerChanged ? (
                                 <section data-component={`${dataComponent}_content_changes`} data-slot="content-changes" className="flex flex-col gap-2">
                                     <h3 data-component={`${dataComponent}_content_changes_title`} data-slot="title" className="text-sm font-semibold text-v3-dark">기본정보</h3>
@@ -443,18 +509,18 @@ export function ServiceRecordEditPreviewDialog({
                                 <section data-component={`${dataComponent}_content_household`} data-slot="household" className="flex flex-col gap-2">
                                     <h3 data-component={`${dataComponent}_content_household_title`} data-slot="title" className="text-sm font-semibold text-v3-dark">같은 가정에 함께 바뀌는 내용</h3>
                                     <ul data-component={`${dataComponent}_content_household_list`} data-slot="household-list" className="list-disc space-y-1 pl-5 text-sm text-v3-text-muted">
-                                        {householdRows.map(({ key, label, period, session }) => (
+                                        {householdRows.map(({ key, label, period, values }) => (
                                             <li key={key} data-component={`${dataComponent}_content_household_item`} data-slot="household-item">
                                                 {label}
                                                 {period ? <>
                                                     {" · "}
                                                     <PeriodChange period={period} dataComponent={`${dataComponent}_content_household_item`} />
                                                 </> : null}
-                                                {session ? <>
+                                                {values ? <>
                                                     {" · "}
-                                                    <span data-component={`${dataComponent}_content_household_item_before`} data-slot="before" className="text-v3-text-muted font-medium">{formatSessionDate(session.before)}</span>
+                                                    <span data-component={`${dataComponent}_content_household_item_before`} data-slot="before" className="text-v3-text-muted font-medium">{values.before}</span>
                                                     {" → "}
-                                                    <span data-component={`${dataComponent}_content_household_item_after`} data-slot="after" className="font-bold text-v3-burgundy">{formatSessionDate(session.after)}</span>
+                                                    <span data-component={`${dataComponent}_content_household_item_after`} data-slot="after" className="font-bold text-v3-burgundy">{values.after}</span>
                                                 </> : null}
                                             </li>
                                         ))}
@@ -493,7 +559,7 @@ export function ServiceRecordEditPreviewDialog({
                 <div data-component={`${dataComponent}_actions`} data-slot="actions"
                     className="flex shrink-0 gap-[calc(8px*var(--glint-ui-scale,1))] border-t border-v3-border px-[calc(16px*var(--glint-ui-scale,1))] pt-[calc(16px*var(--glint-ui-scale,1))] pb-[calc(16px*var(--glint-ui-scale,1)+env(safe-area-inset-bottom))] [&>*]:flex-1">
                     <Button type="button" variant="outline" data-component={`${dataComponent}_actions_close`} disabled={closeDisabled}
-                        className="h-[calc(46px*var(--glint-ui-scale,1))] rounded-full text-v3-primary text-[length:calc(16px*var(--glint-ui-scale,1))] leading-[calc(24px*var(--glint-ui-scale,1))]" onClick={() => onOpenChange(false)}>닫기</Button>
+                        className="h-[calc(46px*var(--glint-ui-scale,1))] rounded-full text-v3-text-secondary text-[length:calc(16px*var(--glint-ui-scale,1))] leading-[calc(24px*var(--glint-ui-scale,1))]" onClick={() => onOpenChange(false)}>닫기</Button>
                     {loading || (preview && !hasBlockingReasons && onConfirm) ? (
                         <Button type="button" variant="positive" data-component={`${dataComponent}_actions_confirm`}
                             className="h-[calc(46px*var(--glint-ui-scale,1))] rounded-full text-[length:calc(16px*var(--glint-ui-scale,1))] leading-[calc(24px*var(--glint-ui-scale,1))]"

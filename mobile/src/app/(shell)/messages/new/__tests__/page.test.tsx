@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createProblemDetails } from "@babyjamjam/shared";
 
@@ -500,6 +500,71 @@ describe("NewMessagePage", () => {
       { params: { expectedBranchId: "branch-a" } });
   });
 
+  it("keeps the duplicate count, timestamp and labels while closing", async () => {
+    const original = window.getComputedStyle.bind(window);
+    const style = jest.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const computed = original(element);
+      if (element.getAttribute("data-component") === "mobile_messages_new_page_duplicate-confirmation") {
+        // Radix reads a live animation name in the browser. JSDOM returns a snapshot.
+        Object.defineProperty(computed, "animationName", {
+          get: () => element.getAttribute("data-state") === "closed" ? "test-exit" : "none",
+        });
+      }
+      return computed;
+    });
+    try {
+      mockDuplicateCheck.mockResolvedValueOnce({ data: {
+        checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [91],
+        latestSentAt: "2026-11-05T23:00:00.000Z", payloadHash: "hash-first",
+      } });
+      renderPage();
+      await addManualRecipient("010-1234-5678");
+      fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+      const title = "중복 발송을 확인해 주세요";
+      const dialog = await screen.findByRole("dialog", { name: title });
+      const copy = "동일한 메시지 1건이 확인되었습니다. 최근 발송: 2026-11-05T23:00:00.000Z. 다시 요청하시겠어요?";
+      expect(dialog).toHaveAccessibleDescription(copy);
+      fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+
+      expect(dialog).toBeInTheDocument();
+      expect(dialog).toHaveAttribute("data-state", "closed");
+      const content = within(dialog);
+      expect(content.getByText(copy)).toHaveClass("text-balance");
+      expect(content.getByText(title)).toHaveClass("sr-only");
+      expect(content.getByText("취소")).toBeInTheDocument();
+      expect(content.getByText("확인 후 발송")).toBeInTheDocument();
+      expect(mockApiPost).not.toHaveBeenCalled();
+    } finally {
+      style.mockRestore();
+    }
+  });
+
+  it("shows and uses the next duplicate check after reopening", async () => {
+    const firstCheck = { checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [91],
+      latestSentAt: "2026-11-05T23:00:00.000Z", payloadHash: "hash-first" };
+    const nextCheck = { checkedAt: "2026-11-06T00:01:00.000Z", matchIds: [92, 93],
+      latestSentAt: "2026-11-05T23:30:00.000Z", payloadHash: "hash-next" };
+    mockDuplicateCheck.mockResolvedValueOnce({ data: firstCheck }).mockResolvedValueOnce({ data: nextCheck });
+    mockApiPost.mockResolvedValueOnce(validSmsResponse());
+    renderPage();
+    await addManualRecipient("010-1234-5678");
+    const send = screen.getByRole("button", { name: "즉시 발송" });
+    const title = "중복 발송을 확인해 주세요";
+    fireEvent.click(send);
+    const first = await screen.findByRole("dialog", { name: title });
+    expect(first).toHaveAccessibleDescription("동일한 메시지 1건이 확인되었습니다. 최근 발송: 2026-11-05T23:00:00.000Z. 다시 요청하시겠어요?");
+    fireEvent.click(within(first).getByRole("button", { name: "취소" }));
+
+    fireEvent.click(send);
+    const second = await screen.findByRole("dialog", { name: title });
+    expect(second).toHaveAccessibleDescription("동일한 메시지 2건이 확인되었습니다. 최근 발송: 2026-11-05T23:30:00.000Z. 다시 요청하시겠어요?");
+    fireEvent.click(within(second).getByRole("button", { name: "확인 후 발송" }));
+    await waitFor(() => expect(mockApiPost).toHaveBeenCalledTimes(1));
+    expect(mockApiPost.mock.calls[0][1].duplicateDecision).toEqual({
+      confirmed: true, checkedAt: nextCheck.checkedAt, matchIds: nextCheck.matchIds, payloadHash: nextCheck.payloadHash,
+    });
+  });
+
   it("binds explicit confirmation to the server hash and rechecks a stale 409 before a second approval", async () => {
     const firstCheck = { checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [91], latestSentAt: null, payloadHash: "hash-first" };
     const freshCheck = { ...firstCheck, checkedAt: "2026-11-06T00:01:00.000Z", matchIds: [91, 92], payloadHash: "hash-fresh" };
@@ -624,7 +689,9 @@ describe("NewMessagePage", () => {
     renderPage();
     await addManualRecipient("010-1234-5678");
     fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
-    expect(await screen.findByText("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+    expect(await screen.findByText("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.")).toBeInTheDocument();
+    expect(screen.queryByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "발송 상태·내역 확인" })).toHaveAttribute("href", "/messages/history");
     expect(screen.getByRole("button", { name: "즉시 발송" })).toBeDisabled();
   });
 
@@ -792,7 +859,7 @@ describe("NewMessagePage", () => {
     fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
 
     await waitFor(() => {
-      expect(screen.getByText("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+      expect(screen.getByText("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.")).toBeInTheDocument();
     });
     expect(screen.queryByText("메시지 발송 요청이 접수되었습니다.")).not.toBeInTheDocument();
     fireEvent.change(bodyInput, { target: { value: "형식 확인 수정 본문" } });
@@ -820,7 +887,7 @@ describe("NewMessagePage", () => {
     fireEvent.click(sendButton);
 
     await waitFor(() => {
-      expect(screen.getByText("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+      expect(screen.getByText("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.")).toBeInTheDocument();
     });
     expect(sendButton).toBeDisabled();
     expect(screen.queryByText("메시지 발송 요청이 접수되었습니다.")).not.toBeInTheDocument();
@@ -840,7 +907,7 @@ describe("NewMessagePage", () => {
     fireEvent.click(sendButton);
 
     await waitFor(() => {
-      expect(screen.getByText("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+      expect(screen.getByText("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.")).toBeInTheDocument();
     });
     expect(sendButton).toBeDisabled();
     expect(screen.queryByText("메시지 발송 요청이 접수되었습니다.")).not.toBeInTheDocument();
@@ -860,7 +927,7 @@ describe("NewMessagePage", () => {
     fireEvent.click(sendButton);
 
     await waitFor(() => {
-      expect(screen.getByText("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+      expect(screen.getByText("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.")).toBeInTheDocument();
     });
     expect(sendButton).toBeDisabled();
     expect(screen.queryByText("메시지 발송 요청이 접수되었습니다.")).not.toBeInTheDocument();

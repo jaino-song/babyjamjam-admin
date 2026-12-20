@@ -155,7 +155,7 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     );
   });
 
-  test("2. preserves a selected employee on reopen with at most three requests across focus, click, and toggle", async ({ page }) => {
+  test("2. preserves a selected employee on reopen with at most three requests across focus, click, and close", async ({ page }) => {
     let employeeRequests = 0;
     await installPhase3WizardFixture(page, {
       onEmployees: async (route) => {
@@ -179,19 +179,22 @@ test.describe("Phase 3.1 functional integration matrix", () => {
 
     // Reopening used to lose the selected id. Focus calls refetch once and
     // opens the dropdown before the click, which only refetches a closed input.
-    // The bound allows up to three requests across focus, click, and toggle.
+    // The bound allows up to three requests across focus, click, and close.
+    // With a selection the clear button replaces the toggle, so Escape closes.
     await autocompleteInput.focus();
     await autocompleteInput.click();
     await expect(page.locator(selector(`${phase3Selectors.primaryAutocomplete}_dropdown`))).toBeVisible();
     await expect(autocompleteInput).toHaveValue("");
     await expect(autocompleteInput).toHaveAttribute("placeholder", "테스트제공인력");
-    await page.locator(selector(`${phase3Selectors.primaryAutocomplete}_toggle`)).click();
+    await expect(page.locator(selector(`${phase3Selectors.primaryAutocomplete}_toggle`))).toHaveCount(0);
+    await autocompleteInput.press("Escape");
+    await expect(page.locator(selector(`${phase3Selectors.primaryAutocomplete}_dropdown`))).toBeHidden();
     await expect(autocompleteInput).toHaveValue("테스트제공인력");
     await expect.poll(() => employeeRequests, { timeout: 5_000 }).toBeGreaterThanOrEqual(requestsAfterSelect);
     await expect.poll(() => employeeRequests, { timeout: 5_000 }).toBeLessThanOrEqual(requestsAfterSelect + 3);
   });
 
-  test("3. hydrates birthday and document dates into normalized fields without changing saved period", async ({ page }) => {
+  test("3. shows the saved birthday and period in normalized fields and never requests the contract document", async ({ page }) => {
     const client = {
       id: 42,
       name: "테스트 고객",
@@ -216,12 +219,15 @@ test.describe("Phase 3.1 functional integration matrix", () => {
       hasSigned: false,
       documentStatus: null,
     };
+    let employeeRequests = 0;
+    let contractRequests = 0;
 
     await installPhase3ShellFixture(page);
     await page.route("**/api/clients/42", async (route) => {
       await route.fulfill(phase3Json(client));
     });
     await page.route("**/api/employees**", async (route) => {
+      employeeRequests += 1;
       await route.fulfill(phase3Json(PHASE3_EMPLOYEES));
     });
     await page.route("**/api/voucher-price-infos**", async (route) => {
@@ -241,22 +247,8 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     await page.route("**/api/out-of-pocket-price-infos**", async (route) => {
       await route.fulfill(phase3Json([]));
     });
-    let resolveEformDocumentRequest!: () => void;
-    let releaseEformDocumentResponse!: () => void;
-    let resolveEformDocumentResponse!: () => void;
-    const eformDocumentRequest = new Promise<void>((resolve) => {
-      resolveEformDocumentRequest = resolve;
-    });
-    const eformDocumentRelease = new Promise<void>((resolve) => {
-      releaseEformDocumentResponse = resolve;
-    });
-    const eformDocumentResponse = new Promise<void>((resolve) => {
-      resolveEformDocumentResponse = resolve;
-    });
-
     await page.route("**/api/eformsign/documents/doc-42", async (route) => {
-      resolveEformDocumentRequest();
-      await eformDocumentRelease;
+      contractRequests += 1;
       await route.fulfill(
         phase3Json({
           id: "doc-42",
@@ -267,15 +259,10 @@ test.describe("Phase 3.1 functional integration matrix", () => {
           ],
         }),
       );
-      resolveEformDocumentResponse();
     });
 
     await page.goto("/clients/new?clientId=42");
     await expect(page.locator(selector("mobile_clients-new_screen_root_page_navbar_title"))).toHaveText("고객 정보 수정");
-    // Hold the real document response open until the operator has cleared the
-    // already-populated end date. This handshake makes hydration ordering
-    // deterministic and avoids timing-based sleeps.
-    await eformDocumentRequest;
     await expect(page.locator(phase3Selectors.birthday)).toHaveValue("1995-04-14");
     await expect(page.locator(phase3Selectors.dueDate)).toHaveValue("2026-09-15");
     await advanceWizardStep(page);
@@ -283,14 +270,12 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     await expect(page.locator(phase3Selectors.startDate)).toHaveValue("2026-09-03");
     await expect(page.locator(phase3Selectors.endDate)).toHaveValue("2026-09-30");
 
-    // The operator clears the field before the non-empty e-form end date is
-    // released. Hydration must not replace this explicit user edit.
     await page.locator(phase3Selectors.endDate).fill("");
     await expect(page.locator(phase3Selectors.endDate)).toHaveValue("");
-    releaseEformDocumentResponse();
-    await eformDocumentResponse;
+    await expect.poll(() => employeeRequests, { timeout: 5_000 }).toBeGreaterThan(0);
     await expect(page.locator(phase3Selectors.startDate)).toHaveValue("2026-09-03");
     await expect(page.locator(phase3Selectors.endDate)).toHaveValue("");
+    expect(contractRequests).toBe(0);
   });
 
   test("4. renders receipt PNG and ordinary PDF links with their byte contracts", async ({ page }) => {
@@ -442,13 +427,13 @@ test.describe("Phase 3.1 functional integration matrix", () => {
 
     const legacyConflictSummary = await submitAndReadErrorSummary();
     await expect(legacyConflictSummary).toContainText(
-      "변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.",
+      "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.",
     );
     await expect(
       legacyConflictSummary.locator(
         selector("mobile_clients-new_screen_root_error-summary_status-guidance"),
       ),
-    ).toContainText("다시 실행하기 전에 작업 상태를 확인해 주세요.");
+    ).toHaveCount(0);
     await expect(legacyConflictSummary).not.toContainText("P2002");
     await expect(legacyConflictSummary).not.toContainText("duplicate phone number");
     await expect(legacyConflictSummary).not.toContainText("PrismaClientKnownRequestError");
@@ -474,7 +459,7 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     responseMode = "unsafe";
     const unsafeSummary = await submitAndReadErrorSummary();
     await expect(unsafeSummary).toContainText(
-      "변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.",
+      "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.",
     );
     await expect(unsafeSummary).not.toContainText("PrismaClientKnownRequestError");
     await expect(unsafeSummary).not.toContainText("SELECT");

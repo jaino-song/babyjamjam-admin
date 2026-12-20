@@ -4,6 +4,7 @@ import { serviceRecordResetTarget } from "@babyjamjam/shared/utils";
 import type { ServiceRecordLinkResetSelection } from "./ServiceRecordLinkResetDialog";
 
 import { ServiceRecordCasePicker } from "@/components/app/service-record/ServiceRecordCasePicker";
+import { ServiceRecordFormDialog } from "@/components/app/service-record/ServiceRecordFormDialog";
 import { serviceRecordEditorPath } from "@/features/service-records/utils/case-selection";
 import Link from "next/link";
 
@@ -394,6 +395,7 @@ function ClientServiceRecordsTabContent({
                         >
                             <RecordStatusCard
                                 record={record}
+                                clientId={clientId}
                                 isRefreshing={isTextRefreshing}
                                 viewHref={layout === "desktop" && clientId != null
                                     ? serviceRecordEditorPath(clientId, selectedCaseId)
@@ -732,10 +734,12 @@ function ServiceRecordValueSkeleton() {
 
 function RecordStatusCard({
     record,
+    clientId,
     isRefreshing,
     viewHref,
 }: {
     record: ServiceRecordCase;
+    clientId: number | null;
     isRefreshing: boolean;
     /** Same destination as the client menu's 제공기록지 보기 item. */
     viewHref: string | null;
@@ -743,6 +747,8 @@ function RecordStatusCard({
     const dataComponent = useClientServiceRecordsDataComponent("overview-grid", "status-card");
     const authUserQuery = useGetAuthUser();
     const canViewServiceRecord = canManageBranchFromAuthQuery(authUserQuery);
+    const [isFormOpen, setFormOpen] = useState(false);
+    const formTriggerRef = useRef<HTMLButtonElement>(null);
     const status = getRecordStatusMeta(record.status);
     const { activeSessions } = partitionSessionsByPeriod(
         record.startDate,
@@ -779,7 +785,7 @@ function RecordStatusCard({
                 isRefreshing={isRefreshing}
             />
             {viewHref && canViewServiceRecord && (
-                <div className="mt-[calc(14px*var(--glint-ui-scale,1))] flex flex-col items-end">
+                <div className="mt-[calc(14px*var(--glint-ui-scale,1))] grid grid-cols-[repeat(auto-fit,minmax(min(7rem,100%),1fr))] gap-2">
                     <Button
                         asChild
                         variant="positive"
@@ -792,6 +798,31 @@ function RecordStatusCard({
                             제공기록지 보기
                         </a>
                     </Button>
+                    <Button
+                        ref={formTriggerRef}
+                        type="button"
+                        variant="positive-outline"
+                        size="sm"
+                        width="lg"
+                        className="shrink-0"
+                        data-component={`${dataComponent}_actions_form`}
+                        onClick={() => setFormOpen(true)}
+                    >
+                        문서로 보기
+                    </Button>
+                    {isFormOpen && clientId != null && (
+                        <ServiceRecordFormDialog
+                            key={`${clientId}:${record.id}`}
+                            data-component={`${dataComponent}_form-dialog`}
+                            clientId={clientId}
+                            caseId={record.id}
+                            onClose={() => setFormOpen(false)}
+                            onCloseAutoFocus={(event) => {
+                                event.preventDefault();
+                                formTriggerRef.current?.focus({ preventScroll: true });
+                            }}
+                        />
+                    )}
                 </div>
             )}
         </InfoCard>
@@ -1301,13 +1332,10 @@ function TokenVerificationValue({ assignment }: { assignment: ServiceRecordAssig
     return token?.verifiedAt ? "완료" : "미완료";
 }
 
-// Mirrors IMMUTABLE_FINALIZATION_STATUSES in backend/application/services/service-record-lifecycle.service.ts
-// used by service-record-period-mismatch.service.ts.
+// Mirrors service-record-period-mismatch.service.ts: a finalized case keeps or fits its
+// out-of-period sessions too, and only the seconds of document generation wait.
 const PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES = new Set<string>([
     "FINALIZING",
-    "FINALIZATION_FAILED",
-    "DOCUMENTS_CREATED",
-    "COMPLETED",
 ]);
 
 function ServiceSessionsCard({
@@ -1637,7 +1665,7 @@ function SessionRow({
                         <div className="min-w-0">
                             <div className="text-[calc(13px*var(--glint-ui-scale,1))] font-semibold text-v3-dark">{slot.sessionIndex}회차</div>
                             <div className="mt-0.5 flex flex-wrap gap-x-[calc(8px*var(--glint-ui-scale,1))] text-[calc(11.5px*var(--glint-ui-scale,1))] text-v3-text-muted">
-                                <span data-slot="revised-date">날짜 미정</span>
+                                <span data-slot="revised-date">{slot.expectedDate ? `예정 ${formatDateKo(slot.expectedDate)}` : "날짜 미정"}</span>
                                 {getOriginalDateLabel(slot.plannedSession, slot.expectedDate) ? (
                                     <span data-slot="original-date">원본 {formatDateKo(slot.plannedSession?.originalDate ?? null)}</span>
                                 ) : null}

@@ -22,6 +22,7 @@ import {
 } from "@babyjamjam/shared";
 import { formatBirthdayYYMMDD } from "@babyjamjam/shared/utils/birthday";
 import { isRealIsoDate } from "@babyjamjam/shared/utils/field-validation-message";
+import { sessionCutOriginal } from "@babyjamjam/shared/client/session-cut-display";
 
 import { Button } from "@/components/ui/button";
 import { SelectableItemFrame } from "@/components/ui/selectable-item";
@@ -31,7 +32,13 @@ import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { useClient, useConfirmBooking } from "@/features/clients/hooks/use-clients";
 import type { Client } from "@/lib/client/types";
 import { formatVoucherDurationLabel } from "@/lib/client/voucher-duration-label";
-import { getClientBadgeAvatarClassName, getClientBadges, getPrimaryClientBadge } from "@/lib/client/badges";
+import {
+    getClientAvatarBadge,
+    getClientBadgeAvatarClassName,
+    getClientBadges,
+    isContractInfoMismatchBadge,
+} from "@/lib/client/badges";
+import { ContractInfoMismatchPill, getContractInfoMismatchNotice } from "@/components/app/v3/ContractInfoMismatch";
 import { useToast } from "@/hooks/use-toast";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 import { useVoucherPriceInfos, useVoucherYears } from "@/hooks/useVoucherData";
@@ -96,7 +103,9 @@ import {
     describeLinkConfirmDifferences,
     linkConfirmationsQueryKey,
 } from "@/components/app/clients/contract-link-confirm";
-import { CalendarClock, Users } from "lucide-react";
+import { SERVICE_RECORD_OVERDUE_NOTICE } from "@/components/app/clients/service-record-overdue";
+import { SessionCutValue } from "./SessionCutValue";
+import { CalendarClock, TriangleAlert, Users } from "lucide-react";
 
 const SOURCE_COMPONENT = "ClientDetailPanel";
 
@@ -1207,6 +1216,7 @@ function ClientDetailPanelBody({
     const clearMessageHistorySelectionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const clientBadges = useMemo(() => getClientBadges(client), [client]);
+    const hasContractInfoMismatch = clientBadges.some(isContractInfoMismatchBadge);
     const clientPhoneKey = useMemo(
         () => normalizeKoreanPhoneLookupKey(client.phone ?? ""),
         [client.phone]
@@ -1568,6 +1578,34 @@ function ClientDetailPanelBody({
         </>
     ) : null;
 
+    const originalDuration = sessionCutOriginal(client, "duration");
+    const subtitle = originalDuration === null ? getClientDetailSubtitle(client) : (
+        <>
+            {getClientDisplayLabel(client.type || "일반")} ·{" "}
+            <SessionCutValue
+                data-component={`${dataComponentPrefix}_header_title-group_subtitle_session-cut`}
+                original={`${originalDuration}일`}
+                current={client.duration === null ? "-" : `${client.duration}일`}
+            />
+        </>
+    );
+    const serviceCardBase = `${dataComponentPrefix}_content_basic_grid_service-card`;
+    const formatDuration = (duration: number) => client.voucherClient
+        ? formatVoucherDurationLabel(duration, availableVoucherDurations)
+        : `${duration}일`;
+    const currentDuration = client.duration ? formatDuration(client.duration) : "-";
+    const durationRowBase = `${serviceCardBase}_duration`;
+    const priceRow = (field: "fullPrice" | "grant" | "actualPrice", row: string) => {
+        const original = sessionCutOriginal(client, field);
+        const current = formatPrice(client[field]);
+        if (original === null) return { value: current };
+        const rowBase = `${serviceCardBase}_${row}`;
+        return {
+            "data-component": rowBase,
+            value: <SessionCutValue data-component={`${rowBase}_value_session-cut`} original={formatPrice(original)} current={current} stacked />,
+        };
+    };
+
     return (
         <ClientMessageDetailSlide
             isMessageDetailActive={isMessageHistoryDetailVisible && selectedClientMessageDetailRecord !== null}
@@ -1591,7 +1629,7 @@ function ClientDetailPanelBody({
                         data-component={`${dataComponentPrefix}_header_avatar`}
                         className={cn(
                             "w-16 h-16 rounded-[20px] flex items-center justify-center shadow-lg shrink-0",
-                            getClientBadgeAvatarClassName(getPrimaryClientBadge(clientBadges))
+                            getClientBadgeAvatarClassName(getClientAvatarBadge(clientBadges))
                         )}
                     >
                         <Users className="w-7 h-7 shrink-0 transition-colors text-current" aria-hidden="true" />
@@ -1603,11 +1641,15 @@ function ClientDetailPanelBody({
                         {clientBadges
                             .filter((badge) => badge.key !== "breast_pump")
                             .map((badge) => (
-                                <StatusBadge
-                                    key={badge.key}
-                                    status={badge.status}
-                                    label={badge.label ? getClientDisplayLabel(badge.label) : undefined}
-                                />
+                                isContractInfoMismatchBadge(badge) ? (
+                                    <ContractInfoMismatchPill key={badge.key} label={badge.label || undefined} />
+                                ) : (
+                                    <StatusBadge
+                                        key={badge.key}
+                                        status={badge.status}
+                                        label={badge.label ? getClientDisplayLabel(badge.label) : undefined}
+                                    />
+                                )
                             ))}
                     </>
                 }
@@ -1624,7 +1666,12 @@ function ClientDetailPanelBody({
                             ))}
                     </>
                 }
-                subtitle={getClientDetailSubtitle(client)}
+                subtitle={subtitle}
+                headerNotice={hasContractInfoMismatch
+                    ? getContractInfoMismatchNotice()
+                    : client.serviceRecordOverdue === true
+                        ? { tone: "warning", icon: <TriangleAlert aria-hidden="true" />, content: SERVICE_RECORD_OVERDUE_NOTICE }
+                        : null}
                 trailing={confirmButton || trailing ? <>{confirmButton}{trailing}</> : undefined}
                 tabs={
                     <DetailTabs
@@ -1709,20 +1756,21 @@ function ClientDetailPanelBody({
                                         />
                                     </InfoCard>
 
-                                    <InfoCard data-component={`${dataComponentPrefix}_content_basic_grid_service-card`} title="서비스 정보" className={cn("content-start", basicInfoColumns === 2 && "col-start-2 row-start-1 row-end-5")}>
+                                    <InfoCard data-component={serviceCardBase} title="서비스 정보" className={cn("content-start", basicInfoColumns === 2 && "col-start-2 row-start-1 row-end-5")}>
                                         <InfoRow
                                             label={t(locale, "clients.form.voucher-type")}
                                             value={client.type ? getClientDisplayLabel(client.type) : "-"}
                                         />
                                         <InfoRow
                                             label={t(locale, "clients.form.duration")}
-                                            value={
-                                                client.duration
-                                                    ? client.voucherClient
-                                                        ? formatVoucherDurationLabel(client.duration, availableVoucherDurations)
-                                                        : `${client.duration}일`
-                                                    : "-"
-                                            }
+                                            data-component={originalDuration === null ? undefined : durationRowBase}
+                                            value={originalDuration === null ? currentDuration : (
+                                                <SessionCutValue
+                                                    data-component={`${durationRowBase}_value_session-cut`}
+                                                    original={formatDuration(originalDuration)}
+                                                    current={currentDuration}
+                                                />
+                                            )}
                                         />
                                         <InfoRow
                                             label={t(locale, "clients.form.start-date")}
@@ -1734,19 +1782,15 @@ function ClientDetailPanelBody({
                                         />
                                         <InfoRow
                                             label={t(locale, "clients.form.full-price")}
-                                            value={formatPrice(
-                                                client.fullPrice
-                                            )}
+                                            {...priceRow("fullPrice", "full-price")}
                                         />
                                         <InfoRow
                                             label={t(locale, "clients.form.grant")}
-                                            value={formatPrice(client.grant)}
+                                            {...priceRow("grant", "grant")}
                                         />
                                         <InfoRow
                                             label={t(locale, "clients.form.actual-price")}
-                                            value={formatPrice(
-                                                client.actualPrice
-                                            )}
+                                            {...priceRow("actualPrice", "actual-price")}
                                         />
                                     </InfoCard>
                                 </div>

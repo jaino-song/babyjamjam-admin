@@ -22,13 +22,6 @@ const serviceRecordSystemTemplate = {
 
 test("shows the exact prepared service-record URL and sends the same token", async ({ page }) => {
     await enableE2EAuth(page);
-    // Branch-scoped template queries only run once the branch cookie matches the active branch.
-    await page.context().addCookies([{
-        name: "selected_branch_id",
-        value: "e2e-branch",
-        url: process.env.BASE_URL ?? "http://localhost:3000",
-        sameSite: "Lax",
-    }]);
     let sendBody: unknown = null;
 
     await page.route("**/api/**", async (route: Route) => {

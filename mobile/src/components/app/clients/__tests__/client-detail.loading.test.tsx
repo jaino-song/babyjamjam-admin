@@ -19,6 +19,7 @@ let mockReceiptDetail: Client | undefined;
 let mockClientPending = false;
 let mockEmployeePending = false;
 let mockPriceLoading = false;
+jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({ useRetryMessageHistory: () => ({ mutateAsync: jest.fn(), isPending: false }), useResendMessageTriggerJob: () => ({ mutateAsync: jest.fn(), isPending: false }) }));
 let mockIsPending = false;
 
@@ -76,6 +77,7 @@ jest.mock("@/hooks/useClients", () => ({
   clientQueryKeys: { detail: (id: number) => ["clients", "detail", id] },
   useCreateClient: () => ({ mutateAsync: mockCreateClient, isPending: mockClientPending }),
   useUpdateClient: () => ({ mutateAsync: mockUpdateClient, isPending: mockClientPending }),
+  useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
 }));
 
 jest.mock("@/hooks/use-toast", () => ({

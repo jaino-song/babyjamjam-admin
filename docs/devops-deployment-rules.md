@@ -194,7 +194,7 @@ PR을 `dev`에 열면 아래 워크플로가 돌고, 필수 체크는 GitHub 브
 | 수동 운영 | `lightsail-operations.yml` (`status` / `deploy` / `operator-upgrade`, environment 선택) 또는 `backend/deploy/lightsail/lightsail-cli.sh` (gh CLI 인증 사용, 로컬 AWS 자격 불필요) |
 | 롤백 | 호스트의 설치된 CI operator가 `previous-image-tag`로 되돌린다. 저장소의 `rollback.sh`는 **retired** — 직접 실행하면 거부한다. 롤백도 `lightsail-operations.yml`을 통해서만 |
 | 헬스 | `GET /health`(liveness, 항상 200), `GET /health/ready`(DB `SELECT 1` + revocation 플래그, 실패 시 503). 배포 후 두 엔드포인트를 확인한다 |
-| preview 스케줄러 | preview는 BJJ-341부터 Cloud Run 매니페스트(`backend/deploy/cloudrun/service.preview.yaml`)에 스케줄러 플래그가 하드코딩된다 — `SCHEDULERS_ENABLED=false`(백엔드 기본값은 true, 매니페스트에서 누락 금지) 외 lease·reconcile 값은 runbook §1 참고. 과거 Lightsail preview에 적용되던 `backend.env` fail-closed 규칙(`SCHEDULERS_ENABLED=false`, `SERVICE_RECORD_AUTO_FINALIZE_ENABLED=false`)은 Lightsail deploy/rollback 스크립트에 그대로 남아 있다 |
+| preview 스케줄러 | Cloud Run preview 매니페스트(`backend/deploy/cloudrun/service.preview.yaml`)는 `SCHEDULERS_ENABLED=false`를 고정한다. Lightsail deploy/rollback 스크립트도 preview의 `backend.env`에 같은 값을 요구한다. lease·reconcile 설정은 runbook §1 참고 |
 | 시크릿 | 호스트 `/opt/babyjamjam/environments/<env>/backend.env`는 root 0600. 커밋 금지, 터미널에 전문 출력 금지 |
 
 ### 4.1 Fallback Server (LightNode VPS)
@@ -249,7 +249,6 @@ Lightsail(2026-10-31 복귀)에도 같은 펜스 절차를 적용한다 (the sam
 | `SCHEDULERS_ENABLED` | Lightsail 호스트 env (main 주 호스트) · LightNode 호스트 env (활성일 때만 true, standby는 Compose가 false 고정) · Cloud Run preview 매니페스트 하드코딩 (BJJ-341부터) | production 런타임 **하나**만 true. preview는 항상 false (백엔드 기본값 true — 매니페스트 누락 금지) |
 | `CONTRACT_AUTO_FINALIZE_ENABLED`, `CONTRACT_AUTO_FINALIZE_SINCE` | 백엔드 env | 계약서 자동 검토완료 스케줄러(매일 17:00 KST). SINCE(YYYY-MM-DD)는 배포일 = 백로그 울타리, 없으면 에러 로그 후 no-op. 켜기 전 `eformsign_doc` 자동완료 컬럼 3개 패치(20260808000000) 선적용. 브랜치별 세부 설정은 DB(`system_setting`, `branch:<id>:contract_automation:auto_finalize`)이며 UI 계약서 → 자동화에서 편집 |
 | `EFORMSIGN_DOCUMENT_JOBS_ACCEPTING_ENABLED` | 백엔드 env | 문서 잡 큐 수락. 위 스케줄러의 전제 |
-| `SERVICE_RECORD_AUTO_FINALIZE_ENABLED` | 백엔드 env | 제공기록지 자동 완료. 로컬 실기기 테스트에도 필요 |
 | `TENANT_ISOLATION_MODE` | 백엔드 env (`off`/`observe`/`enforce`, 기본 observe) | `observe` → 7일 무위반 → staging `enforce` + auth-e2e/full-flow → production `enforce`. 전환·롤백 모두 env 변경만, 배포 불필요 (`backend/README.md`) |
 | `VALKEY_URL` | 백엔드 env | 미설정이면 6시간 eformsign 리컨사일 스윕이 **조용히 스킵**된다 (2026-08-01까지 그랬음). Railway 내부망은 `?family=0` 필요 |
 | `MOBILE_SERVICE_RECORD_BASE_URL` | 백엔드 env | 미설정 시 프로덕션 URL. 로컬은 `start:dev` 래퍼가 LAN IP를 주입 |

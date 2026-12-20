@@ -432,6 +432,7 @@
       "error-price-required": "요금 정보를 입력해 주세요.",
       "error-start-date-required": "시작일을 입력해 주세요.",
       "error-end-date-required": "종료일을 입력해 주세요.",
+      "error-end-date-before-submitted-record": "The end date cannot be earlier than a submitted service record.",
       "error-save-failed": "저장에 실패했어요. 다시 시도해 주세요.",
       "employee-search-placeholder": "Search by name...",
       "no-employee-found": "No matching provider found.",

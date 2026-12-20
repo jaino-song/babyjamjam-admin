@@ -85,7 +85,7 @@ it("renders the same real badge and overflow markup when the flag is false or ab
   function expectExistingStatus() {
     const row = clientRow();
     expect(within(row).getByText("진행중")).toHaveAttribute("data-slot", "status-badge");
-    expect(within(row).getByText("+1")).toHaveAttribute("data-component", `${statusPath}-more`);
+    expect(within(row).getByText("+1")).toHaveAttribute("data-component", `${statusPath}_badges_more`);
     expect(within(row).queryByRole("img", { name: warningTitle })).not.toBeInTheDocument();
     return row.innerHTML;
   }

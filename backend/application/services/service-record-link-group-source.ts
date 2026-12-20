@@ -12,7 +12,8 @@ import {
     SERVICE_RECORD_LINK_RESCHEDULED_REASON,
 } from "domain/constants/service-record-link-message";
 import type { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
-import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
+import { resolveClientServiceState } from "domain/value-objects/service-status.vo";
+import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 
 import { readLegacyLinkOccurrence } from "./service-record-legacy-link-occurrence";
 
@@ -111,7 +112,8 @@ export async function readRecordLinkGroupSource(
             activeRank: index + 1, endDate: record.endDate, employee: owner.employee,
         }] : [];
     });
-    return { schedule, scope, householdBabyCount: babies.length, members };
+    const completion = await loadClientRecordCompletion(tx, branchId, [scope.clientId]);
+    return { schedule, scope, householdBabyCount: babies.length, members, recordCompletion: completion.get(scope.clientId) ?? "none" };
 }
 
 export type RecordLinkGroupSource = NonNullable<Awaited<ReturnType<typeof readRecordLinkGroupSource>>>;
@@ -150,10 +152,12 @@ export async function canHandOverAcceptedLegacyLink(
 
 export function canSendRecordLinkGroup(source: RecordLinkGroupSource, manual: boolean, now = new Date()): boolean {
     const { client, endDate } = source.schedule;
-    const status = getEffectiveClientServiceStatus(client.serviceStatus, client.startDate, client.endDate, client.bookingConfirmedAt, now);
-    return client.fetalConfirmation === "CONFIRMED" && status !== "pre_booking"
-        && client.serviceStatus !== "terminated"
-        && (manual || (client.serviceStatus !== "completed" && getServiceRecordServiceEndedAt(endDate) > now));
+    const { status } = resolveClientServiceState(client, source.recordCompletion, now);
+    return source.recordCompletion !== "latched" && client.fetalConfirmation === "CONFIRMED" && status !== "pre_booking"
+        && status !== "terminated"
+        && (manual || (status !== "completed"
+            && getServiceRecordServiceEndedAt(endDate) > now
+            && (!client.endDate || getServiceRecordServiceEndedAt(client.endDate) > now)));
 }
 
 const dateForMessage = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "long" });

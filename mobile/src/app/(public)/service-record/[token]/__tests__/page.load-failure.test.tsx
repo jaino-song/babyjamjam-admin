@@ -635,7 +635,7 @@ describe("service-record page load failures", () => {
 
         expect(screen.getByText(PHONE_MISMATCH)).toBeInTheDocument();
         expect(screen.queryByText(VERIFY_ERROR)).not.toBeInTheDocument();
-        expect(paths()).toEqual(["/link", "/context", "/verify"]);
+        expect(paths()).toEqual(["/link", "/context", "/verify", "/link"]);
     });
 
     it("restarts from /link with a loading state, then recovers without adding a history entry", async () => {
@@ -1006,6 +1006,54 @@ describe("service-record page load failures", () => {
         await advance(990);
         expect(paths()).toEqual([...initialRequests, "/context"]);
         expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+    });
+
+    it("does not start a background refresh while a post-submit reload waits", async () => {
+        const reload = jest.fn(submittedOverview).mockReturnValueOnce(json({}, 503));
+        await submitFirstDay(reload);
+        const requests = ["/link", "/context", "/sessions/1/submit", "/context"];
+        act(() => { window.dispatchEvent(new Event("focus")); });
+        await advance(500);
+        expect(paths()).toEqual(requests);
+
+        await goBackTo("?step=day&day=1&page=2");
+        expect(screen.getByText(/기록 내용 확인 \(4\/4\)/)).toHaveTextContent("1회차");
+        await advance(490);
+        expect(paths()).toEqual([...requests, "/context"]);
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+
+        // The fresh copy has committed, so background refreshes work again.
+        act(() => { window.dispatchEvent(new Event("focus")); });
+        await advance();
+        expect(paths()).toEqual([...requests, "/context", "/context"]);
+    });
+
+    it("stops retrying and stays unavailable if the link closes while a post-delete reload waits", async () => {
+        const closesAt = new Date(Date.now() + 60_000).toISOString();
+        const context = jest.fn(noAnswer).mockResolvedValueOnce(json({
+            ...TWO_DAY_CONTEXT,
+            termination: { day: "2026-12-03", closesAt },
+            sessions: [{ sessionIndex: 1, locked: true, serviceDate: "2026-12-01", clientSignature: "fake-signature" }],
+        }));
+        const link = jest.fn<ReturnType<Reply>, []>(() => json({ valid: false })).mockImplementationOnce(validLink);
+        serve({ "/link": link, "/context": context, "/sessions/1": () => json({ ok: true }) });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        render(<ServiceRecordPage />);
+        await advance();
+        await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+        await user.click(screen.getByRole("button", { name: "기록 삭제" }));
+        await advance(Date.parse(closesAt) - Date.now() - 2000);
+        const dialog = screen.getByRole("dialog", { name: "1회차 기록을 삭제할까요?" });
+        await user.click(within(dialog).getByRole("button", { name: "삭제" }));
+        await advance(2000);
+
+        expect(screen.getByText(INVALID)).toBeInTheDocument();
+        const requests = paths();
+        expect(requests.filter((path) => path === "/link")).toHaveLength(2);
+        await advance(30_000);
+        expect(screen.getByText(INVALID)).toBeInTheDocument();
+        expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
+        expect(paths()).toEqual(requests);
     });
 
     it("restores an earlier step from fresh context after the first post-submit read succeeds", async () => {

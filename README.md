@@ -267,7 +267,7 @@ Install the following tools before starting:
 | Requirement | Version or note |
 |---|---|
 | Node.js | 20 or later |
-| pnpm | 10.x. The repository pins `pnpm@10.33.0`. |
+| pnpm | 10.x. The repository pins `pnpm@10.34.10`. |
 | PostgreSQL | A local or remote development database |
 | Valkey or Redis | Recommended for authentication rate limit and distributed cache behavior |
 | Java | 17, only for native development |
@@ -284,7 +284,7 @@ git clone https://github.com/jaino-song/babyjamjam-admin.git
 cd babyjamjam-admin
 
 corepack enable
-corepack prepare pnpm@10.33.0 --activate
+corepack prepare pnpm@10.34.10 --activate
 pnpm install
 ```
 

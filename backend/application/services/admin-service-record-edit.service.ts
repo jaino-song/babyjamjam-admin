@@ -8,7 +8,7 @@ import {
 import { isValidBirthdayIsoDate, normalizeContractBirthday } from "@babyjamjam/shared/utils/birthday";
 import { getServiceRecordHeaderFieldError } from "@babyjamjam/shared/utils/service-record-input";
 
-import { IMMUTABLE_FINALIZATION_STATUSES, SERVICE_RECORD_CASE_STATUS } from "application/services/service-record-lifecycle.service";
+import { IMMUTABLE_FINALIZATION_STATUSES, SERVICE_RECORD_CASE_STATUS, ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
 import { codeOnlyProblemBody, codeOnlyProblemException, problemBody } from "application/utils/problem-bodies";
 import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-document-kind";
 import { serviceRecordSignatureFingerprint } from "application/utils/service-record-signature-fingerprint";
@@ -707,6 +707,7 @@ export class AdminServiceRecordEditService {
         // Optional so positional construction in specs keeps working; without it the template
         // ids fall back to process.env exactly like `configuredServiceRecordTemplateIds()`.
         @Optional() private readonly configService?: ConfigService,
+        @Optional() private readonly lifecycleService?: ServiceRecordLifecycleService,
     ) {}
 
     private readonly logger = new Logger(AdminServiceRecordEditService.name);
@@ -1146,6 +1147,7 @@ export class AdminServiceRecordEditService {
         if (elapsedMs >= SLOW_CONFIRM_THRESHOLD_MS) {
             this.logger.warn({ event: "service_record_confirm_slow", draftId, totalMs: Math.round(elapsedMs), stages });
         }
+        await this.recomputeConfirmedCases(branchId, confirmed, calendar);
         this.emitCaseChanged(branchId, confirmed);
         for (const { caseId, caseVersion } of confirmed.siblings ?? []) {
             this.emitCaseChanged(branchId, { clientId: confirmed.clientId, caseId, caseVersion });
@@ -1192,7 +1194,10 @@ export class AdminServiceRecordEditService {
                     return { plan: { ...plan, sessions }, verifyInsertedProjection };
                 },
             });
-            if (!replayed) this.emitCaseChanged(branchId, confirmed);
+            if (!replayed) {
+                await this.recomputeConfirmedCases(branchId, confirmed);
+                this.emitCaseChanged(branchId, confirmed);
+            }
             const { status, caseId, clientId, caseVersion, revisionId, revisionNumber, documentStatus, confirmedAt } = confirmed;
             return { status, caseId, clientId, caseVersion, revisionId, revisionNumber, documentStatus, confirmedAt };
         } catch (error) {
@@ -1256,6 +1261,28 @@ export class AdminServiceRecordEditService {
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
             throw error;
+        }
+    }
+
+    private async recomputeConfirmedCases(
+        branchId: string,
+        confirmed: ServiceRecordEditConfirmResponse,
+        calendar?: KrBusinessDayCalendar,
+    ): Promise<void> {
+        if (!this.lifecycleService) return;
+
+        for (const { caseId } of [confirmed, ...(confirmed.siblings ?? [])]) {
+            try {
+                await this.lifecycleService.recompute(caseId, undefined, calendar, { preserveVersion: true });
+            } catch (error) {
+                this.logger.error({
+                    event: "service_record_confirm_recompute_failed",
+                    branchId,
+                    clientId: confirmed.clientId,
+                    caseId,
+                    errorName: error instanceof Error ? error.name : "non-error",
+                });
+            }
         }
     }
 

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-11-21",
+  "updated": "2026-11-25",
   "purpose": "Machine-readable inventory of BabyJamJam design-system components. Agents MUST consult this before any UI work and compose ONLY these components in pages. See docs/design-system/AGENT_UI_RULES.md.",
   "docs": {
     "rules": "docs/design-system/AGENT_UI_RULES.md",
@@ -647,8 +647,11 @@
         "file": "frontend/src/components/app/ui/TwoButtonModal.tsx",
         "exports": [
           "TwoButtonModal",
-          "TwoButtonModalProps"
+          "TwoButtonModalProps",
+          "TwoButtonModalSize",
+          "TwoButtonModalLayout"
         ],
+        "note": "size compact: 300px with a fixed 5:3 ratio; review: 300px whose height follows a short body; detail: 420px with a scrolling body. The visible description is 12px: its block sits centered, its lines are left-aligned, and the text flows as one paragraph. review and detail leave 12px under the header; any body gets 12px under it, so bodies add no outer margin. layout question: the description is the question, so the title is for screen readers only and the description is always shown, centered, semibold, dark and balanced, with 20px above and below and its sentences on shared lines; the modal is at least 180px tall and the spare height splits above and below the description. onCancel makes the left button the other choice instead of a way out (Escape and the overlay still close), and cancelDisabled disables it.",
         "replaces": [
           "custom two-button confirmation modal markup"
         ],
@@ -733,7 +736,8 @@
           "ad-hoc field error text"
         ],
         "requiredFor": [
-          "field hint, error and status messages in a field's label row (FormField labelAccessory)"
+          "field hint, error and status messages in a field's label row (FormField labelAccessory)",
+          "a field message that must be readable in full: placement=\"underneath\", rendered after the control inside FormField (owner decision 2026-12-07; first use: the end-date refusal of the client edit form)"
         ]
       },
       {
@@ -1025,6 +1029,7 @@
           "DetailPanel",
           "DetailPanelFooterActions"
         ],
+        "note": "headerNotice ({ tone, icon?, content }) renders a reusable one-line notice under the subtitle via PanelTitleGroup and is hidden while loading.",
         "replaces": [
           "custom detail containers"
         ],
@@ -1226,9 +1231,56 @@
         "import": "@/components/app/v3",
         "file": "frontend/src/components/app/v3/PanelTitleGroup.tsx",
         "exports": [
-          "PanelTitleGroup"
+          "PanelTitleGroup",
+          "PanelTitleNotice",
+          "PanelTitleNoticeTone"
         ],
-        "note": "Optional data-component omits owned metadata when absent or empty; title, subtitle and all badge slots are preserved."
+        "note": "Optional data-component omits owned metadata when absent or empty; title, subtitle and all badge slots are preserved. notice renders a one-line role=status notice under the subtitle (tone defaults to warning; icon sized 14px)."
+      },
+      {
+        "name": "ClientListStatus",
+        "layer": "molecule",
+        "import": "@/components/app/v3",
+        "file": "frontend/src/components/app/v3/ClientListStatus.tsx",
+        "exports": [
+          "ClientListStatus",
+          "ClientListStatusProps",
+          "ClientBadgeMark",
+          "ClientBadgeMarkProps"
+        ],
+        "replaces": [
+          "page-local first-badge plus +N markup in client list rows"
+        ],
+        "requiredFor": [
+          "status slot of client list and dashboard rows"
+        ]
+      },
+      {
+        "name": "ContractInfoMismatch",
+        "layer": "molecule",
+        "import": "@/components/app/v3",
+        "file": "frontend/src/components/app/v3/ContractInfoMismatch.tsx",
+        "exports": [
+          "ContractInfoMismatchIcon",
+          "ContractInfoMismatchPill",
+          "ContractInfoChangeList",
+          "ContractInfoChangeListGroup",
+          "getContractInfoMismatchNotice",
+          "CONTRACT_INFO_MISMATCH_HINT",
+          "CONTRACT_INFO_MISMATCH_NOTICE_TEXT",
+          "CONTRACT_INFO_CHANGE_CONFIRM_TITLE",
+          "CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION",
+          "CONTRACT_INFO_CHANGE_LIST_TITLE",
+          "CONTRACT_AND_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION",
+          "SERVICE_RECORD_DOCUMENT_CHANGE_LIST_TITLE",
+          "ContractInfoChangeListGroupProps",
+          "ContractInfoChangeListProps",
+          "ContractInfoChangeListRow"
+        ],
+        "requiredFor": [
+          "\"정보 불일치\" list icon, detail pill and header notice, and the changed-fields card of the edit confirmation",
+          "the contract and service-record change cards stacked in one confirmation when both documents are completed"
+        ]
       },
       {
         "name": "QuickActionButton",
@@ -1712,6 +1764,19 @@
         ]
       },
       {
+        "name": "ServiceRecordFormDialog",
+        "layer": "organism",
+        "import": "@/components/app/service-record/ServiceRecordFormDialog",
+        "file": "frontend/src/components/app/service-record/ServiceRecordFormDialog.tsx",
+        "exports": [
+          "ServiceRecordFormDialog",
+          "ServiceRecordFormDialogProps"
+        ],
+        "requiredFor": [
+          "service-record admin form preview and PDF download"
+        ]
+      },
+      {
         "name": "EmployeeDirectoryManager",
         "layer": "organism",
         "import": "@/components/app/employees/EmployeeDirectoryManager",
@@ -1989,6 +2054,14 @@
         "file": "frontend/src/components/app/ui/period-mismatch-indicator.tsx",
         "exports": ["PeriodMismatchIndicator"],
         "requiredFor": ["service-period mismatch marker in client list rows"]
+      },
+      {
+        "name": "WarningTriangleIcon",
+        "layer": "molecule",
+        "import": "@/components/app/ui/warning-triangle-icon",
+        "file": "frontend/src/components/app/ui/warning-triangle-icon.tsx",
+        "exports": ["WarningTriangleIcon"],
+        "requiredFor": ["caution symbol shown in place of a status badge in list rows"]
       }
     ],
     "mobile": [
@@ -2210,6 +2283,27 @@
         "replaces": [
           "loading text",
           "Spinner + 로딩 문구"
+        ]
+      },
+      {
+        "name": "MobileContractInfoChangeList",
+        "layer": "molecule",
+        "import": "@/components/app/ui/MobileContractInfoChangeList",
+        "file": "mobile/src/components/app/ui/MobileContractInfoChangeList.tsx",
+        "exports": [
+          "MobileContractInfoChangeList",
+          "MobileContractInfoChangeListGroup"
+        ],
+        "typeExports": [
+          "MobileContractInfoChangeListGroupProps",
+          "MobileContractInfoChangeListProps",
+          "MobileContractInfoChangeListRow"
+        ],
+        "replaces": [
+          "page-local old and new value cards for completed documents"
+        ],
+        "requiredFor": [
+          "mobile confirmation of edits that leave completed electronic documents out of date"
         ]
       },
       {
@@ -2892,6 +2986,22 @@
         ]
       },
       {
+        "name": "ServiceRecordFormViewer",
+        "layer": "organism",
+        "import": "@/components/app/service-record/ServiceRecordFormViewer",
+        "file": "mobile/src/components/app/service-record/ServiceRecordFormViewer.tsx",
+        "exports": [
+          "ServiceRecordFormViewer",
+          "ServiceRecordFormViewerProps"
+        ],
+        "replaces": [
+          "hand-built service-record form previews"
+        ],
+        "requiredFor": [
+          "mobile filled service-record form viewing and PDF download"
+        ]
+      },
+      {
         "name": "EmployeeScheduleScreen",
         "layer": "organism",
         "import": "@/components/app/employees/employee-schedule-screen",
@@ -2918,6 +3028,32 @@
         ],
         "requiredFor": [
           "mobile employee detail presentation and role-aware actions"
+        ]
+      },
+      {
+        "name": "ClientBabyRecordOwnerControl",
+        "layer": "molecule",
+        "import": "@/components/app/clients/ClientBabyRecordOwnerControl",
+        "file": "mobile/src/components/app/clients/ClientBabyRecordOwnerControl.tsx",
+        "exports": [
+          "ClientBabyRecordOwnerControl"
+        ],
+        "replaces": [
+          "page-local select or locked input for a baby record owner"
+        ]
+      },
+      {
+        "name": "ClientLegacyRecordField",
+        "layer": "molecule",
+        "import": "@/components/app/clients/ClientLegacyRecordField",
+        "file": "mobile/src/components/app/clients/ClientLegacyRecordField.tsx",
+        "exports": [
+          "ClientLegacyRecordField",
+          "ClientLegacyRecordFieldProps",
+          "FirstAllocationView"
+        ],
+        "replaces": [
+          "page-local legacy record selection and status notices for a first baby allocation"
         ]
       },
       {
@@ -3092,6 +3228,18 @@
         ],
         "requiredFor": [
           "service-period mismatch marker in client list rows"
+        ]
+      },
+      {
+        "name": "WarningTriangleIcon",
+        "layer": "molecule",
+        "import": "@/components/app/ui/warning-triangle-icon",
+        "file": "mobile/src/components/app/ui/warning-triangle-icon.tsx",
+        "exports": [
+          "WarningTriangleIcon"
+        ],
+        "requiredFor": [
+          "caution symbol shown in place of a status badge in list rows"
         ]
       }
     ]

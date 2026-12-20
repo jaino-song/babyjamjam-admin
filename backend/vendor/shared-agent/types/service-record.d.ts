@@ -211,6 +211,8 @@ export interface ServiceRecordEditPreviewHouseholdRecord {
     sessions?: ServiceRecordEditPreviewHouseholdSession[];
     /** Signed or submitted sessions among `sessions`; their signatures are kept. */
     signedSessions?: ServiceRecordEditSignatureSessionMetadata[];
+    removedSessionIndexes?: number[];
+    sessionCount?: ServiceRecordSessionCountChange;
 }
 /** Everything a confirm writes outside the edited record's own sessions. */
 export interface ServiceRecordEditPreviewHousehold {
@@ -610,5 +612,113 @@ export type ResetServiceRecordLinkRequest = {
 } | {
     employeeId: number;
     members: ServiceRecordLinkTarget[];
+};
+export declare const CLIENT_END_DATE_CHANGE_KINDS: readonly ["NONE", "SLIDE", "TRIM", "EXTEND", "REFUSED"];
+export type ClientEndDateChangeKind = (typeof CLIENT_END_DATE_CHANGE_KINDS)[number];
+export declare const CLIENT_END_DATE_CHANGE_DECISION_KINDS: readonly ["SLIDE", "TRIM", "EXTEND"];
+export type ClientEndDateChangeDecisionKind = (typeof CLIENT_END_DATE_CHANGE_DECISION_KINDS)[number];
+export declare function isClientEndDateChangeDecisionKind(value: unknown): value is ClientEndDateChangeDecisionKind;
+/** Sent with a client update to confirm what the preview showed. */
+export interface ClientEndDateChangeDecision {
+    kind: ClientEndDateChangeDecisionKind;
+    decisionKey: string;
+}
+export interface ServiceRecordSessionCountChange {
+    before: number;
+    after: number;
+}
+/** What the preview window reads: the wizard's preview without its draft identity, plus removed sessions. */
+export type ServiceRecordEditPreviewView = Omit<ServiceRecordEditPreviewResponse, "previewId" | "draftId" | "draftVersion" | "sourceCaseVersion" | "sourceFingerprint" | "calendarVersion" | "provenance"> & {
+    /** Session indexes present in `before` and removed by the change, ascending. */
+    removedSessionIndexes?: number[];
+    sessionCount?: ServiceRecordSessionCountChange;
+};
+export interface ClientEndDateChangePeriod {
+    before: {
+        startDate: string | null;
+        endDate: string | null;
+    };
+    after: {
+        startDate: string | null;
+        endDate: string | null;
+    };
+}
+/** Answer of the client end-date change preview. */
+export interface ClientEndDateChangePreview {
+    kind: ClientEndDateChangeKind;
+    /** Null for NONE and REFUSED. */
+    decisionKey: string | null;
+    period: ClientEndDateChangePeriod;
+    /** The client's session count before the change (SLIDE and EXTEND keep it; TRIM's before and after are in `preview.sessionCount`). Null for NONE and REFUSED. */
+    sessionCount: number | null;
+    /** Set only for REFUSED: the problem code and its localized text. */
+    refusal: {
+        code: string;
+        title: string;
+        detail: string;
+    } | null;
+    /** Set for TRIM and EXTEND; may be set for REFUSED when the window shows blocking reasons. */
+    preview: ServiceRecordEditPreviewView | null;
+    /** Set for a TRIM that will cut the client's days and amounts; null or absent otherwise. */
+    sessionCut?: {
+        duration: {
+            before: number;
+            after: number;
+        };
+        fullPrice: {
+            before: string | null;
+            after: string | null;
+        };
+        grant: {
+            before: string | null;
+            after: string | null;
+        };
+        actualPrice: {
+            before: string | null;
+            after: string | null;
+        };
+    } | null;
+}
+interface ClientTerminationEstimate {
+    /** Calendar date in Korea. */
+    terminatedOn: string;
+    /** ISO timestamp for the end of the record window. */
+    recordWindowClosesAt: string | null;
+    endDate: {
+        before: string | null;
+        estimate: string | null;
+        basis: "RETRY_FINALIZING" | "NO_RECORD" | "BEFORE_START" | "SETTLE";
+    };
+    sessionCount: {
+        before: number | null;
+        estimate: number | null;
+    };
+    sessionCut: NonNullable<ClientEndDateChangePreview["sessionCut"]> | null;
+    cases: Array<{
+        caseId: string;
+        result: "TRIMMED" | "UNCHANGED" | "KEPT" | "NOT_COUNTED";
+        before: number | null;
+        after: number | null;
+        reason: string | null;
+    }>;
+}
+/** Answer of the client termination preview. */
+export type ClientTerminationPreview = (ClientTerminationEstimate & {
+    state: "estimate";
+}) | (ClientTerminationEstimate & {
+    state: "pending";
+    editedAfterPress: boolean;
+    differences: string[];
+}) | {
+    state: "settled";
+    resolvedAt: string;
+    details: unknown;
+} | {
+    state: "skipped";
+    resolvedAt: string;
+    reason: string | null;
+    details: unknown;
+} | {
+    state: "legacy";
 };
 export {};

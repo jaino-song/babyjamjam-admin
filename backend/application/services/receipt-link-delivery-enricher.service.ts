@@ -19,7 +19,7 @@ import {
     ReceiptLinkSkipError,
     receiptLinkUnusableError,
 } from "./receipt-link-issue.service";
-import { isStandaloneReceiptJob, standaloneReceiptReference } from "domain/entities/standalone-receipt-request";
+import { isStandaloneReceiptJob, standaloneReceiptReference, type StandaloneReceiptRequest } from "domain/entities/standalone-receipt-request";
 import { StandaloneReceiptPreparationService } from "./standalone-receipt-preparation.service";
 import { ReceiptLinkTokenService } from "./receipt-link-token.service";
 import {
@@ -96,6 +96,13 @@ export class ReceiptLinkDeliveryEnricher implements SmsTriggerPayloadEnricher, O
             throw receiptLinkUnusableError();
         }
         return this.issueService.buildReceiptUrl(await this.standalone.resolve(job, false));
+    }
+
+    deriveStandaloneReceiptHistoryUrl(request: StandaloneReceiptRequest, issuedTokenHash: string): string | undefined {
+        const derived = this.tokenService?.deriveStandaloneLink(request);
+        if (derived && derived.linkTokenHash === issuedTokenHash) {
+            return this.issueService.buildReceiptUrl(derived.linkToken);
+        }
     }
 
     async validateStandaloneHandoff(job: MessageTriggerJobEntity, url: string, tx: Prisma.TransactionClient): Promise<void> {

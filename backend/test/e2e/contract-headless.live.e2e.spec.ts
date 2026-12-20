@@ -8,6 +8,7 @@ import { ContractDataDto } from "application/dto/contract.dto";
 import { CreateEformsignDocUsecase } from "application/usecases/eformsign-doc/create-eformsign-doc.usecase";
 import { DispatchDocumentHeadlessUsecase } from "application/usecases/eformsign-doc/dispatch-document-headless.usecase";
 import { FinalizeDocumentHeadlessUsecase } from "application/usecases/eformsign-doc/finalize-document-headless.usecase";
+import { ReconcileCompletedMirroredEformsignDocUsecase } from "application/usecases/eformsign-doc/reconcile-completed-mirrored-eformsign-doc.usecase";
 import { EFORMSIGN_COMPLETED_STATUS_CODES } from "domain/constants/eformsign-doc-status.constants";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
 import {
@@ -42,6 +43,7 @@ const TEST_TAG = `E2E-CONTRACT-${RUN_ID}-삭제예정`;
 const TEST_AREA = process.env["LIVE_CONTRACT_AREA"]?.trim() || "Seogu";
 const TEST_CUSTOMER_PHONE = "01000000000";
 const REVIEW_END_DATE = "2026-11-30";
+const SEEDED_CLIENT_END_DATE = "2026-12-31";
 const TEST_SIGNATURE =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const d = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
@@ -211,8 +213,8 @@ const buildContract = (
                 suppressGreetingSms: true,
                 branchId,
                 startDate: d("2026-11-24"),
-                // Deliberately different: completed-document reconciliation must replace it.
-                endDate: d("2026-12-31"),
+                // Deliberately different from the contract so the test proves completion leaves it unchanged (BJJ-642).
+                endDate: d(SEEDED_CLIENT_END_DATE),
             },
         });
         const creationClient = await makeClient("생성");
@@ -486,22 +488,31 @@ const buildContract = (
 
         const mirrorDeadline = Date.now() + 90_000;
         let local = await prisma.eformsign_doc.findUnique({ where: { documentId: documentId! } });
-        let client = await prisma.client.findUnique({ where: { id: reviewClientId } });
         while (
-            (local?.syncStatus !== "ready" || client?.endDate?.getTime() !== d(REVIEW_END_DATE).getTime())
+            (local?.statusType !== completed.current_status.status_type || local?.syncStatus !== "ready")
             && Date.now() < mirrorDeadline
         ) {
             await new Promise<void>((resolve) => setTimeout(resolve, 1_000));
             local = await prisma.eformsign_doc.findUnique({ where: { documentId: documentId! } });
-            client = await prisma.client.findUnique({ where: { id: reviewClientId } });
         }
         expect(local?.statusType).toBe(completed.current_status.status_type);
         expect(local?.syncStatus).toBe("ready");
+
+        const detail = local!.detailPayload as unknown as EformsignApiDocumentResponse;
+        const reconcile = moduleRef.get(ReconcileCompletedMirroredEformsignDocUsecase, { strict: false });
+        // The mirror commits "ready" before reconciling the client, so wait for
+        // the step that used to write the end date before asserting it is unchanged.
+        const reconcileResult = await reconcile.execute({
+            documentId: documentId!,
+            detail,
+            options: { suppressOutboundAutomation: true },
+        });
+        expect(reconcileResult).not.toBe("mirror_not_ready");
+
+        const client = await prisma.client.findUnique({ where: { id: reviewClientId } });
         expect(client?.eDocId).toBe(documentId);
-        expect(extractEformsignContractEndDate(
-            local!.detailPayload as unknown as EformsignApiDocumentResponse,
-        )).toEqual(d(REVIEW_END_DATE));
-        expect(client?.endDate).toEqual(d(REVIEW_END_DATE));
+        expect(extractEformsignContractEndDate(detail)).toEqual(d(REVIEW_END_DATE));
+        expect(client?.endDate).toEqual(d(SEEDED_CLIENT_END_DATE));
 
         const captureDirectory = process.env["LIVE_CAPTURE_PDF_DIR"]?.trim();
         if (captureDirectory) {

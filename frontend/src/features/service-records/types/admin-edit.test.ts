@@ -28,6 +28,12 @@ describe("schedule error session indexes", () => {
         } } })).toEqual({ blockingReasons: [{ code: "NON_SERVICE_DAY", sessionIndex: 2 }] });
     });
 
+    it("preserves the unwritten date lock code and its session index", () => {
+        const body = { scheduleCode: "UNWRITTEN_SESSION_DATE_LOCKED", sessionIndex: 10 };
+        expect(pickServiceRecordScheduleErrorExtension({ response: { status: 400, data: body } })).toEqual(body);
+        expect(new AdminServiceRecordEditApiError(400, body).scheduleCode).toBe(body.scheduleCode);
+    });
+
     it.each([401, 403, 500])("does not extend a %s response", (status) => {
         expect(pickServiceRecordScheduleErrorExtension({ response: { status, data: { scheduleCode, sessionIndex: 3 } } }))
             .toBeNull();

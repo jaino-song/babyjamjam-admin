@@ -650,7 +650,16 @@ describeReal("service-record-link recovery through customer writes (PostgreSQL)"
         const replacement = await createEmployee(db.raw, tracker, { branchId });
         await expect(clients.requestReplacement(branchId, client.id, replacement.id)).rejects.toThrow();
         expect(await db.raw.employee_schedule.count({ where: { clientId: client.id } })).toBe(1);
+        const periodSelect = { startDate: true, endDate: true, duration: true } as const;
+        const period = await db.raw.client.findUniqueOrThrow({ where: { id: client.id }, select: periodSelect });
+        const pressTime = new Date();
         await clients.terminateService(branchId, client.id);
+        expect(await db.raw.client.findUniqueOrThrow({
+            where: { id: client.id }, select: { ...periodSelect, serviceStatus: true },
+        })).toEqual({ ...period, serviceStatus: "terminated" });
+        expect(await db.raw.employee_schedule.findUniqueOrThrow({
+            where: { id: schedule.id }, select: { startDate: true, endDate: true, terminatedAt: true },
+        })).toEqual({ startDate: schedule.startDate, endDate: schedule.endDate, terminatedAt: pressTime });
         jest.setSystemTime(due);
         expect(await link.sweepRecovery()).toBe(0);
         expect(await db.raw.message_trigger_job.findFirst({ where: { employeeScheduleId: schedule.id } }))

@@ -3,12 +3,13 @@
 import { serviceRecordResetTarget, serviceRecordResetUrl } from "@babyjamjam/shared/utils";
 
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { CalendarCheck, CircleAlert, FileCheck2, MessageCircle, MoreVertical, RotateCcw, Send, SquarePen, Trash2, User } from "lucide-react";
+import { CalendarCheck, CircleAlert, FileCheck2, MessageCircle, MoreVertical, RotateCcw, Send, SquarePen, Trash2, TriangleAlert, User } from "lucide-react";
 import { isAxiosError } from "axios";
 
 import { Client } from "@/lib/client/types";
 import { getMobileClientBadges } from "@/lib/client/badges";
 import { getClientDocumentStatusMeta } from "@babyjamjam/shared/constants/client-document-status";
+import { sessionCutOriginal } from "@babyjamjam/shared/client/session-cut-display";
 import {
   CONTRACT_DOC_DISPLAY_STATUS_LABELS,
   CONTRACT_VOID_COPY,
@@ -84,6 +85,8 @@ import { useResendMessageTriggerJob, useRetryMessageHistory } from "@/features/m
 import { canRetryFailedHistory, getResendableJobId, retryMessageHistory } from "@/features/message-triggers/retry-history";
 
 import { ContractLinkConfirmSheet } from "./contract-link-confirm-sheet";
+import { formatPrice, SessionCutValue } from "./SessionCutValue";
+import { SERVICE_RECORD_OVERDUE_NOTICE } from "./service-record-overdue";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -277,13 +280,6 @@ function formatDate(dateStr: string | null | undefined): string {
   const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return dateStr;
   return formatDateForDisplay(date, dateStr);
-}
-
-function formatPrice(price: string | null): string {
-  if (!price) return "-";
-  const amount = Number(price.replace(/,/g, ""));
-  if (Number.isNaN(amount)) return price;
-  return `${amount.toLocaleString("ko-KR")}원`;
 }
 
 function contractDateValue(
@@ -759,6 +755,7 @@ export function ClientDetailContent({
   const resendMessageMutation = useResendMessageTriggerJob(client.id);
   const isRetryingMessage = retryMessageMutation.isPending || resendMessageMutation.isPending;
   const [messageRetryTarget, setMessageRetryTarget] = useState<{ key: string; log: ClientNotificationLogRecord } | null>(null);
+  const [shownRetryRecipient, setShownRetryRecipient] = useState("수신자");
   const retryLog = messageRetryTarget?.key === detailKey ? messageRetryTarget.log : null;
   const canRetryMessage = canManageBranchFeatures && (
     canRetryFailedHistory(selectedLog, true) || getResendableJobId(selectedLog) !== null
@@ -1155,6 +1152,14 @@ export function ClientDetailContent({
     numericText(documentFieldValue(contractDocument, ["본인부담금", "실결제금액", "actualPrice"])),
   );
   const servicePeriodLabel = serviceDuration ? `${serviceDuration}일` : "-";
+  const originalDuration = sessionCutOriginal(client, "duration");
+  const serviceCardComponent = `${dataComponent}_tab-panel_basic_service-card`;
+  const servicePeriodComponent = `${serviceCardComponent}_service-period`;
+  const amountRows = [
+    { field: "fullPrice", label: "총 서비스 금액", slot: "full-price", price: fullPrice },
+    { field: "grant", label: "정부지원금", slot: "grant", price: grant },
+    { field: "actualPrice", label: "본인부담금", slot: "actual-price", price: actualPrice },
+  ] as const;
 
   return (
     <MobileDetailPage
@@ -1168,6 +1173,9 @@ export function ClientDetailContent({
         avatarTone={detailAvatarTone}
         title={client.name}
         badges={clientBadges.map((badge) => ({ label: badge.label, tone: badge.tone }))}
+        notice={client.serviceRecordOverdue === true
+          ? { icon: <TriangleAlert aria-hidden="true" />, content: SERVICE_RECORD_OVERDUE_NOTICE }
+          : null}
         menu={
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
@@ -1288,7 +1296,7 @@ export function ClientDetailContent({
         }}
         data-component={`${dataComponent}_confirm-booking-approval-modal`}
         title="예약을 확정할까요?"
-        description="확정하면 서비스 일정에 따라 상태가 대기·진행·완료로 바뀌고, 제공기록지와 안내 문자가 일정대로 준비됩니다. 확정은 되돌릴 수 없습니다."
+        description="확정하면 서비스 일정에 따라 상태가 대기·진행·완료로 바뀌고, 제공기록지와 안내 문자가 일정대로 준비됩니다. 확정은 되돌릴 수 없습니다. 예약을 확정할까요?"
         isDescriptionVisuallyHidden={false}
         approvalLabel="예약 확정"
         pendingLabel="확정 중"
@@ -1305,7 +1313,7 @@ export function ClientDetailContent({
         }}
         data-component={`${dataComponent}_reset-link-approval-modal`}
                 title="제공기록지 링크를 재설정하시겠습니까?"
-                description="기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요."
+                description="기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. 제공기록지 링크를 재설정하시겠습니까?"
                 isDescriptionVisuallyHidden={false}
                 approvalLabel="링크 재설정"
         pendingLabel="재설정 중"
@@ -1370,14 +1378,43 @@ export function ClientDetailContent({
             value={secondaryEmployeePhone ? formatKoreanPhoneNumber(secondaryEmployeePhone) : "-"}
           />
         </InfoCard>
-        <InfoCard data-component={`${dataComponent}_tab-panel_basic_service-card`} title="서비스 정보" delay={120}>
+        <InfoCard data-component={serviceCardComponent} title="서비스 정보" delay={120}>
           <InfoRow label="바우처 유형" value={serviceType ?? "-"} />
-          <InfoRow label="서비스 기간" value={servicePeriodLabel} />
+          <InfoRow
+            data-component={originalDuration === null ? undefined : servicePeriodComponent}
+            label="서비스 기간"
+            value={originalDuration === null ? servicePeriodLabel : (
+              <SessionCutValue
+                data-component={`${servicePeriodComponent}_value_session-cut`}
+                original={`${originalDuration}일`}
+                current={servicePeriodLabel}
+              />
+            )}
+          />
           <InfoRow label="시작일" value={formatDate(serviceStartDate)} />
           <InfoRow label="종료일" value={formatDate(serviceEndDate)} />
-          <InfoRow label="총 서비스 금액" value={formatPrice(fullPrice)} />
-          <InfoRow label="정부지원금" value={formatPrice(grant)} />
-          <InfoRow label="본인부담금" value={formatPrice(actualPrice)} />
+          {amountRows.map(({ field, label, slot, price }) => {
+            const original = sessionCutOriginal(client, field);
+            const current = formatPrice(price);
+            if (original === null) return <InfoRow key={field} label={label} value={current} />;
+
+            const rowComponent = `${serviceCardComponent}_${slot}`;
+            return (
+              <InfoRow
+                key={field}
+                data-component={rowComponent}
+                label={label}
+                value={(
+                  <SessionCutValue
+                    data-component={`${rowComponent}_value_session-cut`}
+                    original={formatPrice(original)}
+                    current={current}
+                    stacked
+                  />
+                )}
+              />
+            );
+          })}
         </InfoCard>
       </MobileDetailTabPanel>
 
@@ -1465,7 +1502,7 @@ export function ClientDetailContent({
         data-component={`${dataComponent}_tab-panel_contracts_contract-card_void-modal`}
         open={voidModalDocumentId !== null && voidModalDocumentId === contractDocument?.id && activeTab === "contracts"}
         title={CONTRACT_VOID_COPY.confirmTitle}
-        description={CONTRACT_VOID_COPY.confirmDescription}
+        description={`${CONTRACT_VOID_COPY.confirmDescription} ${CONTRACT_VOID_COPY.confirmTitle}`}
         cancelLabel={CONTRACT_VOID_COPY.cancel}
         actionOrder="cancel-confirm"
         confirmLabel={isVoidingContract ? CONTRACT_VOID_COPY.pending : CONTRACT_VOID_COPY.confirm}
@@ -1480,7 +1517,7 @@ export function ClientDetailContent({
         open={retryLog !== null && activeTab === "message"}
         onOpenChange={(open) => { if (!open && !isRetryingMessage) setMessageRetryTarget(null); }}
         title="메시지를 다시 보낼까요?"
-        description={`${retryLog?.recipientName?.trim() || "수신자"} 고객에게 같은 메시지로 재발송합니다.`}
+        description={`${shownRetryRecipient} 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?`}
         isDescriptionVisuallyHidden={false}
         approvalLabel="재발송"
         pendingLabel="재발송 중"
@@ -1531,7 +1568,12 @@ export function ClientDetailContent({
             isRetrying={isRetryingMessage}
             retryBlock={retryBlock}
             canOpenOwnerAdmin={canOpenOwnerAdmin}
-            onRetry={() => { if (selectedLog && !isRetryBlockedNotification(selectedLog) && canRetryMessage && !retryBlock) setMessageRetryTarget({ key: detailKey, log: selectedLog }); }}
+            onRetry={() => {
+              if (selectedLog && !isRetryBlockedNotification(selectedLog) && canRetryMessage && !retryBlock) {
+                setShownRetryRecipient(selectedLog.recipientName?.trim() || "수신자");
+                setMessageRetryTarget({ key: detailKey, log: selectedLog });
+              }
+            }}
           />
           </>
         ) : (

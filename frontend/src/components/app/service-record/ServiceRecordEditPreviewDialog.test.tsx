@@ -142,6 +142,16 @@ function renderSiblingSessionRows(...records: NonNullable<ServiceRecordEditPrevi
 }
 
 describe("ServiceRecordEditPreviewDialog", () => {
+    it("uses the secondary text colour on the left button", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} data-component={DATA_COMPONENT}
+            preview={{ ...preview, blockingReasons: [] }} onConfirm={jest.fn()} />);
+        const confirm = screen.getByRole("button", { name: "수정 확정" });
+        const close = within(confirm.parentElement!).getByRole("button", { name: "닫기" });
+        expect(close.nextElementSibling).toBe(confirm);
+        expect(close).toHaveClass("text-v3-text-secondary");
+        expect(close).not.toHaveClass("text-v3-primary");
+    });
+
     it("lists the client period, the caregiver schedule and the other record's period", () => {
         render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} data-component={DATA_COMPONENT}
             preview={{
@@ -740,5 +750,193 @@ describe("ServiceRecordEditPreviewDialog", () => {
         );
         expect(screen.getByText("미리보기가 오래되어 표시된 문구와 무관하게 상태 불일치가 해소되지 않았습니다.")).toBeInTheDocument();
         expect(screen.queryByRole("button", { name: "최신 미리보기" })).not.toBeInTheDocument();
+    });
+});
+
+const shortenedPeriod = {
+    before: { startDate: "2026-04-01", endDate: "2026-04-30" },
+    after: { startDate: "2026-04-01", endDate: "2026-04-28" },
+};
+const originalSessions = ["2026-04-28", "2026-04-29", "2026-04-30"].map((serviceDate, index) => ({
+    ...preview.before.sessions[0],
+    sessionIndex: 18 + index,
+    serviceDate,
+    originalDate: serviceDate,
+}));
+const removalPreview = {
+    ...preview,
+    before: { ...shortenedPeriod.before, sessions: originalSessions },
+    after: { ...shortenedPeriod.after, sessions: originalSessions.slice(0, 1) },
+    removedSessionIndexes: [19, 20],
+    sessionCount: { before: 20, after: 18 },
+    period: shortenedPeriod,
+    blockingReasons: [],
+    impactedAssignments: [],
+    contentChanges: { headerChanged: false, changedSessionIndexes: [] },
+};
+const unchangedPreview = {
+    ...preview,
+    after: preview.before,
+    blockingReasons: [],
+    impactedAssignments: [],
+    contentChanges: { headerChanged: false, changedSessionIndexes: [] },
+};
+
+const sessionCut = {
+    duration: { before: 20, after: 18 },
+    fullPrice: { before: "1000000", after: "900000" },
+    grant: { before: "0", after: "0" },
+    actualPrice: { before: "1000000", after: "900000" },
+};
+
+describe("ServiceRecordEditPreviewDialog session cuts", () => {
+    it("lists only changed days and prices in the session count box, in order", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={removalPreview} sessionCut={sessionCut} />);
+
+        const box = screen.getByRole("dialog").querySelector('[data-slot="session-count"]')!;
+        const rows = within(box as HTMLElement).getAllByRole("group");
+        expect(rows.map((row) => row.querySelector('[data-slot="change-label"]')?.textContent)).toEqual([
+            "회차 수", "서비스 일수", "총 서비스 금액", "본인부담금",
+        ]);
+        expect(rows[1]).toHaveTextContent("20일 → 18일");
+        expect(rows[2]).toHaveTextContent("1,000,000원 → 900,000원");
+        expect(rows[3]).toHaveTextContent("1,000,000원 → 900,000원");
+        expect(screen.queryByText("정부지원금")).not.toBeInTheDocument();
+    });
+
+    it("keeps only the session count when there is no session cut", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={removalPreview} />);
+
+        const box = screen.getByRole("dialog").querySelector('[data-slot="session-count"]')!;
+        expect(box.querySelectorAll('[data-slot="change-row"]')).toHaveLength(1);
+        expect(box).toHaveTextContent("회차 수");
+        for (const label of ["서비스 일수", "총 서비스 금액", "정부지원금", "본인부담금"]) {
+            expect(screen.queryByText(label)).not.toBeInTheDocument();
+        }
+    });
+
+    it("uses a dash for a changed amount with a missing value", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={removalPreview}
+            sessionCut={{ ...sessionCut, grant: { before: null, after: "0" }, actualPrice: { before: "1000000", after: null } }} />);
+
+        expect(screen.getByText("정부지원금").closest('[data-slot="change-row"]')).toHaveTextContent("- → 0원");
+        expect(screen.getByText("본인부담금").closest('[data-slot="change-row"]')).toHaveTextContent("1,000,000원 → -");
+    });
+});
+
+describe("ServiceRecordEditPreviewDialog for a shortened record", () => {
+    it("shows a removed session as 삭제", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={removalPreview} />);
+
+        const groups = screen.getByRole("dialog").querySelectorAll('[data-slot="session-change"]');
+        expect(groups).toHaveLength(2);
+        expect(groups[0]).toHaveTextContent("19회차");
+        expect(groups[1]).toHaveTextContent("20회차");
+        expect(groups[0]).toHaveTextContent("04.29(수) → 삭제");
+        expect(groups[1]).toHaveTextContent("04.30(목) → 삭제");
+        expect(groups[0]).not.toHaveTextContent("입력 없음");
+        expect(groups[1]).not.toHaveTextContent("입력 없음");
+        const row = groups[0]?.querySelector('[data-slot="change-row"]');
+        expect(row).toHaveAttribute("data-component", `${DATA_COMPONENT}_content_dates_session-19_rows_service-date`);
+    });
+
+    it("shows the session count change after the session groups", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={removalPreview} />);
+
+        const dialog = screen.getByRole("dialog");
+        const box = dialog.querySelector('[data-slot="session-count"]');
+        expect(box).toHaveTextContent("회차 수");
+        expect(box).toHaveTextContent("20회 → 18회");
+        expect(box).toHaveAttribute("data-component", `${DATA_COMPONENT}_content_dates_session-count`);
+        const lastGroup = dialog.querySelector('[data-component$="_content_dates_session-20"]');
+        expect(lastGroup?.nextElementSibling).toBe(box);
+        expect(box?.nextElementSibling).toBe(screen.getByRole("heading", { name: "서비스 기간" }).closest("section"));
+        expect(screen.queryByText("변경된 내용이 없어요.")).not.toBeInTheDocument();
+    });
+
+    it("does not list a removed session as a signature change", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={{
+            ...removalPreview,
+            signatureMetadata: {
+                ...preview.signatureMetadata,
+                treatment: "manual_review",
+                sessions: [{ ...signedSession, sessionIndex: 19 }],
+            },
+        }} />);
+
+        expect(screen.queryByRole("heading", { name: "서명" })).not.toBeInTheDocument();
+        expect(document.querySelector('[data-slot="signature-metadata"]')).not.toBeInTheDocument();
+    });
+
+    it("shows a period-only change without session rows", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} onConfirm={jest.fn()} preview={{
+            ...unchangedPreview,
+            period: shortenedPeriod,
+        }} />);
+
+        const dialog = screen.getByRole("dialog");
+        expect(dialog.querySelector('[data-slot="session-change"]')).not.toBeInTheDocument();
+        expect(dialog.querySelector('[data-slot="session-count"]')).not.toBeInTheDocument();
+        expect(screen.getByRole("heading", { name: "서비스 기간" })).toBeVisible();
+        expect(screen.queryByText("변경된 내용이 없어요.")).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
+    });
+
+    it("says nothing changed when the period is present but unchanged", () => {
+        const onOpenChange = jest.fn();
+        const { rerender } = render(<ServiceRecordEditPreviewDialog open onOpenChange={onOpenChange}
+            preview={{ ...unchangedPreview, period: unchangedPeriod }} />);
+
+        expect(screen.getByText("변경된 내용이 없어요.")).toBeVisible();
+        expect(screen.queryByRole("heading", { name: "서비스 기간" })).not.toBeInTheDocument();
+
+        rerender(<ServiceRecordEditPreviewDialog open onOpenChange={onOpenChange}
+            preview={{ ...unchangedPreview, period: householdPeriod }} />);
+
+        expect(screen.queryByText("변경된 내용이 없어요.")).not.toBeInTheDocument();
+    });
+
+    it("shows a sibling record's removed sessions and session count", () => {
+        const rows = renderSiblingSessionRows({
+            ...siblingMoveRecord,
+            period: shortenedPeriod,
+            removedSessionIndexes: [19, 20],
+            sessionCount: { before: 20, after: 18 },
+        });
+
+        expect(rows).toHaveLength(3);
+        expect(rows[0]).toHaveTextContent("둘째 기록지 기간");
+        expect(rows[1]).toHaveTextContent(/^둘째 기록지 · 19–20회차 삭제$/);
+        expect(rows[1]?.querySelector('[data-slot="before"], [data-slot="after"]')).toBeNull();
+        expect(rows[2]).toHaveTextContent("둘째 기록지 · 회차 수");
+        expect(rows[2]?.querySelector('[data-slot="before"]')).toHaveTextContent(/^20회$/);
+        expect(rows[2]?.querySelector('[data-slot="after"]')).toHaveTextContent(/^18회$/);
+    });
+
+    it("renders no removal rows without the new fields", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={preview} />);
+
+        expect(document.querySelector('[data-slot="session-count"]')).not.toBeInTheDocument();
+        expect(screen.queryByText("삭제")).not.toBeInTheDocument();
+    });
+
+    it("treats a changed session count alone as a preview change", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={{
+            ...unchangedPreview,
+            sessionCount: removalPreview.sessionCount,
+        }} />);
+
+        expect(screen.getByText("회차 수")).toBeVisible();
+        expect(screen.queryByText("변경된 내용이 없어요.")).not.toBeInTheDocument();
+    });
+
+    it("treats an assignment period alone as a preview change", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={{
+            ...unchangedPreview,
+            assignmentPeriods: [{ assignmentId: "assignment-1", employeeName: "임선녀", ...shortenedPeriod }],
+        }} />);
+
+        expect(screen.getByRole("heading", { name: "배정 영향" })).toBeVisible();
+        expect(screen.queryByText("변경된 내용이 없어요.")).not.toBeInTheDocument();
     });
 });

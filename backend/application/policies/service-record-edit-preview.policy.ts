@@ -820,6 +820,10 @@ function isOutsideCaregiverDateWindow(source: ServiceRecordEditSource, serviceDa
         || serviceDate > offset(source.endDate, CAREGIVER_DATE_WINDOW_DAYS);
 }
 
+function isWrittenSession(session: ServiceRecordEditSourceDay): boolean {
+    return session.locked === true || Boolean(session.submittedAt);
+}
+
 /** 작성된 기록의 날짜 수정만 제공인력과 같은 기간·서비스일 조건으로 판단해요. */
 function writtenDateCorrectionReasons(
     source: ServiceRecordEditSource,
@@ -828,7 +832,7 @@ function writtenDateCorrectionReasons(
     calendar: KrBusinessDayCalendar,
 ): ServiceRecordEditPreviewBlockingReason[] {
     const writtenIndexes = new Set(source.sessions
-        .filter((session) => session.locked || session.submittedAt)
+        .filter(isWrittenSession)
         .map((session) => session.sessionIndex));
     const beforeByIndex = new Map(before.map((entry) => [entry.sessionIndex, entry.serviceDate]));
     const reasons: ServiceRecordEditPreviewBlockingReason[] = [];
@@ -2012,6 +2016,13 @@ export function normalizeServiceRecordEditChanges(
     }
     let sessions = normalizedSessionChanges(projection.entries, previousSessions, incomingForDates, pendingCalendar);
     if (dateMove) {
+        if (!source.sessions.some((session) => session.sessionIndex === dateMove.sessionIndex && isWrittenSession(session))) {
+            throw new ServiceRecordScheduleValidationError(
+                "UNWRITTEN_SESSION_DATE_LOCKED",
+                "작성되지 않은 회차의 날짜는 바꿀 수 없어요.",
+                dateMove.sessionIndex,
+            );
+        }
         if (!draftPolicy && !resumeMarker && isOutsideCaregiverDateWindow(source, dateMove.toDate)) {
             throw new ServiceRecordScheduleValidationError(
                 "SERVICE_DATE_OUT_OF_RANGE",
@@ -2064,7 +2075,7 @@ function stableValue(value: unknown): string {
     return JSON.stringify(value);
 }
 
-function vectorDates(
+export function vectorDates(
     entries: SharedPlannedSession[],
 ): ServiceRecordEditPreviewVector {
     return {
@@ -2074,7 +2085,7 @@ function vectorDates(
     };
 }
 
-function signatureMetadataForPreview(
+export function signatureMetadataForPreview(
     source: ServiceRecordEditSource,
     blockingReasons: ServiceRecordEditPreviewBlockingReason[],
 ): ServiceRecordEditSignatureMetadata {
@@ -2103,7 +2114,7 @@ function signatureMetadataForPreview(
     };
 }
 
-function documentScopeForPreview(source: ServiceRecordEditSource): ServiceRecordEditDocumentScope {
+export function documentScopeForPreview(source: ServiceRecordEditSource): ServiceRecordEditDocumentScope {
     if (source.documentScope) return source.documentScope;
     return {
         evidence: "unverified",

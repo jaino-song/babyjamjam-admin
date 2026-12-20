@@ -20,6 +20,7 @@ import { toast } from "@/hooks/use-toast";
 import { MobileServiceRecordWizard } from "@/components/app/service-record/ServiceRecordWizard";
 import { GAP_ROOM, ORDER_AFTER, ORDER_BEFORE, ServiceDateSheet } from "@/components/app/service-record/screen/ServiceDateSheet";
 import { ServiceRecordCalendarBanner } from "@/components/app/service-record/ServiceRecordCalendarBanner";
+import { ServiceRecordTerminationBanner } from "@/components/app/service-record/ServiceRecordTerminationBanner";
 import { useTokenBusinessDayCalendar } from "@/hooks/useTokenBusinessDayCalendar";
 import { type ServiceDayPolicy } from "@/lib/date/business-days";
 import {
@@ -42,6 +43,11 @@ import {
 
 const MOM_APPROVAL_APPROVED = "approved";
 const AUTH_LOST_PHONE_NOTICE = "안전을 위해 휴대폰 번호를 다시 확인해 주세요.";
+const LINK_RECHECK_DELAY_MS = 60_000;
+const CONTEXT_REFRESH_INTERVAL_MS = 5 * 60_000;
+const KST_OFFSET_MS = 9 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+const MAX_WINDOW_TIMER_MS = 24 * 60 * 60 * 1000 - 1;
 const DRAFT_STORAGE_PREFIX = "daily-service-record-draft";
 const FINALIZED_RECORD_STATUSES = new Set([
     "FINALIZING",
@@ -316,6 +322,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const contextIsStale = useRef(false);
     const openLink = useRef<((mode: HistoryMode, afterWrite?: boolean) => Promise<void>) | null>(null);
     const failedLoadMode = useRef<HistoryMode>("replace");
+    const closed = useRef(false);
+    const pendingLinkRecheck = useRef<Promise<boolean> | null>(null);
+    const contextGeneration = useRef(0);
+    const refreshingContext = useRef<Promise<void> | null>(null);
     useLayoutEffect(() => {
         const control = readControl.current;
         mounted.current = true;
@@ -356,7 +366,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         nextScreen: Screen,
         options: { mode?: HistoryMode; day?: number; pageIdx?: number; failedLoad?: FailedLoad } = {},
     ) => {
-        if (!mounted.current) return;
+        if (!mounted.current || (closed.current && nextScreen !== "invalid")) return;
         setScreen(nextScreen);
         if (options.failedLoad) {
             failedLoadMode.current = options.failedLoad.historyMode;
@@ -405,6 +415,189 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         [token],
     );
 
+    const recheckLinkUnavailable = useCallback(() => {
+        async function checkLink() {
+            try {
+                const response = await api("/link", {}, false);
+                if (!response.ok) return false;
+                const data: unknown = await response.json();
+                return data !== null && typeof data === "object" && "valid" in data && data.valid === false;
+            } catch {
+                return false;
+            }
+        }
+
+        // A cutoff check and an auth failure can arrive together.
+        pendingLinkRecheck.current ??= checkLink().finally(() => { pendingLinkRecheck.current = null; });
+        return pendingLinkRecheck.current;
+    }, [api]);
+
+    const showUnavailable = useCallback(() => {
+        if (!mounted.current || closed.current) return;
+        closed.current = true;
+        setCtx(null);
+        setPhoneNotice(null);
+        setErrorNotificationMessage(null);
+        setBusy(false);
+        setInvalidReason("unavailable");
+        navigateTo("invalid", { mode: "replace" });
+    }, [navigateTo]);
+
+    const closesAt = ctx?.termination?.closesAt;
+    useEffect(() => {
+        const cutoff = closesAt ? Date.parse(closesAt) : NaN;
+        if (!Number.isFinite(cutoff)) return;
+
+        let timer: number;
+        let active = true;
+        let checking = false;
+        let nextCheckAt = cutoff;
+
+        function scheduleCheck() {
+            window.clearTimeout(timer);
+            const delay = Math.min(MAX_WINDOW_TIMER_MS, Math.max(0, nextCheckAt - Date.now()));
+            timer = window.setTimeout(() => { void check(); }, delay);
+        }
+
+        async function check() {
+            if (!active || closed.current || checking) return;
+            if (Date.now() < nextCheckAt) {
+                scheduleCheck();
+                return;
+            }
+            window.clearTimeout(timer);
+            checking = true;
+            const unavailable = await recheckLinkUnavailable();
+            checking = false;
+            if (!active || closed.current) return;
+            if (unavailable) {
+                showUnavailable();
+                return;
+            }
+            nextCheckAt = Math.max(cutoff, Date.now() + LINK_RECHECK_DELAY_MS);
+            scheduleCheck();
+        }
+
+        function checkOnReturn() {
+            if (Date.now() >= nextCheckAt) void check();
+        }
+
+        function checkWhenVisible() {
+            if (document.visibilityState === "visible") checkOnReturn();
+        }
+
+        scheduleCheck();
+        document.addEventListener("visibilitychange", checkWhenVisible);
+        window.addEventListener("focus", checkOnReturn);
+        return () => {
+            active = false;
+            window.clearTimeout(timer);
+            document.removeEventListener("visibilitychange", checkWhenVisible);
+            window.removeEventListener("focus", checkOnReturn);
+        };
+    }, [closesAt, recheckLinkUnavailable, showUnavailable]);
+
+    const redirectAfterAuthLoss = useCallback(async (
+        mode: HistoryMode,
+        notice: string | null = null,
+        isCurrent?: () => boolean,
+    ) => {
+        const unavailable = await recheckLinkUnavailable();
+        if (!mounted.current || closed.current || isCurrent?.() === false) return;
+        if (unavailable) {
+            showUnavailable();
+            return;
+        }
+        setCtx(null);
+        if (notice) {
+            setPhoneError(null);
+            setPhoneFieldError(null);
+            setPhoneNotice(notice);
+        }
+        navigateTo("phone", { mode });
+    }, [navigateTo, recheckLinkUnavailable, showUnavailable]);
+
+    const isVerifiedScreen = screen === "service" || screen === "overview" || screen === "day" || screen === "done";
+    const shouldRefreshContext = isVerifiedScreen && ctx !== null && !ctx.termination;
+    useLayoutEffect(() => {
+        if (!shouldRefreshContext) return;
+
+        let active = true;
+        let midnightTimer: number;
+        let midnightRefreshPending = false;
+
+        async function fetchContext() {
+            const generation = contextGeneration.current;
+            // A normal context load takes precedence, including while a link re-check is pending.
+            const isCurrent = () => active && !closed.current && generation === contextGeneration.current;
+            try {
+                const response = await api("/context");
+                if (!isCurrent()) return;
+                if (response.status === 401 || response.status === 403) {
+                    await redirectAfterAuthLoss("replace", null, isCurrent);
+                    if (isCurrent()) active = false;
+                } else if (response.ok) {
+                    const data: TokenServiceRecordContext = await response.json();
+                    if (!isCurrent()) return;
+                    const termination = data?.termination;
+                    if (termination) {
+                        active = false;
+                        setCtx((prev) => prev && !prev.termination ? { ...prev, termination } : prev);
+                    }
+                }
+            } catch {
+                // Keep the current screen and let the next trigger retry.
+            }
+        }
+
+        function refreshOnReturn() {
+            // A reload after a write owns the stale context until its fresh copy commits.
+            if (!active || closed.current || contextIsStale.current || refreshingContext.current) return;
+            refreshingContext.current = fetchContext().finally(() => {
+                refreshingContext.current = null;
+            });
+        }
+
+        function refreshWhenVisible() {
+            if (document.visibilityState === "visible") refreshOnReturn();
+        }
+
+        async function refreshAtMidnight() {
+            if (!active || closed.current || midnightRefreshPending) return;
+            if (refreshingContext.current) {
+                // The in-flight refresh can belong to a previous effect run.
+                midnightRefreshPending = true;
+                await refreshingContext.current;
+                if (!midnightRefreshPending) return;
+                midnightRefreshPending = false;
+            }
+            refreshOnReturn();
+        }
+
+        function scheduleMidnightRefresh() {
+            const now = Date.now();
+            const nextMidnight = (Math.floor((now + KST_OFFSET_MS) / DAY_MS) + 1) * DAY_MS - KST_OFFSET_MS;
+            // Give the backend one second past the KST cutoff before checking.
+            midnightTimer = window.setTimeout(() => {
+                void refreshAtMidnight();
+                scheduleMidnightRefresh();
+            }, nextMidnight + 1000 - now);
+        }
+
+        const timer = window.setInterval(refreshOnReturn, CONTEXT_REFRESH_INTERVAL_MS);
+        scheduleMidnightRefresh();
+        document.addEventListener("visibilitychange", refreshWhenVisible);
+        window.addEventListener("focus", refreshOnReturn);
+        return () => {
+            active = false;
+            midnightRefreshPending = false;
+            window.clearInterval(timer);
+            window.clearTimeout(midnightTimer);
+            document.removeEventListener("visibilitychange", refreshWhenVisible);
+            window.removeEventListener("focus", refreshOnReturn);
+        };
+    }, [api, redirectAfterAuthLoss, shouldRefreshContext]);
+
     // Branch calendar for this token. The access cookie only exists once the
     // context has loaded, so loading starts then (not on the first link check).
     const calendarYears = useMemo(() => serviceRecordCalendarYears(ctx), [ctx]);
@@ -430,8 +623,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         historyMode: HistoryMode = "replace",
         { afterWrite = false, run }: { afterWrite?: boolean; run?: ReadRun } = {},
     ) => {
+        if (closed.current) return false;
+        contextGeneration.current += 1;
         if (afterWrite) contextIsStale.current = true;
-        const readRun = run ?? beginRead(readControl.current, () => mounted.current);
+        const readRun = run ?? beginRead(readControl.current, () => mounted.current && !closed.current);
         const result = await readWithRetry<TokenServiceRecordContext>(
             "/context", (path, init, getTimeoutReason) => api(path, init, true, getTimeoutReason), readRun,
         );
@@ -441,9 +636,13 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             return false;
         }
         if (result.kind === "definitive") {
+            const authLost = result.status === 401 || result.status === 403;
+            if (afterWrite && authLost) {
+                await redirectAfterAuthLoss(historyMode, null, readRun.isCurrent);
+                return false;
+            }
             setCtx(null);
-            const { status } = result;
-            navigateTo(status === 401 || status === 403 ? "phone" : "invalid", { mode: historyMode });
+            navigateTo(authLost ? "phone" : "invalid", { mode: historyMode });
             return false;
         }
         const { data } = result;
@@ -468,7 +667,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         setMomSignature(null);
         navigateTo(data.header ? "overview" : "service", { mode: historyMode });
         return true;
-    }, [api, navigateTo, token]);
+    }, [api, navigateTo, redirectAfterAuthLoss, token]);
 
     // Validate the public link first, then restore a previously verified browser session.
     useEffect(() => {
@@ -476,7 +675,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const control = readControl.current;
         async function open(historyMode: HistoryMode, afterWrite = false) {
             if (!alive || !mounted.current) return;
-            const run = beginRead(control, () => alive && mounted.current);
+            const run = beginRead(control, () => alive && mounted.current && !closed.current);
             navigateTo("loading", { mode: "none" });
             type LinkBody = { valid?: unknown; reason?: unknown } | null;
             const result = await readWithRetry<LinkBody>(
@@ -519,7 +718,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const handlePopState = () => {
             if (contextIsStale.current) return;
             const pathToken = /^\/service-record\/([^/]+)\/?$/.exec(window.location.pathname)?.[1];
-            if (!ctx || !pathToken || normalizeServiceRecordLinkToken(pathToken) !== token) return;
+            if (closed.current || !ctx || !pathToken || normalizeServiceRecordLinkToken(pathToken) !== token) return;
             const target = readWizardHistory();
             if (!target) return;
 
@@ -566,7 +765,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                     navigateTo("overview", { mode: "replace" });
                     return;
                 }
-                setDraft(initializeUnlockedDraft(token, targetDay, ctx.sessions));
+                setDraft(initializeUnlockedDraft(token, targetDay, ctx));
             }
             navigateTo("day", {
                 mode: "none",
@@ -591,20 +790,18 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         [ctx],
     );
     /**
-     * A write refused for auth (401 / 403) means the caregiver's access is gone: send them back to phone verification.
-     * The browser draft survives re-verification. Discard the authorized context
-     * so history cannot return to an earlier verified screen.
+     * Recheck the link before asking a caregiver whose access was refused to verify again.
+     * The browser draft survives re-verification.
      * Returns true when the response was an auth refusal, so the caller stops without an error notification.
      */
     function handleAuthLost(res: Response): boolean {
         if (res.status !== 401 && res.status !== 403) return false;
-        setCtx(null);
+        contextGeneration.current += 1;
         setDateSheetOpen(false);
+        setSubmitModalOpen(false);
         setDeleteModalOpen(false);
-        setPhoneError(null);
-        setPhoneFieldError(null);
-        setPhoneNotice(AUTH_LOST_PHONE_NOTICE);
-        navigateTo("phone", { mode: "replace" });
+        setErrorNotificationMessage(null);
+        void redirectAfterAuthLoss("replace", AUTH_LOST_PHONE_NOTICE);
         return true;
     }
     async function submitPhone() {
@@ -616,15 +813,22 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             });
             if (!res.ok) throw new Error(`Phone verification failed with status ${res.status}`);
             const data = await res.json();
-            if (data?.ok) {
+            if (!mounted.current || closed.current) return;
+            if (data?.ok === true) {
                 setPhoneNotice(null);
                 await loadContext("push");
             } else {
+                const unavailable = await recheckLinkUnavailable();
+                if (!mounted.current || closed.current) return;
+                if (unavailable) {
+                    showUnavailable();
+                    return;
+                }
                 // The mismatch belongs to the phone field, so it shows in that field's message slot.
                 setPhoneFieldError("휴대폰 번호가 일치하지 않아요");
             }
         } catch {
-            setPhoneError("확인 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.");
+            if (!closed.current) setPhoneError("확인 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.");
         } finally { setBusy(false); }
     }
     function handlePhoneChange(value: string) {
@@ -656,12 +860,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             try {
                 response = await api("/header", request);
             } catch {
-                if (mounted.current) setErrorNotificationMessage("저장됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 저장해 주세요.");
+                if (mounted.current && !closed.current) setErrorNotificationMessage("저장됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 저장해 주세요.");
                 return;
             }
+            if (!mounted.current || closed.current) return;
             if (!response.ok) {
                 if (handleAuthLost(response)) return;
                 const body: unknown = await response.json().catch(() => ({}));
+                if (!mounted.current || closed.current) return;
                 setErrorNotificationMessage(problemMessage(response.status, body, "기본정보 저장에 실패했어요."));
                 return;
             }
@@ -675,7 +881,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const shouldEdit = editExisting || Boolean(session?.locked);
         if (shouldEdit && !session?.locked) return;
         if (!shouldEdit && !openDays().includes(d)) return;
-        if (d < 1 || d > (ctx?.totalSessions ?? 0) || isRecordFinalizedStatus(ctx?.recordStatus)) return;
+        if (!ctx || d < 1 || d > ctx.totalSessions || isRecordFinalizedStatus(ctx.recordStatus)) return;
         setServiceDateError(null);
 
         setEditing(shouldEdit);
@@ -695,7 +901,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             initialPageIdx = storedDraft
                 ? Math.min(Math.max(storedDraft.pageIdx, 0), DAY_PAGES.length - 1)
                 : 0;
-            setDraft(initializeUnlockedDraft(token, d, ctx?.sessions ?? []));
+            setDraft(initializeUnlockedDraft(token, d, ctx));
         }
         navigateTo("day", { mode: "push", day: d, pageIdx: initialPageIdx });
     }
@@ -722,12 +928,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             try {
                 res = await api(`/sessions/${day}/submit`, request);
             } catch {
-                if (mounted.current) setErrorNotificationMessage("제출됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 제출해 주세요.");
+                if (mounted.current && !closed.current) setErrorNotificationMessage("제출됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 제출해 주세요.");
                 return;
             }
+            if (!mounted.current || closed.current) return;
             if (!res.ok) {
                 if (handleAuthLost(res)) return;
                 const e: unknown = await res.json().catch(() => ({}));
+                if (!mounted.current || closed.current) return;
                 const normalized = normalizeApiError(
                     { response: { status: res.status, data: e } },
                     { locale: "ko-KR", operation: "mutation" },
@@ -755,7 +963,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             setEditing(false);
             setMomSignature(null);
             const loaded = await loadContext("push", { afterWrite: true });
-            if (loaded && wasEditing && mounted.current) {
+            if (loaded && wasEditing && mounted.current && !closed.current) {
                 toast({
                     variant: "success",
                     title: `${submittedDay}회차 수정이 저장됐어요`,
@@ -778,21 +986,23 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             try {
                 res = await api(`/sessions/${deletedDay}`, { method: "DELETE" });
             } catch {
-                setErrorNotificationMessage("삭제됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.");
+                if (mounted.current && !closed.current) setErrorNotificationMessage("삭제됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.");
                 return;
             }
+            if (!mounted.current || closed.current) return;
             if (handleAuthLost(res)) return;
             if (!res.ok) {
                 const body: unknown = await res.json().catch(() => ({}));
+                if (!mounted.current || closed.current) return;
                 setErrorNotificationMessage(problemMessage(res.status, body, "기록을 삭제하지 못했어요."));
                 return;
             }
             clearStoredSessionDraft(token, deletedDay);
             setDeleteModalOpen(false);
             const loaded = await loadContext("push", { afterWrite: true });
-            if (loaded && mounted.current) toast({ variant: "success", title: `${deletedDay}회차 기록을 삭제했어요` });
+            if (loaded && mounted.current && !closed.current) toast({ variant: "success", title: `${deletedDay}회차 기록을 삭제했어요` });
         } catch {
-            setErrorNotificationMessage("기록을 삭제하지 못했어요.");
+            if (mounted.current && !closed.current) setErrorNotificationMessage("기록을 삭제하지 못했어요.");
         } finally {
             setBusy(false);
         }
@@ -820,6 +1030,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const showCalendarNotice = ctx !== null
         && (screen === "overview" || screen === "day")
         && calendarError !== null;
+    const termination = isVerifiedScreen ? ctx?.termination : undefined;
 
     return (
         <>
@@ -875,14 +1086,11 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 submitModal: (
                     <ApprovalTwoButtonModal
                         pendingDisplay="text"
-                        buttonRatio="equal"
                         open={submitModalOpen}
                         onOpenChange={setSubmitModalOpen}
                         data-component="mobile_service-record_submit-modal"
                         title="제출하시겠어요?"
-                        description={editing
-                            ? `확인하면 ${day}회차 기록이 수정 제출됩니다.`
-                            : `확인하면 ${day}회차 기록이 제출됩니다.`}
+                        description={`확인하면 ${day}회차 기록이 ${editing ? "수정 제출" : "제출"}됩니다. 제출하시겠어요?`}
                         isDescriptionVisuallyHidden={false}
                         cancelLabel="취소"
                         approvalLabel="확인"
@@ -908,12 +1116,11 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 deleteModal: (
                     <ApprovalTwoButtonModal
                         pendingDisplay="text"
-                        buttonRatio="equal"
                         data-component="mobile_service-record_wizard_delete-modal"
                         open={deleteModalOpen}
                         onOpenChange={(open) => { if (!busy) setDeleteModalOpen(open); }}
                         title={`${day}회차 기록을 삭제할까요?`}
-                        description="기록과 고객 서명이 모두 삭제됩니다."
+                        description={`기록과 고객 서명이 모두 삭제됩니다. ${day}회차 기록을 삭제할까요?`}
                         isDescriptionVisuallyHidden={false}
                         cancelLabel="취소"
                         approvalLabel="삭제"
@@ -937,13 +1144,25 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 ),
             }}
         />
-        {showCalendarNotice ? (
-            <ServiceRecordCalendarBanner
-                data-component="mobile_service-record_calendar-notice"
-                error={calendarError}
-                loading={!calendarReady && calendarError === null}
-                onRetry={retryCalendar}
-            />
+        {termination || showCalendarNotice ? (
+            <div data-slot="record-notices" className="sticky inset-x-0 bottom-0 z-40">
+                {termination ? (
+                    <div className="bg-background px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                        <ServiceRecordTerminationBanner
+                            data-component="mobile_service-record_termination-notice"
+                            termination={termination}
+                        />
+                    </div>
+                ) : null}
+                {showCalendarNotice ? (
+                    <ServiceRecordCalendarBanner
+                        data-component="mobile_service-record_calendar-notice"
+                        error={calendarError}
+                        loading={!calendarReady && calendarError === null}
+                        onRetry={retryCalendar}
+                    />
+                ) : null}
+            </div>
         ) : null}
         </>
     );
@@ -952,7 +1171,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
 function initializeUnlockedDraft(
     token: string,
     day: number,
-    sessions: ServiceRecordContext["sessions"],
+    { sessions, termination }: ServiceRecordContext,
 ): Record<string, unknown> {
     const session = sessions.find((row) => row.sessionIndex === day);
     const serverDraft: Record<string, unknown> = {
@@ -974,5 +1193,8 @@ function initializeUnlockedDraft(
     const storedDraft = readStoredFormState(token)?.drafts?.[day];
     if (!storedDraft) return serverDraft;
     const restoredDraft = { ...serverDraft, ...storedDraft.draft };
+    if (termination && typeof restoredDraft._date === "string" && restoredDraft._date > termination.day) {
+        restoredDraft._date = "";
+    }
     return restoredDraft;
 }

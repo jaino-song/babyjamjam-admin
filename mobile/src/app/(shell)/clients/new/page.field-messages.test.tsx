@@ -1,9 +1,11 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { api } from "@/lib/api/client";
 import { useClientWizardStore } from "@/stores/client-wizard-store";
 
 import type { Client } from "@/lib/client/types";
+
+import { clientsApi } from "@/features/clients/api/clients.api";
 
 import NewClientPage from "./page";
 
@@ -16,7 +18,20 @@ let mockVoucherPricesError = false;
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("@/hooks/useBusinessDayCalendar");
+
+jest.mock("@/features/clients/api/clients.api", () => {
+  const a = jest.requireActual("@/features/clients/api/clients.api");
+  return { ...a, clientsApi: { ...a.clientsApi, previewEndDateChange: jest.fn() } };
+});
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn() }),
@@ -31,6 +46,7 @@ jest.mock("@/hooks/useClients", () => ({
   useClient: () => ({ data: mockEditingClient }),
   useCreateClient: () => ({ isPending: false, mutateAsync: mockCreateClient }),
   useUpdateClient: () => ({ isPending: false, mutateAsync: mockUpdateClient }),
+  useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
 }));
 
 jest.mock("@/hooks/useEmployees", () => ({
@@ -174,6 +190,63 @@ describe("mobile client wizard field messages", () => {
     expect(useClientWizardStore.getState().currentStep).toBe(0);
   });
 
+  describe("required address", () => {
+    it.each([
+      ["empty", ""],
+      ["spaces only", "   "],
+    ])("blocks the create wizard when the address is %s", async (_case, address) => {
+      await renderPage();
+      fireEvent.change(field("name"), { target: { value: "김" } });
+      fireEvent.change(field("birthday"), { target: { value: "19900101" } });
+      fireEvent.change(field("phone"), { target: { value: "01012345678" } });
+      fireEvent.change(field("address"), { target: { value: address } });
+      await waitFor(() => expect(slotOf(field("phone"))).toHaveTextContent("등록 가능한 번호입니다."));
+      (api.get as jest.Mock).mockClear();
+
+      fireEvent.click(screen.getByRole("button", { name: "다음" }));
+
+      expect(useClientWizardStore.getState().currentStep).toBe(0);
+      expect(slotOf(field("address"))).toHaveTextContent("주소를 입력해 주세요");
+      expect(field("address")).toHaveFocus();
+      expect(api.get).not.toHaveBeenCalled();
+      expect(mockCreateClient).not.toHaveBeenCalled();
+    });
+
+    it("marks the address label as required", async () => {
+      await renderPage();
+
+      expect(field("address")).toHaveAccessibleName("주소 *");
+    });
+
+    it("blocks advancing an edit until a missing stored address is entered", async () => {
+      mockSearchParams = new URLSearchParams("clientId=7");
+      mockEditingClient = {
+        id: 7,
+        name: "박서연",
+        birthday: "1990-01-01",
+        phone: "010-1234-5678",
+        address: null,
+        voucherClient: false,
+      } as Client;
+      await renderPage();
+      expect(field("address")).toHaveValue("");
+      (api.get as jest.Mock).mockClear();
+
+      fireEvent.click(screen.getByRole("button", { name: "다음" }));
+
+      expect(useClientWizardStore.getState().currentStep).toBe(0);
+      expect(slotOf(field("address"))).toHaveTextContent("주소를 입력해 주세요");
+      expect(field("address")).toHaveFocus();
+      expect(api.get).not.toHaveBeenCalled();
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+
+      fireEvent.change(field("address"), { target: { value: "서울" } });
+      expect(slotOf(field("address"))).toBeEmptyDOMElement();
+      fireEvent.click(screen.getByRole("button", { name: "다음" }));
+      expect(useClientWizardStore.getState().currentStep).toBe(1);
+    });
+  });
+
   it("shows the duplicate-check status in the phone slot", async () => {
     (api.get as jest.Mock).mockResolvedValue({ data: { exists: true } });
     await renderPage();
@@ -243,7 +316,7 @@ describe("mobile client wizard field messages", () => {
   });
 
   describe("service step gate", () => {
-    const PRICES = [{ duration: 15, fullPrice: "1000000", grant: "800000", actualPrice: "200000" }];
+    const PRICES = [{ type: "A가1형", duration: 15, fullPrice: "1000000", grant: "800000", actualPrice: "200000" }];
     const setForm = (values: Record<string, unknown>) =>
       act(() => {
         Object.entries(values).forEach(([key, value]) =>
@@ -273,7 +346,7 @@ describe("mobile client wizard field messages", () => {
     it("lets a complete voucher client move on", async () => {
       mockVoucherPrices = PRICES;
       await renderPage(1);
-      setForm({ voucherClient: true, type: "A가1", duration: 15 });
+      setForm({ voucherClient: true, type: "A가1형", duration: 15 });
 
       fireEvent.click(screen.getByRole("button", { name: "다음" }));
 
@@ -323,8 +396,21 @@ describe("mobile client wizard field messages", () => {
     };
 
     it("asks for the business-day confirmation before saving an edited period whose stored duration is missing from the price list", async () => {
-      // 2026-12-01 .. 2026-12-18 is 13 business days, not the stored 99.
-      await openStoredPeriodEdit(editingVoucherClient(99, "2026-12-19"));
+      (clientsApi.previewEndDateChange as jest.Mock).mockResolvedValue({
+        data: {
+          kind: "NONE",
+          decisionKey: null,
+          period: {
+            before: { startDate: "2026-12-01", endDate: "2026-12-19" },
+            after: { startDate: "2026-12-01", endDate: "2026-12-18" },
+          },
+          sessionCount: null,
+          refusal: null,
+          preview: null,
+        },
+      });
+      // Removing December 19 changes the count only if Saturdays are service days.
+      await openStoredPeriodEdit({ ...editingVoucherClient(99, "2026-12-19"), allowSaturdayService: true });
       fireEvent.change(field("endDate"), { target: { value: "2026-12-18" } });
 
       fireEvent.click(screen.getByRole("button", { name: "저장" }));

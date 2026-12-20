@@ -1,6 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createProblemDetails } from "@babyjamjam/shared/errors/problem-details";
-import { useQuery } from "@tanstack/react-query";
 
 import type { Client } from "@/lib/client/types";
 import { api } from "@/lib/api/client";
@@ -13,11 +12,17 @@ const mockUpdateClient = jest.fn();
 const mockPush = jest.fn();
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
-let mockEditingContractDocument: object | undefined;
-let mockLatePrefill: Record<string, unknown> = {};
 const mockOutOfPocketPrices = [{ id: 1, duration: 15, fullPrice: "1" }];
 const mockEmptyPrices: never[] = [];
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("@/hooks/useBusinessDayCalendar");
 
 jest.mock("next/navigation", () => ({
@@ -25,14 +30,11 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => mockSearchParams,
 }));
 
-jest.mock("@tanstack/react-query", () => ({
-  useQuery: jest.fn(() => ({ data: mockEditingContractDocument })),
-}));
-
 jest.mock("@/hooks/useClients", () => ({
   useClient: () => ({ data: mockEditingClient }),
   useCreateClient: () => ({ isPending: false, mutateAsync: mockCreateClient }),
   useUpdateClient: () => ({ isPending: false, mutateAsync: mockUpdateClient }),
+  useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
 }));
 
 jest.mock("@/hooks/useEmployees", () => ({
@@ -40,7 +42,6 @@ jest.mock("@/hooks/useEmployees", () => ({
 }));
 
 jest.mock("@/hooks/useVoucherData", () => ({
-  useAllVoucherPrices: () => ({ data: mockEmptyPrices, isLoading: false, isFetching: false }),
   useOutOfPocketPriceInfos: () => ({
     data: mockOutOfPocketPrices,
     isLoading: false,
@@ -63,7 +64,10 @@ jest.mock("@/providers/LocaleProvider", () => ({
 }));
 
 jest.mock("@/lib/i18n/translations", () => ({
-  t: (_locale: string, key: string) => {
+  t: (locale: string, key: string) => {
+    if (key.startsWith("validation.")) {
+      return jest.requireActual("@/lib/i18n/translations").t(locale, key);
+    }
     const labels: Record<string, string> = {
       "clients.form.name": "이름",
       "clients.form.phone": "연락처",
@@ -98,14 +102,6 @@ jest.mock("@/hooks/use-navigation-pending", () => ({
 
 jest.mock("@/lib/api/client", () => ({
   api: { get: jest.fn() },
-}));
-
-jest.mock("@/services/api", () => ({
-  eformsignApi: { getDocument: jest.fn() },
-}));
-
-jest.mock("@/lib/eformsign/client-prefill", () => ({
-  buildClientEditPrefillFromEformsignDocument: () => mockLatePrefill,
 }));
 
 const initialForm = {
@@ -204,26 +200,37 @@ function validationProblem() {
   });
 }
 
+async function getLinkAfterFailedCreate(field: "endDate" | "fullPrice" | "name") {
+  const linkNames = {
+    endDate: /^종료일:/,
+    fullPrice: /^총 서비스 금액:/,
+    name: /^이름:/,
+  };
+  mockCreateClient.mockRejectedValueOnce({
+    response: {
+      status: 400,
+      data: createProblemDetails({
+        code: "VALIDATION_FAILED",
+        requestId: "request-bjj-704-wizard-jump",
+        outcome: "NOT_APPLIED",
+        errors: [{ pointer: `/${field}`, code: "REQUIRED", detail: "Required", location: "body" }],
+      }),
+    },
+  });
+  renderCreate();
+  clickSubmit();
+  return screen.findByRole("link", { name: linkNames[field] });
+}
+
 describe("mobile client wizard mutation error presentation", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockSearchParams = new URLSearchParams();
     mockEditingClient = undefined;
-    mockEditingContractDocument = undefined;
-    mockLatePrefill = {};
     useClientWizardStore.getState().reset();
     (api.get as jest.Mock).mockResolvedValue({ data: { exists: false } });
     mockCreateClient.mockReset().mockResolvedValue({ id: 1 });
     mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
-  });
-
-  it("inherits the app-wide retry policy for the eformsign document query", () => {
-    renderEdit();
-    const options = jest.mocked(useQuery).mock.calls.map(([options]) => options).find(
-      (options) => options.queryKey?.[0] === "eformsign-docs" && options.queryKey?.[1] === "document",
-    );
-    expect(options).toBeDefined();
-    expect(options).not.toHaveProperty("retry");
   });
 
   it("keeps two structured field errors, preserves input, and focuses a linked field", async () => {
@@ -260,23 +267,115 @@ describe("mobile client wizard mutation error presentation", () => {
   });
 
   it.each([
+    ["address", "주소", "주소를 입력해 주세요"],
+    ["name", "이름", "이름을 입력해 주세요"],
+  ] as const)("blocks a forward error link when %s is cleared and follows it after correction", async (field, label, message) => {
+    const endDateLink = await getLinkAfterFailedCreate("endDate");
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    const input = screen.getByRole("textbox", { name: new RegExp(`^${label}`) });
+    expect(input).toHaveValue(initialForm[field]);
+    fireEvent.change(input, { target: { value: "" } });
+
+    fireEvent.click(endDateLink);
+
+    expect(screen.getByRole("heading", { name: "기본 정보" })).toBeVisible();
+    expect(useClientWizardStore.getState().currentStep).toBe(0);
+    expect(input).toHaveAccessibleDescription(message);
+    expect(input).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "등록" })).not.toBeInTheDocument();
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(input, { target: { value: initialForm[field] } });
+    fireEvent.click(endDateLink);
+
+    const endDate = await screen.findByRole("textbox", { name: "종료일" });
+    await waitFor(() => expect(endDate).toHaveFocus());
+    expect(useClientWizardStore.getState().currentStep).toBe(2);
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks a forward error link to the middle step until the address is corrected", async () => {
+    const fullPriceLink = await getLinkAfterFailedCreate("fullPrice");
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    const address = screen.getByRole("textbox", { name: /^주소/ });
+    fireEvent.change(address, { target: { value: "" } });
+
+    fireEvent.click(fullPriceLink);
+
+    expect(useClientWizardStore.getState().currentStep).toBe(0);
+    expect(screen.getByRole("heading", { name: "기본 정보" })).toBeVisible();
+    expect(address).toHaveAccessibleDescription("주소를 입력해 주세요");
+    expect(address).toHaveFocus();
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(address, { target: { value: initialForm.address } });
+    fireEvent.click(fullPriceLink);
+
+    expect(useClientWizardStore.getState().currentStep).toBe(1);
+    expect(screen.getByRole("heading", { name: "서비스 설정" })).toBeVisible();
+    const fullPrice = screen.getByRole("textbox", { name: "총 서비스 금액" });
+    await waitFor(() => expect(fullPrice).toHaveFocus());
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the skipped allocation step and focuses its error when allocation is invalid", async () => {
+    const endDateLink = await getLinkAfterFailedCreate("endDate");
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    fireEvent.click(screen.getByRole("tab", { name: "바우처 고객" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "바우처 유형" }), {
+      target: { value: "B가2형" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    expect(screen.getByRole("heading", { name: "기본 정보" })).toBeVisible();
+
+    fireEvent.click(endDateLink);
+
+    expect(screen.getByRole("heading", { name: "서비스 설정" })).toBeVisible();
+    expect(useClientWizardStore.getState().currentStep).toBe(1);
+    const voucherType = screen.getByRole("combobox", { name: "바우처 유형" });
+    expect(voucherType).toHaveAccessibleDescription("해당 연도에 등록된 바우처 유형을 선택해 주세요.");
+    await waitFor(() => expect(voucherType).toHaveFocus());
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+  });
+
+  it("follows a backward error link even when the current step is invalid", async () => {
+    const nameLink = await getLinkAfterFailedCreate("name");
+    const endDate = screen.getByRole("textbox", { name: "종료일" });
+    fireEvent.change(endDate, { target: { value: "2026-09-01" } });
+    expect(endDate).toHaveValue("2026-09-01");
+
+    fireEvent.click(nameLink);
+
+    const nameInput = await screen.findByRole("textbox", { name: /^이름/ });
+    await waitFor(() => expect(nameInput).toHaveFocus());
+    expect(useClientWizardStore.getState().currentStep).toBe(0);
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     {
       label: "PARTIALLY_APPLIED problem",
       cause: () => ({ response: { status: 500, data: createProblemDetails({ code: "INTERNAL_ERROR", requestId: "request-bjj-319-partial", outcome: "PARTIALLY_APPLIED" }) } }),
+      showGuidance: true,
     },
     {
       label: "UNKNOWN problem",
       cause: () => ({ response: { status: 500, data: createProblemDetails({ code: "INTERNAL_ERROR", requestId: "request-bjj-319-unknown", outcome: "UNKNOWN" }) } }),
+      showGuidance: true,
     },
     {
       label: "malformed response",
       cause: () => ({ response: { status: 502, data: "<html>gateway failure</html>" } }),
+      showGuidance: false,
     },
     {
       label: "no response",
       cause: () => new Error("local callback failed after sending"),
+      showGuidance: false,
     },
-  ])("blocks repeated %s mutation after input and step changes", async ({ cause }) => {
+  ])("blocks repeated $label mutation after input and step changes", async ({ cause, showGuidance }) => {
     mockCreateClient.mockRejectedValueOnce(cause());
     renderCreate();
 
@@ -284,7 +383,11 @@ describe("mobile client wizard mutation error presentation", () => {
     await screen.findByRole("alert");
     const registerButton = screen.getByRole("button", { name: "등록" });
     await waitFor(() => expect(registerButton).toBeDisabled());
-    expect(screen.getByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+    const message = showGuidance
+      ? "요청을 처리하는 중 예상하지 못한 문제가 발생했어요."
+      : "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.";
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(screen.queryAllByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toHaveLength(showGuidance ? 1 : 0);
 
     fireEvent.click(screen.getByRole("button", { name: "이전" }));
     fireEvent.click(screen.getByRole("button", { name: "이전" }));

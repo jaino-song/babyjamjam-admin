@@ -43,9 +43,10 @@ import { CLIENT_REPOSITORY } from "domain/repositories/client.repository.interfa
 import { PrismaAgentTaskRepository } from "infrastructure/database/repositories/prisma-agent-task.repository";
 import { SbClientRepository } from "infrastructure/database/repositories/sb.client.repository";
 import { HolidayModule } from "./holiday.module";
+import { ClientModule } from "./client.module";
 
 @Module({
-    imports: [DiscoveryModule, SystemSettingModule, SystemAdminModule, DatabaseModule, CallInboxModule, ConsultationInquiryModule, DocumentModule, HolidayModule],
+    imports: [DiscoveryModule, SystemSettingModule, SystemAdminModule, DatabaseModule, CallInboxModule, ConsultationInquiryModule, DocumentModule, HolidayModule, ClientModule],
     controllers: [AgentController, AgentActionController, AgentTaskController],
     providers: [
         AgentFlagsService,
