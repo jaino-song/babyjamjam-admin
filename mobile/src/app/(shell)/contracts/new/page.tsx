@@ -671,14 +671,15 @@ export default function ContractCreationPage() {
     const autoFilledFields = autoFilledPriceFieldsRef.current;
     return () => {
       isMountedRef.current = false;
-      if (autoFilledFields.has("fullPrice")) setFullPrice("");
-      if (autoFilledFields.has("grant")) setGrant("");
-      if (autoFilledFields.has("actualPrice")) setActualPrice("");
-      autoFilledFields.clear();
       // Keep the submitted amounts visible while the progress modal is open.
-      if (submissionFinishedRef.current || submissionInFlightRef.current) {
-        setPricesManuallyEdited(false);
-      }
+      const awaitingConfirmation = clientDiffResolverRef.current !== null || confirmationResolverRef.current !== null;
+      const clearSubmittedPrices = submissionFinishedRef.current
+        || (submissionInFlightRef.current && !awaitingConfirmation);
+      if (clearSubmittedPrices || autoFilledFields.has("fullPrice")) setFullPrice("");
+      if (clearSubmittedPrices || autoFilledFields.has("grant")) setGrant("");
+      if (clearSubmittedPrices || autoFilledFields.has("actualPrice")) setActualPrice("");
+      autoFilledFields.clear();
+      if (clearSubmittedPrices) setPricesManuallyEdited(false);
     };
   }, [setFullPrice, setGrant, setActualPrice, setPricesManuallyEdited]);
 

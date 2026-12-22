@@ -282,11 +282,17 @@ describe("ContractCreationForm — initialClient mode", () => {
     return { onSuccess, onClose };
   }
 
-  async function submitQueue() {
+  async function submitQueue(outcome: "accepted" | "retryable" = "retryable") {
     const previousCalls = mockEnqueueDocumentCreation.mock.calls.length;
-    fireEvent.click(screen.getByTestId("contract-creation-submit"));
+    const submit = screen.getByTestId("contract-creation-submit");
+    fireEvent.click(submit);
     await waitFor(() => expect(mockEnqueueDocumentCreation).toHaveBeenCalledTimes(previousCalls + 1));
-    await waitFor(() => expect(screen.getByTestId("contract-creation-submit")).not.toBeDisabled());
+    if (outcome === "accepted") {
+      await waitFor(() => expect(useFormStore.getState().voucherType).toBe(""));
+      expect(submit).toBeDisabled();
+    } else {
+      await waitFor(() => expect(submit).toBeEnabled());
+    }
   }
 
   function expectNoDirectSend() {
@@ -404,9 +410,12 @@ describe("ContractCreationForm — initialClient mode", () => {
 
   it("clears the request key after confirmed acceptance", async () => {
     const { onSuccess } = renderQueueForm();
-    await submitQueue();
-    await submitQueue();
+    await submitQueue("accepted");
+    act(() => seedValidContract());
+    await submitQueue("accepted");
     expect(onSuccess).toHaveBeenCalledTimes(2);
+    expect(mockEnqueueDocumentCreation.mock.calls[1][0].contractData)
+      .toEqual(mockEnqueueDocumentCreation.mock.calls[0][0].contractData);
     expect(mockEnqueueDocumentCreation.mock.calls[1][0].requestKey).not.toBe(mockEnqueueDocumentCreation.mock.calls[0][0].requestKey);
   });
 
@@ -415,9 +424,10 @@ describe("ContractCreationForm — initialClient mode", () => {
       .mockResolvedValueOnce({ jobId: "job-1", status, existing: true });
     const { onSuccess } = renderQueueForm();
     await submitQueue();
-    await submitQueue();
+    const wasRejected = status === "failed" || status === "requires_attention";
+    await submitQueue(wasRejected ? "retryable" : "accepted");
     expect(mockEnqueueDocumentCreation.mock.calls[1][0].requestKey).toBe(mockEnqueueDocumentCreation.mock.calls[0][0].requestKey);
-    if (status === "failed" || status === "requires_attention") {
+    if (wasRejected) {
       expect(screen.getByText("전자문서 작업을 완료하지 못했어요. 처리중 목록에서 확인해 주세요.")).toBeVisible();
       expect(onSuccess).not.toHaveBeenCalled();
     } else {
@@ -485,7 +495,7 @@ describe("ContractCreationForm — initialClient mode", () => {
     mockClients = [{ ...mockClients[0], copaymentReceivedDate: "2026-11-19" }];
     rerender(form());
     expect(payment).toHaveValue("2026-11-21");
-    await submitQueue();
+    await submitQueue("accepted");
     expect(mockEnqueueDocumentCreation).toHaveBeenCalledWith(expect.objectContaining({
       clientId: 42,
       contractData: expect.objectContaining({
@@ -795,6 +805,61 @@ describe("ContractCreationForm voucher year", () => {
     if (!fields) throw new Error("Missing voucher price fields");
     return Array.from(fields.querySelectorAll("input"));
   }
+
+  it("opens the next desktop contract without the accepted contract's hand-edited voucher amounts", async () => {
+    seedValidContract({ voucherType: "A가1형", ...previousAmounts });
+    mockEnqueueDocumentCreation.mockResolvedValueOnce({ jobId: "job-next", status: "queued", existing: false });
+    const onClose = jest.fn();
+    const queryClient = new QueryClient();
+    const form = (activeStep: number) => (
+      <QueryClientProvider client={queryClient}>
+        <ContractCreationForm activeStep={activeStep} onClose={onClose} />
+      </QueryClientProvider>
+    );
+    const sentView = render(form(2));
+    fireEvent.change(amountInputs()[0], { target: { value: "999000" } });
+    sentView.rerender(form(3));
+    fireEvent.click(screen.getByTestId("contract-creation-submit"));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(mockEnqueueDocumentCreation).toHaveBeenCalledWith(expect.objectContaining({
+      contractData: expect.objectContaining({ ...previousAmounts, fullPrice: "999000" }),
+    }));
+    sentView.unmount();
+
+    // The previous customer may be absent from the available choices when the form reopens.
+    mockClients = [];
+    const nextView = render(form(0));
+    fireEvent.click(screen.getByRole("combobox", { name: "산모님 성함" }));
+    fireEvent.change(screen.getByPlaceholderText("새로 입력 또는 기존 고객 선택"), {
+      target: { value: "새로운 고객" },
+    });
+    expect(useFormStore.getState().name).toBe("새로운 고객");
+    nextView.rerender(form(3));
+    editStartDate("2027-01-04");
+
+    expect(useFormStore.getState()).toMatchObject({
+      voucherYear: 2027, voucherType: "", voucherDuration: "", ...emptyAmounts,
+    });
+    const submit = screen.getByTestId("contract-creation-submit");
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    expect(mockEnqueueDocumentCreation).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the voucher selection and hand-edited amounts after desktop intake rejects the submission", async () => {
+    mockEnqueueDocumentCreation.mockRejectedValueOnce({ isAxiosError: true, response: { status: 503, data: {} } });
+    const showStep = renderPricingForm(2);
+    fireEvent.change(amountInputs()[0], { target: { value: "999000" } });
+    showStep(3);
+
+    fireEvent.click(screen.getByTestId("contract-creation-submit"));
+
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(mockEnqueueDocumentCreation).toHaveBeenCalledTimes(1);
+    expect(useFormStore.getState()).toMatchObject({
+      voucherType: "A가1형", voucherDuration: "15", ...previousAmounts, fullPrice: "999000",
+    });
+  });
 
   function renderVoucherForm(step: number) {
     const queryClient = new QueryClient();

@@ -1054,6 +1054,151 @@ describe("mobile contract form - prices belong to the current contract and clien
     }
   });
 
+  it.each([
+    ["sent", "failed lookup"],
+    ["sent", "missing row"],
+    ["locked", "failed lookup"],
+    ["locked", "missing row"],
+    ["running", "failed lookup"],
+    ["running", "missing row"],
+  ] as const)(
+    "blocks the next contract after a %s submission and a 2027 %s",
+    async (outcome, lookup) => {
+      if (outcome === "locked") {
+        mockDispatchHeadless.mockResolvedValueOnce({ ok: false, outcome: "UNKNOWN" });
+      }
+      const finishDispatch = outcome === "running" ? holdHeadlessDispatch() : null;
+      const view = await openStoredContract(true);
+      await submitStoredContract(true);
+      expect(useFormStore.getState()).toMatchObject(handEditedAmounts);
+      if (outcome === "sent") {
+        act(() => jest.advanceTimersByTime(3000));
+        expect(mockPush).toHaveBeenCalledWith("/contracts");
+      } else if (outcome === "locked") {
+        expect(screen.getByRole("button", { name: "계약서 생성" })).toBeDisabled();
+        fireEvent.click(screen.getByRole("button", { name: "계약 목록에서 상태 확인" }));
+        expect(mockPush).toHaveBeenCalledWith("/contracts");
+      }
+      view.unmount();
+      await finishDispatch?.();
+
+      const nextYearLookup = lookup === "failed lookup" ? { isError: true } : {
+        data: [{ ...currentRows[0], duration: 10 }, { ...currentRows[0], duration: 15 }],
+      };
+      // The old year's rows have not loaded on reopen, so they cannot replace stale amounts.
+      mockUseVoucherPriceInfos.mockImplementation((_type: string, year: number) =>
+        year === 2026 ? { isPending: true } : nextYearLookup,
+      );
+      await openNextYearDraft();
+      expect(mockUseVoucherPriceInfos).toHaveBeenLastCalledWith("A가1형", 2027);
+      expect(useFormStore.getState().clientId).toBeNull();
+
+      expect(input("price-card_full-price-input")).toHaveValue("");
+      expect(input("price-card_grant-input")).toHaveValue("");
+      expect(input("price-card_actual-price-input")).toHaveValue("");
+      next();
+      expect(screen.queryByRole("button", { name: "계약서 생성" })).toBeNull();
+      expect(mockDispatchHeadless).toHaveBeenCalledTimes(1);
+      expect(mockCreateClient).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the manual draft when leaving with the client difference question open", async () => {
+    const view = await openStoredContract(true);
+    submit();
+    expect(await screen.findByRole("dialog", { name: DIFF_TITLE })).toBeVisible();
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+
+    view.unmount();
+    await renderPage();
+
+    expect(useFormStore.getState()).toMatchObject({ ...handEditedAmounts, pricesManuallyEdited: true });
+  });
+
+  async function openManualContract() {
+    const view = await openStoredContract(true);
+    for (let step = 0; step < 3; step += 1) {
+      fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    }
+    fireEvent.change(clientNameInput(), { target: { value: "새로운 고객" } });
+    fireEvent.change(phoneInput(), { target: { value: "01012341234" } });
+    fireEvent.change(areaSelect(), { target: { value: "Namdonggu" } });
+    next();
+    next();
+    next();
+    return view;
+  }
+
+  it("keeps the manual draft when leaving with the duplicate phone question open", async () => {
+    mockCreateClient.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 409, data: { code: "CLIENT_PHONE_ALREADY_REGISTERED" } },
+    });
+    const view = await openManualContract();
+    submit();
+    expect(await screen.findByText("이미 같은 전화번호의 고객이 있습니다. 기존 고객으로 계약을 진행할까요?")).toBeVisible();
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+
+    view.unmount();
+    await renderPage();
+
+    expect(useFormStore.getState()).toMatchObject({ ...handEditedAmounts, pricesManuallyEdited: true });
+  });
+
+  it("keeps the reopened draft unselected when the previous client creation resolves late", async () => {
+    let resolveClient!: (client: { id: number }) => void;
+    mockCreateClient.mockReturnValueOnce(new Promise<{ id: number }>((resolve) => {
+      resolveClient = resolve;
+    }));
+    const view = await openManualContract();
+    submit();
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(1));
+    view.unmount();
+
+    await openNextYearDraft();
+    expect(useFormStore.getState().clientId).toBeNull();
+    await act(async () => resolveClient({ id: 99 }));
+
+    expect(useFormStore.getState().clientId).toBeNull();
+  });
+
+  it("does not redirect from the next screen after leaving during the success delay", async () => {
+    const view = await openStoredContract(true);
+    await submitStoredContract(true);
+    expect(mockStartNavigation).toHaveBeenCalledTimes(1);
+    expect(mockPush).not.toHaveBeenCalled();
+
+    view.unmount();
+    act(() => jest.advanceTimersByTime(3000));
+
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("keeps manually typed zeros when typing over a client with no registered amounts", async () => {
+    mockClients = [makeClient({ fullPrice: null, grant: null, actualPrice: null })];
+    mockUseVoucherPriceInfos.mockReturnValue({ isError: true });
+    await renderPage();
+    fireEvent.change(clientNameInput(), { target: { value: mockClients[0].name } });
+    fireEvent.click(screen.getByRole("option", { name: /테스트 고객/ }));
+    expect(useFormStore.getState().clientId).toBe(mockClients[0].id);
+    next();
+    next();
+    for (const fieldName of ["full-price", "grant", "actual-price"]) {
+      fireEvent.change(input(`price-card_${fieldName}-input`), { target: { value: "0" } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+
+    fireEvent.change(clientNameInput(), { target: { value: "새로운 고객" } });
+
+    expect(useFormStore.getState()).toMatchObject({
+      clientId: null, fullPrice: "0", grant: "0", actualPrice: "0", pricesManuallyEdited: true,
+    });
+  });
+
   it.each(["계약 목록으로 돌아가기", "계약서 생성 닫기"])("clears a locked contract draft when staff press %s", async (button) => {
     mockIframeFallback();
     await openStoredContract(true);
