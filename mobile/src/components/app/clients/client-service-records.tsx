@@ -933,7 +933,11 @@ function ServiceRecordSessionDetail({
             </div>
 
             {SERVICE_RECORD_FORM_LAYOUT.map((section) => (
-                <InfoCard data-component={`${dataComponent}_section-${section.id}`} key={section.id} title={section.id === "baby" ? babyLabel ?? section.title : section.title}>
+                <InfoCard
+                    data-component={`${dataComponent}_section-${section.id}`}
+                    key={section.id}
+                    title={section.id === "baby" && babyLabel ? `${babyLabel} 기록` : section.title}
+                >
                     {section.fields.map((field) => (
                         <SessionFieldRow
                             key={field.key}
