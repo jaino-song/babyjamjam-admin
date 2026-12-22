@@ -106,6 +106,8 @@ export function useVoucherYears() {
     queryKey: voucherQueryKeys.voucherYears,
     queryFn: async () => {
       const { data } = await api.get("/voucher-price-infos/years");
+      // The client dialog in the header reads this on every page, so a malformed answer must not reach render.
+      if (!Array.isArray(data)) throw new Error("Voucher years response is not a list");
       return data as number[];
     },
     staleTime: Infinity,

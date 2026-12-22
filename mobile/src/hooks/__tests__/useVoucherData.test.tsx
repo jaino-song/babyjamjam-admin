@@ -3,7 +3,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import type { ReactNode } from "react";
 
 import { api } from "@/lib/api/client";
-import { useAllVoucherPriceInfos, useAllVoucherPrices, voucherQueryKeys, VOUCHER_TYPES, type ContractVoucherPriceInfo } from "../useVoucherData";
+import { useAllVoucherPriceInfos, useAllVoucherPrices, useVoucherYears, voucherQueryKeys, VOUCHER_TYPES, type ContractVoucherPriceInfo } from "../useVoucherData";
 
 jest.mock("@/lib/api/client", () => ({
   api: {
@@ -33,6 +33,21 @@ describe("useVoucherData contract price reads", () => {
 
   afterEach(() => {
     queryClient.clear();
+  });
+
+  it("reads the voucher years as a list", async () => {
+    mockedApiGet.mockResolvedValue({ data: [2027, 2026] });
+    const { result } = renderHook(() => useVoucherYears(), { wrapper: createWrapper(queryClient) });
+
+    await waitFor(() => expect(result.current.data).toEqual([2027, 2026]));
+  });
+
+  it("reports an error instead of handing a non-list answer to the screens", async () => {
+    mockedApiGet.mockResolvedValue({ data: {} });
+    const { result } = renderHook(() => useVoucherYears(), { wrapper: createWrapper(queryClient) });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.data).toBeUndefined();
   });
 
   it("uses the year-scoped contract-view read endpoint", async () => {
