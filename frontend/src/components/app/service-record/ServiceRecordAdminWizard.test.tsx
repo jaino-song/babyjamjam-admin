@@ -974,7 +974,7 @@ describe("per-session administrator editing", () => {
         const input = screen.getByRole("textbox", { name: "둘째(이애기) 성명" });
         expect(input).toHaveValue("이애기");
         fireEvent.change(input, { target: { value: "새 이름" } });
-        expect(input).toHaveAccessibleDescription("둘째(이애기) · 띄어쓰기 없이 입력해 주세요");
+        expect(input).toHaveAccessibleDescription("띄어쓰기 없이 입력해 주세요");
         expect(input).toHaveAttribute("aria-invalid", "true");
         fireEvent.change(input, { target: { value: "이애기" } });
         fireEvent.click(screen.getByRole("button", { name: "이전" }));
