@@ -48,6 +48,7 @@ interface CreateClientProps {
     actualPrice: string | null;
     startDate: Date | null;
     endDate: Date | null;
+    copaymentReceivedDate?: string | null;
     careCenter: boolean | null;
     voucherClient: boolean;
     birthday: string | null;
@@ -273,6 +274,7 @@ export class ClientEntity {
             props.allowSaturdayService ?? false,
             props.allowSundayService ?? false,
             props.allowHolidayService ?? false,
+            props.copaymentReceivedDate ?? null,
         );
     }
 

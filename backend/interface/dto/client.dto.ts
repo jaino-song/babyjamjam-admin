@@ -32,6 +32,7 @@ export class ClientListQueryDto {
 }
 
 const KOREAN_WON_VALIDATION_MESSAGE = "금액은 정수 원 단위(예: 1,000원)만 입력할 수 있습니다.";
+const COPAYMENT_RECEIVED_DATE_MESSAGE = "본인부담금 수령일은 YYYY-MM-DD 형식으로 입력해 주세요.";
 
 function trimKoreanWonInput({ value }: { value: unknown }): unknown {
     return typeof value === "string" ? value.trim() : value;
@@ -136,6 +137,11 @@ export class CreateClientDto extends ClientAllocationDto {
     @IsOptional()
     @IsDateString()
     endDate?: string | null;
+
+    @IsOptional()
+    @IsDateString({ strict: true })
+    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: COPAYMENT_RECEIVED_DATE_MESSAGE })
+    copaymentReceivedDate?: string | null;
 
     @IsOptional()
     @IsBoolean()
@@ -313,6 +319,11 @@ export class UpdateClientDto extends ClientAllocationDto {
     @IsOptional()
     @IsDateString()
     endDate?: string | null;
+
+    @IsOptional()
+    @IsDateString({ strict: true })
+    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: COPAYMENT_RECEIVED_DATE_MESSAGE })
+    copaymentReceivedDate?: string | null;
 
     @IsOptional()
     @IsBoolean()
