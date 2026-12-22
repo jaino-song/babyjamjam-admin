@@ -227,6 +227,18 @@ describe("ContractCreationForm — a picked client keeps its stored end date", (
     expect(KR_BUILTIN_CALENDAR.calcEndDateBusinessDays("2026-09-07", 15)).toBe("2026-09-29");
   });
 
+  it("restores the stored start date after reselecting the same client with a partly typed date", () => {
+    const view = renderForm([STORED_CLIENT]);
+    pickClient(view, 501);
+
+    fireEvent.change(screen.getByLabelText("계약 시작일"), { target: { value: "2027-01" } });
+    expect(screen.getByLabelText("계약 시작일")).toHaveValue("2027-01");
+    expect(useFormStore.getState().startDate).toBe(STORED_CLIENT.startDate);
+
+    pickClient(view, 501);
+    expect(screen.getByLabelText("계약 시작일")).toHaveValue(STORED_CLIENT.startDate);
+  });
+
   it("shows the stored end date, submits it, and raises no end-date diff", async () => {
     const view = renderForm([STORED_CLIENT]);
     pickClient(view, 501);

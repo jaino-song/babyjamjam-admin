@@ -139,17 +139,17 @@
         "58:7-58:15|pageStyleConstant"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "898:11-903:12|rawUiElement"
+        "903:11-908:12|rawUiElement"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "576:82-576:188|visualTailwindInPage",
-        "716:33-716:120|visualTailwindInPage",
-        "810:84-810:176|visualTailwindInPage",
-        "820:32-820:55|visualTailwindInPage",
-        "826:32-826:55|visualTailwindInPage",
-        "832:32-832:55|visualTailwindInPage",
-        "885:85-885:177|visualTailwindInPage",
-        "902:23-902:201|visualTailwindInPage"
+        "579:82-579:188|visualTailwindInPage",
+        "719:33-719:120|visualTailwindInPage",
+        "815:84-815:176|visualTailwindInPage",
+        "825:32-825:55|visualTailwindInPage",
+        "831:32-831:55|visualTailwindInPage",
+        "837:32-837:55|visualTailwindInPage",
+        "890:85-890:177|visualTailwindInPage",
+        "907:23-907:201|visualTailwindInPage"
       ]
     },
     "frontend/src/app/(protected)/clients/page.tsx": {
