@@ -41,10 +41,11 @@ export function computePendingSessionChanges(
 export function computePendingHeaderChanges(
     base: Record<string, string>,
     patch: AdminServiceRecordEditHeaderChanges,
+    babyLabel?: string | null,
 ): PendingChangeRow[] {
     return SERVICE_RECORD_HEADER_KEYS.flatMap((key) => {
         if (patch[key] === undefined || patch[key] === (base[key] ?? "")) return [];
-        return [{ key, label: revisionChangeLabel(`header.${key}`),
+        return [{ key, label: revisionChangeLabel(`header.${key}`, babyLabel),
             before: base[key] || REVIEW_EMPTY_LABEL, after: patch[key] || REVIEW_EMPTY_LABEL }];
     });
 }

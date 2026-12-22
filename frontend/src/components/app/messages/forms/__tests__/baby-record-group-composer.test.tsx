@@ -174,6 +174,41 @@ it("the composer prepares one employee with both assigned cases", async () => {
   }]]);
 });
 
+it("saved baby names label the active ranks while selection still sends the selected case's link", async () => {
+  const data = overview();
+  const [firstCase, secondCase] = data.cases ?? [];
+  api.getClientOverview.mockResolvedValue({
+    data: { ...data, cases: [
+      { ...secondCase, babyName: "이애기" },
+      { ...firstCase, babyName: " 이아기 " },
+    ] },
+  } as never);
+  const both = prepared(31, [0, 1]);
+  const onlySecond = prepared(31, [1]);
+  api.prepareLink.mockResolvedValueOnce({ data: both } as never)
+    .mockResolvedValueOnce({ data: onlySecond } as never);
+  renderComposer();
+  select();
+  await waitFor(() => expect(preview()).toBe(both.previewContent));
+
+  const first = screen.getByRole("checkbox", { name: "첫째(이아기)" });
+  const second = screen.getByRole("checkbox", { name: "둘째(이애기)" });
+  expect(first).toBeChecked();
+  expect(second).toBeChecked();
+  fireEvent.click(first);
+  expect(first).not.toBeChecked();
+  expect(second).toBeChecked();
+  await waitFor(() => expect(preview()).toBe(onlySecond.previewContent));
+  expect(api.prepareLink).toHaveBeenLastCalledWith(scheduleId, {
+    employeeId: 31, caseIds: [caseIds[1]], recipientPhone: "01011112222",
+  });
+  await act(async () => { fireEvent.click(send()); });
+  expect(api.sendLink.mock.calls).toEqual([[scheduleId, {
+    employeeId: 31, recipientPhone: "01011112222",
+    members: [{ caseId: caseIds[1], assignmentVersion: 7, preparedLinkToken: onlySecond.members[0].preparedLinkToken }],
+  }]]);
+});
+
 it("the assistant sees only the selected baby and server preview", async () => {
   api.getClientOverview.mockResolvedValue({ data: overview(32) } as never);
   const response = prepared(32, [1]);

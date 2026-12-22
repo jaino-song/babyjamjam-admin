@@ -175,6 +175,46 @@ describe("ClientServiceRecordsTab", () => {
         jest.restoreAllMocks();
     });
 
+    it("uses the selected record's saved name in both the picker and basic information", () => {
+        const cases = ["이아기", "이전이름"].map((babyName, index) => ({
+            caseId: `case-${index + 1}`, babyId: `baby-${index + 1}`, rank: index + 1, babyCount: 2,
+            babyName, legacyName: null, retired: false, status: "IN_PROGRESS",
+            assignees: [], totalSessions: 6, submittedSessions: 0,
+        }));
+        const header = {
+            momName: null, momBirth: null, babyName: " 이애기 ", babyBirth: null,
+            deliveryType: null, babyWeight: "3.2", createdAt: "2026-08-10", updatedAt: "2026-08-10",
+        };
+        const props = {
+            "data-component": TEST_COMPONENT, clientId: 42, selectedCaseId: "case-2", isLoading: false, isError: false,
+            householdOverview: { cases, assignments: [] }, onSelectCase: jest.fn(),
+        };
+        const overview = { cases, assignments: [], record: { ...createCaseRecord("case-2"), header } };
+        const { rerender } = render(<ClientServiceRecordsTab {...props} isLoading />);
+        expect(screen.getByText("둘째(이전이름) 성명")).toBeVisible();
+        expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
+
+        rerender(<ClientServiceRecordsTab {...props} overview={overview} />);
+        expect(screen.getByRole("button", { name: /둘째\(이애기\)/, pressed: true })).toBeVisible();
+        expect(screen.getByText("둘째(이애기) 성명")).toBeVisible();
+        expect(screen.getByText("둘째(이애기) 출생일자")).toBeVisible();
+        expect(screen.getByText("둘째(이애기) 몸무게")).toBeVisible();
+        expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
+
+        rerender(<ClientServiceRecordsTab {...props} overview={{
+            ...overview, record: { ...overview.record, header: { ...header, babyName: null } },
+        }} />);
+        expect(screen.getByRole("button", { name: /^둘째 ·/, pressed: true })).toBeVisible();
+        expect(screen.getByText("둘째 아기 성명")).toBeVisible();
+        expect(screen.queryByText(/이전이름/)).not.toBeInTheDocument();
+
+        rerender(<ClientServiceRecordsTab {...props} overview={{
+            ...overview, record: { ...overview.record, id: "case-1", header: { ...header, babyName: "이아기" } },
+        }} />);
+        expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
+        expect(screen.queryByText("이아기", { exact: true })).not.toBeInTheDocument();
+    });
+
     describe("sibling case actions", () => {
         const clientId = 100;
         const secondCaseId = "case-second";
