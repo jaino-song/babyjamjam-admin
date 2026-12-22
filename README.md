@@ -13,7 +13,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/status-active-1f6feb" alt="Status: active" />
-    <img src="https://img.shields.io/badge/Node.js-20%2B-339933" alt="Node.js 20+" />
+    <img src="https://img.shields.io/badge/Node.js-20.19%2B-339933" alt="Node.js 20.19+" />
     <img src="https://img.shields.io/badge/pnpm-10-F69220" alt="pnpm 10" />
     <img src="https://img.shields.io/badge/TypeScript-5-3178C6" alt="TypeScript 5" />
     <img src="https://img.shields.io/badge/license-proprietary-6e7781" alt="Proprietary license" />
@@ -165,7 +165,7 @@ the workspace package rather than being duplicated between the desktop and mobil
 
 | Area | Primary technologies |
 |---|---|
-| Workspace | pnpm 10, Node.js 20 or later |
+| Workspace | pnpm 10, Node.js 20.19 or later 20.x, or 22.12 or later |
 | Web applications | Next.js 16, React 19, TypeScript 5 |
 | UI foundation | Tailwind CSS 4, Radix UI, class variance authority, Framer Motion |
 | Design system | Glint components, shared UI contracts, component manifest, custom ESLint enforcement |
@@ -266,7 +266,7 @@ Install the following tools before starting:
 
 | Requirement | Version or note |
 |---|---|
-| Node.js | 20 or later |
+| Node.js | 20.19 or later 20.x, or 22.12 or later |
 | pnpm | 10.x. The repository pins `pnpm@10.34.10`. |
 | PostgreSQL | A local or remote development database |
 | Valkey or Redis | Recommended for authentication rate limit and distributed cache behavior |

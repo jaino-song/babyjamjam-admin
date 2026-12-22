@@ -3,7 +3,7 @@
   "private": true,
   "packageManager": "pnpm@10.34.10",
   "engines": {
-    "node": ">=20",
+    "node": "^20.19.0 || >=22.12.0",
     "pnpm": ">=10 <11"
   },
   "scripts": {
@@ -62,7 +62,8 @@
       "semver@>=7.0.0 <7.8.6": "7.8.6",
       "glob@<14.0.6": "14.0.6",
       "minimatch@>=7.0.0 <11.0.10": "11.0.10",
-      "test-exclude@6.0.0": "8.0.0"
+      "test-exclude@6.0.0": "8.0.0",
+      "parse5@>=7.0.0 <8.1.1": "8.1.1"
     },
     "patchedDependencies": {
       "@jest/reporters@29.7.0": "patches/@jest__reporters@29.7.0.patch",

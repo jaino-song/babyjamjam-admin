@@ -122,13 +122,14 @@ it("grouped prepare and send forward only the frozen member fields", async () =>
     ];
     const prepare = await prepareLink(linkRequest("prepare", { employeeId: 31, caseIds, previewContent: "ignore" }), context);
     expect(prepare.status).toBe(201);
+    const requestId = "53b70f83-178e-4a8f-a0a3-e506dc131069";
     const send = await sendLink(linkRequest("send", {
-        employeeId: 31, members: members.map((member) => ({ ...member, phone: "ignore", employeeId: 32 })),
+        employeeId: 31, requestId, members: members.map((member) => ({ ...member, phone: "ignore", employeeId: 32 })),
     }), context);
     expect(send.status).toBe(201);
     expect(mockPost.mock.calls).toEqual([
         ["/admin/service-records/schedules/11/prepare-link", { employeeId: 31, caseIds }, auth],
-        ["/admin/service-records/schedules/11/send-link", { employeeId: 31, members }, auth],
+        ["/admin/service-records/schedules/11/send-link", { employeeId: 31, members, requestId }, auth],
     ]);
     expect((await sendLink(linkRequest("send", { employeeId: 31, members, caseId: firstCase }), context)).status).toBe(400);
     expect((await sendLink(linkRequest("send", { employeeId: 31, members }, false), context)).status).toBe(401);
