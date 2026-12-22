@@ -215,6 +215,34 @@ describe("ClientServiceRecordsTab", () => {
         expect(screen.queryByText("이아기", { exact: true })).not.toBeInTheDocument();
     });
 
+    it.each([
+        { rank: 2, babyCount: 2, babyName: " 이애기 ", title: "둘째(이애기) 기록" },
+        { rank: 2, babyCount: 2, babyName: null, title: "둘째 아기 기록" },
+        { rank: 1, babyCount: 1, babyName: "이애기", title: "신생아 기록" },
+    ])("renders $title in both recorded and unwritten session details", ({ rank, babyCount, babyName, title }) => {
+        const record = {
+            ...createCaseRecord("case-2", [createSession(1)]),
+            startDate: "2026-07-01", endDate: "2026-07-02", totalSessions: 2,
+            header: {
+                momName: null, momBirth: null, babyName, babyBirth: null,
+                deliveryType: null, babyWeight: null, createdAt: "2026-07-01", updatedAt: "2026-07-01",
+            },
+        };
+        const cases = [{
+            caseId: record.id, babyId: "baby-2", rank, babyCount,
+            babyName, legacyName: null, retired: false, status: "IN_PROGRESS",
+            assignees: [], totalSessions: 2, submittedSessions: 0,
+        }];
+        render(<ClientServiceRecordsTab data-component={TEST_COMPONENT} clientId={42}
+            selectedCaseId={record.id} overview={{ cases, assignments: [], record }} isLoading={false} isError={false} />);
+
+        expect(screen.getByText(title)).toBeVisible();
+        fireEvent.click(screen.getByRole("button", { name: /2회차/ }));
+        const sectionTitles = screen.getAllByText(title);
+        expect(sectionTitles).toHaveLength(2);
+        sectionTitles.forEach((sectionTitle) => expect(sectionTitle).toBeVisible());
+    });
+
     describe("sibling case actions", () => {
         const clientId = 100;
         const secondCaseId = "case-second";

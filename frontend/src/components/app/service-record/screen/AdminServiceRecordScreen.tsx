@@ -75,6 +75,8 @@ export function AdminServiceRecordScreen({
 }: AdminServiceRecordScreenProps) {
     const child = (suffix: string) => `${root}_${suffix}`;
     const currentDayPage = DAY_PAGES[pageIdx] ?? DAY_PAGES[0];
+    const dayTitle = dayPageTitle(currentDayPage, babyLabel);
+    const dayCaseLabel = !currentDayPage.confirmation && dayTitle === currentDayPage.title ? babyLabel : null;
     const { plannedDateVectorProvided, plannedDateVectorValid } = resolvePlannedDates({
         context, day, adminMode: ADMIN_MODE, draft, defaultDate,
     });
@@ -87,7 +89,7 @@ export function AdminServiceRecordScreen({
         <>
             {screen === "service" && <>2단계 · <b>서비스 기본정보</b></>}
             {screen === "overview" && <>3단계 · <b>일자별 기록</b></>}
-            {screen === "day" && <><b>{day}회차</b> · {dayPageTitle(currentDayPage, babyLabel)} ({pageIdx + 1}/{DAY_PAGES.length})</>}
+            {screen === "day" && <><b>{dayCaseLabel ? `${dayCaseLabel} ` : ""}{day}회차</b> · {dayTitle} ({pageIdx + 1}/{DAY_PAGES.length})</>}
         </>
     );
 
