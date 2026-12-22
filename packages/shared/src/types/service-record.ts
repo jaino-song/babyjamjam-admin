@@ -602,6 +602,7 @@ export interface AdminServiceRecordCaseSummary {
     babyId: string | null;
     rank: number | null;
     babyCount: number | null;
+    babyName?: string | null;
     legacyName: string | null;
     retired: boolean;
     status: string;

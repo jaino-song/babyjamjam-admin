@@ -191,6 +191,7 @@ export class SbClientRepository implements IClientRepository {
                 select: {
                     id: true, branchId: true, name: true, duration: true, startDate: true, endDate: true,
                     serviceStatus: true, allowSaturdayService: true, allowSundayService: true, allowHolidayService: true,
+                    fetalConfirmation: true,
                 },
             });
             if (clients.length === 0) break;
@@ -252,10 +253,13 @@ export class SbClientRepository implements IClientRepository {
             for (const record of records) {
                 const client = record.clientId === null ? undefined : clientsById.get(record.clientId);
                 if (!client) continue;
+                const { fetalConfirmation, ...sourceClient } = client;
                 const caseAssignments = recordAssignments.filter(({ serviceRecordCaseId }) => serviceRecordCaseId === record.id);
                 if (caseAssignments.length === 0) continue;
                 const familyBabies = babies.filter(({ clientId }) => clientId === client.id);
                 const rank = familyBabies.findIndex((baby) => baby.id === record.babyId) + 1;
+                const babyName = fetalConfirmation === "CONFIRMED" && familyBabies.length > 1 && rank > 0
+                    ? record.babyName?.trim() : null;
                 const sourceDays = daysByCase.get(record.id) ?? [];
                 const ownedScheduleIds = new Set(caseAssignments.map(({ scheduleId }) => scheduleId));
                 const singleton = records.filter(({ clientId }) => clientId === client.id).length === 1 && familyBabies.length <= 1;
@@ -270,12 +274,13 @@ export class SbClientRepository implements IClientRepository {
                 candidates.push({
                     rank: rank || null,
                     babyCount: familyBabies.length || null,
+                    ...(babyName ? { babyName } : {}),
                     legacyName: record.babyId === null ? record.babyName : null,
                     source: {
                         caseId: record.id, caseVersion: record.version, requiredSessionCount: record.requiredSessionCount,
                         startDate: alertDate(record.startDate), endDate: alertDate(record.endDate),
                         plannedSessions: alertProjectionJson(record.plannedSessions),
-                        client: { ...client, startDate: alertDate(client.startDate), endDate: alertDate(client.endDate) },
+                        client: { ...sourceClient, startDate: alertDate(client.startDate), endDate: alertDate(client.endDate) },
                         sessions: sourceDays.map((day) => ({
                             sessionIndex: day.caseSessionIndex ?? day.sessionIndex, serviceDate: alertDate(day.serviceDate) ?? "",
                             scheduleId: day.scheduleId, employeeId: day.employeeId,

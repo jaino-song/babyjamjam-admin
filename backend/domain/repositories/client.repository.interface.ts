@@ -299,6 +299,8 @@ export interface ClientWithInitialSchedule {
 export interface ServiceRecordAlertCandidate {
     rank?: number | null;
     babyCount?: number | null;
+    /** Saved name of this active case in a confirmed multiple birth, for internal display. */
+    babyName?: string | null;
     legacyName?: string | null;
     source: Pick<ServiceRecordEditSource,
         "caseId" | "caseVersion" | "requiredSessionCount" | "startDate" | "endDate"
