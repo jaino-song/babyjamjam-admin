@@ -414,6 +414,36 @@ describe("ClientFormDialog voucher price year changes", () => {
     }));
   });
 
+  it("saves only the address when the opening lookup resolves during the calendar refresh", async () => {
+    mockVoucherQuery2027 = pending;
+    const calendar = defaultCalendar();
+    let finishRefresh!: () => void;
+    const refreshForSave = jest.fn(calendar.refreshForSave).mockReturnValueOnce(new Promise((resolve) => {
+      finishRefresh = () => resolve({ ok: true, calendar: calendar.calendar, changed: false });
+    }));
+    mockCalendar.mockReturnValue({ ...calendar, refreshForSave });
+    const client = { ...noStoredPrices, startDate: "2027-01-04", endDate: "2027-01-15" };
+    const form = () => <ClientFormDialog open client={client} onClose={onClose} />;
+    const view = render(form());
+    await waitFor(() => expect(mockVoucherPriceLookup).toHaveBeenLastCalledWith("A가1형", 2027));
+    expectPriceValues(["", "", ""]);
+
+    fireEvent.change(screen.getByLabelText(/주소/), { target: { value: "인천시 서구" } });
+    expect(saveButton()).toBeEnabled();
+    fireEvent.click(saveButton());
+    expect(refreshForSave).toHaveBeenCalledTimes(1);
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+
+    mockVoucherQuery2027 = { data: prices2027, isLoading: false };
+    view.rerender(form());
+    await waitFor(() => expectPriceValues(["1,600,000", "1,100,000", "500,000"]));
+    await act(async () => { finishRefresh(); });
+
+    expect(mockUpdateClient.mock.calls).toEqual([[{
+      id: client.id, dto: { address: "인천시 서구" },
+    }]]);
+  });
+
   it("waits after a pricing edit, then saves without the 2026 prices after the lookup fails", async () => {
     const view = render(<ClientFormDialog open client={noStoredPrices} onClose={onClose} />);
     await waitFor(() => expectPriceValues(["1,500,000", "1,050,000", "450,000"]));

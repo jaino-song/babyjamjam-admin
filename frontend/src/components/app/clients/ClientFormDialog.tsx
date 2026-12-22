@@ -2264,11 +2264,13 @@ function ClientFormContent({
             || (wantsAllocation && !canEditAllocation)
             || !canWriteInSession(session)) return;
         if (pendingTermination) return;
+        // The opening price lookup can fill the form while the calendar refresh waits.
+        const baseline = getEffectiveBaseline();
         clearFormError();
         setEndDateServerError(null);
 
         if (client && isRequestingTermination) {
-            if (allocationWasEdited || legacyRecordBinding || optsOut || hasOtherClientTerminationEdits(getEffectiveBaseline(), pricedFormData)) {
+            if (allocationWasEdited || legacyRecordBinding || optsOut || hasOtherClientTerminationEdits(baseline, pricedFormData)) {
                 setMixedTerminationDraft(submittedDraftSignature);
                 focusField("serviceStatus");
                 return;
@@ -2398,7 +2400,6 @@ function ClientFormContent({
             // say, an address.
             const writesServicePeriod = !(isEditMode && client)
                 || hasServicePeriodChange(formDataBaselineRef.current, formData);
-            const baseline = getEffectiveBaseline();
             const allocationVersion = allocationSnapshot?.allocationVersion;
             const needsEndDatePreview = isEditMode && client
                 && isEndDateOnlyChange(baseline, formData) && !(allocation && allocationVersion);
