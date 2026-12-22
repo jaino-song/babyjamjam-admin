@@ -796,7 +796,8 @@ function ClientFormContent({
     // The prices the form filled in from its price table before anything was touched. Not part of the
     // baseline: that keeps the stored prices, so a price filled in after a touch is compared to them.
     const openingTablePricesRef = useRef<Pick<ClientFormData, "fullPrice" | "grant" | "actualPrice"> | null>(null);
-    const [initializedEditClientId, setInitializedEditClientId] = useState<number | null>(null);
+    const [initializedFormSession, setInitializedFormSession] = useState<ClientFormSession | null>(null);
+    const initializedEditClientId = initializedFormSession?.clientId ?? null;
     const [hasUserEditedSinceOpen, setHasUserEditedSinceOpen] = useState(false);
     const [internalActiveStep, setInternalActiveStep] = useState(0);
     const activeStep = controlledActiveStep ?? internalActiveStep;
@@ -1016,13 +1017,15 @@ function ClientFormContent({
 
     // Auto-fill prices when type and duration are selected (only if not manually edited)
     useEffect(() => {
+        if (!open || !initializedFormSession?.open || initializedFormSession !== formSessionRef.current) return;
+        let active = true;
         if (voucherPricesForSave) {
-            queueMicrotask(() => setFormData(prev => ({ ...prev, ...voucherPricesForSave })));
-            return;
-        }
-        if (isVoucherPriceBlockingSave) return;
-        if (!isCut && selectedPriceInfo && !pricesManuallyEdited) {
             queueMicrotask(() => {
+                if (active) setFormData(prev => ({ ...prev, ...voucherPricesForSave }));
+            });
+        } else if (!isVoucherPriceBlockingSave && !isCut && selectedPriceInfo && !pricesManuallyEdited) {
+            queueMicrotask(() => {
+                if (!active) return;
                 setFormData(prev => {
                     const next = prev.voucherClient
                         ? {
@@ -1053,7 +1056,8 @@ function ClientFormContent({
                 });
             });
         }
-    }, [isCut, isEditMode, isVoucherPriceBlockingSave, selectedPriceInfo, pricesManuallyEdited, voucherPricesForSave]);
+        return () => { active = false; };
+    }, [open, initializedFormSession, isCut, isEditMode, isVoucherPriceBlockingSave, selectedPriceInfo, pricesManuallyEdited, voucherPricesForSave]);
 
     // 종료일은 고객 정보로 저장되므로 지점 달력을 다 받은 뒤에만 자동 계산해요.
     const {
@@ -1248,11 +1252,12 @@ function ClientFormContent({
         const isAutomaticRegistration = sessionClientId === null && selectedBranchId === null;
         // Keep the cached identity across revalidation. Save still requires settled auth.
         const branchId = isAutomaticRegistration && user?.id ? userBranchId : selectedBranchId;
-        formSessionRef.current = {
+        const session: ClientFormSession = {
             open: true, clientId: sessionClientId, selectedBranchId, branchId,
             userId: isAutomaticRegistration || (branchId !== null && userBranchId === branchId) ? user?.id ?? null : null,
             branchChanged: false,
         };
+        formSessionRef.current = session;
         if (open) {
             autoEndDateOwnedRef.current = false;
             setCalendarRefreshFailed(false);
@@ -1340,6 +1345,7 @@ function ClientFormContent({
                 skipNextEndDateRecalculationRef.current = false;
             }
             queueMicrotask(() => {
+                if (!session.open || session !== formSessionRef.current) return;
                 formDataBaselineRef.current = nextFormData;
                 heldServicePeriodRef.current = client
                     ? holdServicePeriod(nextFormData.startDate ?? "", nextFormData.endDate ?? "", {
@@ -1353,7 +1359,7 @@ function ClientFormContent({
                 openingTablePricesRef.current = null;
                 setFormData(nextFormData);
                 setIsEndDateUnsupported(false);
-                setInitializedEditClientId(client?.id ?? null);
+                setInitializedFormSession(session);
                 setHasUserEditedSinceOpen(false);
                 setPricesManuallyEdited(nextPricesManuallyEdited);
                 setVoucherYear(client?.voucherIssuanceYear ?? null);

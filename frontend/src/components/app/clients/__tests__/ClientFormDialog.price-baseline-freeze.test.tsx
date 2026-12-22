@@ -274,6 +274,29 @@ describe("ClientFormDialog voucher price year changes", () => {
     priceInputs().forEach((input, index) => expect(input).toHaveValue(values[index]));
   }
 
+  it.each(["after closing", "without closing"])("fills cached prices for a second client %s and only saves the address", async (transition) => {
+    const firstClient = { ...noStoredPrices, startDate: savedVoucherClient.startDate, endDate: savedVoucherClient.endDate };
+    const secondClient = { ...firstClient, id: 78, name: "이산모", phone: "01012345679" };
+    const prices = ["1,500,000", "1,050,000", "450,000"];
+    const view = render(<ClientFormDialog open client={firstClient} onClose={onClose} />);
+    await waitFor(() => expectPriceValues(prices));
+
+    if (transition === "after closing") {
+      view.rerender(<ClientFormDialog open={false} onClose={onClose} />);
+    }
+    view.rerender(<ClientFormDialog open client={secondClient} onClose={onClose} />);
+    await waitFor(() => expect(screen.getByLabelText(/이름/)).toHaveValue(secondClient.name));
+    await waitFor(() => expectPriceValues(prices));
+
+    fireEvent.change(screen.getByLabelText(/주소/), { target: { value: "인천시 서구" } });
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledWith({
+      id: secondClient.id,
+      dto: { address: "인천시 서구" },
+    }));
+  });
+
   async function moveStartDateTo2027() {
     fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2027-01-04" } });
     expect(mockVoucherPriceLookup).toHaveBeenLastCalledWith("A가1형", 2027);

@@ -243,14 +243,14 @@ export default function ContractCreationPage() {
     employeeId, employeeName, employeePhone,
     showEmployee2, employee2Id, employee2Name, employee2Phone,
     voucherType, voucherDuration, voucherYear,
-    fullPrice, grant, actualPrice,
+    fullPrice, grant, actualPrice, pricesManuallyEdited,
     startDate, endDate, paymentDate, historicalPaymentDate, isContractReissue,
     preservePrefilledPrices,
     setClientId, setIsManualEntry, setName, setPhone, setBirthday, setAddress, setDueDate, setArea,
     setIsEmployeeManualEntry, setEmployeeSelection,
     setShowEmployee2, setIsEmployee2ManualEntry, setEmployee2Selection,
     setVoucherType, setVoucherDuration, setVoucherYear,
-    setFullPrice, setGrant, setActualPrice,
+    setFullPrice, setGrant, setActualPrice, setPricesManuallyEdited,
     setStartDate, setEndDate, setPaymentDate,
     resetAll,
     setPreservePrefilledPrices,
@@ -328,7 +328,6 @@ export default function ContractCreationPage() {
 
   const [activeStep, setActiveStep] = useState(0);
   const [clientSelectionCount, setClientSelectionCount] = useState(0);
-  const [pricesManuallyEdited, setPricesManuallyEdited] = useState(false);
   const autoFilledPriceFieldsRef = useRef(new Set<"fullPrice" | "grant" | "actualPrice">());
   const canAutoFillPrices = !pricesManuallyEdited && !preservePrefilledPrices;
   const isPriceLookupPending = isPriceLoading || isPricePending;
@@ -590,6 +589,7 @@ export default function ContractCreationPage() {
     grant,
     preservePrefilledPrices,
     setPreservePrefilledPrices,
+    setPricesManuallyEdited,
   ]);
 
   useEffect(() => {
@@ -620,6 +620,7 @@ export default function ContractCreationPage() {
     allVoucherPrices,
     fullPrice,
     grant,
+    setPricesManuallyEdited,
     setVoucherDuration,
     setVoucherType,
     hasSelectableVoucherType,
@@ -945,6 +946,7 @@ export default function ContractCreationPage() {
   };
 
   const handlePriceChange = (field: "fullPrice" | "grant" | "actualPrice", value: string) => {
+    if (isAutoFillPending) return;
     autoFilledPriceFieldsRef.current.clear();
     setPricesManuallyEdited(true);
     if (field === "fullPrice") setFullPrice(value);
@@ -2158,10 +2160,11 @@ export default function ContractCreationPage() {
                         <input
                           data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_full-price-input"
                           className={styles.formInput}
-                          value={formatPrice(fullPrice)}
+                          value={isAutoFillPending ? "" : formatPrice(fullPrice)}
+                          disabled={isAutoFillPending}
                           onChange={(e) => handlePriceChange("fullPrice", parsePrice(e.target.value))}
                           inputMode="numeric"
-                          placeholder={registeredPlaceholder("fullPrice", "0", formatPrice)}
+                          placeholder={isAutoFillPending ? undefined : registeredPlaceholder("fullPrice", "0", formatPrice)}
                           aria-describedby={getLabelMessage("fullPrice")?.id}
                         />
                         <span>원</span>
@@ -2177,10 +2180,11 @@ export default function ContractCreationPage() {
                         <input
                           data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_grant-input"
                           className={styles.formInput}
-                          value={formatPrice(grant)}
+                          value={isAutoFillPending ? "" : formatPrice(grant)}
+                          disabled={isAutoFillPending}
                           onChange={(e) => handlePriceChange("grant", parsePrice(e.target.value))}
                           inputMode="numeric"
-                          placeholder={registeredPlaceholder("grant", "0", formatPrice)}
+                          placeholder={isAutoFillPending ? undefined : registeredPlaceholder("grant", "0", formatPrice)}
                           aria-describedby={getLabelMessage("grant")?.id}
                         />
                         <span>원</span>
@@ -2196,10 +2200,11 @@ export default function ContractCreationPage() {
                         <input
                           data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_actual-price-input"
                           className={styles.formInput}
-                          value={formatPrice(actualPrice)}
+                          value={isAutoFillPending ? "" : formatPrice(actualPrice)}
+                          disabled={isAutoFillPending}
                           onChange={(e) => handlePriceChange("actualPrice", parsePrice(e.target.value))}
                           inputMode="numeric"
-                          placeholder={registeredPlaceholder("actualPrice", "0", formatPrice)}
+                          placeholder={isAutoFillPending ? undefined : registeredPlaceholder("actualPrice", "0", formatPrice)}
                           aria-describedby={getLabelMessage("actualPrice")?.id}
                         />
                         <span>원</span>

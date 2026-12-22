@@ -318,6 +318,35 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             return () => view.rerender(<ClientFormDialog {...props} client={client} />);
         }
 
+        it.each(["after closing", "without closing"])("fills cached prices for a second client %s and only saves the address", async (transition) => {
+            const firstClient = storedClient({
+                voucherClient: true, type, duration: 5, startDate: "2026-12-28", endDate: "2027-01-05",
+                fullPrice: null, grant: null, actualPrice: null,
+            });
+            const secondClient = { ...firstClient, id: 78, name: "이산모", phone: "01012345679" };
+            const expectPrices = () => {
+                expect(input("fullPrice")).toHaveValue("100,000");
+                expect(input("grant")).toHaveValue("50,000");
+                expect(input("actualPrice")).toHaveValue("50,000");
+            };
+            const view = render(<ClientFormDialog {...props} client={firstClient} />);
+            await waitFor(expectPrices);
+
+            if (transition === "after closing") {
+                view.rerender(<ClientFormDialog {...props} open={false} />);
+            }
+            view.rerender(<ClientFormDialog {...props} client={secondClient} />);
+            await waitFor(() => expect(input("name")).toHaveValue(secondClient.name));
+            await waitFor(expectPrices);
+
+            change("address", "인천시 연수구");
+            save();
+            await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledWith({
+                id: secondClient.id,
+                dto: { address: "인천시 연수구" },
+            }));
+        });
+
         it("saves only the address when opening prices arrive during the calendar refresh", async () => {
             const calendar = deferCalendarRefresh();
             decemberLookup = { isLoading: true };

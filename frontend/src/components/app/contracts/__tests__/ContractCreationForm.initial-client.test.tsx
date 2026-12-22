@@ -790,6 +790,12 @@ describe("ContractCreationForm voucher year", () => {
     fireEvent.change(screen.getByLabelText("계약 시작일"), { target: { value: date } });
   }
 
+  function amountInputs() {
+    const fields = document.querySelector('[data-component="desktop_contracts_creation_price-fields"]');
+    if (!fields) throw new Error("Missing voucher price fields");
+    return Array.from(fields.querySelectorAll("input"));
+  }
+
   function renderVoucherForm(step: number) {
     const queryClient = new QueryClient();
     const form = (activeStep: number) => (
@@ -881,16 +887,74 @@ describe("ContractCreationForm voucher year", () => {
     },
   );
 
-  it("ignores late rows after staff edit an amount while re-pricing", () => {
+  it("locks and blanks voucher amounts while re-pricing, then submits the new year's amounts", async () => {
     nextYearPrices = { isLoading: true };
     const showStep = renderPricingForm();
     editStartDate("2027-01-04");
+    const submit = screen.getByTestId("contract-creation-submit");
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    expect(mockEnqueueDocumentCreation).not.toHaveBeenCalled();
+
     showStep(2);
-    fireEvent.change(screen.getByDisplayValue("1,000,000"), { target: { value: "999000" } });
+    expect(amountInputs()).toHaveLength(3);
+    for (const input of amountInputs()) {
+      expect(input).toBeDisabled();
+      expect(input).toHaveValue("");
+      expect(input).not.toHaveAttribute("placeholder");
+    }
+
     nextYearPrices = { data: [{ duration: "15", ...nextAmounts }], isLoading: false };
+    showStep(2);
+    amountInputs().forEach((input, index) => {
+      expect(input).toBeEnabled();
+      expect(input).toHaveValue(Object.values(nextAmounts)[index]);
+    });
     showStep(3);
-    expect(useFormStore.getState()).toMatchObject({ ...previousAmounts, fullPrice: "999000" });
-    expect(screen.getByTestId("contract-creation-submit")).toBeEnabled();
+    fireEvent.click(screen.getByTestId("contract-creation-submit"));
+    await waitFor(() => expect(mockEnqueueDocumentCreation).toHaveBeenCalledWith(expect.objectContaining({
+      contractData: expect.objectContaining({ startDate: "2027-01-04", ...nextAmounts }),
+    })));
+  });
+
+  it("allows an amount to be entered after a failed re-price without keeping old amounts", () => {
+    nextYearPrices = { isLoading: true };
+    const showStep = renderPricingForm();
+    editStartDate("2027-01-04");
+    nextYearPrices = { isLoading: false, isError: true };
+    showStep(2);
+    expect(amountInputs()).toHaveLength(3);
+    for (const input of amountInputs()) {
+      expect(input).toBeEnabled();
+      expect(input).toHaveValue("");
+    }
+    fireEvent.change(amountInputs()[0], { target: { value: "999000" } });
+    expect(useFormStore.getState()).toMatchObject({ fullPrice: "999000", grant: "", actualPrice: "" });
+    showStep(3);
+    expect(screen.getByTestId("contract-creation-submit")).toBeDisabled();
+    expect(mockEnqueueDocumentCreation).not.toHaveBeenCalled();
+  });
+
+  it("submits hand-entered voucher amounts while the new year's rows are pending", async () => {
+    nextYearPrices = { isLoading: true };
+    const showStep = renderPricingForm(2);
+    fireEvent.change(amountInputs()[0], { target: { value: "999000" } });
+    fireEvent.change(amountInputs()[0], { target: { value: previousAmounts.fullPrice } });
+    showStep(3);
+    editStartDate("2027-01-04");
+    showStep(2);
+    expect(amountInputs()).toHaveLength(3);
+    amountInputs().forEach((input, index) => {
+      expect(input).toBeEnabled();
+      expect(input).toHaveValue(Object.values(previousRowAmounts)[index]);
+    });
+    showStep(3);
+    const submit = screen.getByTestId("contract-creation-submit");
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(mockEnqueueDocumentCreation).toHaveBeenCalledWith(expect.objectContaining({
+      contractData: expect.objectContaining({ ...previousAmounts, startDate: "2027-01-04" }),
+    })));
   });
 
   it("cancels pending re-pricing when the start date returns to the original year", () => {
