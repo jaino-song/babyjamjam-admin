@@ -183,12 +183,11 @@ const CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE =
 const PANEL_STEP_CONTENT_CLASS_NAME =
     "grid w-full grid-cols-1 gap-[calc(16px*var(--glint-ui-scale,1))] pb-[calc(24px*var(--glint-ui-scale,1))] md:grid-cols-2";
 const PANEL_FULL_FIELD_CLASS_NAME = "md:col-span-2";
+const VOUCHER_PRICE_FIELDS = ["fullPrice", "grant", "actualPrice"] as const;
 // Fields that are the price fields or that the price table is looked up by (the voucher year
 // defaults from the service start date, or the end date when there is no valid start date).
 const PRICE_BASELINE_FREEZING_FIELDS: ReadonlySet<keyof CreateClientDto> = new Set<keyof CreateClientDto>([
-    "fullPrice",
-    "grant",
-    "actualPrice",
+    ...VOUCHER_PRICE_FIELDS,
     "duration",
     "type",
     "voucherClient",
@@ -789,10 +788,10 @@ function ClientFormContent({
         branchChanged: false,
     });
     const formDataBaselineRef = useRef<ClientFormData>(formData);
-    // Turns on the first time staff touch a price field or anything the price table is looked up by,
-    // and stays on until the dialog reopens. While it is off, a price-table fill is still the form
-    // catching up with its own table on open; once on, the price baseline stays what was stored.
-    const priceBaselineFrozenRef = useRef(false);
+    // Freezes the first time staff touch a price field or anything the price table is looked up by,
+    // and stays frozen until the dialog reopens. Before a touch, a price-table fill is still the form
+    // catching up with its own table on open; once frozen, the price baseline stays what was stored.
+    const priceBaselineTouchRef = useRef<"opening" | "dates" | "pricing">("opening");
     // The prices the form filled in from its price table before anything was touched. Not part of the
     // baseline: that keeps the stored prices, so a price filled in after a touch is compared to them.
     const openingTablePricesRef = useRef<Pick<ClientFormData, "fullPrice" | "grant" | "actualPrice"> | null>(null);
@@ -892,15 +891,41 @@ function ClientFormContent({
         isLoading: isAvailableClientAreasLoading,
     } = useAvailableClientAreas();
     const [voucherYear, setVoucherYear] = useState<number | null>(null);
-    const resolvedVoucherYear = voucherYear ?? resolveVoucherLookupYear({
+    const voucherYearOptionsForDates = { availableYears: voucherYears, currentYear: new Date().getFullYear() };
+    const voucherYearFromDates = resolveVoucherLookupYear({
+        ...voucherYearOptionsForDates,
         startDate: isCut ? normalizeDateForDisplayState(client.startDate) : formData.startDate,
         endDate: isCut ? normalizeDateForDisplayState(client.endDate) : formData.endDate,
-        availableYears: voucherYears,
     });
+    const openingFormData = formDataBaselineRef.current;
+    const canRepriceStoredVoucherPrices = Boolean(
+        open && isEditMode && !isCut && initializedEditClientId === client.id
+        && initializedFormSession?.open && initializedFormSession === formSessionRef.current
+        && priceBaselineTouchRef.current !== "pricing"
+        && openingFormData.voucherClient && openingFormData.type && openingFormData.duration
+        && VOUCHER_PRICE_FIELDS.every((field) => openingFormData[field]?.trim()),
+    );
+    const openingVoucherYear = canRepriceStoredVoucherPrices ? resolveVoucherLookupYear({
+        ...voucherYearOptionsForDates,
+        startDate: openingFormData.startDate,
+        endDate: openingFormData.endDate,
+    }) : null;
+    const needsOpeningVoucherPrices = openingVoucherYear !== null && openingVoucherYear !== voucherYearFromDates;
+    const resolvedVoucherYear = needsOpeningVoucherPrices ? voucherYearFromDates : voucherYear ?? voucherYearFromDates;
+    const {
+        data: openingVoucherPriceInfos,
+        isLoading: isOpeningPriceLoading,
+        isPaused: isOpeningPricePaused = false,
+        isError: isOpeningPriceError = false,
+    } = useVoucherPriceInfos(needsOpeningVoucherPrices ? openingFormData.type || "" : "", openingVoucherYear ?? undefined);
 
     // Fetch voucher price info based on selected type and year
-    const { data: voucherPriceInfos, isLoading: isPriceLoading, isPaused: isPricePaused = false } =
-        useVoucherPriceInfos(formData.type || "", resolvedVoucherYear);
+    const {
+        data: voucherPriceInfos,
+        isLoading: isPriceLoading,
+        isPaused: isPricePaused = false,
+        isError: isPriceError = false,
+    } = useVoucherPriceInfos(formData.type || "", resolvedVoucherYear);
     const {
         data: outOfPocketPriceInfos,
         isLoading: isOutOfPocketPriceLoading,
@@ -988,25 +1013,43 @@ function ClientFormContent({
     const selectedPriceInfo = formData.voucherClient
         ? voucherPriceRow
         : findOutOfPocketPriceInfo(outOfPocketPriceInfos, formData.duration);
+    const openingVoucherPriceRow = needsOpeningVoucherPrices && !isOpeningPriceError
+        ? openingVoucherPriceInfos?.find((info) => Number(info.duration) === openingFormData.duration)
+        : undefined;
+    const storedPricesMatchOpeningTable = Boolean(openingVoucherPriceRow && VOUCHER_PRICE_FIELDS.every((field) => {
+        const tablePrice = parsePrice(openingVoucherPriceRow[field]).trim();
+        const storedPrice = parsePrice(openingFormData[field]).trim();
+        const amount = Number(storedPrice);
+        return tablePrice !== "" && storedPrice !== "" && Number.isFinite(amount) && Number(tablePrice) === amount;
+    }));
+    const isOpeningPricePending = needsOpeningVoucherPrices
+        && (isOpeningPriceLoading || (isOpeningPricePaused && openingVoucherPriceInfos === undefined));
+    const canUseNewYearPrices = storedPricesMatchOpeningTable && !isPriceError && voucherPriceRow !== undefined
+        && VOUCHER_PRICE_FIELDS.every((field) => parsePrice(voucherPriceRow[field]).trim() !== "");
     const usesVoucherTablePrices = Boolean(!isCut && formData.voucherClient && formData.type
-        && formData.duration && !pricesManuallyEdited && (!isEditMode || priceBaselineFrozenRef.current));
+        && formData.duration && !pricesManuallyEdited && (!isEditMode || priceBaselineTouchRef.current !== "opening"));
     const isVoucherPricePending = isPriceLoading || (isPricePaused && voucherPriceInfos === undefined);
-    const isVoucherPriceBlockingSave = usesVoucherTablePrices && isVoucherPricePending;
+    const isVoucherPriceBlockingSave = isOpeningPricePending
+        || ((usesVoucherTablePrices || storedPricesMatchOpeningTable) && isVoucherPricePending);
     const arePriceInputsLocked = formData.voucherClient
         ? isVoucherPriceBlockingSave || !formData.type || !formData.duration || isPriceLoading
         : !formData.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
 
     const voucherPricesForSave = useMemo(() => {
-        if (!usesVoucherTablePrices || isVoucherPricePending) return null;
+        if ((!usesVoucherTablePrices && !canUseNewYearPrices) || isVoucherPriceBlockingSave) return null;
         return {
             fullPrice: parsePrice(voucherPriceRow?.fullPrice),
             grant: parsePrice(voucherPriceRow?.grant),
             actualPrice: parsePrice(voucherPriceRow?.actualPrice),
         };
-    }, [isVoucherPricePending, usesVoucherTablePrices, voucherPriceRow]);
+    }, [canUseNewYearPrices, isVoucherPriceBlockingSave, usesVoucherTablePrices, voucherPriceRow]);
+    const repricedVoucherPrices = canUseNewYearPrices ? voucherPricesForSave : null;
     const pricedFormData = voucherPricesForSave ? { ...formData, ...voucherPricesForSave } : formData;
-    const voucherPriceSaveKey = usesVoucherTablePrices
-        ? JSON.stringify([resolvedVoucherYear, formData.type, formData.duration, voucherPricesForSave])
+    const voucherPriceSaveKey = usesVoucherTablePrices || canRepriceStoredVoucherPrices
+        ? JSON.stringify([
+            resolvedVoucherYear, formData.type, formData.duration, voucherPricesForSave,
+            ...(canRepriceStoredVoucherPrices ? [openingVoucherYear, voucherYearFromDates, isVoucherPriceBlockingSave] : []),
+        ])
         : null;
     // The calendar check and start-date confirmation can outlive the lookup used to build the payload.
     const voucherPriceSaveKeyRef = useRef(voucherPriceSaveKey);
@@ -1019,7 +1062,8 @@ function ClientFormContent({
     useEffect(() => {
         if (!open || !initializedFormSession?.open || initializedFormSession !== formSessionRef.current) return;
         let active = true;
-        if (voucherPricesForSave) {
+        // Date-driven repricing keeps the stored draft amounts available if the date moves back.
+        if (usesVoucherTablePrices && voucherPricesForSave) {
             queueMicrotask(() => {
                 if (active) setFormData(prev => ({ ...prev, ...voucherPricesForSave }));
             });
@@ -1045,7 +1089,7 @@ function ClientFormContent({
                     // Remember it apart from the baseline, which keeps the STORED prices, so a save before
                     // any touch does not send it, and a save after a touch compares to what was stored.
                     // A driver that merely matches its opening value again does not prove nothing was touched.
-                    if (isEditMode && !priceBaselineFrozenRef.current) {
+                    if (isEditMode && priceBaselineTouchRef.current === "opening") {
                         openingTablePricesRef.current = {
                             fullPrice: next.fullPrice,
                             grant: next.grant,
@@ -1057,7 +1101,7 @@ function ClientFormContent({
             });
         }
         return () => { active = false; };
-    }, [open, initializedFormSession, isCut, isEditMode, isVoucherPriceBlockingSave, selectedPriceInfo, pricesManuallyEdited, voucherPricesForSave]);
+    }, [open, initializedFormSession, isCut, isEditMode, isVoucherPriceBlockingSave, selectedPriceInfo, pricesManuallyEdited, usesVoucherTablePrices, voucherPricesForSave]);
 
     // 종료일은 고객 정보로 저장되므로 지점 달력을 다 받은 뒤에만 자동 계산해요.
     const {
@@ -1179,7 +1223,7 @@ function ClientFormContent({
     const handleVoucherYearChange = (newYear: string) => {
         if (isCut) return;
         setHasUserEditedSinceOpen(true);
-        priceBaselineFrozenRef.current = true;
+        priceBaselineTouchRef.current = "pricing";
         const parsedYear = Number(newYear);
         setVoucherYear(Number.isNaN(parsedYear) ? null : parsedYear);
         clearServerField("voucherIssuanceYear");
@@ -1200,7 +1244,7 @@ function ClientFormContent({
     const handleTypeChange = (newType: string) => {
         if (isCut) return;
         setHasUserEditedSinceOpen(true);
-        priceBaselineFrozenRef.current = true;
+        priceBaselineTouchRef.current = "pricing";
         clearServerField("type");
         clearServerField("fetalType");
         clearServerField("babyCount");
@@ -1220,7 +1264,7 @@ function ClientFormContent({
     const handleVoucherClientChange = (voucherClient: boolean) => {
         if (isCut) return;
         setHasUserEditedSinceOpen(true);
-        priceBaselineFrozenRef.current = true;
+        priceBaselineTouchRef.current = "pricing";
         setPricesManuallyEdited(false);
         clearServerField("type");
         setFormData(prev => ({
@@ -1355,7 +1399,7 @@ function ClientFormContent({
                     })
                     : null;
                 autoDayCountRef.current = null;
-                priceBaselineFrozenRef.current = false;
+                priceBaselineTouchRef.current = "opening";
                 openingTablePricesRef.current = null;
                 setFormData(nextFormData);
                 setIsEndDateUnsupported(false);
@@ -1449,7 +1493,7 @@ function ClientFormContent({
     // touched, the prices the form filled in from its table on open are not an edit; once touched, prices
     // are compared against what was stored.
     const getEffectiveBaseline = useCallback((): ClientFormData => (
-        openingTablePricesRef.current && !priceBaselineFrozenRef.current
+        openingTablePricesRef.current && priceBaselineTouchRef.current === "opening"
             ? { ...formDataBaselineRef.current, ...openingTablePricesRef.current }
             : formDataBaselineRef.current
     ), []);
@@ -1476,7 +1520,10 @@ function ClientFormContent({
 
     const handleChange = (field: keyof CreateClientDto, value: unknown) => {
         setHasUserEditedSinceOpen(true);
-        if (PRICE_BASELINE_FREEZING_FIELDS.has(field)) priceBaselineFrozenRef.current = true;
+        if (PRICE_BASELINE_FREEZING_FIELDS.has(field)) {
+            if (field !== "startDate" && field !== "endDate") priceBaselineTouchRef.current = "pricing";
+            else if (priceBaselineTouchRef.current === "opening") priceBaselineTouchRef.current = "dates";
+        }
         setFormData(prev => ({ ...prev, [field]: value }));
         if (isClientFormField(field)) {
             clearServerField(field);
@@ -2064,6 +2111,7 @@ function ClientFormContent({
     // Handle manual price changes
     const handlePriceChange = (field: "fullPrice" | "grant" | "actualPrice", value: string) => {
         if (isCut) return;
+        if (repricedVoucherPrices) setFormData(prev => ({ ...prev, ...repricedVoucherPrices }));
         setPricesManuallyEdited(true);
         handleChange(field, value);
     };
@@ -2551,6 +2599,8 @@ function ClientFormContent({
                         ...(legacyRecordBinding ? { legacyRecordBinding } : {}),
                     } : undefined,
                 });
+                // Send the new year's three amounts together, even when an individual amount matches.
+                if (repricedVoucherPrices) Object.assign(updateDto, repricedVoucherPrices);
                 if (endDateChange) updateDto.endDateChange = endDateChange;
                 if (isCut || endDateChange?.kind === "TRIM") {
                     delete updateDto.fullPrice;
