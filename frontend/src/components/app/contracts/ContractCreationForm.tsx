@@ -1431,6 +1431,7 @@ export const ContractCreationForm = ({
           throw new AuthoredSubmissionError("전자문서 작업을 완료하지 못했어요. 처리중 목록에서 확인해 주세요.");
         }
         creationRequestRef.current = null;
+        handleVoucherTypeChange("");
         toast({ description: supersedeDocumentId ? "계약서 재발행을 시작했어요" : "전자문서 생성을 시작했어요" });
         if (onSuccess) onSuccess();
         else onClose?.();
