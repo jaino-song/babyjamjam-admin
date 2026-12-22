@@ -1075,6 +1075,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const termination = isVerifiedScreen ? ctx?.termination : undefined;
     const babyLabel = screen === "day" ? verifiedServiceRecordBabyLabel(ctx) : null;
     const dayRecordLabel = babyLabel ? `${babyLabel} ${day}회차 기록` : `${day}회차 기록`;
+    const deleteQuestion = `${dayRecordLabel}을 삭제할까요?`;
 
     return (
         <>
@@ -1164,8 +1165,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                         data-component="mobile_service-record_wizard_delete-modal"
                         open={deleteModalOpen}
                         onOpenChange={(open) => { if (!busy) setDeleteModalOpen(open); }}
-                        title={`${dayRecordLabel}을 삭제할까요?`}
-                        description={`기록과 고객 서명이 모두 삭제됩니다. ${day}회차 기록을 삭제할까요?`}
+                        title={deleteQuestion}
+                        description={`기록과 고객 서명이 모두 삭제됩니다. ${deleteQuestion}`}
                         isDescriptionVisuallyHidden={false}
                         cancelLabel="취소"
                         approvalLabel="삭제"

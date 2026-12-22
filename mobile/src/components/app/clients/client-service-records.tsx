@@ -558,6 +558,10 @@ function LinkCard({
         if (attempted) setResendModalOpen(false);
     };
 
+    const resendQuestion = babyLabel && !readOnly
+        ? `${babyLabel} 제공기록지 메시지를 재전송하시겠습니까?`
+        : "제공기록지 메시지를 재전송하시겠습니까?";
+
     return (
         <InfoCard data-component={dataComponent} title={babyLabel && !readOnly ? `${babyLabel} 제공기록지 작성 링크` : "제공기록지 작성 링크"} delay={delay}>
             {showStatus ? (
@@ -679,11 +683,10 @@ function LinkCard({
                     }
                 }}
                 data-component={`${dataComponent}_resend-approval`}
-                title={babyLabel && !readOnly ? `${babyLabel} 제공기록지 메시지를 재전송하시겠습니까?` : "제공기록지 메시지를 재전송하시겠습니까?"}
+                title={resendQuestion}
                 description={isLinkSending
                     ? "발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요."
-                    : babyLabel && !readOnly ? "기존 링크가 그대로 포함된 메시지를 다시 전송합니다."
-                        : "기존 링크가 그대로 포함된 메시지를 다시 전송합니다. 제공기록지 메시지를 재전송하시겠습니까?"}
+                    : `기존 링크가 그대로 포함된 메시지를 다시 전송합니다. ${resendQuestion}`}
                 isDescriptionVisuallyHidden={false}
                 approvalLabel="메시지 재전송"
                 pendingLabel="메시지 재전송 중"

@@ -31,12 +31,6 @@ const caseIds = [
     "10000000-0000-4000-8000-000000000002",
 ];
 const employee = { id: 31, name: "테스트 관리사", phone: "01011112222" };
-const cases: AdminServiceRecordCaseSummary[] = caseIds.map((caseId, index) => ({
-    caseId, babyId: `20000000-0000-4000-8000-00000000000${index + 1}`, rank: index + 1, babyCount: 2,
-    legacyName: null, retired: false, status: "IN_PROGRESS", assignees: [employee],
-    totalSessions: 5, submittedSessions: 0,
-    linkAssignments: [{ scheduleId: 11, employeeId: 31, assignmentVersion: index === 0 ? 3 : 7 }],
-}));
 const dates = { startDate: "2026-12-01", endDate: "2026-12-07" };
 const assignment = {
     scheduleId: 11, ...dates, replaced: false, employee, link: { status: "sent", sentCount: 1, scheduledFor: null, lastSentAt: null, token: null },
@@ -45,12 +39,28 @@ const assignment = {
 const secondRecord = {
     id: caseIds[1], status: "IN_PROGRESS", ...dates, totalSessions: 5, sessions: [], header: null, signatureDocs: [],
 } as unknown as ServiceRecordCase;
-const summary: ServiceRecordOverview = { record: null, assignments: [], legacyLinkAssignment: null, cases };
-const second: ServiceRecordOverview = { ...summary, record: secondRecord, assignments: [assignment] };
 const client = { id: 20, name: "테스트 산모", serviceStatus: "active" } as Client;
 
-it("resetting the selected second case does not reset the first", async () => {
+beforeEach(() => jest.clearAllMocks());
+
+it.each([
+    { pickerLabel: "둘째", babyName: null, dialogLabel: "둘째 아기" },
+    { pickerLabel: "둘째(이애기)", babyName: "  이애기  ", dialogLabel: "둘째(이애기)" },
+])("resetting $pickerLabel describes and resets only the selected case", async ({ pickerLabel, babyName, dialogLabel }) => {
     const url = "https://example.test/service-record/reset-second";
+    const cases: AdminServiceRecordCaseSummary[] = caseIds.map((caseId, index) => ({
+        caseId, babyId: `20000000-0000-4000-8000-00000000000${index + 1}`, rank: index + 1, babyCount: 2,
+        babyName: index === 0 ? "이아기" : babyName,
+        legacyName: null, retired: false, status: "IN_PROGRESS", assignees: [employee],
+        totalSessions: 5, submittedSessions: 0,
+        linkAssignments: [{ scheduleId: 11, employeeId: 31, assignmentVersion: index === 0 ? 3 : 7 }],
+    }));
+    const header = {
+        momName: null, momBirth: null, babyName, babyBirth: null, deliveryType: null, babyWeight: null,
+        createdAt: dates.startDate, updatedAt: dates.startDate,
+    };
+    const summary: ServiceRecordOverview = { record: null, assignments: [], legacyLinkAssignment: null, cases };
+    const second: ServiceRecordOverview = { ...summary, record: { ...secondRecord, header }, assignments: [assignment] };
     jest.mocked(api.get).mockImplementation(async (path) => ({
         data: path.endsWith(`?caseId=${caseIds[1]}`) ? second : summary,
     }));
@@ -69,18 +79,29 @@ it("resetting the selected second case does not reset the first", async () => {
         </QueryClientProvider>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: /둘째 · 테스트 관리사/ }));
+    fireEvent.click(await screen.findByRole("button", { name: `${pickerLabel} · 테스트 관리사 · 0/5회차` }));
     const reset = await screen.findByRole("button", { name: "제공기록지 링크 재설정" });
     fireEvent.click(reset);
-    const modal = await screen.findByRole("dialog", { name: /재설정하시겠습니까/ });
-    const copy = "기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. 제공기록지 링크를 재설정하시겠습니까?";
+    const question = `${dialogLabel} 제공기록지 링크를 재설정하시겠습니까?`;
+    const modal = await screen.findByRole("dialog", { name: question });
+    const copy = `기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. ${question}`;
     expect(modal).toHaveAccessibleDescription(copy);
     expect(within(modal).getByText(copy)).toHaveClass("text-balance");
+    expect(within(modal).getByText(copy)).not.toHaveClass("sr-only");
+    expect(api.post).not.toHaveBeenCalled();
     fireEvent.click(within(modal).getByRole("button", { name: "링크 재설정" }));
     await waitFor(() => expect(jest.mocked(api.post).mock.calls).toEqual([[
         "/admin/service-records/schedules/11/reset-link",
         { employeeId: 31, members: [{ caseId: caseIds[1], assignmentVersion: 7 }] },
     ]]));
-    expect(await screen.findByRole("textbox", { name: "제공기록지 링크" })).toHaveValue(url);
+    const resultTitle = `${dialogLabel} 제공기록지 링크가 재설정되었습니다`;
+    const result = await screen.findByRole("dialog", { name: resultTitle });
+    const resultCopy = `${resultTitle}. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요.`;
+    expect(within(result).getByRole("heading", { name: resultTitle })).toHaveClass("sr-only");
+    expect(result).toHaveAccessibleDescription(resultCopy);
+    const visibleResult = within(result).getByText(resultCopy);
+    expect(visibleResult).toHaveClass("text-balance");
+    expect(visibleResult).not.toHaveClass("sr-only");
+    expect(within(result).getByRole("textbox", { name: "제공기록지 링크" })).toHaveValue(url);
     expect(api.get).toHaveBeenCalledWith(`/admin/service-records/client/20?caseId=${caseIds[1]}`);
 });
