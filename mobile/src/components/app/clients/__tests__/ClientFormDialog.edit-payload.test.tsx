@@ -239,6 +239,29 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             await waitFor(() => expect(createMutateAsync).toHaveBeenCalledWith(expect.objectContaining(prices2027)));
         });
 
+        it("locks all three price inputs while the 2027 lookup is paused and unlocks them when rows arrive", async () => {
+            const view = await openCreate();
+            januaryLookup = { isPaused: true };
+            await moveStart();
+            expect(register()).toBeDisabled();
+            fireEvent.click(register());
+            expect(createMutateAsync).not.toHaveBeenCalled();
+            for (const id of amountFields) {
+                expect(input(id)).toBeDisabled();
+                expect(input(id)).toHaveValue("");
+            }
+
+            januaryLookup = { data: [row2027] };
+            view.rerender(<ClientFormDialog {...props} />);
+            await waitFor(() => {
+                for (const [index, id] of amountFields.entries()) {
+                    expect(input(id)).toBeEnabled();
+                    expect(input(id)).toHaveValue(["120,000", "60,000", "60,000"][index]);
+                }
+            });
+            expect(register()).toBeEnabled();
+        });
+
         it.each(["failed", "missing duration"])("creates without stale prices after a %s 2027 lookup", async (result) => {
             const view = await openCreate();
             await moveStart();

@@ -987,14 +987,14 @@ function ClientFormContent({
     const selectedPriceInfo = formData.voucherClient
         ? voucherPriceRow
         : findOutOfPocketPriceInfo(outOfPocketPriceInfos, formData.duration);
-    const arePriceInputsLocked = formData.voucherClient
-        ? !formData.type || !formData.duration || isPriceLoading
-        : !formData.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
-
     const usesVoucherTablePrices = Boolean(!isCut && formData.voucherClient && formData.type
         && formData.duration && !pricesManuallyEdited && (!isEditMode || priceBaselineFrozenRef.current));
     const isVoucherPricePending = isPriceLoading || (isPricePaused && voucherPriceInfos === undefined);
     const isVoucherPriceBlockingSave = usesVoucherTablePrices && isVoucherPricePending;
+    const arePriceInputsLocked = formData.voucherClient
+        ? isVoucherPriceBlockingSave || !formData.type || !formData.duration || isPriceLoading
+        : !formData.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+
     const voucherPricesForSave = useMemo(() => {
         if (!usesVoucherTablePrices || isVoucherPricePending) return null;
         return {

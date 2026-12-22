@@ -322,6 +322,36 @@ describe("ClientFormDialog voucher price year changes", () => {
     })));
   });
 
+  it.each(["dialog", "panel"])("locks all three price inputs during a paused 2027 lookup in the %s", async (surface) => {
+    const lastStep = CLIENT_FORM_STEPPER_STEPS.length - 1;
+    const form = (activeStep: number) => surface === "panel"
+      ? <ClientFormPanel open prefill={createPrefill} onClose={onClose} activeStep={activeStep}
+          renderLayout={({ content, footer }) => <>{content}{footer}</>} />
+      : <ClientFormDialog open prefill={createPrefill} onClose={onClose} />;
+    const view = render(form(1));
+    await waitFor(() => expectPriceValues(["1,500,000", "1,050,000", "450,000"]));
+    selectSingleton();
+    view.rerender(form(lastStep));
+    await waitFor(() => expect(createButton()).toBeEnabled());
+
+    mockVoucherQuery2027 = { isLoading: false, isPaused: true };
+    await moveStartDateTo2027();
+    expect(createButton()).toBeDisabled();
+    fireEvent.click(createButton());
+    expect(mockCreateClient).not.toHaveBeenCalled();
+
+    view.rerender(form(1));
+    expectPriceValues(["", "", ""]);
+    priceInputs().forEach((input) => expect(input).toBeDisabled());
+
+    mockVoucherQuery2027 = { data: prices2027, isLoading: false };
+    view.rerender(form(1));
+    await waitFor(() => expectPriceValues(["1,600,000", "1,100,000", "500,000"]));
+    priceInputs().forEach((input) => expect(input).toBeEnabled());
+    view.rerender(form(lastStep));
+    expect(createButton()).toBeEnabled();
+  });
+
   it("refuses creation if the voucher year changes during the calendar refresh and saves current prices on retry", async () => {
     const calendar = defaultCalendar();
     let finishRefresh!: () => void;

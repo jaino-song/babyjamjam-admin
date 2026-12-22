@@ -471,15 +471,15 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         return options;
     }, [availableDurations, duration, formData.voucherClient, isCut, outOfPocketPriceInfos]);
 
-    const arePriceInputsLocked = formData.voucherClient
-        ? !formData.type || !formData.duration || isPriceLoading
-        : !formData.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
-
     const canAutoFillVoucherPrices = !isCut && !pricesManuallyEdited
         && formData.voucherClient && Boolean(formData.type && formData.duration);
     const isPriceLookupPending = isPriceLoading || (isPricePaused && !voucherPriceInfos);
     const savesTablePrices = canAutoFillVoucherPrices && (!isEditMode || priceBaselineFrozenRef.current);
     const isAutoFillPending = savesTablePrices && isPriceLookupPending;
+    const arePriceInputsLocked = formData.voucherClient
+        ? isAutoFillPending || !formData.type || !formData.duration || isPriceLoading
+        : !formData.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+
     const shouldClearVoucherPrices = canAutoFillVoucherPrices && !isPriceLookupPending && !selectedPriceInfo;
     const voucherPriceSaveKey = savesTablePrices
         ? JSON.stringify([voucherYear, formData.type, formData.duration, isAutoFillPending, selectedPriceInfo])
