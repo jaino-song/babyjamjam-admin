@@ -910,7 +910,11 @@ function ClientFormContent({
         startDate: openingFormData.startDate,
         endDate: openingFormData.endDate,
     }) : null;
-    const needsOpeningVoucherPrices = openingVoucherYear !== null && openingVoucherYear !== voucherYearFromDates;
+    const currentStartDate = formData.startDate ?? "";
+    const needsOpeningVoucherPrices = openingVoucherYear !== null
+        && openingVoucherYear !== voucherYearFromDates
+        && isRealIsoDate(currentStartDate)
+        && Number(currentStartDate.slice(0, 4)) === voucherYearFromDates;
     const resolvedVoucherYear = needsOpeningVoucherPrices ? voucherYearFromDates : voucherYear ?? voucherYearFromDates;
     const {
         data: openingVoucherPriceInfos,
@@ -1045,18 +1049,20 @@ function ClientFormContent({
     }, [canUseNewYearPrices, isVoucherPriceBlockingSave, usesVoucherTablePrices, voucherPriceRow]);
     const repricedVoucherPrices = canUseNewYearPrices ? voucherPricesForSave : null;
     const pricedFormData = voucherPricesForSave ? { ...formData, ...voucherPricesForSave } : formData;
-    const voucherPriceSaveKey = usesVoucherTablePrices || canRepriceStoredVoucherPrices
+    const voucherPriceSaveKey = usesVoucherTablePrices || needsOpeningVoucherPrices
         ? JSON.stringify([
             resolvedVoucherYear, formData.type, formData.duration, voucherPricesForSave,
-            ...(canRepriceStoredVoucherPrices ? [openingVoucherYear, voucherYearFromDates, isVoucherPriceBlockingSave] : []),
+            ...(needsOpeningVoucherPrices ? [openingVoucherYear, voucherYearFromDates, isVoucherPriceBlockingSave] : []),
         ])
         : null;
     // The calendar check and start-date confirmation can outlive the lookup used to build the payload.
-    const voucherPriceSaveKeyRef = useRef(voucherPriceSaveKey);
+    const voucherPriceSaveRef = useRef({ key: voucherPriceSaveKey, needsOpeningVoucherPrices });
     useLayoutEffect(() => {
-        voucherPriceSaveKeyRef.current = voucherPriceSaveKey;
-    }, [voucherPriceSaveKey]);
-    const isVoucherPriceSaveCurrent = (key: string | null) => key === null || key === voucherPriceSaveKeyRef.current;
+        voucherPriceSaveRef.current = { key: voucherPriceSaveKey, needsOpeningVoucherPrices };
+    }, [voucherPriceSaveKey, needsOpeningVoucherPrices]);
+    const isVoucherPriceSaveCurrent = (key: string | null) => key === null
+        ? !voucherPriceSaveRef.current.needsOpeningVoucherPrices
+        : key === voucherPriceSaveRef.current.key;
 
     // Auto-fill prices when type and duration are selected (only if not manually edited)
     useEffect(() => {

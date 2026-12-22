@@ -13,6 +13,8 @@ const mockUpdateClient = jest.fn();
 const mockVoucherPriceLookup = jest.fn();
 let mockVoucherQuery2027: { data?: ReadonlyArray<Record<string, string | number | null>>; isLoading: boolean; isPaused?: boolean; isError?: boolean } | undefined;
 let mockVoucherQuery2026: typeof mockVoucherQuery2027;
+const listedVoucherYears = [2026, 2027];
+let mockVoucherYears: number[] | undefined = listedVoucherYears;
 
 const mockOutOfPocketPriceInfos = [
   { id: 1, duration: 5, fullPrice: "815000" },
@@ -46,7 +48,7 @@ jest.mock("@/hooks/useVoucherData", () => ({
     if (type && year === 2027 && mockVoucherQuery2027) return mockVoucherQuery2027;
     return { data: type ? mockVoucherPriceInfosByYear[year] ?? [] : [], isLoading: false };
   },
-  useVoucherYears: () => ({ data: [2026, 2027], isLoading: false }),
+  useVoucherYears: () => ({ data: mockVoucherYears, isLoading: mockVoucherYears === undefined }),
 }));
 
 jest.mock("@/stores/client-dialog-store", () => {
@@ -601,6 +603,14 @@ describe("ClientFormDialog repricing stored voucher amounts after a start-year c
   };
   const storedPrices = ["1,500,000", "1,050,000", "450,000"];
   const newPrices = ["1,600,000", "1,100,000", "500,000"];
+  const clientStartingIn2027 = {
+    ...client,
+    startDate: "2027-01-04",
+    endDate: "2027-01-15",
+    fullPrice: "1600000",
+    grant: "1100000",
+    actualPrice: "500000",
+  };
   const repricedDto = {
     startDate: "2027-01-04", fullPrice: "1600000", grant: "1100000", actualPrice: "500000",
   };
@@ -627,6 +637,7 @@ describe("ClientFormDialog repricing stored voucher amounts after a start-year c
   afterEach(() => {
     mockVoucherQuery2026 = undefined;
     mockVoucherQuery2027 = undefined;
+    mockVoucherYears = listedVoucherYears;
     mockCalendar.mockImplementation(defaultCalendar);
     jest.useRealTimers();
   });
@@ -665,6 +676,91 @@ describe("ClientFormDialog repricing stored voucher amounts after a start-year c
     const dto = await clickSave();
     expect(dto).toMatchObject({ startDate: repricedDto.startDate });
     expectNoPrices(dto);
+  });
+
+  it.each([
+    ["fullPrice", "1510000", ["1,510,000", "1,050,000", "450,000"]],
+    ["actualPrice", "460000", ["1,500,000", "1,050,000", "460,000"]],
+  ] as const)("keeps all stored amounts when only %s differs from the opening table", async (field, amount, prices) => {
+    await openForm({ ...client, [field]: amount });
+    await moveStart();
+    expectPrices([...prices]);
+    const dto = await clickSave();
+    expect(dto).toMatchObject({ startDate: repricedDto.startDate });
+    expectNoPrices(dto);
+  });
+
+  it("sends the unchanged grant together with the other two new amounts", async () => {
+    mockVoucherQuery2027 = {
+      isLoading: false, data: [{ ...mockVoucherPriceInfosByYear[2027][0], grant: "1,050,000" }],
+    };
+    await openForm(client);
+    await moveStart();
+    expectPrices(["1,600,000", "1,050,000", "500,000"]);
+    expect(await clickSave()).toMatchObject({ ...repricedDto, grant: "1050000" });
+  });
+
+  it("reprices the next client in the same dialog after a manual price edit", async () => {
+    const view = render(form(savedVoucherClient));
+    await waitFor(() => expectPrices(storedPrices));
+    fireEvent.change(priceInputs()[0], { target: { value: "1510000" } });
+    expectPrices(["1,510,000", "1,050,000", "450,000"]);
+
+    const nextClient = { ...client, id: 78, name: "김고객" };
+    view.rerender(form(nextClient));
+    await waitFor(() => expect(screen.getByLabelText(/이름/)).toHaveValue(nextClient.name));
+    await moveStart();
+    expectPrices(newPrices);
+    expect(await clickSave()).toMatchObject(repricedDto);
+    expect(mockUpdateClient.mock.calls[0][0].id).toBe(nextClient.id);
+  });
+
+  it("saves the selected duration and its prices after date-driven repricing", async () => {
+    mockVoucherQuery2027 = {
+      isLoading: false,
+      data: [
+        ...mockVoucherPriceInfosByYear[2027],
+        { id: 3, type: "A가1형", duration: "5", fullPrice: "800,000", grant: "550,000", actualPrice: "250,000" },
+      ],
+    };
+    await openForm(client);
+    await moveStart();
+    expectPrices(newPrices);
+    fireEvent.change(screen.getByLabelText("서비스 기간"), { target: { value: "5" } });
+    await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2027-01-08"));
+    expectPrices(["800,000", "550,000", "250,000"]);
+    expect(await clickSave()).toMatchObject({
+      startDate: "2027-01-04", endDate: "2027-01-08", duration: 5,
+      fullPrice: "800000", grant: "550000", actualPrice: "250000",
+    });
+  });
+
+  it("keeps stored amounts editable and sends no prices when the start date is cleared", async () => {
+    await openForm(clientStartingIn2027);
+    await moveStart("", "");
+    expectPrices(newPrices);
+    priceInputs().forEach((input) => expect(input).toBeEnabled());
+    const dto = await clickSave();
+    expect(dto).toMatchObject({ startDate: null, endDate: null });
+    expectNoPrices(dto);
+  });
+
+  it("keeps stored amounts when the start date moves to a year without a price table", async () => {
+    await openForm(clientStartingIn2027);
+    await moveStart("2028-01-03", "");
+    expectPrices(newPrices);
+    priceInputs().forEach((input) => expect(input).toBeEnabled());
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it("reprices when a start date in another year is entered after clearing it", async () => {
+    await openForm(clientStartingIn2027);
+    await moveStart("", "");
+    await moveStart(client.startDate, client.endDate);
+    expectPrices(storedPrices);
+    expect(await clickSave()).toMatchObject({
+      startDate: client.startDate, fullPrice: "1500000", grant: "1050000", actualPrice: "450000",
+    });
   });
 
   it("keeps a manual amount together with the other opening amounts after the start year changes", async () => {
@@ -844,5 +940,32 @@ describe("ClientFormDialog repricing stored voucher amounts after a start-year c
     await openForm(client);
     fireEvent.change(screen.getByLabelText(/주소/), { target: { value: "인천시 서구" } });
     expect(await clickSave()).toEqual({ address: "인천시 서구" });
+  });
+
+  it("saves only the address when the year list arrives without the client's start year", async () => {
+    mockVoucherYears = undefined;
+    const calendar = defaultCalendar();
+    let finishRefresh!: () => void;
+    const refreshForSave = jest.fn(calendar.refreshForSave).mockReturnValueOnce(new Promise((resolve) => {
+      finishRefresh = () => resolve({ ok: true, calendar: calendar.calendar, changed: false });
+    }));
+    mockCalendar.mockReturnValue({ ...calendar, refreshForSave });
+    const snapshot = { ...client, startDate: "2025-12-08", endDate: "2025-12-19" };
+    const view = render(form(snapshot));
+    await waitFor(() => expect(mockVoucherPriceLookup).toHaveBeenLastCalledWith("A가1형", 2025));
+    expectPrices(storedPrices);
+    fireEvent.change(screen.getByLabelText(/주소/), { target: { value: "인천시 서구" } });
+    expect(saveButton()).toBeEnabled();
+    fireEvent.click(saveButton());
+    expect(refreshForSave).toHaveBeenCalledTimes(1);
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+
+    mockVoucherYears = listedVoucherYears;
+    view.rerender(form(snapshot));
+    expect(mockVoucherPriceLookup).toHaveBeenLastCalledWith("A가1형", 2026);
+    await act(async () => { finishRefresh(); });
+    expect(mockUpdateClient.mock.calls).toEqual([[{
+      id: snapshot.id, dto: { address: "인천시 서구" },
+    }]]);
   });
 });
