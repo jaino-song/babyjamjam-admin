@@ -338,7 +338,9 @@ export default function ContractCreationPage() {
   const [isExistingContractConfirmOpen, setIsExistingContractConfirmOpen] = useState(false);
   const [submissionAlert, setSubmissionAlert] = useState<ContractSubmissionAlert | null>(null);
   const [submissionLock, setSubmissionLock] = useState<ContractSubmissionAlert | null>(null);
+  const isMountedRef = useRef(false);
   const submissionInFlightRef = useRef(false);
+  const submissionFinishedRef = useRef(false);
   const submissionLockRef = useRef<ContractSubmissionAlert | null>(null);
   const iframeOutcomeConfirmedRef = useRef(false);
   const confirmationResolverRef = useRef<((approved: boolean) => void) | null>(null);
@@ -665,14 +667,20 @@ export default function ContractCreationPage() {
 
   // The form store outlives this page, while the ownership of table prices does not.
   useEffect(() => {
+    isMountedRef.current = true;
     const autoFilledFields = autoFilledPriceFieldsRef.current;
     return () => {
+      isMountedRef.current = false;
       if (autoFilledFields.has("fullPrice")) setFullPrice("");
       if (autoFilledFields.has("grant")) setGrant("");
       if (autoFilledFields.has("actualPrice")) setActualPrice("");
       autoFilledFields.clear();
+      // Keep the submitted amounts visible while the progress modal is open.
+      if (submissionFinishedRef.current || submissionInFlightRef.current) {
+        setPricesManuallyEdited(false);
+      }
     };
-  }, [setFullPrice, setGrant, setActualPrice]);
+  }, [setFullPrice, setGrant, setActualPrice, setPricesManuallyEdited]);
 
   // Business-day end date auto-calc from startDate + duration, on the branch
   // calendar. It runs on start/duration changes and selections without a stored
@@ -748,9 +756,11 @@ export default function ContractCreationPage() {
     fallbackOutcome: ProblemOutcome = "UNKNOWN",
   ): ContractSubmissionAlert => {
     const alert = buildContractSubmissionAlert(error, fallbackOutcome);
+    if (!isMountedRef.current) return alert;
     setSubmissionAlert(alert);
     focusContractValidationErrors(alert.errors, setActiveStep);
     if (alert.locked) {
+      submissionFinishedRef.current = true;
       submissionLockRef.current = alert;
       setSubmissionLock(alert);
     }
@@ -879,6 +889,28 @@ export default function ContractCreationPage() {
     setPricesManuallyEdited(false);
   };
 
+  const clearRegisteredPrices = () => {
+    const baseline = loadedClientBaselineRef.current;
+    if (clientId === null || baseline?.id !== clientId) return;
+
+    const stillRegistered = (amount: string, registered: string | null) => {
+      const value = parsePrice(amount).trim();
+      if (registered === null) return value === "";
+      return value !== "" && Number(value) === Number(registered);
+    };
+    const { snapshot } = baseline;
+    if (!stillRegistered(fullPrice, snapshot.fullPrice.value)
+      || !stillRegistered(grant, snapshot.grant.value)
+      || !stillRegistered(actualPrice, snapshot.actualPrice.value)) return;
+
+    autoFilledPriceFieldsRef.current.clear();
+    setFullPrice("");
+    setGrant("");
+    setActualPrice("");
+    setPricesManuallyEdited(false);
+    setClientSelectionCount((count) => count + 1);
+  };
+
   const handleClientNameInputChange = (nextName: string) => {
     const isNameChanging = nextName !== name;
     if (isNameChanging) {
@@ -893,6 +925,7 @@ export default function ContractCreationPage() {
     if (willClearSelectedClient) {
       pickedVoucherYearRef.current = false;
       resetPaymentDate(todayIsoDate());
+      clearRegisteredPrices();
       setClientId(null);
       setLoadedClientBaseline(null);
       selectedClientRef.current = null;
@@ -910,6 +943,7 @@ export default function ContractCreationPage() {
     retryWithPersistedClientRef.current = false;
     contractOnlyChoiceRef.current = null;
     if (clientId !== null) resetPaymentDate(todayIsoDate());
+    clearRegisteredPrices();
     setClientId(null);
     setLoadedClientBaseline(null);
     selectedClientRef.current = null;
@@ -1166,6 +1200,15 @@ export default function ContractCreationPage() {
     closeEformsignModal();
   };
 
+  const redirectAfterSuccess = (redirect: () => void) => {
+    if (!isMountedRef.current) return;
+    startNavigation();
+    setTimeout(() => {
+      if (!isMountedRef.current) return;
+      redirect();
+    }, SUCCESS_REDIRECT_DELAY_MS);
+  };
+
   const runIframeFallback = async (
     contractData: ContractDataDto,
     finalClientId: number,
@@ -1179,12 +1222,14 @@ export default function ContractCreationPage() {
       contractData,
       finalClientId,
     );
+    if (!isMountedRef.current) return false;
     if (!isRecord(documentOption) || !isRecord(documentOption.mode)) {
       throw new Error("The signing document response was invalid");
     }
     iframeOutcomeConfirmedRef.current = false;
     setIsEformsignModalOpen(true);
     setTimeout(() => {
+      if (!isMountedRef.current) return;
       openDocument(documentOption, "eformsign_iframe", {
         onSuccess: async (response) => {
           if (!isValidIframeSuccessResponse(response)) {
@@ -1207,13 +1252,13 @@ export default function ContractCreationPage() {
             return;
           }
           iframeOutcomeConfirmedRef.current = true;
+          submissionFinishedRef.current = true;
           queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
           supersedePreviousContract(finalClientId);
-          startNavigation();
-          setTimeout(() => {
+          redirectAfterSuccess(() => {
             closeEformsignModal();
             router.push("/contracts");
-          }, SUCCESS_REDIRECT_DELAY_MS);
+          });
         },
         onError: (response) => {
           iframeOutcomeConfirmedRef.current = true;
@@ -1277,7 +1322,7 @@ export default function ContractCreationPage() {
         }
       }
       if (fresh.changed || recalculatedEnd !== effectiveEndDate) {
-        if (recalculatedEnd !== effectiveEndDate) {
+        if (isMountedRef.current && recalculatedEnd !== effectiveEndDate) {
           autoEndDateRef.current = recalculatedEnd;
           setEndDate(recalculatedEnd);
         }
@@ -1402,7 +1447,7 @@ export default function ContractCreationPage() {
           return;
         }
         finalClientId = newClient.id;
-        setClientId(finalClientId);
+        if (isMountedRef.current) setClientId(finalClientId);
       }
       if (!finalClientId) {
         showErrorToast("고객 정보를 먼저 선택하거나 등록해 주세요.");
@@ -1532,14 +1577,14 @@ export default function ContractCreationPage() {
         );
 
         if (isHeadlessSuccessResponse(headless)) {
+          submissionFinishedRef.current = true;
           supersedePreviousContract(finalClientId);
-          startNavigation();
-          setCreationProgress({ step: "sent", completed: true, failed: false });
-          queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
-          setTimeout(() => {
+          redirectAfterSuccess(() => {
             setIsProgressModalOpen(false);
             router.push("/contracts");
-          }, SUCCESS_REDIRECT_DELAY_MS);
+          });
+          setCreationProgress({ step: "sent", completed: true, failed: false });
+          queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
           return;
         }
 
@@ -1615,11 +1660,14 @@ export default function ContractCreationPage() {
               showSubmissionFailure(new Error("The adopted document response was invalid"), "UNKNOWN");
               return;
             }
+            submissionFinishedRef.current = true;
             supersedePreviousContract(finalClientId);
-            startNavigation();
+            redirectAfterSuccess(() => {
+              setIsProgressModalOpen(false);
+              router.push("/contracts");
+            });
             setCreationProgress({ step: "sent", completed: true, failed: false });
             queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
-            setTimeout(() => { setIsProgressModalOpen(false); router.push("/contracts"); }, SUCCESS_REDIRECT_DELAY_MS);
           } catch (error) {
             setProgressErrorHint("전자문서 등록 상태를 확인할 수 없어 계약 목록에서 확인해 주세요.");
             showSubmissionFailure(error, "UNKNOWN");
