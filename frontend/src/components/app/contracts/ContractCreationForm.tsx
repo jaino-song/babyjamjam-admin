@@ -923,8 +923,8 @@ export const ContractCreationForm = ({
   };
 
   const handleVoucherAmountChange = (setAmount: (amount: string) => void, value: string) => {
+    if (voucherRepriceFromYearRef.current !== null) return;
     voucherAmountsEditedRef.current = true;
-    setVoucherRepriceFromYear(null);
     setAmount(parsePrice(value));
   };
 
@@ -1496,6 +1496,7 @@ export const ContractCreationForm = ({
   }개 입력됨`;
   const canSelectVoucherDuration = Boolean(voucherType && voucherPriceInfos.length > 0);
   const hasVoucherPricingSelection = Boolean(voucherType && voucherDuration);
+  const canEditVoucherAmounts = hasVoucherPricingSelection && voucherRepriceFromYear === null;
   const voucherDurationOptions = voucherPriceInfos.map((price) => ({
     value: String(price.duration),
     label: `${price.duration}일`,
@@ -2082,12 +2083,12 @@ export const ContractCreationForm = ({
               <div className="relative">
                 <Input
                   variant="v3"
-                  value={formatPrice(hasVoucherPricingSelection ? fullPrice : "")}
+                  value={formatPrice(canEditVoucherAmounts ? fullPrice : "")}
                   onChange={(e) => handleVoucherAmountChange(setFullPrice, e.target.value)}
-                  placeholder={registeredPlaceholder("fullPrice", "0", formatPrice)}
+                  placeholder={voucherRepriceFromYear === null ? registeredPlaceholder("fullPrice", "0", formatPrice) : undefined}
                   aria-describedby={getSlotDescribedBy(fullPriceMessage, "contract-creation-full-price-message", "fullPrice")}
                   aria-invalid={fullPriceMessage ? true : undefined}
-                  disabled={!hasVoucherPricingSelection}
+                  disabled={!canEditVoucherAmounts}
                   className={`${INPUT_CLS} pr-12`}
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">원</span>
@@ -2100,12 +2101,12 @@ export const ContractCreationForm = ({
               <div className="relative">
                 <Input
                   variant="v3"
-                  value={formatPrice(hasVoucherPricingSelection ? grant : "")}
+                  value={formatPrice(canEditVoucherAmounts ? grant : "")}
                   onChange={(e) => handleVoucherAmountChange(setGrant, e.target.value)}
-                  placeholder={registeredPlaceholder("grant", "0", formatPrice)}
+                  placeholder={voucherRepriceFromYear === null ? registeredPlaceholder("grant", "0", formatPrice) : undefined}
                   aria-describedby={getSlotDescribedBy(grantMessage, "contract-creation-grant-message", "grant")}
                   aria-invalid={grantMessage ? true : undefined}
-                  disabled={!hasVoucherPricingSelection}
+                  disabled={!canEditVoucherAmounts}
                   className={`${INPUT_CLS} pr-12`}
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">원</span>
@@ -2118,12 +2119,12 @@ export const ContractCreationForm = ({
               <div className="relative">
                 <Input
                   variant="v3"
-                  value={formatPrice(hasVoucherPricingSelection ? actualPrice : "")}
+                  value={formatPrice(canEditVoucherAmounts ? actualPrice : "")}
                   onChange={(e) => handleVoucherAmountChange(setActualPrice, e.target.value)}
-                  placeholder={registeredPlaceholder("actualPrice", "0", formatPrice)}
+                  placeholder={voucherRepriceFromYear === null ? registeredPlaceholder("actualPrice", "0", formatPrice) : undefined}
                   aria-describedby={getSlotDescribedBy(actualPriceMessage, "contract-creation-actual-price-message", "actualPrice")}
                   aria-invalid={actualPriceMessage ? true : undefined}
-                  disabled={!hasVoucherPricingSelection}
+                  disabled={!canEditVoucherAmounts}
                   className={`${INPUT_CLS} pr-12`}
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">원</span>

@@ -300,6 +300,9 @@ describe("mobile contract form - voucher lookup year", () => {
   const prices2027 = [{ duration: 5, fullPrice: "110000", grant: "55000", actualPrice: "55000" }];
   const yearSelect = () => input("selection-card_year-select");
   const reviewStartDate = () => input("period-card_start-date-input");
+  const priceInputs = () => [
+    input("price-card_full-price-input"), input("price-card_grant-input"), input("price-card_actual-price-input"),
+  ];
 
   beforeEach(() => {
     jest.useFakeTimers({ now: JANUARY_2027 });
@@ -434,6 +437,51 @@ describe("mobile contract form - voucher lookup year", () => {
     expect(useFormStore.getState()).toMatchObject({ fullPrice: "", grant: "", actualPrice: "" });
   });
 
+  it.each(["success", "failure"])("locks and blanks voucher amounts until the new-year lookup settles with %s", async (result) => {
+    mockClients = [makeClient({ startDate: "2026-12-28", endDate: "2027-01-05" })];
+    const { default: ContractCreationPage } = await import("./page");
+    const view = render(<ContractCreationPage />);
+    selectStoredClient();
+    next(); next(); next();
+    expect(useFormStore.getState().fullPrice).toBe("100000");
+
+    mockUseVoucherPriceInfos.mockReturnValue({ isLoading: true, isPending: true });
+    fireEvent.change(reviewStartDate(), { target: { value: "2027-01-04" } });
+    const submitButton = screen.getByRole("button", { name: "계약서 생성" });
+    expect(submitButton).toBeDisabled();
+    invokeReactClick(submitButton);
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    for (const input of priceInputs()) {
+      expect(input).toBeDisabled();
+      expect(input).toHaveValue("");
+      expect(input).not.toHaveAttribute("placeholder");
+    }
+
+    mockUseVoucherPriceInfos.mockReturnValue(result === "success" ? { data: prices2027 } : { isError: true });
+    view.rerender(<ContractCreationPage />);
+    priceInputs().forEach((input, index) => {
+      expect(input).toBeEnabled();
+      expect(input).toHaveValue(result === "success" ? ["110,000", "55,000", "55,000"][index] : "");
+    });
+    if (result === "failure") {
+      fireEvent.change(priceInputs()[0], { target: { value: "120000" } });
+      expect(useFormStore.getState()).toMatchObject({ fullPrice: "120000", grant: "", actualPrice: "" });
+      next();
+      expect(screen.queryByRole("button", { name: "계약서 생성" })).not.toBeInTheDocument();
+      expect(mockDispatchHeadless).not.toHaveBeenCalled();
+      return;
+    }
+
+    next();
+    submit();
+    const dialog = await screen.findByRole("dialog", { name: DIFF_TITLE });
+    fireEvent.click(within(dialog).getByRole("button", { name: CONTRACT_ONLY }));
+    await waitFor(() => expect(mockDispatchHeadless.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      startDate: "2027-01-04", fullPrice: "110000", grant: "55000", actualPrice: "55000",
+    })));
+  });
+
   it("keeps the selected client's stored amounts when its price lookup fails", async () => {
     mockUseVoucherPriceInfos.mockReturnValue({ isError: true });
     mockClients = [makeClient({ fullPrice: "90000", grant: "60000", actualPrice: "30000" })];
@@ -516,6 +564,64 @@ describe("mobile contract form - voucher lookup year", () => {
     expect(useFormStore.getState()).toMatchObject(amounts);
     render(<ContractCreationPage />);
     expect(useFormStore.getState()).toMatchObject(amounts);
+  });
+
+  it.each(["cached", "pending", "failed"])("reopens hand-entered amounts with a %s lookup", async (lookup) => {
+    const { default: ContractCreationPage } = await import("./page");
+    const otherDuration = { duration: 10, fullPrice: "200000", grant: "100000", actualPrice: "100000" };
+    const cachedRows = [...mockPriceInfos, otherDuration];
+    mockUseVoucherPriceInfos.mockReturnValue({ data: cachedRows });
+    const view = render(<ContractCreationPage />);
+    selectStoredClient();
+    next(); next();
+    fireEvent.change(priceInputs()[0], { target: { value: "120000" } });
+    fireEvent.change(priceInputs()[1], { target: { value: "65000" } });
+    fireEvent.change(priceInputs()[2], { target: { value: "55000" } });
+    view.unmount();
+
+    if (lookup === "pending") mockUseVoucherPriceInfos.mockReturnValue({ isLoading: true, isPending: true });
+    if (lookup === "failed") mockUseVoucherPriceInfos.mockReturnValue({ isError: true });
+    render(<ContractCreationPage />);
+    expect(useFormStore.getState()).toMatchObject({
+      fullPrice: "120000", grant: "65000", actualPrice: "55000", pricesManuallyEdited: true,
+    });
+    next(); next();
+    priceInputs().forEach((input, index) => {
+      expect(input).toBeEnabled();
+      expect(input).toHaveValue(["120,000", "65,000", "55,000"][index]);
+    });
+
+    if (lookup === "cached") {
+      fireEvent.change(input("selection-card_duration-select"), { target: { value: "10" } });
+      expect(useFormStore.getState()).toMatchObject({
+        voucherDuration: "10", fullPrice: "200000", grant: "100000", actualPrice: "100000",
+      });
+    }
+  });
+
+  it.each(["reset", "client prefill", "contract prefill"])("uses table prices for the next contract after %s", async (entry) => {
+    const { default: ContractCreationPage } = await import("./page");
+    const view = render(<ContractCreationPage />);
+    selectStoredClient();
+    next(); next();
+    fireEvent.change(priceInputs()[0], { target: { value: "120000" } });
+    view.unmount();
+    const store = useFormStore.getState();
+    expect(store.pricesManuallyEdited).toBe(true);
+
+    if (entry === "client prefill") {
+      store.prefillFromClient({ id: 8, name: "이산모", type: "A가1형", duration: 5, startDate: "2026-12-28" });
+    } else if (entry === "contract prefill") {
+      store.prefillFromContract({ clientId: 8, voucherType: "A가1형", voucherDuration: "5", startDate: "2026-12-28" });
+    } else {
+      store.resetAll();
+      store.setStartDate("2026-12-28");
+      store.setVoucherType("A가1형");
+      store.setVoucherDuration("5");
+    }
+    expect(useFormStore.getState().pricesManuallyEdited).toBe(false);
+    render(<ContractCreationPage />);
+    expect(useFormStore.getState()).toMatchObject({ fullPrice: "100000", grant: "50000", actualPrice: "50000" });
   });
 
   it("keeps prefilled amounts when a start date edit changes the table year", async () => {
@@ -637,6 +743,29 @@ describe("mobile contract form - voucher lookup year", () => {
     expect(mockUseVoucherPriceInfos).toHaveBeenLastCalledWith("A가1형", 2027);
     expect(useFormStore.getState().fullPrice).toBe("120000");
     expect(screen.getByRole("button", { name: "계약서 생성" })).toBeEnabled();
+  });
+
+  it("submits hand-entered voucher amounts while the new year's rows are pending", async () => {
+    await renderOnStep(0);
+    next(); next();
+    fireEvent.change(priceInputs()[0], { target: { value: "120000" } });
+    next();
+    mockUseVoucherPriceInfos.mockReturnValue({ isLoading: true, isPending: true });
+    fireEvent.change(reviewStartDate(), { target: { value: "2027-01-04" } });
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    priceInputs().forEach((input, index) => {
+      expect(input).toBeEnabled();
+      expect(input).toHaveValue(["120,000", "50,000", "50,000"][index]);
+    });
+
+    next();
+    expect(screen.getByRole("button", { name: "계약서 생성" })).toBeEnabled();
+    submit();
+    const dialog = await screen.findByRole("dialog", { name: DIFF_TITLE });
+    fireEvent.click(within(dialog).getByRole("button", { name: CONTRACT_ONLY }));
+    await waitFor(() => expect(mockDispatchHeadless.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      startDate: "2027-01-04", fullPrice: "120000", grant: "50000", actualPrice: "50000",
+    })));
   });
 
   it.each(["2025", "2027"])("resolves the year again after an external form reset with %s picked", async (pickedYear) => {

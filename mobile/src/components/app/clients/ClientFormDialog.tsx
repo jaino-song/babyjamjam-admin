@@ -405,6 +405,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const [hasUnknownMutationOutcome, setHasUnknownMutationOutcome] = useState(false);
     const contentRef = useRef<HTMLDivElement>(null);
     const formSessionRef = useRef<{ open: boolean; clientId: number | null }>({ open: false, clientId: null });
+    const [initializedFormSession, setInitializedFormSession] = useState<typeof formSessionRef.current | null>(null);
     useLayoutEffect(() => () => { formSessionRef.current.open = false; }, [open, client?.id]);
     const errorSummaryRef = useRef<HTMLDivElement>(null);
 
@@ -492,6 +493,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
     // Auto-fill prices when type and duration are selected (only if not manually edited)
     useEffect(() => {
+        if (!initializedFormSession?.open || initializedFormSession !== formSessionRef.current) return;
         if (open && !isCut && !pricesManuallyEdited && (selectedPriceInfo || shouldClearVoucherPrices)) {
             let active = true;
             queueMicrotask(() => {
@@ -527,7 +529,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             });
             return () => { active = false; };
         }
-    }, [open, isCut, isEditMode, selectedPriceInfo, pricesManuallyEdited, shouldClearVoucherPrices]);
+    }, [open, initializedFormSession, isCut, isEditMode, selectedPriceInfo, pricesManuallyEdited, shouldClearVoucherPrices]);
 
     const requestEndDateCalculation = (reason: EndDateCalculation) => {
         if (isEditMode && reason === "duration") {
@@ -591,7 +593,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         }
         const sessionClientId = client?.id ?? null;
         if (formSessionRef.current.open && formSessionRef.current.clientId === sessionClientId) return;
-        formSessionRef.current = { open: true, clientId: sessionClientId };
+        const session = { open: true, clientId: sessionClientId };
+        formSessionRef.current = session;
         autoEndDateRef.current = null;
         if (!open) {
             return;
@@ -649,6 +652,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             : false;
 
         queueMicrotask(() => {
+            if (!session.open || session !== formSessionRef.current) return;
             heldServicePeriodRef.current = holdServicePeriod(nextFormData.startDate, nextFormData.endDate, {
                 saturday: nextFormData.allowSaturdayService,
                 sunday: nextFormData.allowSundayService,
@@ -660,6 +664,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             openingTablePricesRef.current = null;
             setPricesManuallyEdited(nextPricesManuallyEdited);
             setFormData(nextFormData);
+            setInitializedFormSession(session);
             if (!client) {
                 clearPrefillName();
             }
