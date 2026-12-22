@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Clock3 } from "lucide-react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps, ReactNode } from "react";
-import type { EformsignDocClientSummary } from "@babyjamjam/shared/types/eformsign";
+import type { EformsignDocClientSummary, EformsignDocument as EformsignApiDocument } from "@babyjamjam/shared/types/eformsign";
 
 import { api } from "@/lib/api/client";
 import { eformsignApi } from "@/services/api";
@@ -13,7 +13,7 @@ import type { ServiceRecordOverview, ServiceRecordSession } from "@/features/ser
 import type { EformsignDocument } from "@/lib/eformsign/types";
 import { ContractStatsBar } from "@/components/app/contracts/ContractStatsBar";
 
-import { ContractDetail, contractStatsQueryKeys, getContractStatsValues } from "./page";
+import ContractsPage, { ContractDetail, contractStatsQueryKeys, getContractStatsValues } from "./page";
 
 const source = fs.readFileSync(require.resolve("./page"), "utf8");
 
@@ -203,6 +203,17 @@ interface MockPdfPageProps {
 }
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+  usePathname: () => "/contracts",
+}));
+jest.mock("@/hooks/useEformsignAuth", () => ({
+  useEformsignAuth: () => ({ isAuthenticated: true, isLoading: false, error: null }),
+}));
+jest.mock("@/hooks/useEformsignDocsLiveStream", () => ({
+  useEformsignDocsLiveStream: () => undefined,
+}));
 jest.mock("@/lib/pdf-config", () => ({}));
 jest.mock("react-pdf", () => {
   const React = jest.requireActual<typeof import("react")>("react");
@@ -592,7 +603,7 @@ describe("ContractDetail service completion date", () => {
   const emptyOverview: ServiceRecordOverview = { record: null, assignments: [] };
   const originalResizeObserver = global.ResizeObserver;
 
-  function documentFixture(overrides: Partial<EformsignDocument> = {}): EformsignDocument {
+  function documentFixture(overrides: Partial<EformsignApiDocument> = {}): EformsignApiDocument {
     return {
       ...serviceRecordReviewNeededFixture(),
       template: { id: "template-1", name: "산모 서비스 계약서" },
@@ -765,6 +776,29 @@ describe("ContractDetail service completion date", () => {
     expect(serviceRecordsApi.getClientOverview).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { reason: "the case detail marks it retired", recordId: "case-b", retired: true, expectedDate: "2026-03-08" },
+    { reason: "the case detail returns a different record ID", recordId: "case-x", retired: false, expectedDate: "2026-03-20" },
+  ])("isolates case detail dates when $reason", async ({ recordId, retired, expectedDate }) => {
+    const getOverview = jest.mocked(serviceRecordsApi.getClientOverview);
+    getOverview
+      .mockResolvedValueOnce(overviewResponse({
+        ...emptyOverview, cases: [caseSummary("case-a"), caseSummary("case-b")],
+      }))
+      .mockResolvedValueOnce(overviewResponse(caseOverview("case-a", session("2026-03-08"))))
+      .mockResolvedValueOnce(overviewResponse({
+        ...caseOverview(recordId, session("2026-03-29")),
+        cases: [caseSummary("case-b", retired)],
+        assignments: assignments(session("2026-03-30")),
+      }));
+    renderDetail();
+
+    const { date, submit } = await openReview();
+    await waitFor(() => expect(date).toHaveValue(expectedDate));
+    expect(submit).toBeEnabled();
+    expect(getOverview.mock.calls).toEqual([[42], [42, "case-a"], [42, "case-b"]]);
+  });
+
   it.each(["no records", "no locked dates", "lookup failed", "missing client", "failed client mapping"])("uses the contract date with %s", async (scenario) => {
     const getOverview = jest.mocked(serviceRecordsApi.getClientOverview);
     if (scenario === "lookup failed") getOverview.mockRejectedValue(new Error("overview unavailable"));
@@ -826,6 +860,49 @@ describe("ContractDetail service completion date", () => {
     await act(async () => pending.resolve(caseOverview("case-a", session("2026-03-18"))));
     await waitFor(() => expect(date).toHaveValue("2026-03-18"));
     expect(submit).toBeEnabled();
+  });
+
+  it("keeps the page review empty during a branch-scoped mapping refetch, including on reopen", async () => {
+    const doc = documentFixture();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let resolveMapping!: (summaries: EformsignDocClientSummary[]) => void;
+    const pendingMapping = new Promise<EformsignDocClientSummary[]>((resolve) => {
+      resolveMapping = resolve;
+    });
+    const getMapping = jest.spyOn(eformsignApi, "getDocumentClientNames")
+      .mockResolvedValueOnce([clientSummary])
+      .mockReturnValueOnce(pendingMapping);
+    jest.spyOn(eformsignApi, "getDocumentStatusCounts").mockResolvedValue({ documents: [] });
+    jest.spyOn(eformsignApi, "getAllDocuments").mockResolvedValue({ documents: [doc], total_rows: 1, limit: 20, skip: 0 });
+    jest.spyOn(eformsignApi, "getDocument").mockResolvedValue(doc);
+    const getOverview = jest.mocked(serviceRecordsApi.getClientOverview);
+    getOverview.mockImplementation(async (clientId) => overviewResponse(clientId === 42
+      ? caseOverview("case-a", session("2026-03-15"))
+      : caseOverview("case-b", session("2026-03-18"))));
+    render(<QueryClientProvider client={queryClient}><ContractsPage /></QueryClientProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: /QA-고객.*발송/ }));
+
+    const opened = await openReview();
+    await waitFor(() => expect(opened.date).toHaveValue("2026-03-15"));
+    expect(getOverview.mock.calls).toEqual([[42]]);
+    getOverview.mockClear();
+
+    act(() => { void queryClient.invalidateQueries({ queryKey: ["eformsign-client-names"] }); });
+    await waitFor(() => expect(opened.date).toHaveValue(""));
+    expect(opened.submit).toBeDisabled();
+    expect(getMapping).toHaveBeenCalledTimes(2);
+    expect(queryClient.getQueryData(["eformsign-client-names", "qa-branch"])).toEqual([clientSummary]);
+    fireEvent.click(opened.cancel);
+
+    const reopened = await openReview();
+    expect(reopened.date).toHaveValue("");
+    expect(reopened.submit).toBeDisabled();
+    expect(getOverview).not.toHaveBeenCalled();
+    await act(async () => resolveMapping([{ ...clientSummary, clientId: 43 }]));
+
+    await waitFor(() => expect(reopened.date).toHaveValue("2026-03-18"));
+    expect(reopened.submit).toBeEnabled();
+    expect(getOverview.mock.calls).toEqual([[43]]);
   });
 
   it.each([false, true])("submits a manual edit while waiting, including when data eventually arrives=%s", async (resolves) => {
@@ -908,6 +985,18 @@ describe("ContractDetail service completion date", () => {
     });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(getOverview).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not enqueue a valid review after the branch cookie changes before a focus event", async () => {
+    renderDetail();
+    const { date, submit } = await openReview();
+    await waitFor(() => expect(date).toHaveValue("2026-03-20"));
+    expect(submit).toBeEnabled();
+
+    document.cookie = "selected_branch_id=other-qa-branch; path=/";
+    await act(async () => { fireEvent.click(submit); });
+
+    expect(eformsignApi.enqueueDocumentFinalization).not.toHaveBeenCalled();
   });
 });
 
