@@ -6,6 +6,7 @@ import { AxiosError, AxiosHeaders } from "axios";
 import { CONTRACT_VOID_COPY } from "@babyjamjam/shared/constants/eformsign-doc-status";
 import { eformsignApi } from "@/services/api";
 import { toast } from "@/hooks/use-toast";
+import { fetchClientServiceRecords, resetServiceRecordLink } from "@/hooks/useServiceRecords";
 
 import {
   ClientDetailContent,
@@ -304,8 +305,15 @@ let mockRenderServiceRecords = false;
 const mockFitPeriod = jest.fn();
 let mockOnPeriodFitted: (() => Promise<void>) | undefined;
 const mockServiceRecordsRenders: Array<{ isLoading: boolean; isError: boolean }> = [];
+const mockInvalidateQueries = jest.fn();
+
+jest.mock("@tanstack/react-query", () => ({
+  ...jest.requireActual("@tanstack/react-query"),
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
+}));
 
 jest.mock("@/hooks/useServiceRecords", () => ({
+  serviceRecordQueryKeys: jest.requireActual("@/hooks/useServiceRecords").serviceRecordQueryKeys,
   fetchClientServiceRecords: jest.fn(),
   resetServiceRecordLink: jest.fn(),
   useClientServiceRecords: () => mockServiceRecordsQuery,
@@ -396,10 +404,6 @@ jest.mock("../client-service-records", () => ({
     mockServiceRecordsRenders.push({ isLoading: props.isLoading, isError: props.isError });
     return null;
   },
-}));
-
-jest.mock("../ServiceRecordLinkResetResultModal", () => ({
-  ServiceRecordLinkResetResultModal: () => null,
 }));
 
 jest.mock("@/services/api", () => ({
@@ -1567,6 +1571,107 @@ describe("제공기록지 일정 변경 menu item", () => {
     mockMessageRole = "user";
   });
   afterEach(() => { mockMessageBranchRole = "manager"; mockMessageRole = "user"; });
+
+  const firstLink = { caseId: "first", assignmentVersion: 3, activeRank: 1, serviceRecordUrl: "https://mobile.test/first", expiresAt: "", babyId: "baby-1" };
+  const secondLink = { caseId: "second", assignmentVersion: 7, activeRank: 2, serviceRecordUrl: "https://mobile.test/second", expiresAt: "", babyId: "baby-2" };
+  const firstTarget = { caseId: "first", assignmentVersion: 3 };
+  const secondTarget = { caseId: "second", assignmentVersion: 7 };
+  const reset = jest.mocked(resetServiceRecordLink);
+  const overview = (secondEmployee: number) => ({
+    assignments: [],
+    cases: [firstLink, secondLink].map(({ caseId, activeRank, assignmentVersion, babyId }, index) => ({
+      caseId, babyId, rank: activeRank, babyCount: 2, retired: false, status: "IN_PROGRESS",
+      assignees: [], legacyName: null, totalSessions: 10, submittedSessions: 0,
+      linkAssignments: [{ assignmentVersion, scheduleId: 51, employeeId: index === 0 ? 31 : secondEmployee }],
+    })),
+  });
+  const openReset = async (user: ReturnType<typeof userEvent.setup>) => {
+    renderDetail(null, confirmedClient);
+    await user.click(screen.getByRole("button", { name: "고객 옵션" }));
+    await user.click(screen.getByRole("menuitem", { name: "제공기록지 링크 재설정" }));
+    await user.click(screen.getByRole("button", { name: "링크 재설정" }));
+  };
+
+  it("resets both babies, shows both URLs, and copies them in rank order", async () => {
+    const user = userEvent.setup();
+    jest.mocked(fetchClientServiceRecords).mockResolvedValueOnce(overview(31));
+    mockInvalidateQueries.mockClear();
+    reset.mockReset().mockResolvedValueOnce({ kind: "group", employeeId: 31, members: [secondLink, firstLink] });
+    await openReset(user);
+
+    await screen.findByRole("button", { name: "링크 복사" });
+    expect(reset.mock.calls).toEqual([[51, { employeeId: 31, members: [firstTarget, secondTarget] }]]);
+    const fields = screen.getAllByRole("textbox", { name: /첫째|둘째/ });
+    expect(fields[0]).toHaveAccessibleName("첫째");
+    expect(fields[0]).toHaveValue(firstLink.serviceRecordUrl);
+    expect(fields[1]).toHaveAccessibleName("둘째");
+    expect(fields[1]).toHaveValue(secondLink.serviceRecordUrl);
+    await user.click(screen.getByRole("button", { name: "링크 복사" }));
+    expect(await navigator.clipboard.readText()).toBe(`첫째: ${firstLink.serviceRecordUrl}\n둘째: ${secondLink.serviceRecordUrl}`);
+    expect(mockInvalidateQueries.mock.calls).toEqual([[{
+      queryKey: ["service-records", "client-overview", confirmedClient.id],
+    }]]);
+  });
+
+  it("refreshes the overview after both caregiver resets finish and keeps the confirm dialog open on failure", async () => {
+    jest.mocked(fetchClientServiceRecords).mockResolvedValueOnce(overview(32));
+    mockInvalidateQueries.mockClear();
+    jest.mocked(toast).mockClear();
+    let finishFirst!: () => void;
+    const firstResponse = new Promise<Awaited<ReturnType<typeof resetServiceRecordLink>>>((resolve) => {
+      finishFirst = () => resolve({ kind: "group", employeeId: 31, members: [firstLink] });
+    });
+    reset.mockReset()
+      .mockReturnValueOnce(firstResponse)
+      .mockRejectedValueOnce(new Error("second reset failed"));
+    await openReset(userEvent.setup());
+
+    expect(reset).toHaveBeenCalledTimes(2);
+    expect(mockInvalidateQueries).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+
+    await act(async () => finishFirst());
+
+    await waitFor(() => expect(toast).toHaveBeenCalledWith({
+      variant: "destructive", description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요",
+    }));
+    expect(reset.mock.calls).toEqual([
+      [51, { employeeId: 31, members: [firstTarget] }], [51, { employeeId: 32, members: [secondTarget] }],
+    ]);
+    expect(screen.getByRole("button", { name: "링크 재설정" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "링크 복사" })).not.toBeInTheDocument();
+    expect(mockInvalidateQueries.mock.calls).toEqual([[{
+      queryKey: ["service-records", "client-overview", confirmedClient.id],
+    }]]);
+  });
+
+  it("does not refresh the overview when there are no reset targets", async () => {
+    jest.mocked(fetchClientServiceRecords).mockResolvedValueOnce({ assignments: [], cases: [] });
+    mockInvalidateQueries.mockClear();
+    jest.mocked(toast).mockClear();
+    reset.mockReset();
+    await openReset(userEvent.setup());
+
+    expect(toast).toHaveBeenCalledWith({
+      variant: "destructive", description: "현재 배정된 제공기록지를 선택해 주세요",
+    });
+    expect(reset).not.toHaveBeenCalled();
+    expect(mockInvalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it("does not refresh the overview when the overview read fails", async () => {
+    jest.mocked(fetchClientServiceRecords).mockRejectedValueOnce(new Error("overview read failed"));
+    mockInvalidateQueries.mockClear();
+    jest.mocked(toast).mockClear();
+    reset.mockReset();
+    await openReset(userEvent.setup());
+
+    expect(toast).toHaveBeenCalledWith({
+      variant: "destructive", description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요",
+    });
+    expect(reset).not.toHaveBeenCalled();
+    expect(mockInvalidateQueries).not.toHaveBeenCalled();
+  });
 
   it("sits directly above 제공기록지 링크 재설정 for a branch manager", async () => {
     renderDetail(null, confirmedClient);

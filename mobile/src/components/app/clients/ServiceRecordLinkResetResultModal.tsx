@@ -1,12 +1,16 @@
 "use client";
 
+import { useId } from "react";
+import { serviceRecordHouseholdResetDisplay, type ServiceRecordHouseholdResetResult } from "@babyjamjam/shared/utils";
+
 import { ApprovalTwoButtonModal } from "@/components/app/ui/ApprovalTwoButtonModal";
 import { Textarea } from "@/components/ui/textarea";
 
 interface ServiceRecordLinkResetResultModalProps {
     "data-component": string;
     open: boolean;
-    serviceRecordUrl: string;
+    serviceRecordUrl?: string;
+    household?: ServiceRecordHouseholdResetResult | null;
     onClose: () => void;
     onCopy: (serviceRecordUrl: string) => void;
 }
@@ -15,15 +19,21 @@ export function ServiceRecordLinkResetResultModal({
     "data-component": dataComponent,
     open,
     serviceRecordUrl,
+    household,
     onClose,
     onCopy,
 }: ServiceRecordLinkResetResultModalProps) {
+    const fieldId = useId();
+    const multiBaby = serviceRecordHouseholdResetDisplay(household);
+    const singleUrl = serviceRecordUrl ?? household?.links[0]?.url ?? "";
     return (
         <ApprovalTwoButtonModal
             open={open}
             data-component={dataComponent}
             title="제공기록지 링크가 재설정되었습니다"
-            description="제공기록지 링크가 재설정되었습니다. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."
+            description={multiBaby
+                ? "메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."
+                : "제공기록지 링크가 재설정되었습니다. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."}
             isDescriptionVisuallyHidden={false}
             size="detail"
             cancelLabel="닫기"
@@ -31,21 +41,48 @@ export function ServiceRecordLinkResetResultModal({
             onOpenChange={(nextOpen) => {
                 if (!nextOpen) onClose();
             }}
-            onApprove={() => onCopy(serviceRecordUrl)}
+            onApprove={() => onCopy(multiBaby?.copyText ?? singleUrl)}
         >
-            <div className="space-y-2">
-                <label htmlFor="reset-service-record-link-url" className="block text-[13px] font-semibold text-v3-text">
-                    제공기록지 링크
-                </label>
-                <Textarea
-                    id="reset-service-record-link-url"
-                    data-component={`${dataComponent}_url`}
-                    value={serviceRecordUrl}
-                    readOnly
-                    rows={3}
-                    className="min-h-[76px] resize-none break-all bg-white text-xs leading-5"
-                />
-            </div>
+            {multiBaby ? (
+                <div className="space-y-4">
+                    {multiBaby.fields.map(({ activeRank, label, url }) => {
+                        const id = `${fieldId}-${activeRank}`;
+                        return (
+                            <div key={activeRank} className="space-y-2">
+                                <label htmlFor={id} className="block text-[13px] font-semibold text-v3-text">{label}</label>
+                                <Textarea
+                                    id={id}
+                                    data-component={`${dataComponent}_body_baby-${activeRank}-url`}
+                                    value={url}
+                                    readOnly
+                                    rows={3}
+                                    className="min-h-[76px] resize-none break-all bg-white text-xs leading-5"
+                                />
+                            </div>
+                        );
+                    })}
+                    {multiBaby.skippedLabels ? (
+                        <p data-component={`${dataComponent}_body_skipped-links`}
+                            className="text-sm text-v3-text">
+                            {multiBaby.skippedLabels} 링크는 재설정하지 못했어요.
+                        </p>
+                    ) : null}
+                </div>
+            ) : (
+                <div className="space-y-2">
+                    <label htmlFor="reset-service-record-link-url" className="block text-[13px] font-semibold text-v3-text">
+                        제공기록지 링크
+                    </label>
+                    <Textarea
+                        id="reset-service-record-link-url"
+                        data-component={`${dataComponent}_url`}
+                        value={singleUrl}
+                        readOnly
+                        rows={3}
+                        className="min-h-[76px] resize-none break-all bg-white text-xs leading-5"
+                    />
+                </div>
+            )}
         </ApprovalTwoButtonModal>
     );
 }
