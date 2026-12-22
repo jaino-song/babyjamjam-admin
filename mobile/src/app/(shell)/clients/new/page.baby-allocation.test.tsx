@@ -388,6 +388,32 @@ it("blocks a malformed co-payment received date and focuses it on the wizard con
   expect(mockCreateClient).not.toHaveBeenCalled();
 });
 
+it("shows the malformed co-payment received date message underneath its input on the wizard contract step", async () => {
+  openWizard({ voucherClient: false, primaryEmployeeId: 11 });
+  next();
+  const receivedDate = screen.getByLabelText("본인부담금 수령일");
+  const endDate = screen.getByLabelText("종료일");
+
+  choose(receivedDate, "2026-13-40");
+  choose(endDate, "2026-13-40");
+  save();
+
+  expect(store.getState().currentStep).toBe(2);
+  await waitFor(() => expect(endDate).toHaveFocus());
+  fireEvent.blur(endDate);
+
+  expect(receivedDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
+  const receivedDateMessage = document.getElementById(receivedDate.getAttribute("aria-describedby") ?? "");
+  expect(receivedDateMessage).toHaveAttribute("data-placement", "underneath");
+
+  expect(endDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
+  const endDateMessage = document.getElementById(endDate.getAttribute("aria-describedby") ?? "");
+  expect(endDateMessage?.closest('[data-slot="form-field-header"]')).toContainElement(
+    screen.getByText("종료일", { selector: "label" }),
+  );
+  expect(mockCreateClient).not.toHaveBeenCalled();
+});
+
 it("confirms an unavailable provider and re-posts providers with confirmedUnavailableEmployeeIds", async () => {
   mockCreateClient.mockRejectedValueOnce({ response: { status: 409, data: {
     code: "EMPLOYEE_ACTIVATION_CONFIRMATION_REQUIRED", unavailableEmployees: [{ id: 12, name: "김보조" }],

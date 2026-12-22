@@ -221,10 +221,10 @@ function Field({
   const message = (
     <span
       id={messageFor ? `${messageFor}-message` : undefined}
-      className={cn(messagePlacement === "above" ? styles.formSlot : "block", SLOT_TONE_CLASS_NAMES[shown?.tone ?? "muted"])}
+      className={cn(messagePlacement === "above" ? styles.formSlot : styles.formSlotUnderneath, SLOT_TONE_CLASS_NAMES[shown?.tone ?? "muted"])}
       aria-live="polite"
       data-component={`${dataComponent}_helper`}
-      data-slot="form-slot"
+      data-slot={messagePlacement === "above" ? "form-slot" : "form-slot-underneath"}
       data-placement={messagePlacement === "underneath" ? messagePlacement : undefined}
     >
       {shown?.tone === "ok" ? "✓ " : null}
