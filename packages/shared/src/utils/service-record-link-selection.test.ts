@@ -3,7 +3,11 @@ import type {
     ResetServiceRecordLinkResponse,
     ServiceRecordAssignment,
 } from "../types/service-record";
-import { serviceRecordHouseholdResetPlan, serviceRecordHouseholdResetLinks } from "./service-record-link-selection";
+import {
+    resetServiceRecordHousehold,
+    serviceRecordHouseholdResetLinks,
+    serviceRecordHouseholdResetPlan,
+} from "./service-record-link-selection";
 
 const first: AdminServiceRecordCaseSummary = {
     caseId: "first", babyId: "baby-1", rank: 1, babyCount: 2, legacyName: null, retired: false,
@@ -71,6 +75,32 @@ const members = [
     { ...firstTarget, babyId: "baby-1", activeRank: 1, serviceRecordUrl: "https://mobile.test/first", expiresAt: "" },
 ];
 const response = { kind: "group", employeeId: 31, members } as const;
+
+it("merges successful resets for two caregivers and returns links in rank order", async () => {
+    const secondWithOtherCaregiver = {
+        ...second,
+        linkAssignments: [{ scheduleId: 11, employeeId: 32, assignmentVersion: 7 }],
+    };
+    const plan = serviceRecordHouseholdResetPlan({ assignments: [], cases: [secondWithOtherCaregiver, first] });
+    const reset = jest.fn()
+        .mockResolvedValueOnce({ kind: "group", employeeId: 32, members: [members[0]] })
+        .mockResolvedValueOnce({ kind: "group", employeeId: 31, members: [members[1]] });
+
+    const result = await resetServiceRecordHousehold(plan, reset);
+
+    expect(reset.mock.calls).toEqual([
+        [11, { employeeId: 32, members: [secondTarget] }],
+        [11, { employeeId: 31, members: [firstTarget] }],
+    ]);
+    expect(result).toEqual({
+        babyCount: 2,
+        skippedRanks: [],
+        links: [
+            { activeRank: 1, url: "https://mobile.test/first" },
+            { activeRank: 2, url: "https://mobile.test/second" },
+        ],
+    });
+});
 
 it("returns each validated URL with its active rank", () => {
     expect(serviceRecordHouseholdResetLinks(response, group)).toEqual([
