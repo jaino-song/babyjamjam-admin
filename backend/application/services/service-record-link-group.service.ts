@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { renderServiceRecordLinks } from "@babyjamjam/shared/message/service-record-links";
 import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { Prisma } from "@prisma/client";
+import { Prisma, type message_trigger_job } from "@prisma/client";
 
 import { codeOnlyProblemBody, codeOnlyProblemException } from "application/utils/problem-bodies";
 import { MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
@@ -62,6 +62,23 @@ interface ResidualReservation {
 interface RecordLinkAdmission {
     links: readonly { caseId: string; preparedLinkToken: string }[];
     previewHash?: string;
+}
+
+export interface RecordLinkAdmissionResult {
+    jobId: string;
+    scheduledFor: Date;
+    created: boolean;
+    // Present when admission must return the current status without dispatching.
+    status?: string;
+}
+
+type RecordLinkRequestJob = Pick<message_trigger_job, "id" | "dedupeKey" | "payload" | "scheduledFor" | "status">;
+const groupOf = (job: Pick<RecordLinkRequestJob, "payload">) =>
+    (job.payload as unknown as MessageTriggerJobPayload).recordLinkGroup;
+
+function findRequestJob(jobs: RecordLinkRequestJob[], requestId: string, requestKey?: string) {
+    const matches = jobs.filter(job => job.dedupeKey === requestKey || groupOf(job)?.requestIds?.includes(requestId));
+    return matches.find(job => job.status !== "canceled") ?? matches[0];
 }
 
 const changed = () => codeOnlyProblemException("SERVICE_RECORD_WRITE_TARGET_CHANGED");
@@ -168,6 +185,26 @@ export class ServiceRecordLinkGroupService {
                 return { links, previewHash: recordLinkHash(preview.content) };
             }, { actorUserId, requestId });
         });
+    }
+
+    async findRequestReplacement(branchId: string, scheduleId: number, employeeId: number, canceledJobId: string, requestId: string) {
+        const occurrence = { branchId, employeeScheduleId: scheduleId, ruleId: SERVICE_RECORD_LINK_RULE_ID, recipientEmployeeId: employeeId };
+        const canceled = await this.prisma.message_trigger_job.findFirst({
+            where: { ...occurrence, id: canceledJobId, status: "canceled" },
+            select: { clientId: true, payload: true },
+        });
+        if (canceled?.clientId == null) return undefined;
+        const sourceHash = groupOf(canceled)?.sourceHash;
+        if (sourceHash === undefined) return undefined;
+
+        const jobs = await this.prisma.message_trigger_job.findMany({
+            where: { ...occurrence, clientId: canceled.clientId, status: { not: "canceled" } },
+            select: { id: true, dedupeKey: true, payload: true, scheduledFor: true, status: true },
+        });
+        const replacement = findRequestJob(jobs, requestId.toLowerCase());
+        if (!replacement || groupOf(replacement)?.sourceHash !== sourceHash) return undefined;
+        const { id, scheduledFor, status } = replacement;
+        return { id, scheduledFor, status };
     }
 
     async refreshForEmployee(branchId: string, employeeId: number): Promise<void> {
@@ -378,7 +415,7 @@ export class ServiceRecordLinkGroupService {
 
     private async admit(tx: Prisma.TransactionClient, source: RecordLinkGroupSource, members: RecordLinkGroupMember[],
         prepareLinks: () => Promise<RecordLinkAdmission>, manual?: { actorUserId: string; requestId?: string },
-        residual?: ResidualReservation): Promise<{ jobId: string; scheduledFor: Date; created: boolean }> {
+        residual?: ResidualReservation): Promise<RecordLinkAdmissionResult> {
         const member = members[0]!;
         const { scope, schedule } = source;
         const sourceHash = recordLinkGroupSourceHash(source, members);
@@ -394,57 +431,68 @@ export class ServiceRecordLinkGroupService {
                 where: recordLinkGroupCarrierEvidence, select: { status: true, providerAcceptanceState: true },
             } },
         });
-        const groupOf = (job: typeof jobs[number]) => (job.payload as unknown as MessageTriggerJobPayload).recordLinkGroup;
         if (requestId !== undefined) {
-            const replay = jobs.find(job => job.dedupeKey === requestKey || groupOf(job)?.requestIds?.includes(requestId));
+            const replay = findRequestJob(jobs, requestId, requestKey);
             if (replay) {
                 if (groupOf(replay)?.sourceHash !== sourceHash) throw changed();
                 return { jobId: replay.id, scheduledFor: replay.scheduledFor, created: false };
             }
         }
 
-        const exact = jobs.filter(job => groupOf(job)?.sourceHash === sourceHash);
+        const isExact = (job: RecordLinkRequestJob) => groupOf(job)?.sourceHash === sourceHash;
+        const exact = jobs.filter(isExact);
         const targets = new Set(members.map(item => `${item.caseId}:${item.assignmentVersion}`));
         const overlapping = jobs.filter(job =>
             job.recordMembers.some(item => targets.has(`${item.serviceRecordCaseId}:${item.assignmentVersion}`)));
-        if (requestId !== undefined && overlapping.some(job => !hasSettledRecordLinkGroupCarrierOutcome(job))) throw changed();
-        const { links, previewHash } = prepared ?? await prepareLinks();
+        if (requestId !== undefined) {
+            const unsettled = overlapping.filter(job => !hasSettledRecordLinkGroupCarrierOutcome(job));
+            if (unsettled.some(job => !isExact(job))) throw changed();
+            const existing = unsettled[0];
+            if (existing) return { jobId: existing.id, scheduledFor: existing.scheduledFor, created: false, status: existing.status };
+        }
 
         // 사용자 취소는 자동 재생성을 막고, 명시적인 수동 발송은 발송 증거가 없는 경우 새 작업을 만들 수 있다.
         const blocksReplacement = (job: typeof jobs[number]) => (requestId === undefined || pendingStatuses.includes(job.status))
             && (job.status === "sent" || job.status === "dispatching" || job.logs.length > 0 || (!manual && job.canceledByUser));
-        const acceptedOrPending = exact.find(job => blocksReplacement(job)
-            || (!manual && (pendingStatuses.includes(job.status) || (job.status === "canceled"
-                && (job.cancelReason === null || !recordLinkGroupSupersededReasons.includes(job.cancelReason)))))
-            || (manual && (job.payload as unknown as MessageTriggerJobPayload).sentByUserId && pendingStatuses.includes(job.status)));
-        if (acceptedOrPending) {
-            if (requestId !== undefined) {
-                const payload = acceptedOrPending.payload as unknown as MessageTriggerJobPayload;
-                if (!payload.sentByUserId) throw changed();
-                const group = payload.recordLinkGroup!;
-                // An already queued manual send can serve another press. Preserve both replay identities.
-                await tx.message_trigger_job.update({
-                    where: { id: acceptedOrPending.id, ...occurrence },
-                    data: { payload: { ...payload, recordLinkGroup: { ...group, requestIds: [...(group.requestIds ?? []), requestId] } } as unknown as Prisma.InputJsonValue },
-                });
-                await this.retireRetries(tx, scope.branchId, overlapping.filter(job => job.id !== acceptedOrPending.id).map(job => job.id));
+        if (requestId === undefined) {
+            const acceptedOrPending = exact.find(job => blocksReplacement(job)
+                || (!manual && (pendingStatuses.includes(job.status) || (job.status === "canceled"
+                    && (job.cancelReason === null || !recordLinkGroupSupersededReasons.includes(job.cancelReason)))))
+                || (manual && (job.payload as unknown as MessageTriggerJobPayload).sentByUserId && pendingStatuses.includes(job.status)));
+            if (acceptedOrPending) {
+                return { jobId: acceptedOrPending.id, scheduledFor: acceptedOrPending.scheduledFor, created: false };
             }
-            return { jobId: acceptedOrPending.id, scheduledFor: acceptedOrPending.scheduledFor, created: false };
         }
 
         const replaced = [];
+        const requestIds = new Set<string>();
+        let canceledJob = false;
         for (const job of overlapping) {
-            if (blocksReplacement(job)) {
+            const payload = job.payload as unknown as MessageTriggerJobPayload;
+            const pending = pendingStatuses.includes(job.status);
+            const replacesManual = requestId !== undefined && pending && isExact(job) && Boolean(payload.sentByUserId);
+            if (!replacesManual && blocksReplacement(job)) {
                 if (manual) throw changed();
                 return { jobId: job.id, scheduledFor: job.scheduledFor, created: false };
             }
-            if (manual && pendingStatuses.includes(job.status)) {
-                if ((await this.cancel(tx, job.id)).count !== 1) throw changed();
-                if (!isServiceRecordLinkManualDedupeKey(job.dedupeKey)
-                    && !(job.payload as unknown as MessageTriggerJobPayload).sentByUserId) replaced.push(job);
+            if (!manual || !pending) continue;
+            if ((await this.cancel(tx, job.id)).count !== 1) {
+                // Any earlier cancellation must roll back if the exact job won dispatch.
+                if (!replacesManual || canceledJob) throw changed();
+                const current = await tx.message_trigger_job.findFirst({
+                    where: { ...occurrence, id: job.id },
+                    select: { id: true, scheduledFor: true, status: true },
+                });
+                if (!current) throw changed();
+                return { jobId: current.id, scheduledFor: current.scheduledFor, created: false, status: current.status };
             }
+            canceledJob = true;
+            if (replacesManual) {
+                for (const id of groupOf(job)?.requestIds ?? []) requestIds.add(id);
+            } else if (!isServiceRecordLinkManualDedupeKey(job.dedupeKey) && !payload.sentByUserId) replaced.push(job);
         }
 
+        const { links, previewHash } = prepared ?? await prepareLinks();
         const tokens = await tx.service_record_token.findMany({
             where: { branchId: scope.branchId, scheduleId: schedule.id, employeeId: member.employeeId,
                 linkTokenHash: { in: links.map(link => link.preparedLinkToken) }, active: true, revokedAt: null },
@@ -456,12 +504,13 @@ export class ServiceRecordLinkGroupService {
             return { caseId: link.caseId, tokenId: token.id };
         });
         const employeePhone = recordLinkPhone(member.employee.phone)!;
+        if (requestId !== undefined) requestIds.add(requestId);
         const payload: MessageTriggerJobPayload = {
             clientId: scope.clientId, employeeId: member.employeeId, scheduleId: schedule.id,
             scheduleIncarnationId: schedule.incarnationId, memberId: `employee:${member.employeeId}`,
             recipientName: member.employee.name, recipientPhone: employeePhone, templateVariables: {},
             recordLinkGroup: { version: 1, sourceHash, members: proof, ...(manual ? { previewHash } : {}),
-                ...(requestId === undefined ? {} : { requestIds: [requestId] }) },
+                ...(requestId === undefined ? {} : { requestIds: [...requestIds] }) },
             ...(manual ? { sentByUserId: manual.actorUserId } : {}),
             ...(residual ? { residualOfManualJobId: residual.residualOfManualJobId } : {}),
         };

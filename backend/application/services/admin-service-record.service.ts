@@ -740,12 +740,11 @@ export class AdminServiceRecordService {
             expectedBranchId: branchId,
         });
 
-        return {
-            ok: dispatched.status === "sent",
-            jobId: dispatched.id,
-            status: dispatched.status,
-            scheduledFor: queued.scheduledFor,
-        };
+        return this.recordLinkResult(dispatched.id, dispatched.status, queued.scheduledFor);
+    }
+
+    private recordLinkResult<Status extends string>(jobId: string, status: Status, scheduledFor: Date) {
+        return { ok: status === "sent", jobId, status, scheduledFor };
     }
 
     async listLinkTargets(branchId: string, scheduleId: number) {
@@ -759,7 +758,12 @@ export class AdminServiceRecordService {
     async sendLinkGroup(branchId: string, scheduleId: number, input: RecordLinkSendSelection, actorUserId: string) {
         if (!actorUserId) throw new ForbiddenException(codeOnlyProblemBody("ACCESS_DENIED"));
         const queued = await this.serviceRecordLinkService.sendGroupNow(branchId, scheduleId, input, actorUserId);
-        return this.dispatchRecordLink(branchId, queued);
+        if (queued.status !== undefined) return this.recordLinkResult(queued.jobId, queued.status, queued.scheduledFor);
+        const dispatched = await this.dispatchRecordLink(branchId, queued);
+        if (dispatched.status !== "canceled" || input.requestId === undefined) return dispatched;
+
+        const replacement = await this.linkGroups!.findRequestReplacement(branchId, scheduleId, input.employeeId, dispatched.jobId, input.requestId);
+        return replacement ? this.recordLinkResult(replacement.id, replacement.status, replacement.scheduledFor) : dispatched;
     }
 
     async resetLinkGroup(branchId: string, scheduleId: number, input: RecordLinkSelection, actor: ServiceRecordAdminActor) {
