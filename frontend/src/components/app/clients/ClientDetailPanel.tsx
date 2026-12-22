@@ -1962,13 +1962,6 @@ function ClientDetailPanelBody({
     );
 }
 
-/**
- * Unified client detail panel shared by /clients and /dashboard.
- *
- * Keyed by `client.id` so that switching the selected client always resets
- * internal tab/message-selection state, matching the previous per-page
- * remount-on-select behavior.
- */
 function normalizeVoucherDate(value: string | null | undefined): string {
     const date = value ?? "";
     if (isRealIsoDate(date)) return date;
@@ -1980,6 +1973,13 @@ function normalizeVoucherDate(value: string | null | undefined): string {
     return parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate.toISOString().slice(0, 10) : "";
 }
 
+/**
+ * Unified client detail panel shared by /clients and /dashboard.
+ *
+ * Keyed by `client.id` so that switching the selected client always resets
+ * internal tab/message-selection state, matching the previous per-page
+ * remount-on-select behavior.
+ */
 export function ClientDetailPanel(props: ClientDetailPanelProps) {
     if (props.layout !== "mobile") return <ClientDetailPanelBody key={props.client.id} {...props} />;
     return <div

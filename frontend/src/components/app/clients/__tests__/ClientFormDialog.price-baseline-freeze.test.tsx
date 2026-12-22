@@ -168,6 +168,21 @@ describe("ClientFormDialog price baseline is frozen after the first price edit o
     }
   });
 
+  it("requests the stored start year for a client with a session cut", async () => {
+    jest.useFakeTimers({ now: new Date("2027-01-10T12:00:00Z") });
+    try {
+      await openForm({
+        ...savedVoucherClient,
+        originalDuration: 15,
+        startDate: "2026-12-23",
+        endDate: "2027-01-07",
+      });
+      expect(mockVoucherPriceLookup).toHaveBeenLastCalledWith("A가1형", 2026);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("sends the table price after the duration goes 10 -> 5 -> 10 on a client with a saved price", async () => {
     await openForm(savedClient);
     expect(screen.getByLabelText("총 서비스 금액")).toHaveValue("1,700,000");

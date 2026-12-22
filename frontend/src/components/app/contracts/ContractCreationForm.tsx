@@ -602,8 +602,21 @@ export const ContractCreationForm = ({
   const [endDateInput, setEndDateInput] = useState("");
   const voucherYearPickedRef = useRef(false);
   const voucherAmountsEditedRef = useRef(false);
-  const editedStartDateRef = useRef<string | null>(null);
-  const [voucherRepriceFromYear, setVoucherRepriceFromYear] = useState<number | null>(null);
+  const editedServiceDateRef = useRef<{ field: "startDate" | "endDate"; value: string } | null>(null);
+  const [voucherRepriceFromYear, updateVoucherRepriceFromYear] = useState<number | null>(null);
+  const voucherRepriceFromYearRef = useRef<number | null>(null);
+  const setVoucherRepriceFromYear = useCallback((year: number | null) => {
+    voucherRepriceFromYearRef.current = year;
+    updateVoucherRepriceFromYear(year);
+  }, []);
+
+  useEffect(() => () => {
+    // 가격표를 기다리다 나가면 다음 계약 화면에 이전 연도 금액을 남기지 않아요.
+    if (voucherRepriceFromYearRef.current !== null) {
+      useFormStore.setState({ fullPrice: "", grant: "", actualPrice: "" });
+    }
+  }, []);
+
   const [paymentDateInput, setPaymentDateInput] = useState("");
   const paymentDateTouchedRef = useRef(false);
   // 필드별 입력 이력(값을 가졌었는지, 떠났는지, 포커스 중인지). 메시지는 이 이력으로 정해져요.
@@ -686,7 +699,8 @@ export const ContractCreationForm = ({
   const pendingAutoEndDateRef = useRef(false);
   const autoEndDateOwnedRef = useRef(false);
   const [calendarRefreshFailed, setCalendarRefreshFailed] = useState(false);
-  // 기존 고객을 골라 저장된 종료일을 그대로 채웠을 때의 (시작일, 기간). 이 값이 그대로인 동안에는 종료일을 다시 계산하지 않아요.
+  const [clientSelectionRevision, setClientSelectionRevision] = useState(0);
+  // 고객 정보의 종료일을 쓰거나 계산에 필요한 정보가 없으면, 시작일 또는 기간을 고칠 때까지 계산하지 않아요.
   const keptEndDateInputsRef = useRef<{ startDate: string; voucherDuration: string } | null>(null);
   // 자동 계산이 달력이 지원하지 않는 연도에 닿아 종료일을 계산하지 못했는지. 이전 종료일을 남기지 않고 비운 채 안내해요.
   const [isEndDateUnsupported, setIsEndDateUnsupported] = useState(false);
@@ -726,7 +740,7 @@ export const ContractCreationForm = ({
   }, [birthDateInput, onFieldInputChange, setBirthDate]);
 
   // 시작일과 서비스 기간이 모두 정해지면 평일(주말+지점 공휴일 제외) 기준으로 종료일 자동 계산.
-  // 사용자가 종료일을 수동 편집해도 startDate/voucherDuration이 다시 바뀌어야만 덮어쓴다.
+  // 사용자가 종료일을 수동 편집하면 시작일이나 기간을 바꾸거나 고객을 다시 선택할 때만 덮어써요.
   // 달력이 아직 없으면 건너뛰고, 준비되는 순간 한 번만 다시 계산한다(달력 객체가 바뀌어도 다시 계산하지 않는다).
   const applyAutoEndDate = useCallback(() => {
     if (!startDate || !voucherDuration) return;
@@ -747,7 +761,6 @@ export const ContractCreationForm = ({
   applyAutoEndDateRef.current = applyAutoEndDate;
 
   useEffect(() => {
-    // 저장된 종료일을 채운 직후에는 그 시작일·기간 그대로이므로 계산하지 않아요. 둘 중 하나를 고치면 그때부터 다시 계산해요.
     const kept = keptEndDateInputsRef.current;
     if (kept) {
       if (kept.startDate === startDate && kept.voucherDuration === voucherDuration) {
@@ -760,6 +773,7 @@ export const ContractCreationForm = ({
     }
     if (!startDate || !voucherDuration) {
       autoEndDateOwnedRef.current = false;
+      pendingAutoEndDateRef.current = false;
       setIsEndDateUnsupported(false);
       return;
     }
@@ -769,9 +783,9 @@ export const ContractCreationForm = ({
     }
     pendingAutoEndDateRef.current = false;
     applyAutoEndDateRef.current();
-    // 입력(시작일·기간)이 바뀔 때만 다시 계산한다. 달력 준비 여부는 아래 effect가 따로 본다.
+    // 시작일·기간 변경과 고객 선택 시 계산해요. 달력 준비 여부는 아래 effect가 따로 봐요.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startDate, voucherDuration]);
+  }, [startDate, voucherDuration, clientSelectionRevision]);
 
   useEffect(() => {
     if (!isCalendarReady || !pendingAutoEndDateRef.current) return;
@@ -828,15 +842,18 @@ export const ContractCreationForm = ({
   });
 
   useEffect(() => {
-    const startDateEdited = editedStartDateRef.current === startDate;
-    if (startDateEdited) editedStartDateRef.current = null;
+    const editedDate = editedServiceDateRef.current;
+    const serviceDateEdited = editedDate !== null && editedDate.value === (
+      editedDate.field === "startDate" ? startDate : endDate
+    );
+    if (serviceDateEdited) editedServiceDateRef.current = null;
     if (voucherYearPickedRef.current) return;
 
     if (automaticVoucherYear !== voucherYear) {
       if (voucherRepriceFromYear === automaticVoucherYear) {
-        // 시작일을 원래 가격 연도로 돌렸어요. 화면의 금액도 그 연도 값이에요.
+        // 계약 기간이 원래 가격 연도로 돌아왔어요. 화면의 금액도 그 연도 값이에요.
         setVoucherRepriceFromYear(null);
-      } else if (voucherRepriceFromYear === null && startDateEdited && !voucherAmountsEditedRef.current) {
+      } else if (voucherRepriceFromYear === null && serviceDateEdited && !voucherAmountsEditedRef.current) {
         const previousRow = voucherPriceInfos.find((row) => row.duration === voucherDuration);
         if (previousRow
           && pricesMatch(fullPrice, previousRow.fullPrice)
@@ -858,10 +875,10 @@ export const ContractCreationForm = ({
     setActualPrice(row?.actualPrice?.toString() ?? "");
     setVoucherRepriceFromYear(null);
   }, [
-    startDate, automaticVoucherYear, voucherYear, voucherRepriceFromYear,
+    startDate, endDate, automaticVoucherYear, voucherYear, voucherRepriceFromYear,
     voucherPriceInfos, isVoucherPriceInfosLoading, isVoucherPriceInfosPending, isVoucherPriceInfosError,
     voucherDuration, fullPrice, grant, actualPrice,
-    setVoucherYear, setFullPrice, setGrant, setActualPrice,
+    setVoucherYear, setFullPrice, setGrant, setActualPrice, setVoucherRepriceFromYear,
   ]);
 
   const { data: employees } = useEmployees();
@@ -914,7 +931,7 @@ export const ContractCreationForm = ({
   const resetVoucherYearSelection = () => {
     voucherYearPickedRef.current = false;
     voucherAmountsEditedRef.current = false;
-    editedStartDateRef.current = null;
+    editedServiceDateRef.current = null;
     setVoucherRepriceFromYear(null);
   };
 
@@ -1003,19 +1020,19 @@ export const ContractCreationForm = ({
       const clientEndDate = toIsoDateOnly(client.endDate ?? "");
       setStartDate(clientStartDate);
       setEndDate(clientEndDate);
+      setEndDateInput(clientEndDate);
       setVoucherYear(client.voucherIssuanceYear ?? resolveVoucherLookupYear({
         startDate: clientStartDate,
         endDate: clientEndDate,
         availableYears: voucherYears,
       }));
-      if (clientEndDate) {
-        setIsEndDateUnsupported(false);
-        if (clientStartDate && client.duration) {
-          // 저장된 종료일을 그대로 보여줘요. 시작일이나 기간을 고칠 때만 다시 계산해요.
-          keptEndDateInputsRef.current = { startDate: clientStartDate, voucherDuration: client.duration.toString() };
-          pendingAutoEndDateRef.current = false;
-        }
+      if (clientEndDate || !client.duration) {
+        keptEndDateInputsRef.current = {
+          startDate: clientStartDate,
+          voucherDuration: useFormStore.getState().voucherDuration,
+        };
       }
+      setClientSelectionRevision((revision) => revision + 1);
 
       if (client.primaryEmployee && employees) {
         const primaryEmp = employees.find((e) => e.id === client.primaryEmployee?.id);
@@ -2165,7 +2182,7 @@ export const ContractCreationForm = ({
                   fields.onChange("startDate", startDateInput, formatted);
                   setStartDateInput(formatted);
                   if (formatted !== startDate && (formatted.length === 10 || formatted.length === 0)) {
-                    editedStartDateRef.current = formatted;
+                    editedServiceDateRef.current = { field: "startDate", value: formatted };
                     setStartDate(formatted);
                   }
                 }}
@@ -2197,8 +2214,10 @@ export const ContractCreationForm = ({
                   autoEndDateOwnedRef.current = false;
                   setIsEndDateUnsupported(false);
                   setEndDateInput(formatted);
-                  if (formatted.length === 10) setEndDate(formatted);
-                  else if (formatted.length === 0) setEndDate("");
+                  if (formatted !== endDate && (formatted.length === 10 || formatted.length === 0)) {
+                    editedServiceDateRef.current = { field: "endDate", value: formatted };
+                    setEndDate(formatted);
+                  }
                 }}
                 data-component="desktop_contracts_creation_form_end-date-input"
                 className={INPUT_CLS}

@@ -165,6 +165,14 @@ describe("ClientDetailPanel actual service-card voucher duration", () => {
     expect(mockApiGet).not.toHaveBeenCalledWith("/voucher-price-infos/type", { params: { type: "A가1형", year: 2027 } });
   });
 
+  it("uses the stored voucher issuance year when it differs from the start year", async () => {
+    availableYears = [2027, 2026, 2025];
+    render(panel({ ...baseClient, startDate: "2026-12-14", endDate: "2027-01-05", voucherIssuanceYear: 2025 }));
+    await expectDuration("10일 (표준형)");
+    expect(mockApiGet).toHaveBeenCalledWith("/voucher-price-infos/type", { params: { type: "A가1형", year: 2025 } });
+    expect(mockApiGet).not.toHaveBeenCalledWith("/voucher-price-infos/type", { params: { type: "A가1형", year: 2026 } });
+  });
+
   it.each(["2025-12-15", "2025-12-15T00:00:00.000Z"])("uses the historical year for stored endDate %s", async (endDate) => {
     render(panel({ ...baseClient, endDate }));
     await expectDuration("10일 (표준형)");
