@@ -466,7 +466,7 @@ export class ServiceRecordLinkGroupService {
 
         const replaced = [];
         const requestIds = new Set<string>();
-        let canceledJob = false;
+        const canceledJobIds: string[] = [];
         for (const job of overlapping) {
             const payload = job.payload as unknown as MessageTriggerJobPayload;
             const pending = pendingStatuses.includes(job.status);
@@ -478,7 +478,7 @@ export class ServiceRecordLinkGroupService {
             if (!manual || !pending) continue;
             if ((await this.cancel(tx, job.id)).count !== 1) {
                 // Any earlier cancellation must roll back if the exact job won dispatch.
-                if (!replacesManual || canceledJob) throw changed();
+                if (!replacesManual || canceledJobIds.length > 0) throw changed();
                 const current = await tx.message_trigger_job.findFirst({
                     where: { ...occurrence, id: job.id },
                     select: { id: true, scheduledFor: true, status: true },
@@ -486,7 +486,7 @@ export class ServiceRecordLinkGroupService {
                 if (!current) throw changed();
                 return { jobId: current.id, scheduledFor: current.scheduledFor, created: false, status: current.status };
             }
-            canceledJob = true;
+            canceledJobIds.push(job.id);
             if (replacesManual) {
                 for (const id of groupOf(job)?.requestIds ?? []) requestIds.add(id);
             } else if (!isServiceRecordLinkManualDedupeKey(job.dedupeKey) && !payload.sentByUserId) replaced.push(job);
@@ -515,7 +515,7 @@ export class ServiceRecordLinkGroupService {
             ...(residual ? { residualOfManualJobId: residual.residualOfManualJobId } : {}),
         };
         const scheduledFor = manual ? new Date() : residual?.scheduledFor ?? getServiceRecordLinkScheduledFor(schedule.startDate);
-        if (requestId !== undefined) await this.retireRetries(tx, scope.branchId, overlapping.map(job => job.id));
+        if (requestId !== undefined) await this.retireRetries(tx, scope.branchId, overlapping.map(job => job.id), canceledJobIds);
         const job = await tx.message_trigger_job.create({
             data: {
                 ...occurrence, scheduledFor, nextAttemptAt: residual?.nextAttemptAt,
@@ -551,18 +551,21 @@ export class ServiceRecordLinkGroupService {
         return { jobId: job.id, scheduledFor, created: true };
     }
 
-    private async retireRetries(tx: Prisma.TransactionClient, branchId: string, jobIds: string[]) {
+    private async retireRetries(tx: Prisma.TransactionClient, branchId: string, jobIds: string[], canceledJobIds: string[]) {
         if (!jobIds.length) return;
-        const where = { branchId, triggerJobId: { in: jobIds }, nextRetryAt: { not: null } };
+        const where = { branchId, triggerJobId: { in: jobIds } };
         await tx.message_log.updateMany({
-            where: { ...where, providerAcceptanceState: { in: ["rejected", "reconciled_not_delivered"] } },
+            where: { ...where, nextRetryAt: { not: null }, providerAcceptanceState: { in: ["rejected", "reconciled_not_delivered"] } },
             data: { nextRetryAt: null },
         });
         await tx.message_log.updateMany({
-            where: { branchId, triggerJobId: { in: jobIds }, status: "pending", providerAcceptanceState: "prepared",
+            where: { ...where, status: "pending", providerAcceptanceState: "prepared",
                 providerCallStartedAt: null, providerAcceptedAt: null, aligoMid: null,
                 variables: { path: ["quietHoursDisposition"], equals: "DEFER" },
-                OR: ["automatic", "manual"].map(invocation => ({ variables: { path: ["retryInvocation"], equals: invocation } })) },
+                OR: [
+                    { triggerJobId: { in: canceledJobIds } },
+                    ...["automatic", "manual"].map(invocation => ({ variables: { path: ["retryInvocation"], equals: invocation } })),
+                ] },
             data: { status: "failed", nextRetryAt: null },
         });
     }
