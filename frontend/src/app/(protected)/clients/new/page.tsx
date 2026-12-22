@@ -187,9 +187,7 @@ export default function NewClientPage() {
     isPaused: isOutOfPocketPriceQueryPaused,
     isError: isOutOfPocketPriceQueryError,
   } = outOfPocketPriceQuery;
-  // A price that is still loading or paused (offline) is unknown, exactly like
-  // a failed one: the inputs stay locked instead of reading as "no price".
-  // A disabled voucher query (no type selected) is neither, and stays as it was.
+  // A paused lookup without cached rows still has no result.
   const isPriceLoading = isVoucherPriceQueryLoading
     || (isVoucherPriceQueryPaused && voucherPriceInfos === undefined);
   const isOutOfPocketPriceLoading = isOutOfPocketPriceQueryLoading
@@ -198,7 +196,6 @@ export default function NewClientPage() {
   const isOutOfPocketPriceError = isOutOfPocketPriceQueryError && outOfPocketPriceInfos === undefined;
   const activePriceQuery = store.voucherClient ? voucherPriceQuery : outOfPocketPriceQuery;
   const isActivePriceFailed = store.voucherClient ? isVoucherPriceError : isOutOfPocketPriceError;
-  // A failed refetch behind data that did load: keep the data, say it may be out of date.
   const isActivePriceStale = activePriceQuery.isError && activePriceQuery.data !== undefined;
 
   const availableDurations = useMemo(() => {
@@ -207,13 +204,16 @@ export default function NewClientPage() {
     return durations.sort((a, b) => a - b);
   }, [voucherPriceInfos]);
 
-  const selectedPriceInfo = useMemo(() => {
-    if (!store.voucherClient) {
-      return findOutOfPocketPriceInfo(outOfPocketPriceInfos, store.duration);
-    }
-    if (!voucherPriceInfos || !store.duration) return null;
-    return voucherPriceInfos.find((i) => Number(i.duration) === store.duration);
-  }, [outOfPocketPriceInfos, store.duration, store.voucherClient, voucherPriceInfos]);
+  const voucherPriceRow = voucherPriceInfos?.find((info) => Number(info.duration) === store.duration);
+  const outOfPocketPriceRow = store.voucherClient ? null : findOutOfPocketPriceInfo(outOfPocketPriceInfos, store.duration);
+  const isVoucherAutoFillActive = Boolean(store.voucherClient && store.type && store.duration && !pricesManuallyEdited);
+  const isVoucherPriceBlockingSave = isVoucherAutoFillActive && isPriceLoading;
+  const automaticVoucherPrices = useMemo(() => isVoucherAutoFillActive && !isPriceLoading ? {
+    fullPrice: parsePrice(voucherPriceRow?.fullPrice),
+    grant: parsePrice(voucherPriceRow?.grant),
+    actualPrice: parsePrice(voucherPriceRow?.actualPrice),
+  } : null, [isPriceLoading, isVoucherAutoFillActive, voucherPriceRow]);
+  const prices = automaticVoucherPrices ?? store;
 
   const durationOptions = useMemo(() => {
     if (!store.voucherClient) {
@@ -234,17 +234,17 @@ export default function NewClientPage() {
     : !store.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
 
   useEffect(() => {
-    if (selectedPriceInfo && !pricesManuallyEdited) {
-      setField("fullPrice", parsePrice(selectedPriceInfo.fullPrice));
-      if (store.voucherClient && "grant" in selectedPriceInfo && "actualPrice" in selectedPriceInfo) {
-        setField("grant", parsePrice(selectedPriceInfo.grant));
-        setField("actualPrice", parsePrice(selectedPriceInfo.actualPrice));
-      } else {
-        setField("grant", "0");
-        setField("actualPrice", parsePrice(selectedPriceInfo.fullPrice));
-      }
+    if (automaticVoucherPrices) {
+      setField("fullPrice", automaticVoucherPrices.fullPrice);
+      setField("grant", automaticVoucherPrices.grant);
+      setField("actualPrice", automaticVoucherPrices.actualPrice);
+    } else if (outOfPocketPriceRow && !pricesManuallyEdited) {
+      const fullPrice = parsePrice(outOfPocketPriceRow.fullPrice);
+      setField("fullPrice", fullPrice);
+      setField("grant", "0");
+      setField("actualPrice", fullPrice);
     }
-  }, [selectedPriceInfo, pricesManuallyEdited, setField, store.voucherClient]);
+  }, [automaticVoucherPrices, outOfPocketPriceRow, pricesManuallyEdited, setField]);
 
   useEffect(() => {
     if (phoneDigits.length !== 11) {
@@ -450,7 +450,7 @@ export default function NewClientPage() {
   };
 
   const handleComplete = async () => {
-    if (!validateStep(currentStep)) return;
+    if (isVoucherPriceBlockingSave || !validateStep(currentStep)) return;
     setError(null);
 
     try {
@@ -465,9 +465,9 @@ export default function NewClientPage() {
         secondaryEmployeeId: store.secondaryEmployeeId,
         type: store.voucherClient ? store.type || null : null,
         duration: store.duration || null,
-        fullPrice: store.fullPrice || null,
-        grant: store.voucherClient ? store.grant || null : "0",
-        actualPrice: store.voucherClient ? store.actualPrice || null : store.fullPrice || null,
+        fullPrice: prices.fullPrice || null,
+        grant: store.voucherClient ? prices.grant || null : "0",
+        actualPrice: store.voucherClient ? prices.actualPrice || null : prices.fullPrice || null,
         startDate: store.startDate || null,
         endDate: store.endDate || null,
         careCenter: store.careCenter,
@@ -712,7 +712,7 @@ export default function NewClientPage() {
           <div data-component="desktop_clients-new_service_step_pricing-section">
             <div data-component="desktop_clients-new_service_step_pricing-section_pricing-header" className="flex items-center gap-2 mb-3">
               <span className={LABEL_CLS}>{t(locale, "clients.form.section-pricing")}</span>
-              {selectedPriceInfo && !pricesManuallyEdited && (
+              {(store.voucherClient ? voucherPriceRow : outOfPocketPriceRow) && !pricesManuallyEdited && (
                 <span className="text-[0.65rem] font-bold text-v3-primary bg-v3-primary-light px-2 py-0.5 rounded-full">
                   자동입력
                 </span>
@@ -727,7 +727,7 @@ export default function NewClientPage() {
                 <FormTextInputWithSuffix
                   data-component="desktop_clients-new_service_step_pricing-section_pricing-grid_full-price-field_full-price-input-wrap"
                   id="clients-new-full-price"
-                  value={arePriceInputsLocked ? "" : formatPrice(store.fullPrice)}
+                  value={arePriceInputsLocked ? "" : formatPrice(prices.fullPrice)}
                   onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                   disabled={arePriceInputsLocked}
                   className={INPUT_CLS}
@@ -743,7 +743,7 @@ export default function NewClientPage() {
                 <FormTextInputWithSuffix
                   data-component="desktop_clients-new_service_step_pricing-section_pricing-grid_grant-field_grant-input-wrap"
                   id="clients-new-grant"
-                  value={formatPrice(store.grant)}
+                  value={formatPrice(prices.grant)}
                   onChange={(e) => handlePriceChange("grant", e.target.value.replace(/,/g, ""))}
                   className={INPUT_CLS}
                   placeholder="0"
@@ -758,7 +758,7 @@ export default function NewClientPage() {
                 <FormTextInputWithSuffix
                   data-component="desktop_clients-new_service_step_pricing-section_pricing-grid_actual-price-field_actual-price-input-wrap"
                   id="clients-new-actual-price"
-                  value={formatPrice(store.actualPrice)}
+                  value={formatPrice(prices.actualPrice)}
                   onChange={(e) => handlePriceChange("actualPrice", e.target.value.replace(/,/g, ""))}
                   className={INPUT_CLS}
                   placeholder="0"
@@ -827,10 +827,10 @@ export default function NewClientPage() {
               {store.duration}일
             </span>
           )}
-          {store.actualPrice && (
+          {prices.actualPrice && (
             <span className={COMPLETED_PILL}>
               <Check className="w-4 h-4 text-v3-green" strokeWidth={2} />
-              {formatPrice(store.actualPrice)}원
+              {formatPrice(prices.actualPrice)}원
             </span>
           )}
         </div>
@@ -916,13 +916,15 @@ export default function NewClientPage() {
               completeLabel="등록"
               isSubmitting={isSubmitting}
               isNextDisabled={
-                currentStep === 0 &&
-                phoneDigits.length === 11 &&
-                (
-                  isCheckingPhoneDuplicate ||
-                  hasPhoneDuplicateCheckFailed ||
-                  isPhoneDuplicate ||
-                  lastCheckedPhoneDigits !== phoneDigits
+                (currentStep === steps.length - 1 && isVoucherPriceBlockingSave) || (
+                  currentStep === 0 &&
+                  phoneDigits.length === 11 &&
+                  (
+                    isCheckingPhoneDuplicate ||
+                    hasPhoneDuplicateCheckFailed ||
+                    isPhoneDuplicate ||
+                    lastCheckedPhoneDigits !== phoneDigits
+                  )
                 )
               }
             />

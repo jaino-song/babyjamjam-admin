@@ -8,6 +8,7 @@ import NewClientPage from "./page";
 
 const mockUseVoucherPriceInfos = jest.fn();
 const mockUseOutOfPocketPriceInfos = jest.fn();
+const mockCreateClient = jest.fn();
 let mockVoucherYears: number[] = [];
 
 jest.mock("next/navigation", () => ({
@@ -15,7 +16,7 @@ jest.mock("next/navigation", () => ({
 }));
 
 jest.mock("@/hooks/useClients", () => ({
-  useCreateClient: () => ({ isPending: false, mutateAsync: jest.fn() }),
+  useCreateClient: () => ({ isPending: false, mutateAsync: mockCreateClient }),
 }));
 
 jest.mock("@/hooks/useVoucherData", () => ({
@@ -55,6 +56,7 @@ const mockApiGet = api.get as jest.MockedFunction<typeof api.get>;
 type Result = Record<string, unknown>;
 
 const VOUCHER_ROW = { id: 1, type: "A가1", duration: "10", fullPrice: "1000000", grant: "700000", actualPrice: "300000" };
+const VOUCHER_ROW_2027 = { ...VOUCHER_ROW, id: 2, fullPrice: "1200000", grant: "800000", actualPrice: "400000" };
 const OOP_ROW = { id: 1, duration: 10, fullPrice: "900000" };
 
 function query(overrides: Result = {}): Result {
@@ -92,7 +94,7 @@ async function goToServiceStep(options: { voucherClient: boolean; type?: string;
     store.setField("type", options.type ?? "");
     store.setField("duration", options.duration ?? null);
   });
-  render(<NewClientPage />);
+  const view = render(<NewClientPage />);
   await act(async () => {
     await Promise.resolve();
   });
@@ -101,10 +103,12 @@ async function goToServiceStep(options: { voucherClient: boolean; type?: string;
   await waitFor(() => expect(screen.getByRole("button", { name: "다음" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "다음" }));
   await screen.findByLabelText("서비스 기간");
+  return view;
 }
 
 const durationSelect = () => screen.getByLabelText("서비스 기간") as HTMLSelectElement;
 const fullPriceInput = () => screen.getByLabelText("총 서비스 금액") as HTMLInputElement;
+const registerButton = () => screen.getByRole("button", { name: "등록" });
 const spinner = () =>
   document.querySelector('[data-component$="duration-field_duration-select-wrap_duration-loading"]');
 
@@ -288,3 +292,105 @@ describe("NewClientPage price inputs when the price load is unknown", () => {
 function within10Days(select: HTMLSelectElement): boolean {
   return Array.from(select.options).some((option) => option.textContent === "10일");
 }
+
+describe("NewClientPage voucher price year changes", () => {
+  let nextYearQuery: Result;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date("2026-12-22T12:00:00Z") });
+    mockVoucherYears = [2027, 2026];
+    nextYearQuery = query({ isLoading: true, status: "pending", fetchStatus: "fetching" });
+    mockUseVoucherPriceInfos.mockImplementation((_type, year) =>
+      year === 2027 ? nextYearQuery : loaded([VOUCHER_ROW]),
+    );
+    mockUseOutOfPocketPriceInfos.mockReturnValue(loaded([]));
+    mockApiGet.mockReset().mockResolvedValue({ data: { exists: false } });
+    mockCreateClient.mockReset().mockResolvedValue({ id: 1 });
+    useClientWizardStore.getState().reset();
+    useClientWizardStore.getState().setField("startDate", "2026-12-14");
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  async function openWith2026Prices() {
+    const view = await goToServiceStep({ voucherClient: true, type: VOUCHER_ROW.type, duration: 10 });
+    expect(fullPriceInput()).toHaveValue("1,000,000");
+    expect(screen.getByLabelText("정부지원금")).toHaveValue("700,000");
+    expect(screen.getByLabelText("본인부담금")).toHaveValue("300,000");
+    return view;
+  }
+
+  function moveStartDateTo2027() {
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2027-01-04" } });
+    expect(mockUseVoucherPriceInfos).toHaveBeenLastCalledWith(VOUCHER_ROW.type, 2027);
+  }
+
+  it.each(["loading", "paused"])("waits for the %s lookup before registering with 2027 amounts", async (status) => {
+    if (status === "paused") nextYearQuery = paused();
+    const view = await openWith2026Prices();
+    moveStartDateTo2027();
+    expect(registerButton()).toBeDisabled();
+    fireEvent.click(registerButton());
+    expect(mockCreateClient).not.toHaveBeenCalled();
+
+    nextYearQuery = loaded([VOUCHER_ROW_2027]);
+    view.rerender(<NewClientPage />);
+    expect(registerButton()).toBeEnabled();
+    fireEvent.click(registerButton());
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+      startDate: "2027-01-04",
+      fullPrice: "1200000",
+      grant: "800000",
+      actualPrice: "400000",
+    })));
+  });
+
+  it.each(["failed", "missing duration"])("clears the old amounts and registers without prices when the lookup is %s", async (outcome) => {
+    const view = await openWith2026Prices();
+    moveStartDateTo2027();
+    nextYearQuery = outcome === "failed"
+      ? failed()
+      : loaded([{ ...VOUCHER_ROW_2027, duration: "5" }]);
+    view.rerender(<NewClientPage />);
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    expect(fullPriceInput()).toHaveValue("");
+    expect(screen.getByLabelText("정부지원금")).toHaveValue("");
+    expect(screen.getByLabelText("본인부담금")).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    expect(registerButton()).toBeEnabled();
+    fireEvent.click(registerButton());
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+      fullPrice: null, grant: null, actualPrice: null,
+    })));
+  });
+
+  it("registers with hand-edited amounts while the 2027 lookup is pending", async () => {
+    await openWith2026Prices();
+    fireEvent.change(fullPriceInput(), { target: { value: "1500000" } });
+    fireEvent.change(screen.getByLabelText("정부지원금"), { target: { value: "950000" } });
+    fireEvent.change(screen.getByLabelText("본인부담금"), { target: { value: "550000" } });
+    moveStartDateTo2027();
+    expect(registerButton()).toBeEnabled();
+    fireEvent.click(registerButton());
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+      fullPrice: "1500000", grant: "950000", actualPrice: "550000",
+    })));
+  });
+
+  it("registers without stale prices after leaving while pending and returning after a failure", async () => {
+    const view = await openWith2026Prices();
+    moveStartDateTo2027();
+    view.unmount();
+    nextYearQuery = failed();
+    render(<NewClientPage />);
+
+    expect(registerButton()).toBeEnabled();
+    fireEvent.click(registerButton());
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+      startDate: "2027-01-04", fullPrice: null, grant: null, actualPrice: null,
+    })));
+  });
+});

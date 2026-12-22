@@ -1019,6 +1019,7 @@ export const ContractCreationForm = ({
       const clientStartDate = toIsoDateOnly(client.startDate ?? "");
       const clientEndDate = toIsoDateOnly(client.endDate ?? "");
       setStartDate(clientStartDate);
+      setStartDateInput(clientStartDate);
       setEndDate(clientEndDate);
       setEndDateInput(clientEndDate);
       setVoucherYear(client.voucherIssuanceYear ?? resolveVoucherLookupYear({
