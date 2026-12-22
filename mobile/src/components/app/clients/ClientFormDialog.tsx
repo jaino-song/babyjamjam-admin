@@ -182,12 +182,36 @@ const SLOT_TONE_CLASS: Record<SlotTone, string> = {
 
 const messageIdFor = (field: string): string => `${field}-message`;
 
+function renderFieldMessage(
+    dataComponent: string,
+    field: string,
+    message: SlotMessage | null,
+    placement: "above" | "underneath",
+) {
+    return (
+        <span
+            id={messageIdFor(field)}
+            className={cn(
+                "text-[0.68rem] font-bold leading-[1.2]",
+                placement === "above" ? "ml-auto min-w-0 truncate text-right" : "block",
+                SLOT_TONE_CLASS[message?.tone ?? "muted"],
+            )}
+            aria-live="polite"
+            data-component={`${dataComponent}_helper`}
+            data-placement={placement === "underneath" ? placement : undefined}
+        >
+            {message?.text}
+        </span>
+    );
+}
+
 interface FieldLabelRowProps {
     "data-component": string;
     htmlFor: string;
     label: string;
     required?: boolean;
     message?: SlotMessage | null;
+    messagePlacement?: "above" | "underneath";
 }
 
 /**
@@ -201,6 +225,7 @@ function FieldLabelRow({
     label,
     required = false,
     message = null,
+    messagePlacement = "above",
 }: FieldLabelRowProps) {
     return (
         <div
@@ -211,17 +236,7 @@ function FieldLabelRow({
                 {label}
                 {required ? <span className="text-destructive ml-1">*</span> : null}
             </Label>
-            <span
-                id={messageIdFor(htmlFor)}
-                className={cn(
-                    "ml-auto min-w-0 truncate text-right text-[0.68rem] font-bold leading-[1.2]",
-                    SLOT_TONE_CLASS[message?.tone ?? "muted"],
-                )}
-                aria-live="polite"
-                data-component={`${dataComponent}_helper`}
-            >
-                {message?.text}
-            </span>
+            {messagePlacement === "above" ? renderFieldMessage(dataComponent, htmlFor, message, "above") : null}
         </div>
     );
 }
@@ -1791,7 +1806,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                     data-component={`${CLIENT_FORM_DIALOG_BASE}_content_copayment-received-date-field`}
                                     htmlFor="copaymentReceivedDate"
                                     label={t(locale, "clients.form.copayment-received-date")}
-                                    message={fieldMessages.slot("copaymentReceivedDate")}
+                                    messagePlacement="underneath"
                                 />
                                 <Input
                                     data-component={`${CLIENT_FORM_DIALOG_BASE}_content_copayment-received-date-input`}
@@ -1806,6 +1821,12 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                     aria-invalid={fieldHasError("copaymentReceivedDate")}
                                     aria-describedby={describedBy("copaymentReceivedDate")}
                                 />
+                                {renderFieldMessage(
+                                    `${CLIENT_FORM_DIALOG_BASE}_content_copayment-received-date-field`,
+                                    "copaymentReceivedDate",
+                                    fieldMessages.slot("copaymentReceivedDate"),
+                                    "underneath",
+                                )}
                             </div>
                         </div>
                     </div>

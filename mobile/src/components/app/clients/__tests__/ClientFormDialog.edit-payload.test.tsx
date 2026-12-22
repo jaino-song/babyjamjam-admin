@@ -515,6 +515,31 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             await waitFor(() => expect(calledDto()).toEqual({ address: "인천시 연수구" }));
         });
 
+        it("saves a co-payment received date edit during the mobile dialog's opening price lookup", async () => {
+            decemberLookup = { isLoading: true };
+            await openVoucherEdit();
+
+            change("copaymentReceivedDate", "2026-12-29");
+            expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+            save();
+
+            await waitFor(() => expect(calledDto()).toEqual({ copaymentReceivedDate: "2026-12-29" }));
+        });
+
+        it("saves only the co-payment received date after the mobile dialog price table fills the amounts", async () => {
+            await openVoucherEdit();
+            await waitFor(() => {
+                expect(input("fullPrice")).toHaveValue("100,000");
+                expect(input("grant")).toHaveValue("50,000");
+                expect(input("actualPrice")).toHaveValue("50,000");
+            });
+
+            change("copaymentReceivedDate", "2026-12-29");
+            save();
+
+            await waitFor(() => expect(calledDto()).toEqual({ copaymentReceivedDate: "2026-12-29" }));
+        });
+
         it("waits after a price driver edit and omits stale prices when the lookup fails", async () => {
             const refresh = await openVoucherEdit();
             await waitFor(() => expect(input("fullPrice")).toHaveValue("100,000"));

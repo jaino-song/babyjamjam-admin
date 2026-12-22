@@ -618,6 +618,29 @@ describe("mobile client wizard voucher lookup before save", () => {
     await waitFor(() => expect(calledDto()).toEqual({ address: "인천시 연수구" }));
   });
 
+  it("saves a co-payment received date edit during the wizard's opening price lookup", async () => {
+    mockVoucherLookupByYear[2026] = { isLoading: true };
+    await voucherEdit();
+    goToStep(2);
+
+    fireEvent.change(field("copaymentReceivedDate"), { target: { value: "2026-12-29" } });
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    save();
+
+    await waitFor(() => expect(calledDto()).toEqual({ copaymentReceivedDate: "2026-12-29" }));
+  });
+
+  it("saves only the co-payment received date after the wizard price table fills the amounts", async () => {
+    await voucherEdit();
+    expect(state()).toMatchObject(prices2026);
+    goToStep(2);
+
+    fireEvent.change(field("copaymentReceivedDate"), { target: { value: "2026-12-29" } });
+    save();
+
+    await waitFor(() => expect(calledDto()).toEqual({ copaymentReceivedDate: "2026-12-29" }));
+  });
+
   it("waits after a price driver edit and omits stale prices when the lookup fails", async () => {
     const view = await voucherEdit();
     expect(state()).toMatchObject(prices2026);
