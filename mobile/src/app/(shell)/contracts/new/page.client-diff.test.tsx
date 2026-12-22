@@ -902,10 +902,9 @@ describe("mobile contract form - prices belong to the current contract and clien
     ["hand-edited amounts and the automatic redirect", true, "redirect"],
     ["hand-edited amounts and leaving before the redirect", true, "unmount"],
     ["an unknown dispatch outcome and leaving the page", true, "unknown-unmount"],
-    ["an unconfirmed signing result and closing the page", true, "close"],
     ["an unconfirmed signing result and the status button", true, "status"],
   ] as const)("uses 2027 amounts for the next client after %s", async (_scenario, editAmount, exit) => {
-    const closesSigningModal = exit === "status" || exit === "close";
+    const closesSigningModal = exit === "status";
     if (closesSigningModal) {
       mockIframeFallback();
     } else if (exit === "unknown-unmount") {
@@ -926,10 +925,7 @@ describe("mobile contract form - prices belong to the current contract and clien
       expect(field("mobile_contracts-new_progress_modal")).toBeVisible();
     }
 
-    if (exit === "close") {
-      fireEvent.click(screen.getByRole("button", { name: "계약서 생성 닫기" }));
-      expect(mockPush).toHaveBeenCalledWith("/contracts");
-    } else if (exit === "status") {
+    if (exit === "status") {
       fireEvent.click(screen.getByRole("button", { name: "계약 목록에서 상태 확인" }));
       expect(mockPush).toHaveBeenCalledWith("/contracts");
     } else if (exit === "redirect") {
@@ -1058,7 +1054,7 @@ describe("mobile contract form - prices belong to the current contract and clien
     }
   });
 
-  it("clears a locked contract draft when staff use the header back button", async () => {
+  it.each(["계약 목록으로 돌아가기", "계약서 생성 닫기"])("clears a locked contract draft when staff press %s", async (button) => {
     mockIframeFallback();
     await openStoredContract(true);
     await submitStoredContract(true);
@@ -1066,7 +1062,7 @@ describe("mobile contract form - prices belong to the current contract and clien
     expect(screen.getByRole("button", { name: "계약서 생성" })).toBeDisabled();
     expect(useFormStore.getState()).toMatchObject(handEditedAmounts);
 
-    fireEvent.click(screen.getByRole("button", { name: "계약 목록으로 돌아가기" }));
+    fireEvent.click(screen.getByRole("button", { name: button }));
 
     expect(mockPush).toHaveBeenCalledWith("/contracts");
     expect(useFormStore.getState()).toMatchObject({

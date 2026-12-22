@@ -1756,13 +1756,6 @@ export default function ContractCreationPage() {
     }
     router.push("/contracts");
   };
-  const closeForm = () => {
-    if (submissionFinishedRef.current) {
-      router.push("/contracts");
-      return;
-    }
-    goBack();
-  };
   const progress = ((activeStep + 1) / WIZARD_STEPS.length) * 100;
   const activeStepMeta = WIZARD_STEPS[activeStep];
   const isFirstStep = activeStep === 0;
@@ -1792,7 +1785,7 @@ export default function ContractCreationPage() {
             <button
               data-component="mobile_contracts-new_screen_root_page_root_close-button"
               type="button"
-              onClick={closeForm}
+              onClick={goBack}
               className={styles.navbarIconButton}
               aria-label="계약서 생성 닫기"
             >
