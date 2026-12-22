@@ -7,6 +7,7 @@ interface ServiceRecordLinkResetResultModalProps {
     "data-component": string;
     open: boolean;
     serviceRecordUrl: string;
+    babyLabel?: string | null;
     onClose: () => void;
     onCopy: (serviceRecordUrl: string) => void;
 }
@@ -15,6 +16,7 @@ export function ServiceRecordLinkResetResultModal({
     "data-component": dataComponent,
     open,
     serviceRecordUrl,
+    babyLabel,
     onClose,
     onCopy,
 }: ServiceRecordLinkResetResultModalProps) {
@@ -22,8 +24,9 @@ export function ServiceRecordLinkResetResultModal({
         <ApprovalTwoButtonModal
             open={open}
             data-component={dataComponent}
-            title="제공기록지 링크가 재설정되었습니다"
-            description="제공기록지 링크가 재설정되었습니다. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."
+            title={babyLabel ? `${babyLabel} 제공기록지 링크가 재설정되었습니다` : "제공기록지 링크가 재설정되었습니다"}
+            description={babyLabel ? "메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."
+                : "제공기록지 링크가 재설정되었습니다. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."}
             isDescriptionVisuallyHidden={false}
             size="detail"
             cancelLabel="닫기"

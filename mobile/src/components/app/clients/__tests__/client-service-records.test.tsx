@@ -213,6 +213,7 @@ describe("ClientServiceRecords", () => {
         ].map((item, index) => ({
             ...item,
             babyCount: 2,
+            babyName: index === 0 ? " 이아기 " : "이애기",
             legacyName: null,
             retired: false,
             status: "IN_PROGRESS",
@@ -228,15 +229,23 @@ describe("ClientServiceRecords", () => {
             return clientId === client.id && selectedCase ? {
                 cases,
                 legacyLinkAssignment: null,
-                record: { ...createRecord("IN_PROGRESS"), id: selectedCase.caseId },
-                assignments: [assignment],
+                record: { ...createRecord("IN_PROGRESS"), id: selectedCase.caseId, header: {
+                    momName: "테스트 산모", momBirth: null, babyName: selectedCase.babyName ?? null,
+                    babyBirth: "2026-07-16", deliveryType: null, babyWeight: "3.2", createdAt: TEST_START_DATE, updatedAt: TEST_START_DATE,
+                } },
+                assignments: [{ ...assignment, sessions: decemberSessions.slice(0, 1) }],
             } : undefined;
         });
         mockMutateAsync.mockResolvedValue({ ok: true, status: "sent" });
         renderComponent({ cases, record: null, assignments: [], legacyLinkAssignment: null });
 
-        fireEvent.click(screen.getByRole("button", { name: /^첫째 ·/ }));
-        fireEvent.click(screen.getByRole("button", { name: /^둘째 ·/ }));
+        fireEvent.click(screen.getByRole("button", { name: /^첫째\(이아기\) ·/ }));
+        expect(screen.getByText("첫째(이아기) 성명")).toBeInTheDocument();
+        expect(screen.getByText("첫째(이아기) 출생일자")).toBeInTheDocument();
+        expect(screen.getByText("첫째(이아기) 몸무게")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: /^둘째\(이애기\) ·/ }));
+        expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
+        expect(screen.getByText("둘째(이애기) 성명")).toBeInTheDocument();
         await act(async () => {
             fireEvent.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
         });
@@ -248,6 +257,8 @@ describe("ClientServiceRecords", () => {
                 target: { employeeId: assignment.employee.id, members: [{ caseId: secondCaseId, assignmentVersion: 7 }] },
             },
         ]]);
+        fireEvent.click(screen.getByRole("button", { name: /제출완료/ }));
+        expect(screen.getByText("둘째(이애기)", { exact: true })).toBeInTheDocument();
     });
 
     it("shows just the latest case header, not stale assignment headers", () => {
