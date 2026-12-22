@@ -344,6 +344,35 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             januaryLookup = { data: [row2027] };
           });
 
+          const opening2027 = { ...prices2027, startDate: "2027-01-04", endDate: "2027-01-08" };
+
+          it("keeps stored amounts editable and omits prices when the start date is cleared", async () => {
+            await openVoucherEdit(opening2027);
+            await editStart("");
+            expect(input("endDate")).toHaveValue("");
+            checkAmounts(prices2027);
+            for (const key of keys) expect(input(key)).toBeEnabled();
+            await submitEdit();
+            expect(calledDto()).toMatchObject({ startDate: null });
+            expectNoPrices();
+          });
+
+          it("keeps stored amounts when the start year has no price table", async () => {
+            await openVoucherEdit(opening2027);
+            await editStart("2028-01-03");
+            expect(input("startDate")).toHaveValue("2028-01-03");
+            checkAmounts(prices2027);
+          });
+
+          it("reprices and saves the amounts after clearing the start and picking a priced year", async () => {
+            await openVoucherEdit(opening2027);
+            await editStart("");
+            await editStart("2026-12-28");
+            checkAmounts(prices2026);
+            await submitEdit();
+            expect(calledDto()).toMatchObject({ startDate: "2026-12-28", ...prices2026 });
+          });
+
           it.each([prices2026, { fullPrice: "100,000", grant: "50,000", actualPrice: "50,000" }])(
             "reprices a new start year and saves its date and amounts together (%j)", async (stored) => {
               await openVoucherEdit(stored);
@@ -372,6 +401,47 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             expect(screen.queryByText("자동 반영")).not.toBeInTheDocument();
             await submitEdit();
             expectNoPrices();
+          });
+
+          it.each(["fullPrice", "actualPrice"] as const)("keeps all stored amounts when only %s differs", async (key) => {
+            const custom = { ...prices2026, [key]: "42000" };
+            await openVoucherEdit(custom);
+            await editStart("2027-01-04");
+            checkAmounts(custom);
+            await submitEdit();
+            expect(calledDto()).toMatchObject({ startDate: "2027-01-04" });
+            expectNoPrices();
+          });
+
+          it("shows and saves the picked duration and its prices after repricing", async () => {
+            const tenDayPrices = { fullPrice: "240000", grant: "110000", actualPrice: "130000" };
+            januaryLookup = { data: [row2027, { id: 3, type, duration: "10", ...tenDayPrices }] };
+            await openVoucherEdit(prices2026);
+            await editStart("2027-01-04");
+            checkAmounts(prices2027);
+            await choose("duration", "10일");
+            checkAmounts(tenDayPrices);
+            await submitEdit();
+            expect(calledDto()).toMatchObject({ startDate: "2027-01-04", duration: 10, ...tenDayPrices });
+          });
+
+          it("reprices a second client in the mounted dialog after editing the first client's price", async () => {
+            const first = storedClient({
+              voucherClient: true, type, duration: 5, startDate: "2026-12-28", endDate: "2027-01-05", ...prices2026,
+            });
+            const second = { ...first, id: 78, name: "이산모" };
+            const view = render(<ClientFormDialog {...props} client={first} />);
+            await waitFor(() => expect(input("name")).toHaveValue(first.name));
+            change("fullPrice", "140000");
+            expect(input("fullPrice")).toHaveValue("140,000");
+            view.rerender(<ClientFormDialog {...props} client={second} />);
+            await waitFor(() => expect(input("name")).toHaveValue(second.name));
+            await editStart("2027-01-04");
+            checkAmounts(prices2027);
+            await submitEdit();
+            expect(updateMutateAsync).toHaveBeenCalledWith({
+              id: second.id, dto: expect.objectContaining({ startDate: "2027-01-04", ...prices2027 }),
+            });
           });
 
           it.each([false, true])("keeps the displayed amounts at the first manual edit (repriced: %s)", async (repriced) => {
