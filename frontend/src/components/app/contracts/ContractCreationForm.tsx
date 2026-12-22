@@ -50,6 +50,7 @@ import {
 } from "@/components/app/eformsign/HeadlessProgressStepper";
 
 import { formatIsoDateInput } from "@/lib/date/format-iso-input";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
 import { useFieldInputStates } from "@/hooks/useFieldInputStates";
 import {
@@ -158,6 +159,13 @@ const parsePrice = (value: string | null | undefined): string => {
   if (!value) return "";
   return value.replace(/,/g, "");
 };
+
+function pricesMatch(value: string, tableValue: string | null): boolean {
+  const amount = parsePrice(value).trim();
+  const tableAmount = parsePrice(tableValue?.toString()).trim();
+  return amount !== "" && tableAmount !== ""
+    && Number.isFinite(Number(amount)) && Number(amount) === Number(tableAmount);
+}
 
 const COMPLETED_PILL =
   "inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-v3-green-light border-[1.5px] border-[hsl(137,40%,85%)] text-[0.85rem] font-semibold text-v3-dark";
@@ -592,6 +600,23 @@ export const ContractCreationForm = ({
   const [birthDateInput, setBirthDateInput] = useState("");
   const [startDateInput, setStartDateInput] = useState("");
   const [endDateInput, setEndDateInput] = useState("");
+  const voucherYearPickedRef = useRef(false);
+  const voucherAmountsEditedRef = useRef(false);
+  const editedServiceDateRef = useRef<{ field: "startDate" | "endDate"; value: string } | null>(null);
+  const [voucherRepriceFromYear, updateVoucherRepriceFromYear] = useState<number | null>(null);
+  const voucherRepriceFromYearRef = useRef<number | null>(null);
+  const setVoucherRepriceFromYear = useCallback((year: number | null) => {
+    voucherRepriceFromYearRef.current = year;
+    updateVoucherRepriceFromYear(year);
+  }, []);
+
+  useEffect(() => () => {
+    // 가격표를 기다리다 나가면 다음 계약 화면에 이전 연도 금액을 남기지 않아요.
+    if (voucherRepriceFromYearRef.current !== null) {
+      useFormStore.setState({ fullPrice: "", grant: "", actualPrice: "" });
+    }
+  }, []);
+
   const [paymentDateInput, setPaymentDateInput] = useState("");
   const paymentDateTouchedRef = useRef(false);
   // 필드별 입력 이력(값을 가졌었는지, 떠났는지, 포커스 중인지). 메시지는 이 이력으로 정해져요.
@@ -674,7 +699,8 @@ export const ContractCreationForm = ({
   const pendingAutoEndDateRef = useRef(false);
   const autoEndDateOwnedRef = useRef(false);
   const [calendarRefreshFailed, setCalendarRefreshFailed] = useState(false);
-  // 기존 고객을 골라 저장된 종료일을 그대로 채웠을 때의 (시작일, 기간). 이 값이 그대로인 동안에는 종료일을 다시 계산하지 않아요.
+  const [clientSelectionRevision, setClientSelectionRevision] = useState(0);
+  // 고객 정보의 종료일을 쓰거나 계산에 필요한 정보가 없으면, 시작일 또는 기간을 고칠 때까지 계산하지 않아요.
   const keptEndDateInputsRef = useRef<{ startDate: string; voucherDuration: string } | null>(null);
   // 자동 계산이 달력이 지원하지 않는 연도에 닿아 종료일을 계산하지 못했는지. 이전 종료일을 남기지 않고 비운 채 안내해요.
   const [isEndDateUnsupported, setIsEndDateUnsupported] = useState(false);
@@ -714,7 +740,7 @@ export const ContractCreationForm = ({
   }, [birthDateInput, onFieldInputChange, setBirthDate]);
 
   // 시작일과 서비스 기간이 모두 정해지면 평일(주말+지점 공휴일 제외) 기준으로 종료일 자동 계산.
-  // 사용자가 종료일을 수동 편집해도 startDate/voucherDuration이 다시 바뀌어야만 덮어쓴다.
+  // 사용자가 종료일을 수동 편집하면 시작일이나 기간을 바꾸거나 고객을 다시 선택할 때만 덮어써요.
   // 달력이 아직 없으면 건너뛰고, 준비되는 순간 한 번만 다시 계산한다(달력 객체가 바뀌어도 다시 계산하지 않는다).
   const applyAutoEndDate = useCallback(() => {
     if (!startDate || !voucherDuration) return;
@@ -735,7 +761,6 @@ export const ContractCreationForm = ({
   applyAutoEndDateRef.current = applyAutoEndDate;
 
   useEffect(() => {
-    // 저장된 종료일을 채운 직후에는 그 시작일·기간 그대로이므로 계산하지 않아요. 둘 중 하나를 고치면 그때부터 다시 계산해요.
     const kept = keptEndDateInputsRef.current;
     if (kept) {
       if (kept.startDate === startDate && kept.voucherDuration === voucherDuration) {
@@ -748,6 +773,7 @@ export const ContractCreationForm = ({
     }
     if (!startDate || !voucherDuration) {
       autoEndDateOwnedRef.current = false;
+      pendingAutoEndDateRef.current = false;
       setIsEndDateUnsupported(false);
       return;
     }
@@ -757,9 +783,9 @@ export const ContractCreationForm = ({
     }
     pendingAutoEndDateRef.current = false;
     applyAutoEndDateRef.current();
-    // 입력(시작일·기간)이 바뀔 때만 다시 계산한다. 달력 준비 여부는 아래 effect가 따로 본다.
+    // 시작일·기간 변경과 고객 선택 시 계산해요. 달력 준비 여부는 아래 effect가 따로 봐요.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startDate, voucherDuration]);
+  }, [startDate, voucherDuration, clientSelectionRevision]);
 
   useEffect(() => {
     if (!isCalendarReady || !pendingAutoEndDateRef.current) return;
@@ -780,7 +806,12 @@ export const ContractCreationForm = ({
     onProcessingFailureChange?.(hasProcessingFailure);
   }, [hasProcessingFailure, onProcessingFailureChange]);
 
-  const { data: voucherPriceInfos = [], isLoading: isVoucherPriceInfosLoading } = useVoucherPriceInfos(
+  const {
+    data: voucherPriceInfos = [],
+    isLoading: isVoucherPriceInfosLoading,
+    isPending: isVoucherPriceInfosPending,
+    isError: isVoucherPriceInfosError,
+  } = useVoucherPriceInfos(
     voucherType,
     voucherYear
   );
@@ -802,6 +833,54 @@ export const ContractCreationForm = ({
     !isAreaTemplatesError &&
     areaTemplates.some((template) => template.areaId === area);
   const { data: voucherYears = [], isLoading: isVoucherYearsLoading } = useVoucherYears();
+  const storedVoucherYear = selectedClient?.voucherIssuanceYear
+    ?? (initialClientSelected ? initialClient?.voucherIssuanceYear : null);
+  const automaticVoucherYear = storedVoucherYear ?? resolveVoucherLookupYear({
+    startDate,
+    endDate,
+    availableYears: voucherYears,
+  });
+
+  useEffect(() => {
+    const editedDate = editedServiceDateRef.current;
+    const serviceDateEdited = editedDate !== null && editedDate.value === (
+      editedDate.field === "startDate" ? startDate : endDate
+    );
+    if (serviceDateEdited) editedServiceDateRef.current = null;
+    if (voucherYearPickedRef.current) return;
+
+    if (automaticVoucherYear !== voucherYear) {
+      if (voucherRepriceFromYear === automaticVoucherYear) {
+        // 계약 기간이 원래 가격 연도로 돌아왔어요. 화면의 금액도 그 연도 값이에요.
+        setVoucherRepriceFromYear(null);
+      } else if (voucherRepriceFromYear === null && serviceDateEdited && !voucherAmountsEditedRef.current) {
+        const previousRow = voucherPriceInfos.find((row) => row.duration === voucherDuration);
+        if (previousRow
+          && pricesMatch(fullPrice, previousRow.fullPrice)
+          && pricesMatch(grant, previousRow.grant)
+          && pricesMatch(actualPrice, previousRow.actualPrice)) {
+          setVoucherRepriceFromYear(voucherYear);
+        }
+      }
+      setVoucherYear(automaticVoucherYear);
+      return;
+    }
+
+    if (voucherRepriceFromYear === null || isVoucherPriceInfosLoading || isVoucherPriceInfosPending) return;
+    const row = isVoucherPriceInfosError
+      ? undefined
+      : voucherPriceInfos.find((price) => price.duration === voucherDuration);
+    setFullPrice(row?.fullPrice?.toString() ?? "");
+    setGrant(row?.grant?.toString() ?? "");
+    setActualPrice(row?.actualPrice?.toString() ?? "");
+    setVoucherRepriceFromYear(null);
+  }, [
+    startDate, endDate, automaticVoucherYear, voucherYear, voucherRepriceFromYear,
+    voucherPriceInfos, isVoucherPriceInfosLoading, isVoucherPriceInfosPending, isVoucherPriceInfosError,
+    voucherDuration, fullPrice, grant, actualPrice,
+    setVoucherYear, setFullPrice, setGrant, setActualPrice, setVoucherRepriceFromYear,
+  ]);
+
   const { data: employees } = useEmployees();
   const createClientMutation = useCreateClient();
   const deleteClientMutation = useDeleteClient();
@@ -810,6 +889,9 @@ export const ContractCreationForm = ({
   const stepLabels = t(locale, "contract-msg.pagination-steps") as unknown as string[];
 
   const handleVoucherYearChange = (value: number) => {
+    voucherYearPickedRef.current = true;
+    voucherAmountsEditedRef.current = false;
+    setVoucherRepriceFromYear(null);
     setVoucherYear(value);
     setVoucherType("");
     setVoucherDuration("");
@@ -819,6 +901,8 @@ export const ContractCreationForm = ({
   };
 
   const handleVoucherTypeChange = (value: string) => {
+    voucherAmountsEditedRef.current = false;
+    setVoucherRepriceFromYear(null);
     setVoucherType(value);
     setVoucherDuration("");
     setFullPrice("");
@@ -829,6 +913,8 @@ export const ContractCreationForm = ({
   const handleDurationChange = (duration: string) => {
     const selectedVoucher = voucherPriceInfos.find((v) => v.duration === duration);
     if (selectedVoucher) {
+      voucherAmountsEditedRef.current = false;
+      setVoucherRepriceFromYear(null);
       setVoucherDuration(duration);
       setFullPrice(selectedVoucher.fullPrice?.toString() ?? "");
       setGrant(selectedVoucher.grant?.toString() ?? "");
@@ -836,7 +922,21 @@ export const ContractCreationForm = ({
     }
   };
 
+  const handleVoucherAmountChange = (setAmount: (amount: string) => void, value: string) => {
+    if (voucherRepriceFromYearRef.current !== null) return;
+    voucherAmountsEditedRef.current = true;
+    setAmount(parsePrice(value));
+  };
+
+  const resetVoucherYearSelection = () => {
+    voucherYearPickedRef.current = false;
+    voucherAmountsEditedRef.current = false;
+    editedServiceDateRef.current = null;
+    setVoucherRepriceFromYear(null);
+  };
+
   const resetCreationSession = () => {
+    resetVoucherYearSelection();
     paymentDateTouchedRef.current = false;
     setPaymentDateInput("");
     setIsSubmitting(false);
@@ -869,6 +969,7 @@ export const ContractCreationForm = ({
   };
 
   const handleClientSelect = (selectedClientId: number | null, client: Client | null) => {
+    resetVoucherYearSelection();
     contractOnlyChoiceRef.current = null;
     // 다른 고객의 값으로 바뀌므로 이전 입력 이력과 메시지는 비워요.
     resetFieldStates();
@@ -912,29 +1013,27 @@ export const ContractCreationForm = ({
       if (client.duration) {
         setVoucherDuration(client.duration.toString());
       }
-      if (client.fullPrice) {
-        setFullPrice(client.fullPrice);
-      }
-      if (client.grant) {
-        setGrant(client.grant);
-      }
-      if (client.actualPrice) {
-        setActualPrice(client.actualPrice);
-      }
+      setFullPrice(client.fullPrice ?? "");
+      setGrant(client.grant ?? "");
+      setActualPrice(client.actualPrice ?? "");
       const clientStartDate = toIsoDateOnly(client.startDate ?? "");
-      if (clientStartDate) {
-        setStartDate(clientStartDate);
-      }
       const clientEndDate = toIsoDateOnly(client.endDate ?? "");
-      if (clientEndDate) {
-        setEndDate(clientEndDate);
-        setIsEndDateUnsupported(false);
-        if (clientStartDate && client.duration) {
-          // 저장된 종료일을 그대로 보여줘요. 시작일이나 기간을 고칠 때만 다시 계산해요.
-          keptEndDateInputsRef.current = { startDate: clientStartDate, voucherDuration: client.duration.toString() };
-          pendingAutoEndDateRef.current = false;
-        }
+      setStartDate(clientStartDate);
+      setStartDateInput(clientStartDate);
+      setEndDate(clientEndDate);
+      setEndDateInput(clientEndDate);
+      setVoucherYear(client.voucherIssuanceYear ?? resolveVoucherLookupYear({
+        startDate: clientStartDate,
+        endDate: clientEndDate,
+        availableYears: voucherYears,
+      }));
+      if (clientEndDate || !client.duration) {
+        keptEndDateInputsRef.current = {
+          startDate: clientStartDate,
+          voucherDuration: useFormStore.getState().voucherDuration,
+        };
       }
+      setClientSelectionRevision((revision) => revision + 1);
 
       if (client.primaryEmployee && employees) {
         const primaryEmp = employees.find((e) => e.id === client.primaryEmployee?.id);
@@ -1332,6 +1431,7 @@ export const ContractCreationForm = ({
           throw new AuthoredSubmissionError("전자문서 작업을 완료하지 못했어요. 처리중 목록에서 확인해 주세요.");
         }
         creationRequestRef.current = null;
+        handleVoucherTypeChange("");
         toast({ description: supersedeDocumentId ? "계약서 재발행을 시작했어요" : "전자문서 생성을 시작했어요" });
         if (onSuccess) onSuccess();
         else onClose?.();
@@ -1397,6 +1497,7 @@ export const ContractCreationForm = ({
   }개 입력됨`;
   const canSelectVoucherDuration = Boolean(voucherType && voucherPriceInfos.length > 0);
   const hasVoucherPricingSelection = Boolean(voucherType && voucherDuration);
+  const canEditVoucherAmounts = hasVoucherPricingSelection && voucherRepriceFromYear === null;
   const voucherDurationOptions = voucherPriceInfos.map((price) => ({
     value: String(price.duration),
     label: `${price.duration}일`,
@@ -1632,7 +1733,7 @@ export const ContractCreationForm = ({
     || (step === 2 && !isStep3Valid);
 
   const handleWizardComplete = async () => {
-    if (isSubmittingRef.current || !isCalendarReady || isEndDateUnsupported) return;
+    if (isSubmittingRef.current || !isCalendarReady || isEndDateUnsupported || voucherRepriceFromYear !== null) return;
     const problemTarget = getFirstProblemTarget(CONTRACT_INFO_STEP_INDEX);
     if (problemTarget) {
       requestFieldFocus(problemTarget, CONTRACT_INFO_STEP_INDEX);
@@ -1983,12 +2084,12 @@ export const ContractCreationForm = ({
               <div className="relative">
                 <Input
                   variant="v3"
-                  value={formatPrice(hasVoucherPricingSelection ? fullPrice : "")}
-                  onChange={(e) => setFullPrice(parsePrice(e.target.value))}
-                  placeholder={registeredPlaceholder("fullPrice", "0", formatPrice)}
+                  value={formatPrice(canEditVoucherAmounts ? fullPrice : "")}
+                  onChange={(e) => handleVoucherAmountChange(setFullPrice, e.target.value)}
+                  placeholder={voucherRepriceFromYear === null ? registeredPlaceholder("fullPrice", "0", formatPrice) : undefined}
                   aria-describedby={getSlotDescribedBy(fullPriceMessage, "contract-creation-full-price-message", "fullPrice")}
                   aria-invalid={fullPriceMessage ? true : undefined}
-                  disabled={!hasVoucherPricingSelection}
+                  disabled={!canEditVoucherAmounts}
                   className={`${INPUT_CLS} pr-12`}
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">원</span>
@@ -2001,12 +2102,12 @@ export const ContractCreationForm = ({
               <div className="relative">
                 <Input
                   variant="v3"
-                  value={formatPrice(hasVoucherPricingSelection ? grant : "")}
-                  onChange={(e) => setGrant(parsePrice(e.target.value))}
-                  placeholder={registeredPlaceholder("grant", "0", formatPrice)}
+                  value={formatPrice(canEditVoucherAmounts ? grant : "")}
+                  onChange={(e) => handleVoucherAmountChange(setGrant, e.target.value)}
+                  placeholder={voucherRepriceFromYear === null ? registeredPlaceholder("grant", "0", formatPrice) : undefined}
                   aria-describedby={getSlotDescribedBy(grantMessage, "contract-creation-grant-message", "grant")}
                   aria-invalid={grantMessage ? true : undefined}
-                  disabled={!hasVoucherPricingSelection}
+                  disabled={!canEditVoucherAmounts}
                   className={`${INPUT_CLS} pr-12`}
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">원</span>
@@ -2019,12 +2120,12 @@ export const ContractCreationForm = ({
               <div className="relative">
                 <Input
                   variant="v3"
-                  value={formatPrice(hasVoucherPricingSelection ? actualPrice : "")}
-                  onChange={(e) => setActualPrice(parsePrice(e.target.value))}
-                  placeholder={registeredPlaceholder("actualPrice", "0", formatPrice)}
+                  value={formatPrice(canEditVoucherAmounts ? actualPrice : "")}
+                  onChange={(e) => handleVoucherAmountChange(setActualPrice, e.target.value)}
+                  placeholder={voucherRepriceFromYear === null ? registeredPlaceholder("actualPrice", "0", formatPrice) : undefined}
                   aria-describedby={getSlotDescribedBy(actualPriceMessage, "contract-creation-actual-price-message", "actualPrice")}
                   aria-invalid={actualPriceMessage ? true : undefined}
-                  disabled={!hasVoucherPricingSelection}
+                  disabled={!canEditVoucherAmounts}
                   className={`${INPUT_CLS} pr-12`}
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">원</span>
@@ -2083,8 +2184,10 @@ export const ContractCreationForm = ({
                   const formatted = formatIsoDateInput(e.target.value);
                   fields.onChange("startDate", startDateInput, formatted);
                   setStartDateInput(formatted);
-                  if (formatted.length === 10) setStartDate(formatted);
-                  else if (formatted.length === 0) setStartDate("");
+                  if (formatted !== startDate && (formatted.length === 10 || formatted.length === 0)) {
+                    editedServiceDateRef.current = { field: "startDate", value: formatted };
+                    setStartDate(formatted);
+                  }
                 }}
                 data-component="desktop_contracts_creation_form_start-date-input"
                 className={INPUT_CLS}
@@ -2114,8 +2217,10 @@ export const ContractCreationForm = ({
                   autoEndDateOwnedRef.current = false;
                   setIsEndDateUnsupported(false);
                   setEndDateInput(formatted);
-                  if (formatted.length === 10) setEndDate(formatted);
-                  else if (formatted.length === 0) setEndDate("");
+                  if (formatted !== endDate && (formatted.length === 10 || formatted.length === 0)) {
+                    editedServiceDateRef.current = { field: "endDate", value: formatted };
+                    setEndDate(formatted);
+                  }
                 }}
                 data-component="desktop_contracts_creation_form_end-date-input"
                 className={INPUT_CLS}
@@ -2265,7 +2370,7 @@ export const ContractCreationForm = ({
               size="sm"
               data-testid="contract-creation-submit"
               onClick={handleWizardComplete}
-              disabled={!isStep1Valid || !isStep2Valid || !isStep3Valid || isSubmitting || !isCalendarReady || isEndDateUnsupported}
+              disabled={!isStep1Valid || !isStep2Valid || !isStep3Valid || isSubmitting || !isCalendarReady || isEndDateUnsupported || voucherRepriceFromYear !== null}
               className="min-w-[calc(132px*var(--glint-ui-scale,1))]"
             >
               {t(locale, "contract-msg.contract-creation")}

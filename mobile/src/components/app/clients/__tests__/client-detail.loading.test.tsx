@@ -43,6 +43,7 @@ jest.mock("@tanstack/react-query", () => ({
 }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
 jest.mock("@/hooks/useVoucherData", () => ({
+  useVoucherYears: () => ({ data: [] }),
   useVoucherPriceInfos: () => ({ data: mockEmptyData, isLoading: mockPriceLoading }),
   useOutOfPocketPriceInfos: () => ({ data: mockEmptyData, isLoading: mockPriceLoading, isError: false }),
 }));

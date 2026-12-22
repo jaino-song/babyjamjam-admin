@@ -67,6 +67,7 @@ async function expectDuration(label: string) {
 }
 
 beforeEach(() => {
+  jest.useFakeTimers({ now: new Date("2026-12-22T12:00:00Z") });
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   priceState = "loaded";
   availableYears = [2025, 2026];
@@ -153,9 +154,25 @@ describe("ClientDetailPanel session cuts", () => {
     expect(serviceValue("총 서비스 금액").textContent).toBe("900,000원");
   });
 });
-afterEach(() => { cleanup(); queryClient.clear(); });
+afterEach(() => { cleanup(); queryClient.clear(); jest.useRealTimers(); });
 
 describe("ClientDetailPanel actual service-card voucher duration", () => {
+  it("requests the start year's rows when a timestamped service period spans New Year", async () => {
+    availableYears = [2027, 2026, 2025];
+    render(panel({ ...baseClient, startDate: "2026-12-14T00:00:00.000Z", endDate: "2027-01-05T00:00:00.000Z" }));
+    await expectDuration("10일 (단축형)");
+    expect(mockApiGet).toHaveBeenCalledWith("/voucher-price-infos/type", { params: { type: "A가1형", year: 2026 } });
+    expect(mockApiGet).not.toHaveBeenCalledWith("/voucher-price-infos/type", { params: { type: "A가1형", year: 2027 } });
+  });
+
+  it("uses the stored voucher issuance year when it differs from the start year", async () => {
+    availableYears = [2027, 2026, 2025];
+    render(panel({ ...baseClient, startDate: "2026-12-14", endDate: "2027-01-05", voucherIssuanceYear: 2025 }));
+    await expectDuration("10일 (표준형)");
+    expect(mockApiGet).toHaveBeenCalledWith("/voucher-price-infos/type", { params: { type: "A가1형", year: 2025 } });
+    expect(mockApiGet).not.toHaveBeenCalledWith("/voucher-price-infos/type", { params: { type: "A가1형", year: 2026 } });
+  });
+
   it.each(["2025-12-15", "2025-12-15T00:00:00.000Z"])("uses the historical year for stored endDate %s", async (endDate) => {
     render(panel({ ...baseClient, endDate }));
     await expectDuration("10일 (표준형)");
