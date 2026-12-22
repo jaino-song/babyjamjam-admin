@@ -242,6 +242,7 @@ function Field({
 interface StartDateConfirmation {
   id: number;
   dto: UpdateClientDto;
+  voucherPriceSaveKey: string | null;
   firstAllocationToken?: FirstAllocationSaveToken;
   lock: NonNullable<NonNullable<NormalizedApiError["problem"]>["startDateLock"]>;
   /** A finalized household always has written sessions, so it goes straight to "records". */
@@ -757,6 +758,7 @@ export default function NewClientPage() {
   const {
     data: voucherPriceInfos,
     isLoading: isPriceLoading,
+    isPaused: isPricePaused,
     isError: isVoucherPriceError,
   } = useVoucherPriceInfos(
     store.type || "",
@@ -919,6 +921,8 @@ export default function NewClientPage() {
 
   const inferredDurationFromPrices = useMemo(() => {
     if (isCut || !store.voucherClient || !voucherPriceInfos || hasValidStoreDuration) return null;
+    // An explicit duration takes precedence over matching last year's table amounts.
+    if (!pricesManuallyEdited && store.duration !== null && store.duration > 0) return null;
 
     const matchedVoucherPrice = findVoucherPriceByAmounts(voucherPriceInfos, {
       fullPrice: store.fullPrice,
@@ -927,7 +931,7 @@ export default function NewClientPage() {
     });
     const matchedDuration = matchedVoucherPrice?.duration ? Number(matchedVoucherPrice.duration) : undefined;
     return matchedDuration !== undefined && Number.isFinite(matchedDuration) ? matchedDuration : null;
-  }, [hasValidStoreDuration, isCut, store.actualPrice, store.fullPrice, store.grant, store.voucherClient, voucherPriceInfos]);
+  }, [hasValidStoreDuration, isCut, pricesManuallyEdited, store.actualPrice, store.duration, store.fullPrice, store.grant, store.voucherClient, voucherPriceInfos]);
   const effectiveDuration = hasValidStoreDuration ? store.duration : inferredDurationFromPrices;
   // A duration the client already carries (an edit, or a prefill) counts as chosen
   // even when it is no longer on the current price list: it stays in the select
@@ -1002,45 +1006,41 @@ export default function NewClientPage() {
     ? !store.type || !chosenDuration || isPriceLoading
     : !chosenDuration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
 
-  useEffect(() => {
-    if (!isCut && selectedPriceInfo && !pricesManuallyEdited) {
-      const fullPrice = parsePrice(selectedPriceInfo.fullPrice);
-      const hasVoucherAmounts = store.voucherClient && "grant" in selectedPriceInfo && "actualPrice" in selectedPriceInfo;
-      const grant = hasVoucherAmounts ? parsePrice(selectedPriceInfo.grant) : "0";
-      const actualPrice = hasVoucherAmounts ? parsePrice(selectedPriceInfo.actualPrice) : fullPrice;
-      setField("fullPrice", fullPrice);
-      setField("grant", grant);
-      setField("actualPrice", actualPrice);
-      if (!hasUserEditedServicePeriodRef.current) {
-        openingTablePricesRef.current = { fullPrice, grant, actualPrice };
-      }
-    }
-  }, [isCut, selectedPriceInfo, pricesManuallyEdited, setField, store.voucherClient]);
+  const canAutoFillVoucherPrices = !isLoadingEditForm && !isCut && !pricesManuallyEdited
+    && store.voucherClient && Boolean(store.type && chosenDuration);
+  const isPriceLookupPending = isPriceLoading || (isPricePaused && !voucherPriceInfos);
+  const savesTablePrices = canAutoFillVoucherPrices && (!isEditMode || hasUserEditedServicePeriodRef.current);
+  const isAutoFillPending = savesTablePrices && isPriceLookupPending;
+  const shouldClearVoucherPrices = canAutoFillVoucherPrices && !isPriceLookupPending && !selectedPriceInfo;
+  const voucherPriceSaveKey = savesTablePrices
+    ? JSON.stringify([resolvedVoucherYear, store.type, chosenDuration, isAutoFillPending, selectedPriceInfo])
+    : null;
+  // An awaited calendar check or start-date confirmation can outlive the lookup it used.
+  const latestVoucherPriceSaveKey = useRef(voucherPriceSaveKey);
+  useLayoutEffect(() => {
+    latestVoucherPriceSaveKey.current = voucherPriceSaveKey;
+  }, [voucherPriceSaveKey]);
 
   useEffect(() => {
-    if (isCut || !store.voucherClient || !store.type || hasValidStoreDuration || !voucherPriceInfos) return;
-
-    const matchedVoucherPrice = findVoucherPriceByAmounts(voucherPriceInfos, {
-      fullPrice: store.fullPrice,
-      grant: store.grant,
-      actualPrice: store.actualPrice,
-    });
-    const matchedDuration = matchedVoucherPrice?.duration ? Number(matchedVoucherPrice.duration) : undefined;
-    if (matchedDuration !== undefined && Number.isFinite(matchedDuration)) {
-      setField("duration", matchedDuration);
+    if (isCut || pricesManuallyEdited || (!selectedPriceInfo && !shouldClearVoucherPrices)) return;
+    const fullPrice = parsePrice(selectedPriceInfo?.fullPrice);
+    const hasVoucherAmounts = store.voucherClient && selectedPriceInfo
+      && "grant" in selectedPriceInfo && "actualPrice" in selectedPriceInfo;
+    const grant = shouldClearVoucherPrices ? "" : hasVoucherAmounts ? parsePrice(selectedPriceInfo.grant) : "0";
+    const actualPrice = hasVoucherAmounts ? parsePrice(selectedPriceInfo.actualPrice) : fullPrice;
+    setField("fullPrice", fullPrice);
+    setField("grant", grant);
+    setField("actualPrice", actualPrice);
+    if (!hasUserEditedServicePeriodRef.current) {
+      openingTablePricesRef.current = { fullPrice, grant, actualPrice };
     }
-  }, [
-    hasValidStoreDuration,
-    isCut,
-    setField,
-    store.actualPrice,
-    store.duration,
-    store.fullPrice,
-    store.grant,
-    store.type,
-    store.voucherClient,
-    voucherPriceInfos,
-  ]);
+  }, [isCut, selectedPriceInfo, pricesManuallyEdited, setField, shouldClearVoucherPrices, store.voucherClient]);
+
+  useEffect(() => {
+    if (store.type && inferredDurationFromPrices !== null) {
+      setField("duration", inferredDurationFromPrices);
+    }
+  }, [inferredDurationFromPrices, setField, store.type]);
 
   // 시작일(YYYY-MM-DD) + 바우처 기간이 정해지면 평일(주말+지점 휴일 캘린더 기준 공휴일 제외)로 종료일 자동 계산.
   // 사용자가 종료일을 수동 편집해도 startDate/duration이 다시 바뀌어야만 덮어쓴다.
@@ -1282,6 +1282,7 @@ export default function NewClientPage() {
     firstAllocationToken?: FirstAllocationSaveToken,
     confirmedDocumentChanges = false,
     confirmedDurationMismatch = false,
+    attemptedVoucherPriceSaveKey: string | null = null,
   ): Promise<NormalizedApiError | null> => {
     const responseData = (err as { response?: { data?: unknown } } | null)?.response?.data;
     if (
@@ -1343,13 +1344,15 @@ export default function NewClientPage() {
       && lock
     ) {
       if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return null;
+      if (latestVoucherPriceSaveKey.current !== attemptedVoucherPriceSaveKey) return null;
       setErrorState(null);
       const otherConfirmationShown = confirmedDurationMismatch || confirmedDocumentChanges;
       const step = getStartDateChangeStep(lock, editingClient?.endDate, { otherConfirmationShown });
+      const retry = { id: editingClientId, dto: updateDto, firstAllocationToken, voucherPriceSaveKey: attemptedVoucherPriceSaveKey };
       if (step === null) {
-        await retryStartDateChange("CONFIRM_STARTED", { id: editingClientId, dto: updateDto, firstAllocationToken });
+        await retryStartDateChange("CONFIRM_STARTED", retry);
       } else {
-        setStartDateConfirmation({ id: editingClientId, dto: updateDto, firstAllocationToken, lock, step });
+        setStartDateConfirmation({ ...retry, lock, step });
       }
       return null;
     }
@@ -1419,7 +1422,7 @@ export default function NewClientPage() {
 
   const retryStartDateChange = async (
     startDateChangeMode: NonNullable<UpdateClientDto["startDateChangeMode"]>,
-    request?: Pick<StartDateConfirmation, "id" | "dto" | "firstAllocationToken">,
+    request?: Pick<StartDateConfirmation, "id" | "dto" | "firstAllocationToken" | "voucherPriceSaveKey">,
   ) => {
     const remembered = request ?? startDateConfirmation;
     const capturedKey = formSessionKey;
@@ -1448,6 +1451,10 @@ export default function NewClientPage() {
           return;
         }
         if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey || !isSaveCurrent(token)) return;
+      }
+      if (latestVoucherPriceSaveKey.current !== remembered.voucherPriceSaveKey) {
+        setStartDateConfirmation(null);
+        return;
       }
       await updateClient.mutateAsync({
         id: remembered.id,
@@ -1586,6 +1593,7 @@ export default function NewClientPage() {
   ) => {
     if (submissionInFlightRef.current || leavingFormRef.current || hasUnknownMutationOutcome
       || startDateConfirmation || startDateRetryInFlightRef.current
+      || isAutoFillPending
       || (hasStaleAllocation && !startsTermination) || terminationConfirmationOpen || isLoadingEditForm) return;
     setAllocationSaveMessage(null);
     setAllocationBodyTooLarge(false);
@@ -1669,7 +1677,8 @@ export default function NewClientPage() {
     const capturedDraft = decision?.draftSignature ?? getDraftSignature();
     const isFormCurrent = () => mountedRef.current && !leavingFormRef.current
       && lastInitializedFormKeyRef.current === capturedKey;
-    const isCurrent = () => isFormCurrent() && getDraftSignature() === capturedDraft;
+    const isCurrent = () => isFormCurrent() && getDraftSignature() === capturedDraft
+      && latestVoucherPriceSaveKey.current === voucherPriceSaveKey;
     const getConfirmationBlock = (answer: ClientEndDateChangePreview) =>
       answer.kind === "TRIM" && trimPricingChanged ? TRIM_PRICING_CHANGE_MESSAGE : undefined;
 
@@ -1680,6 +1689,7 @@ export default function NewClientPage() {
       else setIsSaveInProgress(true);
       const fresh = await refreshForSave();
       if (!isFormCurrent()) return;
+      if (latestVoucherPriceSaveKey.current !== voucherPriceSaveKey) return;
       if (firstAllocationToken.saveKey !== null && !isSaveCurrent(firstAllocationToken)) return;
       if (decision && !isCurrent()) return;
       setCalendarSaveFailed(!fresh.ok);
@@ -1920,7 +1930,7 @@ export default function NewClientPage() {
       }
       await handleMutationError(
         err, endDateGuardSent, !firstAllocationToken.optsOut, capturedKey, updateDto, confirmedPeriod,
-        submittedAllocation, firstAllocationToken, confirmedDocumentChanges, confirmedDurationMismatch,
+        submittedAllocation, firstAllocationToken, confirmedDocumentChanges, confirmedDurationMismatch, voucherPriceSaveKey,
       );
     } finally {
       endSave(firstAllocationToken);
@@ -2076,6 +2086,7 @@ export default function NewClientPage() {
   };
 
   const isPrimaryDisabled = isSaveButtonBusy || isLoadingEditForm || hasUnknownMutationOutcome
+    || (isLastStep && isAutoFillPending)
     || terminationConfirmationOpen || (isLastStep && !startsTermination && (hasStaleAllocation || !calendarReady || endDateUnsupported));
   const fetalTypeMessage = allocationMessage("fetalType")
     ?? (resolvedDraft.minimumCount === undefined ? allocationMessage("babyCount") : null);

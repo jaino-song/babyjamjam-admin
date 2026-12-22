@@ -131,6 +131,7 @@ interface ClientFormErrorState {
 interface StartDateConfirmation {
     id: number;
     dto: UpdateClientDto;
+    voucherPriceSaveKey: string | null;
     lock: NonNullable<NonNullable<NormalizedApiError["problem"]>["startDateLock"]>;
     /** A finalized household always has written sessions, so it goes straight to "records". */
     step: StartDateChangeStep;
@@ -425,7 +426,11 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         endDate: isCut ? normalizeIsoDate(client?.endDate) : formData.endDate,
         availableYears: voucherYears,
     });
-    const { data: voucherPriceInfos, isLoading: isPriceLoading } = useVoucherPriceInfos(formData.type || "", voucherYear);
+    const {
+        data: voucherPriceInfos,
+        isLoading: isPriceLoading,
+        isPaused: isPricePaused,
+    } = useVoucherPriceInfos(formData.type || "", voucherYear);
     const {
         data: outOfPocketPriceInfos,
         isLoading: isOutOfPocketPriceLoading,
@@ -468,14 +473,31 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         ? !formData.type || !formData.duration || isPriceLoading
         : !formData.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
 
+    const canAutoFillVoucherPrices = !isCut && !pricesManuallyEdited
+        && formData.voucherClient && Boolean(formData.type && formData.duration);
+    const isPriceLookupPending = isPriceLoading || (isPricePaused && !voucherPriceInfos);
+    const savesTablePrices = canAutoFillVoucherPrices && (!isEditMode || priceBaselineFrozenRef.current);
+    const isAutoFillPending = savesTablePrices && isPriceLookupPending;
+    const shouldClearVoucherPrices = canAutoFillVoucherPrices && !isPriceLookupPending && !selectedPriceInfo;
+    const voucherPriceSaveKey = savesTablePrices
+        ? JSON.stringify([voucherYear, formData.type, formData.duration, isAutoFillPending, selectedPriceInfo])
+        : null;
+    // An awaited calendar check or start-date confirmation can outlive the lookup it used.
+    const latestVoucherPriceSaveKey = useRef(voucherPriceSaveKey);
+    useLayoutEffect(() => {
+        latestVoucherPriceSaveKey.current = voucherPriceSaveKey;
+    }, [voucherPriceSaveKey]);
+
     // Auto-fill prices when type and duration are selected (only if not manually edited)
     useEffect(() => {
-        if (!isCut && selectedPriceInfo && !pricesManuallyEdited) {
+        if (open && !isCut && !pricesManuallyEdited && (selectedPriceInfo || shouldClearVoucherPrices)) {
             let active = true;
             queueMicrotask(() => {
                 if (!active) return;
                 setFormData(prev => {
-                    const next = prev.voucherClient
+                    const next = !selectedPriceInfo
+                        ? { ...prev, fullPrice: "", grant: "", actualPrice: "" }
+                        : prev.voucherClient
                         ? {
                             ...prev,
                             fullPrice: parsePrice(selectedPriceInfo.fullPrice),
@@ -503,7 +525,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             });
             return () => { active = false; };
         }
-    }, [isCut, isEditMode, selectedPriceInfo, pricesManuallyEdited]);
+    }, [open, isCut, isEditMode, selectedPriceInfo, pricesManuallyEdited, shouldClearVoucherPrices]);
 
     const requestEndDateCalculation = (reason: EndDateCalculation) => {
         if (isEditMode && reason === "duration") {
@@ -734,6 +756,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         updateDto?: UpdateClientDto,
         confirmedDocumentChanges = false,
         confirmedDurationMismatch = false,
+        attemptedVoucherPriceSaveKey: string | null = null,
     ): Promise<void> => {
         const normalized = normalizeApiError(error, {
             locale: locale === "en" ? "en-US" : "ko-KR",
@@ -753,13 +776,15 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             && normalized.problem?.code === "SERVICE_RECORD_START_DATE_LOCKED"
             && lock
         ) {
+            if (latestVoucherPriceSaveKey.current !== attemptedVoucherPriceSaveKey) return;
             const otherConfirmationShown = confirmedDurationMismatch || confirmedDocumentChanges;
             const step = getStartDateChangeStep(lock, client.endDate, { otherConfirmationShown });
+            const retry = { id: client.id, dto: updateDto, voucherPriceSaveKey: attemptedVoucherPriceSaveKey };
             if (step === null) {
-                await retryStartDateChange("CONFIRM_STARTED", { id: client.id, dto: updateDto });
+                await retryStartDateChange("CONFIRM_STARTED", retry);
                 return;
             }
-            setStartDateConfirmation({ id: client.id, dto: updateDto, lock, step });
+            setStartDateConfirmation({ ...retry, lock, step });
             return;
         }
         // The save carried the end date this form was opened with and the backend found it moved.
@@ -799,10 +824,14 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
     const retryStartDateChange = async (
         startDateChangeMode: StartDateChangeMode,
-        request?: { id: number; dto: UpdateClientDto },
+        request?: Pick<StartDateConfirmation, "id" | "dto" | "voucherPriceSaveKey">,
     ) => {
         const remembered = request ?? startDateConfirmation;
         if (!open || !remembered || startDateRetryInFlightRef.current) return;
+        if (latestVoucherPriceSaveKey.current !== remembered.voucherPriceSaveKey) {
+            setStartDateConfirmation(null);
+            return;
+        }
         const session = formSessionRef.current;
         startDateRetryInFlightRef.current = true;
         setIsRetryingStartDate(true);
@@ -924,7 +953,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     ) => {
         const session = formSessionRef.current;
         if (!session.open || submissionInFlightRef.current || hasUnknownMutationOutcome || terminationConfirmationOpen
-            || startDateConfirmation || startDateRetryInFlightRef.current
+            || startDateConfirmation || startDateRetryInFlightRef.current || isAutoFillPending
             || (decision && decision.draftSignature !== liveDraftSignatureRef.current)) return;
         const autoEndDate = autoEndDateRef.current;
         if (!startsTermination && (!calendarReady || endDateUnsupported || autoEndDate?.pending)) {
@@ -961,7 +990,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         let endDateGuardSent = false;
         let updateDto: UpdateClientDto | undefined;
         let appliedDecision: EndDateDecision | undefined;
-        const isCurrent = () => session === formSessionRef.current && liveDraftSignatureRef.current === draftSignature;
+        const isCurrent = () => session === formSessionRef.current && liveDraftSignatureRef.current === draftSignature
+            && latestVoucherPriceSaveKey.current === voucherPriceSaveKey;
         const getConfirmationBlock = (answer: ClientEndDateChangePreview) => {
             const baseline = formDataBaselineRef.current;
             if (answer.kind === "TRIM" && baseline && hasTrimPricingChange(baseline, formData, pricesManuallyEdited)) {
@@ -1032,6 +1062,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                             getConfirmationBlock,
                         });
                         if (!await handleEndDatePreviewResult(result, draftSignature)) return;
+                        if (!isCurrent()) return;
                     }
                 }
             }
@@ -1123,7 +1154,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 await handleEndDatePreviewResult(result, draftSignature);
                 return;
             }
-            await handleMutationError(error, endDateGuardSent, updateDto, confirmedDocumentChanges, confirmedDurationMismatch);
+            await handleMutationError(
+                error, endDateGuardSent, updateDto, confirmedDocumentChanges, confirmedDurationMismatch, voucherPriceSaveKey,
+            );
         } finally {
             if (session === formSessionRef.current) {
                 submissionInFlightRef.current = false;
@@ -1809,7 +1842,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                     </Button>
                     <Button
                         onClick={() => void handleSubmit()}
-                        disabled={isSubmitting || hasUnknownMutationOutcome || terminationConfirmationOpen
+                        disabled={isSubmitting || hasUnknownMutationOutcome || terminationConfirmationOpen || isAutoFillPending
                             || (!startsTermination && (!calendarReady || endDateUnsupported))}
                         loading={isSubmitting}
                         loadingLabel={isEditMode ? "저장 중" : "등록 중"}

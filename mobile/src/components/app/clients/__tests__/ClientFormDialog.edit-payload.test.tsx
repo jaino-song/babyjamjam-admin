@@ -136,6 +136,182 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
         expect(updateMutateAsync).toHaveBeenCalledWith({ id: 77, dto: {} });
     });
 
+    describe("voucher lookup before save", () => {
+        const type = "A가1형";
+        const prices2026 = { fullPrice: "100000", grant: "50000", actualPrice: "50000" };
+        const prices2027 = { fullPrice: "120000", grant: "60000", actualPrice: "60000" };
+        const row2027 = { id: 2, type, duration: "5", ...prices2027 };
+        const amountFields = ["fullPrice", "grant", "actualPrice"] as const;
+        const priceLookup = jest.mocked(useVoucherPriceInfos);
+        const props = { open: true, onClose: jest.fn() };
+        type Lookup = Partial<Pick<ReturnType<typeof useVoucherPriceInfos>, "data" | "isLoading" | "isPaused" | "isError">>;
+        let januaryLookup: Lookup;
+        let decemberLookup: Lookup;
+        const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+        const change = (id: string, value: string) => fireEvent.change(input(id), { target: { value } });
+        const moveStart = async () => {
+            await act(async () => { change("startDate", "2027-01-04"); });
+        };
+        const register = () => screen.getByRole("button", { name: "생성" });
+
+        beforeEach(() => {
+            jest.useFakeTimers({ now: new Date("2026-12-22T12:00:00.000Z"), doNotFake: ["queueMicrotask"] });
+            Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: jest.fn() });
+            (useVoucherYears as jest.Mock).mockReturnValue({ data: [2027, 2026] });
+            decemberLookup = { data: [{ id: 1, type, duration: "5", ...prices2026 }] };
+            januaryLookup = { isLoading: true };
+            priceLookup.mockImplementation((_type, year) => (
+                year === 2027 ? januaryLookup : decemberLookup
+            ) as ReturnType<typeof useVoucherPriceInfos>);
+        });
+
+        afterEach(() => {
+            jest.useRealTimers();
+            if (originalScrollIntoView) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScrollIntoView);
+            else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+        });
+
+        async function choose(id: string, option: string) {
+            fireEvent.keyDown(input(id), { key: "Enter" });
+            const item = await screen.findByRole("option", { name: option });
+            await act(async () => { fireEvent.keyDown(item, { key: "Enter" }); });
+            expect(input(id)).toHaveTextContent(option);
+        }
+
+        async function openCreate() {
+            let view!: ReturnType<typeof render>;
+            await act(async () => { view = render(<ClientFormDialog {...props} />); });
+            change("name", "홍길동");
+            change("birthday", "1990-01-01");
+            change("phone", "010-1234-5678");
+            change("address", "인천시 남동구");
+            await act(async () => { change("startDate", "2026-12-28"); });
+            fireEvent.click(within(input("voucherClient")).getAllByRole("tab")[0]);
+            await choose("type", "A가-1형");
+            await choose("duration", "5일");
+            await waitFor(() => expect(input("fullPrice")).toHaveValue("100,000"));
+            return view;
+        }
+
+        it.each([
+            ["loading", { isLoading: true }],
+            ["paused", { isPaused: true }],
+        ])("waits for a %s 2027 lookup before creating with the new prices", async (_lookup, result) => {
+            const view = await openCreate();
+            januaryLookup = result;
+            await moveStart();
+            expect(register()).toBeDisabled();
+            const button = register();
+            const propsKey = Object.keys(button).find((key) => key.startsWith("__reactProps$"));
+            const buttonProps = (button as unknown as Record<string, { onClick: () => void }>)[propsKey ?? ""];
+            await act(async () => buttonProps.onClick());
+            expect(createMutateAsync).not.toHaveBeenCalled();
+
+            januaryLookup = { data: [row2027] };
+            view.rerender(<ClientFormDialog {...props} />);
+            await waitFor(() => expect(input("fullPrice")).toHaveValue("120,000"));
+            fireEvent.click(register());
+            await waitFor(() => expect(createMutateAsync).toHaveBeenCalledWith(expect.objectContaining(prices2027)));
+        });
+
+        it.each(["failed", "missing duration"])("creates without stale prices after a %s 2027 lookup", async (result) => {
+            const view = await openCreate();
+            await moveStart();
+            januaryLookup = result === "failed"
+                ? { isError: true }
+                : { data: [{ ...row2027, duration: "10" }] };
+            view.rerender(<ClientFormDialog {...props} />);
+            await waitFor(() => {
+                for (const field of amountFields) expect(input(field)).toHaveValue("");
+            });
+            expect(register()).toBeEnabled();
+            fireEvent.click(register());
+            await waitFor(() => expect(createMutateAsync).toHaveBeenCalledWith(expect.objectContaining({
+                fullPrice: null, grant: null, actualPrice: null,
+            })));
+        });
+
+        it("creates with hand-edited prices while the 2027 lookup is pending", async () => {
+            await openCreate();
+            change("fullPrice", "130000");
+            await moveStart();
+            expect(register()).toBeEnabled();
+            fireEvent.click(register());
+            await waitFor(() => expect(createMutateAsync).toHaveBeenCalledWith(expect.objectContaining({
+                ...prices2026, fullPrice: "130000",
+            })));
+        });
+
+        async function openVoucherEdit(amounts: Partial<DialogClient> = { fullPrice: null, grant: null, actualPrice: null }) {
+            const client = storedClient({
+                voucherClient: true, type, duration: 5, startDate: "2026-12-28", endDate: "2027-01-05", ...amounts,
+            });
+            const view = render(<ClientFormDialog {...props} client={client} />);
+            await waitFor(() => expect(input("name")).toHaveValue(client.name));
+            return () => view.rerender(<ClientFormDialog {...props} client={client} />);
+        }
+
+        it("saves an unrelated voucher edit during the opening lookup without writing prices", async () => {
+            decemberLookup = { isLoading: true };
+            await openVoucherEdit();
+            change("address", "인천시 연수구");
+            expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+            save();
+            await waitFor(() => expect(calledDto()).toEqual({ address: "인천시 연수구" }));
+        });
+
+        it("waits after a price driver edit and omits stale prices when the lookup fails", async () => {
+            const refresh = await openVoucherEdit();
+            await waitFor(() => expect(input("fullPrice")).toHaveValue("100,000"));
+            await moveStart();
+            expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
+            save();
+            expect(updateMutateAsync).not.toHaveBeenCalled();
+            januaryLookup = { isError: true };
+            refresh();
+            await waitFor(() => {
+                for (const field of amountFields) expect(input(field)).toHaveValue("");
+            });
+            save();
+            await waitFor(() => expect(calledDto()).toMatchObject({ startDate: "2027-01-04" }));
+            for (const field of amountFields) expect(calledDto()).not.toHaveProperty(field);
+        });
+
+        it("keeps stored voucher prices off an unrelated edit after a failed lookup", async () => {
+            decemberLookup = { isError: true };
+            await openVoucherEdit(prices2026);
+            expect(input("fullPrice")).toHaveValue("100,000");
+            expect(input("grant")).toHaveValue("50,000");
+            expect(input("actualPrice")).toHaveValue("50,000");
+            change("address", "인천시 연수구");
+            save();
+            await waitFor(() => expect(calledDto()).toEqual({ address: "인천시 연수구" }));
+        });
+
+        it("does not retry a start-date update with prices from a lookup that has since failed", async () => {
+            januaryLookup = { data: [row2027] };
+            updateMutateAsync.mockRejectedValueOnce({
+                response: { status: 409, data: {
+                    ...createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: "test-start-date-lock" }),
+                    startDateLock: { serviceStarted: false, recordedSessionCount: 3 },
+                } },
+            });
+            const refresh = await openVoucherEdit();
+            await moveStart();
+            save();
+            const confirmation = await screen.findByRole("dialog", { name: "제공기록지 회차 처리" });
+            expect(calledDto()).toMatchObject(prices2027);
+
+            januaryLookup = { isError: true };
+            refresh();
+            await act(async () => { fireEvent.click(within(confirmation).getByRole("button", { name: "모두 옮기기" })); });
+            expect(updateMutateAsync).toHaveBeenCalledTimes(1);
+            save();
+            await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(2));
+            expect(updateMutateAsync.mock.calls[1][0].dto).not.toHaveProperty("fullPrice");
+        });
+    });
+
     it("saves a cleared due date as null without a field message", async () => {
         await renderDialog(storedClient());
 
