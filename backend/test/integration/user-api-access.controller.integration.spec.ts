@@ -101,10 +101,11 @@ describe("user API access controller guards (HTTP integration)", () => {
         membership = null;
     };
 
-    const voucherRead = (path: "list" | "type" | "years" | "id") => {
+    const voucherRead = (path: "list" | "type" | "contractView" | "years" | "id") => {
         const paths = {
             list: "/voucher-price-infos",
             type: "/voucher-price-infos/type",
+            contractView: "/voucher-price-infos/contract-view",
             years: "/voucher-price-infos/years",
             id: "/voucher-price-infos/id",
         } as const;
@@ -196,8 +197,11 @@ describe("user API access controller guards (HTTP integration)", () => {
     );
 
     it("denies anonymous voucher and bank reads", async () => {
-        for (const path of ["list", "type", "years", "id"] as const) {
+        for (const path of ["list", "contractView", "years", "id"] as const) {
             await voucherRead(path).expect(401);
+        }
+        for (const method of Object.values(voucherPriceInfoService)) {
+            expect(method).not.toHaveBeenCalled();
         }
         await bankRead("list").expect(401);
         await bankRead("area").expect(401);
@@ -205,18 +209,62 @@ describe("user API access controller guards (HTTP integration)", () => {
 
     it("denies voucher and bank reads for missing or inactive membership", async () => {
         setMissingMembershipPrincipal();
-        for (const path of ["list", "type", "years", "id"] as const) {
+        for (const path of ["list", "years", "id"] as const) {
             await voucherRead(path).expect(403);
         }
         await bankRead("list").expect(403);
         await bankRead("area").expect(403);
 
         setPrincipal("manager", BRANCH_A, false);
-        for (const path of ["list", "type", "years", "id"] as const) {
+        for (const path of ["list", "years", "id"] as const) {
             await voucherRead(path).expect(403);
         }
         await bankRead("list").expect(403);
         await bankRead("area").expect(403);
+    });
+
+    it("returns voucher price rows by type and year to anonymous callers", async () => {
+        const type = "A통합1형";
+        const year = 2026;
+        const rows = [{
+            id: 1,
+            type,
+            year,
+            duration: "15",
+            fullPrice: "2196000",
+            grant: "1303000",
+            actualPrice: "893000",
+        }];
+        voucherPriceInfoService.findByType.mockResolvedValue(rows);
+
+        await request(app.getHttpServer())
+            .get("/voucher-price-infos/type")
+            .query({ type, year })
+            .expect(200, rows);
+        expect(voucherPriceInfoService.findByType).toHaveBeenCalledWith(type, year);
+    });
+
+    it("allows voucher price lookup with only year", async () => {
+        await request(app.getHttpServer())
+            .get("/voucher-price-infos/type?year=2026")
+            .expect(200, []);
+        expect(voucherPriceInfoService.findByType).toHaveBeenCalledWith(undefined, 2026);
+    });
+
+    it.each([
+        { query: "type=a&year=invalid", field: "year" },
+        { query: "type=a&type=b&year=2026", field: "type" },
+    ])("rejects malformed $field on the public voucher lookup before calling the service", async ({ query, field }) => {
+        const response = await request(app.getHttpServer())
+            .get(`/voucher-price-infos/type?${query}`)
+            .expect(400);
+
+        expect(response.body).toMatchObject({
+            code: "VALIDATION_FAILED",
+            outcome: "NOT_APPLIED",
+            errors: [{ pointer: `/${field}`, code: "INVALID_FORMAT" }],
+        });
+        expect(voucherPriceInfoService.findByType).not.toHaveBeenCalled();
     });
 
     it.each(["owner", "admin", "manager", "user"] as const)(
@@ -287,6 +335,13 @@ describe("user API access controller guards (HTTP integration)", () => {
         name: "client employee activation",
         invoke: () => request(app.getHttpServer()).post("/clients/with-employee-activation").send(activationBody),
     } as const;
+
+    it.each(voucherMutationRoutes)("denies anonymous $name without calling the service", async ({ invoke }) => {
+        await invoke().expect(401);
+        for (const method of Object.values(voucherPriceInfoService)) {
+            expect(method).not.toHaveBeenCalled();
+        }
+    });
 
     it.each(voucherMutationRoutes)("allows owner on $name", async ({ invoke }) => {
         setPrincipal("owner");

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -13,6 +14,7 @@ import {
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
 import { VoucherPriceInfoService } from "application/services/voucher-price-info.service";
+import { problemBody } from "application/utils/problem-bodies";
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
 import { OwnerOrAdminGuard } from "infrastructure/auth/owner-or-admin.guard";
 import { TenantGuard } from "infrastructure/tenant";
@@ -70,9 +72,16 @@ export class VoucherPriceInfoController {
             }));
     }
 
+    // 공개 웹사이트가 로그인 없이 공시된 정부 바우처 요금을 조회하므로 읽기 전용으로 유지한다.
     @Get("type")
-    @UseGuards(JwtGuard, TenantGuard)
-    findByType(@Query("type") type: string, @Query("year") year?: string) {
+    findByType(@Query("type") type: string | string[], @Query("year") year?: string) {
+        if (type !== undefined && typeof type !== "string") {
+            throw new BadRequestException(problemBody("VALIDATION_FAILED", {
+                pointer: "/type",
+                code: "INVALID_FORMAT",
+                detail: "type 값은 문자열 하나여야 해요.",
+            }));
+        }
         return this.voucherService.findByType(type, parseOptionalInteger(year, "year", { min: 1900, max: 2200 }));
     }
 
