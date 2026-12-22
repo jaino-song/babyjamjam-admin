@@ -23,6 +23,8 @@ import {
   formatOutOfPocketDurationLabel,
 } from "@babyjamjam/shared";
 import { useClient, useCreateClient, useTerminateClient, useUpdateClient } from "@/hooks/useClients";
+import { useClientServiceRecords } from "@/hooks/useServiceRecords";
+import { activeServiceRecordBabyLabel, isConfirmedMultipleBirth } from "@/lib/service-records/baby-display";
 import { useNavigationPending } from "@/hooks/use-navigation-pending";
 import { toast } from "@/hooks/use-toast";
 import {
@@ -351,6 +353,17 @@ export default function NewClientPage() {
   const isCut = editingClient !== undefined && isSessionCutClient(editingClient);
   const isLoadingEditForm = isEditMode && !editingClient;
   const allocationSnapshot = editingClient && hasClientAllocationProjection(editingClient) ? editingClient : undefined;
+  const recordOverviewClientId = isConfirmedMultipleBirth(editingClient) ? editingClientId : null;
+  const { data: recordOverview, isPlaceholderData: isRecordOverviewPlaceholder } = useClientServiceRecords(recordOverviewClientId);
+  const recordCases = recordOverviewClientId !== null && !isRecordOverviewPlaceholder ? recordOverview?.cases : undefined;
+  const recordLabelsByBabyId = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const record of recordCases ?? []) {
+      const label = activeServiceRecordBabyLabel(record);
+      if (record.babyId && label) labels.set(record.babyId, `${label} 기록지`);
+    }
+    return labels;
+  }, [recordCases]);
   const allocationVersion = allocationSnapshot?.allocationVersion;
   const { data: employees = [] } = useEmployees({
     refetchOnMount: "always",
@@ -1955,9 +1968,9 @@ export default function NewClientPage() {
   const isSaveButtonBusy = isSaving || isChecking || isRefreshingEndDateDecision;
   const saveProblemMessage = errorState?.message ?? allocationSaveMessage;
   const structuredErrors = useMemo(
-    () => presentClientWizardErrors(errorState?.problem?.errors ?? [], locale, failedAllocation)
+    () => presentClientWizardErrors(errorState?.problem?.errors ?? [], locale, failedAllocation, recordLabelsByBabyId)
       .filter(({ fieldId }) => !fieldId || !clearedAllocationFields.has(fieldId)),
-    [errorState, locale, failedAllocation, clearedAllocationFields],
+    [errorState, locale, failedAllocation, clearedAllocationFields, recordLabelsByBabyId],
   );
   const fieldErrorMessageIds = useMemo(() => {
     const ids: Record<LegacyClientWizardFieldId, string[]> & Partial<Record<ClientWizardFieldId, string[]>> = {
@@ -2498,7 +2511,8 @@ export default function NewClientPage() {
                       </div>
                       {resolvedDraft.rows.map((row, index) => {
                         const rank = index + 1;
-                        const label = clientRecordLabel(rank, resolvedDraft.rows.length);
+                        const label = (row.babyId ? recordLabelsByBabyId.get(row.babyId) : undefined)
+                          ?? clientRecordLabel(rank, resolvedDraft.rows.length);
                         const base = `mobile_clients-new_screen_root_page_wizard_form-scroll_record-owner-card_baby-${rank}-field`;
                         const message = allocationMessage(row.field)
                           ?? (row.needsReplacement ? { text: "담당 제공인력을 다시 선택해 주세요.", tone: "err" } : null);
@@ -2820,7 +2834,7 @@ export default function NewClientPage() {
                 : (employeeId == null ? undefined : employeeNames.get(employeeId)) ?? clientProviderLabel(slot);
               return (
                 <li key={babyId} data-component={`${BABY_RETIREMENT_MODAL_BASE}_affected-babies_baby-${rank}`}>
-                  {clientRecordRankLabel(rank)} · {owner}
+                  {recordLabelsByBabyId.get(babyId) ?? clientRecordRankLabel(rank)} · {owner}
                 </li>
               );
             })}
@@ -2859,6 +2873,7 @@ export default function NewClientPage() {
       />
       <ClientEndDateChangeModal
         data-component="mobile_clients-new_screen_root_end-date-change"
+        cases={recordCases}
         pending={pending}
         loading={isSaving}
         onConfirm={() => {

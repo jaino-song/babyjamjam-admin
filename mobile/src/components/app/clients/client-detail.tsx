@@ -73,6 +73,7 @@ import {
 } from "@/components/app/mobile-redesign/detail-sheet";
 import { ClientMessageHistoryDetail } from "@/components/app/clients/client-message-history-detail";
 import { ClientServiceRecords, type ServiceRecordLinkResetSelection } from "@/components/app/clients/client-service-records";
+import { activeServiceRecordBabyLabel } from "@/lib/service-records/baby-display";
 import { ServiceRecordLinkResetResultModal } from "@/components/app/clients/ServiceRecordLinkResetResultModal";
 import { ServiceRecordScheduleSheet } from "@/components/app/service-record/ServiceRecordScheduleSheet";
 import { scheduleText } from "@/components/app/service-record/service-record-schedule-messages";
@@ -815,7 +816,12 @@ export function ClientDetailContent({
   const [resetLinkTarget, setResetLinkTarget] = useState<{ clientId: number; selection?: ServiceRecordLinkResetSelection } | null>(null);
   const [recordScheduleSheetOpen, setRecordScheduleSheetOpen] = useState(false);
   const locale = useLocale();
-  const [resetServiceRecordUrl, setResetServiceRecordUrl] = useState<string | null>(null);
+  const [resetServiceRecordResult, setResetServiceRecordResult] = useState<{ clientId: number; url: string; babyLabel: string | null } | null>(null);
+  const resetResult = resetServiceRecordResult?.clientId === client.id ? resetServiceRecordResult : null;
+  const resetBabyLabel = resetLinkTarget?.clientId === client.id ? resetLinkTarget.selection?.babyLabel : null;
+  const resetLinkQuestion = resetBabyLabel
+    ? `${resetBabyLabel} 제공기록지 링크를 재설정하시겠습니까?`
+    : "제공기록지 링크를 재설정하시겠습니까?";
   const [isResettingLink, setIsResettingLink] = useState(false);
   const receipt = useSendClientReceipt(client.id);
   const confirmBookingMutation = useConfirmBooking();
@@ -842,7 +848,8 @@ export function ClientDetailContent({
       const url = serviceRecordResetUrl(reset, target.request);
       if (!url) throw new Error("Unexpected service record reset target");
       setResetLinkTarget(null);
-      setResetServiceRecordUrl(url);
+      const selectedCase = selection && overview.cases?.find(({ caseId }) => caseId === selection.caseId);
+      setResetServiceRecordResult({ clientId: client.id, url, babyLabel: activeServiceRecordBabyLabel(selectedCase) });
       if (selection?.refresh) selection.refresh();
       else void serviceRecordsQuery.refetch();
     } catch {
@@ -1312,10 +1319,10 @@ export function ClientDetailContent({
           }
         }}
         data-component={`${dataComponent}_reset-link-approval-modal`}
-                title="제공기록지 링크를 재설정하시겠습니까?"
-                description="기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. 제공기록지 링크를 재설정하시겠습니까?"
-                isDescriptionVisuallyHidden={false}
-                approvalLabel="링크 재설정"
+        title={resetLinkQuestion}
+        description={`기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. ${resetLinkQuestion}`}
+        isDescriptionVisuallyHidden={false}
+        approvalLabel="링크 재설정"
         pendingLabel="재설정 중"
         isPending={isResettingLink}
         onApprove={() => void handleResetServiceRecordLink()}
@@ -1340,9 +1347,10 @@ export function ClientDetailContent({
 
       <ServiceRecordLinkResetResultModal
         data-component={`${dataComponent}_reset-link-result-modal`}
-        open={resetServiceRecordUrl !== null}
-        serviceRecordUrl={resetServiceRecordUrl ?? ""}
-        onClose={() => setResetServiceRecordUrl(null)}
+        open={resetResult !== null}
+        serviceRecordUrl={resetResult?.url ?? ""}
+        babyLabel={resetResult?.babyLabel}
+        onClose={() => setResetServiceRecordResult(null)}
         onCopy={(serviceRecordUrl) => void handleCopyResetServiceRecordLink(serviceRecordUrl)}
       />
 
