@@ -40,6 +40,8 @@ async function loadLatestServiceDate(clientId: number, branchId: string | null, 
   };
 
   const overview = await getOverview();
+  const unboundDate = normalizeFinalizeEndDate(overview.latestUnboundSubmittedServiceDate);
+  const rootUnboundDate = unboundDate === overview.latestUnboundSubmittedServiceDate ? unboundDate : null;
   const cases = overview.cases ?? [];
   const activeCaseIds = [...new Set(cases.filter(({ retired }) => !retired).map(({ caseId }) => caseId))];
   const selectedCaseId = overview.record?.id;
@@ -53,7 +55,10 @@ async function loadLatestServiceDate(clientId: number, branchId: string | null, 
     if (detail.record && detail.record.id !== id) throw new Error("Service record case changed");
     return latestLockedDate(detail);
   }));
-  return otherDates.reduce((latest, date) => date && (!latest || date > latest) ? date : latest, initialDate);
+  return [initialDate, ...otherDates].reduce(
+    (latest, date) => date && (!latest || date > latest) ? date : latest,
+    rootUnboundDate,
+  );
 }
 
 /** Undefined while pending, null when there is no usable submitted date. */
