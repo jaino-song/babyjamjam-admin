@@ -47,7 +47,7 @@ export interface RecordLinkGroupSnapshot {
     sourceHash: string;
     members: Array<{ caseId: string; tokenId: string }>;
     previewHash?: string;
-    /** Staff presses that share this job when an exact manual send is still pending. */
+    /** IDs of staff presses this job serves, including IDs carried over from jobs it replaced. */
     requestIds?: string[];
 }
 

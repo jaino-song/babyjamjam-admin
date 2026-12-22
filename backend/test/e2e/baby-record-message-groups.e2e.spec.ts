@@ -1,9 +1,11 @@
 import { createHash, randomInt, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
 import { ExecutionContext, INestApplication } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { Test } from "@nestjs/testing";
+import type { Prisma } from "@prisma/client";
 import request from "supertest";
 
 import { AdminAuditEventWriter } from "application/services/admin-audit-event.service";
@@ -684,6 +686,120 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
             expect(body).toMatchObject({ jobId: sent.jobId, status: "sent" });
         }
         expect(calls()).toHaveLength(1);
+    });
+
+    it.each(["manual", "automatic"] as const)("closes the first-attempt log of a replaced %s quiet-hours job", async ownership => {
+        const family = await book([0, 0]);
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        await setCaregiverQuietHours(true);
+        const [automatic] = await getJobs(family.clientId);
+        const held = ownership === "manual"
+            ? (await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201)).body
+            : { status: (await dispatch(automatic!.id)).status, jobId: automatic!.id };
+        expect(held.status).toBe("pending");
+        const [draft] = await getLogs(held.jobId);
+        expect(draft).toMatchObject({ status: "pending", providerAcceptanceState: "prepared", providerCallStartedAt: null,
+            variables: { quietHoursDisposition: "DEFER" } });
+        expect(calls()).toHaveLength(0);
+        const history = () => http().get(`/message-logs/client/${family.clientId}`).expect(200);
+        expect((await history()).body.items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: draft!.id, status: "pending" }),
+        ]));
+
+        await setCaregiverQuietHours(false);
+        const releaseAt = new Date();
+        const [, releasedDraft] = await db.$transaction([
+            db.message_trigger_job.update({ where: { id: held.jobId }, data: { nextAttemptAt: releaseAt } }),
+            db.message_log.update({ where: { id: draft!.id }, data: {
+                variables: { ...draft!.variables as Prisma.JsonObject, quietHoursReleaseAt: releaseAt.toISOString() },
+            } }),
+        ]);
+
+        // Pause the old dispatcher with its claim before the staff send cancels it.
+        let enter!: () => void;
+        let release!: () => void;
+        const entered = new Promise<void>(resolve => { enter = resolve; });
+        const released = new Promise<void>(resolve => { release = resolve; });
+        const dispatcher = trigger as unknown as { persistPreparedDelivery: typeof trigger["persistPreparedDelivery"] };
+        const persist = dispatcher.persistPreparedDelivery.bind(dispatcher);
+        const pause = jest.spyOn(dispatcher, "persistPreparedDelivery").mockImplementationOnce(async job => {
+            enter();
+            await released;
+            return persist(job);
+        });
+        const inFlight = dispatch(held.jobId);
+        try {
+            await Promise.race([entered, inFlight.then(() => { throw new Error("Held job completed before the dispatcher barrier"); })]);
+            const { body: sent } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+            expect(sent.status).toBe("sent");
+            expect(sent.jobId).not.toBe(held.jobId);
+        } finally {
+            release();
+            pause.mockRestore();
+            await inFlight;
+        }
+
+        expect((await inFlight).status).toBe("canceled");
+        const [closed] = await getLogs(held.jobId);
+        expect(closed).toEqual({ ...releasedDraft, updatedAt: closed?.updatedAt, status: "failed", nextRetryAt: null });
+        expect((await history()).body.items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: draft!.id, status: "failed", nextRetryAt: null }),
+        ]));
+        expect(calls()).toHaveLength(1);
+        expect((await logs.findPendingRetriesSystemScope()).map(log => log.id)).not.toContain(draft!.id);
+        await http().post(`/message-logs/${draft!.id}/retry`).expect(409);
+        await trigger.dispatchDueJobs();
+        expect(calls()).toHaveLength(1);
+        expect(await getLogs(held.jobId)).toEqual([closed]);
+    });
+
+    it("returns the current failed job when the second press loses the cancellation race", async () => {
+        const family = await book([0, 0]);
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        await setCaregiverQuietHours(true);
+        const { body: held } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        expect(held.status).toBe("pending");
+        await setCaregiverQuietHours(false);
+
+        const jobs = await getJobs(family.clientId);
+        const tokens = () => db.service_record_token.findMany({ where: { branchId, scheduleId: family.schedule.id }, orderBy: { id: "asc" } });
+        const before = await tokens();
+        expect(before).toHaveLength(2);
+        let second: PromiseLike<request.Response> | undefined;
+        try {
+            await db.$transaction(async tx => {
+                const [holder] = await tx.$queryRaw<Array<{ pid: number }>>`
+                    SELECT pg_backend_pid() AS pid FROM message_trigger_job
+                    WHERE id = ${held.jobId} FOR UPDATE
+                `;
+                expect(holder).toBeDefined();
+                second = postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).then(response => response);
+                // Observe the actual UPDATE waiting on this transaction before changing the job.
+                let blocked = false;
+                for (let attempt = 0; attempt < 100 && !blocked; attempt += 1) {
+                    const [wait] = await db.$queryRaw<Array<{ blocked: boolean }>>`
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock'
+                              AND query LIKE 'UPDATE%message_trigger_job%'
+                              AND ${holder!.pid}::int = ANY(pg_blocking_pids(pid))
+                        ) AS blocked
+                    `;
+                    blocked = wait?.blocked === true;
+                    if (!blocked) await delay(25);
+                }
+                expect(blocked).toBe(true);
+                await tx.message_trigger_job.update({ where: { id: held.jobId }, data: { status: "failed" } });
+            }, { timeout: 10_000 });
+        } finally {
+            await second;
+        }
+        const response = await second;
+        expect(response?.status).toBe(201);
+        expect(response?.body).toMatchObject({ jobId: held.jobId, status: "failed" });
+        expect(calls()).toHaveLength(0);
+        expect((await getJobs(family.clientId)).map(job => job.id)).toEqual(jobs.map(job => job.id));
+        expect(await tokens()).toEqual(before);
     });
 
     it.each([0, 3, 8, 15, 24, 38, 55, 77, 102, 130])("settles concurrent presses spaced %i ms apart", async delay => {
