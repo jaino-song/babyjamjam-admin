@@ -31,4 +31,22 @@ describe("ServiceRecordLinkResetResultModal", () => {
         await user.click(screen.getByRole("button", { name: "닫기" }));
         expect(onClose).toHaveBeenCalledTimes(1);
     });
+
+    it("labels the reset link and names the twin whose link could not be reset", () => {
+        const url = "https://example.com/service-record/first";
+
+        render(
+            <ServiceRecordLinkResetResultModal
+                data-component="mobile_clients_detail-sheet_stack_detail-page_content_reset-link-result-modal"
+                open
+                household={{ babyCount: 2, skippedRanks: [2], links: [{ activeRank: 1, url }] }}
+                onClose={jest.fn()}
+                onCopy={jest.fn()}
+            />,
+        );
+
+        expect(screen.getByRole("textbox", { name: "첫째" })).toHaveValue(url);
+        expect(screen.getByText("둘째 링크는 재설정하지 못했어요.")).toBeInTheDocument();
+        expect(screen.queryByRole("textbox", { name: "둘째" })).not.toBeInTheDocument();
+    });
 });

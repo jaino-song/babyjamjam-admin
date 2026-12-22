@@ -845,10 +845,11 @@ export function ClientDetailContent({
           return;
         }
 
-        const result = await resetServiceRecordHousehold(plan, resetServiceRecordLink);
+        const result = await resetServiceRecordHousehold(plan, resetServiceRecordLink).finally(() => {
+          void queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(client.id) });
+        });
         setResetLinkTarget(null);
         setResetLinkResult(result);
-        void queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(client.id) });
         return;
       }
 
