@@ -254,6 +254,7 @@ describe("user API access controller guards (HTTP integration)", () => {
     it.each([
         { query: "type=a&year=invalid", field: "year" },
         { query: "type=a&type=b&year=2026", field: "type" },
+        { query: "type=%00&year=2026", field: "type" },
     ])("rejects malformed $field on the public voucher lookup before calling the service", async ({ query, field }) => {
         const response = await request(app.getHttpServer())
             .get(`/voucher-price-infos/type?${query}`)

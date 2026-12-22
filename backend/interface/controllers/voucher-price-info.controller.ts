@@ -75,11 +75,11 @@ export class VoucherPriceInfoController {
     // 공개 웹사이트가 로그인 없이 공시된 정부 바우처 요금을 조회하므로 읽기 전용으로 유지한다.
     @Get("type")
     findByType(@Query("type") type: string | string[], @Query("year") year?: string) {
-        if (type !== undefined && typeof type !== "string") {
+        if (type !== undefined && (typeof type !== "string" || type.includes("\0"))) {
             throw new BadRequestException(problemBody("VALIDATION_FAILED", {
                 pointer: "/type",
                 code: "INVALID_FORMAT",
-                detail: "type 값은 문자열 하나여야 해요.",
+                detail: "type 값은 널 문자가 없는 문자열 하나여야 해요.",
             }));
         }
         return this.voucherService.findByType(type, parseOptionalInteger(year, "year", { min: 1900, max: 2200 }));
