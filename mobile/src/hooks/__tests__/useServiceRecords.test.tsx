@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { PropsWithChildren } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -18,6 +19,12 @@ function setup() {
     return { queryClient, invalidate, wrapper: Wrapper };
 }
 
+const originalRandomUUID = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID");
+beforeAll(() => Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: randomUUID }));
+afterAll(() => {
+    if (originalRandomUUID) Object.defineProperty(globalThis.crypto, "randomUUID", originalRandomUUID);
+    else Reflect.deleteProperty(globalThis.crypto, "randomUUID");
+});
 beforeEach(() => jest.clearAllMocks());
 
 it("keeps the requested indexes and awaits the overview refresh", async () => {
@@ -114,7 +121,7 @@ it("prepares and sends only the selected second case and keeps its persisted ver
     });
     expect(jest.mocked(api.post).mock.calls).toEqual([
         ["/admin/service-records/schedules/11/prepare-link", { employeeId: 32, caseIds: [secondCase] }],
-        ["/admin/service-records/schedules/11/send-link", { employeeId: 32, members: [{ ...member, preparedLinkToken: "efl_second" }] }],
+        ["/admin/service-records/schedules/11/send-link", { employeeId: 32, members: [{ ...member, preparedLinkToken: "efl_second" }], requestId: expect.stringMatching(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i) }],
     ]);
 });
 

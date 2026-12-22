@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { ServiceRecordLinkResetResultModal } from "../ServiceRecordLinkResetResultModal";
 
 describe("ServiceRecordLinkResetResultModal", () => {
-    it("shows the new link without sending a message and copies it on approval", async () => {
+    it.each([false, true])("shows the new link without sending a message and copies it on approval (group singleton: %s)", async (group) => {
         const user = userEvent.setup();
         const onClose = jest.fn();
         const onCopy = jest.fn();
@@ -14,7 +14,8 @@ describe("ServiceRecordLinkResetResultModal", () => {
             <ServiceRecordLinkResetResultModal
                 data-component="mobile_clients_detail-sheet_stack_detail-page_content_reset-link-result-modal"
                 open
-                serviceRecordUrl={serviceRecordUrl}
+                serviceRecordUrl={group ? undefined : serviceRecordUrl}
+                household={group ? { babyCount: 1, skippedRanks: [], links: [{ activeRank: 1, url: serviceRecordUrl }] } : undefined}
                 onClose={onClose}
                 onCopy={onCopy}
             />,

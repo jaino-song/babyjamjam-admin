@@ -109,6 +109,7 @@ test("one prepared caregiver message shows two independent links", async ({ page
     await send.click();
     await expect.poll(() => sendRequests).toEqual([{
         employeeId: 31, recipientPhone: "01011112222",
+        requestId: expect.stringMatching(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i),
         members: members.map(({ caseId, assignmentVersion, preparedLinkToken }) => ({
             caseId, assignmentVersion, preparedLinkToken,
         })),
@@ -140,7 +141,9 @@ test("switching caregivers discards an in-flight preparation and sends only the 
         expect(prepareRequests[1]).toEqual({ employeeId: 32, caseIds: [caseIds[1]], recipientPhone: "01033334444" });
         await send.click();
         await expect.poll(() => sendRequests).toEqual([{
-            employeeId: 32, recipientPhone: "01033334444", members: [{
+            employeeId: 32, recipientPhone: "01033334444",
+            requestId: expect.stringMatching(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i),
+            members: [{
                 caseId: caseIds[1], assignmentVersion: 7, preparedLinkToken: members[1].preparedLinkToken,
             }],
         }]);

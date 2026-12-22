@@ -7,6 +7,7 @@ import type {
     ServiceRecordAssignment,
     ServiceRecordOverview,
 } from "../types/service-record";
+import { serviceRecordCaseLabel } from "../constants/service-record-display";
 
 export function legacyServiceRecordLinkAssignment(
     overview: ServiceRecordOverview,
@@ -67,6 +68,109 @@ export function serviceRecordResetUrl(response: ResetServiceRecordLinkResponse, 
     } else if (response.kind !== "group") {
         return response.serviceRecordUrl;
     }
+}
+
+interface ServiceRecordResetRequest {
+    scheduleId: number;
+    request: ResetServiceRecordLinkRequest;
+}
+
+export interface ServiceRecordHouseholdResetLink {
+    activeRank: number;
+    url: string;
+}
+
+export interface ServiceRecordHouseholdResetResult {
+    babyCount: number;
+    skippedRanks: number[];
+    links: ServiceRecordHouseholdResetLink[];
+}
+
+type ServiceRecordHouseholdResetPlan = Omit<ServiceRecordHouseholdResetResult, "links"> & {
+    requests: ServiceRecordResetRequest[];
+};
+
+export function serviceRecordHouseholdResetPlan(overview: ServiceRecordOverview): ServiceRecordHouseholdResetPlan {
+    const groups = new Map<string, {
+        scheduleId: number;
+        request: Extract<ResetServiceRecordLinkRequest, { members: unknown }>;
+    }>();
+    const skippedRanks: number[] = [];
+    let babyCount = 1;
+    for (const record of overview.cases ?? []) {
+        if (record.retired) continue;
+        babyCount = Math.max(babyCount, record.babyCount ?? 1, record.rank ?? 1);
+        const assignment = caseServiceRecordLinkAssignment(record);
+        if (!assignment) {
+            if (record.rank != null) skippedRanks.push(record.rank);
+            continue;
+        }
+
+        const { scheduleId, employeeId, assignmentVersion } = assignment;
+        const key = `${scheduleId}:${employeeId}`;
+        const group = groups.get(key) ?? { scheduleId, request: { employeeId, members: [] } };
+        group.request.members.push({ caseId: record.caseId, assignmentVersion });
+        groups.set(key, group);
+    }
+
+    if (!groups.size) {
+        const legacy = legacyServiceRecordLinkAssignment(overview);
+        if (legacy) return { requests: [{ scheduleId: legacy.scheduleId, request: {} }], babyCount: 1, skippedRanks: [] };
+    }
+    return { requests: [...groups.values()], babyCount, skippedRanks: skippedRanks.sort((a, b) => a - b) };
+}
+
+export function serviceRecordHouseholdResetLinks(
+    response: ResetServiceRecordLinkResponse,
+    request: ResetServiceRecordLinkRequest,
+): ServiceRecordHouseholdResetLink[] | undefined {
+    if (!response) return;
+    if (!("members" in request)) {
+        const url = serviceRecordResetUrl(response, request);
+        if (url) return [{ activeRank: 1, url }];
+        return;
+    }
+    if (response.kind !== "group" || response.employeeId !== request.employeeId
+        || !Array.isArray(response.members) || response.members.length !== request.members.length) return;
+
+    const expected = new Map(request.members.map(({ caseId, assignmentVersion }) => [caseId, assignmentVersion]));
+    const links: ServiceRecordHouseholdResetLink[] = [];
+    for (const member of response.members) {
+        if (!member || !expected.has(member.caseId) || expected.get(member.caseId) !== member.assignmentVersion
+            || !Number.isSafeInteger(member.activeRank) || member.activeRank < 1
+            || typeof member.serviceRecordUrl !== "string" || !member.serviceRecordUrl.trim()) return;
+        expected.delete(member.caseId);
+        links.push({ activeRank: member.activeRank, url: member.serviceRecordUrl });
+    }
+    if (!links.length || expected.size) return;
+    return links.sort((a, b) => a.activeRank - b.activeRank);
+}
+
+export async function resetServiceRecordHousehold(
+    { requests, babyCount, skippedRanks }: ServiceRecordHouseholdResetPlan,
+    reset: (scheduleId: number, request: ResetServiceRecordLinkRequest) => Promise<ResetServiceRecordLinkResponse>,
+): Promise<ServiceRecordHouseholdResetResult> {
+    const results = await Promise.allSettled(requests.map(async ({ scheduleId, request }) => {
+        const links = serviceRecordHouseholdResetLinks(await reset(scheduleId, request), request);
+        if (!links) throw new Error("Unexpected service record reset target");
+        return links;
+    }));
+    const links = results.flatMap((result) => {
+        if (result.status === "rejected") throw result.reason;
+        return result.value;
+    });
+    return { babyCount, skippedRanks, links: links.sort((a, b) => a.activeRank - b.activeRank) };
+}
+
+export function serviceRecordHouseholdResetDisplay(result?: ServiceRecordHouseholdResetResult | null) {
+    if (!result || result.babyCount < 2) return;
+    const labelForRank = (rank: number) => serviceRecordCaseLabel({ rank, legacyName: null });
+    const fields = result.links.map(({ activeRank, url }) => ({ activeRank, url, label: labelForRank(activeRank) }));
+    return {
+        fields,
+        copyText: fields.map(({ label, url }) => `${label}: ${url}`).join("\n"),
+        skippedLabels: result.skippedRanks.map(labelForRank).join(", "),
+    };
 }
 
 
