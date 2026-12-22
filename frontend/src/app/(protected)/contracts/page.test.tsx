@@ -3,10 +3,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Clock3 } from "lucide-react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps, ReactNode } from "react";
+import type { EformsignDocClientSummary } from "@babyjamjam/shared/types/eformsign";
 
 import { api } from "@/lib/api/client";
 import { eformsignApi } from "@/services/api";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
+import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
+import type { ServiceRecordOverview, ServiceRecordSession } from "@/features/service-records/types";
 import type { EformsignDocument } from "@/lib/eformsign/types";
 import { ContractStatsBar } from "@/components/app/contracts/ContractStatsBar";
 
@@ -577,6 +580,334 @@ describe("ContractDetail manual receipt-send interaction", () => {
     await screen.findByTestId("pdf-document");
 
     expect(screen.queryByRole("button", { name: "영수증 문자 발송" })).toBeNull();
+  });
+});
+
+describe("ContractDetail service completion date", () => {
+  type DetailProps = ComponentProps<typeof ContractDetail>;
+  type OverviewResponse = Awaited<ReturnType<typeof serviceRecordsApi.getClientOverview>>;
+  const clientSummary: EformsignDocClientSummary = {
+    documentId: "doc-1", clientId: 42, clientName: "QA-고객", clientPhone: null, providerName: null,
+  };
+  const emptyOverview: ServiceRecordOverview = { record: null, assignments: [] };
+  const originalResizeObserver = global.ResizeObserver;
+
+  function documentFixture(overrides: Partial<EformsignDocument> = {}): EformsignDocument {
+    return {
+      ...serviceRecordReviewNeededFixture(),
+      template: { id: "template-1", name: "산모 서비스 계약서" },
+      document_name: "산모신생아건강관리서비스 계약서",
+      display_status: "review",
+      contract_end_date: "2026-03-20T00:30:00+09:00",
+      fields: [
+        { id: "계약 종료 년도", value: "2026", type: "text" },
+        { id: "계약 종료 월", value: "3", type: "text" },
+        { id: "계약 종료 일", value: "17", type: "text" },
+      ],
+      ...overrides,
+    };
+  }
+
+  function session(serviceDate: string, overrides: Partial<ServiceRecordSession> = {}): ServiceRecordSession {
+    return {
+      sessionIndex: 1, serviceDate, locked: true, submittedAt: null, updatedAt: "",
+      answers: {}, etcService: null, notes: null, paymentConfirmed: false, hasMomApproval: false,
+      ...overrides,
+    };
+  }
+
+  function caseOverview(id: string, ...sessions: ServiceRecordSession[]): ServiceRecordOverview {
+    return {
+      assignments: [],
+      record: {
+        id, status: "IN_PROGRESS", totalSessions: 10, startDate: "2026-03-01", endDate: "2026-03-10",
+        completedAt: null, finalizationDueAt: null, finalizedAt: null, documentsCompletedAt: null,
+        lastError: null, header: null, sessions, signatureDocs: [],
+      },
+    };
+  }
+
+  function assignments(...sessions: ServiceRecordSession[]): ServiceRecordOverview["assignments"] {
+    return [{
+      scheduleId: 1, startDate: "2026-03-01", endDate: "2026-04-01", replaced: false,
+      employee: { id: 1, name: "QA-제공인력", phone: "" },
+      link: { status: "none", scheduledFor: null, sentCount: 0, lastSentAt: null, token: null },
+      header: null, totalSessions: 10, sessions, signatureDoc: null,
+    }];
+  }
+
+  function caseSummary(caseId: string, retired = false): NonNullable<ServiceRecordOverview["cases"]>[number] {
+    return {
+      caseId, retired, babyId: caseId, rank: retired ? null : 1, babyCount: 2, legacyName: null,
+      status: "IN_PROGRESS", assignees: [], totalSessions: 10, submittedSessions: 1,
+    };
+  }
+
+  function overviewResponse(data: ServiceRecordOverview): OverviewResponse {
+    return { data } as OverviewResponse;
+  }
+
+  function deferredOverview() {
+    let resolve!: (response: OverviewResponse) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<OverviewResponse>((finish, fail) => {
+      resolve = finish;
+      reject = fail;
+    });
+    return { promise, resolve: (data: ServiceRecordOverview) => resolve(overviewResponse(data)), reject };
+  }
+
+  function renderDetail(overrides: Partial<DetailProps> = {}, doc = documentFixture()) {
+    jest.spyOn(eformsignApi, "getDocument").mockResolvedValue(doc);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = (props: Partial<DetailProps>) => (
+      <QueryClientProvider client={queryClient}>
+        <ContractDetail data-component="desktop_contracts_detail" document={doc} documentClientSummary={clientSummary} {...props} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view(overrides));
+    return { update: (props: Partial<DetailProps>) => rerender(view(props)) };
+  }
+
+  async function openReview() {
+    fireEvent.click(await screen.findByRole("button", { name: "검토 완료 확인" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    return {
+      date: dialog.getByLabelText("서비스 완료일"),
+      submit: dialog.getByRole("button", { name: "완료" }),
+      cancel: dialog.getByRole("button", { name: "취소" }),
+    };
+  }
+
+  beforeEach(() => {
+    global.ResizeObserver = ResizeObserverMock as typeof ResizeObserver;
+    document.cookie = "selected_branch_id=qa-branch; path=/";
+    jest.spyOn(api, "get").mockResolvedValue({ data: [] });
+    jest.spyOn(serviceRecordsApi, "getClientOverview").mockResolvedValue(overviewResponse(emptyOverview));
+    jest.spyOn(eformsignApi, "enqueueDocumentFinalization").mockResolvedValue({ jobId: "job-qa", status: "queued", existing: false });
+  });
+
+  afterEach(() => {
+    document.cookie = "selected_branch_id=; Max-Age=0; path=/";
+    global.ResizeObserver = originalResizeObserver;
+    jest.restoreAllMocks();
+  });
+
+  it("submits the latest locked visit from a partial record regardless of order, approval or planned period", async () => {
+    jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValue(overviewResponse(caseOverview("case-a",
+      session("2026-03-18T23:45:00-07:00", { sessionIndex: 11 }),
+      session("2026-03-11", { sessionIndex: 2, submittedAt: "2026-03-21T00:00:00Z" }),
+      session("2026-03-23", { sessionIndex: 3, locked: false, submittedAt: "2026-03-23T00:00:00Z" }),
+      session("2026-04-31", { sessionIndex: 4 }),
+      session("", { sessionIndex: 5 }),
+    )));
+    renderDetail();
+    await screen.findByRole("button", { name: "검토 완료 확인" });
+    expect(serviceRecordsApi.getClientOverview).not.toHaveBeenCalled();
+
+    const { date, submit } = await openReview();
+    await waitFor(() => expect(date).toHaveValue("2026-03-18"));
+    expect(serviceRecordsApi.getClientOverview).toHaveBeenCalledWith(42);
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(eformsignApi.enqueueDocumentFinalization).toHaveBeenCalledWith(
+      expect.objectContaining({ documentId: "doc-1", prefillEndDate: "2026-03-18" }),
+    ));
+  });
+
+  it("uses locked sessions in legacy assignments without a case record", async () => {
+    jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValue(overviewResponse({
+      assignments: assignments(session("2026-03-12"), session("2026-04-01", { locked: false })),
+    }));
+    renderDetail();
+
+    const { date } = await openReview();
+    await waitFor(() => expect(date).toHaveValue("2026-03-12"));
+  });
+
+  it.each([false, true])("waits for both active case details and handles second-case failure=%s", async (fails) => {
+    const second = deferredOverview();
+    const getOverview = jest.mocked(serviceRecordsApi.getClientOverview);
+    getOverview.mockImplementation((_clientId, caseId) => {
+      if (caseId === "case-a") return Promise.resolve(overviewResponse(caseOverview("case-a", session("2026-03-08"))));
+      if (caseId === "case-b") return second.promise;
+      return Promise.resolve(overviewResponse({
+        ...emptyOverview, cases: [caseSummary("case-a"), caseSummary("case-b"), caseSummary("retired", true)],
+      }));
+    });
+    renderDetail();
+
+    const { date, submit } = await openReview();
+    expect(date).toHaveValue("");
+    expect(submit).toBeDisabled();
+    await waitFor(() => expect(getOverview).toHaveBeenCalledWith(42, "case-b"));
+    expect(date).toHaveValue("");
+    expect(submit).toBeDisabled();
+    await act(async () => {
+      if (fails) second.reject(new Error("case unavailable"));
+      else second.resolve(caseOverview("case-b", session("2026-03-12")));
+    });
+    await waitFor(() => expect(date).toHaveValue(fails ? "2026-03-20" : "2026-03-12"));
+    expect(submit).toBeEnabled();
+    expect(getOverview.mock.calls).toEqual([[42], [42, "case-a"], [42, "case-b"]]);
+  });
+
+  it.each([false, true])("ignores a retired singleton and its assignment copy with record=%s", async (withRecord) => {
+    jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValue(overviewResponse({
+      record: withRecord ? caseOverview("retired", session("2026-03-29")).record : null,
+      cases: [caseSummary("retired", true)],
+      assignments: assignments(session("2026-03-30")),
+    }));
+    renderDetail();
+
+    const { date } = await openReview();
+    await waitFor(() => expect(date).toHaveValue("2026-03-20"));
+    expect(serviceRecordsApi.getClientOverview).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["no records", "no locked dates", "lookup failed", "missing client", "failed client mapping"])("uses the contract date with %s", async (scenario) => {
+    const getOverview = jest.mocked(serviceRecordsApi.getClientOverview);
+    if (scenario === "lookup failed") getOverview.mockRejectedValue(new Error("overview unavailable"));
+    if (scenario === "no locked dates") getOverview.mockResolvedValue(overviewResponse(caseOverview("case-a",
+      session("2026-03-28", { locked: false }), session("invalid"),
+    )));
+    const props: Partial<DetailProps> = {};
+    if (scenario === "missing client") props.documentClientSummary = null;
+    if (scenario === "failed client mapping") props.documentClientSummaryStatus = "error";
+    renderDetail(props);
+
+    const { date, submit } = await openReview();
+    await waitFor(() => expect(date).toHaveValue("2026-03-20"));
+    expect(submit).toBeEnabled();
+    if (scenario === "missing client" || scenario === "failed client mapping") expect(getOverview).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the split contract fields when contract_end_date is invalid", async () => {
+    renderDetail({ documentClientSummary: null }, documentFixture({ contract_end_date: "2026-02-30" }));
+
+    const { date } = await openReview();
+    expect(date).toHaveValue("2026-03-17");
+  });
+
+  it("preserves the written calendar day from a full contract date field", async () => {
+    renderDetail({ documentClientSummary: null }, documentFixture({
+      contract_end_date: null,
+      fields: [{ id: "계약 종료일", value: "2026-03-20T23:45:00-07:00", type: "text" }],
+    }));
+
+    const { date } = await openReview();
+    expect(date).toHaveValue("2026-03-20");
+  });
+
+  it("leaves the date empty and disables submit when neither source provides a date", async () => {
+    renderDetail({}, documentFixture({ contract_end_date: null, fields: [] }));
+
+    const { date, submit } = await openReview();
+    await waitFor(() => expect(serviceRecordsApi.getClientOverview).toHaveBeenCalledWith(42));
+    expect(date).toHaveValue("");
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    expect(eformsignApi.enqueueDocumentFinalization).not.toHaveBeenCalled();
+  });
+
+  it("waits for the linked-client mapping and then fills the open dialog with fresh data", async () => {
+    const pending = deferredOverview();
+    jest.mocked(serviceRecordsApi.getClientOverview).mockReturnValue(pending.promise);
+    const detail = renderDetail({ documentClientSummary: clientSummary, documentClientSummaryStatus: "pending" });
+
+    const { date, submit } = await openReview();
+    expect(date).toHaveValue("");
+    expect(submit).toBeDisabled();
+    expect(serviceRecordsApi.getClientOverview).not.toHaveBeenCalled();
+    detail.update({ documentClientSummary: clientSummary });
+    await waitFor(() => expect(serviceRecordsApi.getClientOverview).toHaveBeenCalledWith(42));
+    expect(date).toHaveValue("");
+    expect(submit).toBeDisabled();
+    await act(async () => pending.resolve(caseOverview("case-a", session("2026-03-18"))));
+    await waitFor(() => expect(date).toHaveValue("2026-03-18"));
+    expect(submit).toBeEnabled();
+  });
+
+  it.each([false, true])("submits a manual edit while waiting, including when data eventually arrives=%s", async (resolves) => {
+    const pending = deferredOverview();
+    jest.mocked(serviceRecordsApi.getClientOverview).mockReturnValue(pending.promise);
+    renderDetail();
+
+    const { date, submit } = await openReview();
+    expect(submit).toBeDisabled();
+    fireEvent.change(date, { target: { value: "20260319" } });
+    expect(submit).toBeEnabled();
+    if (resolves) await act(async () => pending.resolve(caseOverview("case-a", session("2026-03-18"))));
+    expect(date).toHaveValue("2026-03-19");
+    fireEvent.click(submit);
+    await waitFor(() => expect(eformsignApi.enqueueDocumentFinalization).toHaveBeenCalledWith(
+      expect.objectContaining({ documentId: "doc-1", prefillEndDate: "2026-03-19" }),
+    ));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("keeps a manual clear through lookup completion and refreshes on reopen with no stale default", async () => {
+    const first = deferredOverview();
+    const second = deferredOverview();
+    jest.mocked(serviceRecordsApi.getClientOverview).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    renderDetail();
+
+    const { date, submit, cancel } = await openReview();
+    await waitFor(() => expect(serviceRecordsApi.getClientOverview).toHaveBeenCalledTimes(1));
+    fireEvent.change(date, { target: { value: "2026-03-19" } });
+    fireEvent.change(date, { target: { value: "" } });
+    await act(async () => first.resolve(caseOverview("case-a", session("2026-03-15"))));
+    expect(date).toHaveValue("");
+    expect(submit).toBeDisabled();
+    fireEvent.click(cancel);
+
+    const reopened = await openReview();
+    expect(reopened.date).toHaveValue("");
+    expect(reopened.submit).toBeDisabled();
+    await waitFor(() => expect(serviceRecordsApi.getClientOverview).toHaveBeenCalledTimes(2));
+    await act(async () => second.resolve(caseOverview("case-a", session("2026-03-18"))));
+    await waitFor(() => expect(reopened.date).toHaveValue("2026-03-18"));
+    expect(reopened.submit).toBeEnabled();
+  });
+
+  it("discards an old client lookup after the document's linked client changes", async () => {
+    const first = deferredOverview();
+    const second = deferredOverview();
+    const getOverview = jest.mocked(serviceRecordsApi.getClientOverview);
+    getOverview.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const detail = renderDetail();
+
+    const { date, submit } = await openReview();
+    await waitFor(() => expect(getOverview).toHaveBeenCalledWith(42));
+    detail.update({ documentClientSummary: { ...clientSummary, clientId: 43 } });
+    await waitFor(() => expect(getOverview).toHaveBeenCalledWith(43));
+    await act(async () => first.resolve(caseOverview("case-a", session("2026-03-19"))));
+    expect(date).toHaveValue("");
+    expect(submit).toBeDisabled();
+    await act(async () => second.resolve(caseOverview("case-b", session("2026-03-18"))));
+    await waitFor(() => expect(date).toHaveValue("2026-03-18"));
+  });
+
+  it("does not load case details after the dialog's branch changes", async () => {
+    const pending = deferredOverview();
+    const getOverview = jest.mocked(serviceRecordsApi.getClientOverview);
+    getOverview.mockReturnValueOnce(pending.promise);
+    renderDetail();
+
+    await openReview();
+    await waitFor(() => expect(getOverview).toHaveBeenCalledWith(42));
+    act(() => {
+      document.cookie = "selected_branch_id=other-qa-branch; path=/";
+      window.dispatchEvent(new Event("focus"));
+    });
+    await act(async () => pending.resolve({ ...emptyOverview, cases: [caseSummary("case-a")] }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    act(() => {
+      document.cookie = "selected_branch_id=qa-branch; path=/";
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(getOverview).toHaveBeenCalledTimes(1);
   });
 });
 
