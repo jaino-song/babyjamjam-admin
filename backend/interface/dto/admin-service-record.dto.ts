@@ -58,6 +58,10 @@ export class PrepareAdminServiceRecordLinkDto extends ScopedAdminRecordLinkDto {
 export class SendAdminServiceRecordLinkDto extends ScopedAdminRecordLinkDto {
     @ValidateIf((_object, value) => value !== undefined)
     @IsUUID()
+    requestId?: string;
+
+    @ValidateIf((_object, value) => value !== undefined)
+    @IsUUID()
     caseId?: string;
 
     @ValidateIf((_object, value) => value !== undefined)
