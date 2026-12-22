@@ -1613,12 +1613,24 @@ describe("제공기록지 일정 변경 menu item", () => {
     }]]);
   });
 
-  it("keeps the confirm dialog open if the second caregiver reset fails", async () => {
+  it("refreshes the overview after both caregiver resets finish and keeps the confirm dialog open on failure", async () => {
     jest.mocked(fetchClientServiceRecords).mockResolvedValueOnce(overview(32));
+    mockInvalidateQueries.mockClear();
+    jest.mocked(toast).mockClear();
+    let finishFirst!: () => void;
+    const firstResponse = new Promise<Awaited<ReturnType<typeof resetServiceRecordLink>>>((resolve) => {
+      finishFirst = () => resolve({ kind: "group", employeeId: 31, members: [firstLink] });
+    });
     reset.mockReset()
-      .mockResolvedValueOnce({ kind: "group", employeeId: 31, members: [firstLink] })
+      .mockReturnValueOnce(firstResponse)
       .mockRejectedValueOnce(new Error("second reset failed"));
     await openReset(userEvent.setup());
+
+    expect(reset).toHaveBeenCalledTimes(2);
+    expect(mockInvalidateQueries).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+
+    await act(async () => finishFirst());
 
     await waitFor(() => expect(toast).toHaveBeenCalledWith({
       variant: "destructive", description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요",
@@ -1628,6 +1640,37 @@ describe("제공기록지 일정 변경 menu item", () => {
     ]);
     expect(screen.getByRole("button", { name: "링크 재설정" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "링크 복사" })).not.toBeInTheDocument();
+    expect(mockInvalidateQueries.mock.calls).toEqual([[{
+      queryKey: ["service-records", "client-overview", confirmedClient.id],
+    }]]);
+  });
+
+  it("does not refresh the overview when there are no reset targets", async () => {
+    jest.mocked(fetchClientServiceRecords).mockResolvedValueOnce({ assignments: [], cases: [] });
+    mockInvalidateQueries.mockClear();
+    jest.mocked(toast).mockClear();
+    reset.mockReset();
+    await openReset(userEvent.setup());
+
+    expect(toast).toHaveBeenCalledWith({
+      variant: "destructive", description: "현재 배정된 제공기록지를 선택해 주세요",
+    });
+    expect(reset).not.toHaveBeenCalled();
+    expect(mockInvalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it("does not refresh the overview when the overview read fails", async () => {
+    jest.mocked(fetchClientServiceRecords).mockRejectedValueOnce(new Error("overview read failed"));
+    mockInvalidateQueries.mockClear();
+    jest.mocked(toast).mockClear();
+    reset.mockReset();
+    await openReset(userEvent.setup());
+
+    expect(toast).toHaveBeenCalledWith({
+      variant: "destructive", description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요",
+    });
+    expect(reset).not.toHaveBeenCalled();
+    expect(mockInvalidateQueries).not.toHaveBeenCalled();
   });
 
   it("sits directly above 제공기록지 링크 재설정 for a branch manager", async () => {

@@ -132,12 +132,12 @@ export function useResetServiceRecordHousehold() {
         const plan = serviceRecordHouseholdResetPlan(data);
         if (!plan.requests.length) return;
 
-        const result = await resetServiceRecordHousehold(plan, async (scheduleId, request) => {
+        return resetServiceRecordHousehold(plan, async (scheduleId, request) => {
             const { data } = await serviceRecordsApi.resetLink(scheduleId, request);
             return data;
+        }).finally(() => {
+            void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(clientId) });
         });
-        void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(clientId) });
-        return result;
     };
 }
 
