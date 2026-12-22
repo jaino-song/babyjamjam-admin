@@ -753,6 +753,32 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         expect(await getLogs(held.jobId)).toEqual([closed]);
     });
 
+    it("preserves the held automatic first-attempt log when staff send without requestId", async () => {
+        const family = await book([0, 0]);
+        const [automatic] = await getJobs(family.clientId);
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        await setCaregiverQuietHours(true);
+        expect((await dispatch(automatic!.id)).status).toBe("pending");
+        const heldLogs = await getLogs(automatic!.id);
+        expect(heldLogs).toMatchObject([{
+            status: "pending", providerAcceptanceState: "prepared", providerCallStartedAt: null,
+            variables: { quietHoursDisposition: "DEFER" },
+        }]);
+        expect(calls()).toHaveLength(0);
+
+        await setCaregiverQuietHours(false);
+        const { body: sent } = await postLink(family.schedule.id, "send", ready.input).expect(201);
+        expect(sent.status).toBe("sent");
+        expect(sent.jobId).not.toBe(automatic!.id);
+        const jobs = await getJobs(family.clientId);
+        expect(jobs).toHaveLength(2);
+        expect(jobs).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: automatic!.id, status: "canceled" }),
+            expect.objectContaining({ id: sent.jobId, status: "sent" }),
+        ]));
+        expect(await getLogs(automatic!.id)).toStrictEqual(heldLogs);
+    });
+
     it("returns the current failed job when the second press loses the cancellation race", async () => {
         const family = await book([0, 0]);
         const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
