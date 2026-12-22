@@ -863,6 +863,27 @@ describe("mobile contract form - prices belong to the current contract and clien
     mockGenerateDocument.mockResolvedValueOnce({ mode: { type: "01" } });
   }
 
+  function holdHeadlessDispatch() {
+    let resolveDispatch: (result: { ok: true; documentId: string; durationMs: number }) => void = () => {
+      throw new Error("dispatch was not initialized");
+    };
+    const pendingDispatch = new Promise<Parameters<typeof resolveDispatch>[0]>((resolve) => {
+      resolveDispatch = resolve;
+    });
+    mockDispatchHeadless.mockReturnValueOnce(pendingDispatch);
+    return () => act(async () => resolveDispatch({ ok: true, documentId: "doc-late", durationMs: 1 }));
+  }
+
+  async function openNextYearDraft() {
+    await renderPage();
+    fireEvent.change(clientNameInput(), { target: { value: "새로운 고객" } });
+    fireEvent.change(phoneInput(), { target: { value: "01012341234" } });
+    fireEvent.change(areaSelect(), { target: { value: "Namdonggu" } });
+    fireEvent.change(input("card_start-date-input"), { target: { value: "2027-01-18" } });
+    next();
+    next();
+  }
+
   beforeEach(() => {
     jest.useFakeTimers({ now: JANUARY_2027 });
     mockUseRealContractComponents = true;
@@ -988,6 +1009,80 @@ describe("mobile contract form - prices belong to the current contract and clien
     expect(input("price-card_grant-input")).toHaveValue("50,000");
     expect(input("price-card_actual-price-input")).toHaveValue("50,000");
     expect(useFormStore.getState().pricesManuallyEdited).toBe(true);
+  });
+
+  it("uses 2027 amounts after leaving while a hand-edited contract is still being sent", async () => {
+    const finishDispatch = holdHeadlessDispatch();
+    const view = await openStoredContract(true);
+    await submitStoredContract(true);
+    expect(mockDispatchHeadless.mock.calls[0][0]).toMatchObject(handEditedAmounts);
+    expect(useFormStore.getState().pricesManuallyEdited).toBe(true);
+
+    view.unmount();
+    await finishDispatch();
+    await openNextYearDraft();
+    next();
+    submit();
+
+    await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(2));
+    expect(mockDispatchHeadless.mock.calls[1][0]).toMatchObject({
+      ...nextYearAmounts, customerName: "새로운 고객", startDate: "2027-01-18",
+    });
+    expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+      ...nextYearAmounts, name: "새로운 고객", startDate: "2027-01-18",
+    }));
+  });
+
+  it("keeps the next draft's manual price and mark when the previous dispatch succeeds late", async () => {
+    const finishDispatch = holdHeadlessDispatch();
+    const view = await openStoredContract(true);
+    await submitStoredContract(true);
+    view.unmount();
+
+    await openNextYearDraft();
+    fireEvent.change(input("price-card_full-price-input"), { target: { value: "130000" } });
+    const newAmounts = { fullPrice: "130000", pricesManuallyEdited: true };
+    expect(useFormStore.getState()).toMatchObject(newAmounts);
+    const onDraftChange = jest.fn();
+    const unsubscribe = useFormStore.subscribe(onDraftChange);
+    try {
+      await finishDispatch();
+      act(() => jest.advanceTimersByTime(3000));
+
+      expect(useFormStore.getState()).toMatchObject(newAmounts);
+      expect(input("price-card_full-price-input")).toHaveValue("130,000");
+      expect(onDraftChange).not.toHaveBeenCalled();
+      expect(mockPush).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("clears a locked contract draft when staff use the header back button", async () => {
+    mockIframeFallback();
+    await openStoredContract(true);
+    await submitStoredContract(true);
+    fireEvent.click(screen.getByRole("button", { name: "닫기" }));
+    expect(screen.getByRole("button", { name: "계약서 생성" })).toBeDisabled();
+    expect(useFormStore.getState()).toMatchObject(handEditedAmounts);
+
+    fireEvent.click(screen.getByRole("button", { name: "계약 목록으로 돌아가기" }));
+
+    expect(mockPush).toHaveBeenCalledWith("/contracts");
+    expect(useFormStore.getState()).toMatchObject({
+      clientId: null,
+      name: "",
+      phone: "",
+      employeeId: null,
+      voucherType: "",
+      voucherDuration: "",
+      fullPrice: "",
+      grant: "",
+      actualPrice: "",
+      startDate: "",
+      endDate: "",
+      pricesManuallyEdited: false,
+    });
   });
 
   it.each(["typing", "manual entry"])("replaces the selected client's registered prices after %s", async (action) => {
