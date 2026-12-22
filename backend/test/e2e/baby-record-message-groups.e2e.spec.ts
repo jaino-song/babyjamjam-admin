@@ -803,6 +803,39 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         expect(calls()).toHaveLength(callCount);
     });
 
+    it.each([
+        ["reconciled_delivered", "sent", "throw", "delivered"],
+        ["reconciled_not_delivered", "failed", "throw", "not-delivered"],
+        ["legacy", "sent", "accept", undefined],
+        ["legacy", "failed", "reject", undefined],
+    ] as const)("resends after a %s carrier log with status %s", async (providerAcceptanceState, status, script, outcome) => {
+        const family = await book([0, 0]);
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        stub.script(phone(0), script);
+        const { body: first } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        stub.clearScripts();
+        const [log] = await getLogs(first.jobId);
+        if (outcome) {
+            await app.get(SmsProviderAcceptanceService).reconcile({
+                branchId, logId: log!.id, actor: ownerId, reason: "QA confirmed carrier outcome", outcome,
+            });
+        } else {
+            await db.message_log.update({ where: { id: log!.id }, data: {
+                providerAcceptanceState: "legacy", providerCallStartedAt: null, providerAcceptedAt: null,
+            } });
+        }
+        const outcomes = (await getLogs(first.jobId)).map(row => ({
+            providerAcceptanceState: row.providerAcceptanceState, status: row.status,
+        }));
+        expect(outcomes).toEqual([{ providerAcceptanceState, status }]);
+        expect(stub.sendCalls.length).toBe(1);
+
+        const { body: resent } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        expect(stub.sendCalls.length).toBe(2);
+        expect(resent.status).toBe("sent");
+        expect(resent.jobId).not.toBe(first.jobId);
+    });
+
     it("keeps exactly one automatic reservation for the sibling when a pending manual job is replaced", async () => {
         const family = await book([0, 0]);
         const [automatic] = await getJobs(family.clientId);
@@ -952,6 +985,42 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         expect(await db.service_record_token.findMany({ where, orderBy: { id: "asc" } })).toEqual(before);
         expect(await getJobs(family.clientId)).toEqual([]);
         expect(calls()).toHaveLength(0);
+    });
+
+    it.each(["dispatching", "pending"] as const)("refuses new twin links while the old single-link job is %s", async status => {
+        const employeeId = staff[0]!;
+        await db.employee.update({ where: { id: employeeId, branchId }, data: { smsAutomationEnabled: false } });
+        const family = await book([0, 0], { auto: false });
+        const { linkToken } = await app.get(ServiceRecordTokenService).issueLink({
+            branchId, scheduleId: family.schedule.id, employeeId, serviceRecordCaseId: family.cases[0]!.id,
+            expectedPhone: phone(0), expiresAt: getServiceRecordTokenExpiresAt(family.schedule.endDate),
+        });
+        const url = `https://example.test/service-record/${linkToken}`;
+        // No carrier log exists yet, so only the legacy job status can make this history unsettled.
+        await db.message_trigger_job.create({ data: {
+            branchId, clientId: family.clientId, employeeScheduleId: family.schedule.id, ruleId: SERVICE_RECORD_LINK_RULE_ID,
+            scheduledFor: getServiceRecordLinkScheduledFor(family.schedule.startDate), status,
+            recipientType: "PRIMARY_EMPLOYEE", recipientPhone: phone(0), templateKey: key,
+            dedupeKey: `${SERVICE_RECORD_LINK_RULE_ID}:schedule:${family.schedule.id}:primary`,
+            payload: { employeeId, recipientName: "QA-Caregiver 1", recipientPhone: phone(0),
+                memberId: `employee:${employeeId}`, buttonUrl: url, templateVariables: {
+                    employeeName: "QA-Caregiver 1", clientName: "QA-Household", serviceStartDate: dateAt(0), serviceRecordUrl: url,
+                } },
+        } });
+        const ready = await prepare(family.schedule.id, employeeId, family.cases.map(row => row.id));
+        const tokenWhere = { branchId, scheduleId: family.schedule.id, linkTokenHash: linkToken };
+        const beforeToken = await db.service_record_token.findFirstOrThrow({ where: tokenWhere });
+        const beforeJobs = await getJobs(family.clientId);
+        expect(beforeToken.active).toBe(true);
+        expect(beforeJobs.map(job => ({ status: job.status, recipientEmployeeId: job.recipientEmployeeId, memberCount: job.recordMembers.length })))
+            .toEqual([{ status, recipientEmployeeId: null, memberCount: 0 }]);
+
+        const { body } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(409);
+        expect(body.code).toBe("SERVICE_RECORD_WRITE_TARGET_CHANGED");
+        expect(stub.sendCalls.length).toBe(0);
+        expect(isDeepStrictEqual(await getJobs(family.clientId), beforeJobs)).toBe(true);
+        const afterToken = await db.service_record_token.findFirstOrThrow({ where: tokenWhere });
+        expect(isDeepStrictEqual(afterToken, beforeToken)).toBe(true);
     });
 
     it("leaves baby one's active legacy token alone when resending for baby two", async () => {
