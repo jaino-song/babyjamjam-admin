@@ -83,7 +83,7 @@ const storedClient = (overrides: Partial<DialogClient> = {}): DialogClient => ({
 const input = (id: string) => document.getElementById(id) as HTMLInputElement;
 const save = () => fireEvent.click(screen.getByRole("button", { name: "저장" }));
 
-const renderDialog = async (client: DialogClient) => {
+const renderDialog = async (client?: DialogClient) => {
     await act(async () => {
         render(<ClientFormDialog open onClose={jest.fn()} client={client} />);
     });
@@ -132,6 +132,58 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
 
         await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
         expect(updateMutateAsync).toHaveBeenCalledWith({ id: 77, dto: {} });
+    });
+
+    it.each([false, true])("creates with a co-payment received date only when entered (entered=%s)", async (entered) => {
+        await renderDialog();
+        fireEvent.change(screen.getByLabelText(/이름/), { target: { value: "홍길동" } });
+        fireEvent.change(screen.getByLabelText(/생년월일/), { target: { value: "19900101" } });
+        fireEvent.change(screen.getByLabelText(/연락처/), { target: { value: "01012345678" } });
+        fireEvent.change(screen.getByLabelText(/주소/), { target: { value: "인천시 남동구" } });
+        const receivedDate = screen.getByLabelText("본인부담금 수령일");
+        expect(receivedDate).toHaveValue("");
+        if (entered) fireEvent.change(receivedDate, { target: { value: "20261109" } });
+
+        fireEvent.click(screen.getByRole("button", { name: "생성" }));
+
+        await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(1));
+        const [body] = createMutateAsync.mock.calls[0];
+        if (entered) expect(body).toHaveProperty("copaymentReceivedDate", "2026-11-09");
+        else expect(body).not.toHaveProperty("copaymentReceivedDate");
+    });
+
+    it("renders the stored 본인부담금 수령일 directly after 종료일 and saves only its change in the mobile dialog", async () => {
+        await renderDialog(storedClient({ copaymentReceivedDate: "2026-11-10", originalDuration: 12 }));
+        const endDate = screen.getByLabelText("종료일");
+        const receivedDate = screen.getByLabelText("본인부담금 수령일");
+        expect(endDate.parentElement?.nextElementSibling).toContainElement(receivedDate);
+        expect(receivedDate).toHaveValue("2026-11-10");
+        expect(receivedDate).toBeEnabled();
+
+        fireEvent.change(receivedDate, { target: { value: "20261101" } });
+        save();
+
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledWith({ id: 77, dto: { copaymentReceivedDate: "2026-11-01" } }));
+        expect(clientsApi.previewEndDateChange).not.toHaveBeenCalled();
+    });
+
+    it("omits the mobile dialog's unchanged co-payment received date", async () => {
+        await renderDialog(storedClient({ copaymentReceivedDate: "2026-11-10" }));
+        save();
+
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledWith({ id: 77, dto: {} }));
+    });
+
+    it("blocks a malformed co-payment received date in the mobile dialog", async () => {
+        await renderDialog(storedClient());
+        const receivedDate = screen.getByLabelText("본인부담금 수령일");
+        fireEvent.change(receivedDate, { target: { value: "2026-13-40" } });
+        await act(async () => { save(); });
+
+        expect(receivedDate).toHaveFocus();
+        fireEvent.blur(receivedDate);
+        expect(receivedDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
+        expect(updateMutateAsync).not.toHaveBeenCalled();
     });
 
     it("saves a cleared due date as null without a field message", async () => {

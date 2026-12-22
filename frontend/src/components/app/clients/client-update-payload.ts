@@ -37,6 +37,7 @@ export function serializeClientUpdateFields(form: ClientFormData): UpdateClientD
         actualPrice: form.voucherClient ? form.actualPrice || null : form.fullPrice || null,
         startDate: (form.startDate ?? "") || null,
         endDate: (form.endDate ?? "") || null,
+        copaymentReceivedDate: form.copaymentReceivedDate || null,
         careCenter: form.careCenter,
         voucherClient: form.voucherClient,
         breastPump: form.breastPump,

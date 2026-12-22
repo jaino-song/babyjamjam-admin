@@ -347,6 +347,47 @@ it.each([false, true])("keeps the legacy body with no type (voucherClient=%s)", 
   });
 });
 
+it("renders 본인부담금 수령일 directly after 종료일 on the wizard contract step and sends the typed date", async () => {
+  openWizard({ voucherClient: false, primaryEmployeeId: 11 });
+  next();
+  const receivedDate = screen.getByLabelText("본인부담금 수령일");
+  const endDate = screen.getByLabelText("종료일");
+  expect(endDate.closest('[data-slot="form-row"]')?.nextElementSibling).toContainElement(receivedDate);
+  expect(receivedDate).toHaveValue("");
+
+  choose(receivedDate, "20261210");
+  expect(receivedDate).toHaveValue("2026-12-10");
+  save();
+
+  await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(
+    expect.objectContaining({ copaymentReceivedDate: "2026-12-10" }),
+  ));
+});
+
+it("omits an empty co-payment received date when creating from the wizard", async () => {
+  openWizard({ voucherClient: false, primaryEmployeeId: 11 });
+  next();
+  expect(screen.getByLabelText("본인부담금 수령일")).toHaveValue("");
+  save();
+
+  await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(1));
+  expect(mockCreateClient.mock.calls[0][0]).not.toHaveProperty("copaymentReceivedDate");
+});
+
+it("blocks a malformed co-payment received date and focuses it on the wizard contract step", async () => {
+  openWizard({ voucherClient: false, primaryEmployeeId: 11 });
+  next();
+  const receivedDate = screen.getByLabelText("본인부담금 수령일");
+  choose(receivedDate, "2026-13-40");
+  save();
+
+  expect(store.getState().currentStep).toBe(2);
+  await waitFor(() => expect(receivedDate).toHaveFocus());
+  fireEvent.blur(receivedDate);
+  expect(receivedDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
+  expect(mockCreateClient).not.toHaveBeenCalled();
+});
+
 it("confirms an unavailable provider and re-posts providers with confirmedUnavailableEmployeeIds", async () => {
   mockCreateClient.mockRejectedValueOnce({ response: { status: 409, data: {
     code: "EMPLOYEE_ACTIVATION_CONFIRMATION_REQUIRED", unavailableEmployees: [{ id: 12, name: "김보조" }],
