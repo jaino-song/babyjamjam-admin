@@ -79,6 +79,7 @@ import { t } from "@/lib/i18n/translations";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { formatDateForDisplay } from "@/lib/date/format-date-for-display";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import { serviceDayPolicyOfClient } from "@/lib/date/service-day-policy";
 import {
     DetailPanel,
@@ -1171,27 +1172,11 @@ function ClientDetailPanelBody({
         ? { ...selectedClient, bookingConfirmedAt: confirmedBooking.bookingConfirmedAt, serviceStatus: confirmedBooking.serviceStatus }
         : selectedClient, [selectedClient, confirmedBooking]);
     const { data: voucherYears = [] } = useVoucherYears();
-    const resolvedVoucherYear = useMemo(() => {
-        let endDate = client?.endDate ?? "";
-        if (!isRealIsoDate(endDate)) {
-            // Validate the original calendar date before parsing can normalize a rollover.
-            const isIsoTimestamp = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/.test(endDate)
-                && isRealIsoDate(endDate.slice(0, 10));
-            const parsedDate = isIsoTimestamp ? new Date(endDate) : null;
-            endDate = parsedDate && !Number.isNaN(parsedDate.getTime())
-                ? parsedDate.toISOString().slice(0, 10)
-                : "";
-        }
-        const endDateYear = isRealIsoDate(endDate)
-            ? Number.parseInt(endDate.slice(0, 4), 10)
-            : NaN;
-        if (Number.isFinite(endDateYear) && (voucherYears.length === 0 || voucherYears.includes(endDateYear))) {
-            return endDateYear;
-        }
-        const currentYear = new Date().getFullYear();
-        if (voucherYears.length === 0 || voucherYears.includes(currentYear)) return currentYear;
-        return Math.max(...voucherYears);
-    }, [client?.endDate, voucherYears]);
+    const resolvedVoucherYear = client.voucherIssuanceYear ?? resolveVoucherLookupYear({
+        startDate: normalizeVoucherDate(client.startDate),
+        endDate: normalizeVoucherDate(client.endDate),
+        availableYears: voucherYears,
+    });
     const voucherType = client?.voucherClient ? client.type || "" : "";
     const {
         data: voucherPriceInfos,
@@ -1984,6 +1969,17 @@ function ClientDetailPanelBody({
  * internal tab/message-selection state, matching the previous per-page
  * remount-on-select behavior.
  */
+function normalizeVoucherDate(value: string | null | undefined): string {
+    const date = value ?? "";
+    if (isRealIsoDate(date)) return date;
+
+    // Validate the original calendar date before parsing can normalize a rollover.
+    const isIsoTimestamp = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/.test(date)
+        && isRealIsoDate(date.slice(0, 10));
+    const parsedDate = isIsoTimestamp ? new Date(date) : null;
+    return parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate.toISOString().slice(0, 10) : "";
+}
+
 export function ClientDetailPanel(props: ClientDetailPanelProps) {
     if (props.layout !== "mobile") return <ClientDetailPanelBody key={props.client.id} {...props} />;
     return <div

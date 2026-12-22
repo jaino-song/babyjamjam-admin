@@ -7,6 +7,7 @@ import type { Client } from "@/lib/client/types";
 import { ClientFormDialog } from "../ClientFormDialog";
 
 const mockUpdateClient = jest.fn();
+const mockVoucherPriceLookup = jest.fn();
 
 const mockOutOfPocketPriceInfos = [
   { id: 1, duration: 5, fullPrice: "815000" },
@@ -34,10 +35,10 @@ jest.mock("@/hooks/useVoucherData", () => ({
   useAvailableClientAreas: () => ({ data: [], isLoading: false }),
   useAreaTemplates: () => ({ data: [], isLoading: false }),
   useOutOfPocketPriceInfos: () => ({ data: mockOutOfPocketPriceInfos, isError: false, isLoading: false }),
-  useVoucherPriceInfos: (type: string, year: number) => ({
-    data: type ? mockVoucherPriceInfosByYear[year] ?? [] : [],
-    isLoading: false,
-  }),
+  useVoucherPriceInfos: (type: string, year: number) => {
+    mockVoucherPriceLookup(type, year);
+    return { data: type ? mockVoucherPriceInfosByYear[year] ?? [] : [], isLoading: false };
+  },
   useVoucherYears: () => ({ data: [2026, 2027], isLoading: false }),
 }));
 
@@ -122,11 +123,49 @@ const selectById = (id: string) => document.getElementById(id) as HTMLSelectElem
 // opening driver values does not make that a no-op: the prices shown must be what gets saved.
 describe("ClientFormDialog price baseline is frozen after the first price edit or driver change", () => {
   beforeEach(() => {
+    mockVoucherPriceLookup.mockClear();
     HTMLElement.prototype.scrollTo = jest.fn();
     mockApiGet.mockReset();
     mockApiGet.mockResolvedValue({ data: { exists: false } });
     mockUpdateClient.mockReset();
     mockUpdateClient.mockResolvedValue(savedClient);
+  });
+
+  it("uses the start year for a spanning client and saves an unrelated edit without prices", async () => {
+    jest.useFakeTimers({ now: new Date("2027-01-10T12:00:00Z") });
+    try {
+      await openForm({ ...savedVoucherClient, startDate: "2026-12-23", endDate: "2027-01-05" });
+      expect(mockVoucherPriceLookup).toHaveBeenLastCalledWith("A가1형", 2026);
+      expect(screen.getByLabelText("총 서비스 금액")).toHaveValue("1,500,000");
+      expect(screen.getByLabelText("정부지원금")).toHaveValue("1,050,000");
+      expect(screen.getByLabelText("본인부담금")).toHaveValue("450,000");
+
+      fireEvent.change(screen.getByLabelText(/주소/), { target: { value: "인천시 서구" } });
+      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+      await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledWith({
+        id: savedVoucherClient.id,
+        dto: { address: "인천시 서구" },
+      }));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("honors a stored issuance year and then a staff choice on a spanning client", async () => {
+    jest.useFakeTimers({ now: new Date("2027-01-10T12:00:00Z") });
+    try {
+      await openForm({
+        ...savedVoucherClient,
+        startDate: "2026-12-23",
+        endDate: "2027-01-05",
+        voucherIssuanceYear: 2027,
+      });
+      expect(mockVoucherPriceLookup).toHaveBeenLastCalledWith("A가1형", 2027);
+      fireEvent.change(selectById("clients-form-voucher-year"), { target: { value: "2026" } });
+      expect(mockVoucherPriceLookup).toHaveBeenLastCalledWith("A가1형", 2026);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("sends the table price after the duration goes 10 -> 5 -> 10 on a client with a saved price", async () => {

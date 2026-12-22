@@ -2,7 +2,6 @@
 import { formatBirthdayInput, isValidBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
 import { formatIsoDateInput } from "@babyjamjam/shared/utils/date-input";
 import {
-  isRealIsoDate,
   resolveFieldMessage,
   type FieldKind,
 } from "@babyjamjam/shared/utils/field-validation-message";
@@ -16,6 +15,7 @@ import {
 } from "@babyjamjam/shared";
 import { useCreateClient } from "@/hooks/useClients";
 import { useOutOfPocketPriceInfos, useVoucherPriceInfos, useVoucherYears } from "@/hooks/useVoucherData";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import { api } from "@/lib/api/client";
 import type { CreateClientDto, ServiceStatus } from "@/lib/client/types";
 import { SERVICE_STATUS_OPTIONS } from "@/lib/client/types";
@@ -152,21 +152,21 @@ export default function NewClientPage() {
     }
   }, [prefillName, clearPrefillName, setField]);
 
-  // Voucher year selection - defaults to the year the service belongs to (the
-  // form's service end date), then the current year when no end date is set.
-  // Either case falls back to the latest server-provided year when the year
-  // isn't in the list.
+  // Keep the explicit year once staff choose it.
+  // Default lookups use the service start date, with the end date used when
+  // there is no valid start date. The available years determine which price
+  // table can be used. Before the list loads, the service year can already
+  // be used for the lookup.
   const { data: voucherYears = [] } = useVoucherYears();
   const resolvedVoucherYear = useMemo(() => {
     if (voucherYear !== null) return voucherYear;
-    const endDateYear = isRealIsoDate(store.endDate) ? Number.parseInt(store.endDate.slice(0, 4), 10) : NaN;
-    if (Number.isFinite(endDateYear) && (voucherYears.length === 0 || voucherYears.includes(endDateYear))) {
-      return endDateYear;
-    }
-    const currentYear = new Date().getFullYear();
-    if (voucherYears.length === 0 || voucherYears.includes(currentYear)) return currentYear;
-    return Math.max(...voucherYears);
-  }, [voucherYear, voucherYears, store.endDate]);
+
+    return resolveVoucherLookupYear({
+      startDate: store.startDate,
+      endDate: store.endDate,
+      availableYears: voucherYears,
+    });
+  }, [voucherYear, store.startDate, store.endDate, voucherYears]);
 
   const voucherYearOptions = useMemo(
     () => voucherYears.map((year) => ({ value: String(year), label: `${year}년` })),

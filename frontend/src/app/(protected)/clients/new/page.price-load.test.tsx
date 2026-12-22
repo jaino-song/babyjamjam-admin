@@ -8,6 +8,7 @@ import NewClientPage from "./page";
 
 const mockUseVoucherPriceInfos = jest.fn();
 const mockUseOutOfPocketPriceInfos = jest.fn();
+let mockVoucherYears: number[] = [];
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
@@ -20,7 +21,7 @@ jest.mock("@/hooks/useClients", () => ({
 jest.mock("@/hooks/useVoucherData", () => ({
   useOutOfPocketPriceInfos: () => mockUseOutOfPocketPriceInfos(),
   useVoucherPriceInfos: (...args: unknown[]) => mockUseVoucherPriceInfos(...args),
-  useVoucherYears: () => ({ data: [], isLoading: false }),
+  useVoucherYears: () => ({ data: mockVoucherYears, isLoading: false }),
 }));
 
 jest.mock("@/stores/client-dialog-store", () => {
@@ -109,6 +110,7 @@ const spinner = () =>
 
 describe("NewClientPage price inputs when the price load is unknown", () => {
   beforeEach(() => {
+    mockVoucherYears = [];
     mockApiGet.mockReset();
     mockApiGet.mockResolvedValue({ data: { exists: false } });
     mockUseVoucherPriceInfos.mockReset();
@@ -121,6 +123,22 @@ describe("NewClientPage price inputs when the price load is unknown", () => {
   });
 
   describe("voucher client", () => {
+    it("requests the service start year's prices for dates spanning New Year", () => {
+      jest.useFakeTimers({ now: new Date("2027-01-10T12:00:00Z") });
+      try {
+        mockVoucherYears = [2027, 2026, 2025];
+        const store = useClientWizardStore.getState();
+        store.setField("voucherClient", true);
+        store.setField("type", "A가1");
+        store.setField("startDate", "2026-12-14");
+        store.setField("endDate", "2027-01-05");
+        render(<NewClientPage />);
+        expect(mockUseVoucherPriceInfos).toHaveBeenLastCalledWith("A가1", 2026);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it("locks the duration select and full price, says why and offers one retry when the voucher prices failed", async () => {
       const refetch = jest.fn();
       mockUseVoucherPriceInfos.mockReturnValue(failed({ refetch }));

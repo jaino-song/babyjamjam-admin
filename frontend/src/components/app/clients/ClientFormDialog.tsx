@@ -98,6 +98,7 @@ import { getErrorMessage } from "@/lib/errors/prisma-error-mapper";
 import { cn } from "@/lib/utils";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "@/lib/date/business-days";
 import { formatIsoDateInput } from "@/lib/date/format-iso-input";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import {
     resolveElevenDigitPhoneMessage,
     toFieldMessageView,
@@ -882,29 +883,18 @@ function ClientFormContent({
     const [pricesManuallyEdited, setPricesManuallyEdited] = useState(false);
     const skipNextEndDateRecalculationRef = useRef(false);
 
-    // Voucher year selection - defaults to the year the service belongs to: the
-    // form's service end date (initialized from the stored record when editing).
-    // Without an end date it defaults to the current year, and either case falls
-    // back to the latest server-provided year when the year isn't in the list.
+    // The service start date determines the default lookup year.
     const { data: voucherYears = [] } = useVoucherYears();
     const {
         data: availableClientAreas = [],
         isLoading: isAvailableClientAreasLoading,
     } = useAvailableClientAreas();
     const [voucherYear, setVoucherYear] = useState<number | null>(null);
-    const voucherYearEndDate = isCut ? normalizeDateForDisplayState(client.endDate) : (formData.endDate ?? "");
-    const resolvedVoucherYear = useMemo(() => {
-        if (voucherYear !== null) return voucherYear;
-        const endDateYear = isRealIsoDate(voucherYearEndDate)
-            ? Number.parseInt(voucherYearEndDate.slice(0, 4), 10)
-            : NaN;
-        if (Number.isFinite(endDateYear) && (voucherYears.length === 0 || voucherYears.includes(endDateYear))) {
-            return endDateYear;
-        }
-        const currentYear = new Date().getFullYear();
-        if (voucherYears.length === 0 || voucherYears.includes(currentYear)) return currentYear;
-        return Math.max(...voucherYears);
-    }, [voucherYear, voucherYears, voucherYearEndDate]);
+    const resolvedVoucherYear = voucherYear ?? resolveVoucherLookupYear({
+        startDate: isCut ? normalizeDateForDisplayState(client.startDate) : formData.startDate,
+        endDate: isCut ? normalizeDateForDisplayState(client.endDate) : formData.endDate,
+        availableYears: voucherYears,
+    });
 
     // Fetch voucher price info based on selected type and year
     const { data: voucherPriceInfos, isLoading: isPriceLoading } = useVoucherPriceInfos(formData.type || "", resolvedVoucherYear);
