@@ -1,6 +1,13 @@
 "use client";
 
-import { preparedServiceRecordMembers } from "@babyjamjam/shared/utils";
+import { useRef } from "react";
+import {
+    beginServiceRecordSendAttempt,
+    preparedServiceRecordMembers,
+    resetServiceRecordHousehold,
+    serviceRecordHouseholdResetPlan,
+    type ServiceRecordSendAttempt,
+} from "@babyjamjam/shared/utils";
 import type { ResetServiceRecordLinkRequest } from "@babyjamjam/shared/types/service-record";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -117,8 +124,26 @@ export function useRetryServiceRecordDocument() {
     });
 }
 
+export function useResetServiceRecordHousehold() {
+    const queryClient = useQueryClient();
+
+    return async (clientId: number) => {
+        const { data } = await serviceRecordsApi.getClientOverview(clientId);
+        const plan = serviceRecordHouseholdResetPlan(data);
+        if (!plan.requests.length) return;
+
+        const result = await resetServiceRecordHousehold(plan, async (scheduleId, request) => {
+            const { data } = await serviceRecordsApi.resetLink(scheduleId, request);
+            return data;
+        });
+        void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(clientId) });
+        return result;
+    };
+}
+
 export function useSendServiceRecordLink() {
     const queryClient = useQueryClient();
+    const sendAttempt = useRef<ServiceRecordSendAttempt | null>(null);
 
     return useMutation({
         mutationFn: async ({ scheduleId, preparedLinkToken, caseId, target }: {
@@ -129,13 +154,17 @@ export function useSendServiceRecordLink() {
             target?: Extract<ResetServiceRecordLinkRequest, { members: unknown }>;
         }) => {
             if (target) {
+                const send = beginServiceRecordSendAttempt(sendAttempt, scheduleId, target);
                 const { data } = await serviceRecordsApi.prepareLink(scheduleId, {
                     employeeId: target.employeeId, caseIds: target.members.map((member) => member.caseId),
                 });
                 const members = preparedServiceRecordMembers(data, target.employeeId, target.members);
                 if (!members) throw new Error("제공기록지 배정이 변경되었어요.");
-                return serviceRecordsApi.sendLink(scheduleId, { employeeId: target.employeeId, members }).then(({ data }) => data);
+                return send((requestId) => serviceRecordsApi.sendLink(scheduleId, {
+                    employeeId: target.employeeId, members, requestId,
+                })).then(({ data }) => data);
             }
+            sendAttempt.current = null;
             return serviceRecordsApi.sendLink(scheduleId, { ...(preparedLinkToken ? { preparedLinkToken } : {}), ...(caseId ? { caseId } : {}) }).then(({ data }) => data);
         },
         onSuccess: async (_, variables) => {

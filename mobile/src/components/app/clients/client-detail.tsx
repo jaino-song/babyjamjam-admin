@@ -1,8 +1,15 @@
 "use client";
 
-import { serviceRecordResetTarget, serviceRecordResetUrl } from "@babyjamjam/shared/utils";
+import {
+  resetServiceRecordHousehold,
+  serviceRecordHouseholdResetPlan,
+  serviceRecordResetTarget,
+  serviceRecordResetUrl,
+  type ServiceRecordHouseholdResetResult,
+} from "@babyjamjam/shared/utils";
 
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { CalendarCheck, CircleAlert, FileCheck2, MessageCircle, MoreVertical, RotateCcw, Send, SquarePen, Trash2, TriangleAlert, User } from "lucide-react";
 import { isAxiosError } from "axios";
 
@@ -24,6 +31,7 @@ import { EformsignDocument } from "@/lib/eformsign/types";
 import {
   fetchClientServiceRecords,
   resetServiceRecordLink,
+  serviceRecordQueryKeys,
   useClientServiceRecords,
 } from "@/hooks/useServiceRecords";
 import { fetchClient } from "@/hooks/useClients";
@@ -741,6 +749,7 @@ export function ClientDetailContent({
   const confirmationEntry = selectedConfirmation?.key === detailKey ? selectedConfirmation.entry : null;
   const [selectedEntry, setSelectedEntry] = useState<{ key: string; log: ClientNotificationLogRecord } | null>(null);
   const selectedLog = selectedEntry && selectedEntry.key === detailKey ? selectedEntry.log : null;
+  const queryClient = useQueryClient();
   const serviceRecordsQuery = useClientServiceRecords(client.id, {
     enabled: activeTab === "serviceRecords",
   });
@@ -815,7 +824,7 @@ export function ClientDetailContent({
   const [resetLinkTarget, setResetLinkTarget] = useState<{ clientId: number; selection?: ServiceRecordLinkResetSelection } | null>(null);
   const [recordScheduleSheetOpen, setRecordScheduleSheetOpen] = useState(false);
   const locale = useLocale();
-  const [resetServiceRecordUrl, setResetServiceRecordUrl] = useState<string | null>(null);
+  const [resetLinkResult, setResetLinkResult] = useState<string | ServiceRecordHouseholdResetResult | null>(null);
   const [isResettingLink, setIsResettingLink] = useState(false);
   const receipt = useSendClientReceipt(client.id);
   const confirmBookingMutation = useConfirmBooking();
@@ -829,11 +838,23 @@ export function ClientDetailContent({
     try {
       const { selection } = resetLinkTarget;
       const overview = await fetchClientServiceRecords(client.id, selection?.caseId);
-      const target = serviceRecordResetTarget(overview, selection?.caseId);
-      const matchesSelection = target && ("members" in target.request
-        ? selection?.scheduleId === target.scheduleId && selection.employeeId === target.request.employeeId
-        : !selection);
-      if (!target || !matchesSelection) {
+      if (!selection) {
+        const plan = serviceRecordHouseholdResetPlan(overview);
+        if (!plan.requests.length) {
+          toast({ description: "현재 배정된 제공기록지를 선택해 주세요", variant: "destructive" });
+          return;
+        }
+
+        const result = await resetServiceRecordHousehold(plan, resetServiceRecordLink);
+        setResetLinkTarget(null);
+        setResetLinkResult(result);
+        void queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(client.id) });
+        return;
+      }
+
+      const target = serviceRecordResetTarget(overview, selection.caseId);
+      if (!target || !("members" in target.request)
+        || selection.scheduleId !== target.scheduleId || selection.employeeId !== target.request.employeeId) {
         toast({ description: "현재 배정된 제공기록지를 선택해 주세요", variant: "destructive" });
         return;
       }
@@ -842,8 +863,8 @@ export function ClientDetailContent({
       const url = serviceRecordResetUrl(reset, target.request);
       if (!url) throw new Error("Unexpected service record reset target");
       setResetLinkTarget(null);
-      setResetServiceRecordUrl(url);
-      if (selection?.refresh) selection.refresh();
+      setResetLinkResult(url);
+      if (selection.refresh) selection.refresh();
       else void serviceRecordsQuery.refetch();
     } catch {
       toast({
@@ -1312,10 +1333,12 @@ export function ClientDetailContent({
           }
         }}
         data-component={`${dataComponent}_reset-link-approval-modal`}
-                title="제공기록지 링크를 재설정하시겠습니까?"
-                description="기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. 제공기록지 링크를 재설정하시겠습니까?"
-                isDescriptionVisuallyHidden={false}
-                approvalLabel="링크 재설정"
+        title="제공기록지 링크를 재설정하시겠습니까?"
+        description={resetLinkTarget?.selection
+          ? "기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. 제공기록지 링크를 재설정하시겠습니까?"
+          : "아기마다 재설정할 수 있는 제공기록지 링크를 모두 재설정해요. 메시지는 발송되지 않아요."}
+        isDescriptionVisuallyHidden={false}
+        approvalLabel="링크 재설정"
         pendingLabel="재설정 중"
         isPending={isResettingLink}
         onApprove={() => void handleResetServiceRecordLink()}
@@ -1340,9 +1363,10 @@ export function ClientDetailContent({
 
       <ServiceRecordLinkResetResultModal
         data-component={`${dataComponent}_reset-link-result-modal`}
-        open={resetServiceRecordUrl !== null}
-        serviceRecordUrl={resetServiceRecordUrl ?? ""}
-        onClose={() => setResetServiceRecordUrl(null)}
+        open={resetLinkResult !== null}
+        serviceRecordUrl={typeof resetLinkResult === "string" ? resetLinkResult : undefined}
+        household={typeof resetLinkResult === "string" ? undefined : resetLinkResult}
+        onClose={() => setResetLinkResult(null)}
         onCopy={(serviceRecordUrl) => void handleCopyResetServiceRecordLink(serviceRecordUrl)}
       />
 

@@ -1,4 +1,6 @@
 "use client";
+
+import { beginServiceRecordSendAttempt, type ServiceRecordSendAttempt } from "@babyjamjam/shared/utils";
 import {
   normalizeApiError,
   resolveProblemPresentation,
@@ -357,6 +359,7 @@ export function TemplateSendForm({
   const requestKeysRef = useRef(new Map<string, { signature: string; key: string }>());
   const serviceSendIdRef = useRef(0);
   const serviceSendInFlight = useRef(false);
+  const serviceRecordSendAttempt = useRef<ServiceRecordSendAttempt | null>(null);
   const currentServiceRecordPreparation = useRef(serviceRecordLinkPreparation);
   currentServiceRecordPreparation.current = serviceRecordLinkPreparation;
   const receiptSendIdRef = useRef(0);
@@ -1057,15 +1060,21 @@ export function TemplateSendForm({
     const failureStage: ServiceRecordLinkFailureStage = "send";
 
     try {
-      const response = await serviceRecordsApi.sendLink(preparation.scheduleId, preparation.kind === "group"
-        ? {
+      if (preparation.kind !== "group") serviceRecordSendAttempt.current = null;
+      const response = preparation.kind === "group"
+        ? await beginServiceRecordSendAttempt(serviceRecordSendAttempt, preparation.scheduleId, preparation)(
+          (requestId) => serviceRecordsApi.sendLink(preparation.scheduleId, {
+            requestId,
             employeeId: preparation.employeeId,
             recipientPhone: preparation.recipientPhone,
             members: preparation.members.map(({ caseId, assignmentVersion, preparedLinkToken }) => ({
               caseId, assignmentVersion, preparedLinkToken,
             })),
-          }
-        : { preparedLinkToken: preparation.preparedLinkToken, recipientPhone: preparation.recipientPhone });
+          }),
+        )
+        : await serviceRecordsApi.sendLink(preparation.scheduleId, {
+          preparedLinkToken: preparation.preparedLinkToken, recipientPhone: preparation.recipientPhone,
+        });
       const { status } = response.data;
 
       if (status === "sent") {

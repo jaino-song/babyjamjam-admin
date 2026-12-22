@@ -6,6 +6,10 @@ import { ClientDetailContent } from "./client-detail";
 import type { Client } from "@/lib/client/types";
 import type { EformsignLinkConfirmation } from "@/services/api";
 
+jest.mock("@tanstack/react-query", () => ({
+  ...jest.requireActual("@tanstack/react-query"),
+  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+}));
 jest.mock("next/navigation", () => ({ usePathname: () => "/clients", useRouter: () => ({ push: jest.fn() }) }));
 jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({ useRetryMessageHistory: () => ({ mutateAsync: jest.fn(), isPending: false }), useResendMessageTriggerJob: () => ({ mutateAsync: jest.fn(), isPending: false }) }));
 jest.mock("@/hooks/useEmployees", () => ({ useEmployees: () => ({ data: [] }) }));
