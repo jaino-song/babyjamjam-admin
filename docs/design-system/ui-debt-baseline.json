@@ -180,30 +180,30 @@
     },
     "frontend/src/app/(protected)/contracts/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "1199:17-1199:31|pageLocalComponent",
-        "371:10-371:22|pageLocalComponent"
+        "1224:17-1224:31|pageLocalComponent",
+        "385:10-385:22|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "1904:7-1911:8|rawUiElement"
+        "1962:7-1969:8|rawUiElement"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "1036:36-1036:208|visualTailwindInPage",
-        "1048:36-1048:208|visualTailwindInPage",
-        "1069:36-1069:208|visualTailwindInPage",
-        "1081:36-1081:208|visualTailwindInPage",
-        "1102:36-1102:208|visualTailwindInPage",
-        "1114:36-1114:208|visualTailwindInPage",
-        "1763:31-1763:63|visualTailwindInPage",
-        "1773:33-1773:81|visualTailwindInPage",
-        "1785:31-1785:63|visualTailwindInPage",
-        "1816:29-1816:136|visualTailwindInPage",
-        "1907:19-1907:233|visualTailwindInPage",
-        "1925:25-1925:232|visualTailwindInPage",
-        "1975:25-1975:157|visualTailwindInPage",
-        "396:27-407:19|visualTailwindInPage",
-        "711:72-711:177|visualTailwindInPage",
-        "784:27-788:18|visualTailwindInPage",
-        "875:37-875:209|visualTailwindInPage"
+        "1061:36-1061:208|visualTailwindInPage",
+        "1073:36-1073:208|visualTailwindInPage",
+        "1094:36-1094:208|visualTailwindInPage",
+        "1106:36-1106:208|visualTailwindInPage",
+        "1127:36-1127:208|visualTailwindInPage",
+        "1139:36-1139:208|visualTailwindInPage",
+        "1821:31-1821:63|visualTailwindInPage",
+        "1831:33-1831:81|visualTailwindInPage",
+        "1843:31-1843:63|visualTailwindInPage",
+        "1874:29-1874:136|visualTailwindInPage",
+        "1965:19-1965:233|visualTailwindInPage",
+        "1983:25-1983:232|visualTailwindInPage",
+        "2033:25-2033:157|visualTailwindInPage",
+        "410:27-421:19|visualTailwindInPage",
+        "735:72-735:177|visualTailwindInPage",
+        "808:27-812:18|visualTailwindInPage",
+        "899:37-899:209|visualTailwindInPage"
       ]
     },
     "frontend/src/app/(protected)/dashboard/page.tsx": {
