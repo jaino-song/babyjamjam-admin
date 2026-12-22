@@ -33,7 +33,8 @@ export function ServiceRecordLinkResetResultModal({
             onOpenChange={(nextOpen) => {
                 if (!nextOpen) onClose();
             }}
-            dataComponent={dataComponent ?? "desktop_clients-detail_reset-service-record-link_result"}
+            data-component={dataComponent}
+            dataComponent={dataComponent == null ? "desktop_clients-detail_reset-service-record-link_result" : undefined}
             title="제공기록지 링크가 재설정되었습니다"
             description="메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."
             isDescriptionVisuallyHidden={false}

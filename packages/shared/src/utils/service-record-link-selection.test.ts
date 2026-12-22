@@ -21,10 +21,16 @@ const second: AdminServiceRecordCaseSummary = {
 const firstTarget = { caseId: "first", assignmentVersion: 3 };
 const secondTarget = { caseId: "second", assignmentVersion: 7 };
 const group = { employeeId: 31, members: [firstTarget, secondTarget] };
+const firstRequest = {
+    scheduleId: 11,
+    request: { employeeId: 31, members: [firstTarget] },
+    ranksByCaseId: new Map([["first", 1]]),
+};
 
 it("resets both twins for one caregiver in one request", () => {
     expect(serviceRecordHouseholdResetPlan({ assignments: [], cases: [first, second] })).toEqual({
-        requests: [{ scheduleId: 11, request: group }], babyCount: 2, skippedRanks: [],
+        requests: [{ scheduleId: 11, request: group, ranksByCaseId: new Map([["first", 1], ["second", 2]]) }],
+        babyCount: 2, skippedRanks: [],
     });
 });
 
@@ -32,8 +38,8 @@ it.each([[11, 32], [12, 31]])("splits reset requests by both schedule (%s) and c
     const cases = [first, { ...second, linkAssignments: [{ scheduleId, employeeId, assignmentVersion: 7 }] }];
     expect(serviceRecordHouseholdResetPlan({ assignments: [], cases })).toEqual({
         requests: [
-            { scheduleId: 11, request: { employeeId: 31, members: [firstTarget] } },
-            { scheduleId, request: { employeeId, members: [secondTarget] } },
+            firstRequest,
+            { scheduleId, request: { employeeId, members: [secondTarget] }, ranksByCaseId: new Map([["second", 2]]) },
         ],
         babyCount: 2, skippedRanks: [],
     });
@@ -41,7 +47,7 @@ it.each([[11, 32], [12, 31]])("splits reset requests by both schedule (%s) and c
 
 it("uses a group reset for a single baby with a case assignment", () => {
     expect(serviceRecordHouseholdResetPlan({ assignments: [], cases: [{ ...first, babyCount: 1 }] })).toEqual({
-        requests: [{ scheduleId: 11, request: { employeeId: 31, members: [firstTarget] } }],
+        requests: [firstRequest],
         babyCount: 1, skippedRanks: [],
     });
 });
@@ -57,7 +63,7 @@ it("falls back to an empty request for a legacy assignment", () => {
 it("omits a retired case from requests and skipped active babies", () => {
     const cases = [{ ...first, babyCount: 1 }, { ...second, retired: true }];
     expect(serviceRecordHouseholdResetPlan({ assignments: [], cases })).toEqual({
-        requests: [{ scheduleId: 11, request: { employeeId: 31, members: [firstTarget] } }],
+        requests: [firstRequest],
         babyCount: 1, skippedRanks: [],
     });
 });
@@ -65,7 +71,7 @@ it("omits a retired case from requests and skipped active babies", () => {
 it("reports the active twin whose completed case has no link assignment", () => {
     const cases = [first, { ...second, status: "COMPLETED", linkAssignments: [] }];
     expect(serviceRecordHouseholdResetPlan({ assignments: [], cases })).toEqual({
-        requests: [{ scheduleId: 11, request: { employeeId: 31, members: [firstTarget] } }],
+        requests: [firstRequest],
         babyCount: 2, skippedRanks: [2],
     });
 });
@@ -93,6 +99,50 @@ it("merges successful resets for two caregivers and returns links in rank order"
         [11, { employeeId: 31, members: [firstTarget] }],
     ]);
     expect(result).toEqual({
+        babyCount: 2,
+        skippedRanks: [],
+        links: [
+            { activeRank: 1, url: "https://mobile.test/first" },
+            { activeRank: 2, url: "https://mobile.test/second" },
+        ],
+    });
+});
+
+it.each([false, true])("rejects a renumbered third baby after both caregiver requests settle (second request settles first: %s)", async (secondSettlesFirst) => {
+    const thirdTarget = { caseId: "third", assignmentVersion: 8 };
+    const third = {
+        ...first, ...thirdTarget, babyId: "baby-3", rank: 3,
+        linkAssignments: [{ scheduleId: 11, employeeId: 32, assignmentVersion: 8 }],
+    };
+    const cases = [first, second, third].map((record) => ({ ...record, babyCount: 3 }));
+    const plan = serviceRecordHouseholdResetPlan({ assignments: [], cases });
+    const renumbered: ResetServiceRecordLinkResponse = {
+        kind: "group", employeeId: 32,
+        members: [{ ...members[0], ...thirdTarget, babyId: "baby-3", serviceRecordUrl: "https://mobile.test/third" }],
+    };
+    let finishRequest!: (value: ResetServiceRecordLinkResponse) => void;
+    const pendingRequest = new Promise<ResetServiceRecordLinkResponse>((resolve) => { finishRequest = resolve; });
+    const reset = jest.fn()
+        .mockReturnValueOnce(secondSettlesFirst ? pendingRequest : Promise.resolve(response))
+        .mockReturnValueOnce(secondSettlesFirst ? Promise.resolve(renumbered) : pendingRequest);
+    const onSettled = jest.fn();
+    const result = resetServiceRecordHousehold(plan, reset);
+    void result.then(onSettled, onSettled);
+
+    expect(reset.mock.calls).toEqual([[11, group], [11, { employeeId: 32, members: [thirdTarget] }]]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(onSettled).not.toHaveBeenCalled();
+
+    finishRequest(secondSettlesFirst ? response : renumbered);
+    await expect(result).rejects.toThrow("Unexpected service record reset target");
+});
+
+it("accepts the response rank when the overview rank is null", async () => {
+    const cases = [first, { ...second, rank: null }];
+    const plan = serviceRecordHouseholdResetPlan({ assignments: [], cases });
+    const reset = jest.fn().mockResolvedValue(response);
+
+    await expect(resetServiceRecordHousehold(plan, reset)).resolves.toEqual({
         babyCount: 2,
         skippedRanks: [],
         links: [

@@ -17,12 +17,49 @@ describe("ServiceRecordLinkResetResultModal", () => {
             />,
         );
 
-        expect(screen.getByRole("dialog", { name: "제공기록지 링크가 재설정되었습니다" })).toBeInTheDocument();
+        const dialog = screen.getByRole("dialog", { name: "제공기록지 링크가 재설정되었습니다" });
+        expect(dialog).toHaveAttribute("data-component", "desktop_clients-detail_reset-service-record-link_result");
         const field = screen.getByRole("textbox", { name: "제공기록지 링크" });
         expect(field).toHaveValue(serviceRecordUrl);
         expect(field.tagName).toBe("INPUT");
+        expect(field).toHaveAttribute("data-component", "desktop_clients-detail_reset-service-record-link_url");
+        expect(field.parentElement?.closest("[data-component]")).toHaveAttribute(
+            "data-component", "desktop_clients-detail_reset-service-record-link_result-body",
+        );
 
         fireEvent.click(screen.getByRole("button", { name: "링크 복사" }));
         expect(onCopy).toHaveBeenCalledWith(serviceRecordUrl);
     });
+
+    it.each(["desktop_clients_page_modals_reset-service-record-link-result", undefined])(
+        "uses the body path for each baby URL when a caller supplies a component name (%s)", (dataComponent) => {
+            render(
+                <ServiceRecordLinkResetResultModal
+                    data-component={dataComponent}
+                    open
+                    household={{
+                        babyCount: 2,
+                        skippedRanks: [],
+                        links: [
+                            { activeRank: 1, url: "https://mobile.test/first" },
+                            { activeRank: 2, url: "https://mobile.test/second" },
+                        ],
+                    }}
+                    onClose={jest.fn()}
+                    onCopy={jest.fn()}
+                />,
+            );
+
+            const fields = [screen.getByRole("textbox", { name: "첫째" }), screen.getByRole("textbox", { name: "둘째" })];
+            const bodyName = dataComponent ? `${dataComponent}_body` : "desktop_clients-detail_reset-service-record-link_result-body";
+            fields.forEach((field, index) => {
+                expect(field.parentElement?.closest("[data-component]")).toHaveAttribute("data-component", bodyName);
+                if (dataComponent) {
+                    expect(field).toHaveAttribute("data-component", `${bodyName}_baby-${index + 1}-url`);
+                } else {
+                    expect(field).not.toHaveAttribute("data-component");
+                }
+            });
+        },
+    );
 });

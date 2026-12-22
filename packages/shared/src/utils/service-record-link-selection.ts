@@ -73,6 +73,7 @@ export function serviceRecordResetUrl(response: ResetServiceRecordLinkResponse, 
 interface ServiceRecordResetRequest {
     scheduleId: number;
     request: ResetServiceRecordLinkRequest;
+    ranksByCaseId?: ReadonlyMap<string, number>;
 }
 
 export interface ServiceRecordHouseholdResetLink {
@@ -94,6 +95,7 @@ export function serviceRecordHouseholdResetPlan(overview: ServiceRecordOverview)
     const groups = new Map<string, {
         scheduleId: number;
         request: Extract<ResetServiceRecordLinkRequest, { members: unknown }>;
+        ranksByCaseId: Map<string, number>;
     }>();
     const skippedRanks: number[] = [];
     let babyCount = 1;
@@ -108,8 +110,13 @@ export function serviceRecordHouseholdResetPlan(overview: ServiceRecordOverview)
 
         const { scheduleId, employeeId, assignmentVersion } = assignment;
         const key = `${scheduleId}:${employeeId}`;
-        const group = groups.get(key) ?? { scheduleId, request: { employeeId, members: [] } };
+        const group = groups.get(key) ?? {
+            scheduleId,
+            request: { employeeId, members: [] },
+            ranksByCaseId: new Map<string, number>(),
+        };
         group.request.members.push({ caseId: record.caseId, assignmentVersion });
+        if (record.rank != null) group.ranksByCaseId.set(record.caseId, record.rank);
         groups.set(key, group);
     }
 
@@ -123,6 +130,7 @@ export function serviceRecordHouseholdResetPlan(overview: ServiceRecordOverview)
 export function serviceRecordHouseholdResetLinks(
     response: ResetServiceRecordLinkResponse,
     request: ResetServiceRecordLinkRequest,
+    ranksByCaseId?: ReadonlyMap<string, number>,
 ): ServiceRecordHouseholdResetLink[] | undefined {
     if (!response) return;
     if (!("members" in request)) {
@@ -139,6 +147,8 @@ export function serviceRecordHouseholdResetLinks(
         if (!member || !expected.has(member.caseId) || expected.get(member.caseId) !== member.assignmentVersion
             || !Number.isSafeInteger(member.activeRank) || member.activeRank < 1
             || typeof member.serviceRecordUrl !== "string" || !member.serviceRecordUrl.trim()) return;
+        const expectedRank = ranksByCaseId?.get(member.caseId);
+        if (expectedRank !== undefined && member.activeRank !== expectedRank) return;
         expected.delete(member.caseId);
         links.push({ activeRank: member.activeRank, url: member.serviceRecordUrl });
     }
@@ -150,8 +160,8 @@ export async function resetServiceRecordHousehold(
     { requests, babyCount, skippedRanks }: ServiceRecordHouseholdResetPlan,
     reset: (scheduleId: number, request: ResetServiceRecordLinkRequest) => Promise<ResetServiceRecordLinkResponse>,
 ): Promise<ServiceRecordHouseholdResetResult> {
-    const results = await Promise.allSettled(requests.map(async ({ scheduleId, request }) => {
-        const links = serviceRecordHouseholdResetLinks(await reset(scheduleId, request), request);
+    const results = await Promise.allSettled(requests.map(async ({ scheduleId, request, ranksByCaseId }) => {
+        const links = serviceRecordHouseholdResetLinks(await reset(scheduleId, request), request, ranksByCaseId);
         if (!links) throw new Error("Unexpected service record reset target");
         return links;
     }));
