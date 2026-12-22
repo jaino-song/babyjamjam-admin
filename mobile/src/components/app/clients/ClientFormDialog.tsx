@@ -337,6 +337,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const startsTermination = !!client && client.serviceStatus !== "terminated" && formData.serviceStatus === "terminated";
     const terminationConfirmationOpen = open && startsTermination && terminationDraft === formData;
     const showMixedTermination = startsTermination && mixedTerminationDraft === formData;
+    // Turns on the first time staff touch a price field or anything the price table is looked up by,
+    // and stays on until the dialog reopens. While it is off, a price-table fill is still the form
+    // catching up with its own table on open; once on, the price baseline stays what was stored.
     const priceBaselineFrozenRef = useRef(false);
     // Until staff touch a price or its drivers, the table can fill in the opening amounts during save.
     const { fullPrice, grant, actualPrice, ...draftWithoutPrices } = formData;
