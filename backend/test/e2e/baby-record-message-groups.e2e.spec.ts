@@ -168,7 +168,8 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
     const postLink = (scheduleId: number, operation: string, body: object) =>
         http().post(`/admin/service-records/schedules/${scheduleId}/${operation}-link`).send(body);
     const getJobs = (clientId: number) => db.message_trigger_job.findMany({
-        where: { branchId, clientId, ruleId: SERVICE_RECORD_LINK_RULE_ID }, include: { recordMembers: true },
+        where: { branchId, clientId, ruleId: SERVICE_RECORD_LINK_RULE_ID },
+        include: { recordMembers: { orderBy: { serviceRecordCaseId: "asc" } } },
         orderBy: [{ recipientEmployeeId: "asc" }, { createdAt: "asc" }],
     });
     const getLogs = (jobId: string) => db.message_log.findMany({ where: { branchId, triggerJobId: jobId }, orderBy: { id: "asc" } });
