@@ -243,7 +243,10 @@ describe("ClientController (Integration)", () => {
                 ? request(app.getHttpServer()).post("/clients").send({ ...createBody, ...body })
                 : request(app.getHttpServer()).patch("/clients/1").send(body);
 
-            it.each(["2026-12-08", "2028-02-29", null, undefined])("accepts and forwards %p", async (date) => {
+            it.each([
+                "2026-12-08", "2028-02-29", null, undefined,
+                "1000-01-01", "2024-02-29", "2026-12-31", "2027-01-01", "9999-12-31",
+            ])("accepts and forwards %p", async (date) => {
                 clientService.create.mockResolvedValue(createMockClient());
                 clientService.update.mockResolvedValue(createMockUpdatedClient());
 
@@ -254,7 +257,10 @@ describe("ClientController (Integration)", () => {
                 else expect(clientService.update).toHaveBeenCalledWith("org-1", 1, expected);
             });
 
-            it.each(["2026-13-01", "2026-02-30", "2026-12-23T00:00:00Z", "20261223", "", 20261223, {}])(
+            it.each([
+                "2026-13-01", "2026-02-30", "2026-12-23T00:00:00Z", "20261223", "", 20261223, {},
+                "0100-01-01", "0999-12-31", "0000-01-01", "2026-02-29", ["2026-12-23"],
+            ])(
                 "rejects %p with a structured 400 for copaymentReceivedDate",
                 async (value) => {
                     const response = await send({ copaymentReceivedDate: value }).expect(400);
