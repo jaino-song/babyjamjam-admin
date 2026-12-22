@@ -27,6 +27,10 @@ import type {
     ServiceRecordScheduleProjection,
 } from "../types";
 
+type AdminServiceRecordOverview = ServiceRecordOverview & {
+    latestUnboundSubmittedServiceDate?: string | null;
+};
+
 const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const PROJECTION_BLOCKED_MESSAGE = "서비스 예정 회차 근거를 확인할 수 없습니다.";
 
@@ -136,7 +140,7 @@ export function normalizeServiceRecordScheduleProjection(
     return complete ? { entries, blockingReasons: [] } : invalidProjection();
 }
 
-export function normalizeServiceRecordOverview(value: unknown): ServiceRecordOverview {
+export function normalizeServiceRecordOverview(value: unknown): AdminServiceRecordOverview {
     if (!isRecord(value)) {
         throw new Error("Invalid service-record overview response");
     }
@@ -147,7 +151,7 @@ export function normalizeServiceRecordOverview(value: unknown): ServiceRecordOve
     return {
         ...value,
         ...(hasProjection ? { scheduleProjection } : {}),
-    } as ServiceRecordOverview;
+    } as AdminServiceRecordOverview;
 }
 
 export const serviceRecordsApi = {
@@ -160,7 +164,7 @@ export const serviceRecordsApi = {
         api.get<unknown>(withServiceRecordCase(`/admin/service-records/client/${clientId}`, caseId)).then((response) => ({
             ...response,
             data: normalizeServiceRecordOverview(response.data),
-        } as typeof response & { data: ServiceRecordOverview })),
+        } as typeof response & { data: AdminServiceRecordOverview })),
     getClientRevisionHistory: (clientId: number, caseId?: string) =>
         api.get<unknown>(withServiceRecordCase(`/admin/service-records/clients/${encodeURIComponent(String(clientId))}/revisions`, caseId))
             .then((response) => ({

@@ -170,6 +170,8 @@ function createFinalizeProgressId(): string {
   return `finalize-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+const documentClientSummariesKey = (branchId: string | null) => ["eformsign-client-names", branchId] as const;
+
 const ContractDocumentPreviewModal = dynamic(
   () =>
     import("@/components/app/contracts/ContractDocumentPreviewModal").then(
@@ -508,7 +510,7 @@ export default function ContractsPage() {
     status: clientSummariesStatus,
     fetchStatus: clientSummariesFetchStatus,
   } = useQuery({
-    queryKey: ["eformsign-client-names", activeBranchId],
+    queryKey: documentClientSummariesKey(activeBranchId),
     queryFn: async () => {
       if (activeBranchId && !isBranchContextAligned(activeBranchId)) throw new Error("Active branch changed");
       const summaries = await eformsignApi.getDocumentClientNames();
@@ -1296,6 +1298,7 @@ export function ContractDetail({
     branchId: string | null;
     documentId: string;
     manualEndDate: string | null;
+    lastSettledClientId: number | null;
   } | null>(null);
   const [isServiceRecordFinalizeConfirmOpen, setIsServiceRecordFinalizeConfirmOpen] = useState(false);
   const activeFinalizeDialog = finalizeDialog?.branchId === activeBranchId && finalizeDialog.documentId === doc.id
@@ -1303,9 +1306,23 @@ export function ContractDetail({
     : null;
   if (finalizeDialog && !activeFinalizeDialog) setFinalizeDialog(null);
 
-  const finalizeClientId = documentClientSummaryStatus === "success" && documentClientSummary?.documentId === doc.id
-    ? documentClientSummary.clientId
-    : null;
+  const readFinalizeClientMapping = () => {
+    // Read the cache in case the summaries observer has yet to deliver a refetch or a new mapping.
+    const mapping = queryClient.getQueryState<EformsignDocClientSummary[]>(documentClientSummariesKey(activeBranchId));
+    const status = mapping && mapping.fetchStatus !== "idle" ? "pending" : mapping?.status ?? documentClientSummaryStatus;
+    if (status !== "success") return { status, clientId: null };
+    const summary = mapping ? mapping.data?.findLast(({ documentId }) => documentId === doc.id) : documentClientSummary;
+    return { status, clientId: summary?.documentId === doc.id ? summary.clientId : null };
+  };
+  const finalizeMapping = activeFinalizeDialog ? readFinalizeClientMapping() : null;
+  const isFinalizeMappingPending = finalizeMapping?.status === "pending";
+  // Keep the lookup mounted for this opening while the linked-client mapping refreshes.
+  const finalizeClientId = isFinalizeMappingPending
+    ? activeFinalizeDialog?.lastSettledClientId ?? null
+    : finalizeMapping?.clientId ?? null;
+  if (activeFinalizeDialog && !isFinalizeMappingPending && activeFinalizeDialog.lastSettledClientId !== finalizeClientId) {
+    setFinalizeDialog({ ...activeFinalizeDialog, lastSettledClientId: finalizeClientId });
+  }
   const latestServiceDate = useContractFinalizeEndDate({
     branchId: activeBranchId,
     clientId: finalizeClientId,
@@ -1313,7 +1330,9 @@ export function ContractDetail({
     openingId: activeFinalizeDialog?.openingId ?? null,
   });
   let finalizeEndDate = activeFinalizeDialog?.manualEndDate ?? "";
-  if (activeFinalizeDialog?.manualEndDate === null && documentClientSummaryStatus !== "pending" && latestServiceDate !== undefined) {
+  if (activeFinalizeDialog?.manualEndDate === null
+      && (!isFinalizeMappingPending || finalizeClientId !== null)
+      && latestServiceDate !== undefined) {
     finalizeEndDate = latestServiceDate
       ?? normalizeFinalizeEndDate(detailedDocument.contract_end_date)
       ?? normalizeFinalizeEndDate(doc.contract_end_date)
@@ -1501,7 +1520,8 @@ export function ContractDetail({
     category === "completed" ? formatDate(detailedDocument.updated_date) : null;
 
   const expiredDate = detailedDocument.current_status?.expired_date;
-  const isFinalizeEndDateValid = normalizeFinalizeEndDate(finalizeEndDate) !== null;
+  const canSubmitFinalizeEndDate = normalizeFinalizeEndDate(finalizeEndDate) !== null
+    && (!isFinalizeMappingPending || activeFinalizeDialog?.manualEndDate != null);
 
   const handleReRequestDialogChange = (open: boolean) => {
     setIsReRequestDialogOpen(open);
@@ -1619,6 +1639,7 @@ export function ContractDetail({
       branchId: activeBranchId,
       documentId: doc.id,
       manualEndDate: null,
+      lastSettledClientId: null,
     });
   };
 
@@ -1636,8 +1657,12 @@ export function ContractDetail({
   };
 
   const handleFinalizeSubmit = () => {
-    if (!activeFinalizeDialog || !isFinalizeEndDateValid) return;
+    if (!activeFinalizeDialog || !canSubmitFinalizeEndDate) return;
     if (activeBranchId && !isBranchContextAligned(activeBranchId)) return;
+    if (activeFinalizeDialog.manualEndDate === null) {
+      const mapping = readFinalizeClientMapping();
+      if (mapping.status === "pending" || mapping.clientId !== finalizeClientId) return;
+    }
     openStaffCompletionMutation.mutate({ endDate: finalizeEndDate });
   };
 
@@ -2274,7 +2299,7 @@ export function ContractDetail({
                   size="sm"
                   className="flex-1"
                   onClick={handleFinalizeSubmit}
-                  disabled={!isFinalizeEndDateValid}
+                  disabled={!canSubmitFinalizeEndDate}
                 >
                   완료
                 </Button>
