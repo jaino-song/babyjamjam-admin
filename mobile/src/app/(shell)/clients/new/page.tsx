@@ -1005,15 +1005,15 @@ export default function NewClientPage() {
     return options;
   }, [availableDurations, outOfPocketPriceInfos, storedDuration, store.voucherClient]);
 
-  const arePriceInputsLocked = store.voucherClient
-    ? !store.type || !chosenDuration || isPriceLoading
-    : !chosenDuration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
-
   const canAutoFillVoucherPrices = !isLoadingEditForm && !isCut && !pricesManuallyEdited
     && store.voucherClient && Boolean(store.type && chosenDuration);
   const isPriceLookupPending = isPriceLoading || (isPricePaused && !voucherPriceInfos);
   const savesTablePrices = canAutoFillVoucherPrices && (!isEditMode || hasUserEditedServicePeriodRef.current);
   const isAutoFillPending = savesTablePrices && isPriceLookupPending;
+  const arePriceInputsLocked = store.voucherClient
+    ? isAutoFillPending || !store.type || !chosenDuration || isPriceLoading
+    : !chosenDuration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+
   const shouldClearVoucherPrices = canAutoFillVoucherPrices && !isPriceLookupPending && !selectedPriceInfo;
   const voucherPriceSaveKey = savesTablePrices
     ? JSON.stringify([resolvedVoucherYear, store.type, chosenDuration, isAutoFillPending, selectedPriceInfo])

@@ -309,6 +309,72 @@ describe("mobile client wizard voucher lookup before save", () => {
     });
   });
 
+  it("keeps missing prices empty when hydrating a cut client with the previous draft's service selection", async () => {
+    const previous = await openCreate();
+    previous.unmount();
+
+    await openEdit(makeClient({
+      ...draft, name: "수정 고객", originalDuration: 10, fullPrice: null, grant: null, actualPrice: null,
+    }));
+
+    expect(state()).toMatchObject({ type, duration: draft.duration, ...emptyPrices });
+  });
+
+  it("keeps a prefilled duration when the same prices inferred a duration for the previous draft", () => {
+    mockVoucherLookupByYear[2026] = { isLoading: true };
+    const previous = render(<NewClientPage />);
+    act(() => useClientWizardStore.setState({ ...draft, ...prices2026, duration: null, pricesManuallyEdited: true }));
+    expect(state().duration).toBeNull();
+    previous.unmount();
+    delete mockVoucherLookupByYear[2026];
+    mockVoucherPricesByYear[2026] = [row2026, { ...row2026, id: 3, duration: "10", ...prices2027 }];
+    useClientDialogStore.getState().setPrefillClient({ ...draft, ...prices2026, duration: 10 });
+
+    render(<NewClientPage />);
+
+    expect(state()).toMatchObject({ type, duration: 10, ...prices2026 });
+  });
+
+  it("calculates a prefilled end date with its own service days", () => {
+    calendarHook.mockReturnValue({ ...originalCalendar, ready: false });
+    const previous = render(<NewClientPage />);
+    const period = { startDate: "2026-12-15", endDate: "" };
+    act(() => useClientWizardStore.setState({ ...draft, ...period, allowSaturdayService: false }));
+    expect(state().endDate).toBe("");
+    previous.unmount();
+    calendarHook.mockReturnValue(originalCalendar);
+    useClientDialogStore.getState().setPrefillClient({ ...draft, ...period, allowSaturdayService: true });
+
+    render(<NewClientPage />);
+
+    expect(state()).toMatchObject({ allowSaturdayService: true, endDate: "2026-12-19" });
+  });
+
+  it("locks all three price inputs while the 2027 lookup is paused and unlocks them when rows arrive", async () => {
+    const view = await openCreate();
+    mockVoucherLookupByYear[2027] = { isPaused: true };
+    moveStart();
+    expect(registerButton()).toBeDisabled();
+    fireEvent.click(registerButton());
+    expect(mockCreateClient).not.toHaveBeenCalled();
+
+    goToStep(1);
+    const amountFields = ["fullPrice", "grant", "actualPrice"];
+    for (const id of amountFields) {
+      expect(field(id)).toBeDisabled();
+      expect(field(id)).toHaveValue("");
+    }
+
+    delete mockVoucherLookupByYear[2027];
+    view.rerender(<NewClientPage />);
+    for (const [index, id] of amountFields.entries()) {
+      expect(field(id)).toBeEnabled();
+      expect(field(id)).toHaveValue(["120,000", "60,000", "60,000"][index]);
+    }
+    goToStep(2);
+    expect(registerButton()).toBeEnabled();
+  });
+
   it.each([false, true])("locks the support and copay while 2027 prices load (lookup fails: %s)", async (fails) => {
     const view = await openCreate();
     moveStart();
