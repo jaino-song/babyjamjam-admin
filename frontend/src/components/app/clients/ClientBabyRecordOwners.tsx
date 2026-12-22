@@ -11,10 +11,10 @@ import { AppContentCardHead } from "@/components/ui/app-surface";
 import { clientProviderLabel, clientRecordRankLabel, type ClientBabyField, type ClientBabyRow } from "./client-baby-allocation";
 
 type OwnerRow = Pick<ClientBabyRow, "field" | "providerSlot">
-    & Partial<Pick<ClientBabyRow, "availableProviderSlots" | "canChangeProvider" | "needsReplacement">>;
+    & Partial<Pick<ClientBabyRow, "babyId" | "availableProviderSlots" | "canChangeProvider" | "needsReplacement">>;
 
 export function ClientBabyRecordOwners({
-    base, idPrefix, locale, rows, providers, knownEmployees, messages, onChange, registrationScope,
+    base, idPrefix, locale, rows, providers, knownEmployees, messages, onChange, registrationScope, recordLabels,
 }: {
     base: string;
     idPrefix: string;
@@ -23,6 +23,7 @@ export function ClientBabyRecordOwners({
     providers: readonly ClientProvider[];
     knownEmployees: readonly (EmployeeSummary | null | undefined)[];
     messages: Partial<Record<ClientBabyField, { text: string }>>;
+    recordLabels?: ReadonlyMap<string, string>;
     onChange?: (field: ClientBabyField, slot: ProviderSlot) => void;
     registrationScope?: ClientRegistrationScope;
 }) {
@@ -50,7 +51,8 @@ export function ClientBabyRecordOwners({
             <FormGrid data-component={`${base}_grid`}>
                 {rows.map((row, index) => {
                     const rank = index + 1;
-                    const label = rows.length === 1 ? copy("single-record") : clientRecordRankLabel(rank, locale);
+                    const savedLabel = row.babyId ? recordLabels?.get(row.babyId) : undefined;
+                    const label = savedLabel ?? (rows.length === 1 ? copy("single-record") : clientRecordRankLabel(rank, locale));
                     const recipientLabel = copy("recipient-label").replace("{record}", label);
                     const rowBase = `${base}_grid_baby-${rank}`;
                     const id = `${idPrefix}-${row.field}`;
@@ -105,11 +107,12 @@ export function ClientBabyRecordOwners({
     );
 }
 
-export function ClientBabyRetirementList({ base, client, babies, locale }: {
+export function ClientBabyRetirementList({ base, client, babies, locale, recordLabels }: {
     base: string;
     client: Client;
     babies: readonly (ExistingBaby & { rank: number })[];
     locale: Locale;
+    recordLabels?: ReadonlyMap<string, string>;
 }) {
     const { data: employees = [] } = useEmployees();
     const savedSlots = new Map(client.babyAssignments?.map(({ babyId, providerSlot }) => [babyId, providerSlot]));
@@ -127,7 +130,7 @@ export function ClientBabyRetirementList({ base, client, babies, locale }: {
                     : name ?? clientProviderLabel(slot, locale);
                 return (
                     <li key={babyId} data-component={`${base}_baby-${rank}`}>
-                        {clientRecordRankLabel(rank, locale)} · {owner}
+                        {recordLabels?.get(babyId) ?? clientRecordRankLabel(rank, locale)} · {owner}
                     </li>
                 );
             })}

@@ -52,6 +52,8 @@ import { AUTH_USER_QUERY_KEY } from "@/lib/auth/query-keys";
 import { canManageBranch } from "@/lib/auth/branch-role-policy";
 import { readServiceRecordScheduleCode } from "@/features/service-records/types/admin-edit";
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
+import { useClientServiceRecords } from "@/features/service-records/hooks/use-service-records";
+import { activeCaseBabyLabel, caseSummaryWithSavedHeader, serviceRecordCaseLabel } from "@/features/service-records/utils/case-selection";
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
 import { buildClientUpdatePayload, hasServicePeriodChange, splitEmployeeChangeFromStartDateChange } from "./client-update-payload";
 import { hasOtherClientTerminationEdits } from "./client-termination-edits";
@@ -1524,6 +1526,21 @@ function ClientFormContent({
     const managerRevision = managerAuthority.current.revision;
     const hasCurrentManagerAuthority = () => managerRevision === managerAuthority.current.revision &&
         firstAllocationManagerRole(readAuth()?.data) === managerRole;
+    const ownerRecordsClientId = open && client && initializedEditClientId === client.id
+        && savedAllocation?.id === client.id && savedAllocation.serviceStatus === "active"
+        && (savedAllocation.babyCount ?? 0) > 1 && canEditAllocation && authReady
+        && managerRole !== null && session.userId === auth?.data?.id
+        ? client.id : null;
+    const ownerRecords = useClientServiceRecords(ownerRecordsClientId, { branchId: activeBranchId, refreshOnFocus: true });
+    const ownerOverview = ownerRecordsClientId !== null && ownerRecords.isSuccess && !ownerRecords.isPlaceholderData
+        ? ownerRecords.data : undefined;
+    const ownerRecordLabels = new Map<string, string>();
+    const activeBabyIds = new Set(savedAllocation?.babies?.map(({ babyId }) => babyId));
+    for (const item of ownerOverview?.cases ?? []) {
+        if (!item.babyId || !activeBabyIds.has(item.babyId) || item.babyCount !== savedAllocation?.babyCount) continue;
+        const record = caseSummaryWithSavedHeader(item, ownerOverview?.record);
+        if (activeCaseBabyLabel(record)) ownerRecordLabels.set(item.babyId, `${serviceRecordCaseLabel(record)} 기록지`);
+    }
     const recordCheckClientId = managerRole === null ? null : firstAllocationClientId;
     const firstAllocationRecord = useQuery({
         queryKey: [...serviceRecordKeys.clientOverview(recordCheckClientId, undefined, activeBranchId),
@@ -1911,6 +1928,7 @@ function ClientFormContent({
                         idPrefix={formId}
                         locale={locale}
                         rows={readOnlyAllocation ? getSavedClientBabyRows(readOnlyAllocation) : allocationDraft.rows}
+                        recordLabels={ownerRecordLabels}
                         providers={readOnlyAllocation ? readOnlyAllocation.providers ?? [] : allocationDraft.providers}
                         knownEmployees={[allocationSnapshot?.primaryEmployee, allocationSnapshot?.secondaryEmployee]}
                         messages={serverFieldMessages}
@@ -4006,7 +4024,7 @@ function ClientFormContent({
                 <p data-component={`${retirementBase}_message`}>{retirementMessage}</p>
                 {savedAllocation && pendingBabyRetirement !== null && (
                     <ClientBabyRetirementList base={`${retirementBase}_affected-babies`} client={savedAllocation}
-                        babies={allocationDraft.retiringBabies} locale={locale} />
+                        babies={allocationDraft.retiringBabies} locale={locale} recordLabels={ownerRecordLabels} />
                 )}
             </FormDialogShell>
         </Dialog>

@@ -959,6 +959,33 @@ describe("per-session administrator editing", () => {
         });
     });
 
+    it("uses the saved name of the selected twin for field errors and the day review", () => {
+        const record = { ...sessionOverview.record!, id: "case-2", header: { ...header, babyName: "이애기" } };
+        const cases = ["이아기", "이전이름"].map((babyName, index) => ({
+            caseId: `case-${index + 1}`, babyId: `baby-${index + 1}`, rank: index + 1, babyCount: 2,
+            babyName, legacyName: null, retired: false, status: "IN_PROGRESS",
+            assignees: [], totalSessions: 3, submittedSessions: 1,
+        }));
+        const { container } = render(<ServiceRecordAdminWizard
+            clientId="42" selectedCaseId="case-2" overview={{ ...sessionOverview, record, cases }}
+            initialDraftState={{ ...makeDraftState(), draft: null }}
+        />);
+        fireEvent.click(screen.getByRole("button", { name: "기본정보 수정" }));
+        const input = screen.getByRole("textbox", { name: "둘째(이애기) 성명" });
+        expect(input).toHaveValue("이애기");
+        fireEvent.change(input, { target: { value: "새 이름" } });
+        expect(input).toHaveAccessibleDescription("둘째(이애기) · 띄어쓰기 없이 입력해 주세요");
+        expect(input).toHaveAttribute("aria-invalid", "true");
+        fireEvent.change(input, { target: { value: "이애기" } });
+        fireEvent.click(screen.getByRole("button", { name: "이전" }));
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+
+        const review = screen.getByRole("region", { name: "둘째(이애기)" });
+        fireEvent.click(within(review).getByRole("button", { name: "둘째(이애기) 수정" }));
+        expect(container.querySelector('[data-component$="_body_day-title"]')).toHaveTextContent("둘째(이애기) 기록");
+        expect(screen.queryByText(/첫째\(이아기\)|이전이름/)).not.toBeInTheDocument();
+    });
+
     it("keeps 수정 확인 in this tab: no draft call, back on the overview, 수정 확정 and 수정 취소 appear, no ribbon", async () => {
         const { container } = open();
         editNote(container);

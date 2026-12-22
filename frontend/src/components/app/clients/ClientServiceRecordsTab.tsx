@@ -5,7 +5,7 @@ import type { ServiceRecordLinkResetSelection } from "./ServiceRecordLinkResetDi
 
 import { ServiceRecordCasePicker } from "@/components/app/service-record/ServiceRecordCasePicker";
 import { ServiceRecordFormDialog } from "@/components/app/service-record/ServiceRecordFormDialog";
-import { serviceRecordEditorPath } from "@/features/service-records/utils/case-selection";
+import { activeCaseBabyLabel, caseSummaryWithSavedHeader, serviceRecordEditorPath } from "@/features/service-records/utils/case-selection";
 import Link from "next/link";
 
 
@@ -57,7 +57,7 @@ import {
     SERVICE_RECORD_LAYOUT_ANSWER_KEYS,
     type ServiceRecordFieldDescriptor,
 } from "@/features/service-records/constants/form-layout";
-import { ServiceRecordHeaderCard } from "@/features/service-records/components/ServiceRecordHeaderCard";
+import { ServiceRecordHeaderCard, serviceRecordHeaderRows } from "@/features/service-records/components/ServiceRecordHeaderCard";
 import type { Client } from "@/features/clients/types";
 import { useKeepPeriodMismatch, useFitPeriodMismatch, useSendServiceRecordLink } from "@/features/service-records/hooks/use-service-records";
 import { PERIOD_MISMATCH_WARNING_TITLE } from "@/features/service-records/period-mismatch-text";
@@ -167,7 +167,7 @@ export function ClientServiceRecordsTab({
 
 function ClientServiceRecordsTabContent({
     layout = "desktop",
-    overview,
+    overview: requestedOverview,
     householdOverview,
     client,
     reconciliationConfirmed = true,
@@ -195,10 +195,17 @@ function ClientServiceRecordsTabContent({
     const dataComponent = useClientServiceRecordsDataComponent();
     const { toast } = useToast();
     const sendLinkMutation = useSendServiceRecordLink();
+    const overview = selectedCaseId && requestedOverview?.record && requestedOverview.record.id !== selectedCaseId
+        ? undefined : requestedOverview;
     const assignments = overview?.assignments ?? [];
     const record = overview?.record ?? null;
-    const cases = householdOverview?.cases ?? overview?.cases ?? [];
     const selectedCase = overview?.cases?.find((item) => item.caseId === record?.id);
+    const caseList = householdOverview?.cases ?? overview?.cases ?? [];
+    const selectedSummary = selectedCase ?? caseList.find((item) => item.caseId === record?.id);
+    const activeCase = selectedSummary && caseSummaryWithSavedHeader(selectedSummary, record);
+    const cases = caseList.map((item) => activeCase?.caseId === item.caseId ? activeCase : item);
+    const babyLabel = activeCaseBabyLabel(activeCase);
+    const loadingBabyLabel = activeCaseBabyLabel(cases.find((item) => item.caseId === selectedCaseId));
     const credentialTarget = overview && serviceRecordResetTarget(overview, selectedCaseId);
     const groupTarget = credentialTarget && "members" in credentialTarget.request ? credentialTarget.request : undefined;
     const matchesCredential = (assignment: ServiceRecordAssignment) => {
@@ -359,7 +366,7 @@ function ClientServiceRecordsTabContent({
     const showEmpty = assignments.length === 0 && !record && !hasRevisionHistoryState && !hasAuthoritativeProjection;
 
     const renderBody = () => {
-        if (isLoading) return <ClientServiceRecordsSkeleton layout={layout} />;
+        if (isLoading) return <ClientServiceRecordsSkeleton layout={layout} babyLabel={loadingBabyLabel} />;
         if (isFatalError) {
             return (
                 <QueryErrorState
@@ -398,12 +405,13 @@ function ClientServiceRecordsTabContent({
                                 clientId={clientId}
                                 isRefreshing={isTextRefreshing}
                                 viewHref={layout === "desktop" && clientId != null
-                                    ? serviceRecordEditorPath(clientId, selectedCaseId)
+                                    ? serviceRecordEditorPath(clientId, babyLabel ? record.id : selectedCaseId)
                                     : null}
                             />
                             {layout === "desktop" && (<ServiceRecordHeaderCard
                                 data-component={`${dataComponent}_overview-grid_header-card`}
                                 header={record.header}
+                                babyLabel={babyLabel}
                                 showStatusBadge={false}
                                 isLoading={isTextRefreshing}
                             />)}
@@ -443,6 +451,7 @@ function ClientServiceRecordsTabContent({
                             {layout === "mobile" && (<ServiceRecordHeaderCard
                                 data-component={`${dataComponent}_overview-grid_header-card`}
                                 header={record.header}
+                                babyLabel={babyLabel}
                                 showStatusBadge={false}
                                 isLoading={isTextRefreshing}
                             />)}
@@ -451,6 +460,7 @@ function ClientServiceRecordsTabContent({
                         <ServiceSessionsCard
                             clientId={clientId}
                             caseId={selectedCaseId}
+                            babyLabel={babyLabel}
                             enablePeriodMismatch={!selectedCase?.retired}
                             periodMismatchActionsLocked={PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES.has(record.status)}
                             startDate={record.startDate}
@@ -570,7 +580,7 @@ function ClientServiceRecordsTabContent({
     );
 }
 
-function ClientServiceRecordsSkeleton({ layout }: { layout: "desktop" | "mobile" }) {
+function ClientServiceRecordsSkeleton({ layout, babyLabel }: { layout: "desktop" | "mobile"; babyLabel?: string | null }) {
     const dataComponent = useClientServiceRecordsDataComponent();
     return (
         <>
@@ -597,15 +607,8 @@ function ClientServiceRecordsSkeleton({ layout }: { layout: "desktop" | "mobile"
                     title="서비스 기본정보"
                     data-component={`${dataComponent}_overview-grid_header-card`}
                 >
-                    {[
-                        "산모 성명",
-                        "산모 생년월일",
-                        "신생아 성명",
-                        "신생아 출생일자",
-                        "분만형태",
-                        "신생아 몸무게",
-                    ].map((label) => (
-                        <ServiceRecordInfoRowSkeleton key={label} label={label} />
+                    {serviceRecordHeaderRows(babyLabel).map(([key, label]) => (
+                        <ServiceRecordInfoRowSkeleton key={key} label={label} />
                     ))}
                 </InfoCard>)}
 
@@ -627,15 +630,8 @@ function ClientServiceRecordsSkeleton({ layout }: { layout: "desktop" | "mobile"
                     title="서비스 기본정보"
                     data-component={`${dataComponent}_overview-grid_header-card`}
                 >
-                    {[
-                        "산모 성명",
-                        "산모 생년월일",
-                        "신생아 성명",
-                        "신생아 출생일자",
-                        "분만형태",
-                        "신생아 몸무게",
-                    ].map((label) => (
-                        <ServiceRecordInfoRowSkeleton key={label} label={label} />
+                    {serviceRecordHeaderRows(babyLabel).map(([key, label]) => (
+                        <ServiceRecordInfoRowSkeleton key={key} label={label} />
                     ))}
                 </InfoCard>)}
             </div>
@@ -704,7 +700,7 @@ function ServiceRecordInfoRowSkeleton({ label }: { label: string }) {
             data-component={dataComponent}
             className="flex items-start gap-[calc(16px*var(--glint-ui-scale,1))] border-b border-v3-border py-[calc(10px*var(--glint-ui-scale,1))] last:border-b-0"
         >
-            <span className="shrink-0 text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted">
+            <span className="min-w-0 [overflow-wrap:anywhere] text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted">
                 {label}
             </span>
             <Skeleton className="ml-auto h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(88px*var(--glint-ui-scale,1))] bg-white/70" />
@@ -1341,6 +1337,7 @@ const PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES = new Set<string>([
 function ServiceSessionsCard({
     clientId,
     caseId,
+    babyLabel,
     enablePeriodMismatch = false,
     periodMismatchActionsLocked = false,
     startDate,
@@ -1358,6 +1355,7 @@ function ServiceSessionsCard({
 }: {
     clientId: number;
     caseId?: string;
+    babyLabel?: string | null;
     enablePeriodMismatch?: boolean;
     periodMismatchActionsLocked?: boolean;
     startDate: string | null;
@@ -1575,6 +1573,7 @@ function ServiceSessionsCard({
                         <SessionRow
                             key={slot.sessionIndex}
                             slot={slot}
+                            babyLabel={babyLabel}
                             periodMismatch={mismatchIndexes.has(slot.sessionIndex)}
                             isRefreshing={isTextRefreshing}
                             defaultOpen={Boolean(slot.record && index === 0)}
@@ -1585,6 +1584,7 @@ function ServiceSessionsCard({
             {outsideSessions.length > 0 ? (
                 <OutOfPeriodSessionsCard
                     sessions={outsideSessions}
+                    babyLabel={babyLabel}
                     plannedSessions={plannedSessions}
                     isRefreshing={isTextRefreshing}
                 />
@@ -1595,10 +1595,12 @@ function ServiceSessionsCard({
 
 function OutOfPeriodSessionsCard({
     sessions,
+    babyLabel,
     isRefreshing,
     plannedSessions,
 }: {
     sessions: ServiceRecordSession[];
+    babyLabel?: string | null;
     isRefreshing: boolean;
     plannedSessions?: ReadonlyArray<ServiceRecordPlannedSession>;
 }) {
@@ -1622,6 +1624,7 @@ function OutOfPeriodSessionsCard({
                         }}
                         isRefreshing={isRefreshing}
                         defaultOpen={index === 0}
+                        babyLabel={babyLabel}
                         outsidePeriod
                     />
                 ))}
@@ -1632,12 +1635,14 @@ function OutOfPeriodSessionsCard({
 
 function SessionRow({
     slot,
+    babyLabel,
     defaultOpen,
     isRefreshing = false,
     outsidePeriod = false,
     periodMismatch = false,
 }: {
     slot: SessionSlot;
+    babyLabel?: string | null;
     defaultOpen: boolean;
     isRefreshing?: boolean;
     outsidePeriod?: boolean;
@@ -1682,7 +1687,7 @@ function SessionRow({
                     </button>
                 </CollapsibleTrigger>
                 <CollapsibleContent>
-                    <EmptySessionRecordDetail />
+                    <EmptySessionRecordDetail babyLabel={babyLabel} />
                 </CollapsibleContent>
             </Collapsible>
         );
@@ -1753,6 +1758,7 @@ function SessionRow({
                 <SessionRecordDetail
                     dataComponent={`${dataComponent}_detail`}
                     record={record}
+                    babyLabel={babyLabel}
                 />
             </CollapsibleContent>
         </Collapsible>
@@ -1777,9 +1783,11 @@ function SessionNumber({ index, state }: { index: number; state: "done" | "draft
 function SessionRecordDetail({
     dataComponent,
     record,
+    babyLabel,
 }: {
     dataComponent: string;
     record: ServiceRecordSession;
+    babyLabel?: string | null;
 }) {
     const answers = getAnswerObject(record.answers);
     const unknownEntries = Object.entries(answers)
@@ -1801,7 +1809,7 @@ function SessionRecordDetail({
                                 section.tone === "finish" && "bg-v3-green",
                             )}
                         />
-                        {section.title}
+                        {section.id === "baby" ? babyLabel ?? section.title : section.title}
                     </div>
                     <div className="grid grid-cols-2 gap-x-[calc(28px*var(--glint-ui-scale,1))] max-sm:grid-cols-1">
                         {section.fields.map((field) => (
@@ -1836,7 +1844,7 @@ function SessionRecordDetail({
     );
 }
 
-function EmptySessionRecordDetail() {
+function EmptySessionRecordDetail({ babyLabel }: { babyLabel?: string | null }) {
     const dataComponent = useClientServiceRecordsDataComponent("sessions", "list", "row", "detail");
     return (
         <div
@@ -1854,7 +1862,7 @@ function EmptySessionRecordDetail() {
                                 section.tone === "finish" && "bg-v3-green",
                             )}
                         />
-                        {section.title}
+                        {section.id === "baby" ? babyLabel ?? section.title : section.title}
                     </div>
                     <div className="grid grid-cols-2 gap-x-[calc(28px*var(--glint-ui-scale,1))] max-sm:grid-cols-1">
                         {section.fields.map((field) => (

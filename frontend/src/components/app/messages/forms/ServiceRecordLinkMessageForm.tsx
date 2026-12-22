@@ -7,7 +7,7 @@ import { ClientAutocomplete } from "@/components/app/clients/ClientAutocomplete"
 import { EmployeeAutocomplete } from "@/components/app/clients/EmployeeAutocomplete";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { serviceRecordCaseLabel } from "@/features/service-records/utils/case-selection";
+import { activeCaseBabyLabel, serviceRecordCaseLabel } from "@/features/service-records/utils/case-selection";
 import { renderServiceRecordLinks } from "@babyjamjam/shared/message/service-record-links";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
 import { eformsignApi } from "@/services/api";
@@ -430,7 +430,7 @@ export const ServiceRecordLinkMessageForm = ({
                 checked={record.chosen.some(({ record }) => record.caseId === item.caseId)}
                 onCheckedChange={(checked) => record.toggleCase(item.caseId, checked === true)}
               />
-              {serviceRecordCaseLabel(item)}{item.rank !== null && item.rank <= 10 ? " 아기" : ""}
+              {serviceRecordCaseLabel(item)}{!activeCaseBabyLabel(item) && item.rank !== null && item.rank <= 10 ? " 아기" : ""}
             </label>
           ))}
         </fieldset>
