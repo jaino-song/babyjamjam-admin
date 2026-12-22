@@ -21,7 +21,7 @@ import {
     type ProblemError,
 } from "@babyjamjam/shared/errors/problem-details";
 import { useCreateClient, useTerminateClient, useUpdateClient } from "@/hooks/useClients";
-import { useOutOfPocketPriceInfos, useVoucherPriceInfos } from "@/hooks/useVoucherData";
+import { useOutOfPocketPriceInfos, useVoucherPriceInfos, useVoucherYears } from "@/hooks/useVoucherData";
 import { EmployeeAutocomplete } from "./EmployeeAutocomplete";
 import { EmployeeFormDialog } from "../employees/EmployeeFormDialog";
 import {
@@ -69,7 +69,8 @@ import {
     type SlotTone,
 } from "@/lib/validations/field-message";
 import { getErrorMessage } from "@/lib/errors/api-error-mapper";
-import { isStrictIsoDate } from "@/lib/contracts/date-input";
+import { isStrictIsoDate, normalizeIsoDate } from "@/lib/contracts/date-input";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import type { KrBusinessDayCalendar } from "@/lib/date/business-days";
 import voucherOptions from "../messages/templates/json/voucher.json";
 
@@ -418,8 +419,13 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     // baseline: that keeps the stored prices, so a price filled in after a touch is compared to them.
     const openingTablePricesRef = useRef<Pick<ClientFormState, "fullPrice" | "grant" | "actualPrice"> | null>(null);
 
-    // Fetch voucher price info based on selected type
-    const { data: voucherPriceInfos, isLoading: isPriceLoading } = useVoucherPriceInfos(formData.type || "");
+    const { data: voucherYears = [] } = useVoucherYears();
+    const voucherYear = resolveVoucherLookupYear({
+        startDate: isCut ? normalizeIsoDate(client?.startDate) : formData.startDate,
+        endDate: isCut ? normalizeIsoDate(client?.endDate) : formData.endDate,
+        availableYears: voucherYears,
+    });
+    const { data: voucherPriceInfos, isLoading: isPriceLoading } = useVoucherPriceInfos(formData.type || "", voucherYear);
     const {
         data: outOfPocketPriceInfos,
         isLoading: isOutOfPocketPriceLoading,

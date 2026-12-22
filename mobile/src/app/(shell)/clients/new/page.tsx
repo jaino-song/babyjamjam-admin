@@ -132,7 +132,7 @@ import {
   type SlotMessage,
   type SlotTone,
 } from "@/lib/validations/field-message";
-import { resolveVoucherLookupYear } from "./voucher-year";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import { calendarYearsForDates, getServiceDateDurationCheck } from "@/components/app/clients/duration-mismatch";
 import { holdServicePeriod, matchesStoredServiceDayCount, slideServicePeriodEnd, type HeldServicePeriod } from "@/components/app/clients/service-period-slide";
 import {
@@ -439,11 +439,11 @@ export default function NewClientPage() {
   // cleared (never left stale), a notice is shown and saving is blocked until it is resolved.
   const [endDateUnsupported, setEndDateUnsupported] = useState(false);
   const { data: voucherYears = [] } = useVoucherYears();
-  const voucherLookupEndDate = isCut ? normalizeIsoDate(editingClient?.endDate) : store.endDate;
-  const resolvedVoucherYear = useMemo(
-    () => (isCut ? null : voucherYear) ?? resolveVoucherLookupYear(voucherLookupEndDate, voucherYears),
-    [isCut, voucherLookupEndDate, voucherYear, voucherYears],
-  );
+  const resolvedVoucherYear = (isCut ? null : voucherYear) ?? resolveVoucherLookupYear({
+    startDate: isCut ? normalizeIsoDate(editingClient?.startDate) : store.startDate,
+    endDate: isCut ? normalizeIsoDate(editingClient?.endDate) : store.endDate,
+    availableYears: voucherYears,
+  });
   const voucherYearOptions = useMemo(
     () => voucherYears.map((year) => ({ value: String(year), label: `${year}년` })),
     [voucherYears],

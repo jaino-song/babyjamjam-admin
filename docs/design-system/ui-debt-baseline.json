@@ -787,27 +787,27 @@
     },
     "mobile/src/app/(shell)/contracts/new/page.tsx": {
       "ui-architecture/no-raw-ui-in-pages": [
-        "1647:13-1653:14|rawUiElement",
-        "1657:13-1663:14|rawUiElement",
-        "1786:23-1803:25|rawUiElement",
-        "1810:23-1826:25|rawUiElement",
-        "1833:23-1848:25|rawUiElement",
-        "1855:23-1862:25|rawUiElement",
-        "1874:25-1883:26|rawUiElement",
-        "1919:23-1928:25|rawUiElement",
-        "1975:27-1984:29|rawUiElement",
-        "2001:27-2006:28|rawUiElement",
-        "2021:27-2027:28|rawUiElement",
-        "2049:25-2056:26|rawUiElement",
-        "2080:25-2088:27|rawUiElement",
-        "2099:25-2107:27|rawUiElement",
-        "2118:25-2126:27|rawUiElement",
-        "2155:23-2171:25|rawUiElement",
-        "2180:23-2200:25|rawUiElement",
-        "2215:23-2231:25|rawUiElement",
-        "2274:15-2280:16|rawUiElement",
-        "2283:15-2291:16|rawUiElement",
-        "2394:13-2400:14|rawUiElement"
+        "1714:13-1720:14|rawUiElement",
+        "1724:13-1730:14|rawUiElement",
+        "1853:23-1870:25|rawUiElement",
+        "1877:23-1893:25|rawUiElement",
+        "1900:23-1915:25|rawUiElement",
+        "1922:23-1929:25|rawUiElement",
+        "1941:25-1950:26|rawUiElement",
+        "1986:23-1995:25|rawUiElement",
+        "2042:27-2051:29|rawUiElement",
+        "2068:27-2073:28|rawUiElement",
+        "2088:27-2094:28|rawUiElement",
+        "2116:25-2123:26|rawUiElement",
+        "2147:25-2155:27|rawUiElement",
+        "2166:25-2174:27|rawUiElement",
+        "2185:25-2193:27|rawUiElement",
+        "2222:23-2238:25|rawUiElement",
+        "2247:23-2267:25|rawUiElement",
+        "2282:23-2298:25|rawUiElement",
+        "2341:15-2347:16|rawUiElement",
+        "2350:15-2358:16|rawUiElement",
+        "2461:13-2467:14|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/contracts/page.tsx": {
@@ -934,15 +934,15 @@
     },
     "mobile/src/app/(shell)/prices/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "415:10-415:28|pageLocalComponent",
-        "454:10-454:28|pageLocalComponent"
+        "416:10-416:28|pageLocalComponent",
+        "455:10-455:28|pageLocalComponent"
       ],
       "ui-architecture/no-page-style-constants": [
-        "31:7-31:30|pageStyleConstant"
+        "32:7-32:30|pageStyleConstant"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "275:25-284:26|rawUiElement",
-        "289:25-296:26|rawUiElement"
+        "276:25-285:26|rawUiElement",
+        "290:25-297:26|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/select-branch/page.tsx": {

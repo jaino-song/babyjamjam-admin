@@ -4,7 +4,7 @@ import { createProblemDetails } from "@babyjamjam/shared";
 
 import { clientsApi } from "@/features/clients/api/clients.api";
 import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
-import { useOutOfPocketPriceInfos, useVoucherPriceInfos } from "@/hooks/useVoucherData";
+import { useOutOfPocketPriceInfos, useVoucherPriceInfos, useVoucherYears } from "@/hooks/useVoucherData";
 import { useLocale } from "@/providers/LocaleProvider";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
 
@@ -23,6 +23,7 @@ jest.mock("@/hooks/useClients", () => ({
 }));
 
 jest.mock("@/hooks/useVoucherData", () => ({
+    useVoucherYears: jest.fn(),
     useOutOfPocketPriceInfos: jest.fn(),
     useVoucherPriceInfos: jest.fn(),
 }));
@@ -118,6 +119,7 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
                 selector({ prefillName: "", clearPrefillName: jest.fn() }),
         );
         (useOutOfPocketPriceInfos as jest.Mock).mockReturnValue({ data: [], isLoading: false, isError: false });
+        (useVoucherYears as jest.Mock).mockReturnValue({ data: [] });
         (useVoucherPriceInfos as jest.Mock).mockReturnValue({ data: [], isLoading: false });
         (useCreateClient as jest.Mock).mockReturnValue({ mutateAsync: createMutateAsync, isPending: false });
         (useUpdateClient as jest.Mock).mockReturnValue({ mutateAsync: updateMutateAsync, isPending: false });
@@ -305,6 +307,27 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             expect(input("endDate")).toBeEnabled();
         });
 
+        it("requests the cut client's stored start year even after the start date is edited", async () => {
+            jest.useFakeTimers({ now: new Date("2027-01-12T12:00:00.000Z"), doNotFake: ["queueMicrotask"] });
+            try {
+                (useVoucherYears as jest.Mock).mockReturnValue({ data: [2027, 2026, 2025] });
+                await renderDialog(storedClient({
+                    voucherClient: true, type: "A통합1형", duration: 14, originalDuration: 15,
+                    startDate: "2026-12-14", endDate: "2027-01-05",
+                }));
+                expect(useVoucherPriceInfos).toHaveBeenLastCalledWith("A통합1형", 2026);
+
+                await act(async () => {
+                    fireEvent.change(input("startDate"), { target: { value: "2027-01-04" } });
+                });
+
+                expect(input("startDate")).toHaveValue("2027-01-04");
+                expect(useVoucherPriceInfos).toHaveBeenLastCalledWith("A통합1형", 2026);
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
         it("shows the disabled cut non-voucher fields even when the price lookup fails", async () => {
             (useOutOfPocketPriceInfos as jest.Mock).mockReturnValue({ isLoading: false, isError: true });
             await renderDialog(storedClient(nonVoucherCut));
@@ -373,6 +396,53 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
                 isLoading: false,
                 isError: false,
             });
+        });
+
+        it("requests year-scoped prices from the service start and omits the displayed prices on an unrelated save", async () => {
+            jest.useFakeTimers({ now: new Date("2027-01-12T12:00:00.000Z"), doNotFake: ["queueMicrotask"] });
+            try {
+                (useVoucherYears as jest.Mock).mockReturnValue({ data: [2027, 2026, 2025] });
+                const prices2026 = { id: 1, type: "A통합1형", duration: "10", fullPrice: "1000000", grant: "600000", actualPrice: "400000" };
+                const prices2027 = { ...prices2026, id: 2, fullPrice: "1100000" };
+                const prices = jest.mocked(useVoucherPriceInfos);
+                prices.mockImplementation((_type, year) => ({
+                    data: year === 2026 ? [prices2026] : [prices2027],
+                    isLoading: false,
+                }) as ReturnType<typeof useVoucherPriceInfos>);
+
+                await renderDialog(storedClient({
+                    voucherClient: true, type: prices2026.type,
+                    startDate: "2026-12-14", endDate: "2027-01-05",
+                    fullPrice: null, grant: null, actualPrice: null,
+                }));
+                await waitFor(() => expect(input("fullPrice")).toHaveValue("1,000,000"));
+                expect(input("grant")).toHaveValue("600,000");
+                expect(input("actualPrice")).toHaveValue("400,000");
+                expect(prices).toHaveBeenLastCalledWith(prices2026.type, 2026);
+                expect(prices.mock.calls.every(([, year]) => Number.isInteger(year))).toBe(true);
+
+                fireEvent.change(input("address"), { target: { value: "인천시 연수구" } });
+                save();
+                await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+                expect(calledDto()).toEqual({ address: "인천시 연수구" });
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
+        it("requests the current year when the valid start year is absent from the price table", async () => {
+            jest.useFakeTimers({ now: new Date("2027-01-12T12:00:00.000Z"), doNotFake: ["queueMicrotask"] });
+            try {
+                (useVoucherYears as jest.Mock).mockReturnValue({ data: [2028, 2027, 2026] });
+                await renderDialog(storedClient({
+                    voucherClient: true, type: "A통합1형",
+                    startDate: "2025-12-29", endDate: "2026-01-09",
+                }));
+
+                expect(useVoucherPriceInfos).toHaveBeenLastCalledWith("A통합1형", 2027);
+            } finally {
+                jest.useRealTimers();
+            }
         });
 
         it("does not send the prices the form filled in from the price table on open", async () => {
