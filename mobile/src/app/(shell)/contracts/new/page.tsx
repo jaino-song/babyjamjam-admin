@@ -304,7 +304,7 @@ export default function ContractCreationPage() {
   // The (startDate, duration) a picked client's stored end date was filled with; no recalculation while they stay the same.
   // A client prefilled from another screen arrives with its stored end date, which is kept too.
   const keptEndDateInputsRef = useRef<{ startDate: string; voucherDuration: string } | null>(
-    clientId !== null && endDate && startDate && voucherDuration ? { startDate, voucherDuration } : null,
+    clientId !== null && endDate && startDate ? { startDate, voucherDuration } : null,
   );
 
   const pickedVoucherYearRef = useRef(false);
@@ -626,18 +626,6 @@ export default function ContractCreationPage() {
     voucherDuration,
   ]);
 
-  useEffect(() => {
-    if (!voucherType || voucherDuration || !voucherPriceInfos || voucherPriceInfos.length !== 1) return;
-    const onlyDuration = String(voucherPriceInfos[0]?.duration ?? "");
-    if (!onlyDuration) return;
-    // Filling the only option is automatic, so it preserves a stored end date.
-    const kept = keptEndDateInputsRef.current;
-    if (kept?.startDate === startDate && kept.voucherDuration === voucherDuration) {
-      kept.voucherDuration = onlyDuration;
-    }
-    setVoucherDuration(onlyDuration);
-  }, [setVoucherDuration, startDate, voucherDuration, voucherPriceInfos, voucherType]);
-
   // Keep the form year in sync with the date-based lookup or the staff's pick.
   useEffect(() => {
     if (voucherYear !== resolvedVoucherYear) {
@@ -673,6 +661,17 @@ export default function ContractCreationPage() {
     setGrant,
     setActualPrice,
   ]);
+
+  // The form store outlives this page, while the ownership of table prices does not.
+  useEffect(() => {
+    const autoFilledFields = autoFilledPriceFieldsRef.current;
+    return () => {
+      if (autoFilledFields.has("fullPrice")) setFullPrice("");
+      if (autoFilledFields.has("grant")) setGrant("");
+      if (autoFilledFields.has("actualPrice")) setActualPrice("");
+      autoFilledFields.clear();
+    };
+  }, [setFullPrice, setGrant, setActualPrice]);
 
   // Business-day end date auto-calc from startDate + duration, on the branch
   // calendar. It runs on start/duration changes and selections without a stored
@@ -724,6 +723,18 @@ export default function ContractCreationPage() {
       setEndDateUnsupported(true);
     }
   }, [calendarReady, clientSelectionCount, startDate, voucherDuration, setEndDate]);
+
+  useEffect(() => {
+    if (!voucherType || voucherDuration || !voucherPriceInfos || voucherPriceInfos.length !== 1) return;
+    const onlyDuration = String(voucherPriceInfos[0]?.duration ?? "");
+    if (!onlyDuration) return;
+    // Let the end-date effect see the current inputs before advancing the kept duration.
+    const kept = keptEndDateInputsRef.current;
+    if (kept?.startDate === startDate && kept.voucherDuration === voucherDuration) {
+      kept.voucherDuration = onlyDuration;
+    }
+    setVoucherDuration(onlyDuration);
+  }, [setVoucherDuration, startDate, voucherDuration, voucherPriceInfos, voucherType]);
 
   const showErrorToast = (message: string) => {
     // Locally authored validation copy renders verbatim — the legacy

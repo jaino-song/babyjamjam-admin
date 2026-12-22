@@ -773,11 +773,11 @@
         "197:10-197:15|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "2099:13-2105:14|rawUiElement",
-        "2111:13-2117:14|rawUiElement",
-        "2615:25-2627:26|rawUiElement",
-        "2729:15-2734:16|rawUiElement",
-        "2737:15-2744:16|rawUiElement"
+        "2136:13-2142:14|rawUiElement",
+        "2148:13-2154:14|rawUiElement",
+        "2652:25-2664:26|rawUiElement",
+        "2766:15-2771:16|rawUiElement",
+        "2774:15-2781:16|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/consultations/page.tsx": {
@@ -787,27 +787,27 @@
     },
     "mobile/src/app/(shell)/contracts/new/page.tsx": {
       "ui-architecture/no-raw-ui-in-pages": [
-        "1714:13-1720:14|rawUiElement",
-        "1724:13-1730:14|rawUiElement",
-        "1853:23-1870:25|rawUiElement",
-        "1877:23-1893:25|rawUiElement",
-        "1900:23-1915:25|rawUiElement",
-        "1922:23-1929:25|rawUiElement",
-        "1941:25-1950:26|rawUiElement",
-        "1986:23-1995:25|rawUiElement",
-        "2042:27-2051:29|rawUiElement",
-        "2068:27-2073:28|rawUiElement",
-        "2088:27-2094:28|rawUiElement",
-        "2116:25-2123:26|rawUiElement",
-        "2147:25-2155:27|rawUiElement",
-        "2166:25-2174:27|rawUiElement",
-        "2185:25-2193:27|rawUiElement",
-        "2222:23-2238:25|rawUiElement",
-        "2247:23-2267:25|rawUiElement",
-        "2282:23-2298:25|rawUiElement",
-        "2341:15-2347:16|rawUiElement",
-        "2350:15-2358:16|rawUiElement",
-        "2461:13-2467:14|rawUiElement"
+        "1725:13-1731:14|rawUiElement",
+        "1735:13-1741:14|rawUiElement",
+        "1864:23-1881:25|rawUiElement",
+        "1888:23-1904:25|rawUiElement",
+        "1911:23-1926:25|rawUiElement",
+        "1933:23-1940:25|rawUiElement",
+        "1952:25-1961:26|rawUiElement",
+        "1997:23-2006:25|rawUiElement",
+        "2053:27-2062:29|rawUiElement",
+        "2079:27-2084:28|rawUiElement",
+        "2099:27-2105:28|rawUiElement",
+        "2127:25-2134:26|rawUiElement",
+        "2158:25-2166:27|rawUiElement",
+        "2177:25-2185:27|rawUiElement",
+        "2196:25-2204:27|rawUiElement",
+        "2233:23-2249:25|rawUiElement",
+        "2258:23-2278:25|rawUiElement",
+        "2293:23-2309:25|rawUiElement",
+        "2352:15-2358:16|rawUiElement",
+        "2361:15-2369:16|rawUiElement",
+        "2472:13-2478:14|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/contracts/page.tsx": {

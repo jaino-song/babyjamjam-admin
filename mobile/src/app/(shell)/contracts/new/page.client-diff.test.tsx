@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import type { ChangeEvent } from "react";
 
 import { createProblemDetails } from "@babyjamjam/shared";
@@ -440,6 +441,81 @@ describe("mobile contract form - voucher lookup year", () => {
     selectStoredClient();
 
     expect(useFormStore.getState()).toMatchObject({ fullPrice: "90000", grant: "60000", actualPrice: "30000" });
+  });
+
+  it("clears table prices on unmount and reprices the resumed contract only when the new rows arrive", async () => {
+    const { default: ContractCreationPage } = await import("./page");
+    const view = render(<ContractCreationPage />);
+    selectStoredClient();
+    next();
+    next();
+    next();
+    expect(useFormStore.getState().fullPrice).toBe("100000");
+    mockUseVoucherPriceInfos.mockReturnValue({ isLoading: true, isPending: true });
+    fireEvent.change(reviewStartDate(), { target: { value: "2027-01-04" } });
+    expect(screen.getByRole("button", { name: "계약서 생성" })).toBeDisabled();
+    view.unmount();
+
+    mockUseVoucherPriceInfos.mockReturnValue({ isError: true });
+    const resumed = render(<ContractCreationPage />);
+    expect(useFormStore.getState()).toMatchObject({ fullPrice: "", grant: "", actualPrice: "" });
+    // The wizard reopens at step one and refuses to advance past the empty prices.
+    next();
+    next();
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+
+    mockUseVoucherPriceInfos.mockReturnValue({ data: prices2027 });
+    resumed.rerender(<ContractCreationPage />);
+    expect(useFormStore.getState()).toMatchObject({
+      fullPrice: "110000", grant: "55000", actualPrice: "55000",
+    });
+    next();
+    mockUseVoucherPriceInfos.mockReturnValue({ isError: true });
+    resumed.rerender(<ContractCreationPage />);
+    submit();
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+  });
+
+  it("refills an already-selected contract in StrictMode and clears its table prices on unmount", async () => {
+    useFormStore.setState({ voucherType: "A가1형", voucherDuration: "5", startDate: "2026-12-28" });
+    const { default: ContractCreationPage } = await import("./page");
+    const view = render(<StrictMode><ContractCreationPage /></StrictMode>);
+    expect(useFormStore.getState()).toMatchObject({ fullPrice: "100000", grant: "50000", actualPrice: "50000" });
+    view.unmount();
+    expect(useFormStore.getState()).toMatchObject({ fullPrice: "", grant: "", actualPrice: "" });
+  });
+
+  it.each(["stored", "hand-edited", "prefilled"])("keeps %s contract prices through unmount and remount", async (origin) => {
+    const amounts = { fullPrice: "90000", grant: "60000", actualPrice: "30000" };
+    const { default: ContractCreationPage } = await import("./page");
+    if (origin === "prefilled") {
+      useFormStore.getState().prefillFromContract({ voucherType: "A가1형", voucherDuration: "5", ...amounts });
+    }
+    mockUseVoucherPriceInfos.mockReturnValue(origin === "hand-edited"
+      ? { data: [{ duration: 5, ...amounts, fullPrice: "100000" }] }
+      : { isError: true });
+    const view = render(<ContractCreationPage />);
+    if (origin === "stored") {
+      mockClients = [makeClient(amounts)];
+      selectStoredClient();
+    }
+    if (origin === "hand-edited") {
+      selectStoredClient();
+      next();
+      next();
+      fireEvent.change(input("price-card_full-price-input"), { target: { value: amounts.fullPrice } });
+      mockUseVoucherPriceInfos.mockReturnValue({ isError: true });
+    }
+    expect(useFormStore.getState()).toMatchObject(amounts);
+    view.unmount();
+    expect(useFormStore.getState()).toMatchObject(amounts);
+    render(<ContractCreationPage />);
+    expect(useFormStore.getState()).toMatchObject(amounts);
   });
 
   it("keeps prefilled amounts when a start date edit changes the table year", async () => {
@@ -985,6 +1061,19 @@ describe("mobile contract form - entering with a prefilled store (client detail)
     });
   }
 
+  it("keeps the prefilled client's stored end date when a cached row fills in the missing duration", async () => {
+    mockUseVoucherYears.mockReturnValue({ data: [2027, 2026] });
+    const client = makeClient({ startDate: "2027-01-04", endDate: "2027-01-11", duration: null });
+    mockClients = [client];
+    prefillLikeClientDetail(client);
+    expect(useFormStore.getState().voucherDuration).toBe("");
+
+    await renderOnStep(3, { pickClient: false });
+
+    expect(useFormStore.getState()).toMatchObject({ voucherDuration: "5", endDate: "2027-01-11" });
+    expect(input("period-card_end-date-input")).toHaveValue("2027-01-11");
+  });
+
   it("shows no hint until a value really differs, even though the prefill reformatted the dates", async () => {
     // 저장값은 타임스탬프 형식이고, 프리필은 날짜만 남겨요. 계약서 유형은 저장된 값이 그대로 선택돼요.
     mockClients = [makeClient({ startDate: `${STORED_START}T00:00:00.000Z`, endDate: `${STORED_END}T00:00:00.000Z` })];
@@ -1484,6 +1573,17 @@ describe("mobile contract form - a picked client keeps its stored end date", () 
     mockUseVoucherPriceInfos.mockReturnValue({ data: mockPriceInfos });
     view.rerender(<ContractCreationPage />);
     expect(useFormStore.getState()).toMatchObject({ voucherDuration: "5", endDate: KEEP_END });
+  });
+
+  it("keeps a stored end date when a cached row fills the duration, then recalculates on a staff edit", async () => {
+    mockUseVoucherYears.mockReturnValue({ data: [2027, 2026] });
+    mockClients = [keepClient({ startDate: "2027-01-04", endDate: "2027-01-11", duration: null })];
+    await renderOnStep(3);
+
+    expect(useFormStore.getState()).toMatchObject({ voucherDuration: "5", endDate: "2027-01-11" });
+    expect(endDateInput()).toHaveValue("2027-01-11");
+    fireEvent.change(startDateInput(), { target: { value: "2027-01-06" } });
+    expect(endDateInput()).toHaveValue("2027-01-12");
   });
 
   it("shows the next client's stored end date after switching to another client", async () => {
