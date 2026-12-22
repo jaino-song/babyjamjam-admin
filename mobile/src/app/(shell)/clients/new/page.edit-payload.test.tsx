@@ -21,6 +21,7 @@ let mockOutOfPocketPrices: Array<{ id: number; duration: number; fullPrice: stri
 let mockOutOfPocketPriceError = false;
 let mockVoucherYears: number[] = [];
 let mockVoucherPricesByYear: Record<number, VoucherPriceInfo[]> = {};
+const mockVoucherPriceRequest = jest.fn();
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
 
@@ -62,9 +63,10 @@ jest.mock("@/hooks/useEmployees", () => ({
 jest.mock("@/hooks/useVoucherData", () => ({
   useAllVoucherPrices: () => ({ data: mockEmptyPrices, isLoading: false, isFetching: false }),
   useOutOfPocketPriceInfos: () => ({ data: mockOutOfPocketPrices, isLoading: false, isError: mockOutOfPocketPriceError }),
-  useVoucherPriceInfos: (_type: string, year: number) => ({
-    data: mockVoucherPricesByYear[year] ?? mockEmptyPrices, isLoading: false, isError: false,
-  }),
+  useVoucherPriceInfos: (type: string, year: number) => {
+    mockVoucherPriceRequest(type, year);
+    return { data: mockVoucherPricesByYear[year] ?? mockEmptyPrices, isLoading: false, isError: false };
+  },
   useVoucherYears: () => ({ data: mockVoucherYears }),
 }));
 
@@ -153,6 +155,7 @@ beforeEach(() => {
   mockOutOfPocketPriceError = false;
   mockVoucherYears = [];
   mockVoucherPricesByYear = {};
+  mockVoucherPriceRequest.mockClear();
 });
 
 describe("mobile client wizard edit saves do not write back a stale snapshot", () => {
@@ -302,6 +305,25 @@ describe("mobile client wizard edit saves do not write back a stale snapshot", (
 
     beforeEach(() => {
       mockOutOfPocketPrices = [{ id: 1, duration: 10, fullPrice: "1,000,000" }];
+    });
+
+    it("requests the start year across New Year and honors the year staff pick", async () => {
+      jest.useFakeTimers({ now: new Date("2027-01-12T12:00:00.000Z") });
+      try {
+        mockVoucherYears = [2027, 2026, 2025];
+        const type = "A통합1형";
+        await openEdit(makeClient({
+          voucherClient: true, type, startDate: "2026-12-14", endDate: "2027-01-05",
+        }));
+        goToStep(1);
+        expect(mockVoucherPriceRequest).toHaveBeenLastCalledWith(type, 2026);
+        expect(field("voucherYear")).toHaveDisplayValue("2026년");
+
+        fireEvent.change(field("voucherYear"), { target: { value: "2027" } });
+        expect(mockVoucherPriceRequest).toHaveBeenLastCalledWith(type, 2027);
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it("does not send the prices the form filled in from the price table on open", async () => {
@@ -558,12 +580,13 @@ describe("mobile client wizard session cuts", () => {
     expect(screen.queryByText(help)).not.toBeInTheDocument();
   });
 
-  it("keeps the voucher year and its table pinned to the stored end date", async () => {
-    // An unnormalized end date falls back to the current year.
+  it("keeps the voucher year and its table pinned to the stored start date", async () => {
     jest.useFakeTimers({ now: new Date("2027-01-01T12:00:00.000Z") });
     try {
       setVoucherTables();
-      await openEdit(makeClient(cutVoucher));
+      await openEdit(makeClient({
+        ...cutVoucher, startDate: "2026-12-14T00:00:00.000Z", endDate: "2027-01-05T00:00:00.000Z",
+      }));
       goToStep(1);
 
       expect(field("voucherYear")).toHaveDisplayValue("2026년");
@@ -572,6 +595,7 @@ describe("mobile client wizard session cuts", () => {
       goToStep(2);
       expect(field("startDate")).toBeEnabled();
       expect(field("endDate")).toBeEnabled();
+      fireEvent.change(field("startDate"), { target: { value: "2027-01-04" } });
       moveEndDate("2027-01-08");
       expect(field("endDate")).toHaveValue("2027-01-08");
       goToStep(1);

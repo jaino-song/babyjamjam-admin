@@ -1,11 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import {
-  Calculator,
-  ChevronRight,
-  Upload,
-} from "lucide-react";
+import { Calculator, ChevronRight, Upload } from "lucide-react";
 
 import {
   ListCard,
@@ -19,13 +15,17 @@ import {
   MobileDetailSheet,
 } from "@/components/app/mobile-redesign/detail-sheet";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
-import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 import { VoucherPriceUploadForm } from "@/components/app/settings/VoucherPriceUploadForm";
+
+import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 import {
   useAllVoucherPrices,
   useVoucherYears,
   VOUCHER_TYPES,
 } from "@/hooks/useVoucherData";
+
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
+
 import "@/components/app/mobile-redesign/redesign.css";
 
 const PRICES_ROUTE_BODY_CLASS = "mobile-prices-route";
@@ -92,7 +92,7 @@ export default function PricesPage() {
   } = useVoucherYears();
   const years = useMemo(() => yearsData ?? [], [yearsData]);
   const sortedYears = useMemo(() => [...years].sort((a, b) => a - b), [years]);
-  const fallbackYear = sortedYears[sortedYears.length - 1];
+  const fallbackYear = years.length > 0 ? resolveVoucherLookupYear({ availableYears: years }) : undefined;
   const [yearFilter, setYearFilter] = useState<number | undefined>(undefined);
   const activeYear = yearFilter ?? fallbackYear;
 

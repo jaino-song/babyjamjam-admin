@@ -11,7 +11,8 @@ import {
   getKoreanHolidays,
   KR_BUILTIN_CALENDAR,
 } from "@/lib/date/business-days";
-import { useFormStore } from "@/stores/form-store";
+let useFormStore: typeof import("@/stores/form-store").useFormStore;
+const JANUARY_2027 = new Date("2027-01-12T12:00:00.000Z");
 
 const mockPush = jest.fn();
 const mockStartNavigation = jest.fn();
@@ -29,6 +30,8 @@ const mockAreaTemplates = [
   { areaId: "Seogu", templateName: "서구 계약서" },
 ];
 const mockVoucherYears = [2026];
+const mockUseVoucherYears = jest.fn();
+const mockUseVoucherPriceInfos = jest.fn();
 const mockNoVoucherPrices: unknown[] = [];
 
 const STORED_START = "2026-09-10";
@@ -71,8 +74,8 @@ jest.mock("@tanstack/react-query", () => ({
 }));
 
 jest.mock("@/hooks", () => ({
-  useVoucherYears: () => ({ data: mockVoucherYears }),
-  useVoucherPriceInfos: () => ({ data: mockPriceInfos }),
+  useVoucherYears: () => mockUseVoucherYears(),
+  useVoucherPriceInfos: (type: string, year: number) => mockUseVoucherPriceInfos(type, year),
   useAreaTemplates: () => ({ data: mockAreaTemplates }),
   useAllVoucherPrices: () => ({ data: mockNoVoucherPrices }),
 }));
@@ -267,8 +270,19 @@ function getUpdateDto(): Record<string, unknown> {
   return call.dto;
 }
 
+beforeAll(async () => {
+  jest.useFakeTimers({ now: JANUARY_2027 });
+  try {
+    ({ useFormStore } = await import("@/stores/form-store"));
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 beforeEach(() => {
   jest.clearAllMocks();
+  mockUseVoucherYears.mockReset().mockReturnValue({ data: mockVoucherYears });
+  mockUseVoucherPriceInfos.mockReset().mockReturnValue({ data: mockPriceInfos });
   installEventSourceStub();
   mockClients = [makeClient()];
   useFormStore.getState().resetAll();
@@ -279,6 +293,168 @@ beforeEach(() => {
   mockInvalidateQueries.mockReset();
   mockInvalidateQueries.mockResolvedValue(undefined);
   mockDispatchHeadless.mockResolvedValue({ ok: true, documentId: "doc-1", durationMs: 1 });
+});
+
+describe("mobile contract form - voucher lookup year", () => {
+  const prices2027 = [{ duration: 5, fullPrice: "110000", grant: "55000", actualPrice: "55000" }];
+  const yearSelect = () => input("selection-card_year-select");
+  const reviewStartDate = () => input("period-card_start-date-input");
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: JANUARY_2027 });
+    mockUseVoucherYears.mockReturnValue({ data: [2027, 2026, 2025] });
+    mockUseVoucherPriceInfos.mockImplementation((_type: string, year: number) => ({
+      data: year === 2026 ? mockPriceInfos : prices2027,
+    }));
+    mockClients = [makeClient({
+      startDate: "2026-12-14",
+      endDate: "2027-01-05",
+      fullPrice: null,
+      grant: null,
+      actualPrice: null,
+    })];
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("requests and fills 2026 prices after selecting a client who started 2026-12-14", async () => {
+    await renderPage();
+    expect(useFormStore.getState().voucherYear).toBe(2027);
+    mockUseVoucherPriceInfos.mockClear();
+
+    selectStoredClient();
+
+    expect(mockUseVoucherPriceInfos).toHaveBeenLastCalledWith("A가1형", 2026);
+    expect(useFormStore.getState()).toMatchObject({
+      voucherYear: 2026, fullPrice: "100000", grant: "50000", actualPrice: "50000",
+    });
+  });
+
+  it("keeps a picked year after a start date edit and resolves again when staff clear the choice", async () => {
+    await renderPage();
+    selectStoredClient();
+    next();
+    next();
+
+    fireEvent.change(yearSelect(), { target: { value: "2025" } });
+    next();
+    fireEvent.change(reviewStartDate(), { target: { value: "2027-01-04" } });
+    expect(mockUseVoucherPriceInfos).toHaveBeenLastCalledWith("A가1형", 2025);
+
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    fireEvent.change(yearSelect(), { target: { value: "" } });
+    expect(yearSelect()).toHaveValue("2027");
+    expect(mockUseVoucherPriceInfos).toHaveBeenLastCalledWith("A가1형", 2027);
+  });
+
+  it.each([false, true])("resolves a January start after a December start (manually edited: %s)", async (manuallyEdited) => {
+    mockClients = [makeClient({ startDate: "2026-12-28", endDate: "2027-01-05" })];
+    await renderPage();
+    selectStoredClient();
+    next();
+    next();
+    if (manuallyEdited) {
+      fireEvent.change(input("price-card_full-price-input"), { target: { value: "120000" } });
+    }
+    next();
+
+    fireEvent.change(reviewStartDate(), { target: { value: "2027-01-04" } });
+    expect(mockUseVoucherPriceInfos).toHaveBeenLastCalledWith("A가1형", 2027);
+    expect(useFormStore.getState()).toMatchObject(manuallyEdited
+      ? { fullPrice: "120000", grant: "50000", actualPrice: "50000" }
+      : { fullPrice: "110000", grant: "55000", actualPrice: "55000" });
+  });
+
+  it("resolves January prices with no client and a stale 2026 store year on mount", async () => {
+    useFormStore.setState({ voucherYear: 2026, voucherType: "A가1형", voucherDuration: "5" });
+    await renderPage();
+    expect(useFormStore.getState().clientId).toBeNull();
+    mockUseVoucherPriceInfos.mockClear();
+
+    fireEvent.change(input("card_start-date-input"), { target: { value: "2027-01-04" } });
+
+    expect(mockUseVoucherPriceInfos).toHaveBeenLastCalledWith("A가1형", 2027);
+    expect(useFormStore.getState().voucherYear).toBe(2027);
+  });
+
+  it.each([
+    ["picking a different client", () => {
+      mockClients = [makeClient({ id: 8, startDate: "2027-01-04", endDate: "2027-01-08" })];
+      selectStoredClient();
+    }, 2027],
+    ["clearing the client", () => fireEvent.click(screen.getByRole("button", { name: "고객 선택 해제" })), 2027],
+    ["typing a different name", () => {
+      const nameInput = document.getElementById("contract-create-client-name") as HTMLInputElement;
+      fireEvent.change(nameInput, { target: { value: "다른 고객" } });
+    }, 2026],
+    ["switching to manual entry", () => fireEvent.click(screen.getByRole("button", { name: "직접 입력" })), 2026],
+  ])("resolves the year again after %s", async (_caseName, changeClient, expected) => {
+    await renderPage();
+    selectStoredClient();
+    next();
+    next();
+    fireEvent.change(yearSelect(), { target: { value: "2025" } });
+    const previousButton = screen.getByRole("button", { name: "이전" });
+    fireEvent.click(previousButton);
+    fireEvent.click(previousButton);
+
+    changeClient();
+
+    expect(useFormStore.getState().voucherYear).toBe(expected);
+  });
+
+  it.each([
+    ["fail", { isError: true }],
+    ["have no matching duration", { data: [{ ...prices2027[0], duration: 10 }] }],
+  ])("blocks submission while new prices load and clears table amounts when they %s", async (_caseName, result) => {
+    const { default: ContractCreationPage } = await import("./page");
+    const view = render(<ContractCreationPage />);
+    selectStoredClient();
+    next();
+    next();
+    next();
+
+    const submitButton = screen.getByRole("button", { name: "계약서 생성" });
+    expect(submitButton).toBeEnabled();
+    expect(useFormStore.getState().fullPrice).toBe("100000");
+
+    mockUseVoucherPriceInfos.mockReturnValue({ isLoading: true, isPending: true });
+    fireEvent.change(reviewStartDate(), { target: { value: "2027-01-04" } });
+    expect(mockUseVoucherPriceInfos).toHaveBeenLastCalledWith("A가1형", 2027);
+    expect(submitButton).toBeDisabled();
+    submit();
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+    expect(useFormStore.getState().fullPrice).toBe("100000");
+
+    mockUseVoucherPriceInfos.mockReturnValue(result);
+    view.rerender(<ContractCreationPage />);
+    expect(useFormStore.getState()).toMatchObject({ fullPrice: "", grant: "", actualPrice: "" });
+  });
+
+  it("keeps the selected client's stored amounts when its price lookup fails", async () => {
+    mockUseVoucherPriceInfos.mockReturnValue({ isError: true });
+    mockClients = [makeClient({ fullPrice: "90000", grant: "60000", actualPrice: "30000" })];
+    await renderPage();
+    selectStoredClient();
+
+    expect(useFormStore.getState()).toMatchObject({ fullPrice: "90000", grant: "60000", actualPrice: "30000" });
+  });
+
+  it("keeps prefilled amounts when a start date edit changes the table year", async () => {
+    useFormStore.getState().prefillFromContract({
+      startDate: "261228", endDate: "270105", voucherType: "A가1형", voucherDuration: "5",
+      fullPrice: "90000", grant: "60000", actualPrice: "30000",
+    });
+    await renderPage();
+    expect(mockUseVoucherPriceInfos).toHaveBeenLastCalledWith("A가1형", 2026);
+
+    fireEvent.change(input("card_start-date-input"), { target: { value: "2027-01-04" } });
+
+    expect(mockUseVoucherPriceInfos).toHaveBeenLastCalledWith("A가1형", 2027);
+    expect(useFormStore.getState()).toMatchObject({ fullPrice: "90000", grant: "60000", actualPrice: "30000" });
+  });
 });
 
 describe("mobile contract form - registered-value hints and stored placeholders", () => {
