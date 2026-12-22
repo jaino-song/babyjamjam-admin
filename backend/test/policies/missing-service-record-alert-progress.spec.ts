@@ -62,16 +62,16 @@ describe("missing service record consecutive progress", () => {
     });
 
     it("returns the exact case alert fields, deduplicates by case, and preserves order", () => {
-        const first = { ...missingRecordCandidate(20, "나산모"), rank: 1, babyCount: 2 };
+        const first = { ...missingRecordCandidate(20, "나산모"), rank: 1, babyCount: 2, babyName: "이전 이름" };
         const invalid = missingRecordCandidate(30);
         invalid.source.client.branchId = "other-branch";
         const singleton = { ...missingRecordCandidate(10), legacyName: "기존 아기" };
-        const sibling = { ...missingRecordCandidate(20, "변경산모", 2), rank: 2, babyCount: 2 };
+        const sibling = { ...missingRecordCandidate(20, "변경산모", 2), rank: 2, babyCount: 2, babyName: "이애기" };
         sibling.source.caseId = "case-20-sibling";
         sibling.source.assignments = sibling.source.assignments.map((assignment) => ({
             ...assignment, serviceRecordCaseId: sibling.source.caseId,
         }));
-        const replacement = { ...missingRecordCandidate(20, "변경산모", 3), rank: 1, babyCount: 2 };
+        const replacement = { ...missingRecordCandidate(20, "변경산모", 3), rank: 1, babyCount: 2, babyName: "이아기" };
         const candidates = [first, invalid, singleton, sibling, replacement];
         const now = new Date("2026-09-10T18:00:00+09:00");
         const rows = findMissingServiceRecordAlertsWithProgress(candidates, MISSING_RECORD_BRANCH_ID, KR_BUILTIN_CALENDAR, now);
@@ -89,10 +89,11 @@ describe("missing service record consecutive progress", () => {
             caseId: "case-20-sibling", rank: 2, babyCount: 2, legacyName: null,
         };
         expect(alerts).toEqual([firstAlert, singletonAlert, siblingAlert]);
+        for (const alert of alerts) expect(alert).not.toHaveProperty("babyName");
         expect(rows).toEqual([
-            { ...firstAlert, unwrittenThroughSessionIndex: 3 },
+            { ...firstAlert, unwrittenThroughSessionIndex: 3, babyName: "이아기" },
             { ...singletonAlert, unwrittenThroughSessionIndex: 4 },
-            { ...siblingAlert, unwrittenThroughSessionIndex: 2 },
+            { ...siblingAlert, unwrittenThroughSessionIndex: 2, babyName: "이애기" },
         ]);
     });
 });

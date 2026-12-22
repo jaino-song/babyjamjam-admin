@@ -54,6 +54,45 @@ describe("branch-scoped service record alert sources", () => {
         }
     });
 
+    it.each(["CONFIRMED", "UNCONFIRMED", null])("projects same-case names only with %s confirmation", async (fetalConfirmation) => {
+        db.client.findMany.mockResolvedValue([{ ...client, fetalConfirmation }]);
+        db.client_baby.findMany.mockResolvedValue([
+            { id: "baby-first", clientId: client.id },
+            { id: "baby-second", clientId: client.id },
+        ]);
+        db.service_record_case.findMany.mockResolvedValue([
+            { ...record, babyId: "baby-second", babyName: " 이애기 " },
+            { ...record, id: "case-2", babyId: "baby-first", babyName: "이아기" },
+            { ...record, id: "retired-case", babyId: "baby-retired", babyName: "보관 이름" },
+        ]);
+        db.service_record_assignment.findMany.mockResolvedValue([
+            schedule.serviceRecordAssignment,
+            { ...schedule.serviceRecordAssignment, id: "assignment-2", serviceRecordCaseId: "case-2" },
+            { ...schedule.serviceRecordAssignment, id: "retired-assignment", serviceRecordCaseId: "retired-case" },
+        ]);
+
+        const rows = await repository.findServiceRecordAlertCandidates(branchId);
+        expect(rows.map(({ source, rank, babyCount }) => [source.caseId, rank, babyCount])).toEqual([
+            ["case-1", 2, 2],
+            ["case-2", 1, 2],
+            ["retired-case", null, 2],
+        ]);
+        if (fetalConfirmation === "CONFIRMED") {
+            expect(rows[0]).toHaveProperty("babyName", "이애기");
+            expect(rows[1]).toHaveProperty("babyName", "이아기");
+        } else {
+            expect(rows[0]).not.toHaveProperty("babyName");
+            expect(rows[1]).not.toHaveProperty("babyName");
+        }
+        expect(rows[2]).not.toHaveProperty("babyName");
+        expect(db.client.findMany.mock.calls[0]![0].select.fetalConfirmation).toBe(true);
+        for (const { source } of rows) {
+            expect(source).not.toHaveProperty("babyName");
+            expect(source.client).not.toHaveProperty("fetalConfirmation");
+            expect(source.client).not.toHaveProperty("babyName");
+        }
+    });
+
     it("excludes absent cases and foreign assignment provenance", async () => {
         db.service_record_case.findMany.mockResolvedValue([]);
         expect(await repository.findServiceRecordAlertCandidates(branchId)).toEqual([]);

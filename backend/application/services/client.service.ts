@@ -3909,6 +3909,7 @@ export class ClientService {
             caseId: string;
             rank: number | null;
             babyCount: number | null;
+            babyName?: string | null;
             legacyName: string | null;
             primaryEmployeeName: string;
             unwrittenThroughSessionIndex: number;
@@ -3921,8 +3922,9 @@ export class ClientService {
             this.holidayCalendar.forBranch(branchId),
         ]);
         const items = findMissingServiceRecordAlertsWithProgress(candidates, branchId, calendar, new Date())
-            .map(({ clientId, caseId, clientName, rank, babyCount, legacyName, primaryEmployeeName, unwrittenThroughSessionIndex }) => ({
+            .map(({ clientId, caseId, clientName, rank, babyCount, babyName, legacyName, primaryEmployeeName, unwrittenThroughSessionIndex }) => ({
                 clientId, caseId, clientName, rank, babyCount, legacyName, primaryEmployeeName, unwrittenThroughSessionIndex,
+                ...(babyName ? { babyName } : {}),
             }))
             .sort((left, right) => right.unwrittenThroughSessionIndex - left.unwrittenThroughSessionIndex
                 || left.clientName.localeCompare(right.clientName, "ko")
