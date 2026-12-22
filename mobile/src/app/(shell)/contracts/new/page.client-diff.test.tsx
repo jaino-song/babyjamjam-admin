@@ -1061,6 +1061,19 @@ describe("mobile contract form - entering with a prefilled store (client detail)
     });
   }
 
+  it("keeps the prefilled client's stored end date when a cached row fills in the missing duration", async () => {
+    mockUseVoucherYears.mockReturnValue({ data: [2027, 2026] });
+    const client = makeClient({ startDate: "2027-01-04", endDate: "2027-01-11", duration: null });
+    mockClients = [client];
+    prefillLikeClientDetail(client);
+    expect(useFormStore.getState().voucherDuration).toBe("");
+
+    await renderOnStep(3, { pickClient: false });
+
+    expect(useFormStore.getState()).toMatchObject({ voucherDuration: "5", endDate: "2027-01-11" });
+    expect(input("period-card_end-date-input")).toHaveValue("2027-01-11");
+  });
+
   it("shows no hint until a value really differs, even though the prefill reformatted the dates", async () => {
     // 저장값은 타임스탬프 형식이고, 프리필은 날짜만 남겨요. 계약서 유형은 저장된 값이 그대로 선택돼요.
     mockClients = [makeClient({ startDate: `${STORED_START}T00:00:00.000Z`, endDate: `${STORED_END}T00:00:00.000Z` })];

@@ -4,7 +4,9 @@ import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/servic
 import type { AxiosResponse } from "axios";
 
 import { TRIM_PRICING_CHANGE_MESSAGE } from "@/components/app/clients/end-date-change";
+import { useBusinessDayCalendar, type RefreshForSaveResult } from "@/hooks/useBusinessDayCalendar";
 import type { VoucherPriceInfo } from "@/hooks/useVoucherData";
+import { useClientDialogStore } from "@/stores/client-dialog-store";
 import { useClientWizardStore } from "@/stores/client-wizard-store";
 
 import type { Client } from "@/lib/client/types";
@@ -155,6 +157,13 @@ const goToStep = (step: number) => act(() => useClientWizardStore.getState().set
 const save = () => fireEvent.click(screen.getByRole("button", { name: "저장" }));
 const calledDto = () => mockUpdateClient.mock.calls[0]?.[0]?.dto;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 beforeEach(() => {
   mockOutOfPocketPriceError = false;
   mockVoucherYears = [];
@@ -168,6 +177,7 @@ describe("mobile client wizard voucher lookup before save", () => {
   const prices2026 = { fullPrice: "100000", grant: "50000", actualPrice: "50000" };
   const prices2027 = { fullPrice: "120000", grant: "60000", actualPrice: "60000" };
   const emptyPrices = { fullPrice: "", grant: "", actualPrice: "" };
+  const row2026 = { id: 1, type, duration: "5", ...prices2026 };
   const row2027 = { id: 2, type, duration: "5", ...prices2027 };
   const draft = {
     name: "홍길동", phone: "010-1234-5678", address: "인천시 남동구",
@@ -177,6 +187,22 @@ describe("mobile client wizard voucher lookup before save", () => {
   const registerButton = () => screen.getByRole("button", { name: "등록" });
   const moveStart = () => fireEvent.change(field("startDate"), { target: { value: "2027-01-04" } });
   const state = useClientWizardStore.getState;
+  const calendarHook = jest.mocked(useBusinessDayCalendar);
+  const preview = jest.mocked(clientsApi.previewEndDateChange);
+  const originalCalendar = calendarHook();
+  const noDecision = {
+    data: {
+      kind: "NONE",
+      decisionKey: null,
+      period: {
+        before: { startDate: draft.startDate, endDate: draft.endDate },
+        after: { startDate: draft.startDate, endDate: "2027-01-06" },
+      },
+      sessionCount: null,
+      refusal: null,
+      preview: null,
+    },
+  } as AxiosResponse<ClientEndDateChangePreview>;
 
   beforeEach(() => {
     jest.useFakeTimers({ now: new Date("2026-12-22T12:00:00.000Z") });
@@ -185,13 +211,26 @@ describe("mobile client wizard voucher lookup before save", () => {
     mockCreateClient.mockReset().mockResolvedValue({ id: 7 });
     mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
     mockVoucherYears = [2027, 2026];
-    mockVoucherPricesByYear = { 2026: [{ id: 1, type, duration: "5", ...prices2026 }], 2027: [row2027] };
+    mockVoucherPricesByYear = { 2026: [row2026], 2027: [row2027] };
     mockVoucherLookupByYear[2027] = { isLoading: true };
+    preview.mockReset().mockResolvedValue(noDecision);
   });
 
   afterEach(() => {
+    calendarHook.mockReturnValue(originalCalendar);
+    useClientDialogStore.getState().reset();
     jest.useRealTimers();
   });
+
+  function deferCalendarRefresh() {
+    const refresh = deferred<RefreshForSaveResult>();
+    const refreshForSave = jest.fn(() => refresh.promise);
+    calendarHook.mockReturnValue({ ...originalCalendar, refreshForSave });
+    return {
+      refreshForSave,
+      finish: () => act(async () => refresh.resolve({ ok: true, calendar: originalCalendar.calendar, changed: false })),
+    };
+  }
 
   async function openCreate() {
     const view = render(<NewClientPage />);
@@ -199,6 +238,95 @@ describe("mobile client wizard voucher lookup before save", () => {
     expect(state()).toMatchObject(prices2026);
     return view;
   }
+
+  it("registers a new client without service details from the previous cached draft", async () => {
+    const previous = await openCreate();
+    previous.unmount();
+    render(<NewClientPage />);
+
+    expect(state()).toMatchObject({
+      type: "", duration: null, startDate: "", endDate: "", voucherClient: false, ...emptyPrices,
+    });
+    await act(async () => {
+      useClientWizardStore.setState({
+        name: draft.name, birthday: draft.birthday, phone: draft.phone, address: draft.address, currentStep: 2,
+      });
+    });
+    fireEvent.click(registerButton());
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+      type: null, duration: null, startDate: null, endDate: null, fullPrice: null, grant: "0", actualPrice: null,
+    })));
+  });
+
+  it("discards an inferred duration from a previous draft when its price row becomes cached", async () => {
+    mockVoucherLookupByYear[2026] = { isLoading: true };
+    const previous = render(<NewClientPage />);
+    act(() => useClientWizardStore.setState({ ...draft, ...prices2026, duration: null, pricesManuallyEdited: true }));
+    expect(state().duration).toBeNull();
+    previous.unmount();
+    delete mockVoucherLookupByYear[2026];
+
+    render(<NewClientPage />);
+
+    expect(state()).toMatchObject({ type: "", duration: null, ...emptyPrices });
+  });
+
+  it("discards an automatic end date from a previous draft that was waiting for the calendar", async () => {
+    calendarHook.mockReturnValue({ ...originalCalendar, ready: false });
+    const previous = render(<NewClientPage />);
+    act(() => useClientWizardStore.setState({ ...draft, endDate: "" }));
+    expect(state().endDate).toBe("");
+    previous.unmount();
+    calendarHook.mockReturnValue(originalCalendar);
+
+    render(<NewClientPage />);
+
+    expect(state()).toMatchObject({ startDate: "", endDate: "", duration: null });
+  });
+
+  it("keeps matching prefilled price drivers and the supplied amounts and end date", () => {
+    const previous = render(<NewClientPage />);
+    act(() => useClientWizardStore.setState(draft));
+    previous.unmount();
+    useClientDialogStore.getState().setPrefillClient({ ...draft, ...prices2027 });
+
+    render(<NewClientPage />);
+
+    expect(state()).toMatchObject({
+      type, duration: draft.duration, startDate: draft.startDate, endDate: draft.endDate, ...prices2027,
+    });
+  });
+
+  it("fills a prefilled client with a cached row shared by the previous draft", async () => {
+    const previous = await openCreate();
+    previous.unmount();
+    useClientDialogStore.getState().setPrefillClient({ ...draft, startDate: "2026-12-29" });
+
+    render(<NewClientPage />);
+
+    expect(state()).toMatchObject({
+      type, duration: draft.duration, startDate: "2026-12-29", endDate: draft.endDate, ...prices2026,
+    });
+  });
+
+  it.each([false, true])("locks the support and copay while 2027 prices load (lookup fails: %s)", async (fails) => {
+    const view = await openCreate();
+    moveStart();
+    goToStep(1);
+
+    for (const id of ["grant", "actualPrice"]) {
+      expect(field(id)).toBeDisabled();
+      expect(field(id)).toHaveValue("");
+    }
+
+    if (fails) mockVoucherLookupByYear[2027] = { isError: true };
+    else delete mockVoucherLookupByYear[2027];
+    view.rerender(<NewClientPage />);
+    for (const id of ["grant", "actualPrice"]) {
+      expect(field(id)).toBeEnabled();
+      expect(field(id)).toHaveValue(fails ? "" : "60,000");
+    }
+  });
 
   it.each([
     ["loading", { isLoading: true }],
@@ -283,6 +411,136 @@ describe("mobile client wizard voucher lookup before save", () => {
       voucherClient: true, type, duration: 5, startDate: "2026-12-28", endDate: "2027-01-05", ...amounts,
     }));
   }
+
+  it("opens a stored-price client after a cached draft and saves only the address", async () => {
+    const previous = await openCreate();
+    previous.unmount();
+    await voucherEdit(prices2027);
+    expect(state()).toMatchObject(prices2027);
+
+    fireEvent.change(field("address"), { target: { value: "인천시 연수구" } });
+    goToStep(2);
+    save();
+    await waitFor(() => expect(calledDto()).toEqual({ address: "인천시 연수구" }));
+  });
+
+  it("clears the opening table baseline when stored prices arrive with the edit client", async () => {
+    mockSearchParams = new URLSearchParams("clientId=7");
+    const view = render(<NewClientPage />);
+    act(() => useClientWizardStore.setState(draft));
+    expect(state()).toMatchObject(prices2026);
+
+    mockEditingClient = makeClient({ ...draft, ...prices2027 });
+    view.rerender(<NewClientPage />);
+    expect(state()).toMatchObject(prices2027);
+    goToStep(0);
+    fireEvent.change(field("address"), { target: { value: "인천시 연수구" } });
+    goToStep(2);
+    save();
+    await waitFor(() => expect(calledDto()).toEqual({ address: "인천시 연수구" }));
+  });
+
+  it("saves only the address when opening prices arrive during the calendar refresh", async () => {
+    const refresh = deferCalendarRefresh();
+    mockVoucherLookupByYear[2026] = { isLoading: true };
+    const view = await voucherEdit();
+    fireEvent.change(field("address"), { target: { value: "인천시 연수구" } });
+    goToStep(2);
+    save();
+    expect(refresh.refreshForSave).toHaveBeenCalledTimes(1);
+
+    delete mockVoucherLookupByYear[2026];
+    view.rerender(<NewClientPage />);
+    expect(state()).toMatchObject(prices2026);
+    await refresh.finish();
+
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(calledDto()).toEqual({ address: "인천시 연수구" });
+  });
+
+  it("keeps a save with an automatic end date when opening prices arrive during its preview", async () => {
+    state().reset();
+    const answer = deferred<AxiosResponse<ClientEndDateChangePreview>>();
+    preview.mockReturnValueOnce(answer.promise);
+    mockVoucherLookupByYear[2026] = { isLoading: true };
+    const view = await voucherEdit({ fullPrice: null, grant: null, actualPrice: null, endDate: null });
+    const endDate = state().endDate;
+    expect(endDate).not.toBe("");
+    fireEvent.change(field("address"), { target: { value: "인천시 연수구" } });
+    goToStep(2);
+    save();
+    await waitFor(() => expect(preview).toHaveBeenCalledWith(7, { endDate, expectedEndDate: null }));
+
+    delete mockVoucherLookupByYear[2026];
+    view.rerender(<NewClientPage />);
+    expect(state()).toMatchObject(prices2026);
+    await act(async () => answer.resolve(noDecision));
+
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(calledDto()).toEqual({
+      address: "인천시 연수구", startDate: draft.startDate, endDate, duration: draft.duration, expectedEndDate: null,
+    });
+  });
+
+  it("stops a save when the selected price row changes during the calendar refresh", async () => {
+    const refresh = deferCalendarRefresh();
+    delete mockVoucherLookupByYear[2027];
+    const view = await voucherEdit();
+    goToStep(2);
+    moveStart();
+    save();
+    expect(refresh.refreshForSave).toHaveBeenCalledTimes(1);
+
+    mockVoucherPricesByYear[2027] = [{ ...row2027, id: 3 }];
+    view.rerender(<NewClientPage />);
+    expect(state()).toMatchObject(prices2027);
+    await refresh.finish();
+
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+  });
+
+  it("drops an end-date preview answer when the selected price row changes during the preview", async () => {
+    const answer = deferred<AxiosResponse<ClientEndDateChangePreview>>();
+    preview.mockReturnValueOnce(answer.promise);
+    const view = await voucherEdit();
+    goToStep(2);
+    fireEvent.change(field("endDate"), { target: { value: "2027-01-06" } });
+    save();
+    await waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+
+    mockVoucherPricesByYear[2026] = [{ ...row2026, id: 3 }];
+    view.rerender(<NewClientPage />);
+    expect(state()).toMatchObject(prices2026);
+    await act(async () => answer.resolve({
+      ...noDecision,
+      data: { ...noDecision.data, kind: "SLIDE", decisionKey: "preview-slide", sessionCount: 5 },
+    }));
+
+    expect(screen.queryByRole("dialog", { name: "서비스 기간 변경" })).not.toBeInTheDocument();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+  });
+
+  it("shows a deferred start-date conflict after the selected price row changes", async () => {
+    delete mockVoucherLookupByYear[2027];
+    const pendingUpdate = deferred<never>();
+    mockUpdateClient.mockReturnValueOnce(pendingUpdate.promise);
+    const view = await voucherEdit();
+    goToStep(2);
+    moveStart();
+    save();
+    await waitFor(() => expect(calledDto()).toMatchObject(prices2027));
+
+    mockVoucherPricesByYear[2027] = [{ ...row2027, id: 3 }];
+    view.rerender(<NewClientPage />);
+    const problem = createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: "late-start-date-lock" });
+    await act(async () => pendingUpdate.reject({
+      response: { status: 409, data: { ...problem, startDateLock: { serviceStarted: false, recordedSessionCount: 3 } } },
+    }));
+
+    expect(screen.getByText(problem.detail)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "제공기록지 회차 처리" })).not.toBeInTheDocument();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  });
 
   it("saves an unrelated edit during the opening lookup without writing prices", async () => {
     mockVoucherLookupByYear[2026] = { isLoading: true };

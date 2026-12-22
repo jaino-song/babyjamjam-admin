@@ -337,7 +337,10 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const startsTermination = !!client && client.serviceStatus !== "terminated" && formData.serviceStatus === "terminated";
     const terminationConfirmationOpen = open && startsTermination && terminationDraft === formData;
     const showMixedTermination = startsTermination && mixedTerminationDraft === formData;
-    const draftSignature = JSON.stringify(formData);
+    const priceBaselineFrozenRef = useRef(false);
+    // Until staff touch a price or its drivers, the table can fill in the opening amounts during save.
+    const { fullPrice, grant, actualPrice, ...draftWithoutPrices } = formData;
+    const draftSignature = JSON.stringify(!isEditMode || priceBaselineFrozenRef.current ? formData : draftWithoutPrices);
     const liveDraftSignatureRef = useRef<string | null>(null);
     const documentEndDateDecisionRef = useRef<(EndDateDecision & { draftSignature: string }) | undefined>(undefined);
     const endDateDecisionDraftRef = useRef<string | null>(null);
@@ -412,10 +415,6 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     // The form as it was opened on the client. An edit sends only what differs from it, so a field
     // the backend changed meanwhile (the end date, on a session delay) is not written back.
     const formDataBaselineRef = useRef<ClientFormState | null>(null);
-    // Turns on the first time staff touch a price field or anything the price table is looked up by,
-    // and stays on until the dialog reopens. While it is off, a price-table fill is still the form
-    // catching up with its own table on open; once on, the price baseline stays what was stored.
-    const priceBaselineFrozenRef = useRef(false);
     // The prices the form filled in from its price table before anything was touched. Not part of the
     // baseline: that keeps the stored prices, so a price filled in after a touch is compared to them.
     const openingTablePricesRef = useRef<Pick<ClientFormState, "fullPrice" | "grant" | "actualPrice"> | null>(null);
@@ -775,8 +774,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             && normalized.status === 409
             && normalized.problem?.code === "SERVICE_RECORD_START_DATE_LOCKED"
             && lock
+            && latestVoucherPriceSaveKey.current === attemptedVoucherPriceSaveKey
         ) {
-            if (latestVoucherPriceSaveKey.current !== attemptedVoucherPriceSaveKey) return;
             const otherConfirmationShown = confirmedDurationMismatch || confirmedDocumentChanges;
             const step = getStartDateChangeStep(lock, client.endDate, { otherConfirmationShown });
             const retry = { id: client.id, dto: updateDto, voucherPriceSaveKey: attemptedVoucherPriceSaveKey };
@@ -990,6 +989,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         let endDateGuardSent = false;
         let updateDto: UpdateClientDto | undefined;
         let appliedDecision: EndDateDecision | undefined;
+        const storedBaseline = isEditMode ? formDataBaselineRef.current : null;
+        const baseline = storedBaseline && getEffectiveBaseline(storedBaseline);
         const isCurrent = () => session === formSessionRef.current && liveDraftSignatureRef.current === draftSignature
             && latestVoucherPriceSaveKey.current === voucherPriceSaveKey;
         const getConfirmationBlock = (answer: ClientEndDateChangePreview) => {
@@ -1043,9 +1044,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             }
             setCalendarSaveMessage(null);
 
-            const storedBaseline = isEditMode ? formDataBaselineRef.current : null;
             if (isEditMode && !storedBaseline) return;
-            const baseline = storedBaseline && getEffectiveBaseline(storedBaseline);
             if (!isCurrent()) return;
             if (client && baseline) {
                 const endDate = formData.endDate;
@@ -1610,7 +1609,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         id="fullPrice"
                                         aria-describedby={messageIdFor("fullPrice")}
                                         placeholder="0"
-                                        value={arePriceInputsLocked && !isCut ? "" : formatPrice(formData.fullPrice || "")}
+                                        value={arePriceInputsLocked && !isCut ? "" : formatPrice(fullPrice || "")}
                                         onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                                         disabled={arePriceInputsLocked || isCut}
                                         className="pr-8"
@@ -1631,9 +1630,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         id="grant"
                                         aria-describedby={messageIdFor("grant")}
                                         placeholder="0"
-                                        value={formatPrice(formData.grant || "")}
+                                        value={isAutoFillPending ? "" : formatPrice(grant || "")}
                                         onChange={(e) => handlePriceChange("grant", e.target.value.replace(/,/g, ""))}
-                                        disabled={isCut}
+                                        disabled={isCut || isAutoFillPending}
                                         className="pr-8"
                                     />
                                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
@@ -1652,9 +1651,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         id="actualPrice"
                                         aria-describedby={messageIdFor("actualPrice")}
                                         placeholder="0"
-                                        value={formatPrice(formData.actualPrice || "")}
+                                        value={isAutoFillPending ? "" : formatPrice(actualPrice || "")}
                                         onChange={(e) => handlePriceChange("actualPrice", e.target.value.replace(/,/g, ""))}
-                                        disabled={isCut}
+                                        disabled={isCut || isAutoFillPending}
                                         className="pr-8"
                                     />
                                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
