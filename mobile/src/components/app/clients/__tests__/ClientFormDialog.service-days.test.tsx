@@ -19,6 +19,7 @@ jest.mock("@/hooks/useClients", () => ({
 }));
 
 jest.mock("@/hooks/useVoucherData", () => ({
+    useVoucherYears: () => ({ data: [] }),
     useOutOfPocketPriceInfos: jest.fn(),
     useVoucherPriceInfos: jest.fn(),
 }));

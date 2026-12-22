@@ -343,22 +343,25 @@ describe("mobile client page end-date slide", () => {
 
   it("F1-a keeps the slid end date while cross-year voucher prices reload", async () => {
     const finishPriceReload = await openVoucherEdit();
-    editDate("startDate", "2026-12-21");
+    editDate("startDate", "2027-01-04");
     const endWhileLoading = endDate().value;
     finishPriceReload();
 
-    expect(endDate()).toHaveValue("2027-01-05");
-    expect(endWhileLoading).toBe("2027-01-05");
+    expect(endDate()).toHaveValue("2027-01-19");
+    expect(endWhileLoading).toBe("2027-01-19");
   });
 
   it("F1-b keeps a typed end date when cross-year voucher prices arrive", async () => {
     const finishPriceReload = await openVoucherEdit();
     editDate("endDate", "2027-01-08");
     expect(endDate()).toHaveValue("2027-01-08");
+    expect(mockVoucherPricesForYear).toHaveBeenLastCalledWith(2026);
 
+    editDate("startDate", "2027-01-04");
+    editDate("endDate", "2027-01-22");
     finishPriceReload();
 
-    expect(endDate()).toHaveValue("2027-01-08");
+    expect(endDate()).toHaveValue("2027-01-22");
   });
 
   it("F2 keeps a pending duration change when the start changes before the calendar is ready", async () => {

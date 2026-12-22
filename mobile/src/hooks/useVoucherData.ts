@@ -58,6 +58,12 @@ export const voucherQueryKeys = {
   areaTemplates: ["area-templates"] as const,
 };
 
+// The client dialog in the header reads these on every page, so a malformed answer must not reach render.
+function requireList<T>(data: unknown, isItem: (item: unknown) => boolean): T[] {
+  if (!Array.isArray(data) || !data.every(isItem)) throw new Error("Voucher response is not a valid list");
+  return data as T[];
+}
+
 // Hooks
 export function useBankAccountInfos() {
   return useQuery<BankAccountInfo[]>({
@@ -78,7 +84,7 @@ export function useVoucherPriceInfos(type: string, year?: number) {
       const { data } = await api.get("/voucher-price-infos/type", {
         params: { type, year },
       });
-      return data as VoucherPriceInfo[];
+      return requireList<VoucherPriceInfo>(data, (row) => typeof row === "object" && row !== null);
     },
     enabled: !!type,
     staleTime: Infinity,
@@ -106,7 +112,7 @@ export function useVoucherYears() {
     queryKey: voucherQueryKeys.voucherYears,
     queryFn: async () => {
       const { data } = await api.get("/voucher-price-infos/years");
-      return data as number[];
+      return requireList<number>(data, Number.isInteger);
     },
     staleTime: Infinity,
     gcTime: 1000 * 60 * 60 * 24, // 24 hours
