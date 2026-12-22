@@ -339,6 +339,7 @@ export default function ContractCreationPage() {
   const [submissionAlert, setSubmissionAlert] = useState<ContractSubmissionAlert | null>(null);
   const [submissionLock, setSubmissionLock] = useState<ContractSubmissionAlert | null>(null);
   const submissionInFlightRef = useRef(false);
+  const submissionFinishedRef = useRef(false);
   const submissionLockRef = useRef<ContractSubmissionAlert | null>(null);
   const iframeOutcomeConfirmedRef = useRef(false);
   const confirmationResolverRef = useRef<((approved: boolean) => void) | null>(null);
@@ -671,8 +672,10 @@ export default function ContractCreationPage() {
       if (autoFilledFields.has("grant")) setGrant("");
       if (autoFilledFields.has("actualPrice")) setActualPrice("");
       autoFilledFields.clear();
+      // Keep the submitted amounts visible while the progress modal is open.
+      if (submissionFinishedRef.current) setPricesManuallyEdited(false);
     };
-  }, [setFullPrice, setGrant, setActualPrice]);
+  }, [setFullPrice, setGrant, setActualPrice, setPricesManuallyEdited]);
 
   // Business-day end date auto-calc from startDate + duration, on the branch
   // calendar. It runs on start/duration changes and selections without a stored
@@ -751,6 +754,7 @@ export default function ContractCreationPage() {
     setSubmissionAlert(alert);
     focusContractValidationErrors(alert.errors, setActiveStep);
     if (alert.locked) {
+      submissionFinishedRef.current = true;
       submissionLockRef.current = alert;
       setSubmissionLock(alert);
     }
@@ -879,6 +883,28 @@ export default function ContractCreationPage() {
     setPricesManuallyEdited(false);
   };
 
+  const clearRegisteredPrices = () => {
+    const baseline = loadedClientBaselineRef.current;
+    if (clientId === null || baseline?.id !== clientId) return;
+
+    const stillRegistered = (amount: string, registered: string | null) => {
+      const value = parsePrice(amount).trim();
+      if (registered === null) return value === "";
+      return value !== "" && Number(value) === Number(registered);
+    };
+    const { snapshot } = baseline;
+    if (!stillRegistered(fullPrice, snapshot.fullPrice.value)
+      || !stillRegistered(grant, snapshot.grant.value)
+      || !stillRegistered(actualPrice, snapshot.actualPrice.value)) return;
+
+    autoFilledPriceFieldsRef.current.clear();
+    setFullPrice("");
+    setGrant("");
+    setActualPrice("");
+    setPricesManuallyEdited(false);
+    setClientSelectionCount((count) => count + 1);
+  };
+
   const handleClientNameInputChange = (nextName: string) => {
     const isNameChanging = nextName !== name;
     if (isNameChanging) {
@@ -893,6 +919,7 @@ export default function ContractCreationPage() {
     if (willClearSelectedClient) {
       pickedVoucherYearRef.current = false;
       resetPaymentDate(todayIsoDate());
+      clearRegisteredPrices();
       setClientId(null);
       setLoadedClientBaseline(null);
       selectedClientRef.current = null;
@@ -910,6 +937,7 @@ export default function ContractCreationPage() {
     retryWithPersistedClientRef.current = false;
     contractOnlyChoiceRef.current = null;
     if (clientId !== null) resetPaymentDate(todayIsoDate());
+    clearRegisteredPrices();
     setClientId(null);
     setLoadedClientBaseline(null);
     selectedClientRef.current = null;
@@ -1207,6 +1235,7 @@ export default function ContractCreationPage() {
             return;
           }
           iframeOutcomeConfirmedRef.current = true;
+          submissionFinishedRef.current = true;
           queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
           supersedePreviousContract(finalClientId);
           startNavigation();
@@ -1532,6 +1561,7 @@ export default function ContractCreationPage() {
         );
 
         if (isHeadlessSuccessResponse(headless)) {
+          submissionFinishedRef.current = true;
           supersedePreviousContract(finalClientId);
           startNavigation();
           setCreationProgress({ step: "sent", completed: true, failed: false });
@@ -1615,6 +1645,7 @@ export default function ContractCreationPage() {
               showSubmissionFailure(new Error("The adopted document response was invalid"), "UNKNOWN");
               return;
             }
+            submissionFinishedRef.current = true;
             supersedePreviousContract(finalClientId);
             startNavigation();
             setCreationProgress({ step: "sent", completed: true, failed: false });
@@ -1701,7 +1732,7 @@ export default function ContractCreationPage() {
   };
 
   const goBack = () => {
-    if (!submissionInFlightRef.current) {
+    if (!submissionInFlightRef.current && !submissionFinishedRef.current) {
       pickedVoucherYearRef.current = false;
       autoFilledPriceFieldsRef.current.clear();
       resetAll();

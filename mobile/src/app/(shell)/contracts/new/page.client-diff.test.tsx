@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
-import type { ChangeEvent } from "react";
+import type { ChangeEvent, ComponentProps } from "react";
 
 import { createProblemDetails } from "@babyjamjam/shared";
 
 import type { Client } from "@/lib/client/types";
+import type { ClientAutocomplete } from "@/components/app/clients/ClientAutocomplete";
+import type { HeadlessProgressModal } from "@/components/app/eformsign/HeadlessProgressModal";
 import { useBusinessDayCalendar, type UseBusinessDayCalendarResult } from "@/hooks/useBusinessDayCalendar";
 import {
   calcEndDateBusinessDays,
@@ -18,12 +20,16 @@ const JANUARY_2027 = new Date("2027-01-12T12:00:00.000Z");
 const mockPush = jest.fn();
 const mockStartNavigation = jest.fn();
 const mockDispatchHeadless = jest.fn();
+const mockOpenDocument = jest.fn();
+const mockGenerateDocument = jest.fn();
+const mockAdoptDocument = jest.fn();
 const mockCreateClient = jest.fn();
 const mockUpdateClient = jest.fn();
 const mockFetchClient = jest.fn();
 const mockToast = jest.fn();
 const mockInvalidateQueries = jest.fn();
 let mockClients: Client[] | undefined = [];
+let mockUseRealContractComponents = false;
 // react-query hands back a stable reference; a fresh array per render would loop the price auto-fill effect.
 const mockPriceInfos = [{ duration: 5, fullPrice: "100000", grant: "50000", actualPrice: "50000" }];
 const mockAreaTemplates = [
@@ -94,7 +100,7 @@ jest.mock("@/hooks/useEmployees", () => ({
 }));
 
 jest.mock("@/hooks/useEformsign", () => ({
-  useEformsign: () => ({ isLoaded: true, openDocument: jest.fn() }),
+  useEformsign: () => ({ isLoaded: true, openDocument: mockOpenDocument }),
 }));
 
 jest.mock("@/hooks/use-navigation-pending", () => ({
@@ -110,18 +116,22 @@ jest.mock("@/hooks/useEformsignDocuments", () => ({
 jest.mock("@/services/api", () => ({
   eformsignApi: {
     dispatchHeadless: mockDispatchHeadless,
-    generateDocument: jest.fn(),
+    generateDocument: mockGenerateDocument,
     createDocRecord: jest.fn(),
-    adoptDocument: jest.fn(),
+    adoptDocument: mockAdoptDocument,
   },
 }));
 
 jest.mock("@/components/app/clients/ClientAutocomplete", () => ({
-  ClientAutocomplete: (props: Record<string, unknown>) => {
+  ClientAutocomplete: (props: ComponentProps<typeof ClientAutocomplete>) => {
     const React = jest.requireActual("react") as typeof import("react");
-    const onChange = props.onChange as (id: number | null, client: Client | null) => void;
-    const onInputValueChange = props.onInputValueChange as ((value: string) => void) | undefined;
-    const onManualEntry = props.onManualEntry as ((query: string) => void) | undefined;
+    if (mockUseRealContractComponents) {
+      const actual = jest.requireActual<typeof import("@/components/app/clients/ClientAutocomplete")>(
+        "@/components/app/clients/ClientAutocomplete",
+      );
+      return React.createElement(actual.ClientAutocomplete, props);
+    }
+    const { onChange, onInputValueChange, onManualEntry } = props;
     return React.createElement(
       "div",
       null,
@@ -163,7 +173,13 @@ jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
 }));
 
 jest.mock("@/components/app/eformsign/HeadlessProgressModal", () => ({
-  HeadlessProgressModal: () => null,
+  HeadlessProgressModal: (props: ComponentProps<typeof HeadlessProgressModal>) => {
+    if (!mockUseRealContractComponents) return null;
+    const actual = jest.requireActual<typeof import("@/components/app/eformsign/HeadlessProgressModal")>(
+      "@/components/app/eformsign/HeadlessProgressModal",
+    );
+    return <actual.HeadlessProgressModal {...props} />;
+  },
 }));
 
 jest.mock("@/lib/api/authenticated-fetch", () => {
@@ -282,6 +298,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockUseRealContractComponents = false;
   mockUseVoucherYears.mockReset().mockReturnValue({ data: mockVoucherYears });
   mockUseVoucherPriceInfos.mockReset().mockReturnValue({ data: mockPriceInfos });
   installEventSourceStub();
@@ -786,6 +803,257 @@ describe("mobile contract form - voucher lookup year", () => {
       useFormStore.getState().setStartDate("2027-01-04");
     });
     expect(yearSelect()).toHaveValue("2027");
+  });
+});
+
+describe("mobile contract form - prices belong to the current contract and client", () => {
+  const storedAmounts = { fullPrice: "100,000", grant: "50,000", actualPrice: "50,000" };
+  const handEditedAmounts = { ...storedAmounts, fullPrice: "120000" };
+  const nextYearAmounts = { fullPrice: "110000", grant: "60000", actualPrice: "50000" };
+  const currentRows = [{ duration: 5, ...nextYearAmounts }];
+
+  const clientNameInput = () => within(field("mobile_contracts-new_client_name-field")).getByRole("combobox");
+
+  function prefillStoredClient() {
+    const client = makeClient(storedAmounts);
+    mockClients = [client];
+    useFormStore.getState().prefillFromContract({
+      clientId: client.id,
+      name: client.name,
+      phone: client.phone ?? "",
+      birthday: client.birthday ?? "",
+      address: client.address ?? "",
+      startDate: STORED_START,
+      endDate: STORED_END,
+      area: "Namdonggu",
+      employeeId: EMPLOYEE.id,
+      employeeName: EMPLOYEE.name,
+      employeePhone: EMPLOYEE.phone,
+      voucherType: "A가1형",
+      voucherDuration: "5",
+      ...storedAmounts,
+    });
+  }
+
+  async function openStoredContract(editAmount: boolean) {
+    prefillStoredClient();
+    const { default: ContractCreationPage } = await import("./page");
+    const view = render(<ContractCreationPage />);
+    next();
+    next();
+    if (editAmount) {
+      fireEvent.change(input("price-card_full-price-input"), { target: { value: "120000" } });
+    }
+    next();
+    return view;
+  }
+
+  async function submitStoredContract(editAmount: boolean) {
+    submit();
+    if (editAmount) {
+      fireEvent.click(await screen.findByRole("button", { name: CONTRACT_ONLY }));
+    }
+    await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(1));
+  }
+
+  function mockIframeFallback() {
+    mockDispatchHeadless.mockResolvedValueOnce({
+      ok: false, reason: "template_navigation_failed", fallbackHint: "iframe",
+    });
+    mockGenerateDocument.mockResolvedValueOnce({ mode: { type: "01" } });
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: JANUARY_2027 });
+    mockUseRealContractComponents = true;
+    mockUseVoucherYears.mockReturnValue({ data: [2027, 2026] });
+    mockUseVoucherPriceInfos.mockImplementation((_type: string, year: number) => ({
+      data: year === 2026 ? mockPriceInfos : currentRows,
+    }));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it.each([
+    ["stored amounts and the automatic redirect", false, "redirect"],
+    ["hand-edited amounts and the automatic redirect", true, "redirect"],
+    ["hand-edited amounts and leaving before the redirect", true, "unmount"],
+    ["an unknown dispatch outcome and leaving the page", true, "unknown-unmount"],
+    ["an unconfirmed signing result and closing the page", true, "close"],
+    ["an unconfirmed signing result and the status button", true, "status"],
+  ] as const)("uses 2027 amounts for the next client after %s", async (_scenario, editAmount, exit) => {
+    const closesSigningModal = exit === "status" || exit === "close";
+    if (closesSigningModal) {
+      mockIframeFallback();
+    } else if (exit === "unknown-unmount") {
+      mockDispatchHeadless.mockResolvedValueOnce({ ok: false, outcome: "UNKNOWN" });
+    }
+    const view = await openStoredContract(editAmount);
+    const sentAmounts = editAmount ? handEditedAmounts : storedAmounts;
+    await submitStoredContract(editAmount);
+    expect(mockDispatchHeadless.mock.calls[0][0]).toMatchObject(sentAmounts);
+    expect(useFormStore.getState()).toMatchObject(sentAmounts);
+    expect(mockPush).not.toHaveBeenCalled();
+
+    if (closesSigningModal) {
+      expect(document.querySelector('[data-component="mobile_contracts-new_progress_modal"]')).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "닫기" }));
+      expect(screen.getByRole("button", { name: "계약서 생성" })).toBeDisabled();
+    } else {
+      expect(field("mobile_contracts-new_progress_modal")).toBeVisible();
+    }
+
+    if (exit === "close") {
+      fireEvent.click(screen.getByRole("button", { name: "계약서 생성 닫기" }));
+      expect(mockPush).toHaveBeenCalledWith("/contracts");
+    } else if (exit === "status") {
+      fireEvent.click(screen.getByRole("button", { name: "계약 목록에서 상태 확인" }));
+      expect(mockPush).toHaveBeenCalledWith("/contracts");
+    } else if (exit === "redirect") {
+      act(() => jest.advanceTimersByTime(3000));
+      expect(mockPush).toHaveBeenCalledWith("/contracts");
+    }
+    view.unmount();
+    expect(useFormStore.getState()).toMatchObject({
+      pricesManuallyEdited: false,
+      name: "테스트 고객",
+      employeeId: EMPLOYEE.id,
+      voucherType: "A가1형",
+      voucherDuration: "5",
+      startDate: STORED_START,
+    });
+
+    await renderPage();
+    fireEvent.change(clientNameInput(), { target: { value: "새로운 고객" } });
+    expect(useFormStore.getState().clientId).toBeNull();
+    fireEvent.change(phoneInput(), { target: { value: "01012341234" } });
+    fireEvent.change(areaSelect(), { target: { value: "Namdonggu" } });
+    fireEvent.change(input("card_start-date-input"), { target: { value: "2027-01-18" } });
+    next();
+    next();
+    next();
+    submit();
+
+    await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(2));
+    expect(mockDispatchHeadless.mock.calls[1]).toEqual([
+      expect.objectContaining({ ...nextYearAmounts, customerName: "새로운 고객", startDate: "2027-01-18" }),
+      8,
+      expect.any(String),
+    ]);
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+    expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+      ...nextYearAmounts, name: "새로운 고객", startDate: "2027-01-18",
+    }));
+  });
+
+  it.each(["adoption", "iframe"])("releases the manual price mark after a successful %s", async (route) => {
+    if (route === "adoption") {
+      mockDispatchHeadless.mockResolvedValueOnce({
+        ok: false, reason: "local_persist_failed", remoteDocumentId: "doc-remote",
+      });
+      mockAdoptDocument.mockResolvedValueOnce({ documentId: "doc-adopted" });
+    } else {
+      mockIframeFallback();
+    }
+    const view = await openStoredContract(true);
+    await submitStoredContract(true);
+    if (route === "iframe") {
+      act(() => jest.advanceTimersByTime(500));
+      expect(mockOpenDocument).toHaveBeenCalledTimes(1);
+      const { onSuccess } = mockOpenDocument.mock.calls[0][2];
+      await act(async () => onSuccess({ code: "-1", document_id: "doc-iframe" }));
+    }
+    expect(mockStartNavigation).toHaveBeenCalledTimes(1);
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(useFormStore.getState()).toMatchObject(handEditedAmounts);
+    view.unmount();
+    await renderPage();
+    expect(useFormStore.getState().pricesManuallyEdited).toBe(false);
+  });
+
+  it("keeps hand-entered amounts on reopening after a correctable submission failure", async () => {
+    mockDispatchHeadless.mockResolvedValueOnce({ ok: false, reason: "template_workflow_config_invalid" });
+    const view = await openStoredContract(true);
+    await submitStoredContract(true);
+    expect(screen.getByRole("alert")).toHaveTextContent("이번 요청에서 계약서를 발송하지 않았어요.");
+    expect(screen.getByRole("button", { name: "계약서 생성" })).toBeEnabled();
+
+    view.unmount();
+    await renderPage();
+    next();
+    next();
+    expect(input("price-card_full-price-input")).toHaveValue("120,000");
+    expect(input("price-card_grant-input")).toHaveValue("50,000");
+    expect(input("price-card_actual-price-input")).toHaveValue("50,000");
+    expect(useFormStore.getState().pricesManuallyEdited).toBe(true);
+  });
+
+  it.each(["typing", "manual entry"])("replaces the selected client's registered prices after %s", async (action) => {
+    prefillStoredClient();
+    mockUseVoucherPriceInfos.mockReturnValue({ data: currentRows });
+    await renderPage();
+    expect(useFormStore.getState()).toMatchObject(storedAmounts);
+    act(() => useFormStore.getState().setFullPrice("0100000"));
+    if (action === "manual entry") {
+      fireEvent.focus(clientNameInput());
+      fireEvent.click(screen.getByRole("option", { name: /직접 입력으로 진행/ }));
+      act(() => jest.advanceTimersByTime(100));
+    } else {
+      fireEvent.change(clientNameInput(), { target: { value: "새로운 고객" } });
+    }
+    expect(useFormStore.getState()).toMatchObject({
+      ...nextYearAmounts, clientId: null, pricesManuallyEdited: false,
+      voucherType: "A가1형", voucherDuration: "5", startDate: STORED_START, endDate: STORED_END,
+    });
+  });
+
+  it("refills the current cached row when clearing registered prices without a manual mark", async () => {
+    const client = makeClient(storedAmounts);
+    mockClients = [client];
+    useFormStore.getState().prefillFromClient(client);
+    await renderPage();
+    expect(useFormStore.getState()).toMatchObject({
+      fullPrice: "100000", grant: "50000", actualPrice: "50000", pricesManuallyEdited: false,
+    });
+
+    fireEvent.change(clientNameInput(), { target: { value: "새로운 고객" } });
+    expect(useFormStore.getState()).toMatchObject({
+      fullPrice: "100000", grant: "50000", actualPrice: "50000", clientId: null, pricesManuallyEdited: false,
+    });
+  });
+
+  it.each(["failed lookup", "missing row"])("leaves the prices empty and blocks creation after clearing the client with a %s", async (lookup) => {
+    prefillStoredClient();
+    mockUseVoucherPriceInfos.mockReturnValue(lookup === "failed lookup" ? { isError: true } : { data: [] });
+    await renderPage();
+    expect(useFormStore.getState()).toMatchObject(storedAmounts);
+    fireEvent.change(clientNameInput(), { target: { value: "새로운 고객" } });
+    fireEvent.change(phoneInput(), { target: { value: "01012341234" } });
+    fireEvent.change(areaSelect(), { target: { value: "Namdonggu" } });
+    next();
+    next();
+
+    expect(input("price-card_full-price-input")).toHaveValue("");
+    expect(input("price-card_grant-input")).toHaveValue("");
+    expect(input("price-card_actual-price-input")).toHaveValue("");
+    expect(useFormStore.getState().pricesManuallyEdited).toBe(false);
+    next();
+    expect(screen.queryByRole("button", { name: "계약서 생성" })).toBeNull();
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+    expect(mockCreateClient).not.toHaveBeenCalled();
+  });
+
+  it("keeps all amounts when typing over the selected client after editing one amount", async () => {
+    await openStoredContract(true);
+    for (let step = 0; step < 3; step += 1) {
+      fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    }
+    fireEvent.change(clientNameInput(), { target: { value: "새로운 고객" } });
+    expect(useFormStore.getState()).toMatchObject({
+      ...handEditedAmounts, clientId: null, pricesManuallyEdited: true,
+    });
   });
 });
 
