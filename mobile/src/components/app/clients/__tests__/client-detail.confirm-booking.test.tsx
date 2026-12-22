@@ -7,6 +7,10 @@ import type { Client } from "@/lib/client/types";
 
 import { ClientDetailContent } from "../client-detail";
 
+jest.mock("@tanstack/react-query", () => ({
+  ...jest.requireActual("@tanstack/react-query"),
+  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+}));
 const mockMutateAsync = jest.fn();
 jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({ useRetryMessageHistory: () => ({ mutateAsync: jest.fn(), isPending: false }), useResendMessageTriggerJob: () => ({ mutateAsync: jest.fn(), isPending: false }) }));
 let mockIsPending = false;

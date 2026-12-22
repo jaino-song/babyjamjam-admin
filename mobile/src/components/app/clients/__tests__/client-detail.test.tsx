@@ -305,8 +305,15 @@ let mockRenderServiceRecords = false;
 const mockFitPeriod = jest.fn();
 let mockOnPeriodFitted: (() => Promise<void>) | undefined;
 const mockServiceRecordsRenders: Array<{ isLoading: boolean; isError: boolean }> = [];
+const mockInvalidateQueries = jest.fn();
+
+jest.mock("@tanstack/react-query", () => ({
+  ...jest.requireActual("@tanstack/react-query"),
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
+}));
 
 jest.mock("@/hooks/useServiceRecords", () => ({
+  serviceRecordQueryKeys: jest.requireActual("@/hooks/useServiceRecords").serviceRecordQueryKeys,
   fetchClientServiceRecords: jest.fn(),
   resetServiceRecordLink: jest.fn(),
   useClientServiceRecords: () => mockServiceRecordsQuery,
@@ -1588,7 +1595,7 @@ describe("제공기록지 일정 변경 menu item", () => {
   it("resets both babies, shows both URLs, and copies them in rank order", async () => {
     const user = userEvent.setup();
     jest.mocked(fetchClientServiceRecords).mockResolvedValueOnce(overview(31));
-    mockServiceRecordsQuery.refetch.mockClear();
+    mockInvalidateQueries.mockClear();
     reset.mockReset().mockResolvedValueOnce({ kind: "group", employeeId: 31, members: [secondLink, firstLink] });
     await openReset(user);
 
@@ -1601,7 +1608,9 @@ describe("제공기록지 일정 변경 menu item", () => {
     expect(fields[1]).toHaveValue(secondLink.serviceRecordUrl);
     await user.click(screen.getByRole("button", { name: "링크 복사" }));
     expect(await navigator.clipboard.readText()).toBe(`첫째: ${firstLink.serviceRecordUrl}\n둘째: ${secondLink.serviceRecordUrl}`);
-    expect(mockServiceRecordsQuery.refetch).toHaveBeenCalledTimes(1);
+    expect(mockInvalidateQueries.mock.calls).toEqual([[{
+      queryKey: ["service-records", "client-overview", confirmedClient.id],
+    }]]);
   });
 
   it("keeps the confirm dialog open if the second caregiver reset fails", async () => {

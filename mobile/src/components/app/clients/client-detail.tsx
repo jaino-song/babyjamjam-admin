@@ -9,6 +9,7 @@ import {
 } from "@babyjamjam/shared/utils";
 
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { CalendarCheck, CircleAlert, FileCheck2, MessageCircle, MoreVertical, RotateCcw, Send, SquarePen, Trash2, TriangleAlert, User } from "lucide-react";
 import { isAxiosError } from "axios";
 
@@ -30,6 +31,7 @@ import { EformsignDocument } from "@/lib/eformsign/types";
 import {
   fetchClientServiceRecords,
   resetServiceRecordLink,
+  serviceRecordQueryKeys,
   useClientServiceRecords,
 } from "@/hooks/useServiceRecords";
 import { fetchClient } from "@/hooks/useClients";
@@ -747,6 +749,7 @@ export function ClientDetailContent({
   const confirmationEntry = selectedConfirmation?.key === detailKey ? selectedConfirmation.entry : null;
   const [selectedEntry, setSelectedEntry] = useState<{ key: string; log: ClientNotificationLogRecord } | null>(null);
   const selectedLog = selectedEntry && selectedEntry.key === detailKey ? selectedEntry.log : null;
+  const queryClient = useQueryClient();
   const serviceRecordsQuery = useClientServiceRecords(client.id, {
     enabled: activeTab === "serviceRecords",
   });
@@ -845,7 +848,7 @@ export function ClientDetailContent({
         const result = await resetServiceRecordHousehold(plan, resetServiceRecordLink);
         setResetLinkTarget(null);
         setResetLinkResult(result);
-        void serviceRecordsQuery.refetch();
+        void queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(client.id) });
         return;
       }
 
