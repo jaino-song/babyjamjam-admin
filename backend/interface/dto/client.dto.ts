@@ -140,7 +140,7 @@ export class CreateClientDto extends ClientAllocationDto {
 
     @IsOptional()
     @IsDateString({ strict: true })
-    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: COPAYMENT_RECEIVED_DATE_MESSAGE })
+    @Matches(/^[1-9]\d{3}-\d{2}-\d{2}$/, { message: COPAYMENT_RECEIVED_DATE_MESSAGE })
     copaymentReceivedDate?: string | null;
 
     @IsOptional()
@@ -322,7 +322,7 @@ export class UpdateClientDto extends ClientAllocationDto {
 
     @IsOptional()
     @IsDateString({ strict: true })
-    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: COPAYMENT_RECEIVED_DATE_MESSAGE })
+    @Matches(/^[1-9]\d{3}-\d{2}-\d{2}$/, { message: COPAYMENT_RECEIVED_DATE_MESSAGE })
     copaymentReceivedDate?: string | null;
 
     @IsOptional()
