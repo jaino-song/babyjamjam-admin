@@ -12,8 +12,10 @@ import { StrictMode, type ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
+import { UNSUPPORTED_YEAR_NOTICE_TEXT } from "@/components/app/holidays/CalendarLoadNotice";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import type { Client } from "@/lib/client/types";
+import { createKrBusinessDayCalendar } from "@/lib/date/business-days";
 
 let useFormStore: typeof import("@/stores/form-store").useFormStore;
 let ContractCreationForm: typeof import("../ContractCreationForm").ContractCreationForm;
@@ -995,6 +997,61 @@ describe("ContractCreationForm voucher year", () => {
       showStep(3);
       expect(screen.getByLabelText("계약 종료일")).toHaveValue("2027-01-05");
     });
+  });
+
+  it("keeps the selected client's stored end date when the calendar becomes ready", () => {
+    const client = { ...spanningClient, endDate: "2027-01-06" };
+    mockClients = [client];
+    const calendar = useBusinessDayCalendar();
+    let calendarReady = false;
+    jest.mocked(useBusinessDayCalendar).withImplementation(() => ({ ...calendar, ready: calendarReady }), () => {
+      const showStep = renderVoucherForm(2);
+      chooseVoucherTypeAndDuration();
+      showStep(CONTRACT_INFO_STEP_INDEX);
+      editStartDate("2026-12-14");
+      expect(screen.getByLabelText("계약 종료일")).toHaveValue("");
+
+      showStep(0);
+      selectClient(client);
+      showStep(CONTRACT_INFO_STEP_INDEX);
+      expect(screen.getByLabelText("계약 종료일")).toHaveValue(client.endDate);
+
+      calendarReady = true;
+      showStep(CONTRACT_INFO_STEP_INDEX);
+      expect(screen.getByLabelText("계약 종료일")).toHaveValue(client.endDate);
+    });
+  });
+
+  it("clears the unsupported-year notice when staff select a client with a stored end date", () => {
+    const calendar = createKrBusinessDayCalendar([], { supportedYears: [2026] });
+    const calendarResult = { ...useBusinessDayCalendar(), calendar };
+    jest.mocked(useBusinessDayCalendar).withImplementation(() => calendarResult, () => {
+      const showStep = renderVoucherForm(2);
+      chooseVoucherTypeAndDuration();
+      showStep(CONTRACT_INFO_STEP_INDEX);
+      editStartDate("2026-12-14");
+      expect(screen.getByText(UNSUPPORTED_YEAR_NOTICE_TEXT)).toBeVisible();
+
+      showStep(0);
+      selectClient(spanningClient);
+      showStep(CONTRACT_INFO_STEP_INDEX);
+      expect(screen.queryByText(UNSUPPORTED_YEAR_NOTICE_TEXT)).not.toBeInTheDocument();
+    });
+  });
+
+  it("restores the stored end date after a partial edit and reselection of the same client", () => {
+    const showStep = renderVoucherForm(0);
+    selectClient(spanningClient);
+    showStep(CONTRACT_INFO_STEP_INDEX);
+    const endDateInput = screen.getByLabelText("계약 종료일");
+    const partialEndDate = "2027-01";
+    fireEvent.change(endDateInput, { target: { value: partialEndDate } });
+    expect(endDateInput).toHaveValue(partialEndDate);
+
+    showStep(0);
+    selectClient(spanningClient);
+    showStep(CONTRACT_INFO_STEP_INDEX);
+    expect(screen.getByLabelText("계약 종료일")).toHaveValue(spanningClient.endDate);
   });
 
   it.each([
