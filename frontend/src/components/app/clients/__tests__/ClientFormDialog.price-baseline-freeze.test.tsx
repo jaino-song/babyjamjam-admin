@@ -2,6 +2,7 @@ import { createProblemDetails } from "@babyjamjam/shared";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { render } from "@/test-utils/render-client-form";
 
+import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { api } from "@/lib/api/client";
 import type { Client } from "@/lib/client/types";
 
@@ -226,6 +227,8 @@ describe("ClientFormDialog price baseline is frozen after the first price edit o
 });
 
 describe("ClientFormDialog voucher price year changes", () => {
+  const mockCalendar = jest.mocked(useBusinessDayCalendar);
+  const defaultCalendar = mockCalendar.getMockImplementation()!;
   const pending = { isLoading: true };
   const failed = { isLoading: false, isError: true };
   const prices2027 = mockVoucherPriceInfosByYear[2027];
@@ -263,6 +266,7 @@ describe("ClientFormDialog voucher price year changes", () => {
   });
 
   afterEach(() => {
+    mockCalendar.mockImplementation(defaultCalendar);
     jest.useRealTimers();
   });
 
@@ -316,6 +320,32 @@ describe("ClientFormDialog voucher price year changes", () => {
     await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
       startDate: "2027-01-04", fullPrice: "1600000", grant: "1100000", actualPrice: "500000",
     })));
+  });
+
+  it("refuses creation if the voucher year changes during the calendar refresh and saves current prices on retry", async () => {
+    const calendar = defaultCalendar();
+    let finishRefresh!: () => void;
+    const refreshForSave = jest.fn(calendar.refreshForSave).mockReturnValueOnce(new Promise((resolve) => {
+      finishRefresh = () => resolve({ ok: true, calendar: calendar.calendar, changed: false });
+    }));
+    mockCalendar.mockReturnValue({ ...calendar, refreshForSave });
+    onClose.mockClear();
+    await openCreateDialog();
+
+    fireEvent.click(createButton());
+    expect(refreshForSave).toHaveBeenCalledTimes(1);
+    await moveStartDateTo2027();
+    expectPriceValues(["1,600,000", "1,100,000", "500,000"]);
+    await act(async () => { finishRefresh(); });
+
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(createButton()).toBeEnabled();
+    fireEvent.click(createButton());
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(1));
+    expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+      startDate: "2027-01-04", fullPrice: "1600000", grant: "1100000", actualPrice: "500000",
+    }));
   });
 
   it("clears the 2026 amounts after a failed lookup and still requires a confirmed voucher type", async () => {
@@ -419,6 +449,29 @@ describe("ClientFormDialog voucher price year changes", () => {
       id: savedVoucherClient.id, dto: { address: "인천시 서구" },
     }));
     expectPriceValues(["1,500,000", "1,050,000", "450,000"]);
+  });
+
+  it("refuses an update if the voucher year changes during the client overview read", async () => {
+    const bookedClient = { ...noStoredPrices, bookingConfirmedAt: "2026-12-10", allocationVersion: "v1" };
+    const overviewUrl = `/admin/service-records/client/${bookedClient.id}`;
+    let finishOverview!: () => void;
+    mockApiGet.mockImplementation((url) => url === overviewUrl
+      ? new Promise((resolve) => { finishOverview = () => resolve({ data: { record: null } }); })
+      : Promise.resolve({ data: { exists: false } }));
+    await openForm(bookedClient);
+    selectSingleton();
+    fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-12-15" } });
+    await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-12-29"));
+    expectPriceValues(["1,500,000", "1,050,000", "450,000"]);
+
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(mockApiGet).toHaveBeenCalledWith(overviewUrl));
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    await moveStartDateTo2027();
+    expectPriceValues(["1,600,000", "1,100,000", "500,000"]);
+    await act(async () => { finishOverview(); });
+
+    expect(mockUpdateClient).not.toHaveBeenCalled();
   });
 
   it("waits during a start-date confirmation and discards its saved payload if the price lookup fails", async () => {

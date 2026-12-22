@@ -187,7 +187,9 @@ export default function NewClientPage() {
     isPaused: isOutOfPocketPriceQueryPaused,
     isError: isOutOfPocketPriceQueryError,
   } = outOfPocketPriceQuery;
-  // A paused lookup without cached rows still has no result.
+  // A price that is still loading or paused (offline) without cached rows is unknown.
+  // The inputs stay locked instead of reading as "no price". A disabled voucher
+  // query (no type selected) is neither, and stays as it was.
   const isPriceLoading = isVoucherPriceQueryLoading
     || (isVoucherPriceQueryPaused && voucherPriceInfos === undefined);
   const isOutOfPocketPriceLoading = isOutOfPocketPriceQueryLoading
@@ -196,6 +198,7 @@ export default function NewClientPage() {
   const isOutOfPocketPriceError = isOutOfPocketPriceQueryError && outOfPocketPriceInfos === undefined;
   const activePriceQuery = store.voucherClient ? voucherPriceQuery : outOfPocketPriceQuery;
   const isActivePriceFailed = store.voucherClient ? isVoucherPriceError : isOutOfPocketPriceError;
+  // A failed refetch behind data that did load: keep the data, say it may be out of date.
   const isActivePriceStale = activePriceQuery.isError && activePriceQuery.data !== undefined;
 
   const availableDurations = useMemo(() => {
@@ -743,8 +746,9 @@ export default function NewClientPage() {
                 <FormTextInputWithSuffix
                   data-component="desktop_clients-new_service_step_pricing-section_pricing-grid_grant-field_grant-input-wrap"
                   id="clients-new-grant"
-                  value={formatPrice(prices.grant)}
+                  value={isVoucherPriceBlockingSave ? "" : formatPrice(prices.grant)}
                   onChange={(e) => handlePriceChange("grant", e.target.value.replace(/,/g, ""))}
+                  disabled={isVoucherPriceBlockingSave}
                   className={INPUT_CLS}
                   placeholder="0"
                   suffix="원"
@@ -758,8 +762,9 @@ export default function NewClientPage() {
                 <FormTextInputWithSuffix
                   data-component="desktop_clients-new_service_step_pricing-section_pricing-grid_actual-price-field_actual-price-input-wrap"
                   id="clients-new-actual-price"
-                  value={formatPrice(prices.actualPrice)}
+                  value={isVoucherPriceBlockingSave ? "" : formatPrice(prices.actualPrice)}
                   onChange={(e) => handlePriceChange("actualPrice", e.target.value.replace(/,/g, ""))}
+                  disabled={isVoucherPriceBlockingSave}
                   className={INPUT_CLS}
                   placeholder="0"
                   suffix="원"

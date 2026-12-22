@@ -380,6 +380,46 @@ describe("NewClientPage voucher price year changes", () => {
     })));
   });
 
+  it("locks and hides the voucher grant and copay until the new year's prices load", async () => {
+    const view = await openWith2026Prices();
+    moveStartDateTo2027();
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    const grant = screen.getByLabelText("정부지원금");
+    const copay = screen.getByLabelText("본인부담금");
+    expect(grant).toBeDisabled();
+    expect(copay).toBeDisabled();
+    expect(grant).toHaveValue("");
+    expect(copay).toHaveValue("");
+
+    nextYearQuery = loaded([VOUCHER_ROW_2027]);
+    view.rerender(<NewClientPage />);
+    expect(grant).toBeEnabled();
+    expect(copay).toBeEnabled();
+    expect(grant).toHaveValue("800,000");
+    expect(copay).toHaveValue("400,000");
+  });
+
+  it("allows a manual grant after the new year's lookup fails without sending the old full price", async () => {
+    const view = await openWith2026Prices();
+    moveStartDateTo2027();
+    nextYearQuery = failed();
+    view.rerender(<NewClientPage />);
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    const grant = screen.getByLabelText("정부지원금");
+    const copay = screen.getByLabelText("본인부담금");
+    expect(grant).toBeEnabled();
+    expect(copay).toBeEnabled();
+    expect(grant).toHaveValue("");
+    expect(copay).toHaveValue("");
+
+    fireEvent.change(grant, { target: { value: "850000" } });
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    fireEvent.click(registerButton());
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+      startDate: "2027-01-04", fullPrice: null, grant: "850000", actualPrice: null,
+    })));
+  });
+
   it("registers without stale prices after leaving while pending and returning after a failure", async () => {
     const view = await openWith2026Prices();
     moveStartDateTo2027();
