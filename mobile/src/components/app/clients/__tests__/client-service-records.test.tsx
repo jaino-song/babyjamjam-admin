@@ -258,7 +258,7 @@ describe("ClientServiceRecords", () => {
             },
         ]]);
         fireEvent.click(screen.getByRole("button", { name: /제출완료/ }));
-        expect(screen.getByText("둘째(이애기)", { exact: true })).toBeInTheDocument();
+        expect(screen.getByText("둘째(이애기) 기록", { exact: true })).toBeInTheDocument();
     });
 
     it("shows just the latest case header, not stale assignment headers", () => {
@@ -732,6 +732,35 @@ describe("ClientServiceRecords", () => {
         expect(backButton.querySelector("span")).toHaveTextContent("‹");
         expect(screen.getByText("완료")).toBeInTheDocument();
         expect(screen.queryByText("✓ 완료")).not.toBeInTheDocument();
+    });
+
+    it.each([
+        { rank: 2, babyCount: 2, babyName: " 이애기 ", heading: "둘째(이애기) 기록" },
+        { rank: 2, babyCount: 2, babyName: null, heading: "둘째 아기 기록" },
+        { rank: 1, babyCount: 1, babyName: "이아기", heading: "신생아 기록" },
+    ])("renders the $heading section in session detail", ({ rank, babyCount, babyName, heading }) => {
+        const record = createRecord("IN_PROGRESS");
+        renderComponent({
+            record: {
+                ...record,
+                header: {
+                    momName: null, momBirth: null, babyName, babyBirth: null,
+                    deliveryType: null, babyWeight: null, createdAt: TEST_START_DATE, updatedAt: TEST_START_DATE,
+                },
+            },
+            cases: [{
+                caseId: record.id, babyId: "baby-1", rank, babyCount, babyName,
+                legacyName: null, retired: false, status: record.status,
+                assignees: [], totalSessions: 1, submittedSessions: 1,
+            }],
+            assignments: [createAssignment(1, "sent", decemberSessions.slice(0, 1))],
+        });
+
+        fireEvent.click(screen.getByRole("button", { name: /제출완료/ }));
+
+        expect(screen.getByText(heading, { exact: true })).toHaveAttribute(
+            "data-component", `${TEST_COMPONENT}_sessions-card_row_detail_section-baby_title`,
+        );
     });
 
     it("opens an empty detail for an unsubmitted session", async () => {
