@@ -430,7 +430,10 @@ export const ServiceRecordLinkMessageForm = ({
                 checked={record.chosen.some(({ record }) => record.caseId === item.caseId)}
                 onCheckedChange={(checked) => record.toggleCase(item.caseId, checked === true)}
               />
-              {serviceRecordCaseLabel(item)}{!activeCaseBabyLabel(item) && item.rank !== null && item.rank <= 10 ? " 아기" : ""}
+              {activeCaseBabyLabel(item) ?? (
+                serviceRecordCaseLabel({ rank: item.rank, legacyName: item.legacyName })
+                + (item.rank !== null && item.rank <= 10 ? " 아기" : "")
+              )}
             </label>
           ))}
         </fieldset>
