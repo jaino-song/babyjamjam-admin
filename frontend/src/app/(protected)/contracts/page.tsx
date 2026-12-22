@@ -1298,7 +1298,7 @@ export function ContractDetail({
     branchId: string | null;
     documentId: string;
     manualEndDate: string | null;
-    lastSettledClientId: number | null;
+    lastSettledClientId: number | null | undefined;
   } | null>(null);
   const [isServiceRecordFinalizeConfirmOpen, setIsServiceRecordFinalizeConfirmOpen] = useState(false);
   const activeFinalizeDialog = finalizeDialog?.branchId === activeBranchId && finalizeDialog.documentId === doc.id
@@ -1331,7 +1331,7 @@ export function ContractDetail({
   });
   let finalizeEndDate = activeFinalizeDialog?.manualEndDate ?? "";
   if (activeFinalizeDialog?.manualEndDate === null
-      && (!isFinalizeMappingPending || finalizeClientId !== null)
+      && (!isFinalizeMappingPending || activeFinalizeDialog.lastSettledClientId !== undefined)
       && latestServiceDate !== undefined) {
     finalizeEndDate = latestServiceDate
       ?? normalizeFinalizeEndDate(detailedDocument.contract_end_date)
@@ -1639,7 +1639,7 @@ export function ContractDetail({
       branchId: activeBranchId,
       documentId: doc.id,
       manualEndDate: null,
-      lastSettledClientId: null,
+      lastSettledClientId: undefined,
     });
   };
 

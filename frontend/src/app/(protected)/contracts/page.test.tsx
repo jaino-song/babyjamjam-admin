@@ -678,17 +678,20 @@ describe("ContractDetail service completion date", () => {
     return { promise, resolve, reject };
   }
 
-  async function renderContractsPage(pendingMapping: Promise<EformsignDocClientSummary[]>) {
+  async function renderContractsPage(
+    pendingMapping: Promise<EformsignDocClientSummary[]>,
+    initialMapping = [clientSummary],
+  ) {
     const doc = documentFixture();
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const getMapping = jest.spyOn(eformsignApi, "getDocumentClientNames")
-      .mockResolvedValueOnce([clientSummary])
+      .mockResolvedValueOnce(initialMapping)
       .mockReturnValueOnce(pendingMapping);
     jest.spyOn(eformsignApi, "getDocumentStatusCounts").mockResolvedValue({ documents: [] });
     jest.spyOn(eformsignApi, "getAllDocuments").mockResolvedValue({ documents: [doc], total_rows: 1, limit: 20, skip: 0 });
     jest.spyOn(eformsignApi, "getDocument").mockResolvedValue(doc);
     render(<QueryClientProvider client={queryClient}><ContractsPage /></QueryClientProvider>);
-    fireEvent.click(await screen.findByRole("button", { name: /QA-고객.*발송/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /산모신생아건강관리서비스 계약서.*발송/ }));
     return { queryClient, getMapping };
   }
 
@@ -962,6 +965,24 @@ describe("ContractDetail service completion date", () => {
     await waitFor(() => expect(reopened.date).toHaveValue("2026-03-18"));
     expect(reopened.submit).toBeEnabled();
     expect(getOverview.mock.calls).toEqual([[43]]);
+  });
+
+  it("keeps the contract date during a refetch for a settled unlinked document", async () => {
+    const mapping = deferredMapping();
+    const { queryClient } = await renderContractsPage(mapping.promise, []);
+
+    const { date, submit } = await openReview();
+    await waitFor(() => expect(date).toHaveValue("2026-03-20"));
+    expect(submit).toBeEnabled();
+
+    act(() => { void queryClient.invalidateQueries({ queryKey: ["eformsign-client-names"] }); });
+    await waitFor(() => expect(submit).toBeDisabled());
+    expect(date).toHaveValue("2026-03-20");
+
+    await act(async () => mapping.resolve([]));
+    await waitFor(() => expect(submit).toBeEnabled());
+    expect(date).toHaveValue("2026-03-20");
+    expect(serviceRecordsApi.getClientOverview).not.toHaveBeenCalled();
   });
 
   it("blocks auto-date submission when a refetch starts before the page renders the disabled button", async () => {
