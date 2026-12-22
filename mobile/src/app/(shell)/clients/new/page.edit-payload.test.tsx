@@ -176,6 +176,27 @@ describe("mobile client wizard edit saves do not write back a stale snapshot", (
     expect(mockPush).toHaveBeenCalledWith("/clients?id=7");
   });
 
+  it("prefills and sends only the changed co-payment received date from the mobile wizard", async () => {
+    await openEdit(makeClient({ copaymentReceivedDate: "2026-11-10", originalDuration: 12 }));
+    goToStep(2);
+    const receivedDate = screen.getByLabelText("본인부담금 수령일");
+    expect(receivedDate).toHaveValue("2026-11-10");
+    expect(receivedDate).toBeEnabled();
+
+    fireEvent.change(receivedDate, { target: { value: "20261101" } });
+    save();
+
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledWith({ id: 7, dto: { copaymentReceivedDate: "2026-11-01" } }));
+  });
+
+  it("omits the mobile wizard's unchanged co-payment received date", async () => {
+    await openEdit(makeClient({ copaymentReceivedDate: "2026-11-10" }));
+    goToStep(2);
+    save();
+
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledWith({ id: 7, dto: {} }));
+  });
+
   it("sends only the address for an address-only edit, with no period fields", async () => {
     await openEdit(makeClient());
     fireEvent.change(field("address"), { target: { value: "인천시 연수구" } });

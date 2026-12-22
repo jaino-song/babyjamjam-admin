@@ -179,12 +179,12 @@ const D_VOUCHER_TYPE_OPTIONS = [1, 2].map((subcode) => ({
 const SERVICE_DAY_FIELDS = ["allowSaturdayService", "allowSundayService", "allowHolidayService"] as const;
 const isServiceDayField = (key: string): boolean => (SERVICE_DAY_FIELDS as readonly string[]).includes(key);
 
-type WizardValidatedField = "name" | "phone" | "birthday" | "dueDate" | "birthDate" | "address" | "startDate" | "endDate";
+type WizardValidatedField = "name" | "phone" | "birthday" | "dueDate" | "birthDate" | "address" | "startDate" | "endDate" | "copaymentReceivedDate";
 
 // DOM order of the validated fields per wizard step; the first invalid one is focused.
 const STEP_VALIDATED_FIELDS: Readonly<Record<number, readonly WizardValidatedField[]>> = {
   0: ["name", "phone", "birthday", "dueDate", "birthDate", "address"],
-  2: ["startDate", "endDate"],
+  2: ["startDate", "endDate", "copaymentReceivedDate"],
 };
 
 const SLOT_TONE_CLASS_NAMES: Readonly<Record<SlotTone, string>> = {
@@ -296,6 +296,7 @@ function getClientUpdateForm(
     actualPrice: store.actualPrice,
     startDate: isoOrNull(store.startDate) ?? "",
     endDate: isoOrNull(store.endDate) ?? "",
+    copaymentReceivedDate: store.copaymentReceivedDate,
     careCenter: store.careCenter,
     voucherClient: store.voucherClient,
     breastPump: store.breastPump,
@@ -384,6 +385,7 @@ export default function NewClientPage() {
     address: { kind: "text", label: "주소", required: true },
     startDate: { kind: "date", label: "시작일" },
     endDate: { kind: "date", label: "종료일", dateRange: { notBefore: store.startDate } },
+    copaymentReceivedDate: { kind: "date", label: "본인부담금 수령일" },
   };
   const fieldMessages = useFieldMessages<WizardValidatedField>({
     values: {
@@ -395,6 +397,7 @@ export default function NewClientPage() {
       address: store.address,
       startDate: store.startDate,
       endDate: store.endDate,
+      copaymentReceivedDate: store.copaymentReceivedDate,
     },
     specs: fieldSpecs,
     locale,
@@ -710,6 +713,7 @@ export default function NewClientPage() {
       actualPrice: editingClient.actualPrice ?? "",
       startDate: normalizeIsoDate(editingClient.startDate),
       endDate: normalizeIsoDate(editingClient.endDate),
+      copaymentReceivedDate: editingClient.copaymentReceivedDate ?? "",
       careCenter: editingClient.careCenter,
       voucherClient: editingClient.voucherClient,
       breastPump: editingClient.breastPump,
@@ -743,6 +747,7 @@ export default function NewClientPage() {
     setField("actualPrice", editingClient.actualPrice ?? "");
     setField("startDate", normalizeIsoDate(editingClient.startDate));
     setField("endDate", normalizeIsoDate(editingClient.endDate));
+    setField("copaymentReceivedDate", baseline.copaymentReceivedDate);
     setField("careCenter", editingClient.careCenter);
     setField("voucherClient", editingClient.voucherClient);
     setField("breastPump", editingClient.breastPump);
@@ -1805,6 +1810,7 @@ export default function NewClientPage() {
         actualPrice: store.voucherClient ? store.actualPrice || null : store.fullPrice || null,
         startDate: isoOrNull(store.startDate),
         endDate: isoOrNull(store.endDate),
+        ...(store.copaymentReceivedDate && { copaymentReceivedDate: store.copaymentReceivedDate }),
         careCenter: store.careCenter,
         voucherClient: store.voucherClient,
         breastPump: store.breastPump,
@@ -1960,7 +1966,7 @@ export default function NewClientPage() {
     [errorState, locale, failedAllocation, clearedAllocationFields],
   );
   const fieldErrorMessageIds = useMemo(() => {
-    const ids: Record<LegacyClientWizardFieldId, string[]> & Partial<Record<ClientWizardFieldId, string[]>> = {
+    const ids: Record<LegacyClientWizardFieldId | WizardValidatedField, string[]> & Partial<Record<ClientWizardFieldId, string[]>> = {
       name: [],
       phone: [],
       birthday: [],
@@ -1976,6 +1982,7 @@ export default function NewClientPage() {
       actualPrice: [],
       startDate: [],
       endDate: [],
+      copaymentReceivedDate: [],
       careCenter: [],
       voucherClient: [],
       breastPump: [],
@@ -2718,6 +2725,21 @@ export default function NewClientPage() {
                         error={fieldHasError("endDate")}
                         aria-invalid={fieldHasError("endDate")}
                         aria-describedby={describedBy("endDate")}
+                      />
+                    </Field>
+                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_copayment-received-date-field" label="본인부담금 수령일" htmlFor="copaymentReceivedDate" slot={fieldMessages.slot("copaymentReceivedDate")}>
+                      <Input
+                        id="copaymentReceivedDate"
+                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_copayment-received-date-field_copayment-received-date-input"
+                        value={store.copaymentReceivedDate}
+                        onChange={(event) => setField("copaymentReceivedDate", formatIsoDateInput(event.target.value))}
+                        {...fieldMessages.bind("copaymentReceivedDate")}
+                        inputMode="numeric"
+                        maxLength={10}
+                        placeholder="2026-12-05"
+                        error={fieldHasError("copaymentReceivedDate")}
+                        aria-invalid={fieldHasError("copaymentReceivedDate")}
+                        aria-describedby={describedBy("copaymentReceivedDate")}
                       />
                     </Field>
                   </div>

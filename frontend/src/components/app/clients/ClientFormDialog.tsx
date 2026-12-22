@@ -217,7 +217,8 @@ type ClientInputField =
     | "phone"
     | "address"
     | "startDate"
-    | "endDate";
+    | "endDate"
+    | "copaymentReceivedDate";
 
 /** Fields the form can move focus to (server-error targets and inline-validated inputs). */
 type ClientFocusField = ClientFormField | ClientInputField;
@@ -232,6 +233,7 @@ const CLIENT_INPUT_FIELDS: readonly ClientInputField[] = [
     "address",
     "startDate",
     "endDate",
+    "copaymentReceivedDate",
 ];
 
 const CLIENT_INPUT_FIELD_CONFIG: Record<ClientInputField, {
@@ -247,6 +249,7 @@ const CLIENT_INPUT_FIELD_CONFIG: Record<ClientInputField, {
     address: { kind: "text", required: true, labelKey: "clients.form.address" },
     startDate: { kind: "date", required: false, labelKey: "clients.form.start-date" },
     endDate: { kind: "date", required: false, labelKey: "clients.form.end-date" },
+    copaymentReceivedDate: { kind: "date", required: false, labelKey: "clients.form.copayment-received-date" },
 };
 
 interface ClientFormErrorState {
@@ -397,6 +400,7 @@ const PANEL_STEP_OF_FIELD: Record<Exclude<ClientFocusField, ClientBabyField>, nu
     "legacy-record-baby": PROVIDER_STEP,
     startDate: 3,
     endDate: 3,
+    copaymentReceivedDate: 3,
     serviceStatus: 3,
 };
 
@@ -660,6 +664,7 @@ function ClientFormContent({
         actualPrice: "",
         startDate: "",
         endDate: "",
+        copaymentReceivedDate: "",
         careCenter: false,
         voucherClient: false,
         breastPump: false,
@@ -1264,6 +1269,7 @@ function ClientFormContent({
                     actualPrice: client.actualPrice || "",
                     startDate: normalizeDateForDisplayState(client.startDate),
                     endDate: normalizeDateForDisplayState(client.endDate),
+                    copaymentReceivedDate: client.copaymentReceivedDate ?? "",
                     careCenter: client.careCenter,
                     voucherClient: client.voucherClient,
                     breastPump: client.breastPump,
@@ -1295,6 +1301,7 @@ function ClientFormContent({
                     actualPrice: "",
                     startDate: "",
                     endDate: "",
+                    copaymentReceivedDate: "",
                     careCenter: false,
                     voucherClient: false,
                     breastPump: false,
@@ -2621,6 +2628,7 @@ function ClientFormContent({
                     actualPrice: formData.voucherClient ? formData.actualPrice || null : formData.fullPrice || null,
                     startDate: normalizedStartDate || null,
                     endDate: normalizedEndDate || null,
+                    ...(formData.copaymentReceivedDate && { copaymentReceivedDate: formData.copaymentReceivedDate }),
                     careCenter: formData.careCenter,
                     voucherClient: formData.voucherClient,
                     breastPump: formData.breastPump,
@@ -3289,6 +3297,24 @@ function ClientFormContent({
                         />
                         {renderFieldMessage("endDate", `${base}_contract-grid_field-end-date_helper`, "underneath")}
                     </FormField>
+                    <FormField
+                        data-component={`${base}_contract-grid_field-copayment-received-date`}
+                        htmlFor={`${formId}-copaymentReceivedDate`}
+                        label={t(locale, "clients.form.copayment-received-date")}
+                        labelAccessory={renderFieldMessage("copaymentReceivedDate", `${base}_contract-grid_field-copayment-received-date_helper`)}
+                    >
+                        <FormTextInput
+                            data-component={`${base}_contract-grid_field-copayment-received-date_input`}
+                            id={`${formId}-copaymentReceivedDate`}
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={10}
+                            placeholder="2026-12-05"
+                            value={formData.copaymentReceivedDate ?? ""}
+                            onChange={(event) => handleInputChange("copaymentReceivedDate", formatIsoDateInput(event.target.value))}
+                            {...getInputFieldProps("copaymentReceivedDate")}
+                        />
+                    </FormField>
                     {calendarLoadNotice ? <div className="lg:col-span-3">{calendarLoadNotice}</div> : null}
                 </FormGrid>
             </ClientDialogSection>
@@ -3683,6 +3709,24 @@ function ClientFormContent({
                     {...getInputFieldProps("endDate")}
                 />
                 {renderFieldMessage("endDate", `${base}_end-date-input_helper`, "underneath")}
+            </FormField>
+            <FormField
+                data-component={`${base}_copayment-received-date-input`}
+                htmlFor={`${formId}-copaymentReceivedDate`}
+                label={t(locale, "clients.form.copayment-received-date")}
+                labelAccessory={renderFieldMessage("copaymentReceivedDate", `${base}_copayment-received-date-input_helper`)}
+            >
+                <FormTextInput
+                    data-component={`${base}_copayment-received-date-input_input`}
+                    id={`${formId}-copaymentReceivedDate`}
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={10}
+                    placeholder="2026-12-05"
+                    value={formData.copaymentReceivedDate ?? ""}
+                    onChange={(event) => handleInputChange("copaymentReceivedDate", formatIsoDateInput(event.target.value))}
+                    {...getInputFieldProps("copaymentReceivedDate")}
+                />
             </FormField>
             {calendarLoadNotice ? <div className={PANEL_FULL_FIELD_CLASS_NAME}>{calendarLoadNotice}</div> : null}
 

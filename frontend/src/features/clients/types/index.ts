@@ -150,6 +150,7 @@ interface CreateClientFields {
     actualPrice?: string | null;
     startDate?: string | null;
     endDate?: string | null;
+    copaymentReceivedDate?: string | null;
     careCenter: boolean | null;
     voucherClient: boolean;
     breastPump: boolean;
@@ -196,6 +197,7 @@ interface UpdateClientFields {
     actualPrice?: string | null;
     startDate?: string | null;
     endDate?: string | null;
+    copaymentReceivedDate?: string | null;
     careCenter?: boolean | null;
     areaId?: string | null;
     smsAutomationEnabled?: boolean;

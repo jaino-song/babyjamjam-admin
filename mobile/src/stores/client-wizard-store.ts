@@ -20,6 +20,7 @@ interface ClientWizardFormData {
   actualPrice: string;
   startDate: string;
   endDate: string;
+  copaymentReceivedDate: string;
   careCenter: boolean;
   voucherClient: boolean;
   breastPump: boolean;
@@ -60,6 +61,7 @@ const INITIAL_FORM: ClientWizardFormData = {
   actualPrice: "",
   startDate: "",
   endDate: "",
+  copaymentReceivedDate: "",
   careCenter: false,
   voucherClient: false,
   breastPump: false,
