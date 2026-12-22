@@ -202,6 +202,7 @@ function Field({
   required,
   children,
   slot = null,
+  messagePlacement = "above",
   guidance,
 }: {
   "data-component": string;
@@ -212,10 +213,24 @@ function Field({
   children: ReactNode;
   /** The field's one error/hint/status message. Wins over `guidance` while it is set. */
   slot?: SlotMessage | null;
+  messagePlacement?: "above" | "underneath";
   /** Always-on explanation of the field; shown only while `slot` has nothing to say. */
   guidance?: string;
 }) {
   const shown: SlotMessage | null = slot ?? (guidance ? { text: guidance, tone: "muted" } : null);
+  const message = (
+    <span
+      id={messageFor ? `${messageFor}-message` : undefined}
+      className={cn(messagePlacement === "above" ? styles.formSlot : styles.formSlotUnderneath, SLOT_TONE_CLASS_NAMES[shown?.tone ?? "muted"])}
+      aria-live="polite"
+      data-component={`${dataComponent}_helper`}
+      data-slot={messagePlacement === "above" ? "form-slot" : "form-slot-underneath"}
+      data-placement={messagePlacement === "underneath" ? messagePlacement : undefined}
+    >
+      {shown?.tone === "ok" ? "✓ " : null}
+      {shown?.text}
+    </span>
+  );
   return (
     <div className={styles.formRow} data-component={dataComponent} data-slot="form-row" tabIndex={slot?.tone === "err" ? -1 : undefined}>
       <div className={styles.formFieldHeader} data-component={`${dataComponent}_header`} data-slot="form-field-header">
@@ -223,18 +238,10 @@ function Field({
           {label}
           {required ? <span className={styles.requiredMark}>*</span> : null}
         </label>
-        <span
-          id={messageFor ? `${messageFor}-message` : undefined}
-          className={cn(styles.formSlot, SLOT_TONE_CLASS_NAMES[shown?.tone ?? "muted"])}
-          aria-live="polite"
-          data-component={`${dataComponent}_helper`}
-          data-slot="form-slot"
-        >
-          {shown?.tone === "ok" ? "✓ " : null}
-          {shown?.text}
-        </span>
+        {messagePlacement === "above" ? message : null}
       </div>
       {children}
+      {messagePlacement === "underneath" ? message : null}
     </div>
   );
 }
@@ -2764,7 +2771,7 @@ export default function NewClientPage() {
                         aria-describedby={describedBy("endDate")}
                       />
                     </Field>
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_copayment-received-date-field" label="본인부담금 수령일" htmlFor="copaymentReceivedDate" slot={fieldMessages.slot("copaymentReceivedDate")}>
+                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_copayment-received-date-field" label="본인부담금 수령일" htmlFor="copaymentReceivedDate" slot={fieldMessages.slot("copaymentReceivedDate")} messagePlacement="underneath">
                       <Input
                         id="copaymentReceivedDate"
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_copayment-received-date-field_copayment-received-date-input"

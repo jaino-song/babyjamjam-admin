@@ -197,6 +197,28 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
         expect(updateMutateAsync).not.toHaveBeenCalled();
     });
 
+    it("shows the malformed co-payment received date message underneath its input in the mobile dialog", async () => {
+        await renderDialog(storedClient());
+        const receivedDate = screen.getByLabelText("본인부담금 수령일");
+        const endDate = screen.getByLabelText("종료일");
+
+        fireEvent.change(receivedDate, { target: { value: "2026-13-40" } });
+        fireEvent.change(endDate, { target: { value: "2026-13-40" } });
+        await act(async () => { save(); });
+        fireEvent.blur(endDate);
+
+        expect(receivedDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
+        const receivedDateMessage = document.getElementById(receivedDate.getAttribute("aria-describedby") ?? "");
+        expect(receivedDateMessage).toHaveAttribute("data-placement", "underneath");
+
+        expect(endDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
+        const endDateMessage = document.getElementById(endDate.getAttribute("aria-describedby") ?? "");
+        expect(endDateMessage?.closest('[data-component$="_label-row"]')).toContainElement(
+            screen.getByText("종료일", { selector: "label" }),
+        );
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+    });
+
     describe("voucher lookup before save", () => {
         const type = "A가1형";
         const prices2026 = { fullPrice: "100000", grant: "50000", actualPrice: "50000" };
@@ -513,6 +535,31 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
             save();
             await waitFor(() => expect(calledDto()).toEqual({ address: "인천시 연수구" }));
+        });
+
+        it("saves a co-payment received date edit during the mobile dialog's opening price lookup", async () => {
+            decemberLookup = { isLoading: true };
+            await openVoucherEdit();
+
+            change("copaymentReceivedDate", "2026-12-29");
+            expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+            save();
+
+            await waitFor(() => expect(calledDto()).toEqual({ copaymentReceivedDate: "2026-12-29" }));
+        });
+
+        it("saves only the co-payment received date after the mobile dialog price table fills the amounts", async () => {
+            await openVoucherEdit();
+            await waitFor(() => {
+                expect(input("fullPrice")).toHaveValue("100,000");
+                expect(input("grant")).toHaveValue("50,000");
+                expect(input("actualPrice")).toHaveValue("50,000");
+            });
+
+            change("copaymentReceivedDate", "2026-12-29");
+            save();
+
+            await waitFor(() => expect(calledDto()).toEqual({ copaymentReceivedDate: "2026-12-29" }));
         });
 
         it("waits after a price driver edit and omits stale prices when the lookup fails", async () => {

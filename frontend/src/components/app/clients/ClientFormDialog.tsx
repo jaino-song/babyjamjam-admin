@@ -1809,7 +1809,9 @@ function ClientFormContent({
         dataComponent: string,
         placement: "above" | "underneath" = "above",
     ) => {
-        const messagePlacement = field === "endDate" && endDateServerError ? "underneath" : "above";
+        const messagePlacement = field === "copaymentReceivedDate" || (field === "endDate" && endDateServerError)
+            ? "underneath"
+            : "above";
         if (placement !== messagePlacement) return null;
         const message = inputFieldMessages[field];
         return message ? (
@@ -3331,7 +3333,6 @@ function ClientFormContent({
                         data-component={`${base}_contract-grid_field-copayment-received-date`}
                         htmlFor={`${formId}-copaymentReceivedDate`}
                         label={t(locale, "clients.form.copayment-received-date")}
-                        labelAccessory={renderFieldMessage("copaymentReceivedDate", `${base}_contract-grid_field-copayment-received-date_helper`)}
                     >
                         <FormTextInput
                             data-component={`${base}_contract-grid_field-copayment-received-date_input`}
@@ -3344,6 +3345,7 @@ function ClientFormContent({
                             onChange={(event) => handleInputChange("copaymentReceivedDate", formatIsoDateInput(event.target.value))}
                             {...getInputFieldProps("copaymentReceivedDate")}
                         />
+                        {renderFieldMessage("copaymentReceivedDate", `${base}_contract-grid_field-copayment-received-date_helper`, "underneath")}
                     </FormField>
                     {calendarLoadNotice ? <div className="lg:col-span-3">{calendarLoadNotice}</div> : null}
                 </FormGrid>
@@ -3744,7 +3746,6 @@ function ClientFormContent({
                 data-component={`${base}_copayment-received-date-input`}
                 htmlFor={`${formId}-copaymentReceivedDate`}
                 label={t(locale, "clients.form.copayment-received-date")}
-                labelAccessory={renderFieldMessage("copaymentReceivedDate", `${base}_copayment-received-date-input_helper`)}
             >
                 <FormTextInput
                     data-component={`${base}_copayment-received-date-input_input`}
@@ -3757,6 +3758,7 @@ function ClientFormContent({
                     onChange={(event) => handleInputChange("copaymentReceivedDate", formatIsoDateInput(event.target.value))}
                     {...getInputFieldProps("copaymentReceivedDate")}
                 />
+                {renderFieldMessage("copaymentReceivedDate", `${base}_copayment-received-date-input_helper`, "underneath")}
             </FormField>
             {calendarLoadNotice ? <div className={PANEL_FULL_FIELD_CLASS_NAME}>{calendarLoadNotice}</div> : null}
 

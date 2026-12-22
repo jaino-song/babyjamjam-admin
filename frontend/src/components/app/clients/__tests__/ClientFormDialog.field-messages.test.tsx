@@ -83,6 +83,26 @@ async function fillRequiredFields() {
   await screen.findByText("등록 가능한 번호입니다.");
 }
 
+function expectMalformedContractDatePlacement() {
+  const receivedDate = screen.getByLabelText("본인부담금 수령일");
+  const endDate = screen.getByLabelText("종료일");
+
+  changeField("본인부담금 수령일", "2026-13-40");
+  changeField("종료일", "2026-13-40");
+  fireEvent.click(screen.getByRole("button", { name: "생성" }));
+
+  expect(receivedDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
+  const receivedDateMessage = document.getElementById(receivedDate.getAttribute("aria-describedby") ?? "");
+  expect(receivedDateMessage).toHaveAttribute("data-placement", "underneath");
+
+  expect(endDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
+  const endDateMessage = document.getElementById(endDate.getAttribute("aria-describedby") ?? "");
+  expect(endDateMessage?.closest('[data-component$="_label-row"]')).toContainElement(
+    screen.getByText("종료일", { selector: "label" }),
+  );
+  expect(mockCreateClient).not.toHaveBeenCalled();
+}
+
 describe("ClientFormDialog inline field messages", () => {
   beforeEach(() => {
     HTMLElement.prototype.scrollTo = jest.fn();
@@ -173,6 +193,13 @@ describe("ClientFormDialog inline field messages", () => {
 
     expect(screen.getByText("종료일은 시작일 이후여야 해요")).toBeInTheDocument();
     expect(endDate).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("shows the malformed co-payment received date message underneath its input in the desktop dialog", async () => {
+    await openDialog();
+    await fillRequiredFields();
+
+    expectMalformedContractDatePlacement();
   });
 
   it("reveals every problem on submit and focuses the first problem field without submitting", async () => {
@@ -282,6 +309,12 @@ describe("ClientFormPanel inline field messages", () => {
     fireEvent.blur(receivedDate);
     expect(receivedDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
     expect(mockCreateClient).not.toHaveBeenCalled();
+  });
+
+  it("shows the malformed co-payment received date message underneath its input in the desktop panel", async () => {
+    await openContractStep();
+
+    expectMalformedContractDatePlacement();
   });
 
   it("lets Next reveal the problems of the basic step instead of staying disabled", async () => {

@@ -467,6 +467,32 @@ describe("ClientFormDialog voucher price year changes", () => {
     }));
   });
 
+  it("saves a co-payment received date edit while the opening price lookup is pending", async () => {
+    mockVoucherQuery2027 = pending;
+    await openForm({ ...noStoredPrices, startDate: "2027-01-04" });
+    expect(mockVoucherPriceLookup).toHaveBeenLastCalledWith("A가1형", 2027);
+
+    fireEvent.change(screen.getByLabelText("본인부담금 수령일"), { target: { value: "2027-01-05" } });
+    expect(saveButton()).toBeEnabled();
+    fireEvent.click(saveButton());
+
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledWith({
+      id: savedVoucherClient.id, dto: { copaymentReceivedDate: "2027-01-05" },
+    }));
+  });
+
+  it("saves only the co-payment received date after the desktop price table fills the amounts", async () => {
+    await openForm({ ...noStoredPrices, startDate: savedVoucherClient.startDate, endDate: savedVoucherClient.endDate });
+    await waitFor(() => expectPriceValues(["1,500,000", "1,050,000", "450,000"]));
+
+    fireEvent.change(screen.getByLabelText("본인부담금 수령일"), { target: { value: "2026-11-10" } });
+    fireEvent.click(saveButton());
+
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledWith({
+      id: savedVoucherClient.id, dto: { copaymentReceivedDate: "2026-11-10" },
+    }));
+  });
+
   it("saves only the address when the opening lookup resolves during the calendar refresh", async () => {
     mockVoucherQuery2027 = pending;
     const calendar = defaultCalendar();
