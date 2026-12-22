@@ -767,7 +767,7 @@ export default function NewClientPage() {
   const canRepriceStoredAmounts = isEditMode && !isLoadingEditForm && !isCut && voucherYear === null
     && !hasTouchedVoucherPricingRef.current;
   const openingPricing = getVoucherRepricingOpening(
-    canRepriceStoredAmounts ? openingEditBaseline : null, resolvedVoucherYear, yearOptions,
+    canRepriceStoredAmounts ? openingEditBaseline : null, store.startDate, resolvedVoucherYear, yearOptions,
   );
   const openingLookup = useVoucherPriceInfos(openingPricing?.type ?? "", openingPricing?.year ?? resolvedVoucherYear);
   const voucherLookup = useVoucherPriceInfos(store.type || "", resolvedVoucherYear);

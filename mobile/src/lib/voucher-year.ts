@@ -68,10 +68,12 @@ interface VoucherRepricingOpening {
 
 export function getVoucherRepricingOpening(
   opening: OpeningVoucher | null,
+  startDate: string | null | undefined,
   year: number,
   yearOptions: Pick<VoucherLookupYearInput, "availableYears" | "currentYear">,
 ): VoucherRepricingOpening | null {
   if (!opening?.voucherClient || !opening.type || !opening.duration) return null;
+  if (!startDate || !isStrictIsoDate(startDate) || Number(startDate.slice(0, 4)) !== year) return null;
   const amounts = readAmounts(opening);
   if (!amounts) return null;
   const openingYear = resolveVoucherLookupYear({ ...yearOptions, startDate: opening.startDate, endDate: opening.endDate });

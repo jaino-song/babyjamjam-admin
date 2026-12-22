@@ -434,7 +434,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const canRepriceStoredAmounts = open && isEditMode && !isCut && !hasTouchedVoucherPricingRef.current
         && initializedFormSession?.open && initializedFormSession.clientId === client?.id;
     const openingPricing = getVoucherRepricingOpening(
-        canRepriceStoredAmounts ? formDataBaselineRef.current : null, voucherYear, yearOptions,
+        canRepriceStoredAmounts ? formDataBaselineRef.current : null, formData.startDate, voucherYear, yearOptions,
     );
     const openingLookup = useVoucherPriceInfos(openingPricing?.type ?? "", openingPricing?.year ?? voucherYear);
     const voucherLookup = useVoucherPriceInfos(formData.type || "", voucherYear);
