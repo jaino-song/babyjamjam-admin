@@ -1454,6 +1454,7 @@ export class ClientService {
         actualPrice?: string | null;
         startDate?: string | null;
         endDate?: string | null;
+        copaymentReceivedDate?: string | null;
         careCenter: boolean | null;
         voucherClient: boolean;
         birthday?: string | null;
@@ -1648,6 +1649,7 @@ export class ClientService {
             actualPrice: normalizedPricing.actualPrice,
             startDate: startDate,
             endDate: endDate,
+            copaymentReceivedDate: params.copaymentReceivedDate,
             careCenter: params.careCenter,
             voucherClient: params.voucherClient,
             birthday: params.birthday ?? null,
@@ -2344,6 +2346,7 @@ export class ClientService {
         actualPrice?: string | null;
         startDate?: string | null;
         endDate?: string | null;
+        copaymentReceivedDate?: string | null;
         careCenter?: boolean | null;
         voucherClient?: boolean;
         birthday?: string | null;
@@ -2436,13 +2439,13 @@ export class ClientService {
         }
 
         const decided = params.endDateChange !== undefined;
-        const hasRequestedUpdate = Object.entries(params).some(
+        const requestedUpdates = Object.entries(params).filter(
             ([field, value]) => field !== "expectedEndDate" && field !== "expectedServiceDays"
                 && field !== "endDateChange" && field !== "requireEndDateDecision"
                 && field !== "confirmTermination"
                 && !(decided && field === "actorUserId") && value !== undefined,
         );
-        if (!hasRequestedUpdate) {
+        if (requestedUpdates.length === 0) {
             const existingPhone = normalizePhone(existingClient.phone);
             if (existingPhone) {
                 await this.linkContractDocumentsByPhone(branchid, existingClient, existingPhone);
@@ -2452,6 +2455,13 @@ export class ClientService {
         if (decided && !this.serviceRecordEndDateChangeService) {
             throw new InternalServerErrorException(uncertainProblemBody("INTERNAL_ERROR"));
         }
+
+        const copaymentDate = params.copaymentReceivedDate;
+        const copaymentReceivedDate = typeof copaymentDate === "string"
+            ? new Date(`${copaymentDate}T00:00:00Z`)
+            : copaymentDate;
+        const copaymentDateOnly = copaymentDate !== undefined && !decided && !legacyRecordBinding
+            && requestedUpdates.every(([field]) => field === "copaymentReceivedDate" || field === "actorUserId");
 
         const hasPricingUpdate = params.voucherClient !== undefined
             || params.type !== undefined
@@ -2522,7 +2532,7 @@ export class ClientService {
                 return undefined;
             }
         };
-        const mergedServicePeriod = checkPreflightPeriod(() => mergeAndValidateClientServicePeriod(
+        const mergedServicePeriod = copaymentDateOnly ? undefined : checkPreflightPeriod(() => mergeAndValidateClientServicePeriod(
             existingClient, decided ? {} : { startDate: requestedStartDate, endDate: requestedEndDate },
         ));
         // Load the branch calendar before the lock, including when the period
@@ -2620,6 +2630,7 @@ export class ClientService {
                         actualPrice: true,
                         startDate: true,
                         endDate: true,
+                        copaymentReceivedDate: true,
                         careCenter: true,
                         voucherClient: true,
                         fetalConfirmation: true,
@@ -2676,6 +2687,24 @@ export class ClientService {
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
             const scope = { branchId: branchid, clientId: id };
+            const clientUpdateData: Prisma.clientUncheckedUpdateManyInput = { copaymentReceivedDate };
+            const writeClientFields = async () => {
+                // A staff-only edit may create a successor without changing
+                // any scalar client field. Prisma reports zero for empty data.
+                if (!Object.values(clientUpdateData).some((value) => value !== undefined)) return;
+                const result = await transaction.client.updateMany({
+                    where: { id, branchId: branchid },
+                    data: clientUpdateData,
+                });
+                if (result.count === 0) {
+                    throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
+                }
+            };
+            // 수령일만 수정할 때는 서비스 기간·기록을 다시 계산하지 않는다.
+            if (copaymentDateOnly) {
+                await writeClientFields();
+                return;
+            }
             const endDateChangeInput = {
                 ...scope,
                 currentClient,
@@ -2875,6 +2904,7 @@ export class ClientService {
                     careCenter: params.careCenter, voucherClient: params.voucherClient,
                     birthday: params.birthday, dueDate: dueDateUpdate, birthDate: birthDateUpdate,
                     startDate: startDateUpdate, endDate: endDateUpdate, serviceStatus: validatedServiceStatus,
+                    copaymentReceivedDate,
                     breastPump: params.breastPump, smsAutomationEnabled: params.smsAutomationEnabled,
                     allowSaturdayService: params.allowSaturdayService, allowSundayService: params.allowSundayService,
                     allowHolidayService: params.allowHolidayService,
@@ -2885,6 +2915,7 @@ export class ClientService {
                     if (requested === undefined) continue;
                     const stored = currentClient[field];
                     if (requested instanceof Date && stored instanceof Date && requested.getTime() === stored.getTime()) continue;
+                    if (field === "copaymentReceivedDate" && typeof stored === "string" && stored === copaymentDate) continue;
                     if (requested !== stored) allocationConflict("/expectedAllocationVersion");
                 }
                 identicalAllocationRetry = true;
@@ -3027,7 +3058,7 @@ export class ClientService {
             // for the period correction before handing over the active row.
             if (!configured && (handoverNeeded || allocation)) await saveStaffing(requestedPeriod);
 
-            const clientUpdateData = {
+            Object.assign(clientUpdateData, {
                 name: params.name,
                 address: params.address === undefined ? undefined : params.address,
                 phone: params.phone === undefined ? undefined : params.phone,
@@ -3052,19 +3083,7 @@ export class ClientService {
                 eDocId: params.eDocId === undefined ? undefined : params.eDocId,
                 areaId: params.areaId === undefined ? undefined : params.areaId,
                 smsAutomationEnabled: params.smsAutomationEnabled,
-            };
-            const writeClientFields = async () => {
-                // A staff-only edit may create a successor without changing
-                // any scalar client field. Prisma reports zero for empty data.
-                if (!Object.values(clientUpdateData).some((value) => value !== undefined)) return;
-                const result = await transaction.client.updateMany({
-                    where: { id, branchId: branchid },
-                    data: clientUpdateData,
-                });
-                if (result.count === 0) {
-                    throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
-                }
-            };
+            } satisfies Prisma.clientUncheckedUpdateManyInput);
             const reevaluationScheduleIds: (number | null)[] = [];
             const deferDateIntents = !!startDateChangeDecision && configured && !!allocation && !allocation.unchanged;
             const previousServiceDays = {
@@ -3205,7 +3224,7 @@ export class ClientService {
         if (!updatedClient) {
             throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
         }
-        if (identicalAllocationRetry) return this.attachUpdatedClient(branchid, updatedClient);
+        if (identicalAllocationRetry || copaymentDateOnly) return this.attachUpdatedClient(branchid, updatedClient);
         const updatedPhone = normalizePhone(updatedClient.phone);
         if (updatedPhone) {
             await this.linkContractDocumentsByPhone(branchid, updatedClient, updatedPhone);
