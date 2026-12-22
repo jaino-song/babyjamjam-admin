@@ -186,15 +186,16 @@ This document supersedes the old `frontend/API_RECEIPT.md` and `mobile/API_RECEI
 
 | Method | Path | Auth | Notes |
 | ------ | ---- | ---- | ----- |
-| `POST` | `/voucher-price-infos` | `Public` | Create voucher price row. |
-| `GET` | `/voucher-price-infos` | `Public` | List voucher price rows. |
-| `GET` | `/voucher-price-infos/type?type=...&year=...` | `Public` | Find by type and optional year. |
-| `GET` | `/voucher-price-infos/years` | `Public` | List distinct years. |
-| `GET` | `/voucher-price-infos/id?id=...` | `Public` | Find by ID. |
-| `PATCH` | `/voucher-price-infos?id=...` | `Public` | Update voucher price row. |
-| `DELETE` | `/voucher-price-infos?id=...` | `Public` | Delete voucher price row. |
-| `POST` | `/voucher-price-infos/parse-image` | `Public` | Multipart image parse endpoint. |
-| `POST` | `/voucher-price-infos/bulk-update` | `Public` | Bulk upsert parsed voucher prices. |
+| `POST` | `/voucher-price-infos` | `JWT + Owner/Admin` | Create voucher price row. |
+| `GET` | `/voucher-price-infos` | `JWT + Tenant` | List voucher price rows. |
+| `GET` | `/voucher-price-infos/contract-view?year=...` | `JWT + Tenant` | List reduced price rows for contracts, optionally filtered by year. |
+| `GET` | `/voucher-price-infos/type?type=...&year=...` | `Public` | Read published government voucher prices by optional type and year. |
+| `GET` | `/voucher-price-infos/years` | `JWT + Tenant` | List distinct years. |
+| `GET` | `/voucher-price-infos/id?id=...` | `JWT + Tenant` | Find by ID. |
+| `PATCH` | `/voucher-price-infos?id=...` | `JWT + Owner/Admin` | Update voucher price row. |
+| `DELETE` | `/voucher-price-infos?id=...` | `JWT + Owner/Admin` | Delete voucher price row. |
+| `POST` | `/voucher-price-infos/parse-image` | `JWT + Owner/Admin` | Multipart image parse endpoint. |
+| `POST` | `/voucher-price-infos/bulk-update` | `JWT + Owner/Admin` | Bulk upsert parsed voucher prices. |
 
 ## Documents (`/documents`)
 
