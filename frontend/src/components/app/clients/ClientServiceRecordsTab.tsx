@@ -1809,7 +1809,7 @@ function SessionRecordDetail({
                                 section.tone === "finish" && "bg-v3-green",
                             )}
                         />
-                        {section.id === "baby" ? babyLabel ?? section.title : section.title}
+                        {section.id === "baby" && babyLabel ? `${babyLabel} 기록` : section.title}
                     </div>
                     <div className="grid grid-cols-2 gap-x-[calc(28px*var(--glint-ui-scale,1))] max-sm:grid-cols-1">
                         {section.fields.map((field) => (
@@ -1862,7 +1862,7 @@ function EmptySessionRecordDetail({ babyLabel }: { babyLabel?: string | null }) 
                                 section.tone === "finish" && "bg-v3-green",
                             )}
                         />
-                        {section.id === "baby" ? babyLabel ?? section.title : section.title}
+                        {section.id === "baby" && babyLabel ? `${babyLabel} 기록` : section.title}
                     </div>
                     <div className="grid grid-cols-2 gap-x-[calc(28px*var(--glint-ui-scale,1))] max-sm:grid-cols-1">
                         {section.fields.map((field) => (
