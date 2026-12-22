@@ -819,6 +819,9 @@ export function ClientDetailContent({
   const [resetServiceRecordResult, setResetServiceRecordResult] = useState<{ clientId: number; url: string; babyLabel: string | null } | null>(null);
   const resetResult = resetServiceRecordResult?.clientId === client.id ? resetServiceRecordResult : null;
   const resetBabyLabel = resetLinkTarget?.clientId === client.id ? resetLinkTarget.selection?.babyLabel : null;
+  const resetLinkQuestion = resetBabyLabel
+    ? `${resetBabyLabel} 제공기록지 링크를 재설정하시겠습니까?`
+    : "제공기록지 링크를 재설정하시겠습니까?";
   const [isResettingLink, setIsResettingLink] = useState(false);
   const receipt = useSendClientReceipt(client.id);
   const confirmBookingMutation = useConfirmBooking();
@@ -1316,11 +1319,10 @@ export function ClientDetailContent({
           }
         }}
         data-component={`${dataComponent}_reset-link-approval-modal`}
-                title={resetBabyLabel ? `${resetBabyLabel} 제공기록지 링크를 재설정하시겠습니까?` : "제공기록지 링크를 재설정하시겠습니까?"}
-                description={resetBabyLabel ? "기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요."
-                    : "기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. 제공기록지 링크를 재설정하시겠습니까?"}
-                isDescriptionVisuallyHidden={false}
-                approvalLabel="링크 재설정"
+        title={resetLinkQuestion}
+        description={`기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. ${resetLinkQuestion}`}
+        isDescriptionVisuallyHidden={false}
+        approvalLabel="링크 재설정"
         pendingLabel="재설정 중"
         isPending={isResettingLink}
         onApprove={() => void handleResetServiceRecordLink()}

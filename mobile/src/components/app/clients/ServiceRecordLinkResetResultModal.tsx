@@ -20,13 +20,16 @@ export function ServiceRecordLinkResetResultModal({
     onClose,
     onCopy,
 }: ServiceRecordLinkResetResultModalProps) {
+    const title = babyLabel
+        ? `${babyLabel} 제공기록지 링크가 재설정되었습니다`
+        : "제공기록지 링크가 재설정되었습니다";
+
     return (
         <ApprovalTwoButtonModal
             open={open}
             data-component={dataComponent}
-            title={babyLabel ? `${babyLabel} 제공기록지 링크가 재설정되었습니다` : "제공기록지 링크가 재설정되었습니다"}
-            description={babyLabel ? "메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."
-                : "제공기록지 링크가 재설정되었습니다. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."}
+            title={title}
+            description={`${title}. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요.`}
             isDescriptionVisuallyHidden={false}
             size="detail"
             cancelLabel="닫기"
