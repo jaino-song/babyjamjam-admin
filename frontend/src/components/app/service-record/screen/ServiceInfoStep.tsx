@@ -202,8 +202,6 @@ export function ServiceInfoStep({
                         const field = HEADER_FIELDS.find((candidate) => candidate.k === key);
                         if (!field) return null;
                         const label = serviceRecordHeaderLabel(key, field.label, babyLabel, true);
-                        const fieldMessage = babyLabel && message?.tone === "error" && label !== field.label
-                            ? { ...message, text: `${babyLabel} · ${message.text}` } : message;
                         const inputComponent = key === "babyWeight"
                             ? child("body_field-2_baby-weight-input")
                             : child(`body_field_${HEADER_FIELD_COMPONENT_SUFFIX[key]}-input`);
@@ -215,7 +213,7 @@ export function ServiceInfoStep({
                                     label={label}
                                     htmlFor={inputId}
                                     messageId={slotId}
-                                    message={fieldMessage}
+                                    message={message}
                                 />
                                 <Input
                                     id={inputId}
