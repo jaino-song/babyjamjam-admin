@@ -47,6 +47,8 @@ export interface RecordLinkGroupSnapshot {
     sourceHash: string;
     members: Array<{ caseId: string; tokenId: string }>;
     previewHash?: string;
+    /** Staff presses that share this job when an exact manual send is still pending. */
+    requestIds?: string[];
 }
 
 export interface MessageTriggerJobPayload {

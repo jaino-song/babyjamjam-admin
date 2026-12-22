@@ -15,7 +15,7 @@ import type { MessageTriggerJobEntity } from "domain/entities/message-trigger-jo
 import { resolveClientServiceState } from "domain/value-objects/service-status.vo";
 import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 
-import { readLegacyLinkOccurrence } from "./service-record-legacy-link-occurrence";
+import { hasSettledRecordLinkCarrierOutcome, readLegacyLinkOccurrence } from "./service-record-legacy-link-occurrence";
 
 export { RECORD_LINK_GROUP_LOG_MARKER } from "./service-record-legacy-link-occurrence";
 export const RECORD_LINK_GROUP_CHANGED = "제공기록지 링크의 담당자 또는 발송 대상이 변경되었습니다";
@@ -28,6 +28,13 @@ export const recordLinkGroupCarrierEvidence: Prisma.message_logWhereInput = {
         { aligoMid: { not: null } }, { providerAcceptanceState: { not: "prepared" } },
     ],
 };
+
+export function hasSettledRecordLinkGroupCarrierOutcome(job: {
+    status: string;
+    logs: Array<{ status: string; providerAcceptanceState: string }>;
+}): boolean {
+    return job.status !== "dispatching" && job.logs.every(hasSettledRecordLinkCarrierOutcome);
+}
 
 export interface RecordLinkGroupMember {
     caseId: string;
@@ -265,7 +272,10 @@ export async function resolveRecordLinkGroup(tx: Prisma.TransactionClient, job: 
 
     const legacy = await readLegacyLinkOccurrence(tx, { ...source.scope, scheduleId: source.schedule.id,
         incarnationId: source.schedule.incarnationId, employeeId: row.recipientEmployeeId, phone });
-    if (legacy.blocked && (!manual || !await canHandOverAcceptedLegacyLink(
+    const storedGroup = (row.payload as unknown as MessageTriggerJobEntity["payload"]).recordLinkGroup;
+    if (manual && source.householdBabyCount > 1 && storedGroup?.requestIds?.length) {
+        if (!legacy.settled) return null;
+    } else if (legacy.blocked && (!manual || !await canHandOverAcceptedLegacyLink(
         tx, source, members, legacy.acceptedCredential, { requireRetired: true },
     ))) return null;
 
