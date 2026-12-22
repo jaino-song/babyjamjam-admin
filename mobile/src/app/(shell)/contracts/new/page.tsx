@@ -173,6 +173,47 @@ const clientBirthdayValue = (client: ClientWithBirthdayAliases | null | undefine
 const normalizeBirthdayInput = (value: string | null | undefined): string =>
   normalizeBirthdayIsoDate(value) ?? value ?? "";
 
+/**
+ * Calendar years the form's own dates need on top of the default window: the
+ * year of each complete date, plus the year after the start date because a
+ * period that starts in December ends in January.
+ */
+const calendarYearsForDates = (startDate: string, endDate: string): number[] => {
+  const years = new Set<number>();
+  const start = normalizeIsoDate(startDate);
+  const end = normalizeIsoDate(endDate);
+  if (isStrictIsoDate(start)) {
+    years.add(Number(start.slice(0, 4)));
+    years.add(Number(start.slice(0, 4)) + 1);
+  }
+  if (isStrictIsoDate(end)) years.add(Number(end.slice(0, 4)));
+  return [...years];
+};
+
+const formatPrice = (price: number | string): string => {
+  if (!price && price !== 0) return "";
+  const cleaned = typeof price === "string" ? price.replace(/,/g, "") : String(price);
+  const num = parseInt(cleaned, 10);
+  if (isNaN(num)) return "";
+  return num.toLocaleString("ko-KR");
+};
+
+const parsePrice = (value: string | null | undefined): string => {
+  if (!value) return "";
+  return value.replace(/,/g, "");
+};
+
+const normalizeAmount = (value: string | number | null | undefined): string => {
+  if (value === null || value === undefined) return "";
+  return String(value).replace(/\D/g, "");
+};
+
+const normalizeClientIdentityName = (value: string | null | undefined): string =>
+  (value ?? "").trim().replace(/\s+/g, " ");
+
+const normalizeClientIdentityPhone = (value: string | null | undefined): string =>
+  normalizeKoreanPhoneDigits(value);
+
 export default function ContractCreationPage() {
   const router = useRouter();
   const { isNavigationPending, startNavigation } = useNavigationPending();
@@ -267,7 +308,10 @@ export default function ContractCreationPage() {
   );
 
   const pickedVoucherYearRef = useRef(false);
-  const resolvedVoucherYear = pickedVoucherYearRef.current && voucherYear
+  // An authority reset clears the contract draft even if this page is still mounted.
+  const isFormReset = clientId === null && !isManualEntry && !name && employeeId === null
+    && !voucherType && !voucherDuration && !fullPrice && !grant && !actualPrice;
+  const resolvedVoucherYear = !isFormReset && pickedVoucherYearRef.current && voucherYear
     ? voucherYear
     : resolveVoucherLookupYear({
       startDate: toIsoDate(startDate),
@@ -283,6 +327,7 @@ export default function ContractCreationPage() {
   const { data: allVoucherPrices } = useAllVoucherPrices(resolvedVoucherYear);
 
   const [activeStep, setActiveStep] = useState(0);
+  const [clientSelectionCount, setClientSelectionCount] = useState(0);
   const [pricesManuallyEdited, setPricesManuallyEdited] = useState(false);
   const autoFilledPriceFieldsRef = useRef(new Set<"fullPrice" | "grant" | "actualPrice">());
   const canAutoFillPrices = !pricesManuallyEdited && !preservePrefilledPrices;
@@ -366,6 +411,13 @@ export default function ContractCreationPage() {
   const effectivePaymentDate = shouldUseFallbackPaymentDate
     ? fallbackPaymentDate
     : contractDateValues.paymentDate || paymentDate;
+
+  useEffect(() => {
+    if (isFormReset) {
+      pickedVoucherYearRef.current = false;
+      autoFilledPriceFieldsRef.current.clear();
+    }
+  }, [isFormReset]);
 
   useEffect(() => {
     if (!isContractInfoStep) {
@@ -577,15 +629,23 @@ export default function ContractCreationPage() {
   useEffect(() => {
     if (!voucherType || voucherDuration || !voucherPriceInfos || voucherPriceInfos.length !== 1) return;
     const onlyDuration = String(voucherPriceInfos[0]?.duration ?? "");
-    if (onlyDuration) setVoucherDuration(onlyDuration);
-  }, [setVoucherDuration, voucherDuration, voucherPriceInfos, voucherType]);
+    if (!onlyDuration) return;
+    // Filling the only option is automatic, so it preserves a stored end date.
+    const kept = keptEndDateInputsRef.current;
+    if (kept?.startDate === startDate && kept.voucherDuration === voucherDuration) {
+      kept.voucherDuration = onlyDuration;
+    }
+    setVoucherDuration(onlyDuration);
+  }, [setVoucherDuration, startDate, voucherDuration, voucherPriceInfos, voucherType]);
 
+  // Keep the form year in sync with the date-based lookup or the staff's pick.
   useEffect(() => {
     if (voucherYear !== resolvedVoucherYear) {
       setVoucherYear(resolvedVoucherYear);
     }
   }, [resolvedVoucherYear, voucherYear, setVoucherYear]);
 
+  // Auto-fill from the selected table row unless prices were edited or prefilled.
   useEffect(() => {
     if (!canAutoFillPrices || isPriceLookupPending) return;
     const row = isPriceError ? null : selectedPriceInfo;
@@ -599,13 +659,13 @@ export default function ContractCreationPage() {
       if (value != null) {
         autoFilledPriceFieldsRef.current.add(field);
         setPrice(String(value));
-      } else if (!row && autoFilledPriceFieldsRef.current.delete(field)) {
+      } else if (autoFilledPriceFieldsRef.current.delete(field)) {
         setPrice("");
       }
     }
   }, [
     canAutoFillPrices,
-    clientId,
+    clientSelectionCount,
     isPriceError,
     isPriceLookupPending,
     selectedPriceInfo,
@@ -615,9 +675,9 @@ export default function ContractCreationPage() {
   ]);
 
   // Business-day end date auto-calc from startDate + duration, on the branch
-  // calendar. It runs when the start date or duration changes; a run skipped
-  // while the calendar was loading happens once when it becomes ready, and a
-  // new calendar object/version alone never recomputes (or overwrites a manual end date).
+  // calendar. It runs on start/duration changes and selections without a stored
+  // end date. If the calendar is loading, the skipped calculation runs once
+  // when it is ready. A calendar version change alone preserves the end date.
   useEffect(() => {
     const previousInputs = endDateCalcInputsRef.current;
     endDateCalcInputsRef.current = { startDate, voucherDuration };
@@ -663,7 +723,7 @@ export default function ContractCreationPage() {
       setEndDate("");
       setEndDateUnsupported(true);
     }
-  }, [calendarReady, startDate, voucherDuration, setEndDate]);
+  }, [calendarReady, clientSelectionCount, startDate, voucherDuration, setEndDate]);
 
   const showErrorToast = (message: string) => {
     // Locally authored validation copy renders verbatim — the legacy
@@ -728,7 +788,7 @@ export default function ContractCreationPage() {
   };
   const handleClientSelect = (selectedClientId: number | null, client: Client | null) => {
     pickedVoucherYearRef.current = false;
-    const autoFilledPriceFields = autoFilledPriceFieldsRef.current;
+    setClientSelectionCount((count) => count + 1);
     if (selectedClientId !== clientId) {
       resetPaymentDate(client?.copaymentReceivedDate || todayIsoDate());
     } else if (!paymentDateInputTouchedRef.current && !historicalPaymentDate) {
@@ -757,19 +817,25 @@ export default function ContractCreationPage() {
       // 이전 고객의 유형은 버리고 새 고객의 저장된 유형만 골라요. 템플릿이 아직 없으면 위 effect가 나중에 채워요.
       setArea(resolveStoredAreaId(client.areaId, areaTemplates));
       if (client.type) setVoucherType(client.type);
-      if (client.duration) setVoucherDuration(client.duration.toString());
-      if (client.fullPrice || autoFilledPriceFields.has("fullPrice")) setFullPrice(client.fullPrice ?? "");
-      if (client.grant || autoFilledPriceFields.has("grant")) setGrant(client.grant ?? "");
-      if (client.actualPrice || autoFilledPriceFields.has("actualPrice")) setActualPrice(client.actualPrice ?? "");
+      const clientDuration = client.duration ? client.duration.toString() : "";
+      if (clientDuration) setVoucherDuration(clientDuration);
+      setFullPrice(client.fullPrice ?? "");
+      setGrant(client.grant ?? "");
+      setActualPrice(client.actualPrice ?? "");
       const clientStartDate = normalizeIsoDate(client.startDate);
       const clientEndDate = normalizeIsoDate(client.endDate);
       setStartDate(clientStartDate);
       setEndDate(clientEndDate);
       setEndDateUnsupported(false);
-      if (clientStartDate && clientEndDate && client.duration) {
+      if (clientEndDate) {
         // Show the stored end date as-is; only a start/duration edit recalculates it.
-        keptEndDateInputsRef.current = { startDate: clientStartDate, voucherDuration: client.duration.toString() };
+        keptEndDateInputsRef.current = {
+          startDate: clientStartDate,
+          voucherDuration: clientDuration || voucherDuration,
+        };
         endDateCalcSkippedRef.current = false;
+      } else {
+        endDateCalcInputsRef.current = null;
       }
       if (client.primaryEmployee && employees) {
         const primaryEmp = employees.find((e) => e.id === client.primaryEmployee?.id);
@@ -797,7 +863,7 @@ export default function ContractCreationPage() {
       setEmployee2Selection(null, "", "");
       setShowEmployee2(false);
     }
-    autoFilledPriceFields.clear();
+    autoFilledPriceFieldsRef.current.clear();
     setPricesManuallyEdited(false);
   };
 
@@ -1148,6 +1214,7 @@ export default function ContractCreationPage() {
   };
 
   const handleSubmit = async () => {
+    // The saved end date depends on the branch calendar. Auto-filled prices need the selected year's table.
     if (!calendarReady || endDateUnsupported || isAutoFillPending) return;
     if (contractDateProblem) {
       setActiveStep(WIZARD_STEPS.length - 1);
@@ -2413,44 +2480,3 @@ export default function ContractCreationPage() {
     </>
   );
 }
-
-/**
- * Calendar years the form's own dates need on top of the default window: the
- * year of each complete date, plus the year after the start date because a
- * period that starts in December ends in January.
- */
-const calendarYearsForDates = (startDate: string, endDate: string): number[] => {
-  const years = new Set<number>();
-  const start = normalizeIsoDate(startDate);
-  const end = normalizeIsoDate(endDate);
-  if (isStrictIsoDate(start)) {
-    years.add(Number(start.slice(0, 4)));
-    years.add(Number(start.slice(0, 4)) + 1);
-  }
-  if (isStrictIsoDate(end)) years.add(Number(end.slice(0, 4)));
-  return [...years];
-};
-
-const formatPrice = (price: number | string): string => {
-  if (!price && price !== 0) return "";
-  const cleaned = typeof price === "string" ? price.replace(/,/g, "") : String(price);
-  const num = parseInt(cleaned, 10);
-  if (isNaN(num)) return "";
-  return num.toLocaleString("ko-KR");
-};
-
-const parsePrice = (value: string | null | undefined): string => {
-  if (!value) return "";
-  return value.replace(/,/g, "");
-};
-
-const normalizeAmount = (value: string | number | null | undefined): string => {
-  if (value === null || value === undefined) return "";
-  return String(value).replace(/\D/g, "");
-};
-
-const normalizeClientIdentityName = (value: string | null | undefined): string =>
-  (value ?? "").trim().replace(/\s+/g, " ");
-
-const normalizeClientIdentityPhone = (value: string | null | undefined): string =>
-  normalizeKoreanPhoneDigits(value);

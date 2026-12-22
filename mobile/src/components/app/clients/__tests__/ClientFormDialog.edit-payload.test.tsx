@@ -307,6 +307,27 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             expect(input("endDate")).toBeEnabled();
         });
 
+        it("requests the cut client's stored start year even after the start date is edited", async () => {
+            jest.useFakeTimers({ now: new Date("2027-01-12T12:00:00.000Z"), doNotFake: ["queueMicrotask"] });
+            try {
+                (useVoucherYears as jest.Mock).mockReturnValue({ data: [2027, 2026, 2025] });
+                await renderDialog(storedClient({
+                    voucherClient: true, type: "A통합1형", duration: 14, originalDuration: 15,
+                    startDate: "2026-12-14", endDate: "2027-01-05",
+                }));
+                expect(useVoucherPriceInfos).toHaveBeenLastCalledWith("A통합1형", 2026);
+
+                await act(async () => {
+                    fireEvent.change(input("startDate"), { target: { value: "2027-01-04" } });
+                });
+
+                expect(input("startDate")).toHaveValue("2027-01-04");
+                expect(useVoucherPriceInfos).toHaveBeenLastCalledWith("A통합1형", 2026);
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
         it("shows the disabled cut non-voucher fields even when the price lookup fails", async () => {
             (useOutOfPocketPriceInfos as jest.Mock).mockReturnValue({ isLoading: false, isError: true });
             await renderDialog(storedClient(nonVoucherCut));
@@ -404,6 +425,21 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
                 save();
                 await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
                 expect(calledDto()).toEqual({ address: "인천시 연수구" });
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
+        it("requests the current year when the valid start year is absent from the price table", async () => {
+            jest.useFakeTimers({ now: new Date("2027-01-12T12:00:00.000Z"), doNotFake: ["queueMicrotask"] });
+            try {
+                (useVoucherYears as jest.Mock).mockReturnValue({ data: [2028, 2027, 2026] });
+                await renderDialog(storedClient({
+                    voucherClient: true, type: "A통합1형",
+                    startDate: "2025-12-29", endDate: "2026-01-09",
+                }));
+
+                expect(useVoucherPriceInfos).toHaveBeenLastCalledWith("A통합1형", 2027);
             } finally {
                 jest.useRealTimers();
             }
