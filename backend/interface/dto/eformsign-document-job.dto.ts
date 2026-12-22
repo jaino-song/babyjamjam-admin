@@ -268,6 +268,13 @@ export const toEformsignDocumentJobResponse = (
     job: EformsignDocumentJobEntity,
 ): EformsignDocumentJobResponseDto => {
     const recoveryKind = classifyRecovery(job);
+    let progressStep = job.progressStep;
+    if (progressStep?.startsWith("manual_in_progress:")) {
+        const claim = parseManualClaim(progressStep);
+        // Match manualClaimAvailableSql's strict expiry check. Mask malformed claims as occupied.
+        progressStep = claim && claim.expiresAtMs < Date.now() ? null : "manual_in_progress";
+    }
+
     return {
         ...getDocumentJobDisplayProjection(job),
         jobId: job.id,
@@ -276,8 +283,7 @@ export const toEformsignDocumentJobResponse = (
         status: job.status,
         clientId: job.clientId,
         documentId: job.documentId,
-        // A claim step embeds the claimer's user id and expiry; neither may leave the server.
-        progressStep: parseManualClaim(job.progressStep) ? "manual_in_progress" : job.progressStep,
+        progressStep,
         progressDetail: ["client-started", "info-inserted", "creating", "sent"].includes(job.progressDetail ?? "")
             ? job.progressDetail : null,
         attempts: job.attempts,
