@@ -8,6 +8,7 @@ import {
     serviceRecordHouseholdResetDisplay,
     serviceRecordHouseholdResetLinks,
     serviceRecordHouseholdResetPlan,
+    serviceRecordResetResultBabyLabel,
 } from "./service-record-link-selection";
 
 const first: AdminServiceRecordCaseSummary = {
@@ -82,6 +83,35 @@ const members = [
     { ...firstTarget, babyId: "baby-1", activeRank: 1, serviceRecordUrl: "https://mobile.test/first", expiresAt: "" },
 ];
 const response = { kind: "group", employeeId: 31, members } as const;
+
+it("uses the saved name when the individual reset member matches the active case", () => {
+    const result = { ...response, members: [members[0]] };
+    expect(serviceRecordResetResultBabyLabel(result, { ...second, babyName: " 이애기 " })).toBe("둘째(이애기)");
+});
+
+it("does not use a label from another case even when the baby ID and rank match", () => {
+    const result = { ...response, members: [{ ...members[0], caseId: first.caseId }] };
+    expect(serviceRecordResetResultBabyLabel(result, { ...second, babyName: "이애기" })).toBeNull();
+});
+
+it.each([
+    { scenario: "missing case", record: undefined },
+    { scenario: "retired case", record: { ...second, retired: true } },
+    { scenario: "single birth", record: { ...second, rank: 1, babyCount: 1 } },
+    { scenario: "blank case ID", record: { ...second, caseId: " " } },
+    { scenario: "blank baby ID", record: { ...second, babyId: " " } },
+])("omits the reset result label for a $scenario", ({ record }) => {
+    const result = {
+        ...response,
+        members: [{
+            ...members[0],
+            caseId: record?.caseId ?? members[0].caseId,
+            babyId: record?.babyId ?? members[0].babyId,
+            activeRank: record?.rank ?? members[0].activeRank,
+        }],
+    };
+    expect(serviceRecordResetResultBabyLabel(result, record)).toBeNull();
+});
 
 it("merges successful resets for two caregivers and returns links in rank order", async () => {
     const secondWithOtherCaregiver = {

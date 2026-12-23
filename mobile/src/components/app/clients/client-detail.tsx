@@ -3,6 +3,7 @@
 import {
   resetServiceRecordHousehold,
   serviceRecordHouseholdResetPlan,
+  serviceRecordResetResultBabyLabel,
   serviceRecordResetTarget,
   serviceRecordResetUrl,
   type ServiceRecordHouseholdResetResult,
@@ -81,7 +82,6 @@ import {
 } from "@/components/app/mobile-redesign/detail-sheet";
 import { ClientMessageHistoryDetail } from "@/components/app/clients/client-message-history-detail";
 import { ClientServiceRecords, type ServiceRecordLinkResetSelection } from "@/components/app/clients/client-service-records";
-import { activeServiceRecordBabyLabel } from "@/lib/service-records/baby-display";
 import { ServiceRecordLinkResetResultModal } from "@/components/app/clients/ServiceRecordLinkResetResultModal";
 import { ServiceRecordScheduleSheet } from "@/components/app/service-record/ServiceRecordScheduleSheet";
 import { scheduleText } from "@/components/app/service-record/service-record-schedule-messages";
@@ -876,7 +876,7 @@ export function ClientDetailContent({
       if (!url) throw new Error("Unexpected service record reset target");
       setResetLinkTarget(null);
       const selectedCase = overview.cases?.find(({ caseId }) => caseId === selection.caseId);
-      setResetLinkResult({ clientId: client.id, url, babyLabel: activeServiceRecordBabyLabel(selectedCase) });
+      setResetLinkResult({ clientId: client.id, url, babyLabel: serviceRecordResetResultBabyLabel(reset, selectedCase) });
       if (selection.refresh) selection.refresh();
       else void serviceRecordsQuery.refetch();
     } catch {
