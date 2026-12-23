@@ -70,7 +70,7 @@ import {
 } from "@/lib/validations/field-message";
 import { getErrorMessage } from "@/lib/errors/api-error-mapper";
 import { isStrictIsoDate, normalizeIsoDate } from "@/lib/contracts/date-input";
-import { resolveVoucherLookupYear } from "@/lib/voucher-year";
+import { getVoucherRepricingOpening, resolveVoucherLookupYear, resolveVoucherRepricing } from "@/lib/voucher-year";
 import type { KrBusinessDayCalendar } from "@/lib/date/business-days";
 import voucherOptions from "../messages/templates/json/voucher.json";
 
@@ -434,6 +434,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
     // Track if prices were manually edited
     const [pricesManuallyEdited, setPricesManuallyEdited] = useState(false);
+    const hasTouchedVoucherPricingRef = useRef(false);
 
     // The form as it was opened on the client. An edit sends only what differs from it, so a field
     // the backend changed meanwhile (the end date, on a session delay) is not written back.
@@ -443,16 +444,23 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const openingTablePricesRef = useRef<Pick<ClientFormState, "fullPrice" | "grant" | "actualPrice"> | null>(null);
 
     const { data: voucherYears = [] } = useVoucherYears();
+    const yearOptions = { availableYears: voucherYears, currentYear: new Date().getFullYear() };
     const voucherYear = resolveVoucherLookupYear({
+        ...yearOptions,
         startDate: isCut ? normalizeIsoDate(client?.startDate) : formData.startDate,
         endDate: isCut ? normalizeIsoDate(client?.endDate) : formData.endDate,
-        availableYears: voucherYears,
     });
-    const {
-        data: voucherPriceInfos,
-        isLoading: isPriceLoading,
-        isPaused: isPricePaused,
-    } = useVoucherPriceInfos(formData.type || "", voucherYear);
+    const canRepriceStoredAmounts = open && isEditMode && !isCut && !hasTouchedVoucherPricingRef.current
+        && initializedFormSession?.open && initializedFormSession.clientId === client?.id;
+    const openingPricing = getVoucherRepricingOpening(
+        canRepriceStoredAmounts ? formDataBaselineRef.current : null, formData.startDate, voucherYear, yearOptions,
+    );
+    const openingLookup = useVoucherPriceInfos(openingPricing?.type ?? "", openingPricing?.year ?? voucherYear);
+    const voucherLookup = useVoucherPriceInfos(formData.type || "", voucherYear);
+    const repricing = resolveVoucherRepricing(openingPricing, openingLookup, voucherLookup);
+    const { data: voucherPriceInfos, isLoading: isPriceLoading, isPaused: isPricePaused } = voucherLookup;
+    const repricedPrices = repricing?.prices ?? null;
+    const displayedPrices = repricedPrices ?? { fullPrice, grant, actualPrice };
     const {
         data: outOfPocketPriceInfos,
         isLoading: isOutOfPocketPriceLoading,
@@ -495,15 +503,17 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         && formData.voucherClient && Boolean(formData.type && formData.duration);
     const isPriceLookupPending = isPriceLoading || (isPricePaused && !voucherPriceInfos);
     const savesTablePrices = canAutoFillVoucherPrices && (!isEditMode || priceBaselineFrozenRef.current);
-    const isAutoFillPending = savesTablePrices && isPriceLookupPending;
+    const isAutoFillPending = repricing?.pending || (savesTablePrices && isPriceLookupPending);
     const arePriceInputsLocked = formData.voucherClient
         ? isAutoFillPending || !formData.type || !formData.duration || isPriceLoading
         : !formData.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
 
     const shouldClearVoucherPrices = canAutoFillVoucherPrices && !isPriceLookupPending && !selectedPriceInfo;
-    const voucherPriceSaveKey = savesTablePrices
-        ? JSON.stringify([voucherYear, formData.type, formData.duration, isAutoFillPending, selectedPriceInfo])
-        : null;
+    const voucherPriceSaveKey = repricing
+        ? JSON.stringify([voucherYear, repricing])
+        : savesTablePrices
+            ? JSON.stringify([voucherYear, formData.type, formData.duration, isAutoFillPending, selectedPriceInfo])
+            : null;
     // An awaited calendar check or start-date confirmation can outlive the lookup it used.
     const latestVoucherPriceSaveKey = useRef(voucherPriceSaveKey);
     useLayoutEffect(() => {
@@ -564,6 +574,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     // Reset duration when type changes
     const handleTypeChange = (newType: string) => {
         if (isCut) return;
+        hasTouchedVoucherPricingRef.current = true;
         priceBaselineFrozenRef.current = true;
         if (duration != null) requestEndDateCalculation("duration");
         setFormData(prev => ({
@@ -581,6 +592,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
     const handleVoucherClientChange = (voucherClient: boolean) => {
         if (isCut) return;
+        hasTouchedVoucherPricingRef.current = true;
         priceBaselineFrozenRef.current = true;
         if (duration != null) requestEndDateCalculation("duration");
         setPricesManuallyEdited(false);
@@ -682,6 +694,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             autoDayCountRef.current = null;
             formDataBaselineRef.current = nextFormData;
             priceBaselineFrozenRef.current = false;
+            hasTouchedVoucherPricingRef.current = false;
             openingTablePricesRef.current = null;
             setPricesManuallyEdited(nextPricesManuallyEdited);
             setFormData(nextFormData);
@@ -741,7 +754,10 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     }, [open, startDate, duration, calendar, calendarReady, serviceDays, isEditMode]);
 
     const handleChange = (field: keyof CreateClientDto, value: unknown) => {
-        if (PRICE_BASELINE_FREEZING_FIELDS.has(field)) priceBaselineFrozenRef.current = true;
+        if (PRICE_BASELINE_FREEZING_FIELDS.has(field)) {
+            priceBaselineFrozenRef.current = true;
+            if (field !== "startDate" && field !== "endDate") hasTouchedVoucherPricingRef.current = true;
+        }
         if (field === "endDate") {
             autoEndDateRef.current = null;
             autoDayCountRef.current = null;
@@ -765,7 +781,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const handlePriceChange = (field: "fullPrice" | "grant" | "actualPrice", value: string) => {
         if (isCut) return;
         setPricesManuallyEdited(true);
-        handleChange(field, value);
+        hasTouchedVoucherPricingRef.current = true;
+        priceBaselineFrozenRef.current = true;
+        setFormData(prev => ({ ...prev, ...repricedPrices, [field]: value }));
     };
 
     const setErrorAndScroll = (errorMessage: string, normalized?: NormalizedApiError) => {
@@ -855,7 +873,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         request?: Pick<StartDateConfirmation, "id" | "dto" | "voucherPriceSaveKey">,
     ) => {
         const remembered = request ?? startDateConfirmation;
-        if (!open || !remembered || startDateRetryInFlightRef.current) return;
+        if (!open || !remembered || remembered.id !== client?.id || startDateRetryInFlightRef.current) return;
         if (latestVoucherPriceSaveKey.current !== remembered.voucherPriceSaveKey) {
             setStartDateConfirmation(null);
             return;
@@ -990,12 +1008,13 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             return;
         }
         setErrorState(null);
+        const currentForm = repricedPrices ? { ...formData, ...repricedPrices } : formData;
 
         if (startsTermination) {
             const storedBaseline = formDataBaselineRef.current;
             if (!storedBaseline) return;
             const baseline = getEffectiveBaseline(storedBaseline);
-            const update = buildClientUpdatePayload({ baseline, current: formData });
+            const update = buildClientUpdatePayload({ baseline, current: currentForm });
             // The ordinary serializer omits a cleared primary provider, but the form still has that edit.
             const clearedPrimary = baseline.primaryEmployeeId !== null && formData.primaryEmployeeId === null;
             if (hasMixedClientTerminationEdits(update, clearedPrimary)) {
@@ -1024,7 +1043,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             && latestVoucherPriceSaveKey.current === voucherPriceSaveKey;
         const getConfirmationBlock = (answer: ClientEndDateChangePreview) => {
             const baseline = formDataBaselineRef.current;
-            if (answer.kind === "TRIM" && baseline && hasTrimPricingChange(baseline, formData, pricesManuallyEdited)) {
+            if (answer.kind === "TRIM" && baseline
+                && hasTrimPricingChange(baseline, currentForm, pricesManuallyEdited || repricedPrices !== null)) {
                 return TRIM_PRICING_CHANGE_MESSAGE;
             }
         };
@@ -1111,7 +1131,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
             if (client && baseline) {
                 const documentConfirmation = getDocumentConfirmationForSave(
-                    client, baseline, formData, confirmedPeriod, confirmedContractKey, confirmedRecordKey,
+                    client, baseline, currentForm, confirmedPeriod, confirmedContractKey, confirmedRecordKey,
                     appliedDecision?.kind === "TRIM" ? appliedDecision.sessionCut : undefined,
                 );
                 documentEndDateDecisionRef.current = documentConfirmation.pending && appliedDecision
@@ -1119,7 +1139,10 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 setPendingDocumentConfirmation(documentConfirmation.pending);
                 if (documentConfirmation.pending) return;
                 confirmedDocumentChanges = documentConfirmation.confirmed;
-                updateDto = buildClientUpdatePayload({ baseline, current: formData, allowBusinessDayMismatch });
+                updateDto = {
+                    ...buildClientUpdatePayload({ baseline, current: currentForm, allowBusinessDayMismatch }),
+                    ...repricedPrices,
+                };
                 if (appliedDecision) {
                     const { kind, decisionKey } = appliedDecision;
                     updateDto.endDateChange = { kind, decisionKey };
@@ -1620,7 +1643,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                             <h4 className="text-sm font-medium text-primary">
                                 {t(locale, "clients.form.section-pricing")}
                             </h4>
-                            {!isCut && selectedPriceInfo && !pricesManuallyEdited && (
+                            {(repricedPrices || (!isCut && selectedPriceInfo && !pricesManuallyEdited)) && (
                                 <StatusBadge variant="doc_requested" size="sm">
                                     {t(locale, "clients.form.auto-filled")}
                                 </StatusBadge>
@@ -1639,7 +1662,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         id="fullPrice"
                                         aria-describedby={messageIdFor("fullPrice")}
                                         placeholder="0"
-                                        value={arePriceInputsLocked && !isCut ? "" : formatPrice(fullPrice || "")}
+                                        value={arePriceInputsLocked && !isCut ? "" : formatPrice(displayedPrices.fullPrice || "")}
                                         onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                                         disabled={arePriceInputsLocked || isCut}
                                         className="pr-8"
@@ -1660,7 +1683,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         id="grant"
                                         aria-describedby={messageIdFor("grant")}
                                         placeholder="0"
-                                        value={isAutoFillPending ? "" : formatPrice(grant || "")}
+                                        value={isAutoFillPending ? "" : formatPrice(displayedPrices.grant || "")}
                                         onChange={(e) => handlePriceChange("grant", e.target.value.replace(/,/g, ""))}
                                         disabled={isCut || isAutoFillPending}
                                         className="pr-8"
@@ -1681,7 +1704,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         id="actualPrice"
                                         aria-describedby={messageIdFor("actualPrice")}
                                         placeholder="0"
-                                        value={isAutoFillPending ? "" : formatPrice(actualPrice || "")}
+                                        value={isAutoFillPending ? "" : formatPrice(displayedPrices.actualPrice || "")}
                                         onChange={(e) => handlePriceChange("actualPrice", e.target.value.replace(/,/g, ""))}
                                         disabled={isCut || isAutoFillPending}
                                         className="pr-8"
