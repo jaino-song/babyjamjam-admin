@@ -31,9 +31,14 @@ describe("ServiceRecordLinkResetResultModal", () => {
         expect(onCopy).toHaveBeenCalledWith(serviceRecordUrl);
     });
 
-    it("shows the saved names in the household result while copying the original rank and URL", () => {
+    it.each([
+        ["short", "이아기", "이애기"],
+        ["long unbroken", "A".repeat(96), "B".repeat(96)],
+    ])("wraps %s household labels while copying the original rank and URL", (_scenario, firstName, secondName) => {
         const onCopy = jest.fn();
         const url = "https://example.test/first";
+        const first = `첫째(${firstName})`;
+        const second = `둘째(${secondName})`;
         render(
             <ServiceRecordLinkResetResultModal
                 data-component="desktop_clients_page_modals_reset-service-record-link-result"
@@ -41,16 +46,19 @@ describe("ServiceRecordLinkResetResultModal", () => {
                 household={{
                     babyCount: 2,
                     skippedRanks: [2],
-                    skippedLabels: ["둘째(이애기)"],
-                    links: [{ activeRank: 1, url, label: "첫째(이아기)" }],
+                    skippedLabels: [second],
+                    links: [{ activeRank: 1, url, label: first }],
                 }}
                 onClose={jest.fn()}
                 onCopy={onCopy}
             />,
         );
 
-        expect(screen.getByRole("textbox", { name: "첫째(이아기)" })).toHaveValue(url);
-        expect(screen.getByText("둘째(이애기) 링크는 재설정하지 못했어요.")).toBeVisible();
+        expect(screen.getByRole("textbox", { name: first })).toHaveValue(url);
+        expect(screen.getByText(first, { selector: "label" })).toHaveClass("[overflow-wrap:anywhere]");
+        const skippedMessage = screen.getByText(`${second} 링크는 재설정하지 못했어요.`);
+        expect(skippedMessage).toBeVisible();
+        expect(skippedMessage).toHaveClass("[overflow-wrap:anywhere]");
         fireEvent.click(screen.getByRole("button", { name: "링크 복사" }));
         expect(onCopy.mock.calls).toEqual([[`첫째: ${url}`]]);
     });

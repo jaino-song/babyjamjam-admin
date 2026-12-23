@@ -32,12 +32,16 @@ describe("ServiceRecordLinkResetResultModal", () => {
         expect(onClose).toHaveBeenCalledTimes(1);
     });
 
-    it.each([false, true])("labels reset and skipped links and copies the original text (saved names: %s)", async (named) => {
+    it.each([
+        ["no", undefined, undefined],
+        ["short", "이아기", "이애기"],
+        ["long unbroken", "A".repeat(96), "B".repeat(96)],
+    ])("wraps household labels with %s saved names and copies the original text", async (_scenario, firstName, secondName) => {
         const user = userEvent.setup();
         const onCopy = jest.fn();
         const url = "https://example.com/service-record/first";
-        const first = named ? "첫째(이아기)" : "첫째";
-        const second = named ? "둘째(이애기)" : "둘째";
+        const first = firstName ? `첫째(${firstName})` : "첫째";
+        const second = secondName ? `둘째(${secondName})` : "둘째";
 
         render(
             <ServiceRecordLinkResetResultModal
@@ -46,8 +50,8 @@ describe("ServiceRecordLinkResetResultModal", () => {
                 household={{
                     babyCount: 2,
                     skippedRanks: [2],
-                    ...(named && { skippedLabels: [second] }),
-                    links: [{ activeRank: 1, url, ...(named && { label: first }) }],
+                    ...(secondName && { skippedLabels: [second] }),
+                    links: [{ activeRank: 1, url, ...(firstName && { label: first }) }],
                 }}
                 onClose={jest.fn()}
                 onCopy={onCopy}
@@ -55,7 +59,8 @@ describe("ServiceRecordLinkResetResultModal", () => {
         );
 
         expect(screen.getByRole("textbox", { name: first })).toHaveValue(url);
-        expect(screen.getByText(`${second} 링크는 재설정하지 못했어요.`)).toBeInTheDocument();
+        expect(screen.getByText(first, { selector: "label" })).toHaveClass("[overflow-wrap:anywhere]");
+        expect(screen.getByText(`${second} 링크는 재설정하지 못했어요.`)).toHaveClass("[overflow-wrap:anywhere]");
         expect(screen.queryByRole("textbox", { name: second })).not.toBeInTheDocument();
         await user.click(screen.getByRole("button", { name: "링크 복사" }));
         expect(onCopy.mock.calls).toEqual([[`첫째: ${url}`]]);
