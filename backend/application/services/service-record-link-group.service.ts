@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { renderServiceRecordLinks } from "@babyjamjam/shared/message/service-record-links";
 import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { Prisma } from "@prisma/client";
+import { Prisma, type message_trigger_job } from "@prisma/client";
 
 import { codeOnlyProblemBody, codeOnlyProblemException } from "application/utils/problem-bodies";
 import { MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
@@ -24,13 +24,14 @@ import { MessageAutomationActivationService } from "./message-automation-activat
 import { MessageAutomationBranchLockService } from "./message-automation-branch-lock.service";
 import { DEFAULT_MOBILE_SERVICE_RECORD_BASE_URL } from "./service-record-link-automation-effect-recipe";
 import {
-    canHandOverAcceptedLegacyLink, canSendRecordLinkGroup, readRecordLinkGroupSource, recordLinkGroupCarrierEvidence, recordLinkGroupSourceHash,
+    canHandOverAcceptedLegacyLink, canSendRecordLinkGroup, hasSettledRecordLinkGroupCarrierOutcome,
+    readRecordLinkGroupSource, recordLinkGroupCarrierEvidence, recordLinkGroupSourceHash,
     recordLinkGroupSupersededReasons, recordLinkGroupVariables,
     recordLinkHash, recordLinkPhone, RECORD_LINK_GROUP_KEY_PREFIX,
     type RecordLinkGroupMember, type RecordLinkGroupSource, unreservedRecordLinkMembers,
 } from "./service-record-link-group-source";
 import { readLegacyLinkOccurrence } from "./service-record-legacy-link-occurrence";
-import { ServiceRecordTokenService } from "./service-record-token.service";
+import { SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS, ServiceRecordTokenService } from "./service-record-token.service";
 import { SystemTemplateService } from "./system-template.service";
 
 export interface RecordLinkSelection {
@@ -41,6 +42,7 @@ export interface RecordLinkSelection {
 export interface RecordLinkSendSelection extends RecordLinkSelection {
     members: { caseId: string; assignmentVersion: number; preparedLinkToken: string }[];
     recipientPhone?: string;
+    requestId?: string;
 }
 
 export interface RecordLinkPrepareSelection {
@@ -56,6 +58,29 @@ interface ResidualReservation {
     nextAttemptAt: Date | null;
     residualOfManualJobId: string;
 }
+
+interface RecordLinkAdmission {
+    links: readonly { caseId: string; preparedLinkToken: string }[];
+    previewHash?: string;
+}
+
+export interface RecordLinkAdmissionResult {
+    jobId: string;
+    scheduledFor: Date;
+    created: boolean;
+    // Present when admission must return the current status without dispatching.
+    status?: string;
+}
+
+type RecordLinkRequestJob = Pick<message_trigger_job, "id" | "dedupeKey" | "payload" | "scheduledFor" | "status">;
+const groupOf = (job: Pick<RecordLinkRequestJob, "payload">) =>
+    (job.payload as unknown as MessageTriggerJobPayload).recordLinkGroup;
+
+function findRequestJob(jobs: RecordLinkRequestJob[], requestId: string, requestKey?: string) {
+    const matches = jobs.filter(job => job.dedupeKey === requestKey || groupOf(job)?.requestIds?.includes(requestId));
+    return matches.find(job => job.status !== "canceled") ?? matches[0];
+}
+
 const changed = () => codeOnlyProblemException("SERVICE_RECORD_WRITE_TARGET_CHANGED");
 
 export function serviceRecordGroupUrl(config: ConfigService, token: string): string {
@@ -127,6 +152,7 @@ export class ServiceRecordLinkGroupService {
     async reset(branchId: string, scheduleId: number, input: RecordLinkSelection) {
         return this.withSource(branchId, scheduleId, async (source, tx) => {
             const members = await this.select(tx, source, input.employeeId, input.members);
+            if (source.householdBabyCount > 1) await this.retireBoundLegacyTokens(tx, source, members, false);
             const links = [];
             for (const member of members) {
                 const params = this.params(source, member, true);
@@ -144,20 +170,41 @@ export class ServiceRecordLinkGroupService {
     async send(branchId: string, scheduleId: number, input: RecordLinkSendSelection, actorUserId: string) {
         return this.withSource(branchId, scheduleId, async (source, tx) => {
             const members = await this.select(tx, source, input.employeeId, input.members, input.recipientPhone);
-            if (!await this.releaseLegacyCredential(tx, source, members, true)) throw changed();
-            const selected = new Map(input.members.map(member => [member.caseId, member.preparedLinkToken]));
-            const prepared = [];
-            for (const member of members) {
-                const params = this.params(source, member, true);
-                const linkToken = selected.get(member.caseId)!;
-                // All target tuples have already passed. Any credential refusal
-                // throws out the whole transaction, including earlier activations.
-                if (!await this.tokenService.activatePreparedLink({ ...params, linkToken }, tx)) throw changed();
-                prepared.push(this.linkMember(member, params.expiresAt, linkToken));
-            }
-            const preview = await this.preview(tx, source, members, prepared);
-            return this.admit(tx, source, members, prepared, { actorUserId, previewHash: recordLinkHash(preview.content) });
+            const requestId = input.requestId?.toLowerCase();
+            return this.admit(tx, source, members, async () => {
+                if (!await this.releaseLegacyCredential(tx, source, members, true, requestId !== undefined)) throw changed();
+                const selected = new Map(input.members.map(member => [member.caseId, member.preparedLinkToken]));
+                const links = [];
+                for (const member of members) {
+                    const params = this.params(source, member, true);
+                    const linkToken = selected.get(member.caseId)!;
+                    if (!await this.tokenService.activatePreparedLink({ ...params, linkToken }, tx)) throw changed();
+                    links.push(this.linkMember(member, params.expiresAt, linkToken));
+                }
+                const preview = await this.preview(tx, source, members, links);
+                return { links, previewHash: recordLinkHash(preview.content) };
+            }, { actorUserId, requestId });
         });
+    }
+
+    async findRequestReplacement(branchId: string, scheduleId: number, employeeId: number, canceledJobId: string, requestId: string) {
+        const occurrence = { branchId, employeeScheduleId: scheduleId, ruleId: SERVICE_RECORD_LINK_RULE_ID, recipientEmployeeId: employeeId };
+        const canceled = await this.prisma.message_trigger_job.findFirst({
+            where: { ...occurrence, id: canceledJobId, status: "canceled" },
+            select: { clientId: true, payload: true },
+        });
+        if (canceled?.clientId == null) return undefined;
+        const sourceHash = groupOf(canceled)?.sourceHash;
+        if (sourceHash === undefined) return undefined;
+
+        const jobs = await this.prisma.message_trigger_job.findMany({
+            where: { ...occurrence, clientId: canceled.clientId, status: { not: "canceled" } },
+            select: { id: true, dedupeKey: true, payload: true, scheduledFor: true, status: true },
+        });
+        const replacement = findRequestJob(jobs, requestId.toLowerCase());
+        if (!replacement || groupOf(replacement)?.sourceHash !== sourceHash) return undefined;
+        const { id, scheduledFor, status } = replacement;
+        return { id, scheduledFor, status };
     }
 
     async refreshForEmployee(branchId: string, employeeId: number): Promise<void> {
@@ -223,7 +270,9 @@ export class ServiceRecordLinkGroupService {
                 // current source. Dispatch recovery should not continually recreate that same job.
                 if (options.supersededSourceHash === recordLinkGroupSourceHash(source, members)) continue;
                 if (!await this.releaseLegacyCredential(tx, source, members, false)) continue;
-                const result = await this.admit(tx, source, members, await this.automaticLinks(tx, source, members));
+                const result = await this.admit(tx, source, members, async () => ({
+                    links: await this.automaticLinks(tx, source, members),
+                }));
                 admitted ||= result.created;
             }
             return admitted;
@@ -232,13 +281,19 @@ export class ServiceRecordLinkGroupService {
 
     private async releaseLegacyCredential(
         tx: Prisma.TransactionClient, source: RecordLinkGroupSource,
-        members: RecordLinkGroupMember[], manual: boolean,
+        members: RecordLinkGroupMember[], manual: boolean, hasRequestId = false,
     ): Promise<boolean> {
         const { scope, schedule, householdBabyCount } = source;
         const member = members[0]!;
         const phone = recordLinkPhone(member.employee.phone)!;
+        const deliberateMultiBabySend = manual && hasRequestId && householdBabyCount > 1;
         const legacy = await readLegacyLinkOccurrence(tx, { ...scope, scheduleId: schedule.id,
-            incarnationId: schedule.incarnationId, employeeId: member.employeeId, phone });
+            incarnationId: schedule.incarnationId, employeeId: member.employeeId, phone }, deliberateMultiBabySend);
+        if (deliberateMultiBabySend) {
+            if (!legacy.settled) return false;
+            await this.retireBoundLegacyTokens(tx, source, members, true);
+            return true;
+        }
         if (legacy.jobs.some(job => (!manual && job.canceledByUser)
             || (householdBabyCount === 1 && member.employeeId === schedule.primaryEmployeeId
                 && pendingStatuses.includes(job.status)))) return false;
@@ -265,6 +320,29 @@ export class ServiceRecordLinkGroupService {
             });
         }
         return true;
+    }
+
+    private async retireBoundLegacyTokens(
+        tx: Prisma.TransactionClient, source: RecordLinkGroupSource, members: RecordLinkGroupMember[], checkChallenge: boolean,
+    ) {
+        const employeeId = members[0]!.employeeId;
+        const active = await tx.$queryRaw<Array<{ id: string; lockedAt: Date | null; failedAttempts: number }>>`
+            SELECT id, locked_at AS "lockedAt", failed_attempts AS "failedAttempts"
+            FROM service_record_token
+            WHERE branch_id = ${source.scope.branchId}::uuid AND schedule_id = ${source.schedule.id}
+              AND employee_id = ${employeeId} AND active AND revoked_at IS NULL
+              AND service_record_case_id IN (${Prisma.join(members.map(member => Prisma.sql`${member.caseId}::uuid`))})
+              AND left(link_token_hash, ${GROUP_RECORD_LINK_PREFIX.length}::int) <> ${GROUP_RECORD_LINK_PREFIX}
+            ORDER BY id FOR UPDATE
+        `;
+        if (checkChallenge && active.some(token => token.lockedAt || token.failedAttempts >= SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS)) {
+            throw changed();
+        }
+        if (!active.length) return;
+        await tx.service_record_token.updateMany({
+            where: { branchId: source.scope.branchId, id: { in: active.map(token => token.id) } },
+            data: { active: false, revokedAt: new Date(), accessTokenHash: null, verifiedAt: null },
+        });
     }
 
     private async automaticLinks(tx: Prisma.TransactionClient, source: RecordLinkGroupSource, members: RecordLinkGroupMember[]) {
@@ -336,44 +414,85 @@ export class ServiceRecordLinkGroupService {
     }
 
     private async admit(tx: Prisma.TransactionClient, source: RecordLinkGroupSource, members: RecordLinkGroupMember[],
-        links: readonly { caseId: string; preparedLinkToken: string }[], manual?: { actorUserId: string; previewHash: string },
-        residual?: ResidualReservation): Promise<{ jobId: string; scheduledFor: Date; created: boolean }> {
+        prepareLinks: () => Promise<RecordLinkAdmission>, manual?: { actorUserId: string; requestId?: string },
+        residual?: ResidualReservation): Promise<RecordLinkAdmissionResult> {
         const member = members[0]!;
         const { scope, schedule } = source;
         const sourceHash = recordLinkGroupSourceHash(source, members);
         const occurrence = { ...scope, employeeScheduleId: schedule.id, ruleId: SERVICE_RECORD_LINK_RULE_ID, recipientEmployeeId: member.employeeId };
+        const key = `${RECORD_LINK_GROUP_KEY_PREFIX}${schedule.id}:employee:${member.employeeId}`;
+        const requestId = manual?.requestId;
+        const requestKey = requestId === undefined ? undefined : `${key}:manual:${requestId}`;
+        // Keep the existing preparation order for automatic and legacy callers.
+        const prepared = requestId === undefined ? await prepareLinks() : undefined;
         const jobs = await tx.message_trigger_job.findMany({
             where: occurrence,
-            include: { recordMembers: true, logs: { where: recordLinkGroupCarrierEvidence, take: 1, select: { id: true } } },
+            include: { recordMembers: true, logs: {
+                where: recordLinkGroupCarrierEvidence, select: { status: true, providerAcceptanceState: true },
+            } },
         });
-        const exact = jobs.filter(job => {
-            const payload = job.payload as unknown as MessageTriggerJobPayload;
-            return payload.recordLinkGroup?.sourceHash === sourceHash;
-        });
-        // 사용자 취소는 자동 재생성을 막고, 명시적인 수동 발송은 발송 증거가 없는 경우 새 작업을 만들 수 있다.
-        const blocksReplacement = (job: typeof jobs[number]) => job.status === "sent" || job.status === "dispatching"
-            || job.logs.length > 0 || (!manual && job.canceledByUser);
-        const acceptedOrPending = exact.find(job => blocksReplacement(job)
-            || (!manual && (pendingStatuses.includes(job.status) || (job.status === "canceled"
-                && (job.cancelReason === null || !recordLinkGroupSupersededReasons.includes(job.cancelReason)))))
-            || (manual && (job.payload as unknown as MessageTriggerJobPayload).sentByUserId && pendingStatuses.includes(job.status)));
-        if (acceptedOrPending) return { jobId: acceptedOrPending.id, scheduledFor: acceptedOrPending.scheduledFor, created: false };
-
-        const targets = new Set(members.map(item => `${item.caseId}:${item.assignmentVersion}`));
-        const replaced = [];
-        for (const job of jobs) {
-            if (!job.recordMembers.some(item => targets.has(`${item.serviceRecordCaseId}:${item.assignmentVersion}`))) continue;
-            if (blocksReplacement(job)) {
-                if (manual) throw changed();
-                return { jobId: job.id, scheduledFor: job.scheduledFor, created: false };
-            }
-            if (manual && pendingStatuses.includes(job.status)) {
-                if ((await this.cancel(tx, job.id)).count !== 1) throw changed();
-                if (!isServiceRecordLinkManualDedupeKey(job.dedupeKey)
-                    && !(job.payload as unknown as MessageTriggerJobPayload).sentByUserId) replaced.push(job);
+        if (requestId !== undefined) {
+            const replay = findRequestJob(jobs, requestId, requestKey);
+            if (replay) {
+                if (groupOf(replay)?.sourceHash !== sourceHash) throw changed();
+                return { jobId: replay.id, scheduledFor: replay.scheduledFor, created: false };
             }
         }
 
+        const isExact = (job: RecordLinkRequestJob) => groupOf(job)?.sourceHash === sourceHash;
+        const exact = jobs.filter(isExact);
+        const targets = new Set(members.map(item => `${item.caseId}:${item.assignmentVersion}`));
+        const overlapping = jobs.filter(job =>
+            job.recordMembers.some(item => targets.has(`${item.serviceRecordCaseId}:${item.assignmentVersion}`)));
+        if (requestId !== undefined) {
+            const unsettled = overlapping.filter(job => !hasSettledRecordLinkGroupCarrierOutcome(job));
+            if (unsettled.some(job => !isExact(job))) throw changed();
+            const existing = unsettled[0];
+            if (existing) return { jobId: existing.id, scheduledFor: existing.scheduledFor, created: false, status: existing.status };
+        }
+
+        // 사용자 취소는 자동 재생성을 막고, 명시적인 수동 발송은 발송 증거가 없는 경우 새 작업을 만들 수 있다.
+        const blocksReplacement = (job: typeof jobs[number]) => (requestId === undefined || pendingStatuses.includes(job.status))
+            && (job.status === "sent" || job.status === "dispatching" || job.logs.length > 0 || (!manual && job.canceledByUser));
+        if (requestId === undefined) {
+            const acceptedOrPending = exact.find(job => blocksReplacement(job)
+                || (!manual && (pendingStatuses.includes(job.status) || (job.status === "canceled"
+                    && (job.cancelReason === null || !recordLinkGroupSupersededReasons.includes(job.cancelReason)))))
+                || (manual && (job.payload as unknown as MessageTriggerJobPayload).sentByUserId && pendingStatuses.includes(job.status)));
+            if (acceptedOrPending) {
+                return { jobId: acceptedOrPending.id, scheduledFor: acceptedOrPending.scheduledFor, created: false };
+            }
+        }
+
+        const replaced = [];
+        const requestIds = new Set<string>();
+        const canceledJobIds: string[] = [];
+        for (const job of overlapping) {
+            const payload = job.payload as unknown as MessageTriggerJobPayload;
+            const pending = pendingStatuses.includes(job.status);
+            const replacesManual = requestId !== undefined && pending && isExact(job) && Boolean(payload.sentByUserId);
+            if (!replacesManual && blocksReplacement(job)) {
+                if (manual) throw changed();
+                return { jobId: job.id, scheduledFor: job.scheduledFor, created: false };
+            }
+            if (!manual || !pending) continue;
+            if ((await this.cancel(tx, job.id)).count !== 1) {
+                // Any earlier cancellation must roll back if the exact job won dispatch.
+                if (!replacesManual || canceledJobIds.length > 0) throw changed();
+                const current = await tx.message_trigger_job.findFirst({
+                    where: { ...occurrence, id: job.id },
+                    select: { id: true, scheduledFor: true, status: true },
+                });
+                if (!current) throw changed();
+                return { jobId: current.id, scheduledFor: current.scheduledFor, created: false, status: current.status };
+            }
+            canceledJobIds.push(job.id);
+            if (replacesManual) {
+                for (const id of groupOf(job)?.requestIds ?? []) requestIds.add(id);
+            } else if (!isServiceRecordLinkManualDedupeKey(job.dedupeKey) && !payload.sentByUserId) replaced.push(job);
+        }
+
+        const { links, previewHash } = prepared ?? await prepareLinks();
         const tokens = await tx.service_record_token.findMany({
             where: { branchId: scope.branchId, scheduleId: schedule.id, employeeId: member.employeeId,
                 linkTokenHash: { in: links.map(link => link.preparedLinkToken) }, active: true, revokedAt: null },
@@ -385,19 +504,22 @@ export class ServiceRecordLinkGroupService {
             return { caseId: link.caseId, tokenId: token.id };
         });
         const employeePhone = recordLinkPhone(member.employee.phone)!;
+        if (requestId !== undefined) requestIds.add(requestId);
         const payload: MessageTriggerJobPayload = {
             clientId: scope.clientId, employeeId: member.employeeId, scheduleId: schedule.id,
             scheduleIncarnationId: schedule.incarnationId, memberId: `employee:${member.employeeId}`,
             recipientName: member.employee.name, recipientPhone: employeePhone, templateVariables: {},
-            recordLinkGroup: { version: 1, sourceHash, members: proof, ...(manual ? { previewHash: manual.previewHash } : {}) },
+            recordLinkGroup: { version: 1, sourceHash, members: proof, ...(manual ? { previewHash } : {}),
+                ...(requestId === undefined ? {} : { requestIds: [...requestIds] }) },
             ...(manual ? { sentByUserId: manual.actorUserId } : {}),
             ...(residual ? { residualOfManualJobId: residual.residualOfManualJobId } : {}),
         };
-        const key = `${RECORD_LINK_GROUP_KEY_PREFIX}${schedule.id}:employee:${member.employeeId}`;
         const scheduledFor = manual ? new Date() : residual?.scheduledFor ?? getServiceRecordLinkScheduledFor(schedule.startDate);
+        if (requestId !== undefined) await this.retireRetries(tx, scope.branchId, overlapping.map(job => job.id), canceledJobIds);
         const job = await tx.message_trigger_job.create({
             data: {
-                ...occurrence, scheduledFor, nextAttemptAt: residual?.nextAttemptAt, dedupeKey: manual ? `${key}:manual:${randomUUID()}` : `${key}:${sourceHash}:${exact.length}`,
+                ...occurrence, scheduledFor, nextAttemptAt: residual?.nextAttemptAt,
+                dedupeKey: requestKey ?? (manual ? `${key}:manual:${randomUUID()}` : `${key}:${sourceHash}:${exact.length}`),
                 recipientType: MessageTriggerRecipientType.PRIMARY_EMPLOYEE, recipientPhone: employeePhone,
                 templateKey: MessageTriggerTemplateKey.SERVICE_RECORD_LINK,
                 payload: payload as unknown as Prisma.InputJsonValue,
@@ -418,12 +540,33 @@ export class ServiceRecordLinkGroupService {
                         && original.recordMembers.some(row => row.serviceRecordCaseId === item.caseId && row.assignmentVersion === item.assignmentVersion);
                 });
                 if (!siblings.length) continue;
-                await this.admit(tx, source, siblings, await this.automaticLinks(tx, source, siblings), undefined, {
+                await this.admit(tx, source, siblings, async () => ({
+                    links: await this.automaticLinks(tx, source, siblings),
+                }), undefined, {
                     scheduledFor: original.scheduledFor, nextAttemptAt: original.nextAttemptAt, residualOfManualJobId: job.id,
                 });
                 siblings.forEach(item => reserved.add(`${item.caseId}:${item.assignmentVersion}`));
             }
         }
         return { jobId: job.id, scheduledFor, created: true };
+    }
+
+    private async retireRetries(tx: Prisma.TransactionClient, branchId: string, jobIds: string[], canceledJobIds: string[]) {
+        if (!jobIds.length) return;
+        const where = { branchId, triggerJobId: { in: jobIds } };
+        await tx.message_log.updateMany({
+            where: { ...where, nextRetryAt: { not: null }, providerAcceptanceState: { in: ["rejected", "reconciled_not_delivered"] } },
+            data: { nextRetryAt: null },
+        });
+        await tx.message_log.updateMany({
+            where: { ...where, status: "pending", providerAcceptanceState: "prepared",
+                providerCallStartedAt: null, providerAcceptedAt: null, aligoMid: null,
+                variables: { path: ["quietHoursDisposition"], equals: "DEFER" },
+                OR: [
+                    { triggerJobId: { in: canceledJobIds } },
+                    ...["automatic", "manual"].map(invocation => ({ variables: { path: ["retryInvocation"], equals: invocation } })),
+                ] },
+            data: { status: "failed", nextRetryAt: null },
+        });
     }
 }

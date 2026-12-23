@@ -1,6 +1,6 @@
 "use client";
 
-import { legacyServiceRecordLinkAssignment, serviceRecordResetUrl } from "@babyjamjam/shared/utils";
+import type { ServiceRecordHouseholdResetResult } from "@babyjamjam/shared/utils";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -38,7 +38,7 @@ import {
 } from "@/features/clients/hooks/use-clients";
 import { useSendClientReceipt } from "@/features/clients/hooks/use-send-client-receipt";
 import { SendClientReceiptDialog } from "@/components/app/clients/SendClientReceiptDialog";
-import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
+import { useResetServiceRecordHousehold } from "@/features/service-records/hooks/use-service-records";
 import { useToast } from "@/hooks/use-toast";
 import type { Client } from "@/lib/client/types";
 import { canEditServiceRecordSchedule, type ClientListTab } from "@/features/clients/types";
@@ -281,7 +281,9 @@ export default function ClientsPage() {
     const [deleteTargetClientId, setDeleteTargetClientId] = useState<number | null>(null);
     const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(null);
     const [resetLinkTargetClientId, setResetLinkTargetClientId] = useState<number | null>(null);
-    const [resetServiceRecordUrl, setResetServiceRecordUrl] = useState<string | null>(null);
+    const [resetLinkResult, setResetLinkResult] = useState<ServiceRecordHouseholdResetResult | null>(null);
+    const resetLinkInFlight = useRef(false);
+    const resetHousehold = useResetServiceRecordHousehold();
     const [isResettingLink, setIsResettingLink] = useState(false);
     const [serviceRecordScheduleClient, setServiceRecordScheduleClient] = useState<Client | null>(null);
     const { toast } = useToast();
@@ -512,14 +514,14 @@ export default function ClientsPage() {
     };
 
     const handleResetServiceRecordLinkConfirm = async () => {
-        if (resetLinkTargetClientId === null) return;
+        if (resetLinkTargetClientId === null || resetLinkInFlight.current) return;
 
+        resetLinkInFlight.current = true;
         setIsResettingLink(true);
         try {
-            const { data } = await serviceRecordsApi.getClientOverview(resetLinkTargetClientId);
-            const activeAssignment = legacyServiceRecordLinkAssignment(data);
+            const result = await resetHousehold(resetLinkTargetClientId);
 
-            if (!activeAssignment) {
+            if (!result) {
                 toast({
                     description: "현재 배정된 제공기록지를 선택해 주세요",
                     variant: "destructive",
@@ -527,17 +529,15 @@ export default function ClientsPage() {
                 return;
             }
 
-            const reset = await serviceRecordsApi.resetLink(activeAssignment.scheduleId);
-            const url = serviceRecordResetUrl(reset.data, {});
-            if (!url) throw new Error("Unexpected service record reset target");
             setResetLinkTargetClientId(null);
-            setResetServiceRecordUrl(url);
+            setResetLinkResult(result);
         } catch {
             toast({
                 description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요",
                 variant: "destructive",
             });
         } finally {
+            resetLinkInFlight.current = false;
             setIsResettingLink(false);
         }
     };
@@ -1158,7 +1158,7 @@ export default function ClientsPage() {
                 }}
                 data-component="desktop_clients_page_modals_reset-service-record-link-approval"
                 title="제공기록지 링크를 재설정하시겠습니까?"
-                description="기존 링크가 만료 되었어요. 메시지는 발송되지 않아요."
+                description="아기마다 재설정할 수 있는 제공기록지 링크를 모두 재설정해요. 메시지는 발송되지 않아요."
                 isDescriptionVisuallyHidden={false}
                 approvalLabel="링크 재설정"
                 pendingLabel="재설정 중"
@@ -1167,9 +1167,10 @@ export default function ClientsPage() {
             />
 
             <ServiceRecordLinkResetResultModal
-                open={resetServiceRecordUrl !== null}
-                serviceRecordUrl={resetServiceRecordUrl ?? ""}
-                onClose={() => setResetServiceRecordUrl(null)}
+                data-component="desktop_clients_page_modals_reset-service-record-link-result"
+                open={resetLinkResult !== null}
+                household={resetLinkResult}
+                onClose={() => setResetLinkResult(null)}
                 onCopy={(serviceRecordUrl) => void handleCopyResetServiceRecordLink(serviceRecordUrl)}
             />
 

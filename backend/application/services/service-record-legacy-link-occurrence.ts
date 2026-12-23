@@ -6,6 +6,11 @@ import type { MessageLogEntity } from "domain/entities/message-log.entity";
 
 export const RECORD_LINK_GROUP_LOG_MARKER = "recordLinkGroupVersion";
 
+export function hasSettledRecordLinkCarrierOutcome(log: { providerAcceptanceState: string; status: string }): boolean {
+    return ["accepted", "rejected", "reconciled_delivered", "reconciled_not_delivered"].includes(log.providerAcceptanceState)
+        || (log.providerAcceptanceState === "legacy" && ["sent", "failed"].includes(log.status));
+}
+
 interface LegacyLinkOccurrence {
     branchId: string;
     clientId: number;
@@ -117,5 +122,15 @@ export async function readLegacyLinkOccurrence(tx: Prisma.TransactionClient, occ
     // Every independent attempt must be resolved before a confirmed scalar URL can be handed over.
     const acceptedCredential = !unresolved && acceptedCredentials.size === 1 && sentJobs.every(job => acceptedJobs.has(job.id))
         ? [...acceptedCredentials][0]! : null;
-    return { jobs, blocked: unresolved || sentJobs.length > 0 || acceptedCredentials.size > 0, rejected, acceptedCredential };
+    const settledRetryParents = new Set(logs.filter(log => ["reconciled_delivered", "reconciled_not_delivered"].includes(log.providerAcceptanceState))
+        .map(log => (log.variables as Prisma.JsonObject | null)?.["retryOfLogId"]));
+    const settled = !jobs.some(job => ["pending", "processing", "needs_setup", "dispatching"].includes(job.status))
+        && logs.every(log => {
+            const safety = (log.variables as Prisma.JsonObject | null)?.["retrySafety"];
+            if (log.status === "pending" || safety === "partial"
+                || (safety === "uncertain" && !settledRetryParents.has(String(log.id)))) return false;
+            return hasSettledRecordLinkCarrierOutcome(log)
+                || (log.providerAcceptanceState === "prepared" && !log.providerCallStartedAt && !log.providerAcceptedAt && !log.aligoMid);
+        });
+    return { jobs, blocked: unresolved || sentJobs.length > 0 || acceptedCredentials.size > 0, rejected, acceptedCredential, settled };
 }

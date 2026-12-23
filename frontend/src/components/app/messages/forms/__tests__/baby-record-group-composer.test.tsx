@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -45,6 +46,7 @@ jest.mock("../../templates/AutoFillMsgCard", () => ({
 }));
 
 const scheduleId = 11;
+const requestId = expect.stringMatching(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i);
 const caseIds = [
   "10000000-0000-4000-8000-000000000001",
   "10000000-0000-4000-8000-000000000002",
@@ -135,14 +137,20 @@ async function resetSecond() {
 }
 
 const originalResizeObserver = globalThis.ResizeObserver;
+const originalRandomUUID = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID");
 beforeAll(() => {
+  Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: randomUUID });
   globalThis.ResizeObserver = class {
     observe() {}
     unobserve() {}
     disconnect() {}
   };
 });
-afterAll(() => { globalThis.ResizeObserver = originalResizeObserver; });
+afterAll(() => {
+  globalThis.ResizeObserver = originalResizeObserver;
+  if (originalRandomUUID) Object.defineProperty(globalThis.crypto, "randomUUID", originalRandomUUID);
+  else Reflect.deleteProperty(globalThis.crypto, "randomUUID");
+});
 
 beforeEach(() => {
   jest.resetAllMocks();
@@ -168,7 +176,7 @@ it("the composer prepares one employee with both assigned cases", async () => {
   expect(api.prepareLink).toHaveBeenCalledWith(11, { employeeId: 31, caseIds, recipientPhone: "01011112222" });
   fireEvent.click(send());
   expect(api.sendLink.mock.calls).toEqual([[11, {
-    employeeId: 31, recipientPhone: "01011112222",
+    employeeId: 31, recipientPhone: "01011112222", requestId,
     members: response.members.map(({ caseId, assignmentVersion, preparedLinkToken }) =>
       ({ caseId, assignmentVersion, preparedLinkToken })),
   }]]);
@@ -186,9 +194,27 @@ it("the assistant sees only the selected baby and server preview", async () => {
   expect(api.prepareLink).toHaveBeenCalledWith(11, { employeeId: 32, caseIds: [caseIds[1]], recipientPhone: "01033334444" });
   fireEvent.click(send());
   expect(api.sendLink).toHaveBeenCalledWith(11, {
-    employeeId: 32, recipientPhone: "01033334444",
+    employeeId: 32, recipientPhone: "01033334444", requestId,
     members: [{ caseId: caseIds[1], assignmentVersion: 7, preparedLinkToken: response.members[0].preparedLinkToken }],
   });
+});
+
+it("reuses a request after a lost response and renews it after a definite answer", async () => {
+  const response = prepared(31, [0, 1]);
+  api.prepareLink.mockResolvedValue({ data: response } as never);
+  api.sendLink.mockRejectedValueOnce(new Error("Network Error"))
+    .mockRejectedValueOnce({ response: { status: 400 } });
+  renderComposer();
+  select();
+  await waitFor(() => expect(preview()).toBe(response.previewContent));
+
+  for (let press = 1; press <= 3; press += 1) {
+    await act(async () => { fireEvent.click(send()); });
+    expect(api.sendLink).toHaveBeenCalledTimes(press);
+  }
+  const ids = api.sendLink.mock.calls.map(([, body]) => body && "requestId" in body ? body.requestId : undefined);
+  expect(ids).toEqual([requestId, ids[0], requestId]);
+  expect(ids[2]).not.toBe(ids[0]);
 });
 
 it("a stale preparation cannot submit after changing the selected employee", async () => {
