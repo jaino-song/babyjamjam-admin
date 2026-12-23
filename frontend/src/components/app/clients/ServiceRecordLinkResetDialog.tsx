@@ -2,11 +2,10 @@
 
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { serviceRecordResetTarget, serviceRecordResetUrl } from "@babyjamjam/shared/utils";
+import { serviceRecordResetResultBabyLabel, serviceRecordResetTarget, serviceRecordResetUrl } from "@babyjamjam/shared/utils";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
-import { activeCaseBabyLabel } from "@/features/service-records/utils/case-selection";
 import { useToast } from "@/hooks/use-toast";
 import { ServiceRecordLinkResetResultModal } from "./ServiceRecordLinkResetResultModal";
 
@@ -49,7 +48,7 @@ export function ServiceRecordLinkResetDialog({
             if (!resetUrl) throw new Error("Unexpected service record reset target");
             const selectedCase = data.cases?.find((record) => record.caseId === caseId);
             onClose();
-            setResetResult({ url: resetUrl, babyLabel: activeCaseBabyLabel(selectedCase) });
+            setResetResult({ url: resetUrl, babyLabel: serviceRecordResetResultBabyLabel(result, selectedCase) });
             void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(clientId) });
         } catch {
             toast({

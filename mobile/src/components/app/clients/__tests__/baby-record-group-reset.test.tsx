@@ -68,10 +68,17 @@ function renderServiceRecords() {
 }
 
 it.each([
-    { pickerLabel: "둘째", babyName: null, dialogLabel: "둘째 아기" },
-    { pickerLabel: "둘째(이애기)", babyName: "  이애기  ", dialogLabel: "둘째(이애기)" },
-])("resetting $pickerLabel describes and resets only the selected case", async ({ pickerLabel, babyName, dialogLabel }) => {
+    { scenario: "matching unnamed baby", babyName: null, babyId: cases[1].babyId, activeRank: 2, resultLabel: "둘째 아기" },
+    { scenario: "matching saved name", babyName: "  이애기  ", babyId: cases[1].babyId, activeRank: 2, resultLabel: "둘째(이애기)" },
+    { scenario: "changed rank", babyName: "이애기", babyId: cases[1].babyId, activeRank: 1, resultLabel: null },
+    { scenario: "changed baby ID", babyName: "이애기", babyId: cases[0].babyId, activeRank: 2, resultLabel: null },
+    { scenario: "missing rank", babyName: "이애기", babyId: cases[1].babyId, activeRank: undefined, resultLabel: null },
+])("resets only the selected case and shows a usable link for $scenario", async ({ babyName, babyId, activeRank, resultLabel }) => {
+    const user = userEvent.setup();
+    const writeText = jest.spyOn(navigator.clipboard, "writeText");
     const url = "https://example.test/service-record/reset-second";
+    const pickerLabel = babyName ? "둘째(이애기)" : "둘째";
+    const dialogLabel = babyName ? "둘째(이애기)" : "둘째 아기";
     const namedCases = cases.map((record, index) => ({
         ...record, babyName: index === 0 ? "이아기" : babyName,
     }));
@@ -86,7 +93,7 @@ it.each([
     }));
     jest.mocked(api.post).mockResolvedValue({
         data: { kind: "group", employeeId: 31, members: [{
-            caseId: caseIds[1], assignmentVersion: 7, serviceRecordUrl: url,
+            caseId: caseIds[1], babyId, activeRank, assignmentVersion: 7, serviceRecordUrl: url, expiresAt: "",
         }] },
     });
     renderServiceRecords();
@@ -106,7 +113,7 @@ it.each([
         "/admin/service-records/schedules/11/reset-link",
         { employeeId: 31, members: [{ caseId: caseIds[1], assignmentVersion: 7 }] },
     ]]));
-    const resultTitle = `${dialogLabel} 제공기록지 링크가 재설정되었습니다`;
+    const resultTitle = [resultLabel, "제공기록지 링크가 재설정되었습니다"].filter(Boolean).join(" ");
     const result = await screen.findByRole("dialog", { name: resultTitle });
     const resultCopy = `${resultTitle}. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요.`;
     expect(within(result).getByRole("heading", { name: resultTitle })).toHaveClass("sr-only");
@@ -115,6 +122,8 @@ it.each([
     expect(visibleResult).toHaveClass("text-balance");
     expect(visibleResult).not.toHaveClass("sr-only");
     expect(within(result).getByRole("textbox", { name: "제공기록지 링크" })).toHaveValue(url);
+    await user.click(within(result).getByRole("button", { name: "링크 복사" }));
+    expect(writeText.mock.calls).toEqual([[url]]);
     expect(api.get).toHaveBeenCalledWith(`/admin/service-records/client/20?caseId=${caseIds[1]}`);
 });
 

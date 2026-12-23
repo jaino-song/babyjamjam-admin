@@ -13,15 +13,15 @@ jest.mock("@/features/service-records/api/service-records.api", () => ({
 jest.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: jest.fn() }) }));
 
 const clientId = 20;
-const first: AdminServiceRecordCaseSummary = {
+const first = {
     caseId: "first", babyId: "baby-1", rank: 1, babyCount: 2, babyName: "이아기", legacyName: null,
     retired: false, status: "IN_PROGRESS", assignees: [], totalSessions: 5, submittedSessions: 0,
     linkAssignments: [{ scheduleId: 11, employeeId: 31, assignmentVersion: 3 }],
-};
-const second: AdminServiceRecordCaseSummary = {
+} satisfies AdminServiceRecordCaseSummary;
+const second = {
     ...first, caseId: "second", babyId: "baby-2", rank: 2, babyName: " 이애기 ",
     linkAssignments: [{ scheduleId: 11, employeeId: 31, assignmentVersion: 7 }],
-};
+} satisfies AdminServiceRecordCaseSummary;
 const url = "https://example.test/service-record/second";
 const resetLink = jest.mocked(serviceRecordsApi.resetLink);
 const getOverview = jest.mocked(serviceRecordsApi.getClientOverview);
@@ -54,23 +54,27 @@ afterEach(() => {
 });
 
 it.each([
-    [second.babyName, "둘째(이애기)"],
-    [null, "둘째 아기"],
-])("uses the selected case's saved name %s from the reset overview", async (babyName, label) => {
+    { scenario: "matching saved name", babyName: second.babyName, babyId: second.babyId, activeRank: 2, label: "둘째(이애기)" },
+    { scenario: "matching unnamed baby", babyName: null, babyId: second.babyId, activeRank: 2, label: "둘째 아기" },
+    { scenario: "changed rank", babyName: second.babyName, babyId: second.babyId, activeRank: 1, label: null },
+    { scenario: "changed baby ID", babyName: second.babyName, babyId: first.babyId, activeRank: 2, label: null },
+    { scenario: "empty baby ID", babyName: second.babyName, babyId: "", activeRank: 2, label: null },
+])("shows a usable reset link for $scenario", async ({ babyName, babyId, activeRank, label }) => {
     const copy = jest.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: copy } });
     getOverview.mockResolvedValue({ ...response, data: { assignments: [], cases: [{ ...second, babyName }, first] } });
     resetLink.mockResolvedValue({
         ...response,
         data: { kind: "group", employeeId: 31, members: [{
-            caseId: second.caseId, babyId: "baby-2", activeRank: 2, assignmentVersion: 7, serviceRecordUrl: url, expiresAt: "",
+            caseId: second.caseId, babyId, activeRank, assignmentVersion: 7, serviceRecordUrl: url, expiresAt: "",
         }] },
     });
     const invalidate = renderDialog();
 
     const confirmation = screen.getByRole("dialog", { name: "둘째(이전 이름) 제공기록지 링크를 재설정하시겠습니까?" });
     fireEvent.click(within(confirmation).getByRole("button", { name: "링크 재설정" }));
-    const result = await screen.findByRole("dialog", { name: `${label} 제공기록지 링크가 재설정되었습니다` });
+    const resultTitle = [label, "제공기록지 링크가 재설정되었습니다"].filter(Boolean).join(" ");
+    const result = await screen.findByRole("dialog", { name: resultTitle });
     expect(within(result).getByRole("textbox", { name: "제공기록지 링크" })).toHaveValue(url);
     expect(getOverview.mock.calls).toEqual([[clientId, second.caseId]]);
     expect(resetLink.mock.calls).toEqual([[11, { employeeId: 31, members: [{ caseId: second.caseId, assignmentVersion: 7 }] }]]);

@@ -70,6 +70,21 @@ export function serviceRecordResetUrl(response: ResetServiceRecordLinkResponse, 
     }
 }
 
+/** Resolves display text after serviceRecordResetUrl validates the reset. */
+export function serviceRecordResetResultBabyLabel(
+    response: ResetServiceRecordLinkResponse,
+    record: AdminServiceRecordCaseSummary | undefined,
+): string | null {
+    if (record?.retired !== false || typeof record.caseId !== "string" || !record.caseId.trim()
+        || typeof record.babyId !== "string" || !record.babyId.trim()) return null;
+    if (response.kind !== "group" || !Array.isArray(response.members) || response.members.length !== 1) return null;
+
+    const [member] = response.members;
+    if (!member || member.caseId !== record.caseId || member.babyId !== record.babyId
+        || member.activeRank !== record.rank) return null;
+    return serviceRecordBabyLabel(record);
+}
+
 interface ServiceRecordResetBabyLabel {
     babyId: string;
     label: string;
