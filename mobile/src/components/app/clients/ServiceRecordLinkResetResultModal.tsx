@@ -55,7 +55,9 @@ export function ServiceRecordLinkResetResultModal({
                         const id = `${fieldId}-${activeRank}`;
                         return (
                             <div key={activeRank} className="space-y-2">
-                                <label htmlFor={id} className="block text-[13px] font-semibold text-v3-text">{label}</label>
+                                <label htmlFor={id} className="block text-[13px] font-semibold text-v3-text [overflow-wrap:anywhere]">
+                                    {label}
+                                </label>
                                 <Textarea
                                     id={id}
                                     data-component={`${dataComponent}_body_baby-${activeRank}-url`}
@@ -69,7 +71,7 @@ export function ServiceRecordLinkResetResultModal({
                     })}
                     {multiBaby.skippedLabels ? (
                         <p data-component={`${dataComponent}_body_skipped-links`}
-                            className="text-sm text-v3-text">
+                            className="text-sm text-v3-text [overflow-wrap:anywhere]">
                             {multiBaby.skippedLabels} 링크는 재설정하지 못했어요.
                         </p>
                     ) : null}
