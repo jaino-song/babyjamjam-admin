@@ -67,10 +67,22 @@ function renderServiceRecords() {
     );
 }
 
-it("resetting the selected second case does not reset the first", async () => {
+it.each([
+    { pickerLabel: "둘째", babyName: null, dialogLabel: "둘째 아기" },
+    { pickerLabel: "둘째(이애기)", babyName: "  이애기  ", dialogLabel: "둘째(이애기)" },
+])("resetting $pickerLabel describes and resets only the selected case", async ({ pickerLabel, babyName, dialogLabel }) => {
     const url = "https://example.test/service-record/reset-second";
+    const namedCases = cases.map((record, index) => ({
+        ...record, babyName: index === 0 ? "이아기" : babyName,
+    }));
+    const header = {
+        momName: null, momBirth: null, babyName, babyBirth: null, deliveryType: null, babyWeight: null,
+        createdAt: dates.startDate, updatedAt: dates.startDate,
+    };
+    const summaryWithNames = { ...summary, cases: namedCases };
+    const selected = { ...second, cases: namedCases, record: { ...secondRecord, header } };
     jest.mocked(api.get).mockImplementation(async (path) => ({
-        data: path.endsWith(`?caseId=${caseIds[1]}`) ? second : summary,
+        data: path.endsWith(`?caseId=${caseIds[1]}`) ? selected : summaryWithNames,
     }));
     jest.mocked(api.post).mockResolvedValue({
         data: { kind: "group", employeeId: 31, members: [{
@@ -79,24 +91,37 @@ it("resetting the selected second case does not reset the first", async () => {
     });
     renderServiceRecords();
 
-    fireEvent.click(await screen.findByRole("button", { name: /둘째 · 테스트 관리사/ }));
+    fireEvent.click(await screen.findByRole("button", { name: `${pickerLabel} · 테스트 관리사 · 0/5회차` }));
     const reset = await screen.findByRole("button", { name: "제공기록지 링크 재설정" });
     fireEvent.click(reset);
-    const modal = await screen.findByRole("dialog", { name: /재설정하시겠습니까/ });
-    const copy = "기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. 제공기록지 링크를 재설정하시겠습니까?";
+    const question = `${dialogLabel} 제공기록지 링크를 재설정하시겠습니까?`;
+    const modal = await screen.findByRole("dialog", { name: question });
+    const copy = `기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. ${question}`;
     expect(modal).toHaveAccessibleDescription(copy);
     expect(within(modal).getByText(copy)).toHaveClass("text-balance");
+    expect(within(modal).getByText(copy)).not.toHaveClass("sr-only");
+    expect(api.post).not.toHaveBeenCalled();
     fireEvent.click(within(modal).getByRole("button", { name: "링크 재설정" }));
     await waitFor(() => expect(jest.mocked(api.post).mock.calls).toEqual([[
         "/admin/service-records/schedules/11/reset-link",
         { employeeId: 31, members: [{ caseId: caseIds[1], assignmentVersion: 7 }] },
     ]]));
-    expect(await screen.findByRole("textbox", { name: "제공기록지 링크" })).toHaveValue(url);
+    const resultTitle = `${dialogLabel} 제공기록지 링크가 재설정되었습니다`;
+    const result = await screen.findByRole("dialog", { name: resultTitle });
+    const resultCopy = `${resultTitle}. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요.`;
+    expect(within(result).getByRole("heading", { name: resultTitle })).toHaveClass("sr-only");
+    expect(result).toHaveAccessibleDescription(resultCopy);
+    const visibleResult = within(result).getByText(resultCopy);
+    expect(visibleResult).toHaveClass("text-balance");
+    expect(visibleResult).not.toHaveClass("sr-only");
+    expect(within(result).getByRole("textbox", { name: "제공기록지 링크" })).toHaveValue(url);
     expect(api.get).toHaveBeenCalledWith(`/admin/service-records/client/20?caseId=${caseIds[1]}`);
 });
 
 it("refreshes the selected second baby's verification after a more-menu reset", async () => {
     const user = userEvent.setup();
+    const writeText = jest.spyOn(navigator.clipboard, "writeText");
+    const namedCases = cases.map((record, index) => ({ ...record, babyName: index === 0 ? " 이아기 " : "이애기" }));
     const secondPath = `/admin/service-records/client/20?caseId=${caseIds[1]}`;
     const token = {
         state: "active" as const,
@@ -109,12 +134,13 @@ it("refreshes the selected second baby's verification after a more-menu reset", 
     const refresh = new Promise<void>((resolve) => { finishRefresh = resolve; });
     const get = jest.mocked(api.get);
     get.mockImplementation(async (path) => {
-        if (path !== secondPath) return { data: summary };
+        if (path !== secondPath) return { data: { ...summary, cases: namedCases } };
         const verifiedAt = resetCompleted ? null : token.verifiedAt;
         if (resetCompleted) await refresh;
         return {
             data: {
                 ...second,
+                cases: namedCases,
                 assignments: [{ ...assignment, link: { ...assignment.link, token: { ...token, verifiedAt } } }],
             },
         };
@@ -137,7 +163,7 @@ it("refreshes the selected second baby's verification after a more-menu reset", 
     });
     renderServiceRecords();
 
-    await user.click(await screen.findByRole("button", { name: /둘째 · 테스트 관리사/ }));
+    await user.click(await screen.findByRole("button", { name: /둘째\(이애기\) · 테스트 관리사/ }));
     expect(await screen.findByText("전화번호 인증 완료")).toBeVisible();
     get.mockClear();
     await user.click(screen.getByRole("button", { name: "고객 옵션" }));
@@ -145,6 +171,16 @@ it("refreshes the selected second baby's verification after a more-menu reset", 
     await user.click(screen.getByRole("button", { name: "링크 재설정" }));
 
     const result = await screen.findByRole("dialog", { name: "제공기록지 링크가 재설정되었습니다" });
+    const firstUrl = `https://example.test/service-record/${caseIds[0]}`;
+    const secondUrl = `https://example.test/service-record/${caseIds[1]}`;
+    expect(within(result).getByRole("textbox", { name: "첫째(이아기)" })).toHaveValue(firstUrl);
+    expect(within(result).getByRole("textbox", { name: "둘째(이애기)" })).toHaveValue(secondUrl);
+    expect(jest.mocked(api.post).mock.calls).toEqual([[
+        "/admin/service-records/schedules/11/reset-link",
+        { employeeId: 31, members: [{ caseId: caseIds[0], assignmentVersion: 3 }, { caseId: caseIds[1], assignmentVersion: 7 }] },
+    ]]);
+    await user.click(within(result).getByRole("button", { name: "링크 복사" }));
+    expect(writeText.mock.calls).toEqual([[`첫째: ${firstUrl}\n둘째: ${secondUrl}`]]);
     await user.click(within(result).getByRole("button", { name: "닫기" }));
     finishRefresh();
 

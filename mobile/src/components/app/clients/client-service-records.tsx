@@ -52,6 +52,7 @@ import type { Client } from "@/lib/client/types";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
 import { ServiceRecordErrorBoundary } from "@/lib/observability/service-record-error-boundary";
 import { canManageBranchFromAuthQuery } from "@/lib/auth/branch-role-policy";
+import { activeServiceRecordBabyLabel } from "@/lib/service-records/baby-display";
 import { getServiceRecordAdminHref } from "@/lib/frontend-origin";
 import { cn } from "@/lib/utils";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
@@ -62,6 +63,7 @@ export interface ServiceRecordLinkResetSelection {
     caseId: string;
     scheduleId: number;
     employeeId: number;
+    babyLabel?: string | null;
     refresh?: () => void;
 }
 
@@ -166,10 +168,11 @@ function ClientServiceRecordsContent({
     const picker = cases.length > 1 || (!overview?.record && cases.length > 0) ? (
         <ul data-component={`${dataComponent}_case-picker`} data-slot="case-picker" className="flex flex-wrap gap-2">
             {cases.map((item) => {
-                const rankLabel = serviceRecordCaseLabel(item);
+                const rankLabel = serviceRecordCaseLabel(item.babyId ? item : { ...item, babyCount: null });
                 const names = item.assignees.map(({ name }) => name).join(", ");
-                return <li key={item.caseId} data-component={`${dataComponent}_case-picker_option`} data-slot="option">
+                return <li key={item.caseId} data-component={`${dataComponent}_case-picker_option`} data-slot="option" className="min-w-0 max-w-full">
                     <Button data-component={`${dataComponent}_case-picker_option_button`} data-slot="case-select"
+                        className="h-auto min-h-10 max-w-full whitespace-normal py-1 [overflow-wrap:anywhere]"
                         type="button" variant="outline" aria-pressed={selectedCaseId === item.caseId}
                         onClick={() => setSelection({ clientId: client.id, caseId: item.caseId })}>
                         {rankLabel}{names ? ` · ${names}` : ""} · {item.submittedSessions}/{item.totalSessions}회차{item.retired ? " · 보관" : ""}
@@ -180,6 +183,8 @@ function ClientServiceRecordsContent({
     ) : null;
     const record = overview?.record ?? null;
     const selectedCase = cases.find((item) => item.caseId === record?.id);
+    const babyLabel = !selectedCaseId || record?.id === selectedCaseId
+        ? activeServiceRecordBabyLabel(selectedCase, record?.header?.babyName ?? null) : null;
     const retired = Boolean(selectedCase?.retired);
     const credentialTarget = overview && serviceRecordResetTarget(overview, selectedCaseId);
     const groupTarget = credentialTarget && "members" in credentialTarget.request ? credentialTarget.request : undefined;
@@ -294,6 +299,7 @@ function ClientServiceRecordsContent({
                         return (
                             <ServiceRecordSessionDetail
                                 record={slot?.record ?? null}
+                                babyLabel={babyLabel}
                                 expectedDate={slot?.expectedDate ?? null}
                                 sessionIndex={selectedEntry.sessionIndex}
                                 onBack={() => setSelectedEntry(null)}
@@ -314,8 +320,8 @@ function ClientServiceRecordsContent({
         >
             {staleNotice}
             {picker}
-            {record ? <RecordStatusCard record={record} /> : null}
-            {record ? <ServiceHeaderCard header={record.header} delay={60} /> : null}
+            {record ? <RecordStatusCard record={record} babyLabel={babyLabel} /> : null}
+            {record ? <ServiceHeaderCard header={record.header} babyLabel={babyLabel} delay={60} /> : null}
             {assignments.map((assignment, assignmentIndex) => (
                 <div
                     key={assignment.scheduleId}
@@ -329,6 +335,7 @@ function ClientServiceRecordsContent({
                         clientId={client.id}
                         caseId={selectedCaseId}
                         formCaseId={record?.id}
+                        babyLabel={babyLabel}
                         readOnly={!matchesCredential(assignment) || (Boolean(groupTarget) && isSelectionFetching)}
                         target={matchesCredential(assignment) ? groupTarget : undefined}
                         onResetLink={selectedCase?.babyId && groupTarget && onResetServiceRecordLink && matchesCredential(assignment)
@@ -336,6 +343,7 @@ function ClientServiceRecordsContent({
                                 caseId: selectedCase.caseId,
                                 scheduleId: assignment.scheduleId,
                                 employeeId: groupTarget.employeeId,
+                                ...(babyLabel ? { babyLabel } : {}),
                                 refresh: onRefresh,
                             }) : undefined}
                         delay={assignmentIndex * 180}
@@ -421,14 +429,14 @@ function ClientServiceRecordsContent({
     );
 }
 
-function RecordStatusCard({ record }: { record: ServiceRecordCase }) {
+function RecordStatusCard({ record, babyLabel }: { record: ServiceRecordCase; babyLabel: string | null }) {
     const dataComponent = useClientServiceRecordsDataComponent("status-card");
     const statusLabel = getRecordStatusLabel(record.status);
     const submitted = record.sessions.filter((session) => session.locked).length;
 
     return (
         <div data-component={dataComponent}>
-            <InfoCard data-component={`${dataComponent}_info-card`} title="제공기록지 진행 상태">
+            <InfoCard data-component={`${dataComponent}_info-card`} title={babyLabel ? `${babyLabel} 제공기록지 진행 상태` : "제공기록지 진행 상태"}>
                 <InfoRow label="상태" value={statusLabel} />
                 <InfoRow
                     label="서비스 기간"
@@ -452,6 +460,7 @@ function LinkCard({
     clientId,
     caseId,
     formCaseId,
+    babyLabel,
     readOnly,
     target,
     onResetLink,
@@ -463,6 +472,7 @@ function LinkCard({
     clientId: number;
     caseId?: string;
     formCaseId?: string;
+    babyLabel: string | null;
     readOnly?: boolean;
     target?: Extract<ResetServiceRecordLinkRequest, { members: unknown }>;
     onResetLink?: () => void;
@@ -548,8 +558,12 @@ function LinkCard({
         if (attempted) setResendModalOpen(false);
     };
 
+    const resendQuestion = babyLabel && !readOnly
+        ? `${babyLabel} 제공기록지 메시지를 재전송하시겠습니까?`
+        : "제공기록지 메시지를 재전송하시겠습니까?";
+
     return (
-        <InfoCard data-component={dataComponent} title="제공기록지 작성 링크" delay={delay}>
+        <InfoCard data-component={dataComponent} title={babyLabel && !readOnly ? `${babyLabel} 제공기록지 작성 링크` : "제공기록지 작성 링크"} delay={delay}>
             {showStatus ? (
                 <InfoRow
                     label="상태"
@@ -658,6 +672,7 @@ function LinkCard({
                     onClose={() => setFormViewerOpen(false)}
                     clientId={clientId}
                     caseId={formCaseId}
+                    babyLabel={babyLabel}
                 />
             ) : null}
             <ApprovalTwoButtonModal
@@ -668,10 +683,10 @@ function LinkCard({
                     }
                 }}
                 data-component={`${dataComponent}_resend-approval`}
-                title="제공기록지 메시지를 재전송하시겠습니까?"
+                title={resendQuestion}
                 description={isLinkSending
                     ? "발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요."
-                    : "기존 링크가 그대로 포함된 메시지를 다시 전송합니다. 제공기록지 메시지를 재전송하시겠습니까?"}
+                    : `기존 링크가 그대로 포함된 메시지를 다시 전송합니다. ${resendQuestion}`}
                 isDescriptionVisuallyHidden={false}
                 approvalLabel="메시지 재전송"
                 pendingLabel="메시지 재전송 중"
@@ -708,9 +723,11 @@ function SignatureDocumentCard({ signatureDoc }: { signatureDoc: SignatureDocSta
 
 function ServiceHeaderCard({
     header,
+    babyLabel,
     delay,
 }: {
     header: ServiceRecordHeader | null;
+    babyLabel?: string | null;
     delay: number;
 }) {
     const dataComponent = useClientServiceRecordsDataComponent("header-card");
@@ -724,13 +741,14 @@ function ServiceHeaderCard({
                         label="산모 생년월일"
                         value={header.momBirth ? formatBirthdayYYMMDD(header.momBirth) : "-"}
                     />
-                    <InfoRow label="신생아 성명" value={header.babyName ?? "-"} />
+                    <InfoRow data-component={`${dataComponent}_baby-name`} label={`${babyLabel ?? "신생아"} 성명`} value={header.babyName ?? "-"} />
                     <InfoRow
-                        label="신생아 출생일자"
+                        data-component={`${dataComponent}_baby-birth`}
+                        label={`${babyLabel ?? "신생아"} 출생일자`}
                         value={header.babyBirth ? formatBirthdayYYMMDD(header.babyBirth) : "-"}
                     />
                     <InfoRow label="분만형태" value={header.deliveryType ?? "-"} />
-                    <InfoRow label="신생아 몸무게" value={formatBabyWeight(header.babyWeight)} />
+                    <InfoRow data-component={`${dataComponent}_baby-weight`} label={`${babyLabel ?? "신생아"} 몸무게`} value={formatBabyWeight(header.babyWeight)} />
                 </>
             ) : (
                 <div
@@ -868,11 +886,13 @@ function SessionRow({
 
 function ServiceRecordSessionDetail({
     record,
+    babyLabel,
     expectedDate,
     sessionIndex,
     onBack,
 }: {
     record: ServiceRecordSession | null;
+    babyLabel: string | null;
     expectedDate: string | null;
     sessionIndex: number;
     onBack: () => void;
@@ -913,7 +933,11 @@ function ServiceRecordSessionDetail({
             </div>
 
             {SERVICE_RECORD_FORM_LAYOUT.map((section) => (
-                <InfoCard data-component={`${dataComponent}_section-${section.id}`} key={section.id} title={section.title}>
+                <InfoCard
+                    data-component={`${dataComponent}_section-${section.id}`}
+                    key={section.id}
+                    title={section.id === "baby" && babyLabel ? `${babyLabel} 기록` : section.title}
+                >
                     {section.fields.map((field) => (
                         <SessionFieldRow
                             key={field.key}

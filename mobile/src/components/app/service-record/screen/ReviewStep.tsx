@@ -40,6 +40,7 @@ export type ReviewStepProps = Pick<
     | "onOpenSubmitModal"
     | "onEditSection"
 > & {
+    babyLabel?: string | null;
     onOpenDateSheet?: () => void;
     onDeleteSession?: () => void;
     serviceDateError?: string | null;
@@ -74,6 +75,7 @@ function ReviewFieldRow({
  */
 export function ReviewStep({
     "data-component": root,
+    babyLabel,
     context,
     day,
     pageIdx,
@@ -140,7 +142,7 @@ export function ReviewStep({
                             key={section.id}
                             data-component={`${reviewComponent}_section`}
                             titleId={`${reviewComponent}_section_${section.id}-title`}
-                            title={section.title}
+                            title={section.id === "baby" ? babyLabel ?? section.title : section.title}
                             tone={section.tone === "finish" ? "etc" : section.tone}
                             onEdit={editing ? () => onEditSection(sectionIndex) : undefined}
                         >

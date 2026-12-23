@@ -37,6 +37,7 @@ export interface ServiceRecordEditPreviewDialogProps {
     caseLabels?: Readonly<Record<string, string>>;
     busy?: boolean;
     sessionChanges?: ReadonlyArray<PendingSessionChange>;
+    babyLabel?: string | null;
     headerChanges?: ReadonlyArray<PendingChangeRow>;
     error?: string | null;
     onConfirm?: () => void | Promise<void>;
@@ -234,7 +235,7 @@ function ChangeRows({ rows, dataComponent }: { rows: ReadonlyArray<PreviewChange
                 return (
                     <div key={row.key} role="group" data-component={`${dataComponent}_${rowId}`} data-slot="change-row"
                         className="flex min-w-0 justify-between gap-[calc(12px*var(--glint-ui-scale,1))] rounded-[calc(10px*var(--glint-ui-scale,1))] border border-v3-border! bg-v3-dim-white px-[calc(10px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-[length:calc(16px*var(--glint-ui-scale,1))] leading-[calc(24px*var(--glint-ui-scale,1))]">
-                        <span data-component={`${dataComponent}_${rowId}_label`} data-slot="change-label" className="shrink-0 text-v3-text-muted">{row.label}</span>
+                        <span data-component={`${dataComponent}_${rowId}_label`} data-slot="change-label" className="min-w-0 [overflow-wrap:anywhere] text-v3-text-muted">{row.label}</span>
                         <span data-component={`${dataComponent}_${rowId}_value`} data-slot="change-value" className="min-w-0 text-right font-bold break-keep [overflow-wrap:anywhere]">
                             {!row.afterOnly ? <>
                                 <span data-component={`${dataComponent}_${rowId}_value_before`} data-slot="before" className="text-v3-text-muted font-medium">{row.before || REVIEW_EMPTY_LABEL}</span>
@@ -258,6 +259,7 @@ export function ServiceRecordEditPreviewDialog({
     busy = false,
     sessionChanges = [],
     headerChanges = [],
+    babyLabel,
     error = null,
     onConfirm,
     confirmBusy = false,
@@ -375,7 +377,7 @@ export function ServiceRecordEditPreviewDialog({
                     className="mx-auto mt-[calc(12px*var(--glint-ui-scale,1))] h-[calc(4px*var(--glint-ui-scale,1))] w-[calc(36px*var(--glint-ui-scale,1))] shrink-0 rounded-full bg-v3-border" />
                 <SheetHeader data-component={`${dataComponent}_header`}
                     className="gap-[calc(2px*var(--glint-ui-scale,1))] px-[calc(22px*var(--glint-ui-scale,1))] pb-[calc(8px*var(--glint-ui-scale,1))] pt-[calc(12px*var(--glint-ui-scale,1))] pr-[calc(64px*var(--glint-ui-scale,1))]">
-                    <SheetTitle data-component={`${dataComponent}_header_title`} className="text-[length:calc(24px*var(--glint-ui-scale,1))] leading-[calc(32px*var(--glint-ui-scale,1))] font-bold text-v3-dark">수정 내용 확인</SheetTitle>
+                    <SheetTitle data-component={`${dataComponent}_header_title`} className="text-[length:calc(24px*var(--glint-ui-scale,1))] leading-[calc(32px*var(--glint-ui-scale,1))] font-bold text-v3-dark [overflow-wrap:anywhere]">{babyLabel ? `${babyLabel} 수정 내용 확인` : "수정 내용 확인"}</SheetTitle>
                     <SheetDescription data-component={`${dataComponent}_header_description`} className="text-[length:calc(14px*var(--glint-ui-scale,1))] leading-[calc(20px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">
                         {loading
                             ? "바뀌는 내용을 확인하고 있어요. 창을 닫거나 새로고침하지 마세요."

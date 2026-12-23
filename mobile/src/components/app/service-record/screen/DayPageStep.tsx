@@ -80,7 +80,7 @@ export function DayPageHead({
                 {day}회차{currentServiceDate ? ` · ${currentServiceDate.replaceAll("-", ".")}` : ""}
             </div>}
             {dateField}
-            <div className="flex items-center justify-between gap-2"><div data-component={child("body_day-title")} className="text-xl font-bold text-v3-dark">{title}</div>{titleAccessory}</div>
+            <div className="flex items-center justify-between gap-2"><div data-component={child("body_day-title")} className="min-w-0 [overflow-wrap:anywhere] text-xl font-bold text-v3-dark">{title}</div>{titleAccessory}</div>
             {children}
         </div>
     );
@@ -101,6 +101,7 @@ export type DayPageStepProps = Pick<
     | "onToggleMulti"
     | "onNextPage"
 > & {
+    title?: string;
     /** The service-date field's state, owned by the screen root so it outlives this step (SRW:529-536). */
     dateState: ServiceDateFieldState;
     onOpenDateSheet?: () => void;
@@ -116,6 +117,7 @@ export type DayPageStepProps = Pick<
  */
 export function DayPageStep({
     "data-component": root,
+    title,
     context,
     day,
     pageIdx,
@@ -214,7 +216,7 @@ export function DayPageStep({
                     onBack={onBack}
                     currentServiceDate={currentServiceDate}
                     dateField={dateField}
-                    title={currentDayPage.title}
+                    title={title ?? currentDayPage.title}
                 />
                 {currentDayPage.items.map((index) => {
                     const item = DAILY_ITEMS[index];

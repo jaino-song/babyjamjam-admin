@@ -54,6 +54,18 @@ it("opens the named modal, preserves order and exact copy, collapses and expands
   expect(row()).toBeInTheDocument();
 });
 
+it("identifies a named twin in the missing list and selects the matching case", () => {
+  const onSelectClient = jest.fn(() => true);
+  mockData = { count: 1, items: [{ ...items[0], caseId: "second-case", babyCount: 2, rank: 2, babyName: " 이애기 " }] };
+  render(<ServiceRecordMissingStatMini name="clients" onSelectClient={onSelectClient} />);
+
+  fireEvent.click(trigger());
+  const twin = screen.getByRole("button", { name: "두번째 고객 · 둘째(이애기) 제공기록지 보기" });
+  expect(twin).toHaveTextContent("둘째(이애기)");
+  fireEvent.click(twin);
+  expect(onSelectClient).toHaveBeenCalledWith(42, "second-case");
+});
+
 it.each(["Escape", "close"])("closes with %s", async method => {
   render(<ServiceRecordMissingStatMini name="clients" onSelectClient={() => true} />);
   fireEvent.click(trigger());

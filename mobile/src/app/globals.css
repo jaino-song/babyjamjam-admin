@@ -668,6 +668,23 @@
   animation: sheet-fade-out var(--duration-emphasis) ease;
 }
 
+/* Record owner labels may include a saved child name of any length. */
+[data-slot="form-row"]:has([data-slot="record-owner-control"]) > [data-slot="form-field-header"] {
+  height: auto;
+  min-height: 1lh;
+}
+
+[data-slot="form-row"]:has([data-slot="record-owner-control"]) [data-slot="form-label"] {
+  display: block;
+  flex-shrink: 1;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+[data-slot="affected-babies"] {
+  overflow-wrap: anywhere;
+}
+
 /* V3 Animations */
 @keyframes v3-pop-in {
   0% {

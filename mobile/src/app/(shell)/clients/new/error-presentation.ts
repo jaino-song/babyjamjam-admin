@@ -191,12 +191,18 @@ export function getClientWizardFieldStep(fieldId: ClientWizardFieldId): number {
   return FIELD_STEPS[fieldId] ?? 1;
 }
 
-function getClientWizardFieldLabel(fieldId: ClientWizardFieldId, locale: Locale, submitted?: ClientAllocationWrite): string {
+function getClientWizardFieldLabel(
+  fieldId: ClientWizardFieldId,
+  locale: Locale,
+  submitted?: ClientAllocationWrite,
+  recordLabelsByBabyId?: ReadonlyMap<string, string>,
+): string {
   if (submitted) {
     const slot = CLIENT_PROVIDER_SLOTS.find((slot) => CLIENT_PROVIDER_FIELDS[slot] === fieldId);
     if (slot !== undefined) return clientProviderLabel(slot);
     const index = submitted.babyAssignments.findIndex((row) => babyField(row) === fieldId);
-    if (index >= 0) return clientRecordLabel(index + 1, submitted.babyCount);
+    const babyId = submitted.babyAssignments[index]?.babyId;
+    if (index >= 0) return (babyId ? recordLabelsByBabyId?.get(babyId) : undefined) ?? clientRecordLabel(index + 1, submitted.babyCount);
   }
   if (fieldId === LEGACY_RECORD_FIELD_ID) return LEGACY_RECORD_FIELD_LABEL;
   if (fieldId === "fetalType") return "태아 유형";
@@ -213,6 +219,7 @@ export function presentClientWizardErrors(
   errors: readonly ProblemError[],
   locale: Locale,
   submitted?: ClientAllocationWrite,
+  recordLabelsByBabyId?: ReadonlyMap<string, string>,
 ): ClientWizardStructuredError[] {
   const unmappedField = resolveProblemPresentation(locale).unmappedField;
 
@@ -227,7 +234,7 @@ export function presentClientWizardErrors(
     return {
       detail,
       fieldId,
-      label: fieldId ? getClientWizardFieldLabel(fieldId, locale, submitted) : unmappedField,
+      label: fieldId ? getClientWizardFieldLabel(fieldId, locale, submitted, recordLabelsByBabyId) : unmappedField,
       pointer: problemError.pointer || "/",
       summaryId: `${CLIENT_WIZARD_ERROR_SUMMARY_ID}_item-${index}`,
     };

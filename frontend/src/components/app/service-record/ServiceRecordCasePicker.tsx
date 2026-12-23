@@ -22,9 +22,13 @@ export function ServiceRecordCasePicker({
                 const label = serviceRecordCaseLabel(item);
                 const names = item.assignees.map(({ name }) => name).join(", ");
                 const text = `${label}${names ? ` · ${names}` : ""} · ${item.submittedSessions}/${item.totalSessions}회차${item.retired ? " · 보관" : ""}`;
-                const target = { "data-component": `${base}_option_button`, "data-slot": "case-select" };
+                const target = {
+                    "data-component": `${base}_option_button`,
+                    "data-slot": "case-select",
+                    className: "h-auto min-h-[calc(40px*var(--glint-ui-scale,1))] max-w-full whitespace-normal [overflow-wrap:anywhere]",
+                };
                 return (
-                    <li key={item.caseId} data-component={`${base}_option`} data-slot="option">
+                    <li key={item.caseId} data-component={`${base}_option`} data-slot="option" className="min-w-0 max-w-full">
                         {linkFor ? (
                             <Button asChild variant="outline" {...target}><Link href={linkFor(item.caseId)}>{text}</Link></Button>
                         ) : (

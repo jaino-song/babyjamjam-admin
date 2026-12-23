@@ -5,6 +5,7 @@ import type {
 } from "../types/service-record";
 import {
     resetServiceRecordHousehold,
+    serviceRecordHouseholdResetDisplay,
     serviceRecordHouseholdResetLinks,
     serviceRecordHouseholdResetPlan,
 } from "./service-record-link-selection";
@@ -138,7 +139,7 @@ it.each([false, true])("rejects a renumbered third baby after both caregiver req
 });
 
 it("accepts the response rank when the overview rank is null", async () => {
-    const cases = [first, { ...second, rank: null }];
+    const cases = [{ ...first, babyName: " 이아기 " }, { ...second, rank: null, babyName: "이애기" }];
     const plan = serviceRecordHouseholdResetPlan({ assignments: [], cases });
     const reset = jest.fn().mockResolvedValue(response);
 
@@ -146,9 +147,64 @@ it("accepts the response rank when the overview rank is null", async () => {
         babyCount: 2,
         skippedRanks: [],
         links: [
-            { activeRank: 1, url: "https://mobile.test/first" },
+            { activeRank: 1, url: "https://mobile.test/first", label: "첫째(이아기)" },
             { activeRank: 2, url: "https://mobile.test/second" },
         ],
+    });
+});
+
+it("keeps reordered links and skipped labels bound to their own saved case without adding names to copy text", async () => {
+    const third = { ...second, caseId: "third", babyId: "baby-3", rank: 3, babyCount: 3, babyName: " 김별 ", linkAssignments: [] };
+    const cases = [third, { ...second, babyCount: 3, babyName: "이애기" }, { ...first, babyCount: 3, babyName: " 이아기 " }];
+    const plan = serviceRecordHouseholdResetPlan({ assignments: [], cases });
+    const reorderedRequest = { employeeId: 31, members: [secondTarget, firstTarget] };
+    expect(plan).toEqual({
+        requests: [{
+            scheduleId: 11,
+            request: reorderedRequest,
+            ranksByCaseId: new Map([["second", 2], ["first", 1]]),
+            labelsByCaseId: new Map([
+                ["second", { babyId: "baby-2", label: "둘째(이애기)" }],
+                ["first", { babyId: "baby-1", label: "첫째(이아기)" }],
+            ]),
+        }],
+        babyCount: 3,
+        skippedRanks: [3],
+        skippedLabels: ["셋째(김별)"],
+    });
+    const reset = jest.fn().mockResolvedValue({ ...response, members: [members[1], members[0]] });
+    const result = await resetServiceRecordHousehold(plan, reset);
+    const links = [
+        { activeRank: 1, url: "https://mobile.test/first", label: "첫째(이아기)" },
+        { activeRank: 2, url: "https://mobile.test/second", label: "둘째(이애기)" },
+    ];
+
+    expect(reset.mock.calls).toEqual([[11, reorderedRequest]]);
+    expect(result).toEqual({ babyCount: 3, skippedRanks: [3], skippedLabels: ["셋째(김별)"], links });
+    expect(serviceRecordHouseholdResetDisplay(result)).toEqual({
+        fields: links,
+        copyText: "첫째: https://mobile.test/first\n둘째: https://mobile.test/second",
+        skippedLabels: "셋째(김별)",
+    });
+});
+
+it("does not borrow a name from a skipped case, a mismatched baby, or a different case's count", async () => {
+    const cases = [
+        { ...first, babyName: "이아기" },
+        { ...second, babyCount: null, babyName: "이애기" },
+        { ...second, caseId: "skipped", babyId: "baby-skipped", babyName: "  ", linkAssignments: [] },
+    ];
+    const plan = serviceRecordHouseholdResetPlan({ assignments: [], cases });
+    const reset = jest.fn().mockResolvedValue({ ...response, members: [members[0], { ...members[1], babyId: "other" }] });
+    const result = await resetServiceRecordHousehold(plan, reset);
+
+    expect(serviceRecordHouseholdResetDisplay(result)).toEqual({
+        fields: [
+            { activeRank: 1, url: "https://mobile.test/first", label: "첫째" },
+            { activeRank: 2, url: "https://mobile.test/second", label: "둘째" },
+        ],
+        copyText: "첫째: https://mobile.test/first\n둘째: https://mobile.test/second",
+        skippedLabels: "둘째",
     });
 });
 

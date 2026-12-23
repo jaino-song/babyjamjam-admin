@@ -32,21 +32,32 @@ describe("ServiceRecordLinkResetResultModal", () => {
         expect(onClose).toHaveBeenCalledTimes(1);
     });
 
-    it("labels the reset link and names the twin whose link could not be reset", () => {
+    it.each([false, true])("labels reset and skipped links and copies the original text (saved names: %s)", async (named) => {
+        const user = userEvent.setup();
+        const onCopy = jest.fn();
         const url = "https://example.com/service-record/first";
+        const first = named ? "첫째(이아기)" : "첫째";
+        const second = named ? "둘째(이애기)" : "둘째";
 
         render(
             <ServiceRecordLinkResetResultModal
                 data-component="mobile_clients_detail-sheet_stack_detail-page_content_reset-link-result-modal"
                 open
-                household={{ babyCount: 2, skippedRanks: [2], links: [{ activeRank: 1, url }] }}
+                household={{
+                    babyCount: 2,
+                    skippedRanks: [2],
+                    ...(named && { skippedLabels: [second] }),
+                    links: [{ activeRank: 1, url, ...(named && { label: first }) }],
+                }}
                 onClose={jest.fn()}
-                onCopy={jest.fn()}
+                onCopy={onCopy}
             />,
         );
 
-        expect(screen.getByRole("textbox", { name: "첫째" })).toHaveValue(url);
-        expect(screen.getByText("둘째 링크는 재설정하지 못했어요.")).toBeInTheDocument();
-        expect(screen.queryByRole("textbox", { name: "둘째" })).not.toBeInTheDocument();
+        expect(screen.getByRole("textbox", { name: first })).toHaveValue(url);
+        expect(screen.getByText(`${second} 링크는 재설정하지 못했어요.`)).toBeInTheDocument();
+        expect(screen.queryByRole("textbox", { name: second })).not.toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: "링크 복사" }));
+        expect(onCopy.mock.calls).toEqual([[`첫째: ${url}`]]);
     });
 });

@@ -31,6 +31,30 @@ describe("ServiceRecordLinkResetResultModal", () => {
         expect(onCopy).toHaveBeenCalledWith(serviceRecordUrl);
     });
 
+    it("shows the saved names in the household result while copying the original rank and URL", () => {
+        const onCopy = jest.fn();
+        const url = "https://example.test/first";
+        render(
+            <ServiceRecordLinkResetResultModal
+                data-component="desktop_clients_page_modals_reset-service-record-link-result"
+                open
+                household={{
+                    babyCount: 2,
+                    skippedRanks: [2],
+                    skippedLabels: ["둘째(이애기)"],
+                    links: [{ activeRank: 1, url, label: "첫째(이아기)" }],
+                }}
+                onClose={jest.fn()}
+                onCopy={onCopy}
+            />,
+        );
+
+        expect(screen.getByRole("textbox", { name: "첫째(이아기)" })).toHaveValue(url);
+        expect(screen.getByText("둘째(이애기) 링크는 재설정하지 못했어요.")).toBeVisible();
+        fireEvent.click(screen.getByRole("button", { name: "링크 복사" }));
+        expect(onCopy.mock.calls).toEqual([[`첫째: ${url}`]]);
+    });
+
     it.each(["desktop_clients_page_modals_reset-service-record-link-result", undefined])(
         "uses the body path for each baby URL when a caller supplies a component name (%s)", (dataComponent) => {
             render(

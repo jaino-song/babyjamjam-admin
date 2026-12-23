@@ -11,6 +11,7 @@ interface ServiceRecordLinkResetResultModalProps {
     open: boolean;
     serviceRecordUrl?: string;
     household?: ServiceRecordHouseholdResetResult | null;
+    babyLabel?: string | null;
     onClose: () => void;
     onCopy: (serviceRecordUrl: string) => void;
 }
@@ -19,6 +20,7 @@ export function ServiceRecordLinkResetResultModal({
     "data-component": dataComponent,
     open,
     serviceRecordUrl,
+    babyLabel,
     household,
     onClose,
     onCopy,
@@ -26,14 +28,18 @@ export function ServiceRecordLinkResetResultModal({
     const fieldId = useId();
     const multiBaby = serviceRecordHouseholdResetDisplay(household);
     const singleUrl = serviceRecordUrl ?? household?.links[0]?.url ?? "";
+    const title = babyLabel
+        ? `${babyLabel} 제공기록지 링크가 재설정되었습니다`
+        : "제공기록지 링크가 재설정되었습니다";
+
     return (
         <ApprovalTwoButtonModal
             open={open}
             data-component={dataComponent}
-            title="제공기록지 링크가 재설정되었습니다"
+            title={title}
             description={multiBaby
                 ? "메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."
-                : "제공기록지 링크가 재설정되었습니다. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."}
+                : `${title}. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요.`}
             isDescriptionVisuallyHidden={false}
             size="detail"
             cancelLabel="닫기"

@@ -7,7 +7,7 @@ import type {
     ServiceRecordAssignment,
     ServiceRecordOverview,
 } from "../types/service-record";
-import { serviceRecordCaseLabel } from "../constants/service-record-display";
+import { serviceRecordBabyLabel, serviceRecordCaseLabel } from "../constants/service-record-display";
 
 export function legacyServiceRecordLinkAssignment(
     overview: ServiceRecordOverview,
@@ -70,20 +70,28 @@ export function serviceRecordResetUrl(response: ResetServiceRecordLinkResponse, 
     }
 }
 
+interface ServiceRecordResetBabyLabel {
+    babyId: string;
+    label: string;
+}
+
 interface ServiceRecordResetRequest {
     scheduleId: number;
     request: ResetServiceRecordLinkRequest;
     ranksByCaseId?: ReadonlyMap<string, number>;
+    labelsByCaseId?: ReadonlyMap<string, ServiceRecordResetBabyLabel>;
 }
 
 export interface ServiceRecordHouseholdResetLink {
     activeRank: number;
     url: string;
+    label?: string;
 }
 
 export interface ServiceRecordHouseholdResetResult {
     babyCount: number;
     skippedRanks: number[];
+    skippedLabels?: string[];
     links: ServiceRecordHouseholdResetLink[];
 }
 
@@ -91,20 +99,34 @@ type ServiceRecordHouseholdResetPlan = Omit<ServiceRecordHouseholdResetResult, "
     requests: ServiceRecordResetRequest[];
 };
 
+function resetRankLabel(rank: number): string {
+    return serviceRecordCaseLabel({ rank, legacyName: null });
+}
+
 export function serviceRecordHouseholdResetPlan(overview: ServiceRecordOverview): ServiceRecordHouseholdResetPlan {
     const groups = new Map<string, {
         scheduleId: number;
         request: Extract<ResetServiceRecordLinkRequest, { members: unknown }>;
         ranksByCaseId: Map<string, number>;
+        labelsByCaseId?: Map<string, ServiceRecordResetBabyLabel>;
     }>();
-    const skippedRanks: number[] = [];
+    const activeCases = (overview.cases ?? []).filter((record) => !record.retired);
+    const caseCounts = new Map<string, number>();
+    for (const { caseId } of activeCases) {
+        caseCounts.set(caseId, (caseCounts.get(caseId) ?? 0) + 1);
+    }
+    const skipped: { rank: number; label: string | null }[] = [];
     let babyCount = 1;
-    for (const record of overview.cases ?? []) {
-        if (record.retired) continue;
+    for (const record of activeCases) {
+        const { caseId, babyId, rank, babyName } = record;
         babyCount = Math.max(babyCount, record.babyCount ?? 1, record.rank ?? 1);
+        const label = typeof caseId === "string" && caseId.trim()
+            && typeof babyId === "string" && babyId.trim() && caseCounts.get(caseId) === 1
+            && typeof babyName === "string" && babyName.trim()
+            ? serviceRecordBabyLabel(record) : null;
         const assignment = caseServiceRecordLinkAssignment(record);
         if (!assignment) {
-            if (record.rank != null) skippedRanks.push(record.rank);
+            if (rank != null) skipped.push({ rank, label });
             continue;
         }
 
@@ -115,8 +137,12 @@ export function serviceRecordHouseholdResetPlan(overview: ServiceRecordOverview)
             request: { employeeId, members: [] },
             ranksByCaseId: new Map<string, number>(),
         };
-        group.request.members.push({ caseId: record.caseId, assignmentVersion });
-        if (record.rank != null) group.ranksByCaseId.set(record.caseId, record.rank);
+        group.request.members.push({ caseId, assignmentVersion });
+        if (rank != null) group.ranksByCaseId.set(caseId, rank);
+        if (label && babyId) {
+            group.labelsByCaseId ??= new Map();
+            group.labelsByCaseId.set(caseId, { babyId, label });
+        }
         groups.set(key, group);
     }
 
@@ -124,13 +150,22 @@ export function serviceRecordHouseholdResetPlan(overview: ServiceRecordOverview)
         const legacy = legacyServiceRecordLinkAssignment(overview);
         if (legacy) return { requests: [{ scheduleId: legacy.scheduleId, request: {} }], babyCount: 1, skippedRanks: [] };
     }
-    return { requests: [...groups.values()], babyCount, skippedRanks: skippedRanks.sort((a, b) => a - b) };
+    skipped.sort((a, b) => a.rank - b.rank);
+    return {
+        requests: [...groups.values()],
+        babyCount,
+        skippedRanks: skipped.map(({ rank }) => rank),
+        ...(skipped.some(({ label }) => label) && {
+            skippedLabels: skipped.map(({ rank, label }) => label ?? resetRankLabel(rank)),
+        }),
+    };
 }
 
 export function serviceRecordHouseholdResetLinks(
     response: ResetServiceRecordLinkResponse,
     request: ResetServiceRecordLinkRequest,
     ranksByCaseId?: ReadonlyMap<string, number>,
+    labelsByCaseId?: ReadonlyMap<string, ServiceRecordResetBabyLabel>,
 ): ServiceRecordHouseholdResetLink[] | undefined {
     if (!response) return;
     if (!("members" in request)) {
@@ -150,18 +185,23 @@ export function serviceRecordHouseholdResetLinks(
         const expectedRank = ranksByCaseId?.get(member.caseId);
         if (expectedRank !== undefined && member.activeRank !== expectedRank) return;
         expected.delete(member.caseId);
-        links.push({ activeRank: member.activeRank, url: member.serviceRecordUrl });
+        const baby = labelsByCaseId?.get(member.caseId);
+        links.push({
+            activeRank: member.activeRank,
+            url: member.serviceRecordUrl,
+            ...(expectedRank === member.activeRank && baby && baby.babyId === member.babyId && { label: baby.label }),
+        });
     }
     if (!links.length || expected.size) return;
     return links.sort((a, b) => a.activeRank - b.activeRank);
 }
 
 export async function resetServiceRecordHousehold(
-    { requests, babyCount, skippedRanks }: ServiceRecordHouseholdResetPlan,
+    { requests, babyCount, skippedRanks, skippedLabels }: ServiceRecordHouseholdResetPlan,
     reset: (scheduleId: number, request: ResetServiceRecordLinkRequest) => Promise<ResetServiceRecordLinkResponse>,
 ): Promise<ServiceRecordHouseholdResetResult> {
-    const results = await Promise.allSettled(requests.map(async ({ scheduleId, request, ranksByCaseId }) => {
-        const links = serviceRecordHouseholdResetLinks(await reset(scheduleId, request), request, ranksByCaseId);
+    const results = await Promise.allSettled(requests.map(async ({ scheduleId, request, ranksByCaseId, labelsByCaseId }) => {
+        const links = serviceRecordHouseholdResetLinks(await reset(scheduleId, request), request, ranksByCaseId, labelsByCaseId);
         if (!links) throw new Error("Unexpected service record reset target");
         return links;
     }));
@@ -169,17 +209,20 @@ export async function resetServiceRecordHousehold(
         if (result.status === "rejected") throw result.reason;
         return result.value;
     });
-    return { babyCount, skippedRanks, links: links.sort((a, b) => a.activeRank - b.activeRank) };
+    return {
+        babyCount,
+        skippedRanks,
+        links: links.sort((a, b) => a.activeRank - b.activeRank),
+        ...(skippedLabels && { skippedLabels }),
+    };
 }
 
 export function serviceRecordHouseholdResetDisplay(result?: ServiceRecordHouseholdResetResult | null) {
     if (!result || result.babyCount < 2) return;
-    const labelForRank = (rank: number) => serviceRecordCaseLabel({ rank, legacyName: null });
-    const fields = result.links.map(({ activeRank, url }) => ({ activeRank, url, label: labelForRank(activeRank) }));
     return {
-        fields,
-        copyText: fields.map(({ label, url }) => `${label}: ${url}`).join("\n"),
-        skippedLabels: result.skippedRanks.map(labelForRank).join(", "),
+        fields: result.links.map(({ activeRank, url, label }) => ({ activeRank, url, label: label ?? resetRankLabel(activeRank) })),
+        copyText: result.links.map(({ activeRank, url }) => `${resetRankLabel(activeRank)}: ${url}`).join("\n"),
+        skippedLabels: (result.skippedLabels ?? result.skippedRanks.map(resetRankLabel)).join(", "),
     };
 }
 
