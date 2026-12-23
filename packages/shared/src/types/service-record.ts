@@ -680,7 +680,7 @@ export interface ServiceRecordLinkTarget {
 
 export type SendServiceRecordLinkRequest =
     | { caseId?: string; preparedLinkToken?: string; recipientPhone?: string }
-    | { employeeId: number; members: (ServiceRecordLinkTarget & { preparedLinkToken: string })[]; recipientPhone?: string };
+    | { employeeId: number; members: (ServiceRecordLinkTarget & { preparedLinkToken: string })[]; recipientPhone?: string; requestId?: string };
 
 export type ResetServiceRecordLinkRequest =
     | { caseId?: string }

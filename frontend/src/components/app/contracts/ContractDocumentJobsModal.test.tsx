@@ -182,28 +182,33 @@ it("lets a real higher Radix dialog own Escape without backing or closing jobs",
   expect(close).not.toHaveBeenCalled();
 });
 
-it("keeps desktop panes at half the viewport while loading and after jobs load without pinning the shell height", () => {
+it("sizes desktop panes to 70vh capped at 800px across states and resizes", () => {
   const { rerender } = render(<Harness isLoading jobs={null} />);
-  expect(slot("document-jobs-interaction")).toHaveClass("flex min-h-0 flex-initial flex-col h-[50vh]", { exact: true });
+  expect(slot("document-jobs-interaction")).toHaveClass("flex min-h-0 flex-initial flex-col h-[70vh] max-h-[800px]", { exact: true });
   expect(slot("document-jobs-interaction")).not.toHaveClass("flex-1");
   expect(screen.getByRole("dialog").style.height).toBe("");
   rerender(<Harness error={new Error("safe failure")} jobs={null} />);
-  expect(slot("document-jobs-interaction")).toHaveClass("flex-initial", "h-[50vh]");
+  expect(slot("document-jobs-interaction")).toHaveClass("flex-initial", "h-[70vh]", "max-h-[800px]");
   expect(screen.getByRole("dialog").style.height).toBe("");
   rerender(<Harness />);
-  expect(slot("document-jobs-interaction")).toHaveClass("flex min-h-0 flex-initial flex-col h-[50vh]", { exact: true });
+  expect(slot("document-jobs-interaction")).toHaveClass("flex min-h-0 flex-initial flex-col h-[70vh] max-h-[800px]", { exact: true });
   expect(slot("document-jobs-interaction")).not.toHaveClass("flex-1");
   expect(screen.getByRole("dialog").style.height).toBe("");
   expect(slot("document-jobs-natural-content")).toHaveClass("shrink-0");
   fireEvent.click(screen.getByRole("button", { name: "확인 필요 0건" }));
-  fireEvent.click(card()); fireEvent.click(back());
+  fireEvent.click(card());
+  expect(slot("sliding-detail-panel")).toHaveAttribute("data-open", "true");
+  expect(slot("document-jobs-interaction")).toHaveClass("flex-initial", "h-[70vh]", "max-h-[800px]");
+  fireEvent.click(back());
   rerender(<Harness jobs={{ ...JOBS, recent: [{ ...A, jobId: "new", status: "completed" }] }} />);
   act(() => { Object.defineProperty(window, "innerHeight", { value: 300 }); fireEvent(window, new Event("resize")); });
+  expect(slot("document-jobs-interaction")).toHaveClass("flex-initial", "h-[70vh]", "max-h-[800px]");
   expect(screen.getByRole("dialog").style.height).toBe("");
   act(() => { Object.defineProperty(window, "innerHeight", { value: 1000 }); fireEvent(window, new Event("resize")); });
+  expect(slot("document-jobs-interaction")).toHaveClass("flex-initial", "h-[70vh]", "max-h-[800px]");
   expect(screen.getByRole("dialog").style.height).toBe("");
   fireEvent.click(closeButton()); fireEvent.click(screen.getByText("작업 열기"));
-  expect(slot("document-jobs-interaction")).toHaveClass("flex-initial", "h-[50vh]");
+  expect(slot("document-jobs-interaction")).toHaveClass("flex-initial", "h-[70vh]", "max-h-[800px]");
   expect(screen.getByRole("dialog").style.height).toBe("");
 });
 
@@ -211,7 +216,8 @@ it("keeps panes flexible without the desktop height prop", () => {
   render(<ContractDocumentJobsPanes open onClose={close} jobs={JOBS} isLoading={false} data-component="mobile_contracts_jobs-sheet_panes" />);
   expect(slot("document-jobs-interaction")).toHaveClass("flex min-h-0 flex-1 flex-col", { exact: true });
   expect(slot("document-jobs-interaction")).not.toHaveClass("flex-initial");
-  expect(slot("document-jobs-interaction")).not.toHaveClass("h-[50vh]");
+  expect(slot("document-jobs-interaction")).not.toHaveClass("h-[70vh]");
+  expect(slot("document-jobs-interaction")).not.toHaveClass("max-h-[800px]");
 });
 
 it("forwards loading, safe error and retry", () => {

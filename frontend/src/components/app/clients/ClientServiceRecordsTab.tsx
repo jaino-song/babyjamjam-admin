@@ -426,6 +426,7 @@ function ClientServiceRecordsTabContent({
                                             caseId: selectedCase.caseId,
                                             scheduleId: activeAssignment.scheduleId,
                                             employeeId: groupTarget.employeeId,
+                                            ...(babyLabel ? { babyLabel } : {}),
                                         }) : undefined}
                                     assignment={activeAssignment}
                                     isRefreshing={isTextRefreshing}

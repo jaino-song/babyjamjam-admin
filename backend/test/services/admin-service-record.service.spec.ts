@@ -37,6 +37,7 @@ describe("AdminServiceRecordService", () => {
             service_record_baby_assignment: { findMany: jest.fn().mockResolvedValue([]) },
             service_record_assignment: { findMany: jest.fn().mockResolvedValue([]) },
             service_record: { findMany: jest.fn().mockResolvedValue([]) },
+            service_record_day: { findFirst: jest.fn().mockResolvedValue(null) },
             employee_schedule: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn() },
             message_trigger_job: { findMany: jest.fn().mockResolvedValue([]) },
             message_log: { findMany: jest.fn().mockResolvedValue([]) },
@@ -88,6 +89,140 @@ describe("AdminServiceRecordService", () => {
         serviceRecord: null,
         serviceRecordDays: [],
         serviceRecordTokens: [],
+    });
+
+    describe("latest unbound submitted service date in the overview", () => {
+        const firstBaby = { id: "baby-1", ordinal: 1, active: true };
+        const secondBaby = { id: "baby-2", ordinal: 2, active: true };
+        const activeCase = { ...persistedCase, babyId: firstBaby.id, _count: { days: 0 } };
+        const retiredCase = { ...activeCase, id: "retired-case", babyId: secondBaby.id };
+
+        function setup() {
+            const prisma = createPrisma();
+            const service = new AdminServiceRecordService(
+                prisma as never, createLinkService() as never, createTriggerService() as never, createHolidayCalendarStub(),
+            );
+            return { prisma, service };
+        }
+
+        it.each([
+            [new Date("2026-07-20T00:00:00.000Z"), "2026-07-20"],
+            [null, null],
+        ])("returns %s as a date-only value in the twins summary", async (serviceDate, expected) => {
+            const { prisma, service } = setup();
+            prisma.client_baby.findMany.mockResolvedValue([firstBaby, secondBaby]);
+            prisma.service_record_case.findMany.mockResolvedValue([activeCase]);
+            prisma.service_record_day.findFirst.mockResolvedValue(serviceDate ? { serviceDate } : null);
+
+            const overview = await service.getClientOverview(branchId, 100);
+
+            expect(overview).toMatchObject({
+                cases: [{ caseId, submittedSessions: 0 }],
+                record: null,
+                assignments: [],
+                latestUnboundSubmittedServiceDate: expected,
+            });
+            expect(prisma.service_record_day.findFirst).toHaveBeenCalledTimes(1);
+            expect(prisma.service_record_day.findFirst).toHaveBeenCalledWith({
+                where: {
+                    branchId,
+                    locked: true,
+                    serviceRecordCaseId: null,
+                    schedule: {
+                        branchId,
+                        clientId: 100,
+                        client: { branchId, deletedAt: null },
+                        primaryEmployee: { branchId },
+                    },
+                },
+                orderBy: { serviceDate: "desc" },
+                select: { serviceDate: true },
+            });
+            expect(prisma.employee_schedule.findMany).not.toHaveBeenCalled();
+        });
+
+        it("supplies the date when the only case is retired and the overview returns a summary", async () => {
+            const { prisma, service } = setup();
+            prisma.client_baby.findMany.mockResolvedValue([{ ...secondBaby, active: false }]);
+            prisma.service_record_case.findMany.mockResolvedValue([retiredCase]);
+            prisma.service_record_day.findFirst.mockResolvedValue({ serviceDate: new Date("2026-07-20") });
+
+            await expect(service.getClientOverview(branchId, 100)).resolves.toMatchObject({
+                cases: [{ caseId: retiredCase.id, retired: true }],
+                record: null,
+                assignments: [],
+                latestUnboundSubmittedServiceDate: "2026-07-20",
+            });
+        });
+
+        function setupWithAutoSelectedCase() {
+            const { prisma, service } = setup();
+            prisma.client_baby.findMany.mockResolvedValue([firstBaby]);
+            prisma.service_record_case.findMany
+                .mockResolvedValueOnce([activeCase, retiredCase])
+                .mockResolvedValueOnce([activeCase])
+                .mockResolvedValue([activeCase, retiredCase]);
+            prisma.service_record_case.findFirst.mockResolvedValue(activeCase);
+            return { prisma, service };
+        }
+
+        it("supplies the date when one of multiple cases is selected automatically", async () => {
+            const { prisma, service } = setupWithAutoSelectedCase();
+            prisma.service_record_day.findFirst.mockResolvedValue({ serviceDate: new Date("2026-07-20") });
+
+            const overview = await service.getClientOverview(branchId, 100);
+
+            expect(overview).toMatchObject({
+                cases: [{ caseId, retired: false }, { caseId: retiredCase.id, retired: true }],
+                record: { id: caseId, sessions: [] },
+                assignments: [],
+                latestUnboundSubmittedServiceDate: "2026-07-20",
+            });
+            expect(prisma.employee_schedule.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                include: expect.objectContaining({
+                    serviceRecordDays: { where: { branchId, OR: [{ serviceRecordCaseId: caseId }] }, orderBy: { sessionIndex: "asc" } },
+                }),
+            }));
+            expect(prisma.service_record_day.findFirst).toHaveBeenCalledTimes(1);
+        });
+
+        it("omits the date on a specific case overview", async () => {
+            const { prisma, service } = setup();
+            prisma.client_baby.findMany.mockResolvedValue([firstBaby, secondBaby]);
+            prisma.service_record_case.findMany.mockResolvedValue([activeCase]);
+            prisma.service_record_case.findFirst.mockResolvedValue(activeCase);
+
+            expect(await service.getClientOverview(branchId, 100, caseId)).not.toHaveProperty("latestUnboundSubmittedServiceDate");
+            expect(prisma.service_record_day.findFirst).not.toHaveBeenCalled();
+        });
+
+        it("omits the date on the editor path with signatures", async () => {
+            const { prisma, service } = setupWithAutoSelectedCase();
+
+            expect(await service.getClientEditor(branchId, 100)).not.toHaveProperty("latestUnboundSubmittedServiceDate");
+            expect(prisma.service_record_day.findFirst).not.toHaveBeenCalled();
+        });
+
+        it("skips the lookup when the client is missing, deleted or outside the branch", async () => {
+            const { prisma, service } = setup();
+            prisma.client.findFirst.mockResolvedValue(null);
+
+            const overview = await service.getClientOverview(branchId, 100);
+
+            expect(overview).toEqual({ record: null, assignments: [], legacyLinkAssignment: null });
+            expect(prisma.client.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+                where: { id: 100, branchId, deletedAt: null },
+            }));
+            expect(prisma.service_record_day.findFirst).not.toHaveBeenCalled();
+        });
+
+        it("skips the lookup when the automatically selected case can no longer be loaded", async () => {
+            const { prisma, service } = setupWithAutoSelectedCase();
+            prisma.service_record_case.findFirst.mockResolvedValue(null);
+
+            await expect(service.getClientOverview(branchId, 100)).rejects.toMatchObject({ status: 404 });
+            expect(prisma.service_record_day.findFirst).not.toHaveBeenCalled();
+        });
     });
 
     describe("case summary baby names", () => {
@@ -1003,6 +1138,8 @@ describe("AdminServiceRecordService", () => {
                 },
             }),
         }));
+        expect(overview).not.toHaveProperty("latestUnboundSubmittedServiceDate");
+        expect(prisma.service_record_day.findFirst).not.toHaveBeenCalled();
         const statuses = new Map(overview.assignments.map((assignment) => [
             assignment.scheduleId,
             assignment.link.status,
