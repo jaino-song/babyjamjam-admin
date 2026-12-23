@@ -159,7 +159,7 @@ const SERVICE_DAY_FIELDS = [
     { key: "allowHolidayService", textKey: "clients.form.service-day-holiday", slot: "holiday" },
 ] as const;
 
-type ClientFormField = "name" | "birthday" | "dueDate" | "phone" | "address" | "startDate" | "endDate";
+type ClientFormField = "name" | "birthday" | "dueDate" | "phone" | "address" | "startDate" | "endDate" | "copaymentReceivedDate";
 
 // Top-to-bottom order of the validated fields; the first invalid one is focused on save.
 const CLIENT_FORM_FIELD_ORDER: readonly ClientFormField[] = [
@@ -170,6 +170,7 @@ const CLIENT_FORM_FIELD_ORDER: readonly ClientFormField[] = [
     "address",
     "startDate",
     "endDate",
+    "copaymentReceivedDate",
 ];
 
 const SLOT_TONE_CLASS: Record<SlotTone, string> = {
@@ -181,12 +182,36 @@ const SLOT_TONE_CLASS: Record<SlotTone, string> = {
 
 const messageIdFor = (field: string): string => `${field}-message`;
 
+function renderFieldMessage(
+    dataComponent: string,
+    field: string,
+    message: SlotMessage | null,
+    placement: "above" | "underneath",
+) {
+    return (
+        <span
+            id={messageIdFor(field)}
+            className={cn(
+                "text-[0.68rem] font-bold leading-[1.2]",
+                placement === "above" ? "ml-auto min-w-0 truncate text-right" : "block",
+                SLOT_TONE_CLASS[message?.tone ?? "muted"],
+            )}
+            aria-live="polite"
+            data-component={`${dataComponent}_helper`}
+            data-placement={placement === "underneath" ? placement : undefined}
+        >
+            {message?.text}
+        </span>
+    );
+}
+
 interface FieldLabelRowProps {
     "data-component": string;
     htmlFor: string;
     label: string;
     required?: boolean;
     message?: SlotMessage | null;
+    messagePlacement?: "above" | "underneath";
 }
 
 /**
@@ -200,6 +225,7 @@ function FieldLabelRow({
     label,
     required = false,
     message = null,
+    messagePlacement = "above",
 }: FieldLabelRowProps) {
     return (
         <div
@@ -210,17 +236,7 @@ function FieldLabelRow({
                 {label}
                 {required ? <span className="text-destructive ml-1">*</span> : null}
             </Label>
-            <span
-                id={messageIdFor(htmlFor)}
-                className={cn(
-                    "ml-auto min-w-0 truncate text-right text-[0.68rem] font-bold leading-[1.2]",
-                    SLOT_TONE_CLASS[message?.tone ?? "muted"],
-                )}
-                aria-live="polite"
-                data-component={`${dataComponent}_helper`}
-            >
-                {message?.text}
-            </span>
+            {messagePlacement === "above" ? renderFieldMessage(dataComponent, htmlFor, message, "above") : null}
         </div>
     );
 }
@@ -324,6 +340,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         actualPrice: "",
         startDate: "",
         endDate: "",
+        copaymentReceivedDate: "",
         careCenter: false,
         voucherClient: false,
         breastPump: false,
@@ -385,6 +402,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             label: t(locale, "clients.form.end-date"),
             dateRange: { notBefore: formData.startDate ?? "" },
         },
+        copaymentReceivedDate: { kind: "date", label: t(locale, "clients.form.copayment-received-date") },
     };
     const fieldMessages = useFieldMessages<ClientFormField>({
         values: {
@@ -395,6 +413,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             address: formData.address ?? "",
             startDate: formData.startDate ?? "",
             endDate: formData.endDate ?? "",
+            copaymentReceivedDate: formData.copaymentReceivedDate ?? "",
         },
         specs: fieldSpecs,
         locale,
@@ -628,6 +647,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 actualPrice: client.actualPrice || "",
                 startDate: formatDateForInput(client.startDate),
                 endDate: formatDateForInput(client.endDate),
+                copaymentReceivedDate: client.copaymentReceivedDate ?? "",
                 careCenter: client.careCenter,
                 voucherClient: client.voucherClient,
                 breastPump: client.breastPump,
@@ -651,6 +671,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 actualPrice: "",
                 startDate: "",
                 endDate: "",
+                copaymentReceivedDate: "",
                 careCenter: false,
                 voucherClient: false,
                 breastPump: false,
@@ -1154,6 +1175,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                     actualPrice: formData.voucherClient ? formData.actualPrice || null : formData.fullPrice || null,
                     startDate: formData.startDate || null,
                     endDate: formData.endDate || null,
+                    ...(formData.copaymentReceivedDate && { copaymentReceivedDate: formData.copaymentReceivedDate }),
                     careCenter: formData.careCenter,
                     voucherClient: formData.voucherClient,
                     breastPump: formData.breastPump,
@@ -1801,6 +1823,33 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                     aria-invalid={fieldHasError("endDate")}
                                     aria-describedby={describedBy("endDate")}
                                 />
+                            </div>
+                            <div className="space-y-2">
+                                <FieldLabelRow
+                                    data-component={`${CLIENT_FORM_DIALOG_BASE}_content_copayment-received-date-field`}
+                                    htmlFor="copaymentReceivedDate"
+                                    label={t(locale, "clients.form.copayment-received-date")}
+                                    messagePlacement="underneath"
+                                />
+                                <Input
+                                    data-component={`${CLIENT_FORM_DIALOG_BASE}_content_copayment-received-date-input`}
+                                    id="copaymentReceivedDate"
+                                    placeholder="2026-12-05"
+                                    inputMode="numeric"
+                                    value={formData.copaymentReceivedDate ?? ""}
+                                    onChange={(event) => handleChange("copaymentReceivedDate", formatIsoDateInput(event.target.value))}
+                                    {...fieldMessages.bind("copaymentReceivedDate")}
+                                    maxLength={10}
+                                    error={fieldHasError("copaymentReceivedDate")}
+                                    aria-invalid={fieldHasError("copaymentReceivedDate")}
+                                    aria-describedby={describedBy("copaymentReceivedDate")}
+                                />
+                                {renderFieldMessage(
+                                    `${CLIENT_FORM_DIALOG_BASE}_content_copayment-received-date-field`,
+                                    "copaymentReceivedDate",
+                                    fieldMessages.slot("copaymentReceivedDate"),
+                                    "underneath",
+                                )}
                             </div>
                         </div>
                     </div>

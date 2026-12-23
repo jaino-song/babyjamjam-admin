@@ -31,6 +31,18 @@ const stored: ClientUpdateFormFields = {
 };
 
 describe("mobile client update payload", () => {
+    it.each([
+        ["sends only the changed date with no service period guard", "2026-11-10", "2026-11-09", { copaymentReceivedDate: "2026-11-09" }],
+        ["sends null when cleared", "2026-11-10", "", { copaymentReceivedDate: null }],
+        ["omits an unchanged date", "2026-11-10", "2026-11-10", {}],
+        ["treats empty as equal to null", null, "", {}],
+    ])("co-payment received date: %s", (_name, before, after, expected) => {
+        expect(buildClientUpdatePayload({
+            baseline: { ...stored, copaymentReceivedDate: before },
+            current: { ...stored, copaymentReceivedDate: after },
+        })).toEqual(expected);
+    });
+
     it("sends nothing when nothing changed", () => {
         expect(buildClientUpdatePayload({ baseline: stored, current: { ...stored } })).toEqual({});
     });
@@ -157,6 +169,7 @@ describe("parity with the desktop client update payload", () => {
         ["employees", { primaryEmployeeId: null, secondaryEmployeeId: 9 }],
         ["care center and status", { careCenter: true, serviceStatus: "active" }],
         ["due date cleared", { dueDate: "" }],
+        ["co-payment received date only", { copaymentReceivedDate: "2026-11-09" }],
     ];
 
     it.each(edits)("builds the same body as desktop for: %s", (_label, change) => {

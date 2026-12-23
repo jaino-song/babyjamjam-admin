@@ -24,6 +24,7 @@ type CreateClientParams = {
     actualPrice: string | null;
     startDate: Date | null;
     endDate: Date | null;
+    copaymentReceivedDate?: string | null;
     careCenter: boolean | null;
     voucherClient: boolean;
     birthday: string | null;
