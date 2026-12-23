@@ -43,6 +43,7 @@ export interface ClientUpdateFormFields {
     actualPrice?: string | null;
     startDate?: string | null;
     endDate?: string | null;
+    copaymentReceivedDate?: string | null;
     careCenter: boolean;
     voucherClient: boolean;
     breastPump: boolean;
@@ -80,6 +81,7 @@ export function serializeClientUpdateFields(form: ClientUpdateFormFields): Updat
         actualPrice: form.voucherClient ? form.actualPrice || null : form.fullPrice || null,
         startDate: (form.startDate ?? "") || null,
         endDate: (form.endDate ?? "") || null,
+        copaymentReceivedDate: form.copaymentReceivedDate || null,
         careCenter: form.careCenter,
         voucherClient: form.voucherClient,
         breastPump: form.breastPump,
