@@ -311,6 +311,20 @@ describe("EformsignDocumentJobReconciliationService", () => {
         expect(mirror.syncDocument).not.toHaveBeenCalled();
     });
 
+    it.each(["061", "080"])("requires attention for a nightly finalization that fails at %s", async (statusCode) => {
+        const { service, finalizationJob, repository } = finalizationAt(statusCode, "auto_finalize");
+
+        await expect(service.reconcile(finalizationJob, TEST_PRINCIPAL)).resolves.toMatchObject({
+            status: "requires_attention",
+            reason: "PROVIDER_TERMINAL_FAILURE",
+        });
+        expect(repository.markRequiresAttention).toHaveBeenCalledWith(
+            finalizationJob.id,
+            finalizationJob.leaseToken,
+            "PROVIDER_TERMINAL_FAILURE",
+        );
+    });
+
     // 계약-04: 071 (reviewer rejection) left the terminal set, so a finalization job that finds it is
     // "provider state unfinished" (070/072 may still follow), not a terminal failure; 080 stays terminal.
     it.each([

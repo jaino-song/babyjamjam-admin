@@ -1096,6 +1096,18 @@ describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
         expect(result).toMatchObject({ ok: true, completed: true });
     });
 
+    it("fails the nightly provider confirmation at 061 even when the workflow step changes", async () => {
+        const { result } = await runAfterSend(PROVIDER_CONFIRM, [{ ...PROVIDER_REVIEW, statusCode: "061" }]);
+
+        expect(result).toMatchObject({ ok: false, code: "EFORMSIGN_TERMINAL_FAILURE" });
+    });
+
+    it("fails the nightly provider confirmation at 080 when the workflow step stays the same", async () => {
+        const { result } = await runAfterSend(PROVIDER_CONFIRM, [{ ...PROVIDER_CONFIRM, statusCode: "080" }]);
+
+        expect(result).toMatchObject({ ok: false, code: "EFORMSIGN_TERMINAL_FAILURE" });
+    });
+
     it.each([PROVIDER_ACCEPTED, PROVIDER_OPENED])(
         "requires a manual check when the nightly provider confirmation stays at $statusCode",
         async (current) => {
