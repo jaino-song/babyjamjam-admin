@@ -253,7 +253,7 @@ export class ReceiptLinkIssueService {
             where: { clientId, serviceRecordCaseId: null, OR: [{ documentKind: "contract" }, { documentKind: null }] },
             orderBy: [{ createdDate: "desc" }, { id: "desc" }],
             select: { id: true, documentId: true, branchId: true, clientId: true, documentKind: true, serviceRecordCaseId: true,
-                templateId: true, statusType: true, expired: true, voidedAt: true, permanentPurgeRequestedAt: true,
+                templateId: true, statusType: true, voidedAt: true, permanentPurgeRequestedAt: true,
                 createdDate: true },
         }) : await this.eformsignDocRepository.findContractCandidatesByClientId(clientId);
         const doc = selectCurrentContractDocument(rows, configuredServiceRecordTemplateIds(this.configService));
@@ -262,7 +262,9 @@ export class ReceiptLinkIssueService {
             || !matchesReceiptBranch(doc.branchId, branchId)) return invalidContract();
         if (doc.voidedAt) return invalidContract("contract_voided");
         if (doc.permanentPurgeRequestedAt) return invalidContract("no_contract_document");
-        if (doc.expired !== false) return invalidContract();
+        // Ignore the step deadline (expired) and refuse ended rows even when mirror detail is stale.
+        const statusType = normalizeEformsignStatusCode(doc.statusType);
+        if (TERMINAL_STATUS_CODES.has(statusType) && !EFORMSIGN_COMPLETED_STATUS_CODES.has(statusType)) return invalidContract();
 
         const state = transaction
             ? await this.mirrorRepository.findState(doc.documentId)
