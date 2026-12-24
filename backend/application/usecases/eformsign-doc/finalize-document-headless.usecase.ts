@@ -30,6 +30,7 @@ import {
     isReviewerRejectedStatus,
     isRevokeRequestedStatus,
 } from "domain/constants/eformsign-doc-status.constants";
+import { isProviderReviewWorkflowStep } from "domain/utils/eformsign-status-code";
 import {
     EformsignOperationAlreadyRunningError,
     EformsignOperationLease,
@@ -45,6 +46,11 @@ export interface FinalizeHeadlessParams {
     prefillAmounts?: StaffCompletionPrefillAmounts;
     progressId?: string;
     onProgress?: (step: EformsignHeadlessProgressStep) => void | Promise<void>;
+    /**
+     * Set only by the nightly contract auto-complete job. When true, refuse
+     * before opening the editor unless the live eformsign step is the provider's.
+     */
+    requireProviderStep?: boolean;
 }
 
 export interface FinalizeHeadlessSuccess {
@@ -134,6 +140,15 @@ function finalizeProblemFields(reason: string): {
 } {
     return FINALIZE_REASON_PROBLEMS[reason]
         ?? { code: "DOCUMENT_FINALIZE_FAILED", outcome: "NOT_APPLIED", recovery: RECOVERY_NONE };
+}
+
+function isLiveProviderStep(state: EformsignDocumentWorkflowState | null): boolean {
+    if (state?.statusCode === "070") return true;
+    if (state?.statusCode !== "060") return false;
+
+    // At 060 the type does not establish whose turn it is. The shared helper
+    // accepts type 06 before checking the name, so require the name here.
+    return isProviderReviewWorkflowStep({ stepType: null, stepName: state.stepName });
 }
 
 // The embedded SDK callback and the document-detail API are not atomic. Keep
@@ -307,6 +322,27 @@ export class FinalizeDocumentHeadlessUsecase {
                 params.documentId,
                 accessToken,
             );
+            if (params.requireProviderStep === true && !isLiveProviderStep(initialWorkflowState)) {
+                if (dispatchIntent) {
+                    await this.dispatchBoundary?.releaseBeforeSend(
+                        dispatchIntent,
+                        "not_provider_step",
+                    ).catch(() => undefined);
+                }
+                const statusCode = initialWorkflowState?.statusCode ?? "";
+                const liveStatus = /^[0-9]{3}$/.test(statusCode) ? statusCode : "unreadable";
+                this.logger.warn(
+                    `Nightly contract finalize refused for ${params.documentId} (eformsign status: ${liveStatus}).`,
+                );
+                return {
+                    ok: false,
+                    reason: "not_provider_step",
+                    fallbackHint: "iframe",
+                    dispatchIntentId: dispatchIntent?.id,
+                    durationMs: Date.now() - start,
+                    ...finalizeProblemFields("not_provider_step"),
+                };
+            }
             const documentOption = (await this.eformsignService.generateStaffCompletionOptions(
                 params.documentId,
                 accessToken,

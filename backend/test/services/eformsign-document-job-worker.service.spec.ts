@@ -2863,6 +2863,140 @@ describe("INITIAL finalization worker authorization", () => {
     });
 });
 
+describe("nightly contract auto-finalization", () => {
+    const FINALIZE_JOB = {
+        jobType: "finalize_document",
+        documentId: "doc-auto",
+        activeKey: "finalize:doc-auto",
+        payload: { documentId: "doc-auto", prefillEndDate: "2026-08-10" },
+    } as const;
+    const COMPLETED = { ok: true, completed: true, durationMs: 1 };
+    const ADVANCED = { ok: true, completed: false, durationMs: 1 };
+    const REFUSAL = {
+        ok: false,
+        reason: "not_provider_step",
+        fallbackHint: "iframe",
+        durationMs: 1,
+        code: "DOCUMENT_FINALIZE_FAILED",
+        outcome: "NOT_APPLIED",
+        recovery: { action: "NONE", retry: { mode: "NEVER" } },
+    };
+    const PRE_SEND_FAILURE = "HEADLESS_FINALIZE_PRE_SEND_FAILURE";
+
+    it("requires the live provider step for the nightly job", async () => {
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize" });
+        const { worker, finalize } = buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            finalize: { execute: jest.fn().mockResolvedValue(COMPLETED) },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).toHaveBeenCalledWith(expect.objectContaining({
+            documentId: "doc-auto",
+            requireProviderStep: true,
+        }), workerPrincipal);
+    });
+
+    it("omits the provider-step requirement for a staff job", async () => {
+        const claimed = job(FINALIZE_JOB);
+        const { worker, finalize } = buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            finalize: { execute: jest.fn().mockResolvedValue(COMPLETED) },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).toHaveBeenCalledTimes(1);
+        expect(finalize.execute.mock.calls[0]![0]).not.toHaveProperty("requireProviderStep");
+    });
+
+    it("schedules a pre-send retry when the first step is refused", async () => {
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize" });
+        const { worker, repository, finalize, reconciliation } = buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            finalize: { execute: jest.fn().mockResolvedValue(REFUSAL) },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).toHaveBeenCalledTimes(1);
+        expect(repository.scheduleRetry).toHaveBeenCalledTimes(1);
+        expect(repository.scheduleRetry.mock.calls[0]![3]).toBe(PRE_SEND_FAILURE);
+        expect(repository.markReconciling).not.toHaveBeenCalled();
+        expect(reconciliation.reconcile).not.toHaveBeenCalled();
+    });
+
+    it("requires the live provider step on each pass through consecutive steps", async () => {
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize" });
+        const { worker, finalize } = buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            finalize: { execute: jest.fn().mockResolvedValueOnce(ADVANCED).mockResolvedValueOnce(COMPLETED) },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).toHaveBeenCalledTimes(2);
+        expect(finalize.execute.mock.calls.map(([params]) => params.requireProviderStep)).toEqual([true, true]);
+    });
+
+    function advanceThenFail(reason: string) {
+        return jest.fn()
+            .mockImplementationOnce(async ({ onProgress }) => {
+                await onProgress("creating");
+                await onProgress("sent");
+                return ADVANCED;
+            })
+            .mockResolvedValueOnce({ ...REFUSAL, reason });
+    }
+
+    it("records and reports a terminal failure when a subsequent step is refused", async () => {
+        mockSentryCapture.mockClear();
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize" });
+        const failed = job({
+            source: "auto_finalize",
+            jobType: "finalize_document",
+            documentId: "doc-auto",
+            activeKey: "finalize:doc-auto",
+            status: "failed",
+            lastErrorCode: PRE_SEND_FAILURE,
+            autoFinalizeOutcomeAttempts: 3,
+        });
+        const { worker, repository, finalize, reconciliation, autoFinalizeScheduler } = buildWorker({
+            repository: {
+                claimDue: jest.fn().mockResolvedValue([claimed]),
+                markFailed: jest.fn().mockResolvedValue(failed),
+            },
+            finalize: { execute: advanceThenFail("not_provider_step") },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).toHaveBeenCalledTimes(2);
+        expect(repository.markFailed).toHaveBeenCalledTimes(1);
+        expect(repository.markFailed).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, PRE_SEND_FAILURE);
+        expect(autoFinalizeScheduler.recordTerminalFailure).toHaveBeenCalledTimes(1);
+        expect(autoFinalizeScheduler.recordTerminalFailure).toHaveBeenCalledWith("doc-auto", PRE_SEND_FAILURE, 3);
+        expect(mockSentryCapture).toHaveBeenCalledTimes(1);
+        expect(repository.scheduleRetry).not.toHaveBeenCalled();
+        expect(repository.markReconciling).not.toHaveBeenCalled();
+        expect(reconciliation.reconcile).not.toHaveBeenCalled();
+    });
+
+    it("keeps reconciling a later failure with another reason after an earlier step was sent", async () => {
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize" });
+        const { worker, repository } = buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            finalize: { execute: advanceThenFail("boom") },
+        });
+
+        await worker.processDueJobs();
+
+        expect(repository.markReconciling).toHaveBeenCalledTimes(1);
+        expect(repository.markFailed).not.toHaveBeenCalled();
+    });
+});
+
 describe("document-job worker Sentry coverage", () => {
     beforeEach(() => jest.clearAllMocks());
     afterEach(() => jest.restoreAllMocks());

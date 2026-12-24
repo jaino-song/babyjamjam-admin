@@ -995,6 +995,7 @@ export class EformsignDocumentJobWorkerService {
                     prefillEndDate: payload.prefillEndDate,
                     prefillAmounts: payload.prefillAmounts,
                     progressId: payload.progressId,
+                    ...(job.source === "auto_finalize" ? { requireProviderStep: true } : {}),
                     onProgress: async (progressStep) => {
                         latestProgressStep = progressStep;
                         observeSendEvidence(sendEvidence, progressStep);
@@ -1020,6 +1021,20 @@ export class EformsignDocumentJobWorkerService {
                     && isLockUnavailableRefusal(result)
                 ) {
                     await this.handlePreSendFailure(job, result.reason);
+                    return;
+                }
+                if (result.reason === "not_provider_step" && sendEvidence.step) {
+                    // eformsign confirmed each earlier send advanced the workflow,
+                    // so there is no uncertain send to reconcile. Failing counts
+                    // one attempt and frees the key while attempts remain, so the
+                    // next nightly run can start at the document's current step.
+                    const failed = await this.repository.markFailed(
+                        job.id,
+                        leaseToken,
+                        "HEADLESS_FINALIZE_PRE_SEND_FAILURE",
+                    );
+                    await this.recordAutoFinalizeTerminalOutcome(job, failed, "HEADLESS_FINALIZE_PRE_SEND_FAILURE");
+                    this.notifyTransition(failed);
                     return;
                 }
                 if (sendEvidence.step || this.isAmbiguous(result, latestProgressStep)) {
