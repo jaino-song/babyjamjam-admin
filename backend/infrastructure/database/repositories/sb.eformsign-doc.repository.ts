@@ -402,7 +402,6 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                 documentId: true,
                 branchId: true,
                 clientId: true,
-                expired: true,
                 documentKind: true,
                 serviceRecordCaseId: true,
                 templateId: true,

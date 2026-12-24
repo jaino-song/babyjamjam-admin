@@ -455,7 +455,7 @@ describe("SbEformsignDocRepository", () => {
         });
 
         it("reads the same row set as the client summary: no branch, purge or sync-state filter", async () => {
-            const rows = [{ id: 3, documentId: "doc-3", branchId: null, clientId: 55, expired: false,
+            const rows = [{ id: 3, documentId: "doc-3", branchId: null, clientId: 55,
                 permanentPurgeRequestedAt: new Date("2026-07-01T00:00:00Z") }];
             eformsignDocModel.findMany.mockResolvedValueOnce(rows);
 
@@ -482,7 +482,6 @@ describe("SbEformsignDocRepository", () => {
                     documentId: true,
                     branchId: true,
                     clientId: true,
-                    expired: true,
                     documentKind: true,
                     serviceRecordCaseId: true,
                     templateId: true,
