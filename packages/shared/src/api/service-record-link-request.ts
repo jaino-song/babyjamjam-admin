@@ -1,8 +1,11 @@
+import { z } from "zod";
+
 type Action = "prepare" | "send" | "reset";
 
 const PHONE = /^01[016789]-?\d{3,4}-?\d{4}$/;
 const TOKEN = /^efl_[A-Za-z0-9_-]{40,64}$/;
 const CASE_ID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const requestIdSchema = z.uuid();
 
 const validCaseId = (value: unknown): value is string => typeof value === "string" && CASE_ID.test(value);
 const validToken = (value: unknown): value is string => typeof value === "string" && TOKEN.test(value);
@@ -13,7 +16,9 @@ export function allowServiceRecordLinkRequest(
     action: Action,
     input: Record<string, unknown>,
 ): { body: Record<string, unknown> } | { pointer: string } {
-    const { employeeId, caseIds, members, caseId, recipientPhone, preparedLinkToken } = input;
+    const { employeeId, caseIds, members, caseId, recipientPhone, preparedLinkToken, requestId } = input;
+    if (requestId !== undefined && (action !== "send" || members === undefined
+        || !requestIdSchema.safeParse(requestId).success)) return { pointer: "/requestId" };
     if (recipientPhone !== undefined && (
         action === "reset" || typeof recipientPhone !== "string" || !PHONE.test(recipientPhone)
     )) return { pointer: "/recipientPhone" };
@@ -55,5 +60,5 @@ export function allowServiceRecordLinkRequest(
         seenCases.add(caseId.toLowerCase());
         allowedMembers.push({ caseId, assignmentVersion, ...(action === "send" ? { preparedLinkToken } : {}) });
     }
-    return { body: { ...phone, employeeId, members: allowedMembers } };
+    return { body: { ...phone, employeeId, members: allowedMembers, ...(requestId === undefined ? {} : { requestId }) } };
 }

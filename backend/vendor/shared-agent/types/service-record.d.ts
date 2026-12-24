@@ -606,6 +606,7 @@ export type SendServiceRecordLinkRequest = {
         preparedLinkToken: string;
     })[];
     recipientPhone?: string;
+    requestId?: string;
 };
 export type ResetServiceRecordLinkRequest = {
     caseId?: string;

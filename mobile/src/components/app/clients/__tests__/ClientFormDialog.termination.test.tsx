@@ -27,6 +27,7 @@ jest.mock("@/features/clients/api/clients.api", () => ({
     clientsApi: { previewTermination: jest.fn(), previewEndDateChange: jest.fn() },
 }));
 jest.mock("@/hooks/useVoucherData", () => ({
+    useVoucherYears: () => ({ data: [] }),
     useOutOfPocketPriceInfos: jest.fn(),
     useVoucherPriceInfos: () => ({ data: [], isLoading: false }),
 }));

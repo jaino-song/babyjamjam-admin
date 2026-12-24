@@ -319,14 +319,32 @@ export class AdminServiceRecordService {
                 submittedSessions: record._count.days,
             };
         }).sort((left, right) => (left.rank ?? Infinity) - (right.rank ?? Infinity));
+        const summaryOnly = !target && (cases.length > 0 || activeBabies.length > 1);
+        const selectedId = target?.caseId;
+        const ownedRecord = selectedId ? await this.prisma.service_record_case.findFirst({
+            where: { ...scope, id: selectedId, client: { branchId, deletedAt: null } },
+            include: { days: { where: { branchId }, orderBy: { caseSessionIndex: "asc" } } },
+        }) : null;
+        if (selectedId && !ownedRecord) throw codeOnlyProblemException("RESOURCE_NOT_FOUND");
+
+        const scheduleScope = { ...scope, client: { branchId, deletedAt: null }, primaryEmployee: { branchId } };
+        const hasMultipleCasesOrBabies = caseRows.length > 1 || activeBabies.length > 1;
+        const latestUnboundDay = caseId === undefined && !includeSignatures && (hasMultipleCasesOrBabies || summaryOnly)
+            ? await this.prisma.service_record_day.findFirst({
+                where: { branchId, locked: true, serviceRecordCaseId: null, schedule: scheduleScope },
+                orderBy: { serviceDate: "desc" },
+                select: { serviceDate: true },
+            }) : undefined;
+        const unboundVisitSummary = latestUnboundDay === undefined ? {} : {
+            latestUnboundSubmittedServiceDate: normalizeIsoDate(latestUnboundDay?.serviceDate)?.slice(0, 10) ?? null,
+        };
+
         // An ambiguous household gets a list only. Never combine unbound schedule data with siblings.
-        if (!target && (cases.length > 0 || activeBabies.length > 1)) {
-            return { cases, record: null, assignments: [], legacyLinkAssignment: null, serviceDays };
+        if (summaryOnly) {
+            return { cases, record: null, assignments: [], legacyLinkAssignment: null, serviceDays, ...unboundVisitSummary };
         }
 
-        const selectedId = target?.caseId;
-        const legacy = caseRows.length <= 1 && activeBabies.length <= 1
-            && target?.kind !== "retired";
+        const legacy = !hasMultipleCasesOrBabies && target?.kind !== "retired";
         const legacyRecord = caseRows[0];
         const legacyLinkAssignment = legacy && canUseCurrentSchedule && currentSchedule
             && currentSchedule.primaryEmployee.branchId === branchId
@@ -336,18 +354,13 @@ export class AdminServiceRecordService {
                     && historical.employeeId === currentSchedule.primaryEmployee.id))
             ? { scheduleId: currentSchedule.id, employeeId: currentSchedule.primaryEmployee.id }
             : null;
-        const ownedRecord = selectedId ? await this.prisma.service_record_case.findFirst({
-            where: { ...scope, id: selectedId, client: { branchId, deletedAt: null } },
-            include: { days: { where: { branchId }, orderBy: { caseSessionIndex: "asc" } } },
-        }) : null;
-        if (selectedId && !ownedRecord) throw codeOnlyProblemException("RESOURCE_NOT_FOUND");
         const caseFilter: { serviceRecordCaseId: string | null }[] = [
             ...(selectedId ? [{ serviceRecordCaseId: selectedId }] : []),
             ...(legacy ? [{ serviceRecordCaseId: null }] : []),
         ];
         const [scheduleRows, headers, recordAssignments] = await Promise.all([
             this.prisma.employee_schedule.findMany({
-                where: { ...scope, client: { branchId, deletedAt: null }, primaryEmployee: { branchId } },
+                where: scheduleScope,
                 include: {
                     client: true,
                     primaryEmployee: true,
@@ -425,6 +438,7 @@ export class AdminServiceRecordService {
                 calendar,
             )),
             ...(scheduleProjection ? { scheduleProjection } : {}),
+            ...unboundVisitSummary,
             serviceDays,
         };
     }
@@ -740,12 +754,11 @@ export class AdminServiceRecordService {
             expectedBranchId: branchId,
         });
 
-        return {
-            ok: dispatched.status === "sent",
-            jobId: dispatched.id,
-            status: dispatched.status,
-            scheduledFor: queued.scheduledFor,
-        };
+        return this.recordLinkResult(dispatched.id, dispatched.status, queued.scheduledFor);
+    }
+
+    private recordLinkResult<Status extends string>(jobId: string, status: Status, scheduledFor: Date) {
+        return { ok: status === "sent", jobId, status, scheduledFor };
     }
 
     async listLinkTargets(branchId: string, scheduleId: number) {
@@ -759,7 +772,12 @@ export class AdminServiceRecordService {
     async sendLinkGroup(branchId: string, scheduleId: number, input: RecordLinkSendSelection, actorUserId: string) {
         if (!actorUserId) throw new ForbiddenException(codeOnlyProblemBody("ACCESS_DENIED"));
         const queued = await this.serviceRecordLinkService.sendGroupNow(branchId, scheduleId, input, actorUserId);
-        return this.dispatchRecordLink(branchId, queued);
+        if (queued.status !== undefined) return this.recordLinkResult(queued.jobId, queued.status, queued.scheduledFor);
+        const dispatched = await this.dispatchRecordLink(branchId, queued);
+        if (dispatched.status !== "canceled" || input.requestId === undefined) return dispatched;
+
+        const replacement = await this.linkGroups!.findRequestReplacement(branchId, scheduleId, input.employeeId, dispatched.jobId, input.requestId);
+        return replacement ? this.recordLinkResult(replacement.id, replacement.status, replacement.scheduledFor) : dispatched;
     }
 
     async resetLinkGroup(branchId: string, scheduleId: number, input: RecordLinkSelection, actor: ServiceRecordAdminActor) {

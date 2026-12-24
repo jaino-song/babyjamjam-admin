@@ -270,6 +270,63 @@ describe("ClientFormDialog end-date change", () => {
     mockOverview.mockReset();
   });
 
+  it("renders the stored 본인부담금 수령일 directly after 종료일 and saves only its change", async () => {
+    await openForm({ ...client, copaymentReceivedDate: "2026-04-10" });
+    const receivedDate = screen.getByLabelText("본인부담금 수령일");
+    const endDate = screen.getByLabelText("종료일");
+    expect(endDate.closest('[data-source-component="FormField"]')?.nextElementSibling).toContainElement(receivedDate);
+    expect(receivedDate).toHaveValue("2026-04-10");
+
+    fireEvent.change(receivedDate, { target: { value: "20260401" } });
+    save();
+
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledWith("/clients/2", { copaymentReceivedDate: "2026-04-01" }));
+    expect(mockPost).not.toHaveBeenCalled();
+    expectNoConfirmation();
+  });
+
+  it("sends null when the desktop dialog's co-payment received date is cleared", async () => {
+    await openForm({ ...client, copaymentReceivedDate: "2026-04-10" });
+    fireEvent.change(screen.getByLabelText("본인부담금 수령일"), { target: { value: "" } });
+    save();
+
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledWith("/clients/2", { copaymentReceivedDate: null }));
+  });
+
+  it("omits the stored co-payment received date when editing only the address in the desktop dialog", async () => {
+    await openForm({ ...client, copaymentReceivedDate: "2026-04-10" });
+    changeAddress();
+    save();
+
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledWith("/clients/2", { address: editedAddress }));
+  });
+
+  it("blocks a malformed co-payment received date in the desktop dialog", async () => {
+    await openForm();
+    const receivedDate = screen.getByLabelText("본인부담금 수령일");
+    fireEvent.change(receivedDate, { target: { value: "2026-13-40" } });
+    save();
+
+    await waitFor(() => expect(receivedDate).toHaveFocus());
+    fireEvent.blur(receivedDate);
+    expect(receivedDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
+    expect(mockPatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the co-payment received date enabled on the desktop dialog for a session-cut client", async () => {
+    await openForm(cutClient);
+    expect(screen.getByLabelText("총 서비스 금액")).toBeDisabled();
+    expect(screen.getByLabelText("본인부담금 수령일")).toBeEnabled();
+  });
+
+  it("keeps the co-payment received date enabled on the desktop panel for a session-cut client", async () => {
+    const onClose = jest.fn();
+    const view = render(<ClientFormPanel open client={cutClient} activeStep={1} onClose={onClose} />);
+    expect(await screen.findByLabelText("총 서비스 금액")).toBeDisabled();
+    view.rerender(<ClientFormPanel open client={cutClient} activeStep={3} onClose={onClose} />);
+    expect(screen.getByLabelText("본인부담금 수령일")).toBeEnabled();
+  });
+
   it("an end-date-only edit still opens the 서비스 기간 변경 window", async () => {
     await openForm();
     changeEnd();

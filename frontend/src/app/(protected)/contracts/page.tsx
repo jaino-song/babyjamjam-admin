@@ -2,7 +2,7 @@
 
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryStatus } from "@tanstack/react-query";
 import type { EformsignDocClientSummary } from "@babyjamjam/shared/types/eformsign";
 import {
   CONTRACT_DOC_DISPLAY_STATUS_LABELS,
@@ -41,6 +41,7 @@ import { useEformsignDocsLiveStream } from "@/hooks/useEformsignDocsLiveStream";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { useInfiniteContracts, type ContractsSectionParam } from "@/hooks/useInfiniteContracts";
+import { normalizeFinalizeEndDate, useContractFinalizeEndDate } from "@/features/contracts/use-contract-finalize-end-date";
 import { ServiceRecordHeaderCard } from "@/features/service-records/components/ServiceRecordHeaderCard";
 import { useClientServiceRecords } from "@/features/service-records/hooks/use-service-records";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
@@ -169,6 +170,8 @@ function createFinalizeProgressId(): string {
   return `finalize-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+const documentClientSummariesKey = (branchId: string | null) => ["eformsign-client-names", branchId] as const;
+
 const ContractDocumentPreviewModal = dynamic(
   () =>
     import("@/components/app/contracts/ContractDocumentPreviewModal").then(
@@ -281,7 +284,10 @@ function formatFieldDate(year?: string | null, month?: string | null, day?: stri
   ) || null;
 }
 
-function formatSingleFieldDate(value?: string | null): string | null {
+function formatSingleFieldDate(
+  value?: string | null,
+  formatUnmatchedDate?: (value: string) => string | null,
+): string | null {
   if (!value) {
     return null;
   }
@@ -295,6 +301,7 @@ function formatSingleFieldDate(value?: string | null): string | null {
     /^(\d{2,4})\s*(?:년|[./-])\s*(\d{1,2})\s*(?:월|[./-])\s*(\d{1,2})\s*(?:일)?\.?$/
   );
   if (!match) {
+    if (formatUnmatchedDate) return formatUnmatchedDate(trimmed);
     const looksLikeDate = /\d{4}/.test(trimmed) && /[-./]/.test(trimmed);
     return looksLikeDate ? formatDateForDisplay(trimmed, trimmed) : trimmed;
   }
@@ -310,7 +317,8 @@ function extractFieldDate(
     month: string[];
     day: string[];
     full?: string[];
-  }
+  },
+  formatUnmatchedDate?: (value: string) => string | null,
 ): string | null {
   const splitDate = formatFieldDate(
     extractDocumentFieldValue(document, aliases.year),
@@ -322,9 +330,17 @@ function extractFieldDate(
   }
 
   return formatSingleFieldDate(
-    aliases.full ? extractDocumentFieldValue(document, aliases.full) : null
+    aliases.full ? extractDocumentFieldValue(document, aliases.full) : null,
+    formatUnmatchedDate,
   );
 }
+
+const CONTRACT_END_DATE_ALIASES = {
+  year: ["계약 종료 년도", "계약종료년도", "endYear"],
+  month: ["계약 종료 월", "계약종료월", "endMonth"],
+  day: ["계약 종료 일", "계약종료일", "endDay"],
+  full: ["계약 종료일", "계약종료일", "endDate", "contractEndDate"],
+};
 
 function pickServiceDaysValue(values: string[]): string | null {
   const matchedValue = values.find((value) => /^\d+일?$/.test(value.trim()));
@@ -488,9 +504,19 @@ export default function ContractsPage() {
       });
     }
   }, [registerCandidateQuery.isError, registerClientDocumentId, toast]);
-  const { data: documentClientSummaries = [], isPending: isClientSummariesPending } = useQuery({
-    queryKey: ["eformsign-client-names"],
-    queryFn: () => eformsignApi.getDocumentClientNames(),
+  const {
+    data: documentClientSummaries = [],
+    isPending: isClientSummariesPending,
+    status: clientSummariesStatus,
+    fetchStatus: clientSummariesFetchStatus,
+  } = useQuery({
+    queryKey: documentClientSummariesKey(activeBranchId),
+    queryFn: async () => {
+      if (activeBranchId && !isBranchContextAligned(activeBranchId)) throw new Error("Active branch changed");
+      const summaries = await eformsignApi.getDocumentClientNames();
+      if (activeBranchId && !isBranchContextAligned(activeBranchId)) throw new Error("Active branch changed");
+      return summaries;
+    },
     enabled: isAuthenticated,
     staleTime: 1000 * 60 * 5,
   });
@@ -910,6 +936,7 @@ export default function ContractsPage() {
               key={selectedDocument.id}
               document={selectedDocument}
               documentClientSummary={documentClientSummaryById.get(selectedDocument.id) ?? null}
+              documentClientSummaryStatus={clientSummariesFetchStatus === "idle" ? clientSummariesStatus : "pending"}
               onDeleteRequest={handleDeleteRequest}
               onRegisterClient={isClientSummariesPending ? undefined : setRegisterClientDocumentId}
             />
@@ -1200,6 +1227,7 @@ export function ContractDetail({
   "data-component": dataComponent,
   document: doc,
   documentClientSummary,
+  documentClientSummaryStatus = "success",
   onDeleteRequest,
   onRegisterClient,
   reviewAction = "finalize",
@@ -1207,11 +1235,13 @@ export function ContractDetail({
   "data-component": string;
   document: EformsignDocument;
   documentClientSummary?: EformsignDocClientSummary | null;
+  documentClientSummaryStatus?: QueryStatus;
   onDeleteRequest?: (documentId: string) => void;
   onRegisterClient?: (documentId: string) => void;
   reviewAction?: ContractReviewAction;
 }) {
   const isMobile = useIsMobile();
+  const activeBranchId = useActiveBranchId();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   // Display-only (status label, receipt gate): the built-in calendar stands in while it loads.
@@ -1238,12 +1268,7 @@ export function ContractDetail({
     ?? null;
   const category = getStatusCategory(detailedDocument.current_status?.status_type);
   const contractEndDateIso = formatIsoDateInput(
-    extractFieldDate(detailedDocument, {
-      year: ["계약 종료 년도", "계약종료년도", "endYear"],
-      month: ["계약 종료 월", "계약종료월", "endMonth"],
-      day: ["계약 종료 일", "계약종료일", "endDay"],
-      full: ["계약 종료일", "계약종료일", "endDate", "contractEndDate"],
-    }) ?? "",
+    extractFieldDate(detailedDocument, CONTRACT_END_DATE_ALIASES) ?? "",
   );
   // The backend's serve-time display_status decides the label — the detail response carries it,
   // and the list row stands in until the detail loads. Without it an unassigned document at the
@@ -1268,9 +1293,54 @@ export function ContractDetail({
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [receiptSendTarget, setReceiptSendTarget] = useState<{ id: string; customerName: string } | null>(null);
   const [isActivityOpen, setIsActivityOpen] = useState(false);
-  const [isFinalizeOpen, setIsFinalizeOpen] = useState(false);
+  const [finalizeDialog, setFinalizeDialog] = useState<{
+    openingId: string;
+    branchId: string | null;
+    documentId: string;
+    manualEndDate: string | null;
+    lastSettledClientId: number | null | undefined;
+  } | null>(null);
   const [isServiceRecordFinalizeConfirmOpen, setIsServiceRecordFinalizeConfirmOpen] = useState(false);
-  const [finalizeEndDate, setFinalizeEndDate] = useState<string>("");
+  const activeFinalizeDialog = finalizeDialog?.branchId === activeBranchId && finalizeDialog.documentId === doc.id
+    ? finalizeDialog
+    : null;
+  if (finalizeDialog && !activeFinalizeDialog) setFinalizeDialog(null);
+
+  const readFinalizeClientMapping = () => {
+    // Read the cache in case the summaries observer has yet to deliver a refetch or a new mapping.
+    const mapping = queryClient.getQueryState<EformsignDocClientSummary[]>(documentClientSummariesKey(activeBranchId));
+    const status = mapping && mapping.fetchStatus !== "idle" ? "pending" : mapping?.status ?? documentClientSummaryStatus;
+    if (status !== "success") return { status, clientId: null };
+    const summary = mapping ? mapping.data?.findLast(({ documentId }) => documentId === doc.id) : documentClientSummary;
+    return { status, clientId: summary?.documentId === doc.id ? summary.clientId : null };
+  };
+  const finalizeMapping = activeFinalizeDialog ? readFinalizeClientMapping() : null;
+  const isFinalizeMappingPending = finalizeMapping?.status === "pending";
+  // Keep the lookup mounted for this opening while the linked-client mapping refreshes.
+  const finalizeClientId = isFinalizeMappingPending
+    ? activeFinalizeDialog?.lastSettledClientId ?? null
+    : finalizeMapping?.clientId ?? null;
+  if (activeFinalizeDialog && !isFinalizeMappingPending && activeFinalizeDialog.lastSettledClientId !== finalizeClientId) {
+    setFinalizeDialog({ ...activeFinalizeDialog, lastSettledClientId: finalizeClientId });
+  }
+  const latestServiceDate = useContractFinalizeEndDate({
+    branchId: activeBranchId,
+    clientId: finalizeClientId,
+    documentId: doc.id,
+    openingId: activeFinalizeDialog?.openingId ?? null,
+  });
+  let finalizeEndDate = activeFinalizeDialog?.manualEndDate ?? "";
+  if (activeFinalizeDialog?.manualEndDate === null
+      && (!isFinalizeMappingPending || activeFinalizeDialog.lastSettledClientId !== undefined)
+      && latestServiceDate !== undefined) {
+    finalizeEndDate = latestServiceDate
+      ?? normalizeFinalizeEndDate(detailedDocument.contract_end_date)
+      ?? normalizeFinalizeEndDate(doc.contract_end_date)
+      ?? normalizeFinalizeEndDate(formatIsoDateInput(
+        extractFieldDate(detailedDocument, CONTRACT_END_DATE_ALIASES, normalizeFinalizeEndDate) ?? "",
+      ))
+      ?? "";
+  }
   const finalizeProgressSteps = isServiceRecordDocument
     ? SERVICE_RECORD_FINALIZE_PROGRESS_STEPS
     : FINALIZE_PROGRESS_STEPS;
@@ -1450,7 +1520,8 @@ export function ContractDetail({
     category === "completed" ? formatDate(detailedDocument.updated_date) : null;
 
   const expiredDate = detailedDocument.current_status?.expired_date;
-  const isFinalizeEndDateValid = /^\d{4}-\d{2}-\d{2}$/.test(finalizeEndDate);
+  const canSubmitFinalizeEndDate = normalizeFinalizeEndDate(finalizeEndDate) !== null
+    && (!isFinalizeMappingPending || activeFinalizeDialog?.manualEndDate != null);
 
   const handleReRequestDialogChange = (open: boolean) => {
     setIsReRequestDialogOpen(open);
@@ -1458,9 +1529,8 @@ export function ContractDetail({
   };
 
   const resetFinalizeState = () => {
-    setIsFinalizeOpen(false);
+    setFinalizeDialog(null);
     setIsServiceRecordFinalizeConfirmOpen(false);
-    setFinalizeEndDate("");
   };
 
   const reRequestMutation = useMutation({
@@ -1518,9 +1588,7 @@ export function ContractDetail({
         return;
       }
       setIsPreviewOpen(false);
-      setIsFinalizeOpen(false);
-      setIsServiceRecordFinalizeConfirmOpen(false);
-      setFinalizeEndDate("");
+      resetFinalizeState();
       if (existing) {
         toast({ description: "이 계약서의 검토완료가 이미 처리 중이에요." });
         return;
@@ -1565,13 +1633,23 @@ export function ContractDetail({
 
   const isFinalizePending = openStaffCompletionMutation.isPending;
 
+  const openFinalizeDialog = () => {
+    setFinalizeDialog({
+      openingId: createFinalizeProgressId(),
+      branchId: activeBranchId,
+      documentId: doc.id,
+      manualEndDate: null,
+      lastSettledClientId: undefined,
+    });
+  };
+
   const handleFinalizeDialogChange = (open: boolean) => {
     if (isFinalizePending) {
       return;
     }
 
     if (open) {
-      setIsFinalizeOpen(true);
+      openFinalizeDialog();
       return;
     }
 
@@ -1579,7 +1657,12 @@ export function ContractDetail({
   };
 
   const handleFinalizeSubmit = () => {
-    if (!isFinalizeEndDateValid) return;
+    if (!activeFinalizeDialog || !canSubmitFinalizeEndDate) return;
+    if (activeBranchId && !isBranchContextAligned(activeBranchId)) return;
+    if (activeFinalizeDialog.manualEndDate === null) {
+      const mapping = readFinalizeClientMapping();
+      if (mapping.status === "pending" || mapping.clientId !== finalizeClientId) return;
+    }
     openStaffCompletionMutation.mutate({ endDate: finalizeEndDate });
   };
 
@@ -2021,10 +2104,7 @@ export function ContractDetail({
                 data-component={`${dataComponent}_header_review-trigger`}
                 action={reviewAction}
                 onPreview={handleServiceRecordReviewConfirm}
-                onFinalize={() => {
-                  setFinalizeEndDate((current) => current || formatIsoDateInput(contractEndDateIso));
-                  setIsFinalizeOpen(true);
-                }}
+                onFinalize={openFinalizeDialog}
               />
             </div>
           ) : (
@@ -2155,7 +2235,7 @@ export function ContractDetail({
         isPending={isFinalizePending}
         onApprove={handleServiceRecordFinalizeApprove}
       />
-      <Dialog open={isFinalizeOpen} onOpenChange={handleFinalizeDialogChange}>
+      <Dialog open={activeFinalizeDialog !== null} onOpenChange={handleFinalizeDialogChange}>
         <DialogContent className="sm:max-w-[400px]">
           <DialogHeader>
             <DialogTitle>{isServiceRecordDocument ? "제공기록지 검토" : "최종 확인"}</DialogTitle>
@@ -2199,7 +2279,10 @@ export function ContractDetail({
                   placeholder="YYYY-MM-DD"
                   pattern="\d{4}-\d{2}-\d{2}"
                   value={finalizeEndDate}
-                  onChange={(event) => setFinalizeEndDate(formatIsoDateInput(event.target.value))}
+                  onChange={(event) => {
+                    const manualEndDate = formatIsoDateInput(event.target.value);
+                    setFinalizeDialog((current) => current && { ...current, manualEndDate });
+                  }}
                 />
               </FormField>
               <DialogFooter className="sm:justify-stretch">
@@ -2216,7 +2299,7 @@ export function ContractDetail({
                   size="sm"
                   className="flex-1"
                   onClick={handleFinalizeSubmit}
-                  disabled={!isFinalizeEndDateValid}
+                  disabled={!canSubmitFinalizeEndDate}
                 >
                   완료
                 </Button>
