@@ -425,6 +425,12 @@ describe("ContractAutoFinalizeSchedulerService", () => {
                     operation: "contract-auto-finalize-scheduler:notify",
                 });
                 expect(log).toHaveBeenCalledTimes(1);
+                if (method === "recordParked" && read === "findByDocumentIdUnscoped") {
+                    expect(log).toHaveBeenCalledWith(
+                        "[Contract Auto Finalize] Failed to prepare manual review notification for doc-1",
+                        expect.stringContaining(error.message),
+                    );
+                }
             },
         );
     });
@@ -458,6 +464,23 @@ describe("ContractAutoFinalizeSchedulerService", () => {
             operation: "contract-auto-finalize-scheduler:notify",
         });
         expect(log).toHaveBeenCalledTimes(1);
+        expect(log).toHaveBeenCalledWith(
+            "[Contract Auto Finalize] Failed to notify branch branch-1 about doc-1",
+            expect.stringContaining(error.message),
+        );
+    });
+
+    it("logs a string rejection from a parked notification send", async () => {
+        const log = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+        notificationService.sendToBranchUsers.mockRejectedValue("plain failure");
+
+        await expect(service.recordParked("doc-1", "PROVIDER_STATE_UNFINISHED")).resolves.toBeUndefined();
+
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(log).toHaveBeenCalledWith(
+            "[Contract Auto Finalize] Failed to notify branch branch-1 about doc-1",
+            "plain failure",
+        );
     });
 
     it("fails closed when an eligible document has no authoritative branch", async () => {

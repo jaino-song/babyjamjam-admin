@@ -312,7 +312,7 @@ export class ContractAutoFinalizeSchedulerService {
         } catch {
             // Reporting must not interrupt background processing.
         }
-        this.logger.error(message);
+        this.logger.error(message, error instanceof Error ? error.stack : String(error));
     }
 
     async recordTerminalFailure(
