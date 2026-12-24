@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { Logger } from "@nestjs/common";
 import { FinalizeDocumentHeadlessUsecase } from "application/usecases/eformsign-doc/finalize-document-headless.usecase";
 import { EformsignOperationAlreadyRunningError } from "infrastructure/locking/eformsign-operation-lock.service";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
@@ -820,4 +821,135 @@ describe("FinalizeDocumentHeadlessUsecase revoke-requested documents", () => {
             expect(dispatchBoundary.claim).not.toHaveBeenCalled();
         },
     );
+});
+
+describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
+    const CUSTOMER_STEP = { statusCode: "060", stepType: "05", stepIndex: "2", stepName: "이용자" };
+    const INTENT = { id: "intent-1", branchId: "branch-1" };
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    function build(fetchDocumentWorkflowState?: jest.Mock) {
+        const eformsignService = {
+            generateStaffCompletionOptions: jest.fn().mockResolvedValue({ mode: { type: "02" } }),
+            ...(fetchDocumentWorkflowState ? { fetchDocumentWorkflowState } : {}),
+        };
+        const headlessService = {
+            dispatchFinalize: jest.fn().mockResolvedValue({
+                ok: false,
+                reason: "editor unavailable",
+                durationMs: 1,
+            }),
+        };
+        const dispatchBoundary = {
+            claim: jest.fn().mockResolvedValue({ disposition: "claimed", intent: INTENT }),
+            releaseBeforeSend: jest.fn().mockResolvedValue(null),
+        };
+        const repository = {
+            findByDocumentId: jest.fn().mockResolvedValue({
+                id: 42,
+                documentId: "doc-1",
+                documentKind: EFORMSIGN_DOCUMENT_KIND.CONTRACT,
+                clientId: 7,
+                employeeScheduleId: null,
+                templateId: "template-1",
+                statusType: "070",
+                expired: false,
+                updatedDate: new Date("2026-10-01T00:00:00.000Z"),
+            }),
+        };
+        const assignmentGuard = { assertAssignedClient: jest.fn().mockResolvedValue({ scheduleId: 1 }) };
+        const progressService = { emit: jest.fn() };
+        const usecase = new FinalizeDocumentHeadlessUsecase(
+            eformsignService as never,
+            headlessService as never,
+            createCredentialBoundary() as never,
+            progressService as never,
+            undefined,
+            undefined,
+            repository as never,
+            assignmentGuard as never,
+            dispatchBoundary as never,
+        );
+        return { usecase, eformsignService, headlessService, dispatchBoundary, progressService };
+    }
+
+    function run(
+        usecase: FinalizeDocumentHeadlessUsecase,
+        options: { requireProviderStep?: boolean } = { requireProviderStep: true },
+    ) {
+        return usecase.execute({ documentId: "doc-1", branchId: "branch-1", ...options }, TEST_PRINCIPAL);
+    }
+
+    async function expectRefusal(context: ReturnType<typeof build>) {
+        await expect(run(context.usecase)).resolves.toMatchObject({
+            ok: false,
+            reason: "not_provider_step",
+            fallbackHint: "iframe",
+            code: "DOCUMENT_FINALIZE_FAILED",
+            outcome: "NOT_APPLIED",
+        });
+        expect(context.eformsignService.generateStaffCompletionOptions).not.toHaveBeenCalled();
+        expect(context.headlessService.dispatchFinalize).not.toHaveBeenCalled();
+        expect(context.dispatchBoundary.releaseBeforeSend).toHaveBeenCalledTimes(1);
+        expect(context.dispatchBoundary.releaseBeforeSend).toHaveBeenCalledWith(INTENT, "not_provider_step");
+        expect(context.progressService.emit).not.toHaveBeenCalled();
+    }
+
+    it("refuses a live customer signature and logs only the document id and status", async () => {
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        const context = build(jest.fn().mockResolvedValue(CUSTOMER_STEP));
+
+        await expectRefusal(context);
+
+        const messages = warn.mock.calls.map(([message]) => String(message));
+        expect(messages.filter((message) => message.includes("doc-1") && message.includes("060"))).toHaveLength(1);
+        expect(messages).not.toContainEqual(expect.stringContaining("이용자"));
+    });
+
+    it.each([
+        ["a named provider confirmation at 060", { statusCode: "060", stepType: "05", stepIndex: "3", stepName: "제공기관 확인" }],
+        ["an unnamed review at 070", { statusCode: "070", stepType: "06", stepIndex: "3" }],
+    ])("dispatches for %s", async (_label, state) => {
+        const { usecase, headlessService } = build(jest.fn().mockResolvedValue(state));
+
+        await run(usecase);
+
+        expect(headlessService.dispatchFinalize).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ["a customer signature with step type 06", { ...CUSTOMER_STEP, stepType: "06" }],
+        ["a signature with no step name", { statusCode: "060", stepType: "05", stepIndex: "3" }],
+        ["an in-between review status", { statusCode: "072", stepType: "06", stepIndex: "3", stepName: "제공기관 검토" }],
+    ])("refuses %s", async (_label, state) => {
+        await expectRefusal(build(jest.fn().mockResolvedValue(state)));
+    });
+
+    it("refuses when the workflow read fails and logs that the status is unreadable", async () => {
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        const context = build(jest.fn().mockRejectedValue(new Error("workflow read failed")));
+
+        await expectRefusal(context);
+
+        const messages = warn.mock.calls.map(([message]) => String(message));
+        expect(messages.filter((message) => message.includes("doc-1") && message.includes("unreadable"))).toHaveLength(1);
+    });
+
+    it("refuses when the workflow reader is unavailable", async () => {
+        await expectRefusal(build());
+    });
+
+    it.each([
+        ["omitted", {}],
+        ["false", { requireProviderStep: false }],
+    ])("dispatches for a customer signature when requireProviderStep is %s", async (_label, options) => {
+        const { usecase, headlessService } = build(jest.fn().mockResolvedValue(CUSTOMER_STEP));
+
+        await run(usecase, options);
+
+        expect(headlessService.dispatchFinalize).toHaveBeenCalledTimes(1);
+    });
 });

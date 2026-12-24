@@ -172,10 +172,11 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
     });
 
-    it("logs an expiry summary once when the batch contains only an expired contract", async () => {
+    it("logs one expiry summary for a batch of two expired contracts", async () => {
         const logSpy = jest.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
         repository.findReviewStageContracts.mockResolvedValue([
-            contract({ documentId: "expired-doc", expired: true }),
+            contract({ documentId: "expired-doc-1", expired: true }),
+            contract({ documentId: "expired-doc-2", expired: true }),
         ]);
 
         await service.autoFinalizeDueContracts();
@@ -185,8 +186,17 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
         expect(logSpy).toHaveBeenCalledTimes(1);
         expect(logSpy).toHaveBeenCalledWith(
-            expect.stringContaining("1 contract(s) skipped: signing deadline expired on eformsign"),
+            expect.stringContaining("2 contract(s) skipped: signing deadline expired on eformsign"),
         );
+    });
+
+    it("does not log an expiry summary when no contract was skipped for expiry", async () => {
+        const logSpy = jest.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
+        repository.findReviewStageContracts.mockResolvedValue([contract({ documentId: "live-doc" })]);
+
+        await service.autoFinalizeDueContracts();
+
+        expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining("skipped: signing deadline expired"));
     });
 
     it("keeps processing the rest of the batch when queue production fails", async () => {
