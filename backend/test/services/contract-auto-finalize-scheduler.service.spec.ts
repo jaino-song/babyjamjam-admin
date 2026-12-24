@@ -20,6 +20,7 @@ function contract(overrides: Partial<ReviewStageContract> = {}): ReviewStageCont
         customerName: "송가연",
         // Yesterday in KST: due at every midnight run regardless of when the test runs.
         contractEndDate: isoDateInKorea(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+        expired: false,
         autoFinalizeAttempts: 0,
         autoFinalizeLastAttemptAt: null,
         autoFinalizeLastError: null,
@@ -153,6 +154,39 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         await service.autoFinalizeDueContracts();
 
         expect(documentJobService.enqueueFinalizeDocument).not.toHaveBeenCalled();
+    });
+
+    it("enqueues only the live contract in a due batch that also contains an expired contract", async () => {
+        repository.findReviewStageContracts.mockResolvedValue([
+            contract({ documentId: "expired-doc", expired: true }),
+            contract({ documentId: "live-doc" }),
+        ]);
+
+        await service.autoFinalizeDueContracts();
+
+        expect(documentJobService.enqueueFinalizeDocument).toHaveBeenCalledTimes(1);
+        expect(documentJobService.enqueueFinalizeDocument).toHaveBeenCalledWith(
+            expect.objectContaining({ documentId: "live-doc" }),
+        );
+        expect(repository.recordAutoFinalizeFailure).not.toHaveBeenCalled();
+        expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
+    });
+
+    it("logs an expiry summary once when the batch contains only an expired contract", async () => {
+        const logSpy = jest.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
+        repository.findReviewStageContracts.mockResolvedValue([
+            contract({ documentId: "expired-doc", expired: true }),
+        ]);
+
+        await service.autoFinalizeDueContracts();
+
+        expect(documentJobService.enqueueFinalizeDocument).not.toHaveBeenCalled();
+        expect(repository.recordAutoFinalizeFailure).not.toHaveBeenCalled();
+        expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
+        expect(logSpy).toHaveBeenCalledTimes(1);
+        expect(logSpy).toHaveBeenCalledWith(
+            expect.stringContaining("1 contract(s) skipped: signing deadline expired on eformsign"),
+        );
     });
 
     it("keeps processing the rest of the batch when queue production fails", async () => {

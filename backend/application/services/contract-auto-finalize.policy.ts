@@ -20,7 +20,7 @@ export type AutoFinalizeVerdict =
     | { eligible: true }
     | {
         eligible: false;
-        reason: "no-end-date" | "end-date-not-passed" | "before-activation" | "attempts-exhausted";
+        reason: "expired" | "no-end-date" | "end-date-not-passed" | "before-activation" | "attempts-exhausted";
     };
 
 /**
@@ -29,9 +29,12 @@ export type AutoFinalizeVerdict =
  * activation date fences out the pre-launch backlog permanently.
  */
 export function evaluateAutoFinalize(
-    contract: Pick<ReviewStageContract, "contractEndDate" | "autoFinalizeAttempts">,
+    contract: Pick<ReviewStageContract, "contractEndDate" | "autoFinalizeAttempts" | "expired">,
     context: { sinceDate: string; todayKst: string; graceDays?: number; maxAttempts?: number },
 ): AutoFinalizeVerdict {
+    if (contract.expired) {
+        return { eligible: false, reason: "expired" };
+    }
     const maxAttempts = context.maxAttempts ?? CONTRACT_AUTO_FINALIZE_MAX_ATTEMPTS;
     if (contract.autoFinalizeAttempts >= maxAttempts) {
         return { eligible: false, reason: "attempts-exhausted" };

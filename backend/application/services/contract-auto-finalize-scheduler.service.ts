@@ -34,12 +34,13 @@ const MAX_RUN_MS = 30 * 60 * 1000;
 const DB_COOLDOWN_MS = 5 * 60 * 1000;
 
 /**
- * Daily producer for maternity contracts stuck at the provider-review stage
- * (070): at 17:00 KST on the contract's stored end date, enqueue the worker's
+ * Daily producer for maternity contracts waiting at the provider review request
+ * (070) or provider confirm step (060): at 17:00 KST on the contract's stored end date, enqueue the worker's
  * "검토 완료 확인" job with that end date prefilled. Missed runs catch up on a
  * later day. The existing document attempt counter remains the terminal
  * provider-failure budget; queue
  * retries and queue infrastructure failures do not consume it.
+ * Contracts flagged expired are left for manual handling.
  */
 @Injectable()
 export class ContractAutoFinalizeSchedulerService {
@@ -136,6 +137,7 @@ export class ContractAutoFinalizeSchedulerService {
         ] as const)));
 
         const due: ReviewStageContract[] = [];
+        let expiredCount = 0;
         for (const contract of contracts) {
             const config = contract.branchId ? configs.get(contract.branchId) : undefined;
             if (config?.enabled === false) {
@@ -150,11 +152,18 @@ export class ContractAutoFinalizeSchedulerService {
             });
             if (verdict.eligible) {
                 due.push(contract);
+            } else if (verdict.reason === "expired") {
+                expiredCount += 1;
             } else if (verdict.reason === "no-end-date") {
                 this.logger.warn(
                     `[Contract Auto Finalize] ${contract.documentId} has no recoverable contract end date; leaving for manual handling`,
                 );
             }
+        }
+        if (expiredCount > 0) {
+            this.logger.log(
+                `[Contract Auto Finalize] ${expiredCount} contract(s) skipped: signing deadline expired on eformsign; left for manual handling`,
+            );
         }
         if (due.length === 0) return;
 
