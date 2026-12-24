@@ -820,6 +820,45 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
         await expectOrdinarySent(original);
     });
 
+    it.each([false, true])("toggle %s sends a signed 070 receipt after the review deadline", async enabled => {
+        const f = await fixture();
+        const document = await makeContract(f.client.id);
+        await syncGeneration(document, "signed", true);
+        await db.raw.eformsign_doc.update({ where: { id: document.id }, data: { expired: true } });
+        await f.retry.update(branchId, f.rule.id, enabled);
+
+        const original = await firstAttempt(f);
+
+        await expectOrdinarySent(original);
+    });
+
+    it.each([false, true])("toggle %s controls recovery after an unsigned 060 signing deadline", async enabled => {
+        const f = await fixture();
+        const document = await makeContract(f.client.id);
+        await syncGeneration(document, "unsigned", false);
+        await db.raw.eformsign_doc.update({ where: { id: document.id }, data: { expired: true } });
+        await f.retry.update(branchId, f.rule.id, enabled);
+
+        const original = await firstAttempt(f);
+        expect(original).toMatchObject({
+            status: "canceled", cancelReason: skip("contract_not_signed"),
+            recoveryState: enabled ? "eligible" : "ineligible_terminal",
+            ...(enabled ? { recoveryReason: "live_unsigned_contract" } : {}),
+        });
+        await outcomes(original, noDelivery);
+
+        advance(originalDue, 2);
+        const signedAt = new Date();
+        await syncGeneration(document, "signed", true);
+        await expect(db.raw.eformsign_doc.findUniqueOrThrow({ where: { id: document.id } }))
+            .resolves.toMatchObject({ statusType: "070", expired: true });
+        await f.trigger.wakeReceiptRecoveryForDocument(branchId, document.documentId);
+        await f.trigger.dispatchDueJobs();
+
+        const child = await outcomes(original, enabled ? { children: 1, accepted: 1, calls: 1 } : noDelivery);
+        if (enabled) expect(child).toMatchObject({ status: "sent", scheduledFor: signedAt });
+    });
+
     async function expectOrdinarySent(original: message_trigger_job) {
         expect(original).toMatchObject({ ...noRecovery, status: "sent", attempts: 0, cancelReason: null });
         expect(await db.raw.message_trigger_job.count({ where: { originalJobId: original.id } })).toBe(0);
@@ -912,7 +951,10 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
         await outcomes(original!, { children: 1, accepted: 1, calls: 1 });
     });
 
-    it.each(paired(["foreign selection", "foreign mirror branch", "different mirror id", "terminal stale review", "expired", "void", "purge"] as const))(
+    it.each(paired([
+        "foreign selection", "foreign mirror branch", "different mirror id", "terminal stale review",
+        "terminal 080", "terminal 080 with stale detail", "void", "purge",
+    ] as const))(
         "toggle %s protects the current contract with %s even with an older signed contract", async (enabled, scenario) => {
             const terminalWithNoBirthday = scenario === "terminal stale review";
             const f = await fixture(terminalWithNoBirthday ? null : undefined);
@@ -936,8 +978,13 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
                     statusType: "090", detailPayload: mirrorDetail({ documentId: current.documentId, statusType: "090",
                         updatedDate: beforeDue, stepType: "06", stepName: "제공기관 확인" }) as unknown as Prisma.InputJsonObject,
                 } });
-            } else if (scenario === "expired") {
-                await db.raw.eformsign_doc.update({ where: { id: current.id }, data: { expired: true } });
+            } else if (scenario === "terminal 080") {
+                await db.raw.eformsign_doc.update({ where: { id: current.id }, data: {
+                    expired: true, statusType: "080", detailPayload: mirrorDetail({ documentId: current.documentId, statusType: "080",
+                        updatedDate: beforeDue, stepType: "06", stepName: "제공기관 확인" }) as unknown as Prisma.InputJsonObject,
+                } });
+            } else if (scenario === "terminal 080 with stale detail") {
+                await db.raw.eformsign_doc.update({ where: { id: current.id }, data: { expired: true, statusType: "080" } });
             } else {
                 refusal = scenario === "void" ? "contract_voided" : "no_contract_document";
                 await db.raw.eformsign_doc.update({ where: { id: current.id },
