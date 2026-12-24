@@ -1123,6 +1123,35 @@ describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
         },
     );
 
+    it.each([
+        { before: "05", after: "5" },
+        { before: "5", after: "05" },
+    ])(
+        "requires a manual check when nightly step type $before is read as $after at 064",
+        async ({ before, after }) => {
+            const { result, dispatchBoundary } = await runAfterSend(
+                { ...PROVIDER_CONFIRM, stepType: before },
+                [{ ...PROVIDER_OPENED, stepType: after }],
+            );
+
+            expect(result).toMatchObject({
+                ok: false,
+                fallbackHint: "manual_check",
+                code: "DOCUMENT_FINALIZE_UNCONFIRMED",
+            });
+            expect(dispatchBoundary.markAccepted).not.toHaveBeenCalled();
+            expect(dispatchBoundary.markUncertain).toHaveBeenCalledWith(INTENT, expect.any(String), "doc-1");
+        },
+    );
+
+    it("detects a nightly step type change to 6 without a leading zero", async () => {
+        const { result } = await runAfterSend(PROVIDER_CONFIRM, [
+            { ...PROVIDER_CONFIRM, statusCode: "070", stepType: "6" },
+        ]);
+
+        expect(result).toMatchObject({ ok: true, completed: false });
+    });
+
     it("completes the nightly provider review at 072", async () => {
         const { result } = await runAfterSend(PROVIDER_REVIEW, [{ ...PROVIDER_REVIEW, statusCode: "072" }]);
 
@@ -1137,6 +1166,14 @@ describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
 
     it("preserves status-only advancement at 064 when requireProviderStep is omitted", async () => {
         const { result } = await runAfterSend(PROVIDER_CONFIRM, [PROVIDER_OPENED], {});
+
+        expect(result).toMatchObject({ ok: true, completed: false });
+    });
+
+    it("preserves the existing raw step type comparison for runs that are not nightly", async () => {
+        const { result } = await runAfterSend(PROVIDER_CONFIRM, [
+            { ...PROVIDER_CONFIRM, stepType: "5" },
+        ], {});
 
         expect(result).toMatchObject({ ok: true, completed: false });
     });
