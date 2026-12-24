@@ -19,6 +19,7 @@ import {
 } from "domain/repositories/eformsign-doc.repository.interface";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
 import type { EformsignDocEntity } from "domain/entities/eformsign-doc.entity";
+import type { EformsignDispatchIntentEntity } from "domain/entities/eformsign-dispatch-intent.entity";
 import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
 import {
     EformsignCredentialBoundary,
@@ -252,7 +253,7 @@ export class FinalizeDocumentHeadlessUsecase {
     ): Promise<FinalizeHeadlessResult> {
         const start = Date.now();
         let latestProgressStep: EformsignHeadlessProgressStep | undefined;
-        let dispatchIntent: Awaited<ReturnType<EformsignDispatchBoundaryService["claim"]>>["intent"] | undefined;
+        let dispatchIntent: EformsignDispatchIntentEntity | undefined;
         let sendWasAttempted = false;
         try {
             const target = await this.assertOwnedTarget(params);
@@ -318,30 +319,14 @@ export class FinalizeDocumentHeadlessUsecase {
             // A contract can contain consecutive provider-owned steps
             // (제공기관 확인 -> 제공기관 검토). Each HTTP request handles one
             // step so even a slow valid step remains below the 170s proxy limit.
-            const initialWorkflowState = await this.readInitialWorkflowState(
+            let workflowStateBeforeDispatch = await this.readInitialWorkflowState(
                 params.documentId,
                 accessToken,
             );
-            if (params.requireProviderStep === true && !isLiveProviderStep(initialWorkflowState)) {
-                if (dispatchIntent) {
-                    await this.dispatchBoundary?.releaseBeforeSend(
-                        dispatchIntent,
-                        "not_provider_step",
-                    ).catch(() => undefined);
-                }
-                const statusCode = initialWorkflowState?.statusCode ?? "";
-                const liveStatus = /^[0-9]{3}$/.test(statusCode) ? statusCode : "unreadable";
-                this.logger.warn(
-                    `Nightly contract finalize refused for ${params.documentId} (eformsign status: ${liveStatus}).`,
+            if (params.requireProviderStep === true && !isLiveProviderStep(workflowStateBeforeDispatch)) {
+                return this.refuseNonProviderStep(
+                    params.documentId, workflowStateBeforeDispatch, dispatchIntent, start,
                 );
-                return {
-                    ok: false,
-                    reason: "not_provider_step",
-                    fallbackHint: "iframe",
-                    dispatchIntentId: dispatchIntent?.id,
-                    durationMs: Date.now() - start,
-                    ...finalizeProblemFields("not_provider_step"),
-                };
             }
             const documentOption = (await this.eformsignService.generateStaffCompletionOptions(
                 params.documentId,
@@ -350,6 +335,15 @@ export class FinalizeDocumentHeadlessUsecase {
                 params.prefillEndDate,
                 params.prefillAmounts,
             )) as Record<string, unknown>;
+
+            if (params.requireProviderStep === true) {
+                workflowStateBeforeDispatch = await this.readInitialWorkflowState(params.documentId, accessToken);
+                if (!isLiveProviderStep(workflowStateBeforeDispatch)) {
+                    return this.refuseNonProviderStep(
+                        params.documentId, workflowStateBeforeDispatch, dispatchIntent, start,
+                    );
+                }
+            }
 
             if (lease && !lease.isHeld()) {
                 if (dispatchIntent) {
@@ -428,7 +422,7 @@ export class FinalizeDocumentHeadlessUsecase {
             const settled = await this.waitForVendorOutcome(
                 params.documentId,
                 accessToken,
-                initialWorkflowState,
+                workflowStateBeforeDispatch,
             );
             if (settled === "completed") {
                 if (!result.ok) {
@@ -531,6 +525,33 @@ export class FinalizeDocumentHeadlessUsecase {
                 ...finalizeProblemFields(reason),
             };
         }
+    }
+
+    private async refuseNonProviderStep(
+        documentId: string,
+        workflowState: EformsignDocumentWorkflowState | null,
+        dispatchIntent: EformsignDispatchIntentEntity | undefined,
+        start: number,
+    ): Promise<FinalizeHeadlessFailure> {
+        if (dispatchIntent) {
+            await this.dispatchBoundary?.releaseBeforeSend(
+                dispatchIntent,
+                "not_provider_step",
+            ).catch(() => undefined);
+        }
+        const statusCode = workflowState?.statusCode ?? "";
+        const liveStatus = /^[0-9]{3}$/.test(statusCode) ? statusCode : "unreadable";
+        this.logger.warn(
+            `Nightly contract finalize refused for ${documentId} (eformsign status: ${liveStatus}).`,
+        );
+        return {
+            ok: false,
+            reason: "not_provider_step",
+            fallbackHint: "iframe",
+            dispatchIntentId: dispatchIntent?.id,
+            durationMs: Date.now() - start,
+            ...finalizeProblemFields("not_provider_step"),
+        };
     }
 
     /**
