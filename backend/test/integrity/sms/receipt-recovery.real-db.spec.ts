@@ -951,7 +951,10 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
         await outcomes(original!, { children: 1, accepted: 1, calls: 1 });
     });
 
-    it.each(paired(["foreign selection", "foreign mirror branch", "different mirror id", "terminal stale review", "terminal 080", "void", "purge"] as const))(
+    it.each(paired([
+        "foreign selection", "foreign mirror branch", "different mirror id", "terminal stale review",
+        "terminal 080", "terminal 080 with stale detail", "void", "purge",
+    ] as const))(
         "toggle %s protects the current contract with %s even with an older signed contract", async (enabled, scenario) => {
             const terminalWithNoBirthday = scenario === "terminal stale review";
             const f = await fixture(terminalWithNoBirthday ? null : undefined);
@@ -980,6 +983,8 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
                     expired: true, statusType: "080", detailPayload: mirrorDetail({ documentId: current.documentId, statusType: "080",
                         updatedDate: beforeDue, stepType: "06", stepName: "제공기관 확인" }) as unknown as Prisma.InputJsonObject,
                 } });
+            } else if (scenario === "terminal 080 with stale detail") {
+                await db.raw.eformsign_doc.update({ where: { id: current.id }, data: { expired: true, statusType: "080" } });
             } else {
                 refusal = scenario === "void" ? "contract_voided" : "no_contract_document";
                 await db.raw.eformsign_doc.update({ where: { id: current.id },

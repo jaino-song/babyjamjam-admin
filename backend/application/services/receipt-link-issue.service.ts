@@ -262,7 +262,9 @@ export class ReceiptLinkIssueService {
             || !matchesReceiptBranch(doc.branchId, branchId)) return invalidContract();
         if (doc.voidedAt) return invalidContract("contract_voided");
         if (doc.permanentPurgeRequestedAt) return invalidContract("no_contract_document");
-        // The expired flag tracks the current workflow step deadline. Receipt eligibility follows status and signature.
+        // Ignore the step deadline (expired) and refuse ended rows even when mirror detail is stale.
+        const statusType = normalizeEformsignStatusCode(doc.statusType);
+        if (TERMINAL_STATUS_CODES.has(statusType) && !EFORMSIGN_COMPLETED_STATUS_CODES.has(statusType)) return invalidContract();
 
         const state = transaction
             ? await this.mirrorRepository.findState(doc.documentId)
