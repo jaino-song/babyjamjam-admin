@@ -52,7 +52,7 @@ export function ServiceRecordStepHeader({
     >
       <h1
         data-component={`${dataComponent}_title`}
-        className="m-0 text-lg font-bold tracking-tight"
+        className="m-0 [overflow-wrap:anywhere] text-lg font-bold tracking-tight"
       >
         {title}
       </h1>
@@ -66,7 +66,7 @@ export function ServiceRecordStepHeader({
           </div>
           <div
             data-component={`${dataComponent}_meta-row_crumbs`}
-            className="ml-auto flex items-center gap-1.5 text-white/80 [&_b]:text-white"
+            className="ml-auto flex min-w-0 items-center gap-1.5 [overflow-wrap:anywhere] text-white/80 [&_b]:text-white"
           >
             {crumbs}
           </div>

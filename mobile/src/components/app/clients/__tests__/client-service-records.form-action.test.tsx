@@ -200,8 +200,12 @@ it("opens with the default record id when no picker case was selected", async ()
 
 it("uses the new overview's record id after the real picker selects case B", async () => {
     expect(CASE_A).not.toBe(CASE_B);
+    const namedOverviewB = { ...overviewB, record: { ...overviewB.record, header: {
+        momName: null, momBirth: null, babyName: "이애기", babyBirth: null,
+        deliveryType: null, babyWeight: null, createdAt: startDate, updatedAt: startDate,
+    } } };
     mockUseClientServiceRecords.mockImplementation((_clientId, options) =>
-        options?.caseId === CASE_B ? overviewB : overviewA,
+        options?.caseId === CASE_B ? namedOverviewB : overviewA,
     );
     render(tab(overviewA));
     fireEvent.click(viewButton());
@@ -215,6 +219,7 @@ it("uses the new overview's record id after the real picker selects case B", asy
     expect(editLink().getAttribute("href")).toMatch(new RegExp(`\\?caseId=${CASE_B}$`));
     fireEvent.click(viewButton());
 
+    expect(screen.getByRole("dialog", { name: "둘째(이애기) 제공기록지 양식" })).toBeInTheDocument();
     expect(await screen.findByRole("img", { name: "제공기록지 1쪽" })).toBeInTheDocument();
     expect(fetchPages).toHaveBeenCalledTimes(2);
     expect(fetchPages).toHaveBeenLastCalledWith(client.id, CASE_B, expect.any(AbortSignal));

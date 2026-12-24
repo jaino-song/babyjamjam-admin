@@ -285,6 +285,7 @@ export class AdminServiceRecordService {
             readClientRecordCompletionLatch(this.prisma, scope),
         ]);
         const activeBabies = babies.filter(({ active }) => active);
+        const babyCount = client.fetalConfirmation === "CONFIRMED" ? activeBabies.length : null;
         const canUseCurrentSchedule = Boolean(currentSchedule) && !completionLatch && client.serviceStatus !== "terminated";
         const isWritable = (record: Pick<typeof caseRows[number], "status" | "completedAt" | "finalizedAt">) =>
             !record.completedAt && !record.finalizedAt && !IMMUTABLE_FINALIZATION_STATUSES.has(record.status)
@@ -295,6 +296,7 @@ export class AdminServiceRecordService {
             ? await readBackfilledScalarHousehold(this.prisma, scope) : null;
         const cases: AdminServiceRecordCaseSummary[] = caseRows.map((record) => {
             const rank = activeBabies.findIndex(({ id }) => id === record.babyId) + 1;
+            const babyName = babyCount !== null && babyCount > 1 && rank > 0 ? record.babyName?.trim() : null;
             const owners = activeOwners.filter(({ babyId }) => babyId === record.babyId);
             const assignees = owners.map(({ employee }) => ({ id: employee.id, name: employee.name }));
             const currentOwners = owners.filter(({ scheduleId }) => scheduleId === currentSchedule?.id);
@@ -308,7 +310,8 @@ export class AdminServiceRecordService {
                 : [];
             return {
                 caseId: record.id, babyId: record.babyId, rank: rank || null,
-                babyCount: client.fetalConfirmation === "CONFIRMED" ? activeBabies.length : null,
+                babyCount,
+                ...(babyName ? { babyName } : {}),
                 legacyName: record.babyId === null ? record.babyName : null,
                 retired: record.babyId !== null && rank === 0,
                 status: record.status,

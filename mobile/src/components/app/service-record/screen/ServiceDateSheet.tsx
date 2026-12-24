@@ -64,6 +64,7 @@ export function classifyServiceDate(iso: string, { context, day, calendar, calen
 
 export interface ServiceDateSheetProps extends DateRules {
     "data-component": string;
+    babyLabel?: string | null;
     value: string;
     editing: boolean;
     onClose: () => void;
@@ -72,7 +73,7 @@ export interface ServiceDateSheetProps extends DateRules {
 }
 
 /** Mounted only while open, so cancelling discards the pending selection. */
-export function ServiceDateSheet({ "data-component": root, context, day, calendar, calendarReady, value, editing, onClose, onSelect, onOrderBlocked }: ServiceDateSheetProps) {
+export function ServiceDateSheet({ "data-component": root, babyLabel, context, day, calendar, calendarReady, value, editing, onClose, onSelect, onOrderBlocked }: ServiceDateSheetProps) {
     const { open, close, exitWatcher } = useSheetExit();
     const first = offsetServiceDate(context.startDate, -7);
     const endBound = offsetServiceDate(context.endDate, 7);
@@ -105,7 +106,9 @@ export function ServiceDateSheet({ "data-component": root, context, day, calenda
                 {exitWatcher}
                 <div aria-hidden="true" data-slot="date-sheet-handle" className="mx-auto mt-3 h-1 w-9 shrink-0 rounded-full bg-v3-border" />
                 <SheetHeader data-component={child("header")} className="gap-0.5 px-[22px] pb-2 pt-3 pr-16">
-                    <SheetTitle className="text-2xl font-bold text-v3-dark">{day}회차 서비스 제공일</SheetTitle>
+                    <SheetTitle className="[overflow-wrap:anywhere] text-2xl font-bold text-v3-dark">
+                        {babyLabel ? `${babyLabel} ` : ""}{day}회차 서비스 제공일
+                    </SheetTitle>
                     <SheetDescription className="text-sm font-semibold text-v3-text-muted">{editing && current ? `현재 ${formatServiceDate(current)}` : "날짜를 골라 주세요."}</SheetDescription>
                     <Button data-component={child("header_close")} type="button" variant="ghost" size="icon" aria-label="닫기" className="text-base absolute right-2 top-3 h-11 w-11 rounded-2xl text-v3-text-muted after:content-none" onClick={() => close(onClose)}><X size={20} /></Button>
                 </SheetHeader>

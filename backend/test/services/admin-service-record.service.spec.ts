@@ -225,6 +225,73 @@ describe("AdminServiceRecordService", () => {
         });
     });
 
+    describe("case summary baby names", () => {
+        const first = { ...persistedCase, babyId: "baby-first", babyName: " 이아기 ", _count: { days: 0 } };
+        const second = { ...first, id: "33333333-3333-4333-8333-333333333333", babyId: "baby-second", babyName: "이애기" };
+        const retired = { ...first, id: "retired-case", babyId: "baby-retired", babyName: "보관 이름" };
+        const legacy = { ...first, id: "legacy-case", babyId: null, babyName: "기존 이름" };
+        const caseRows = [second, retired, first, legacy];
+
+        function setup(fetalConfirmation: string, activeCount = 2) {
+            const prisma = createPrisma();
+            prisma.client.findFirst.mockResolvedValue({ id: 100, fetalConfirmation });
+            prisma.client_baby.findMany.mockResolvedValue([
+                { id: retired.babyId, ordinal: 1, active: false },
+                { id: first.babyId, ordinal: 2, active: true },
+                { id: second.babyId, ordinal: 4, active: activeCount === 2 },
+            ]);
+            const service = new AdminServiceRecordService(
+                prisma as never, createLinkService() as never, createTriggerService() as never, createHolidayCalendarStub(),
+            );
+            return { service, prisma };
+        }
+
+        it("lists each active child's own persisted name by active rank in an ambiguous overview", async () => {
+            const { service, prisma } = setup("CONFIRMED");
+            prisma.service_record_case.findMany.mockResolvedValueOnce([second, first]).mockResolvedValueOnce(caseRows);
+            const overview = await service.getClientOverview(branchId, 100);
+
+            expect(overview.record).toBeNull();
+            expect(overview.assignments).toEqual([]);
+            expect(overview.cases).toMatchObject([
+                { caseId: first.id, babyId: first.babyId, rank: 1, babyCount: 2, babyName: "이아기" },
+                { caseId: second.id, babyId: second.babyId, rank: 2, babyCount: 2, babyName: "이애기" },
+                { caseId: retired.id, rank: null, retired: true },
+                { caseId: legacy.id, rank: null, legacyName: "기존 이름" },
+            ]);
+            expect(overview.cases?.[2]).not.toHaveProperty("babyName");
+            expect(overview.cases?.[3]).not.toHaveProperty("babyName");
+            expect(prisma.service_record_case.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+                where: { branchId, clientId: 100, client: { branchId, deletedAt: null } },
+            }));
+        });
+
+        it("keeps the editor's selected record and the summary names bound to their case IDs", async () => {
+            const { service, prisma } = setup("CONFIRMED");
+            prisma.service_record_case.findMany.mockResolvedValueOnce([second]).mockResolvedValueOnce(caseRows);
+            prisma.service_record_case.findFirst.mockResolvedValue(second);
+
+            const editor = await service.getClientEditor(branchId, 100, second.id);
+
+            expect(editor.record).toMatchObject({ id: second.id, header: { babyName: "이애기" } });
+            expect(editor.cases?.find(({ caseId }) => caseId === first.id)).toHaveProperty("babyName", "이아기");
+            expect(editor.cases?.find(({ caseId }) => caseId === second.id)).toHaveProperty("babyName", "이애기");
+        });
+
+        it.each([
+            ["UNCONFIRMED", 2, null], ["CONFIRMED", 1, 1],
+        ])("omits the summary name for %s with %s active babies", async (confirmation, activeCount, babyCount) => {
+            const { service, prisma } = setup(confirmation, activeCount);
+            prisma.service_record_case.findMany.mockResolvedValue([first]);
+            prisma.service_record_case.findFirst.mockResolvedValue(first);
+
+            const { cases } = await service.getClientOverview(branchId, 100);
+
+            expect(cases).toMatchObject([{ caseId: first.id, rank: 1, babyCount }]);
+            expect(cases?.[0]).not.toHaveProperty("babyName");
+        });
+    });
+
     describe("planned end date in the overview", () => {
         const plannedVector = (...dates: string[]) => dates.map((serviceDate, index) => ({
             sessionIndex: index + 1, serviceDate, originalDate: serviceDate,
