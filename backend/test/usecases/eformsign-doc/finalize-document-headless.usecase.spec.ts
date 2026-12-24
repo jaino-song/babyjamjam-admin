@@ -824,14 +824,17 @@ describe("FinalizeDocumentHeadlessUsecase revoke-requested documents", () => {
 });
 
 describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
+    const PROVIDER_REVIEW = { statusCode: "070", stepType: "06", stepIndex: "4", stepName: "검토자 1" };
+    const PROVIDER_CONFIRM = { statusCode: "060", stepType: "05", stepIndex: "3", stepName: "제공기관 확인" };
     const CUSTOMER_STEP = { statusCode: "060", stepType: "05", stepIndex: "2", stepName: "이용자" };
     const INTENT = { id: "intent-1", branchId: "branch-1" };
 
     afterEach(() => {
+        jest.useRealTimers();
         jest.restoreAllMocks();
     });
 
-    function build(fetchDocumentWorkflowState?: jest.Mock) {
+    function build(fetchDocumentWorkflowState?: jest.Mock, isLeaseHeld?: () => boolean) {
         const eformsignService = {
             generateStaffCompletionOptions: jest.fn().mockResolvedValue({ mode: { type: "02" } }),
             ...(fetchDocumentWorkflowState ? { fetchDocumentWorkflowState } : {}),
@@ -846,6 +849,8 @@ describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
         const dispatchBoundary = {
             claim: jest.fn().mockResolvedValue({ disposition: "claimed", intent: INTENT }),
             releaseBeforeSend: jest.fn().mockResolvedValue(null),
+            markAccepted: jest.fn().mockResolvedValue(null),
+            markUncertain: jest.fn().mockResolvedValue(null),
         };
         const repository = {
             findByDocumentId: jest.fn().mockResolvedValue({
@@ -862,12 +867,18 @@ describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
         };
         const assignmentGuard = { assertAssignedClient: jest.fn().mockResolvedValue({ scheduleId: 1 }) };
         const progressService = { emit: jest.fn() };
+        const operationLock = isLeaseHeld ? {
+            runExclusive: jest.fn(async (
+                _key: unknown,
+                work: (lease: { isHeld: () => boolean }) => unknown,
+            ) => work({ isHeld: isLeaseHeld })),
+        } : undefined;
         const usecase = new FinalizeDocumentHeadlessUsecase(
             eformsignService as never,
             headlessService as never,
             createCredentialBoundary() as never,
             progressService as never,
-            undefined,
+            operationLock as never,
             undefined,
             repository as never,
             assignmentGuard as never,
@@ -940,6 +951,116 @@ describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
 
     it("refuses when the workflow reader is unavailable", async () => {
         await expectRefusal(build());
+    });
+
+    it("refuses a named provider confirmation without a status code on the first read", async () => {
+        await expectRefusal(build(jest.fn().mockResolvedValue({
+            stepType: "05",
+            stepIndex: "3",
+            stepName: "제공기관 확인",
+        })));
+    });
+
+    it.each([
+        { scenario: "shows the customer signature", read: async () => CUSTOMER_STEP, status: "060" },
+        {
+            scenario: "fails",
+            read: async () => { throw new Error("workflow read failed"); },
+            status: "unreadable",
+        },
+        { scenario: "returns no workflow fields", read: async () => ({}), status: "unreadable" },
+    ])("refuses before dispatch when the second live read $scenario", async ({ read, status }) => {
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        const fetchDocumentWorkflowState = jest.fn()
+            .mockResolvedValueOnce(PROVIDER_REVIEW)
+            .mockImplementationOnce(read);
+        const { usecase, eformsignService, headlessService, dispatchBoundary, progressService } =
+            build(fetchDocumentWorkflowState);
+
+        await expect(run(usecase)).resolves.toMatchObject({
+            ok: false,
+            reason: "not_provider_step",
+            fallbackHint: "iframe",
+            code: "DOCUMENT_FINALIZE_FAILED",
+            outcome: "NOT_APPLIED",
+        });
+        expect(eformsignService.generateStaffCompletionOptions).toHaveBeenCalledTimes(1);
+        expect(headlessService.dispatchFinalize).not.toHaveBeenCalled();
+        expect(dispatchBoundary.releaseBeforeSend).toHaveBeenCalledTimes(1);
+        expect(dispatchBoundary.releaseBeforeSend).toHaveBeenCalledWith(INTENT, "not_provider_step");
+        expect(progressService.emit).not.toHaveBeenCalled();
+        expect(fetchDocumentWorkflowState).toHaveBeenCalledTimes(2);
+        expect(warn.mock.calls.filter(([message]) => String(message).startsWith("Nightly contract finalize refused")))
+            .toEqual([[`Nightly contract finalize refused for doc-1 (eformsign status: ${status}).`]]);
+    });
+
+    it("dispatches for a provider step re-read after building the editor options", async () => {
+        const fetchDocumentWorkflowState = jest.fn()
+            .mockResolvedValueOnce(PROVIDER_REVIEW)
+            .mockResolvedValueOnce(PROVIDER_CONFIRM);
+        const { usecase, eformsignService, headlessService } = build(fetchDocumentWorkflowState);
+
+        await run(usecase);
+
+        expect(headlessService.dispatchFinalize).toHaveBeenCalledTimes(1);
+        const [optionsOrder] = eformsignService.generateStaffCompletionOptions.mock.invocationCallOrder;
+        const secondReadOrder = fetchDocumentWorkflowState.mock.invocationCallOrder[1];
+        const [dispatchOrder] = headlessService.dispatchFinalize.mock.invocationCallOrder;
+        if (optionsOrder === undefined || secondReadOrder === undefined || dispatchOrder === undefined) {
+            throw new Error("Expected the editor options, second live read, and dispatch to be called");
+        }
+        expect(secondReadOrder).toBeGreaterThan(optionsOrder);
+        expect(secondReadOrder).toBeLessThan(dispatchOrder);
+    });
+
+    it("refuses when the operation lease is lost during the second live read", async () => {
+        let held = true;
+        const fetchDocumentWorkflowState = jest.fn()
+            .mockResolvedValueOnce(PROVIDER_REVIEW)
+            .mockImplementationOnce(async () => {
+                await Promise.resolve();
+                held = false;
+                return PROVIDER_CONFIRM;
+            });
+        const { usecase, headlessService } = build(fetchDocumentWorkflowState, () => held);
+
+        await expect(run(usecase)).resolves.toMatchObject({ ok: false, reason: "operation_lock_lost" });
+        expect(fetchDocumentWorkflowState).toHaveBeenCalledTimes(2);
+        expect(headlessService.dispatchFinalize).not.toHaveBeenCalled();
+    });
+
+    it("requires a manual check when the workflow advances only before dispatch", async () => {
+        jest.useFakeTimers();
+        const fetchDocumentWorkflowState = jest.fn()
+            .mockResolvedValueOnce(PROVIDER_CONFIRM)
+            .mockResolvedValue(PROVIDER_REVIEW);
+        const { usecase, headlessService, dispatchBoundary } = build(fetchDocumentWorkflowState);
+        headlessService.dispatchFinalize.mockImplementation(async ({ onProgress }) => {
+            await onProgress("creating");
+            await onProgress("sent");
+            return { ok: true, durationMs: 1 };
+        });
+
+        const result = run(usecase);
+        await jest.runAllTimersAsync();
+
+        await expect(result).resolves.toMatchObject({ ok: false, fallbackHint: "manual_check" });
+        expect(dispatchBoundary.markAccepted).not.toHaveBeenCalled();
+        expect(dispatchBoundary.markUncertain).toHaveBeenCalledWith(INTENT, expect.any(String), "doc-1");
+    });
+
+    it("reads the workflow only once before dispatch when requireProviderStep is omitted", async () => {
+        const fetchDocumentWorkflowState = jest.fn().mockResolvedValue(CUSTOMER_STEP);
+        const { usecase, headlessService } = build(fetchDocumentWorkflowState);
+        let readsAtDispatch: number | undefined;
+        headlessService.dispatchFinalize.mockImplementation(async () => {
+            readsAtDispatch = fetchDocumentWorkflowState.mock.calls.length;
+            return { ok: false, reason: "editor unavailable", durationMs: 1 };
+        });
+
+        await run(usecase, {});
+
+        expect(readsAtDispatch).toBe(1);
     });
 
     it.each([
