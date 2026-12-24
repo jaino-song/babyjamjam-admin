@@ -988,7 +988,9 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
             } else {
                 refusal = scenario === "void" ? "contract_voided" : "no_contract_document";
                 await db.raw.eformsign_doc.update({ where: { id: current.id },
-                    data: scenario === "void" ? { voidedAt: beforeDue } : { permanentPurgeRequestedAt: beforeDue } });
+                    data: scenario === "void"
+                        ? { statusType: "042", voidedAt: beforeDue }
+                        : { statusType: "042", permanentPurgeRequestedAt: beforeDue } });
             }
             await f.retry.update(branchId, f.rule.id, enabled);
             const original = await firstAttempt(f);

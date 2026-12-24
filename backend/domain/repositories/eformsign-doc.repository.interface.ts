@@ -88,7 +88,6 @@ export interface EformsignContractCandidateRow {
     documentId: string;
     branchId: string | null;
     clientId: number | null;
-    expired: boolean;
     documentKind: string | null;
     serviceRecordCaseId: string | null;
     templateId: string | null;
