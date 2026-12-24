@@ -8587,6 +8587,183 @@ describe("ClientService", () => {
         });
     });
 
+    describe("copaymentReceivedDate writes", () => {
+        const receiptDate = "2026-12-08";
+        const storedDate = "2026-12-07";
+        const utcMidnight = new Date("2026-12-08T00:00:00Z");
+        const storedMidnight = new Date("2026-12-07T00:00:00Z");
+        const createParams = {
+            name: "Copayment client", careCenter: false, voucherClient: false, breastPump: false,
+        };
+
+        const clientWithStoredDate = () => Object.assign(createClientEntity(), { copaymentReceivedDate: storedDate });
+
+        it.each([
+            ["a date", { copaymentReceivedDate: receiptDate }, utcMidnight, receiptDate],
+            ["an omitted date", {}, null, null],
+            ["a null date", { copaymentReceivedDate: null }, null, null],
+        ] as const)("stores and returns %s on create", async (_label, input, dbDate, responseDate) => {
+            const createRow = jest.fn(async ({ data }: Prisma.clientCreateArgs) => ({ ...data, id: 1 }));
+            const db = Object.assign(prismaService, {
+                client: { ...prismaService.client, create: createRow },
+                $queryRawUnsafe: jest.fn().mockResolvedValue([{ exists: true }]),
+            });
+            const repository = new SbClientRepository(db as unknown as PrismaService);
+            const create = new CreateClientUsecase(repository, holidayCalendar);
+            createClientUsecase.execute.mockImplementation(create.execute.bind(create));
+
+            try {
+                const result = await service.create(branchId, { ...createParams, ...input });
+
+                expect(createRow).toHaveBeenCalledWith(expect.objectContaining({
+                    data: expect.objectContaining({ copaymentReceivedDate: dbDate }),
+                    select: expect.objectContaining({ copaymentReceivedDate: true }),
+                }));
+                expect(result.copaymentReceivedDate).toBe(responseDate);
+            } finally {
+                clearSchemaCapabilityCache();
+            }
+        });
+
+        it("ignores the requested copayment date when reusing a client", async () => {
+            const client = clientWithStoredDate();
+            clientRepository.findByPhone.mockResolvedValue(client);
+
+            const result = await service.create(branchId, {
+                ...createParams, phone: client.phone, reuseExistingClient: true, copaymentReceivedDate: receiptDate,
+            });
+
+            expect(result.copaymentReceivedDate).toBe(storedDate);
+            expect(createClientUsecase.execute).not.toHaveBeenCalled();
+            expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+        });
+
+        it("writes only the requested date at UTC midnight and returns it", async () => {
+            const client = Object.assign(clientWithStoredDate(), { duration: null });
+            const persisted = Object.assign(createClientEntity(), { copaymentReceivedDate: receiptDate });
+            findClientByIdUsecase.execute.mockResolvedValueOnce(client).mockResolvedValueOnce(persisted);
+
+            const result = await service.update(branchId, client.id, { copaymentReceivedDate: receiptDate });
+
+            expect(prismaService.client.updateMany.mock.calls).toEqual([[{
+                where: { id: client.id, branchId }, data: { copaymentReceivedDate: utcMidnight },
+            }]]);
+            expect(result.copaymentReceivedDate).toBe(receiptDate);
+            expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
+            expect(linkMirroredDocumentByPhoneUsecase.execute).not.toHaveBeenCalled();
+            expect(triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
+            expect(serviceRecordLinkService.recordClientTransitionInTransaction).not.toHaveBeenCalled();
+        });
+
+        it("clears the copayment date when PATCH carries null", async () => {
+            const client = clientWithStoredDate();
+            findClientByIdUsecase.execute.mockResolvedValue(client);
+
+            await service.update(branchId, client.id, { copaymentReceivedDate: null });
+
+            expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                where: { id: client.id, branchId }, data: { copaymentReceivedDate: null },
+            });
+        });
+
+        it("writes a supplied copayment date alongside an ordinary address edit", async () => {
+            const client = clientWithStoredDate();
+            findClientByIdUsecase.execute.mockResolvedValue(client);
+
+            await service.update(branchId, client.id, { address: "New address", copaymentReceivedDate: receiptDate });
+
+            expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                where: { id: client.id, branchId },
+                data: expect.objectContaining({ address: "New address", copaymentReceivedDate: utcMidnight }),
+            });
+        });
+
+        it("leaves the stored copayment date untouched on an address-only PATCH", async () => {
+            const client = clientWithStoredDate();
+            findClientByIdUsecase.execute.mockResolvedValue(client);
+
+            await service.update(branchId, client.id, { address: "New address" });
+
+            const [{ data }] = prismaService.client.updateMany.mock.calls[0]!;
+            expect(data.address).toBe("New address");
+            expect(data.copaymentReceivedDate).toBeUndefined();
+        });
+
+        it("accepts a copayment-date-only PATCH after a session cut", async () => {
+            const client = Object.assign(clientWithStoredDate(), { originalDuration: 20, serviceStatus: "terminated" });
+            findClientByIdUsecase.execute.mockResolvedValue(client);
+
+            await service.update(branchId, client.id, {
+                copaymentReceivedDate: receiptDate, actorUserId: "staff", requireEndDateDecision: true,
+            });
+
+            expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                where: { id: client.id, branchId }, data: { copaymentReceivedDate: utcMidnight },
+            });
+        });
+
+        it("treats a copayment date as another edit on a confirmed termination", async () => {
+            const client = Object.assign(clientWithStoredDate(), { serviceStatus: "active" });
+            findClientByIdUsecase.execute.mockResolvedValue(client);
+
+            await expect(service.update(branchId, client.id, {
+                serviceStatus: "terminated", confirmTermination: true, copaymentReceivedDate: null,
+            })).rejects.toMatchObject({ status: 409, response: { reason: "termination_with_other_edits" } });
+            expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+        });
+
+        const arrangeStaleAllocation = () => {
+            const client = Object.assign(clientWithStoredDate(), { type: "A가2형" });
+            const babyId = "11111111-1111-4111-8111-111111111111";
+            const providers = [{ slot: 0 as const, employeeId: 7 }];
+            const schedule = {
+                id: 21, primaryEmployeeId: 7, secondaryEmployeeId: null,
+                recordTeamSlots: [{ id: "slot", ...providers[0], legacyBackfilled: false }],
+                recordBabyAssignments: [{ id: "assignment", babyId, teamSlotId: "slot" }],
+            };
+            const lockedRow = { ...client, branchId, copaymentReceivedDate: storedMidnight };
+            findClientByIdUsecase.execute.mockResolvedValue(client);
+            prismaService.client.findUnique.mockImplementation(async ({ select }) => Object.fromEntries(
+                Object.entries(lockedRow).filter(([field]) => select[field]),
+            ));
+            prismaService.client.findMany.mockResolvedValue([{
+                ...lockedRow, fetalConfirmation: "CONFIRMED", fetalType: "SINGLETON",
+                babies: [{ id: babyId, ordinal: 1, active: true }], employeeSchedules: [schedule],
+            }]);
+            prismaService.employee_schedule.findFirst.mockResolvedValue(schedule);
+            Object.assign(prismaService, {
+                client_baby: {}, voucher_price_info: { findMany: jest.fn().mockResolvedValue([{ type: client.type }]) },
+            });
+            return {
+                client,
+                allocation: {
+                    fetalType: "SINGLETON" as const, babyCount: 1, providers,
+                    babyAssignments: [{ babyId, providerSlot: 0 as const }], voucherIssuanceYear: 2026,
+                    expectedAllocationVersion: "stale",
+                },
+            };
+        };
+
+        it("rejects a different copayment date with stale allocation and unchanged providers", async () => {
+            const { client, allocation } = arrangeStaleAllocation();
+
+            await expect(service.update(branchId, client.id, { ...allocation, copaymentReceivedDate: receiptDate }))
+                .rejects.toMatchObject({
+                    status: 409, response: { errors: [expect.objectContaining({ pointer: "/expectedAllocationVersion" })] },
+                });
+            expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+        });
+
+        it("recognizes the stored copayment date as an identical stale allocation retry", async () => {
+            const { client, allocation } = arrangeStaleAllocation();
+
+            const result = await service.update(branchId, client.id, { ...allocation, copaymentReceivedDate: storedDate });
+
+            expect(result.copaymentReceivedDate).toBe(storedDate);
+            expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+        });
+    });
+
     describe("booking confirmation writes", () => {
         const confirmation = new Date("2026-01-01");
         const confirmedClient = (): ClientEntity => Object.assign(createClientEntity(), {

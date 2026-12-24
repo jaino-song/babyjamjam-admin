@@ -58,6 +58,10 @@ export class PrepareAdminServiceRecordLinkDto extends ScopedAdminRecordLinkDto {
 export class SendAdminServiceRecordLinkDto extends ScopedAdminRecordLinkDto {
     @ValidateIf((_object, value) => value !== undefined)
     @IsUUID()
+    requestId?: string;
+
+    @ValidateIf((_object, value) => value !== undefined)
+    @IsUUID()
     caseId?: string;
 
     @ValidateIf((_object, value) => value !== undefined)
@@ -221,6 +225,8 @@ export interface AdminServiceRecordOverviewDto {
     cases?: AdminServiceRecordCaseSummary[];
     record: AdminServiceRecordCaseDto | null;
     assignments: AdminServiceRecordAssignmentDto[];
+    /** Latest locked unbound visit as YYYY-MM-DD when the client-wide overview suppresses those visits. */
+    latestUnboundSubmittedServiceDate?: string | null;
     /** Editor-only latest confirmation for each session reported by the revision changes policy. */
     adminEditConfirmedAtBySession?: { sessionIndex: number; confirmedAt: string }[];
     /** Canonical all-session projection used by the administrator date editor. */

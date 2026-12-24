@@ -98,6 +98,7 @@ import { getErrorMessage } from "@/lib/errors/prisma-error-mapper";
 import { cn } from "@/lib/utils";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "@/lib/date/business-days";
 import { formatIsoDateInput } from "@/lib/date/format-iso-input";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import {
     resolveElevenDigitPhoneMessage,
     toFieldMessageView,
@@ -182,12 +183,11 @@ const CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE =
 const PANEL_STEP_CONTENT_CLASS_NAME =
     "grid w-full grid-cols-1 gap-[calc(16px*var(--glint-ui-scale,1))] pb-[calc(24px*var(--glint-ui-scale,1))] md:grid-cols-2";
 const PANEL_FULL_FIELD_CLASS_NAME = "md:col-span-2";
+const VOUCHER_PRICE_FIELDS = ["fullPrice", "grant", "actualPrice"] as const;
 // Fields that are the price fields or that the price table is looked up by (the voucher year
-// defaults from the end date, which follows the start date and duration).
+// defaults from the service start date, or the end date when there is no valid start date).
 const PRICE_BASELINE_FREEZING_FIELDS: ReadonlySet<keyof CreateClientDto> = new Set<keyof CreateClientDto>([
-    "fullPrice",
-    "grant",
-    "actualPrice",
+    ...VOUCHER_PRICE_FIELDS,
     "duration",
     "type",
     "voucherClient",
@@ -217,7 +217,8 @@ type ClientInputField =
     | "phone"
     | "address"
     | "startDate"
-    | "endDate";
+    | "endDate"
+    | "copaymentReceivedDate";
 
 /** Fields the form can move focus to (server-error targets and inline-validated inputs). */
 type ClientFocusField = ClientFormField | ClientInputField;
@@ -232,6 +233,7 @@ const CLIENT_INPUT_FIELDS: readonly ClientInputField[] = [
     "address",
     "startDate",
     "endDate",
+    "copaymentReceivedDate",
 ];
 
 const CLIENT_INPUT_FIELD_CONFIG: Record<ClientInputField, {
@@ -247,6 +249,7 @@ const CLIENT_INPUT_FIELD_CONFIG: Record<ClientInputField, {
     address: { kind: "text", required: true, labelKey: "clients.form.address" },
     startDate: { kind: "date", required: false, labelKey: "clients.form.start-date" },
     endDate: { kind: "date", required: false, labelKey: "clients.form.end-date" },
+    copaymentReceivedDate: { kind: "date", required: false, labelKey: "clients.form.copayment-received-date" },
 };
 
 interface ClientFormErrorState {
@@ -397,6 +400,7 @@ const PANEL_STEP_OF_FIELD: Record<Exclude<ClientFocusField, ClientBabyField>, nu
     "legacy-record-baby": PROVIDER_STEP,
     startDate: 3,
     endDate: 3,
+    copaymentReceivedDate: 3,
     serviceStatus: 3,
 };
 
@@ -660,6 +664,7 @@ function ClientFormContent({
         actualPrice: "",
         startDate: "",
         endDate: "",
+        copaymentReceivedDate: "",
         careCenter: false,
         voucherClient: false,
         breastPump: false,
@@ -756,6 +761,7 @@ function ClientFormContent({
     const [pendingStartDateChange, setPendingStartDateChange] = useState<{
         id: number;
         dto: UpdateClientDto;
+        voucherPriceSaveKey: string | null;
         firstAllocationKey: string | null;
         lock: StartDateLock;
         step: StartDateChangeStep;
@@ -787,14 +793,15 @@ function ClientFormContent({
         branchChanged: false,
     });
     const formDataBaselineRef = useRef<ClientFormData>(formData);
-    // Turns on the first time staff touch a price field or anything the price table is looked up by,
-    // and stays on until the dialog reopens. While it is off, a price-table fill is still the form
-    // catching up with its own table on open; once on, the price baseline stays what was stored.
-    const priceBaselineFrozenRef = useRef(false);
+    // Freezes the first time staff touch a price field or anything the price table is looked up by,
+    // and stays frozen until the dialog reopens. Before a touch, a price-table fill is still the form
+    // catching up with its own table on open; once frozen, the price baseline stays what was stored.
+    const priceBaselineTouchRef = useRef<"opening" | "dates" | "pricing">("opening");
     // The prices the form filled in from its price table before anything was touched. Not part of the
     // baseline: that keeps the stored prices, so a price filled in after a touch is compared to them.
     const openingTablePricesRef = useRef<Pick<ClientFormData, "fullPrice" | "grant" | "actualPrice"> | null>(null);
-    const [initializedEditClientId, setInitializedEditClientId] = useState<number | null>(null);
+    const [initializedFormSession, setInitializedFormSession] = useState<ClientFormSession | null>(null);
+    const initializedEditClientId = initializedFormSession?.clientId ?? null;
     const [hasUserEditedSinceOpen, setHasUserEditedSinceOpen] = useState(false);
     const [internalActiveStep, setInternalActiveStep] = useState(0);
     const activeStep = controlledActiveStep ?? internalActiveStep;
@@ -882,32 +889,52 @@ function ClientFormContent({
     const [pricesManuallyEdited, setPricesManuallyEdited] = useState(false);
     const skipNextEndDateRecalculationRef = useRef(false);
 
-    // Voucher year selection - defaults to the year the service belongs to: the
-    // form's service end date (initialized from the stored record when editing).
-    // Without an end date it defaults to the current year, and either case falls
-    // back to the latest server-provided year when the year isn't in the list.
+    // The service start date determines the default lookup year.
     const { data: voucherYears = [] } = useVoucherYears();
     const {
         data: availableClientAreas = [],
         isLoading: isAvailableClientAreasLoading,
     } = useAvailableClientAreas();
     const [voucherYear, setVoucherYear] = useState<number | null>(null);
-    const voucherYearEndDate = isCut ? normalizeDateForDisplayState(client.endDate) : (formData.endDate ?? "");
-    const resolvedVoucherYear = useMemo(() => {
-        if (voucherYear !== null) return voucherYear;
-        const endDateYear = isRealIsoDate(voucherYearEndDate)
-            ? Number.parseInt(voucherYearEndDate.slice(0, 4), 10)
-            : NaN;
-        if (Number.isFinite(endDateYear) && (voucherYears.length === 0 || voucherYears.includes(endDateYear))) {
-            return endDateYear;
-        }
-        const currentYear = new Date().getFullYear();
-        if (voucherYears.length === 0 || voucherYears.includes(currentYear)) return currentYear;
-        return Math.max(...voucherYears);
-    }, [voucherYear, voucherYears, voucherYearEndDate]);
+    const voucherYearOptionsForDates = { availableYears: voucherYears, currentYear: new Date().getFullYear() };
+    const voucherYearFromDates = resolveVoucherLookupYear({
+        ...voucherYearOptionsForDates,
+        startDate: isCut ? normalizeDateForDisplayState(client.startDate) : formData.startDate,
+        endDate: isCut ? normalizeDateForDisplayState(client.endDate) : formData.endDate,
+    });
+    const openingFormData = formDataBaselineRef.current;
+    const canRepriceStoredVoucherPrices = Boolean(
+        open && isEditMode && !isCut && initializedEditClientId === client.id
+        && initializedFormSession?.open && initializedFormSession === formSessionRef.current
+        && priceBaselineTouchRef.current !== "pricing"
+        && openingFormData.voucherClient && openingFormData.type && openingFormData.duration
+        && VOUCHER_PRICE_FIELDS.every((field) => openingFormData[field]?.trim()),
+    );
+    const openingVoucherYear = canRepriceStoredVoucherPrices ? resolveVoucherLookupYear({
+        ...voucherYearOptionsForDates,
+        startDate: openingFormData.startDate,
+        endDate: openingFormData.endDate,
+    }) : null;
+    const currentStartDate = formData.startDate ?? "";
+    const needsOpeningVoucherPrices = openingVoucherYear !== null
+        && openingVoucherYear !== voucherYearFromDates
+        && isRealIsoDate(currentStartDate)
+        && Number(currentStartDate.slice(0, 4)) === voucherYearFromDates;
+    const resolvedVoucherYear = needsOpeningVoucherPrices ? voucherYearFromDates : voucherYear ?? voucherYearFromDates;
+    const {
+        data: openingVoucherPriceInfos,
+        isLoading: isOpeningPriceLoading,
+        isPaused: isOpeningPricePaused = false,
+        isError: isOpeningPriceError = false,
+    } = useVoucherPriceInfos(needsOpeningVoucherPrices ? openingFormData.type || "" : "", openingVoucherYear ?? undefined);
 
     // Fetch voucher price info based on selected type and year
-    const { data: voucherPriceInfos, isLoading: isPriceLoading } = useVoucherPriceInfos(formData.type || "", resolvedVoucherYear);
+    const {
+        data: voucherPriceInfos,
+        isLoading: isPriceLoading,
+        isPaused: isPricePaused = false,
+        isError: isPriceError = false,
+    } = useVoucherPriceInfos(formData.type || "", resolvedVoucherYear);
     const {
         data: outOfPocketPriceInfos,
         isLoading: isOutOfPocketPriceLoading,
@@ -991,23 +1018,69 @@ function ClientFormContent({
     }, [availableClientAreas, formData.areaId]);
 
     // Get price info for selected type and duration
-    const selectedPriceInfo = useMemo(() => {
-        if (!formData.voucherClient) {
-            return findOutOfPocketPriceInfo(outOfPocketPriceInfos, formData.duration);
-        }
-        if (!voucherPriceInfos || !formData.duration) return null;
-        return voucherPriceInfos.find(
-            info => Number(info.duration) === formData.duration
-        );
-    }, [formData.duration, formData.voucherClient, outOfPocketPriceInfos, voucherPriceInfos]);
+    const voucherPriceRow = voucherPriceInfos?.find((info) => Number(info.duration) === formData.duration);
+    const selectedPriceInfo = formData.voucherClient
+        ? voucherPriceRow
+        : findOutOfPocketPriceInfo(outOfPocketPriceInfos, formData.duration);
+    const openingVoucherPriceRow = needsOpeningVoucherPrices && !isOpeningPriceError
+        ? openingVoucherPriceInfos?.find((info) => Number(info.duration) === openingFormData.duration)
+        : undefined;
+    const storedPricesMatchOpeningTable = Boolean(openingVoucherPriceRow && VOUCHER_PRICE_FIELDS.every((field) => {
+        const tablePrice = parsePrice(openingVoucherPriceRow[field]).trim();
+        const storedPrice = parsePrice(openingFormData[field]).trim();
+        const amount = Number(storedPrice);
+        return tablePrice !== "" && storedPrice !== "" && Number.isFinite(amount) && Number(tablePrice) === amount;
+    }));
+    const isOpeningPricePending = needsOpeningVoucherPrices
+        && (isOpeningPriceLoading || (isOpeningPricePaused && openingVoucherPriceInfos === undefined));
+    const canUseNewYearPrices = storedPricesMatchOpeningTable && !isPriceError && voucherPriceRow !== undefined
+        && VOUCHER_PRICE_FIELDS.every((field) => parsePrice(voucherPriceRow[field]).trim() !== "");
+    const usesVoucherTablePrices = Boolean(!isCut && formData.voucherClient && formData.type
+        && formData.duration && !pricesManuallyEdited && (!isEditMode || priceBaselineTouchRef.current !== "opening"));
+    const isVoucherPricePending = isPriceLoading || (isPricePaused && voucherPriceInfos === undefined);
+    const isVoucherPriceBlockingSave = isOpeningPricePending
+        || ((usesVoucherTablePrices || storedPricesMatchOpeningTable) && isVoucherPricePending);
     const arePriceInputsLocked = formData.voucherClient
-        ? !formData.type || !formData.duration || isPriceLoading
+        ? isVoucherPriceBlockingSave || !formData.type || !formData.duration || isPriceLoading
         : !formData.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+
+    const voucherPricesForSave = useMemo(() => {
+        if ((!usesVoucherTablePrices && !canUseNewYearPrices) || isVoucherPriceBlockingSave) return null;
+        return {
+            fullPrice: parsePrice(voucherPriceRow?.fullPrice),
+            grant: parsePrice(voucherPriceRow?.grant),
+            actualPrice: parsePrice(voucherPriceRow?.actualPrice),
+        };
+    }, [canUseNewYearPrices, isVoucherPriceBlockingSave, usesVoucherTablePrices, voucherPriceRow]);
+    const repricedVoucherPrices = canUseNewYearPrices ? voucherPricesForSave : null;
+    const pricedFormData = voucherPricesForSave ? { ...formData, ...voucherPricesForSave } : formData;
+    const voucherPriceSaveKey = usesVoucherTablePrices || needsOpeningVoucherPrices
+        ? JSON.stringify([
+            resolvedVoucherYear, formData.type, formData.duration, voucherPricesForSave,
+            ...(needsOpeningVoucherPrices ? [openingVoucherYear, voucherYearFromDates, isVoucherPriceBlockingSave] : []),
+        ])
+        : null;
+    // The calendar check and start-date confirmation can outlive the lookup used to build the payload.
+    const voucherPriceSaveRef = useRef({ key: voucherPriceSaveKey, needsOpeningVoucherPrices });
+    useLayoutEffect(() => {
+        voucherPriceSaveRef.current = { key: voucherPriceSaveKey, needsOpeningVoucherPrices };
+    }, [voucherPriceSaveKey, needsOpeningVoucherPrices]);
+    const isVoucherPriceSaveCurrent = (key: string | null) => key === null
+        ? !voucherPriceSaveRef.current.needsOpeningVoucherPrices
+        : key === voucherPriceSaveRef.current.key;
 
     // Auto-fill prices when type and duration are selected (only if not manually edited)
     useEffect(() => {
-        if (!isCut && selectedPriceInfo && !pricesManuallyEdited) {
+        if (!open || !initializedFormSession?.open || initializedFormSession !== formSessionRef.current) return;
+        let active = true;
+        // Date-driven repricing keeps the stored draft amounts available if the date moves back.
+        if (usesVoucherTablePrices && voucherPricesForSave) {
             queueMicrotask(() => {
+                if (active) setFormData(prev => ({ ...prev, ...voucherPricesForSave }));
+            });
+        } else if (!isVoucherPriceBlockingSave && !isCut && selectedPriceInfo && !pricesManuallyEdited) {
+            queueMicrotask(() => {
+                if (!active) return;
                 setFormData(prev => {
                     const next = prev.voucherClient
                         ? {
@@ -1027,7 +1100,7 @@ function ClientFormContent({
                     // Remember it apart from the baseline, which keeps the STORED prices, so a save before
                     // any touch does not send it, and a save after a touch compares to what was stored.
                     // A driver that merely matches its opening value again does not prove nothing was touched.
-                    if (isEditMode && !priceBaselineFrozenRef.current) {
+                    if (isEditMode && priceBaselineTouchRef.current === "opening") {
                         openingTablePricesRef.current = {
                             fullPrice: next.fullPrice,
                             grant: next.grant,
@@ -1038,7 +1111,8 @@ function ClientFormContent({
                 });
             });
         }
-    }, [isCut, isEditMode, selectedPriceInfo, pricesManuallyEdited]);
+        return () => { active = false; };
+    }, [open, initializedFormSession, isCut, isEditMode, isVoucherPriceBlockingSave, selectedPriceInfo, pricesManuallyEdited, usesVoucherTablePrices, voucherPricesForSave]);
 
     // 종료일은 고객 정보로 저장되므로 지점 달력을 다 받은 뒤에만 자동 계산해요.
     const {
@@ -1160,7 +1234,7 @@ function ClientFormContent({
     const handleVoucherYearChange = (newYear: string) => {
         if (isCut) return;
         setHasUserEditedSinceOpen(true);
-        priceBaselineFrozenRef.current = true;
+        priceBaselineTouchRef.current = "pricing";
         const parsedYear = Number(newYear);
         setVoucherYear(Number.isNaN(parsedYear) ? null : parsedYear);
         clearServerField("voucherIssuanceYear");
@@ -1181,7 +1255,7 @@ function ClientFormContent({
     const handleTypeChange = (newType: string) => {
         if (isCut) return;
         setHasUserEditedSinceOpen(true);
-        priceBaselineFrozenRef.current = true;
+        priceBaselineTouchRef.current = "pricing";
         clearServerField("type");
         clearServerField("fetalType");
         clearServerField("babyCount");
@@ -1201,7 +1275,7 @@ function ClientFormContent({
     const handleVoucherClientChange = (voucherClient: boolean) => {
         if (isCut) return;
         setHasUserEditedSinceOpen(true);
-        priceBaselineFrozenRef.current = true;
+        priceBaselineTouchRef.current = "pricing";
         setPricesManuallyEdited(false);
         clearServerField("type");
         setFormData(prev => ({
@@ -1233,11 +1307,12 @@ function ClientFormContent({
         const isAutomaticRegistration = sessionClientId === null && selectedBranchId === null;
         // Keep the cached identity across revalidation. Save still requires settled auth.
         const branchId = isAutomaticRegistration && user?.id ? userBranchId : selectedBranchId;
-        formSessionRef.current = {
+        const session: ClientFormSession = {
             open: true, clientId: sessionClientId, selectedBranchId, branchId,
             userId: isAutomaticRegistration || (branchId !== null && userBranchId === branchId) ? user?.id ?? null : null,
             branchChanged: false,
         };
+        formSessionRef.current = session;
         if (open) {
             autoEndDateOwnedRef.current = false;
             setCalendarRefreshFailed(false);
@@ -1264,6 +1339,7 @@ function ClientFormContent({
                     actualPrice: client.actualPrice || "",
                     startDate: normalizeDateForDisplayState(client.startDate),
                     endDate: normalizeDateForDisplayState(client.endDate),
+                    copaymentReceivedDate: client.copaymentReceivedDate ?? "",
                     careCenter: client.careCenter,
                     voucherClient: client.voucherClient,
                     breastPump: client.breastPump,
@@ -1295,6 +1371,7 @@ function ClientFormContent({
                     actualPrice: "",
                     startDate: "",
                     endDate: "",
+                    copaymentReceivedDate: "",
                     careCenter: false,
                     voucherClient: false,
                     breastPump: false,
@@ -1325,6 +1402,7 @@ function ClientFormContent({
                 skipNextEndDateRecalculationRef.current = false;
             }
             queueMicrotask(() => {
+                if (!session.open || session !== formSessionRef.current) return;
                 formDataBaselineRef.current = nextFormData;
                 heldServicePeriodRef.current = client
                     ? holdServicePeriod(nextFormData.startDate ?? "", nextFormData.endDate ?? "", {
@@ -1334,11 +1412,11 @@ function ClientFormContent({
                     })
                     : null;
                 autoDayCountRef.current = null;
-                priceBaselineFrozenRef.current = false;
+                priceBaselineTouchRef.current = "opening";
                 openingTablePricesRef.current = null;
                 setFormData(nextFormData);
                 setIsEndDateUnsupported(false);
-                setInitializedEditClientId(client?.id ?? null);
+                setInitializedFormSession(session);
                 setHasUserEditedSinceOpen(false);
                 setPricesManuallyEdited(nextPricesManuallyEdited);
                 setVoucherYear(client?.voucherIssuanceYear ?? null);
@@ -1428,7 +1506,7 @@ function ClientFormContent({
     // touched, the prices the form filled in from its table on open are not an edit; once touched, prices
     // are compared against what was stored.
     const getEffectiveBaseline = useCallback((): ClientFormData => (
-        openingTablePricesRef.current && !priceBaselineFrozenRef.current
+        openingTablePricesRef.current && priceBaselineTouchRef.current === "opening"
             ? { ...formDataBaselineRef.current, ...openingTablePricesRef.current }
             : formDataBaselineRef.current
     ), []);
@@ -1455,7 +1533,10 @@ function ClientFormContent({
 
     const handleChange = (field: keyof CreateClientDto, value: unknown) => {
         setHasUserEditedSinceOpen(true);
-        if (PRICE_BASELINE_FREEZING_FIELDS.has(field)) priceBaselineFrozenRef.current = true;
+        if (PRICE_BASELINE_FREEZING_FIELDS.has(field)) {
+            if (field !== "startDate" && field !== "endDate") priceBaselineTouchRef.current = "pricing";
+            else if (priceBaselineTouchRef.current === "opening") priceBaselineTouchRef.current = "dates";
+        }
         setFormData(prev => ({ ...prev, [field]: value }));
         if (isClientFormField(field)) {
             clearServerField(field);
@@ -1594,7 +1675,7 @@ function ClientFormContent({
     }, [firstAllocationSaveKey, legacyOptOutDraft]);
 
     const endDateDraftSignature = endDatePreviewDraftSignature({
-        formData, babyDraft, voucherYear, boundBabyOrdinal, optsOut,
+        formData: pricedFormData, babyDraft, voucherYear, boundBabyOrdinal, optsOut,
     });
     const endDateDraftSignatureRef = useRef(endDateDraftSignature);
     useLayoutEffect(() => {
@@ -1781,7 +1862,9 @@ function ClientFormContent({
         dataComponent: string,
         placement: "above" | "underneath" = "above",
     ) => {
-        const messagePlacement = field === "endDate" && endDateServerError ? "underneath" : "above";
+        const messagePlacement = field === "copaymentReceivedDate" || (field === "endDate" && endDateServerError)
+            ? "underneath"
+            : "above";
         if (placement !== messagePlacement) return null;
         const message = inputFieldMessages[field];
         return message ? (
@@ -2043,6 +2126,7 @@ function ClientFormContent({
     // Handle manual price changes
     const handlePriceChange = (field: "fullPrice" | "grant" | "actualPrice", value: string) => {
         if (isCut) return;
+        if (repricedVoucherPrices) setFormData(prev => ({ ...prev, ...repricedVoucherPrices }));
         setPricesManuallyEdited(true);
         handleChange(field, value);
     };
@@ -2244,16 +2328,18 @@ function ClientFormContent({
         // Match the draft used to build the PATCH, even if the calendar refresh waits.
         const submittedDraftSignature = endDateDraftSignature;
         const session = formSessionRef.current;
-        if (submissionInFlightRef.current || error?.outcome === "UNKNOWN" || isCalendarBlockingSubmit
+        if (submissionInFlightRef.current || error?.outcome === "UNKNOWN" || isCalendarBlockingSubmit || isVoucherPriceBlockingSave
             || (isEditMode && initializedEditClientId !== client?.id)
             || (wantsAllocation && !canEditAllocation)
             || !canWriteInSession(session)) return;
         if (pendingTermination) return;
+        // The opening price lookup can fill the form while the calendar refresh waits.
+        const baseline = getEffectiveBaseline();
         clearFormError();
         setEndDateServerError(null);
 
         if (client && isRequestingTermination) {
-            if (allocationWasEdited || legacyRecordBinding || optsOut || hasOtherClientTerminationEdits(getEffectiveBaseline(), formData)) {
+            if (allocationWasEdited || legacyRecordBinding || optsOut || hasOtherClientTerminationEdits(baseline, pricedFormData)) {
                 setMixedTerminationDraft(submittedDraftSignature);
                 focusField("serviceStatus");
                 return;
@@ -2341,7 +2427,7 @@ function ClientFormContent({
             if (canOptOut && !optsOut) setLegacyRecordOptOut(null);
             if (firstAllocationSaveKey !== null) setIsSavingFirstAllocation(true);
             const fresh = await refreshForSave();
-            if (!canWriteInSession(session)) return;
+            if (!canWriteInSession(session) || !isVoucherPriceSaveCurrent(voucherPriceSaveKey)) return;
             if (firstAllocationSaveKey !== null && !isFirstAllocationSaveCurrent(firstAllocationSaveKey, session)) return;
             setCalendarRefreshFailed(!fresh.ok);
             if (!fresh.ok) return;
@@ -2383,7 +2469,6 @@ function ClientFormContent({
             // say, an address.
             const writesServicePeriod = !(isEditMode && client)
                 || hasServicePeriodChange(formDataBaselineRef.current, formData);
-            const baseline = getEffectiveBaseline();
             const allocationVersion = allocationSnapshot?.allocationVersion;
             const needsEndDatePreview = isEditMode && client
                 && isEndDateOnlyChange(baseline, formData) && !(allocation && allocationVersion);
@@ -2424,7 +2509,7 @@ function ClientFormContent({
                 }
                 if (answer.kind === "NONE") return true;
                 setPendingDurationConfirmation(null);
-                if (answer.kind === "TRIM" && hasTrimPricingEdits(formDataBaselineRef.current, formData, pricesManuallyEdited)) {
+                if (answer.kind === "TRIM" && hasTrimPricingEdits(formDataBaselineRef.current, pricedFormData, pricesManuallyEdited)) {
                     setPendingEndDateChange(null);
                     setErrorAndScroll("종료일을 앞당겨 회차가 줄어드는 저장에서는 금액·바우처 정보를 함께 바꿀 수 없어요. 금액·바우처 변경을 먼저 저장한 뒤 종료일을 바꿔 주세요.");
                 } else if (answer.kind === "REFUSED" && !answer.preview) {
@@ -2474,18 +2559,18 @@ function ClientFormContent({
                     actualPrice: sessionCut.actualPrice.before,
                 } : baseline;
                 const contractAfter = sessionCut ? {
-                    ...formData,
+                    ...pricedFormData,
                     duration: sessionCut.duration.after,
                     fullPrice: sessionCut.fullPrice.after,
                     grant: sessionCut.grant.after,
                     actualPrice: sessionCut.actualPrice.after,
-                } : formData;
+                } : pricedFormData;
                 const contractInfoChanges = isContractLocked(client.documentStatus)
                     ? getContractInfoChanges(contractBefore, contractAfter)
                     : [];
                 const contractInfoChangeKey = getContractInfoChangeKey(contractInfoChanges);
                 const recordDocumentChanges = client.serviceRecordCompleted === true
-                    ? getServiceRecordDocumentChanges(baseline, formData)
+                    ? getServiceRecordDocumentChanges(baseline, pricedFormData)
                     : [];
                 const recordDocumentChangeKey = getContractInfoChangeKey(recordDocumentChanges);
                 const asksRecordDocument = recordDocumentChanges.length > 0
@@ -2521,7 +2606,7 @@ function ClientFormContent({
                 // was opened with, and the backend refuses it if the end date moved since.
                 const updateDto = buildClientUpdatePayload({
                     baseline,
-                    current: formData,
+                    current: pricedFormData,
                     allowBusinessDayMismatch: hasDurationMismatch,
                     allocation: allocation && allocationVersion ? {
                         ...allocation,
@@ -2529,6 +2614,8 @@ function ClientFormContent({
                         ...(legacyRecordBinding ? { legacyRecordBinding } : {}),
                     } : undefined,
                 });
+                // Send the new year's three amounts together, even when an individual amount matches.
+                if (repricedVoucherPrices) Object.assign(updateDto, repricedVoucherPrices);
                 if (endDateChange) updateDto.endDateChange = endDateChange;
                 if (isCut || endDateChange?.kind === "TRIM") {
                     delete updateDto.fullPrice;
@@ -2561,12 +2648,12 @@ function ClientFormContent({
                         };
                         const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
                         if (step) {
-                            setPendingStartDateChange({ id: client.id, dto: updateDto, firstAllocationKey: firstAllocationSaveKey, lock, step });
+                            setPendingStartDateChange({ id: client.id, dto: updateDto, voucherPriceSaveKey, firstAllocationKey: firstAllocationSaveKey, lock, step });
                             return;
                         }
                         if (lock.serviceStarted) {
                             // The server still needs the started mode when there is no question to show.
-                            await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session, firstAllocationSaveKey);
+                            await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session, firstAllocationSaveKey, voucherPriceSaveKey);
                             return;
                         }
                     }
@@ -2574,6 +2661,7 @@ function ClientFormContent({
                 if (firstAllocationSaveKey !== null &&
                     (!(await recheckFirstAllocation(firstAllocationSaveKey, session)) ||
                         !isFirstAllocationSaveCurrent(firstAllocationSaveKey, session))) return;
+                if (!isVoucherPriceSaveCurrent(voucherPriceSaveKey)) return;
                 let updatedClient: Client;
                 try {
                     updatedClient = await updateClient.mutateAsync({ id: client.id, dto: updateDto });
@@ -2593,10 +2681,10 @@ function ClientFormContent({
                     }
                     const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
                     if (step === null) {
-                        await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session, firstAllocationSaveKey);
+                        await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session, firstAllocationSaveKey, voucherPriceSaveKey);
                         return;
                     }
-                    setPendingStartDateChange({ id: client.id, dto: updateDto, firstAllocationKey: firstAllocationSaveKey, lock, step });
+                    setPendingStartDateChange({ id: client.id, dto: updateDto, voucherPriceSaveKey, firstAllocationKey: firstAllocationSaveKey, lock, step });
                     return;
                 }
                 if (!isCurrentSession(session)) return;
@@ -2616,11 +2704,12 @@ function ClientFormContent({
                     type: formData.voucherClient ? formData.type || null : null,
                     duration: formData.duration || null,
                     ...durationConfirmation,
-                    fullPrice: formData.fullPrice || null,
-                    grant: formData.voucherClient ? formData.grant || null : "0",
-                    actualPrice: formData.voucherClient ? formData.actualPrice || null : formData.fullPrice || null,
+                    fullPrice: pricedFormData.fullPrice || null,
+                    grant: formData.voucherClient ? pricedFormData.grant || null : "0",
+                    actualPrice: formData.voucherClient ? pricedFormData.actualPrice || null : pricedFormData.fullPrice || null,
                     startDate: normalizedStartDate || null,
                     endDate: normalizedEndDate || null,
+                    ...(formData.copaymentReceivedDate && { copaymentReceivedDate: formData.copaymentReceivedDate }),
                     careCenter: formData.careCenter,
                     voucherClient: formData.voucherClient,
                     breastPump: formData.breastPump,
@@ -2656,11 +2745,16 @@ function ClientFormContent({
         startDateChangeMode: StartDateChangeMode,
         session: typeof formSessionRef.current,
         firstAllocationKey: string | null,
+        expectedVoucherPriceSaveKey: string | null,
     ) => {
         if (!canWriteInSession(session)) return;
         if (firstAllocationKey !== null &&
             (!(await recheckFirstAllocation(firstAllocationKey, session)) ||
                 !isFirstAllocationSaveCurrent(firstAllocationKey, session))) {
+            if (isCurrentSession(session)) setPendingStartDateChange(null);
+            return;
+        }
+        if (!isVoucherPriceSaveCurrent(expectedVoucherPriceSaveKey)) {
             if (isCurrentSession(session)) setPendingStartDateChange(null);
             return;
         }
@@ -2712,13 +2806,14 @@ function ClientFormContent({
 
     const retryStartDateChange = async (startDateChangeMode: StartDateChangeMode) => {
         const session = formSessionRef.current;
-        if (!session.open || !pendingStartDateChange || submissionInFlightRef.current) return;
+        if (!session.open || !pendingStartDateChange || submissionInFlightRef.current || isVoucherPriceBlockingSave) return;
         submissionInFlightRef.current = true;
         if (pendingStartDateChange.firstAllocationKey !== null) setIsSavingFirstAllocation(true);
         try {
             await retryStartDateChangeCore(
                 pendingStartDateChange.id, pendingStartDateChange.dto, startDateChangeMode, session,
                 pendingStartDateChange.firstAllocationKey,
+                pendingStartDateChange.voucherPriceSaveKey,
             );
         } finally {
             if (session === formSessionRef.current && pendingStartDateChange.firstAllocationKey !== null) setIsSavingFirstAllocation(false);
@@ -2737,6 +2832,7 @@ function ClientFormContent({
         ].filter(Boolean).length
     }개 입력됨`;
     const isUnknownOutcome = error?.outcome === "UNKNOWN";
+    const isSaveConfirmationBlocked = isSubmitting || isUnknownOutcome || isVoucherPriceBlockingSave;
     // A field problem never disables the panel buttons: pressing one reveals the
     // message on every problem field. Only work in flight, an unknown outcome, a
     // stale edit form or a phone check that has not finished block them.
@@ -2748,7 +2844,7 @@ function ClientFormContent({
         || isAwaitingEditInit
         || (!isLegacyNoopEdit && isPhoneCheckBlockingSubmit);
     // 달력은 마지막 단계의 저장 버튼만 막아요. 다음 단계로 가는 것은 달력과 무관해요.
-    const isSaveBlocked = isSubmitting || isUnknownOutcome || pendingTermination !== null
+    const isSaveBlocked = isSubmitting || isUnknownOutcome || pendingTermination !== null || isVoucherPriceBlockingSave
         || isCalendarBlockingSubmit || isBranchBlockingSubmit
         || (!isRequestingTermination && !isLegacyNoopEdit && isPhoneCheckBlockingSubmit);
     const calendarLoadNotice = isCalendarReady && !isEndDateUnsupported && !calendarRefreshFailed ? null : (
@@ -3175,7 +3271,7 @@ function ClientFormContent({
                         <FormTextInputWithSuffix
                             data-component={`${base}_pricing-grid_field-full-price_amount`}
                             id="fullPrice"
-                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.fullPrice || "")}
+                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(pricedFormData.fullPrice || "")}
                             onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                             disabled={arePriceInputsLocked || isCut}
                             suffix="원"
@@ -3190,7 +3286,7 @@ function ClientFormContent({
                         <FormTextInputWithSuffix
                             data-component={`${base}_pricing-grid_field-grant_amount`}
                             id="grant"
-                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.grant || "")}
+                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(pricedFormData.grant || "")}
                             onChange={(e) => handlePriceChange("grant", e.target.value.replace(/,/g, ""))}
                             disabled={arePriceInputsLocked || isCut}
                             suffix="원"
@@ -3205,7 +3301,7 @@ function ClientFormContent({
                         <FormTextInputWithSuffix
                             data-component={`${base}_pricing-grid_field-actual-price_amount`}
                             id="actualPrice"
-                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.actualPrice || "")}
+                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(pricedFormData.actualPrice || "")}
                             onChange={(e) => handlePriceChange("actualPrice", e.target.value.replace(/,/g, ""))}
                             disabled={arePriceInputsLocked || isCut}
                             suffix="원"
@@ -3288,6 +3384,24 @@ function ClientFormContent({
                             {...getInputFieldProps("endDate")}
                         />
                         {renderFieldMessage("endDate", `${base}_contract-grid_field-end-date_helper`, "underneath")}
+                    </FormField>
+                    <FormField
+                        data-component={`${base}_contract-grid_field-copayment-received-date`}
+                        htmlFor={`${formId}-copaymentReceivedDate`}
+                        label={t(locale, "clients.form.copayment-received-date")}
+                    >
+                        <FormTextInput
+                            data-component={`${base}_contract-grid_field-copayment-received-date_input`}
+                            id={`${formId}-copaymentReceivedDate`}
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={10}
+                            placeholder="2026-12-05"
+                            value={formData.copaymentReceivedDate ?? ""}
+                            onChange={(event) => handleInputChange("copaymentReceivedDate", formatIsoDateInput(event.target.value))}
+                            {...getInputFieldProps("copaymentReceivedDate")}
+                        />
+                        {renderFieldMessage("copaymentReceivedDate", `${base}_contract-grid_field-copayment-received-date_helper`, "underneath")}
                     </FormField>
                     {calendarLoadNotice ? <div className="lg:col-span-3">{calendarLoadNotice}</div> : null}
                 </FormGrid>
@@ -3585,7 +3699,7 @@ function ClientFormContent({
             >
                 <FormTextInput
                     id="fullPrice"
-                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.fullPrice || "")}
+                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(pricedFormData.fullPrice || "")}
                     onChange={(event) => handlePriceChange("fullPrice", event.target.value.replace(/,/g, ""))}
                     disabled={arePriceInputsLocked || isCut}
                 />
@@ -3598,7 +3712,7 @@ function ClientFormContent({
             >
                 <FormTextInput
                     id="grant"
-                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.grant || "")}
+                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(pricedFormData.grant || "")}
                     onChange={(event) => handlePriceChange("grant", event.target.value.replace(/,/g, ""))}
                     disabled={arePriceInputsLocked || isCut}
                 />
@@ -3611,7 +3725,7 @@ function ClientFormContent({
             >
                 <FormTextInput
                     id="actualPrice"
-                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.actualPrice || "")}
+                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(pricedFormData.actualPrice || "")}
                     onChange={(event) => handlePriceChange("actualPrice", event.target.value.replace(/,/g, ""))}
                     disabled={arePriceInputsLocked || isCut}
                 />
@@ -3683,6 +3797,24 @@ function ClientFormContent({
                     {...getInputFieldProps("endDate")}
                 />
                 {renderFieldMessage("endDate", `${base}_end-date-input_helper`, "underneath")}
+            </FormField>
+            <FormField
+                data-component={`${base}_copayment-received-date-input`}
+                htmlFor={`${formId}-copaymentReceivedDate`}
+                label={t(locale, "clients.form.copayment-received-date")}
+            >
+                <FormTextInput
+                    data-component={`${base}_copayment-received-date-input_input`}
+                    id={`${formId}-copaymentReceivedDate`}
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={10}
+                    placeholder="2026-12-05"
+                    value={formData.copaymentReceivedDate ?? ""}
+                    onChange={(event) => handleInputChange("copaymentReceivedDate", formatIsoDateInput(event.target.value))}
+                    {...getInputFieldProps("copaymentReceivedDate")}
+                />
+                {renderFieldMessage("copaymentReceivedDate", `${base}_copayment-received-date-input_helper`, "underneath")}
             </FormField>
             {calendarLoadNotice ? <div className={PANEL_FULL_FIELD_CLASS_NAME}>{calendarLoadNotice}</div> : null}
 
@@ -3820,7 +3952,7 @@ function ClientFormContent({
             description="서비스 제공 일수 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?"
             cancelLabel="취소"
             approvalLabel="확인"
-            approvalDisabled={isSubmitting || isUnknownOutcome}
+            approvalDisabled={isSaveConfirmationBlocked}
             onApprove={() => {
                 if (pendingDurationConfirmation !== null) {
                     void handleSubmit(pendingDurationConfirmation);
@@ -3848,7 +3980,7 @@ function ClientFormContent({
                 : CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION}
             cancelLabel="취소"
             approvalLabel="수정"
-            approvalDisabled={isSubmitting || isUnknownOutcome}
+            approvalDisabled={isSaveConfirmationBlocked}
             onApprove={() => {
                 if (pendingContractInfoChange !== null) {
                     void handleSubmit(
@@ -3915,7 +4047,7 @@ function ClientFormContent({
         if (!isOpen) setPendingEndDateChange(null);
     };
     const confirmEndDateChange = () => {
-        if (!pendingEndDateChange) return;
+        if (!pendingEndDateChange || isVoucherPriceBlockingSave) return;
         const { endDate, answer: { kind, decisionKey, sessionCut }, draftSignature } = pendingEndDateChange;
         if (!isClientEndDateChangeDecisionKind(kind) || decisionKey === null) return;
         setPendingEndDateChange(null);
@@ -3940,7 +4072,7 @@ function ClientFormContent({
             isDescriptionVisuallyHidden={false}
             description={slide && `${slide.sessionCount}일 제공일을 유지한 채 시작일도 변경할까요?`}
             approvalLabel="수정"
-            approvalDisabled={isSubmitting || isUnknownOutcome}
+            approvalDisabled={isSaveConfirmationBlocked}
             onApprove={confirmEndDateChange}
         >
             {slide && (
@@ -3994,6 +4126,7 @@ function ClientFormContent({
                             {t(locale, "common.cancel")}
                         </Button>
                         <Button type="button" data-component={`${base}_baby-retirement-confirmation_confirm`}
+                            disabled={isVoucherPriceBlockingSave}
                             onClick={() => {
                                 confirmedBabyRetirementRef.current = pendingBabyRetirement;
                                 setPendingBabyRetirement(null);
@@ -4023,7 +4156,7 @@ function ClientFormContent({
             description={SERVICE_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION}
             cancelLabel="취소"
             approvalLabel="수정"
-            approvalDisabled={isSubmitting || isUnknownOutcome}
+            approvalDisabled={isSaveConfirmationBlocked}
             onApprove={() => {
                 if (pendingRecordDocumentChange !== null) {
                     void handleSubmit(
@@ -4055,7 +4188,7 @@ function ClientFormContent({
             cancelDisabled={isSubmitting}
             cancelButtonDataComponent={`${base}_start-date-started-confirmation_cancel`}
             approvalLabel="진행"
-            approvalDisabled={isSubmitting}
+            approvalDisabled={isSubmitting || isVoucherPriceBlockingSave}
             approvalButtonDataComponent={`${base}_start-date-started-confirmation_proceed`}
             onApprove={() => {
                 void retryStartDateChange("CONFIRM_STARTED");
@@ -4080,10 +4213,10 @@ function ClientFormContent({
             cancelLabel="처음부터 시작"
             onCancel={() => void retryStartDateChange("RESTART")}
             // Starting over would delete a finalized household's signed sessions, so it only moves them.
-            cancelDisabled={isSubmitting || pendingStartDateChange?.lock.finalized === true}
+            cancelDisabled={isSubmitting || isVoucherPriceBlockingSave || pendingStartDateChange?.lock.finalized === true}
             cancelButtonDataComponent={`${base}_start-date-records-confirmation_restart`}
             approvalLabel="모두 옮기기"
-            approvalDisabled={isSubmitting}
+            approvalDisabled={isSubmitting || isVoucherPriceBlockingSave}
             approvalButtonDataComponent={`${base}_start-date-records-confirmation_move`}
             onApprove={() => void retryStartDateChange("MOVE")}
         />

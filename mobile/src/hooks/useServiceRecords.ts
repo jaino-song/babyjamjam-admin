@@ -1,6 +1,7 @@
 "use client";
 
-import { preparedServiceRecordMembers } from "@babyjamjam/shared/utils";
+import { useRef } from "react";
+import { beginServiceRecordSendAttempt, preparedServiceRecordMembers, type ServiceRecordSendAttempt } from "@babyjamjam/shared/utils";
 import type { ResetServiceRecordLinkRequest } from "@babyjamjam/shared/types/service-record";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -60,6 +61,7 @@ export function useClientServiceRecords(
 
 export function useSendServiceRecordLink() {
     const queryClient = useQueryClient();
+    const sendAttempt = useRef<ServiceRecordSendAttempt | null>(null);
 
     return useMutation({
         mutationFn: async ({ scheduleId, preparedLinkToken, caseId, target }: {
@@ -70,14 +72,19 @@ export function useSendServiceRecordLink() {
             target?: Extract<ResetServiceRecordLinkRequest, { members: unknown }>;
         }) => {
             if (target) {
+                const send = beginServiceRecordSendAttempt(sendAttempt, scheduleId, target);
                 const { data } = await api.post<PrepareServiceRecordLinkResponse>(
                     `/admin/service-records/schedules/${scheduleId}/prepare-link`,
                     { employeeId: target.employeeId, caseIds: target.members.map((member) => member.caseId) },
                 );
                 const members = preparedServiceRecordMembers(data, target.employeeId, target.members);
                 if (!members) throw new Error("제공기록지 배정이 변경되었어요.");
-                return api.post<SendServiceRecordLinkResponse>(`/admin/service-records/schedules/${scheduleId}/send-link`, { employeeId: target.employeeId, members }).then(({ data }) => data);
+                return send((requestId) => api.post<SendServiceRecordLinkResponse>(
+                    `/admin/service-records/schedules/${scheduleId}/send-link`,
+                    { employeeId: target.employeeId, members, requestId },
+                )).then(({ data }) => data);
             }
+            sendAttempt.current = null;
             return api.post<SendServiceRecordLinkResponse>(`/admin/service-records/schedules/${scheduleId}/send-link`, { ...(preparedLinkToken ? { preparedLinkToken } : {}), ...(caseId ? { caseId } : {}) }).then(({ data }) => data);
         },
         onSuccess: async (_, variables) => {

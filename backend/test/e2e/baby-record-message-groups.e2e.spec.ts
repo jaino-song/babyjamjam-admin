@@ -1,9 +1,11 @@
 import { createHash, randomInt, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
 import { ExecutionContext, INestApplication } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { Test } from "@nestjs/testing";
+import type { Prisma } from "@prisma/client";
 import request from "supertest";
 
 import { AdminAuditEventWriter } from "application/services/admin-audit-event.service";
@@ -21,6 +23,8 @@ import { SmsRetryService } from "application/services/sms-retry.service";
 import { SmsProviderAcceptanceService } from "application/services/sms-provider-acceptance.service";
 import { SERVICE_RECORD_LINK_RULE_ID, SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY, getServiceRecordLinkScheduledFor, getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
 import { SYSTEM_TEMPLATE_REGISTRY, SystemTemplateKey } from "domain/constants/system-template-registry";
+import type { MessageTriggerJobPayload } from "domain/entities/message-trigger-job.entity";
+import { defaultMessageAutomationPolicy } from "domain/entities/system-setting.entity";
 import { MESSAGE_LOG_REPOSITORY, type IMessageLogRepository } from "domain/repositories/message-log.repository.interface";
 import { ALIGO_SMS_API_PORT } from "domain/ports/aligo-sms-api.port";
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
@@ -166,11 +170,14 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
     const postLink = (scheduleId: number, operation: string, body: object) =>
         http().post(`/admin/service-records/schedules/${scheduleId}/${operation}-link`).send(body);
     const getJobs = (clientId: number) => db.message_trigger_job.findMany({
-        where: { branchId, clientId, ruleId: SERVICE_RECORD_LINK_RULE_ID }, include: { recordMembers: true },
+        where: { branchId, clientId, ruleId: SERVICE_RECORD_LINK_RULE_ID },
+        include: { recordMembers: { orderBy: { serviceRecordCaseId: "asc" } } },
         orderBy: [{ recipientEmployeeId: "asc" }, { createdAt: "asc" }],
     });
     const getLogs = (jobId: string) => db.message_log.findMany({ where: { branchId, triggerJobId: jobId }, orderBy: { id: "asc" } });
     const dispatch = (id: string) => trigger.dispatchPendingJobNow(id, { expectedBranchId: branchId });
+    const requestIdsOf = (job: { payload: unknown }) =>
+        (job.payload as MessageTriggerJobPayload).recordLinkGroup?.requestIds ?? [];
     const getAdoptionAudits = (caseId: string) => db.admin_audit_event.findMany({
         where: { action: "service_record.legacy_case_adopt", targetId: caseId },
         select: {
@@ -547,6 +554,679 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         expect(call!.message.includes(expectedName)).toBe(true);
         return urls;
     }
+
+    async function rejectedGroup(family: Awaited<ReturnType<typeof book>>, manual = false, caregiverIndex = 0) {
+        const employeeId = staff[caregiverIndex]!;
+        const ready = await prepare(family.schedule.id, employeeId, (await getJobs(family.clientId))
+            .find(job => job.recipientEmployeeId === employeeId)!.recordMembers.map(member => member.serviceRecordCaseId));
+        stub.script(phone(caregiverIndex), "transientReject");
+        let jobId: string;
+        try {
+            if (manual) {
+                const sent = await postLink(family.schedule.id, "send", ready.input).expect(201);
+                jobId = sent.body.jobId;
+            } else {
+                const job = (await getJobs(family.clientId)).find(row => row.recipientEmployeeId === employeeId)!;
+                await dispatch(job.id);
+                jobId = job.id;
+            }
+        } finally {
+            stub.clearScripts();
+        }
+        const [rejected] = await getLogs(jobId);
+        expect(rejected).toMatchObject({ status: "failed", providerAcceptanceState: "rejected" });
+        expect(rejected!.nextRetryAt).toBeInstanceOf(Date);
+        const due = await db.message_log.update({ where: { id: rejected!.id }, data: { nextRetryAt: new Date(0) } });
+        return { ready, due, jobId };
+    }
+
+    async function twinsWithLegacyLink(outcome: "accepted" | "uncertain", options: { active?: boolean; locked?: boolean; exhausted?: boolean } = {}) {
+        const employeeId = staff[0]!;
+        await db.employee.update({ where: { id: employeeId, branchId }, data: { smsAutomationEnabled: false } });
+        const family = await book([0, 0], { auto: false });
+        const linkToken = `efl_${randomUUID()}_${randomUUID()}`;
+        const token = await db.service_record_token.create({ data: {
+            branchId, scheduleId: family.schedule.id, employeeId, serviceRecordCaseId: family.cases[0]!.id,
+            linkTokenHash: linkToken, expectedPhoneHash: digest(phone(0)),
+            expiresAt: getServiceRecordTokenExpiresAt(family.schedule.endDate),
+            active: options.active ?? false, revokedAt: options.active ? null : new Date(),
+            lockedAt: options.locked ? new Date() : null, failedAttempts: options.exhausted ? 5 : 0,
+        } });
+        const log = await db.message_log.create({ data: {
+            branchId, clientId: family.clientId, provider: "aligo_sms", templateKey: SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY,
+            receiver: phone(0), messageBody: `https://example.test/service-record/${linkToken}`,
+            status: outcome === "accepted" ? "sent" : "failed", providerAcceptanceState: outcome,
+            providerCallStartedAt: new Date(), providerAcceptedAt: outcome === "accepted" ? new Date() : null,
+            variables: { scheduleId: String(family.schedule.id), scheduleIncarnationId: family.schedule.incarnationId, employeeId: String(employeeId) },
+        } });
+        const ready = await prepare(family.schedule.id, employeeId, family.cases.map(row => row.id));
+        return { family, ready, token, log };
+    }
+
+    it("resends both links under one new job and deduplicates replays and concurrent requests", async () => {
+        const family = await book([0, 0]);
+        const [original] = await getJobs(family.clientId);
+        await dispatch(original!.id);
+        const originalUrls = rawLinks(calls()[0]!.message);
+        expect(originalUrls).toHaveLength(2);
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const requestId = randomUUID();
+        const input = { ...ready.input, requestId };
+        const [first, parallel] = await Promise.all([
+            postLink(family.schedule.id, "send", input).expect(201),
+            postLink(family.schedule.id, "send", { ...input, requestId: requestId.toUpperCase() }).expect(201),
+        ]);
+        expect(first.body.jobId).not.toBe(original!.id);
+        expect(parallel.body.jobId).toBe(first.body.jobId);
+        const replay = await postLink(family.schedule.id, "send", input).expect(201);
+        expect(replay.body).toMatchObject({ jobId: first.body.jobId, status: "sent" });
+        expect(calls()).toHaveLength(2);
+        expect(rawLinks(calls()[1]!.message).map(digest)).toEqual(originalUrls.map(digest));
+        const jobs = await getJobs(family.clientId);
+        expect(jobs).toHaveLength(2);
+        const resent = jobs.find(job => job.id === first.body.jobId)!;
+        expect(resent).toMatchObject({ status: "sent", dedupeKey: `${original!.dedupeKey.split(":").slice(0, 6).join(":")}:manual:${requestId}` });
+        await assertCarrier(resent, "첫째와 둘째의 기록지를 각각 작성해 주세요.");
+
+        expect(await linkService.scheduleForServiceStart(family.schedule.id)).toBe(false);
+        await trigger.dispatchDueJobs();
+        expect(calls()).toHaveLength(2);
+    });
+
+    it("resends just one baby after sending both", async () => {
+        const family = await book([0, 0]);
+        const [original] = await getJobs(family.clientId);
+        await dispatch(original!.id);
+        const ready = await prepare(family.schedule.id, staff[0]!, [family.cases[1]!.id]);
+        const { body } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        expect(body).toMatchObject({ status: "sent" });
+        expect(calls()).toHaveLength(2);
+        expect(rawLinks(calls()[1]!.message).map(digest)).toEqual(ready.members.map(member => digest(member.serviceRecordUrl)));
+        expect((await getJobs(family.clientId)).find(job => job.id === body.jobId)?.recordMembers)
+            .toMatchObject([{ serviceRecordCaseId: family.cases[1]!.id }]);
+    });
+
+    async function setCaregiverQuietHours(enabled: boolean) {
+        const policy = defaultMessageAutomationPolicy();
+        const kstMinute = (time: number) => new Date(time + 9 * 3_600_000).toISOString().slice(11, 16);
+        const now = Date.now();
+        Object.assign(policy.quietHours, {
+            enabled, action: "DEFER", recipientGroups: ["CAREGIVER"],
+            start: kstMinute(now - 15 * 60_000), end: kstMinute(now + 15 * 60_000),
+        });
+        const key = `branch:${branchId}:message_automation:policy`;
+        const value = JSON.stringify(policy);
+        await db.system_setting.upsert({ where: { key }, create: { key, value }, update: { value } });
+    }
+
+    it("replaces a manual job pending in quiet hours and replays both requests via the sent job", async () => {
+        const family = await book([0, 0]);
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const first = { ...ready.input, requestId: randomUUID() };
+        const second = { ...ready.input, requestId: randomUUID() };
+        await setCaregiverQuietHours(true);
+        const { body: held } = await postLink(family.schedule.id, "send", first).expect(201);
+        expect(held.status).toBe("pending");
+        expect(await getLogs(held.jobId)).toMatchObject([{ status: "pending", providerAcceptanceState: "prepared", providerCallStartedAt: null }]);
+        expect(calls()).toHaveLength(0);
+
+        await setCaregiverQuietHours(false);
+        const { body: sent } = await postLink(family.schedule.id, "send", second).expect(201);
+        expect(sent.status).toBe("sent");
+        expect(sent.jobId).not.toBe(held.jobId);
+        const jobs = await getJobs(family.clientId);
+        const replaced = jobs.find(job => job.id === held.jobId)!;
+        expect(replaced.status).toBe("canceled");
+        expect(requestIdsOf(replaced)).toEqual([first.requestId]);
+        const replacement = jobs.find(job => job.id === sent.jobId)!;
+        expect(replacement.dedupeKey.endsWith(`:manual:${second.requestId}`)).toBe(true);
+        expect(requestIdsOf(replacement)).toEqual([first.requestId, second.requestId]);
+        for (const input of [second, first, second]) {
+            const { body } = await postLink(family.schedule.id, "send", input).expect(201);
+            expect(body).toMatchObject({ jobId: sent.jobId, status: "sent" });
+        }
+        expect(calls()).toHaveLength(1);
+    });
+
+    it.each(["manual", "automatic"] as const)("closes the first-attempt log of a replaced %s quiet-hours job", async ownership => {
+        const family = await book([0, 0]);
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        await setCaregiverQuietHours(true);
+        const [automatic] = await getJobs(family.clientId);
+        const held = ownership === "manual"
+            ? (await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201)).body
+            : { status: (await dispatch(automatic!.id)).status, jobId: automatic!.id };
+        expect(held.status).toBe("pending");
+        const [draft] = await getLogs(held.jobId);
+        expect(draft).toMatchObject({ status: "pending", providerAcceptanceState: "prepared", providerCallStartedAt: null,
+            variables: { quietHoursDisposition: "DEFER" } });
+        expect(calls()).toHaveLength(0);
+        const history = () => http().get(`/message-logs/client/${family.clientId}`).expect(200);
+        expect((await history()).body.items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: draft!.id, status: "pending" }),
+        ]));
+
+        await setCaregiverQuietHours(false);
+        const releaseAt = new Date();
+        const [, releasedDraft] = await db.$transaction([
+            db.message_trigger_job.update({ where: { id: held.jobId }, data: { nextAttemptAt: releaseAt } }),
+            db.message_log.update({ where: { id: draft!.id }, data: {
+                variables: { ...draft!.variables as Prisma.JsonObject, quietHoursReleaseAt: releaseAt.toISOString() },
+            } }),
+        ]);
+
+        // Pause the old dispatcher with its claim before the staff send cancels it.
+        let enter!: () => void;
+        let release!: () => void;
+        const entered = new Promise<void>(resolve => { enter = resolve; });
+        const released = new Promise<void>(resolve => { release = resolve; });
+        const dispatcher = trigger as unknown as { persistPreparedDelivery: typeof trigger["persistPreparedDelivery"] };
+        const persist = dispatcher.persistPreparedDelivery.bind(dispatcher);
+        const pause = jest.spyOn(dispatcher, "persistPreparedDelivery").mockImplementationOnce(async job => {
+            enter();
+            await released;
+            return persist(job);
+        });
+        const inFlight = dispatch(held.jobId);
+        try {
+            await Promise.race([entered, inFlight.then(() => { throw new Error("Held job completed before the dispatcher barrier"); })]);
+            const { body: sent } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+            expect(sent.status).toBe("sent");
+            expect(sent.jobId).not.toBe(held.jobId);
+        } finally {
+            release();
+            pause.mockRestore();
+            await inFlight;
+        }
+
+        expect((await inFlight).status).toBe("canceled");
+        const [closed] = await getLogs(held.jobId);
+        expect(closed).toEqual({ ...releasedDraft, updatedAt: closed?.updatedAt, status: "failed", nextRetryAt: null });
+        expect((await history()).body.items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: draft!.id, status: "failed", nextRetryAt: null }),
+        ]));
+        expect(calls()).toHaveLength(1);
+        expect((await logs.findPendingRetriesSystemScope()).map(log => log.id)).not.toContain(draft!.id);
+        await http().post(`/message-logs/${draft!.id}/retry`).expect(409);
+        await trigger.dispatchDueJobs();
+        expect(calls()).toHaveLength(1);
+        expect(await getLogs(held.jobId)).toEqual([closed]);
+    });
+
+    it("preserves the held automatic first-attempt log when staff send without requestId", async () => {
+        const family = await book([0, 0]);
+        const [automatic] = await getJobs(family.clientId);
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        await setCaregiverQuietHours(true);
+        expect((await dispatch(automatic!.id)).status).toBe("pending");
+        const heldLogs = await getLogs(automatic!.id);
+        expect(heldLogs).toMatchObject([{
+            status: "pending", providerAcceptanceState: "prepared", providerCallStartedAt: null,
+            variables: { quietHoursDisposition: "DEFER" },
+        }]);
+        expect(calls()).toHaveLength(0);
+
+        await setCaregiverQuietHours(false);
+        const { body: sent } = await postLink(family.schedule.id, "send", ready.input).expect(201);
+        expect(sent.status).toBe("sent");
+        expect(sent.jobId).not.toBe(automatic!.id);
+        const jobs = await getJobs(family.clientId);
+        expect(jobs).toHaveLength(2);
+        expect(jobs).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: automatic!.id, status: "canceled" }),
+            expect.objectContaining({ id: sent.jobId, status: "sent" }),
+        ]));
+        expect(await getLogs(automatic!.id)).toStrictEqual(heldLogs);
+    });
+
+    it("returns the current failed job when the second press loses the cancellation race", async () => {
+        const family = await book([0, 0]);
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        await setCaregiverQuietHours(true);
+        const { body: held } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        expect(held.status).toBe("pending");
+        await setCaregiverQuietHours(false);
+
+        const jobs = await getJobs(family.clientId);
+        const tokens = () => db.service_record_token.findMany({ where: { branchId, scheduleId: family.schedule.id }, orderBy: { id: "asc" } });
+        const before = await tokens();
+        expect(before).toHaveLength(2);
+        let second: PromiseLike<request.Response> | undefined;
+        try {
+            await db.$transaction(async tx => {
+                const [holder] = await tx.$queryRaw<Array<{ pid: number }>>`
+                    SELECT pg_backend_pid() AS pid FROM message_trigger_job
+                    WHERE id = ${held.jobId} FOR UPDATE
+                `;
+                expect(holder).toBeDefined();
+                second = postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).then(response => response);
+                // Observe the actual UPDATE waiting on this transaction before changing the job.
+                let blocked = false;
+                for (let attempt = 0; attempt < 100 && !blocked; attempt += 1) {
+                    const [wait] = await db.$queryRaw<Array<{ blocked: boolean }>>`
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock'
+                              AND query LIKE 'UPDATE%message_trigger_job%'
+                              AND ${holder!.pid}::int = ANY(pg_blocking_pids(pid))
+                        ) AS blocked
+                    `;
+                    blocked = wait?.blocked === true;
+                    if (!blocked) await delay(25);
+                }
+                expect(blocked).toBe(true);
+                await tx.message_trigger_job.update({ where: { id: held.jobId }, data: { status: "failed" } });
+            }, { timeout: 10_000 });
+        } finally {
+            await second;
+        }
+        const response = await second;
+        expect(response?.status).toBe(201);
+        expect(response?.body).toMatchObject({ jobId: held.jobId, status: "failed" });
+        expect(calls()).toHaveLength(0);
+        expect((await getJobs(family.clientId)).map(job => job.id)).toEqual(jobs.map(job => job.id));
+        expect(await tokens()).toEqual(before);
+    });
+
+    it.each([0, 3, 8, 15, 24, 38, 55, 77, 102, 130])("settles concurrent presses spaced %i ms apart", async delay => {
+        const family = await book([0, 0]);
+        const [automatic] = await getJobs(family.clientId);
+        expect(automatic?.status).toBe("pending");
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const inputs = [randomUUID(), randomUUID()].map(requestId => ({ ...ready.input, requestId }));
+        const send = (input: typeof inputs[number]) => postLink(family.schedule.id, "send", input).expect(201);
+        const first = send(inputs[0]!).then(response => response.body);
+        const second = new Promise<void>(resolve => setTimeout(resolve, delay))
+            .then(() => send(inputs[1]!)).then(response => response.body);
+        const answers = await Promise.all([first, second]);
+
+        const jobs = await getJobs(family.clientId);
+        expect(jobs.find(job => job.id === automatic!.id)?.status).toBe("canceled");
+        expect(jobs.map(job => job.status)).not.toContain("pending");
+        expect(jobs.map(job => job.status)).not.toContain("processing");
+        expect(jobs.map(job => job.status)).not.toContain("dispatching");
+        const sent = jobs.filter(job => job.status === "sent");
+        const callCount = calls().length;
+        expect(callCount).toBeGreaterThanOrEqual(1);
+        expect(callCount).toBeLessThanOrEqual(2);
+        expect(sent).toHaveLength(callCount);
+        if (callCount === 2) {
+            const [earlier, later] = sent.sort((a, b) => a.scheduledFor.getTime() - b.scheduledFor.getTime());
+            const [log] = await getLogs(earlier!.id);
+            expect(log).toMatchObject({ providerAcceptanceState: "accepted", providerAcceptedAt: expect.any(Date) });
+            expect(log!.providerAcceptedAt!.getTime()).toBeLessThanOrEqual(later!.scheduledFor.getTime());
+        }
+        for (const [index, input] of inputs.entries()) {
+            if (jobs.some(job => requestIdsOf(job).includes(input.requestId))) {
+                const matching = sent.find(job => requestIdsOf(job).includes(input.requestId))!;
+                expect(matching).toBeDefined();
+                const { body } = await send(input);
+                expect(body).toMatchObject({ jobId: matching.id, status: "sent" });
+            } else {
+                const answer = answers[index];
+                const existing = sent.find(job => job.id === answer.jobId)!;
+                expect(existing).toBeDefined();
+                expect(["dispatching", "sent"]).toContain(answer.status);
+                expect(requestIdsOf(existing)).toContain(inputs[1 - index]!.requestId);
+                expect(jobs.some(job => job.dedupeKey.endsWith(`:manual:${input.requestId}`))).toBe(false);
+            }
+        }
+        expect(calls()).toHaveLength(callCount);
+    });
+
+    it("reports the replacement to the first press when it loses its claim before persisting delivery", async () => {
+        const family = await book([0, 0]);
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const first = { ...ready.input, requestId: randomUUID() };
+        const second = { ...ready.input, requestId: randomUUID() };
+        let enter!: () => void;
+        let release!: () => void;
+        const entered = new Promise<void>(resolve => { enter = resolve; });
+        const released = new Promise<void>(resolve => { release = resolve; });
+        const dispatcher = trigger as unknown as {
+            persistPreparedDelivery: typeof trigger["persistPreparedDelivery"];
+        };
+        const persist = dispatcher.persistPreparedDelivery.bind(dispatcher);
+        const pause = jest.spyOn(dispatcher, "persistPreparedDelivery");
+        pause.mockImplementationOnce(async job => {
+            enter();
+            await released;
+            return persist(job);
+        });
+
+        const send = (input: typeof first) => postLink(family.schedule.id, "send", input).expect(201);
+        const inFlight = send(first).then(response => response.body);
+        let sent;
+        try {
+            await Promise.race([entered, inFlight.then(() => { throw new Error("First press completed before the dispatcher barrier"); })]);
+            const { body } = await send(second);
+            sent = body;
+        } finally {
+            release();
+            pause.mockRestore();
+            await inFlight;
+        }
+
+        expect(sent).toMatchObject({ status: "sent" });
+        expect(await inFlight).toMatchObject({ jobId: sent.jobId, status: "sent" });
+        expect(calls()).toHaveLength(1);
+        const jobs = await getJobs(family.clientId);
+        const original = jobs.find(job => job.dedupeKey.endsWith(`:manual:${first.requestId}`))!;
+        expect(original.status).toBe("canceled");
+        expect(requestIdsOf(original)).toEqual([first.requestId]);
+        const replacement = jobs.find(job => job.id === sent.jobId)!;
+        expect(requestIdsOf(replacement)).toEqual([first.requestId, second.requestId]);
+        for (const input of [first, second]) {
+            const { body } = await send(input);
+            expect(body).toMatchObject({ jobId: replacement.id, status: "sent" });
+        }
+        expect(calls()).toHaveLength(1);
+    });
+
+    it.each(["dispatching", "uncertain"] as const)("returns the current status for the exact selection while %s", async state => {
+        const family = await book([0, 0]);
+        const [original] = await getJobs(family.clientId);
+        if (state === "dispatching") {
+            await db.message_trigger_job.update({ where: { id: original!.id }, data: { status: "dispatching" } });
+        } else {
+            stub.script(phone(0), "throw");
+            await dispatch(original!.id);
+            stub.clearScripts();
+            expect((await getLogs(original!.id))[0]?.providerAcceptanceState).toBe("uncertain");
+        }
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const beforeJobs = await getJobs(family.clientId);
+        const beforeLogs = await getLogs(original!.id);
+        const callCount = calls().length;
+        const { body } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        expect(body).toMatchObject({ jobId: original!.id, status: state === "dispatching" ? "dispatching" : "failed" });
+        expect(body).not.toHaveProperty("created");
+        expect(await getJobs(family.clientId)).toEqual(beforeJobs);
+        expect(await getLogs(original!.id)).toEqual(beforeLogs);
+        expect(calls()).toHaveLength(callCount);
+    });
+
+    it.each([
+        ["reconciled_delivered", "sent", "throw", "delivered"],
+        ["reconciled_not_delivered", "failed", "throw", "not-delivered"],
+        ["legacy", "sent", "accept", undefined],
+        ["legacy", "failed", "reject", undefined],
+    ] as const)("resends after a %s carrier log with status %s", async (providerAcceptanceState, status, script, outcome) => {
+        const family = await book([0, 0]);
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        stub.script(phone(0), script);
+        const { body: first } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        stub.clearScripts();
+        const [log] = await getLogs(first.jobId);
+        if (outcome) {
+            await app.get(SmsProviderAcceptanceService).reconcile({
+                branchId, logId: log!.id, actor: ownerId, reason: "QA confirmed carrier outcome", outcome,
+            });
+        } else {
+            await db.message_log.update({ where: { id: log!.id }, data: {
+                providerAcceptanceState: "legacy", providerCallStartedAt: null, providerAcceptedAt: null,
+            } });
+        }
+        const outcomes = (await getLogs(first.jobId)).map(row => ({
+            providerAcceptanceState: row.providerAcceptanceState, status: row.status,
+        }));
+        expect(outcomes).toEqual([{ providerAcceptanceState, status }]);
+        expect(stub.sendCalls.length).toBe(1);
+
+        const { body: resent } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        expect(stub.sendCalls.length).toBe(2);
+        expect(resent.status).toBe("sent");
+        expect(resent.jobId).not.toBe(first.jobId);
+    });
+
+    it("keeps exactly one automatic reservation for the sibling when a pending manual job is replaced", async () => {
+        const family = await book([0, 0]);
+        const [automatic] = await getJobs(family.clientId);
+        const [selected, sibling] = family.cases;
+        const ready = await prepare(family.schedule.id, staff[0]!, [selected!.id]);
+        await setCaregiverQuietHours(true);
+        const { body: held } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        expect(held.status).toBe("pending");
+        const reservations = async () => (await getJobs(family.clientId)).filter(job => job.status === "pending"
+            && job.recordMembers.some(member => member.serviceRecordCaseId === sibling!.id));
+        const before = await reservations();
+        expect(before).toMatchObject([{ scheduledFor: automatic!.scheduledFor, recordMembers: [{ serviceRecordCaseId: sibling!.id }] }]);
+        await setCaregiverQuietHours(false);
+        const { body: sent } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        expect(sent.status).toBe("sent");
+        expect(sent.jobId).not.toBe(held.jobId);
+        expect(await reservations()).toEqual(before);
+        expect(calls()).toHaveLength(1);
+    });
+
+    it.each(["dispatching", "started", "uncertain", "uncertain retry"] as const)(
+        "keeps %s carrier work blocking a new request", async state => {
+            const family = await book([0, 0]);
+            const [original] = await getJobs(family.clientId);
+            if (state === "dispatching") {
+                await db.message_trigger_job.update({ where: { id: original!.id }, data: { status: "dispatching" } });
+            } else if (state === "started") {
+                await db.message_log.create({ data: {
+                    branchId, clientId: family.clientId, triggerJobId: original!.id, provider: "aligo_sms",
+                    templateKey: SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY, receiver: phone(0), messageBody: "QA active carrier attempt",
+                    providerAcceptanceState: "prepared", providerCallStartedAt: new Date(),
+                } });
+            } else {
+                if (state === "uncertain retry") {
+                    const { due } = await rejectedGroup(family);
+                    stub.script(phone(0), "throw");
+                    const source = await logs.findByIdInBranch(branchId, due.id);
+                    await app.get(SmsRetryService).retry(source!, "automatic");
+                    expect((await getLogs(original!.id)).map(log => log.providerAcceptanceState)).toEqual(["rejected", "uncertain"]);
+                } else {
+                    stub.script(phone(0), "throw");
+                    await dispatch(original!.id);
+                    expect((await getLogs(original!.id))[0]?.providerAcceptanceState).toBe("uncertain");
+                }
+                stub.clearScripts();
+            }
+            const ready = await prepare(family.schedule.id, staff[0]!, [family.cases[0]!.id]);
+            const count = calls().length;
+            const { body } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(409);
+            expect(body.code).toBe("SERVICE_RECORD_WRITE_TARGET_CHANGED");
+            expect(await getJobs(family.clientId)).toHaveLength(1);
+            expect(calls()).toHaveLength(count);
+        },
+    );
+
+    it.each([false, true])("retires retries from a rejected send (original manual: %s)", async manual => {
+        const family = await book([0, 0]);
+        const { ready, due } = await rejectedGroup(family, manual);
+        const staleDue = await logs.findByIdInBranch(branchId, due.id);
+        const { body } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        expect(body.status).toBe("sent");
+        const retired = await db.message_log.findUniqueOrThrow({ where: { id: due.id } });
+        expect(retired).toEqual({ ...due, updatedAt: retired.updatedAt, nextRetryAt: null });
+        expect((await logs.findPendingRetriesSystemScope()).map(log => log.id)).not.toContain(due.id);
+        await app.get(SmsRetryService).retry(staleDue!, "automatic");
+        expect(calls()).toHaveLength(2);
+    });
+
+    it("retires a quiet-hours retry without changing carrier evidence", async () => {
+        const family = await book([0, 0]);
+        const { ready, due, jobId } = await rejectedGroup(family);
+        const held = await db.message_log.create({ data: {
+            branchId, clientId: family.clientId, triggerJobId: jobId, provider: due.provider,
+            templateKey: due.templateKey, receiver: due.receiver, messageBody: due.messageBody,
+            status: "pending", providerAcceptanceState: "prepared", nextRetryAt: new Date(0),
+            variables: { quietHoursDisposition: "DEFER", retryOfLogId: String(due.id), retryInvocation: "automatic",
+                quietHoursReleaseAt: new Date(0).toISOString(), quietHoursOriginalScheduledFor: new Date(0).toISOString(),
+                quietHoursPolicyRevision: "QA-quiet-hours", quietHoursReason: "message_quiet_hours:DEFER" },
+        } });
+        const result = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        expect(result.body.status).toBe("sent");
+        const retired = await db.message_log.findUniqueOrThrow({ where: { id: held.id } });
+        expect(retired).toEqual({ ...held, updatedAt: retired.updatedAt, nextRetryAt: null, status: "failed" });
+        expect((await logs.findPendingRetriesSystemScope()).map(log => log.id)).not.toContain(held.id);
+        expect(calls()).toHaveLength(2);
+    });
+
+    it("leaves a second caregiver's retry untouched when resending to the first", async () => {
+        const family = await book([0, 1]);
+        const first = await rejectedGroup(family);
+        const other = await rejectedGroup(family, false, 1);
+        const { body } = await postLink(family.schedule.id, "send", { ...first.ready.input, requestId: randomUUID() }).expect(201);
+        expect(body.status).toBe("sent");
+        expect(await db.message_log.findUniqueOrThrow({ where: { id: other.due.id } })).toEqual(other.due);
+        const pending = (await logs.findPendingRetriesSystemScope()).find(log => log.id === other.due.id);
+        expect(pending).toBeDefined();
+        await app.get(SmsRetryService).retry(pending!, "automatic");
+        expect(calls().map(call => call.receiver)).toEqual([phone(0), phone(1), phone(0), phone(1)]);
+    });
+
+    it("keeps the unselected twin failed and available for a separate staff resend", async () => {
+        const family = await book([0, 0]);
+        const { ready } = await rejectedGroup(family);
+        const [first, sibling] = ready.input.members;
+        const send = (member: typeof first) => postLink(family.schedule.id, "send", {
+            ...ready.input, members: [member], requestId: randomUUID(),
+        }).expect(201);
+        expect((await send(first)).body.status).toBe("sent");
+        const { body } = await http().get(`/admin/service-records/client/${family.clientId}`).query({ caseId: sibling!.caseId }).expect(200);
+        expect(body.assignments).toMatchObject([{ link: { status: "failed" } }]);
+        expect((await getJobs(family.clientId))).toHaveLength(2);
+        expect((await send(sibling)).body.status).toBe("sent");
+        expect(calls()).toHaveLength(3);
+    });
+
+    it.each([false, true])("sends both links after an accepted old single-link SMS (active token: %s)", async active => {
+        const { family, ready, token } = await twinsWithLegacyLink("accepted", { active });
+        let session: string | undefined;
+        if (active) {
+            await legacyStatus(token.linkTokenHash).expect(200, { valid: true });
+            const { body } = await legacyChallenge(token.linkTokenHash).expect(201);
+            expect(body.ok).toBe(true);
+            session = body.accessToken;
+            await caregiverContext(session!).expect(200);
+        }
+        const { body } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
+        expect(body.status).toBe("sent");
+        expect(calls()).toHaveLength(1);
+        expect(rawLinks(calls()[0]!.message).map(digest)).toEqual(ready.members.map(member => digest(member.serviceRecordUrl)));
+        for (const member of ready.members) await verify(member.serviceRecordUrl, phone(0), member.babyId, staff[0]!);
+        if (active) {
+            expect(await db.service_record_token.findUniqueOrThrow({ where: { id: token.id } }))
+                .toMatchObject({ active: false, revokedAt: expect.any(Date), accessTokenHash: null, verifiedAt: null });
+            await caregiverContext(session!).expect(401);
+        }
+    });
+
+    it.each(["uncertain", "locked", "exhausted"] as const)("refuses an old link with %s history or challenge", async state => {
+        const { family, ready, token } = await twinsWithLegacyLink(state === "uncertain" ? "uncertain" : "accepted", {
+            active: true, locked: state === "locked", exhausted: state === "exhausted",
+        });
+        const where = { branchId, scheduleId: family.schedule.id };
+        const before = await db.service_record_token.findMany({ where, orderBy: { id: "asc" } });
+        expect(before).toContainEqual(token);
+        const { body } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(409);
+        expect(body.code).toBe("SERVICE_RECORD_WRITE_TARGET_CHANGED");
+        expect(await db.service_record_token.findMany({ where, orderBy: { id: "asc" } })).toEqual(before);
+        expect(await getJobs(family.clientId)).toEqual([]);
+        expect(calls()).toHaveLength(0);
+    });
+
+    it.each(["dispatching", "pending"] as const)("refuses new twin links while the old single-link job is %s", async status => {
+        const employeeId = staff[0]!;
+        await db.employee.update({ where: { id: employeeId, branchId }, data: { smsAutomationEnabled: false } });
+        const family = await book([0, 0], { auto: false });
+        const { linkToken } = await app.get(ServiceRecordTokenService).issueLink({
+            branchId, scheduleId: family.schedule.id, employeeId, serviceRecordCaseId: family.cases[0]!.id,
+            expectedPhone: phone(0), expiresAt: getServiceRecordTokenExpiresAt(family.schedule.endDate),
+        });
+        const url = `https://example.test/service-record/${linkToken}`;
+        // No carrier log exists yet, so only the legacy job status can make this history unsettled.
+        await db.message_trigger_job.create({ data: {
+            branchId, clientId: family.clientId, employeeScheduleId: family.schedule.id, ruleId: SERVICE_RECORD_LINK_RULE_ID,
+            scheduledFor: getServiceRecordLinkScheduledFor(family.schedule.startDate), status,
+            recipientType: "PRIMARY_EMPLOYEE", recipientPhone: phone(0), templateKey: key,
+            dedupeKey: `${SERVICE_RECORD_LINK_RULE_ID}:schedule:${family.schedule.id}:primary`,
+            payload: { employeeId, recipientName: "QA-Caregiver 1", recipientPhone: phone(0),
+                memberId: `employee:${employeeId}`, buttonUrl: url, templateVariables: {
+                    employeeName: "QA-Caregiver 1", clientName: "QA-Household", serviceStartDate: dateAt(0), serviceRecordUrl: url,
+                } },
+        } });
+        const ready = await prepare(family.schedule.id, employeeId, family.cases.map(row => row.id));
+        const tokenWhere = { branchId, scheduleId: family.schedule.id, linkTokenHash: linkToken };
+        const beforeToken = await db.service_record_token.findFirstOrThrow({ where: tokenWhere });
+        const beforeJobs = await getJobs(family.clientId);
+        expect(beforeToken.active).toBe(true);
+        expect(beforeJobs.map(job => ({ status: job.status, recipientEmployeeId: job.recipientEmployeeId, memberCount: job.recordMembers.length })))
+            .toEqual([{ status, recipientEmployeeId: null, memberCount: 0 }]);
+
+        const { body } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(409);
+        expect(body.code).toBe("SERVICE_RECORD_WRITE_TARGET_CHANGED");
+        expect(stub.sendCalls.length).toBe(0);
+        expect(isDeepStrictEqual(await getJobs(family.clientId), beforeJobs)).toBe(true);
+        const afterToken = await db.service_record_token.findFirstOrThrow({ where: tokenWhere });
+        expect(isDeepStrictEqual(afterToken, beforeToken)).toBe(true);
+    });
+
+    it("leaves baby one's active legacy token alone when resending for baby two", async () => {
+        const { family, ready, token } = await twinsWithLegacyLink("accepted", { active: true });
+        const { body } = await postLink(family.schedule.id, "send", {
+            ...ready.input, members: [ready.input.members[1]], requestId: randomUUID(),
+        }).expect(201);
+        expect(body.status).toBe("sent");
+        expect(await db.service_record_token.findUniqueOrThrow({ where: { id: token.id } })).toEqual(token);
+        await legacyStatus(token.linkTokenHash).expect(200, { valid: true });
+        expect(rawLinks(calls()[0]!.message).map(digest)).toEqual([digest(ready.members[1]!.serviceRecordUrl)]);
+    });
+
+    it("rechecks legacy evidence at delivery after a staff request was admitted", async () => {
+        const { family, ready, log } = await twinsWithLegacyLink("accepted");
+        const queued = await app.get(ServiceRecordLinkGroupService).send(branchId, family.schedule.id,
+            { ...ready.input, requestId: randomUUID() }, ownerId);
+        await db.message_log.update({ where: { id: log.id }, data: {
+            status: "pending", providerAcceptanceState: "prepared", providerAcceptedAt: null,
+        } });
+        expect((await dispatch(queued.jobId)).status).toBe("canceled");
+        expect(calls()).toHaveLength(0);
+    });
+
+    it("rolls back legacy token retirement when a prepared link cannot be activated", async () => {
+        const { family, ready, token } = await twinsWithLegacyLink("accepted", { active: true });
+        const [first, second] = ready.input.members;
+        const invalid = { ...second, preparedLinkToken: first!.preparedLinkToken };
+        await postLink(family.schedule.id, "send", { ...ready.input, members: [first, invalid], requestId: randomUUID() }).expect(409);
+        expect(await db.service_record_token.findUniqueOrThrow({ where: { id: token.id } })).toEqual(token);
+        expect(await getJobs(family.clientId)).toEqual([]);
+        expect(calls()).toHaveLength(0);
+    });
+
+    it.each([false, true])("resets both twins and retires the active legacy token (locked: %s)", async locked => {
+        const { family, ready, token } = await twinsWithLegacyLink("accepted", { active: true, locked });
+        if (!locked) await legacyStatus(token.linkTokenHash).expect(200, { valid: true });
+        const { body } = await postLink(family.schedule.id, "reset", {
+            employeeId: staff[0], members: ready.members.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })),
+        }).expect(201);
+        expect(body.members).toHaveLength(2);
+        for (const member of body.members as Member[]) await verify(member.serviceRecordUrl, phone(0), member.babyId, staff[0]!);
+        expect((await legacyStatus(token.linkTokenHash).expect(200)).body.valid).toBe(false);
+        expect(await db.service_record_token.findUniqueOrThrow({ where: { id: token.id } }))
+            .toMatchObject({ active: false, revokedAt: expect.any(Date), accessTokenHash: null, verifiedAt: null });
+        expect(calls()).toHaveLength(0);
+    });
+
+    it("rejects a request ID reused for a different selection or supplied outside the group form", async () => {
+        const family = await book([0, 0]);
+        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const requestId = randomUUID();
+        const legacy = await postLink(family.schedule.id, "send", { requestId }).expect(400);
+        expect(legacy.body.errors).toMatchObject([{ pointer: "/employeeId", code: "INVALID_VALUE" }]);
+        const invalid = await postLink(family.schedule.id, "send", { ...ready.input, requestId: "not-a-uuid" }).expect(400);
+        expect(invalid.body.errors).toMatchObject([{ pointer: "/requestId" }]);
+        await postLink(family.schedule.id, "send", { ...ready.input, requestId }).expect(201);
+        const mismatch = await postLink(family.schedule.id, "send", {
+            ...ready.input, members: [ready.input.members[0]], requestId,
+        }).expect(409);
+        expect(mismatch.body.code).toBe("SERVICE_RECORD_WRITE_TARGET_CHANGED");
+        expect(calls()).toHaveLength(1);
+    });
 
     it("same caregiver receives two independently usable baby links in one send", async () => {
         const family = await book([0, 0]);

@@ -381,8 +381,10 @@ export class AdminServiceRecordController {
             return this.adminServiceRecordService.sendLinkGroup(tenant.branchId ?? "", scheduleId, {
                 employeeId: body.employeeId, members: body.members.map(member => ({ ...member, caseId: member.caseId.toLowerCase() })),
                 recipientPhone: body.recipientPhone,
+                ...(body.requestId === undefined ? {} : { requestId: body.requestId.toLowerCase() }),
             }, tenant.userId ?? "");
         }
+        if (body?.requestId !== undefined) this.invalidLinkSelection();
         return this.adminServiceRecordService.sendLinkNow(
             tenant.branchId ?? "", scheduleId, body?.preparedLinkToken, body?.recipientPhone,
             ...(tenant.userId ? [body?.caseId, tenant.userId] as const : caseArgument(body)),

@@ -83,6 +83,26 @@ async function fillRequiredFields() {
   await screen.findByText("등록 가능한 번호입니다.");
 }
 
+function expectMalformedContractDatePlacement() {
+  const receivedDate = screen.getByLabelText("본인부담금 수령일");
+  const endDate = screen.getByLabelText("종료일");
+
+  changeField("본인부담금 수령일", "2026-13-40");
+  changeField("종료일", "2026-13-40");
+  fireEvent.click(screen.getByRole("button", { name: "생성" }));
+
+  expect(receivedDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
+  const receivedDateMessage = document.getElementById(receivedDate.getAttribute("aria-describedby") ?? "");
+  expect(receivedDateMessage).toHaveAttribute("data-placement", "underneath");
+
+  expect(endDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
+  const endDateMessage = document.getElementById(endDate.getAttribute("aria-describedby") ?? "");
+  expect(endDateMessage?.closest('[data-component$="_label-row"]')).toContainElement(
+    screen.getByText("종료일", { selector: "label" }),
+  );
+  expect(mockCreateClient).not.toHaveBeenCalled();
+}
+
 describe("ClientFormDialog inline field messages", () => {
   beforeEach(() => {
     HTMLElement.prototype.scrollTo = jest.fn();
@@ -175,6 +195,13 @@ describe("ClientFormDialog inline field messages", () => {
     expect(endDate).toHaveAttribute("aria-invalid", "true");
   });
 
+  it("shows the malformed co-payment received date message underneath its input in the desktop dialog", async () => {
+    await openDialog();
+    await fillRequiredFields();
+
+    expectMalformedContractDatePlacement();
+  });
+
   it("reveals every problem on submit and focuses the first problem field without submitting", async () => {
     await openDialog();
     changeField("시작일", "2026");
@@ -232,6 +259,62 @@ describe("ClientFormPanel inline field messages", () => {
   beforeEach(() => {
     mockApiGet.mockReset();
     mockApiGet.mockResolvedValue({ data: { exists: false } });
+    mockCreateClient.mockReset().mockResolvedValue({ id: 1 });
+  });
+
+  async function openContractStep() {
+    render(<ClientFormPanel open onClose={jest.fn()} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await fillRequiredFields();
+    for (let step = 0; step < 3; step++) {
+      fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    }
+    await waitFor(() => expect(screen.getByRole("button", { name: "생성" })).toBeEnabled());
+  }
+
+  it("renders 본인부담금 수령일 directly after 종료일 on the contract step and sends the typed date", async () => {
+    await openContractStep();
+    const receivedDate = screen.getByLabelText("본인부담금 수령일");
+    const endDate = screen.getByLabelText("종료일");
+    expect(endDate.closest('[data-source-component="FormField"]')?.nextElementSibling).toContainElement(receivedDate);
+    expect(receivedDate).toHaveValue("");
+
+    fireEvent.change(receivedDate, { target: { value: "20261218" } });
+    expect(receivedDate).toHaveValue("2026-12-18");
+    fireEvent.click(screen.getByRole("button", { name: "생성" }));
+
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(
+      expect.objectContaining({ copaymentReceivedDate: "2026-12-18" }),
+    ));
+  });
+
+  it("omits an empty co-payment received date when creating from the panel", async () => {
+    await openContractStep();
+    fireEvent.click(screen.getByRole("button", { name: "생성" }));
+
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(1));
+    expect(mockCreateClient.mock.calls[0][0]).not.toHaveProperty("copaymentReceivedDate");
+  });
+
+  it("blocks a malformed co-payment received date and focuses it on the panel contract step", async () => {
+    await openContractStep();
+    changeField("본인부담금 수령일", "2026-13-40");
+    fireEvent.click(screen.getByRole("button", { name: "생성" }));
+
+    const receivedDate = screen.getByLabelText("본인부담금 수령일");
+    expect(screen.getByLabelText("계약 상태")).toBeVisible();
+    await waitFor(() => expect(receivedDate).toHaveFocus());
+    fireEvent.blur(receivedDate);
+    expect(receivedDate).toHaveAccessibleDescription("존재하지 않는 날짜예요");
+    expect(mockCreateClient).not.toHaveBeenCalled();
+  });
+
+  it("shows the malformed co-payment received date message underneath its input in the desktop panel", async () => {
+    await openContractStep();
+
+    expectMalformedContractDatePlacement();
   });
 
   it("lets Next reveal the problems of the basic step instead of staying disabled", async () => {

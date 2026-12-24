@@ -90,6 +90,9 @@ export class ClientMapper {
             actualPrice: entity.actualPrice,
             startDate: entity.startDate,
             endDate: entity.endDate,
+            copaymentReceivedDate: entity.copaymentReceivedDate === null
+                ? null
+                : new Date(`${entity.copaymentReceivedDate}T00:00:00Z`),
             careCenter: entity.careCenter,
             voucherClient: entity.voucherClient,
             birthday: entity.birthday,

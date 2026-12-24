@@ -283,6 +283,14 @@
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.formSlotUnderneath {
+  display: block;
+}
+
+.formSlot,
+.formSlotUnderneath {
   font-size: 0.68rem;
   font-weight: 700;
   line-height: 1.2;

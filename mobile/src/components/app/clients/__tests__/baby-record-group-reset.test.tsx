@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
-    AdminServiceRecordCaseSummary, ServiceRecordAssignment, ServiceRecordCase, ServiceRecordOverview,
+    AdminServiceRecordCaseSummary, ResetServiceRecordLinkResponse, ServiceRecordAssignment, ServiceRecordCase,
+    ServiceRecordOverview,
 } from "@babyjamjam/shared/types/service-record";
 
 import { api } from "@/lib/api/client";
@@ -31,12 +33,12 @@ const caseIds = [
     "10000000-0000-4000-8000-000000000002",
 ];
 const employee = { id: 31, name: "테스트 관리사", phone: "01011112222" };
-const cases: AdminServiceRecordCaseSummary[] = caseIds.map((caseId, index) => ({
+const cases = caseIds.map((caseId, index) => ({
     caseId, babyId: `20000000-0000-4000-8000-00000000000${index + 1}`, rank: index + 1, babyCount: 2,
     legacyName: null, retired: false, status: "IN_PROGRESS", assignees: [employee],
     totalSessions: 5, submittedSessions: 0,
     linkAssignments: [{ scheduleId: 11, employeeId: 31, assignmentVersion: index === 0 ? 3 : 7 }],
-}));
+} satisfies AdminServiceRecordCaseSummary));
 const dates = { startDate: "2026-12-01", endDate: "2026-12-07" };
 const assignment = {
     scheduleId: 11, ...dates, replaced: false, employee, link: { status: "sent", sentCount: 1, scheduledFor: null, lastSentAt: null, token: null },
@@ -49,6 +51,22 @@ const summary: ServiceRecordOverview = { record: null, assignments: [], legacyLi
 const second: ServiceRecordOverview = { ...summary, record: secondRecord, assignments: [assignment] };
 const client = { id: 20, name: "테스트 산모", serviceStatus: "active" } as Client;
 
+beforeEach(() => {
+    jest.clearAllMocks();
+});
+
+function renderServiceRecords() {
+    const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+        <QueryClientProvider client={query}>
+            <ClientDetailContent data-component="mobile_clients_detail-sheet_content"
+                client={client} activeTab="serviceRecords" onTabChange={jest.fn()} onMessage={jest.fn()}
+                onIssueContract={jest.fn()} onEdit={jest.fn()} onDelete={jest.fn()} onClientUpdated={jest.fn()}
+            />
+        </QueryClientProvider>,
+    );
+}
+
 it("resetting the selected second case does not reset the first", async () => {
     const url = "https://example.test/service-record/reset-second";
     jest.mocked(api.get).mockImplementation(async (path) => ({
@@ -59,15 +77,7 @@ it("resetting the selected second case does not reset the first", async () => {
             caseId: caseIds[1], assignmentVersion: 7, serviceRecordUrl: url,
         }] },
     });
-    const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-        <QueryClientProvider client={query}>
-            <ClientDetailContent data-component="mobile_clients_detail-sheet_content"
-                client={client} activeTab="serviceRecords" onTabChange={jest.fn()} onMessage={jest.fn()}
-                onIssueContract={jest.fn()} onEdit={jest.fn()} onDelete={jest.fn()} onClientUpdated={jest.fn()}
-            />
-        </QueryClientProvider>,
-    );
+    renderServiceRecords();
 
     fireEvent.click(await screen.findByRole("button", { name: /둘째 · 테스트 관리사/ }));
     const reset = await screen.findByRole("button", { name: "제공기록지 링크 재설정" });
@@ -83,4 +93,62 @@ it("resetting the selected second case does not reset the first", async () => {
     ]]));
     expect(await screen.findByRole("textbox", { name: "제공기록지 링크" })).toHaveValue(url);
     expect(api.get).toHaveBeenCalledWith(`/admin/service-records/client/20?caseId=${caseIds[1]}`);
+});
+
+it("refreshes the selected second baby's verification after a more-menu reset", async () => {
+    const user = userEvent.setup();
+    const secondPath = `/admin/service-records/client/20?caseId=${caseIds[1]}`;
+    const token = {
+        state: "active" as const,
+        issuedAt: "2026-12-01T00:00:00Z",
+        verifiedAt: "2026-12-02T00:00:00Z",
+        expiresAt: "2026-12-15T00:00:00Z",
+    };
+    let resetCompleted = false;
+    let finishRefresh!: () => void;
+    const refresh = new Promise<void>((resolve) => { finishRefresh = resolve; });
+    const get = jest.mocked(api.get);
+    get.mockImplementation(async (path) => {
+        if (path !== secondPath) return { data: summary };
+        const verifiedAt = resetCompleted ? null : token.verifiedAt;
+        if (resetCompleted) await refresh;
+        return {
+            data: {
+                ...second,
+                assignments: [{ ...assignment, link: { ...assignment.link, token: { ...token, verifiedAt } } }],
+            },
+        };
+    });
+    jest.mocked(api.post).mockImplementation(async () => {
+        resetCompleted = true;
+        const data: ResetServiceRecordLinkResponse = {
+            kind: "group",
+            employeeId: 31,
+            members: cases.map(({ caseId, babyId }, index) => ({
+                caseId,
+                babyId,
+                activeRank: index + 1,
+                assignmentVersion: index === 0 ? 3 : 7,
+                serviceRecordUrl: `https://example.test/service-record/${caseId}`,
+                expiresAt: token.expiresAt,
+            })),
+        };
+        return { data };
+    });
+    renderServiceRecords();
+
+    await user.click(await screen.findByRole("button", { name: /둘째 · 테스트 관리사/ }));
+    expect(await screen.findByText("전화번호 인증 완료")).toBeVisible();
+    get.mockClear();
+    await user.click(screen.getByRole("button", { name: "고객 옵션" }));
+    await user.click(screen.getByRole("menuitem", { name: "제공기록지 링크 재설정" }));
+    await user.click(screen.getByRole("button", { name: "링크 재설정" }));
+
+    const result = await screen.findByRole("dialog", { name: "제공기록지 링크가 재설정되었습니다" });
+    await user.click(within(result).getByRole("button", { name: "닫기" }));
+    finishRefresh();
+
+    expect(await screen.findByText("미인증")).toBeVisible();
+    expect(screen.queryByText("전화번호 인증 완료")).not.toBeInTheDocument();
+    expect(get).toHaveBeenCalledWith(secondPath);
 });

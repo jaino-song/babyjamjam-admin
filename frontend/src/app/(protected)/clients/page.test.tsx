@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import { fireEvent, render, screen, cleanup, waitFor, within } from "@testing-library/react";
 import type { ComponentType, ReactNode } from "react";
+import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
+import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
 
 const mockRouter = { replace: jest.fn(), push: jest.fn() };
 let mockSearchParams = new URLSearchParams();
@@ -178,17 +180,23 @@ jest.mock("@/components/app/clients/client-display", () => ({
 jest.mock("@/components/app/ui/TwoButtonModal", () => ({
   TwoButtonModal: ({
     approvalLabel,
+    children,
+    description,
     onApprove,
     open,
     title,
   }: {
     approvalLabel: ReactNode;
+    children?: ReactNode;
+    description?: ReactNode;
     onApprove: () => void;
     open: boolean;
     title: ReactNode;
   }) => open ? (
     <div role="alertdialog">
       <h2>{title}</h2>
+      {description}
+      {children}
       <button type="button" onClick={onApprove}>{approvalLabel}</button>
     </div>
   ) : null,
@@ -204,10 +212,6 @@ jest.mock("@/components/app/ui/NotificationOneButtonModal", () => ({
 
 jest.mock("@/components/app/clients/ClientDetailModal", () => ({
   ClientDetailModal: () => null,
-}));
-
-jest.mock("@/components/app/clients/ServiceRecordLinkResetResultModal", () => ({
-  ServiceRecordLinkResetResultModal: () => null,
 }));
 
 jest.mock("@/components/app/service-record/ServiceRecordScheduleDialog", () => ({
@@ -732,6 +736,82 @@ describe("ClientsPage directory subtitle behavior", () => {
       mockClientFromParam = client;
       renderClientsPage({ clients: [], data: { pages: [{ data: [], total: 0 }] } });
     };
+
+    const firstLink = { caseId: "first", assignmentVersion: 3, activeRank: 1, serviceRecordUrl: "https://mobile.test/first" };
+    const secondLink = { caseId: "second", assignmentVersion: 7, activeRank: 2, serviceRecordUrl: "https://mobile.test/second" };
+    const overview = (secondEmployee: number, secondCompleted = false) => ({
+      data: {
+        assignments: [],
+        cases: [firstLink, secondLink].map(({ caseId, activeRank, assignmentVersion }, index) => ({
+          caseId, babyId: `baby-${activeRank}`, rank: activeRank, babyCount: 2, retired: false,
+          linkAssignments: index === 1 && secondCompleted ? [] : [
+            { assignmentVersion, scheduleId: 51, employeeId: index === 0 ? 31 : secondEmployee },
+          ],
+        })),
+      },
+    } as Awaited<ReturnType<typeof serviceRecordsApi.getClientOverview>>);
+    const reset = jest.mocked(serviceRecordsApi.resetLink);
+    const openReset = () => {
+      selectClient();
+      fireEvent.click(screen.getByRole("button", { name: "제공기록지 링크 재설정" }));
+      fireEvent.click(screen.getByRole("button", { name: "링크 재설정" }));
+    };
+    const firstTarget = { caseId: "first", assignmentVersion: 3 };
+    const secondTarget = { caseId: "second", assignmentVersion: 7 };
+
+    it("resets both babies, shows each URL in rank order and copies a single message", async () => {
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      const copy = jest.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: copy } });
+      try {
+        jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValueOnce(overview(31));
+        reset.mockReset().mockResolvedValueOnce({ data: { kind: "group", employeeId: 31, members: [secondLink, firstLink] } } as never);
+        mockQueryClient.invalidateQueries.mockClear();
+        openReset();
+
+        await screen.findByRole("button", { name: "링크 복사" });
+        expect(reset.mock.calls).toEqual([[51, { employeeId: 31, members: [firstTarget, secondTarget] }]]);
+        const fields = screen.getAllByRole("textbox", { name: /첫째|둘째/ });
+        expect(fields[0]).toHaveAccessibleName("첫째");
+        expect(fields[0]).toHaveValue(firstLink.serviceRecordUrl);
+        expect(fields[1]).toHaveAccessibleName("둘째");
+        expect(fields[1]).toHaveValue(secondLink.serviceRecordUrl);
+        fireEvent.click(screen.getByRole("button", { name: "링크 복사" }));
+        await waitFor(() => expect(copy).toHaveBeenCalledWith(
+          `첫째: ${firstLink.serviceRecordUrl}\n둘째: ${secondLink.serviceRecordUrl}`,
+        ));
+        expect(mockQueryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: serviceRecordKeys.clientOverview(8) });
+      } finally {
+        if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+        else Reflect.deleteProperty(navigator, "clipboard");
+      }
+    });
+
+    it("keeps the confirm dialog open if the second caregiver reset fails", async () => {
+      jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValueOnce(overview(32));
+      reset.mockReset()
+        .mockResolvedValueOnce({ data: { kind: "group", employeeId: 31, members: [firstLink] } } as never)
+        .mockRejectedValueOnce(new Error("second reset failed"));
+      openReset();
+
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith({
+        variant: "destructive", description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요",
+      }));
+      expect(reset.mock.calls).toEqual([
+        [51, { employeeId: 31, members: [firstTarget] }], [51, { employeeId: 32, members: [secondTarget] }],
+      ]);
+      expect(screen.getByRole("button", { name: "링크 재설정" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "링크 복사" })).not.toBeInTheDocument();
+    });
+
+    it("labels the only reset link and names the twin whose link could not be reset", async () => {
+      jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValueOnce(overview(31, true));
+      reset.mockReset().mockResolvedValueOnce({ data: { kind: "group", employeeId: 31, members: [firstLink] } } as never);
+      openReset();
+      expect(await screen.findByRole("textbox", { name: "첫째" })).toHaveValue(firstLink.serviceRecordUrl);
+      expect(screen.getByText("둘째 링크는 재설정하지 못했어요.")).toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: "둘째" })).not.toBeInTheDocument();
+    });
 
     it("sits right below 제공기록지 보기 for a branch manager and opens the dialog for the selected client", () => {
       selectClient();

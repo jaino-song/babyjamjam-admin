@@ -26,7 +26,7 @@ jest.mock("@/hooks/useClients", () => ({
     useUpdateClient: jest.fn(),
     useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
 }));
-jest.mock("@/hooks/useVoucherData", () => ({ useOutOfPocketPriceInfos: jest.fn(), useVoucherPriceInfos: jest.fn() }));
+jest.mock("@/hooks/useVoucherData", () => ({ useVoucherYears: () => ({ data: [] }), useOutOfPocketPriceInfos: jest.fn(), useVoucherPriceInfos: jest.fn() }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: jest.fn() }));
 jest.mock("@/stores/client-dialog-store", () => ({ useClientDialogStore: jest.fn() }));
 jest.mock("../EmployeeAutocomplete", () => ({ EmployeeAutocomplete: () => null }));
