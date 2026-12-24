@@ -32,7 +32,10 @@ import {
     isReviewerRejectedStatus,
     isRevokeRequestedStatus,
 } from "domain/constants/eformsign-doc-status.constants";
-import { isProviderReviewWorkflowStep } from "domain/utils/eformsign-status-code";
+import {
+    isProviderReviewWorkflowStep,
+    normalizeEformsignStepType,
+} from "domain/utils/eformsign-status-code";
 import {
     EformsignOperationAlreadyRunningError,
     EformsignOperationLease,
@@ -182,6 +185,10 @@ function workflowStateAdvanced(
         const before = initial[key];
         const after = current[key];
         if (!before || !after) continue;
+        if (requireStepChange && key === "stepType") {
+            if (normalizeEformsignStepType(before) !== normalizeEformsignStepType(after)) return true;
+            continue;
+        }
         if (before !== after) return true;
     }
     return false;
