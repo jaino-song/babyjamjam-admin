@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Logger } from "@nestjs/common";
+import type { EformsignDocumentWorkflowState } from "application/services/eformsign.service";
 import { FinalizeDocumentHeadlessUsecase } from "application/usecases/eformsign-doc/finalize-document-headless.usecase";
 import { EformsignOperationAlreadyRunningError } from "infrastructure/locking/eformsign-operation-lock.service";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
@@ -826,6 +827,8 @@ describe("FinalizeDocumentHeadlessUsecase revoke-requested documents", () => {
 describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
     const PROVIDER_REVIEW = { statusCode: "070", stepType: "06", stepIndex: "4", stepName: "검토자 1" };
     const PROVIDER_CONFIRM = { statusCode: "060", stepType: "05", stepIndex: "3", stepName: "제공기관 확인" };
+    const PROVIDER_ACCEPTED = { ...PROVIDER_CONFIRM, statusCode: "062" };
+    const PROVIDER_OPENED = { ...PROVIDER_CONFIRM, statusCode: "064" };
     const CUSTOMER_STEP = { statusCode: "060", stepType: "05", stepIndex: "2", stepName: "이용자" };
     const INTENT = { id: "intent-1", branchId: "branch-1" };
 
@@ -892,6 +895,30 @@ describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
         options: { requireProviderStep?: boolean } = { requireProviderStep: true },
     ) {
         return usecase.execute({ documentId: "doc-1", branchId: "branch-1", ...options }, TEST_PRINCIPAL);
+    }
+
+    async function runAfterSend(
+        initial: EformsignDocumentWorkflowState,
+        postSendReads: [EformsignDocumentWorkflowState, ...EformsignDocumentWorkflowState[]],
+        options?: { requireProviderStep?: boolean },
+    ) {
+        jest.useFakeTimers();
+        const fetchDocumentWorkflowState = jest.fn().mockResolvedValue(initial);
+        const { usecase, headlessService, dispatchBoundary } = build(fetchDocumentWorkflowState);
+        headlessService.dispatchFinalize.mockImplementation(async ({ onProgress }) => {
+            await onProgress("creating");
+            await onProgress("sent");
+            for (const state of postSendReads) {
+                fetchDocumentWorkflowState.mockResolvedValueOnce(state);
+            }
+            fetchDocumentWorkflowState.mockResolvedValue(postSendReads[postSendReads.length - 1]);
+            return { ok: true, durationMs: 1 };
+        });
+
+        const result = run(usecase, options);
+        await jest.runAllTimersAsync();
+        expect(headlessService.dispatchFinalize).toHaveBeenCalledTimes(1);
+        return { result: await result, dispatchBoundary, fetchDocumentWorkflowState };
     }
 
     async function expectRefusal(context: ReturnType<typeof build>) {
@@ -1047,6 +1074,71 @@ describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
         await expect(result).resolves.toMatchObject({ ok: false, fallbackHint: "manual_check" });
         expect(dispatchBoundary.markAccepted).not.toHaveBeenCalled();
         expect(dispatchBoundary.markUncertain).toHaveBeenCalledWith(INTENT, expect.any(String), "doc-1");
+    });
+
+    it("waits through 062 for the nightly provider confirmation to advance to review", async () => {
+        const { result, dispatchBoundary } = await runAfterSend(PROVIDER_CONFIRM, [
+            PROVIDER_ACCEPTED,
+            PROVIDER_REVIEW,
+        ]);
+
+        expect(result).toMatchObject({ ok: true, completed: false });
+        expect(dispatchBoundary.markAccepted).toHaveBeenCalledWith(INTENT, "doc-1", { outcome: "advanced" });
+    });
+
+    it("waits through 062 for the nightly provider confirmation to reach completion at 003", async () => {
+        const { result, fetchDocumentWorkflowState } = await runAfterSend(PROVIDER_CONFIRM, [
+            PROVIDER_ACCEPTED,
+            { statusCode: "003" },
+        ]);
+
+        expect(fetchDocumentWorkflowState).toHaveBeenCalledTimes(4);
+        expect(result).toMatchObject({ ok: true, completed: true });
+    });
+
+    it("fails the nightly provider confirmation at 061 even when the workflow step changes", async () => {
+        const { result } = await runAfterSend(PROVIDER_CONFIRM, [{ ...PROVIDER_REVIEW, statusCode: "061" }]);
+
+        expect(result).toMatchObject({ ok: false, code: "EFORMSIGN_TERMINAL_FAILURE" });
+    });
+
+    it("fails the nightly provider confirmation at 080 when the workflow step stays the same", async () => {
+        const { result } = await runAfterSend(PROVIDER_CONFIRM, [{ ...PROVIDER_CONFIRM, statusCode: "080" }]);
+
+        expect(result).toMatchObject({ ok: false, code: "EFORMSIGN_TERMINAL_FAILURE" });
+    });
+
+    it.each([PROVIDER_ACCEPTED, PROVIDER_OPENED])(
+        "requires a manual check when the nightly provider confirmation stays at $statusCode",
+        async (current) => {
+            const { result, dispatchBoundary } = await runAfterSend(PROVIDER_CONFIRM, [current]);
+
+            expect(result).toMatchObject({
+                ok: false,
+                fallbackHint: "manual_check",
+                code: "DOCUMENT_FINALIZE_UNCONFIRMED",
+            });
+            expect(dispatchBoundary.markAccepted).not.toHaveBeenCalled();
+            expect(dispatchBoundary.markUncertain).toHaveBeenCalledWith(INTENT, expect.any(String), "doc-1");
+        },
+    );
+
+    it("completes the nightly provider review at 072", async () => {
+        const { result } = await runAfterSend(PROVIDER_REVIEW, [{ ...PROVIDER_REVIEW, statusCode: "072" }]);
+
+        expect(result).toMatchObject({ ok: true, completed: true });
+    });
+
+    it("preserves completion at 062 when requireProviderStep is omitted", async () => {
+        const { result } = await runAfterSend(PROVIDER_CONFIRM, [PROVIDER_ACCEPTED], {});
+
+        expect(result).toMatchObject({ ok: true, completed: true });
+    });
+
+    it("preserves status-only advancement at 064 when requireProviderStep is omitted", async () => {
+        const { result } = await runAfterSend(PROVIDER_CONFIRM, [PROVIDER_OPENED], {});
+
+        expect(result).toMatchObject({ ok: true, completed: false });
     });
 
     it("reads the workflow only once before dispatch when requireProviderStep is omitted", async () => {

@@ -28,6 +28,7 @@ import {
 import {
     EFORMSIGN_COMPLETED_STATUS_CODES,
     TERMINAL_STATUS_CODES,
+    isFinalContractCompletionStatus,
     isReviewerRejectedStatus,
     isRevokeRequestedStatus,
 } from "domain/constants/eformsign-doc-status.constants";
@@ -168,6 +169,7 @@ type VendorOutcome = "completed" | "advanced" | "failed" | "revoke_requested" | 
 function workflowStateAdvanced(
     initial: EformsignDocumentWorkflowState,
     current: EformsignDocumentWorkflowState,
+    requireStepChange: boolean,
 ): boolean {
     const comparableKeys: Array<keyof EformsignDocumentWorkflowState> = [
         "statusCode",
@@ -176,6 +178,7 @@ function workflowStateAdvanced(
         "stepName",
     ];
     for (const key of comparableKeys) {
+        if (requireStepChange && key === "statusCode") continue;
         const before = initial[key];
         const after = current[key];
         if (!before || !after) continue;
@@ -423,6 +426,7 @@ export class FinalizeDocumentHeadlessUsecase {
                 params.documentId,
                 accessToken,
                 workflowStateBeforeDispatch,
+                params.requireProviderStep === true,
             );
             if (settled === "completed") {
                 if (!result.ok) {
@@ -688,6 +692,7 @@ export class FinalizeDocumentHeadlessUsecase {
         documentId: string,
         accessToken: string,
         initialWorkflowState: EformsignDocumentWorkflowState | null,
+        isNightlyContract: boolean,
     ): Promise<VendorOutcome> {
         try {
             if (initialWorkflowState) {
@@ -695,24 +700,31 @@ export class FinalizeDocumentHeadlessUsecase {
                     documentId,
                     accessToken,
                 );
-                if (current.statusCode && EFORMSIGN_COMPLETED_STATUS_CODES.has(current.statusCode)) {
+                const statusCode = current.statusCode;
+                if (statusCode && (isNightlyContract
+                    ? isFinalContractCompletionStatus(statusCode)
+                    : EFORMSIGN_COMPLETED_STATUS_CODES.has(statusCode))) {
                     return "completed";
                 }
+                // Provider acceptance at 062 can be followed by another contract step.
+                const isIntermediateAcceptance = isNightlyContract && statusCode === "062";
                 // 071 left the terminal set (계약-04) but still ends this finalize attempt as failed:
                 // the reviewer rejected the document, so it will not complete by waiting.
-                if (current.statusCode
-                    && (TERMINAL_STATUS_CODES.has(current.statusCode) || isReviewerRejectedStatus(current.statusCode))) {
+                if (statusCode && (
+                    (!isIntermediateAcceptance && TERMINAL_STATUS_CODES.has(statusCode))
+                    || isReviewerRejectedStatus(statusCode)
+                )) {
                     return "failed";
                 }
                 // Before the advancement check: a revoke request moves the status code, which
                 // would otherwise read as the document advancing to its next step.
-                if (isRevokeRequestedStatus(current.statusCode)) {
+                if (isRevokeRequestedStatus(statusCode)) {
                     return "revoke_requested";
                 }
-                if (workflowStateAdvanced(initialWorkflowState, current)) {
+                if (workflowStateAdvanced(initialWorkflowState, current, isNightlyContract)) {
                     return "advanced";
                 }
-                return current.statusCode ? "pending" : "unknown";
+                return statusCode ? "pending" : "unknown";
             }
 
             const statusCode = await this.eformsignService.fetchDocumentStatusCode(
@@ -739,6 +751,7 @@ export class FinalizeDocumentHeadlessUsecase {
         documentId: string,
         accessToken: string,
         initialWorkflowState: EformsignDocumentWorkflowState | null,
+        isNightlyContract: boolean,
     ): Promise<VendorOutcome> {
         let latest: "pending" | "unknown" | "revoke_requested" = "unknown";
 
@@ -751,6 +764,7 @@ export class FinalizeDocumentHeadlessUsecase {
                 documentId,
                 accessToken,
                 initialWorkflowState,
+                isNightlyContract,
             );
             if (outcome === "completed" || outcome === "advanced" || outcome === "failed") {
                 return outcome;
