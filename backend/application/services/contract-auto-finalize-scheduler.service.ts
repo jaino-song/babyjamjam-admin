@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Cron } from "@nestjs/schedule";
+import { TERMINAL_STATUS_CODES } from "domain/constants/eformsign-doc-status.constants";
 import { DEFAULT_CONTRACT_AUTO_FINALIZE_CONFIG } from "domain/entities/system-setting.entity";
 import {
     EFORMSIGN_DOC_REPOSITORY,
@@ -8,6 +9,7 @@ import {
     ReviewStageContract,
 } from "domain/repositories/eformsign-doc.repository.interface";
 import { isoDateInKorea } from "domain/utils/business-days";
+import { normalizeEformsignStatusCode } from "domain/utils/eformsign-status-code";
 import { captureBackendError } from "infrastructure/observability/service-record-sentry";
 import {
     isTransientPrismaConnectivityError,
@@ -32,6 +34,8 @@ export const CONTRACT_AUTO_FINALIZE_TIME_ZONE = "Asia/Seoul";
 // budget still leaves room for a large same-day backlog without overlapping ticks.
 const MAX_RUN_MS = 30 * 60 * 1000;
 const DB_COOLDOWN_MS = 5 * 60 * 1000;
+
+type NotificationTarget = Pick<ReviewStageContract, "documentId" | "branchId" | "customerName">;
 
 /**
  * Daily producer for maternity contracts waiting at the provider review request
@@ -162,7 +166,7 @@ export class ContractAutoFinalizeSchedulerService {
         }
         if (expiredCount > 0) {
             this.logger.log(
-                `[Contract Auto Finalize] ${expiredCount} contract(s) skipped: signing deadline expired on eformsign; left for manual handling`,
+                `[Contract Auto Finalize] ${expiredCount} contract(s) skipped: step deadline expired on eformsign; left for manual handling`,
             );
         }
         if (due.length === 0) return;
@@ -234,8 +238,32 @@ export class ContractAutoFinalizeSchedulerService {
         }
     }
 
+    private async resolveNotificationTarget(
+        documentId: string,
+    ): Promise<(NotificationTarget & { branchId: string }) | null> {
+        const row = await this.eformsignDocRepository.findByDocumentIdUnscoped(documentId);
+        if (!row) {
+            this.logger.warn(`[Contract Auto Finalize] ${documentId} row was not found; cannot notify`);
+            return null;
+        }
+        const { document, branchId } = row;
+        const status = normalizeEformsignStatusCode(document.statusType);
+        // A contract at 062 can still proceed to provider review.
+        if (document.voidedAt || (status !== "062" && TERMINAL_STATUS_CODES.has(status))) return null;
+        const metadata = await this.eformsignDocRepository.findCompletionHealMetadata(documentId);
+        if (metadata?.permanentPurgeRequestedAt) return null;
+        if (branchId === null) {
+            this.logger.warn(`[Contract Auto Finalize] ${documentId} has no branch; cannot notify`);
+            return null;
+        }
+        const recipientName = document.stepRecipientName.trim();
+        const customerName = document.customerName?.trim()
+            || (recipientName && recipientName !== "수신자" ? recipientName : null);
+        return { documentId, branchId, customerName };
+    }
+
     private async notifyExhausted(
-        contract: ReviewStageContract,
+        contract: NotificationTarget,
         reason: string,
         maxAttempts = CONTRACT_AUTO_FINALIZE_MAX_ATTEMPTS,
     ): Promise<void> {
@@ -247,11 +275,19 @@ export class ContractAutoFinalizeSchedulerService {
             return;
         }
         const customerLabel = contract.customerName ?? "고객 미확인";
+        await this.sendFailureNotification(
+            documentId,
+            branchId,
+            `${customerLabel}님의 계약서 자동 검토 완료가 ${maxAttempts}회 모두 실패했어요. 수동 확인이 필요합니다. (${reason})`,
+        );
+    }
+
+    private async sendFailureNotification(documentId: string, branchId: string, body: string): Promise<void> {
         try {
             await this.notificationService.sendToBranchUsers(
                 branchId,
                 "계약서 자동 완료 실패",
-                `${customerLabel}님의 계약서 자동 검토 완료가 ${maxAttempts}회 모두 실패했어요. 수동 확인이 필요합니다. (${reason})`,
+                body,
                 {
                     type: CONTRACT_AUTO_FINALIZE_FAILED_NOTIFICATION_TYPE,
                     documentId,
@@ -260,19 +296,23 @@ export class ContractAutoFinalizeSchedulerService {
                 { dedupe: { type: CONTRACT_AUTO_FINALIZE_FAILED_NOTIFICATION_TYPE, documentId } },
             );
         } catch (error) {
-            try {
-                captureBackendError(error instanceof Error ? error : new Error("Contract auto finalize scheduler notify failed"), {
-                    handled: true,
-                    operation: "contract-auto-finalize-scheduler:notify",
-                });
-            } catch {
-                // Reporting must not interrupt background processing.
-            }
-            this.logger.error(
+            this.reportNotificationError(
+                error,
                 `[Contract Auto Finalize] Failed to notify branch ${branchId} about ${documentId}`,
-                error instanceof Error ? error.stack : String(error),
             );
         }
+    }
+
+    private reportNotificationError(error: unknown, message: string): void {
+        try {
+            captureBackendError(error instanceof Error ? error : new Error("Contract auto finalize scheduler notify failed"), {
+                handled: true,
+                operation: "contract-auto-finalize-scheduler:notify",
+            });
+        } catch {
+            // Reporting must not interrupt background processing.
+        }
+        this.logger.error(message, error instanceof Error ? error.stack : String(error));
     }
 
     async recordTerminalFailure(
@@ -281,19 +321,38 @@ export class ContractAutoFinalizeSchedulerService {
         attempts: number | null,
     ): Promise<void> {
         if (attempts === null) return;
-        const contract = (await this.eformsignDocRepository.findReviewStageContracts())
-            .find((candidate) => candidate.documentId === documentId);
-        if (!contract) {
-            this.logger.warn(
-                `[Contract Auto Finalize] ${documentId} exhausted its retries but is no longer in review stage`,
+        try {
+            const target = await this.resolveNotificationTarget(documentId);
+            if (!target) return;
+            const config = this.systemSettingService
+                ? await this.systemSettingService.getContractAutoFinalizeConfig(target.branchId)
+                : undefined;
+            const maxAttempts = config?.maxAttempts ?? CONTRACT_AUTO_FINALIZE_MAX_ATTEMPTS;
+            if (attempts < maxAttempts) return;
+            await this.notifyExhausted(target, reason, maxAttempts);
+        } catch (error) {
+            this.reportNotificationError(
+                error,
+                `[Contract Auto Finalize] Failed to prepare exhaustion notification for ${documentId}`,
             );
-            return;
         }
-        const config = contract.branchId && this.systemSettingService
-            ? await this.systemSettingService.getContractAutoFinalizeConfig(contract.branchId)
-            : undefined;
-        const maxAttempts = config?.maxAttempts ?? CONTRACT_AUTO_FINALIZE_MAX_ATTEMPTS;
-        if (attempts < maxAttempts) return;
-        await this.notifyExhausted(contract, reason, maxAttempts);
+    }
+
+    async recordParked(documentId: string, reason: string): Promise<void> {
+        try {
+            const target = await this.resolveNotificationTarget(documentId);
+            if (!target) return;
+            const customerLabel = target.customerName ?? "고객 미확인";
+            await this.sendFailureNotification(
+                documentId,
+                target.branchId,
+                `${customerLabel}님의 계약서 자동 검토 완료를 끝내지 못했어요. 자동으로 다시 시도하지 않으니 수동 확인이 필요합니다. (${reason})`,
+            );
+        } catch (error) {
+            this.reportNotificationError(
+                error,
+                `[Contract Auto Finalize] Failed to prepare manual review notification for ${documentId}`,
+            );
+        }
     }
 }

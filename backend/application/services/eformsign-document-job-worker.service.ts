@@ -1184,6 +1184,7 @@ export class EformsignDocumentJobWorkerService {
                     job.leaseToken,
                     "JOB_TARGET_NOT_OWNED_BY_BRANCH",
                 );
+                await this.recordAutoFinalizeTerminalOutcome(job, attention, "JOB_TARGET_NOT_OWNED_BY_BRANCH");
                 this.notifyTransition(attention);
             }
             return;
@@ -1201,13 +1202,13 @@ export class EformsignDocumentJobWorkerService {
         }
         if (
             result.status === "requires_attention"
+            && result.transitioned
             && job.source === "auto_finalize"
             && job.documentId
         ) {
-            await this.autoFinalizeScheduler.recordTerminalFailure(
+            await this.autoFinalizeScheduler.recordParked(
                 job.documentId,
                 result.reason ?? "RECONCILIATION_REQUIRES_ATTENTION",
-                result.recordedAttempts ?? null,
             );
         }
         // `result.status` alone is not proof of a transition: only a row this run
@@ -1264,6 +1265,10 @@ export class EformsignDocumentJobWorkerService {
             this.logger.warn({ jobId: job.id, reason });
         }
         if (!transitioned || job.source !== "auto_finalize" || !job.documentId) return;
+        if (transitioned.status === "requires_attention") {
+            await this.autoFinalizeScheduler.recordParked(job.documentId, reason);
+            return;
+        }
         await this.autoFinalizeScheduler.recordTerminalFailure(
             job.documentId,
             reason,
