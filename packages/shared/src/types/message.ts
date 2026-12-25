@@ -81,6 +81,8 @@ export const MESSAGE_TRIGGER_TEMPLATE_KEYS = [
   "SERVICE_END_REMINDER",
   "EMPLOYEE_ASSIGNED",
   "SERVICE_RECORD_LINK",
+  "SERVICE_RECORD_REMINDER",
+  "SERVICE_RECORD_MISSED_DATES",
   "CLIENT_GREETING",
   "PRICE_INFO",
   "REMINDER",
@@ -151,6 +153,22 @@ export const MESSAGE_TRIGGER_AUTOMATIC_VARIABLE_KEYS: Readonly<
     "serviceRecordUrl",
     "serviceRecordLinks",
   ],
+  SERVICE_RECORD_REMINDER: [
+    "employeeName",
+    "clientName",
+    "branchName",
+    "missedDate",
+    "serviceRecordUrl",
+    "serviceRecordLinks",
+  ],
+  SERVICE_RECORD_MISSED_DATES: [
+    "employeeName",
+    "clientName",
+    "branchName",
+    "missedDates",
+    "serviceRecordUrl",
+    "serviceRecordLinks",
+  ],
   CLIENT_GREETING: ["name", "clientName", "phone"],
   PRICE_INFO: [
     "name",
@@ -181,6 +199,8 @@ export const SMS_TRIGGER_TO_SYSTEM_TEMPLATE: Partial<
   CAREGIVER_SERVICE_END_NOTICE: "CAREGIVER_SERVICE_END_NOTICE",
   SERVICE_INFO: "SERVICE_INFO",
   SERVICE_RECORD_LINK: "SERVICE_RECORD_LINK",
+  SERVICE_RECORD_REMINDER: "SERVICE_RECORD_REMINDER",
+  SERVICE_RECORD_MISSED_DATES: "SERVICE_RECORD_MISSED_DATES",
   CLIENT_GREETING: "GREETING",
   PRICE_INFO: "PRICE_INFO",
   REMINDER: "REMINDER",
@@ -199,6 +219,8 @@ export const SMS_TRIGGER_TEMPLATE_KEYS: MessageTriggerTemplateKey[] = [
   "CAREGIVER_SERVICE_END_NOTICE",
   "SERVICE_INFO",
   "SERVICE_RECORD_LINK",
+  "SERVICE_RECORD_REMINDER",
+  "SERVICE_RECORD_MISSED_DATES",
   "CLIENT_GREETING",
   "PRICE_INFO",
   "REMINDER",
@@ -211,8 +233,15 @@ export const SMS_TRIGGER_TEMPLATE_KEYS: MessageTriggerTemplateKey[] = [
 // SERVICE_RECORD_LINK is scheduled by the dedicated service-record lifecycle
 // (it needs a signed URL and an assigned employee). Exposing it in the generic
 // rule builder would create a rule that cannot supply those values safely.
+// The two missed-record reminders are created by their own scheduler for the
+// same reason (a link and the list of missed days).
+const DEDICATED_SMS_TRIGGER_TEMPLATE_KEYS: readonly MessageTriggerTemplateKey[] = [
+  "SERVICE_RECORD_LINK",
+  "SERVICE_RECORD_REMINDER",
+  "SERVICE_RECORD_MISSED_DATES",
+];
 export const CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS: MessageTriggerTemplateKey[] =
-  SMS_TRIGGER_TEMPLATE_KEYS.filter((key) => key !== "SERVICE_RECORD_LINK");
+  SMS_TRIGGER_TEMPLATE_KEYS.filter((key) => !DEDICATED_SMS_TRIGGER_TEMPLATE_KEYS.includes(key));
 
 export function getTriggerTemplateChannel(
   key: MessageTriggerTemplateKey,
