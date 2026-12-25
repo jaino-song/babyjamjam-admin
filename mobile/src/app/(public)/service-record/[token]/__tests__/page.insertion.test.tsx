@@ -34,6 +34,8 @@ jest.mock("@/components/app/service-record/ServiceRecordWizard", () => ({
                         <span data-testid="date">{String(props.draft._date)}</span>
                         <input aria-label="notes" value={String(props.draft.notes ?? "")}
                             onChange={(event) => props.onFieldChange("notes", event.target.value)} />
+                        <input aria-label="other services" value={String(props.draft.etcService ?? "")}
+                            onChange={(event) => props.onFieldChange("etcService", event.target.value)} />
                         <button onClick={() => props.onSignatureChange("data:image/png;base64,AAAA")}>sign</button>
                         <button onClick={props.onOpenSubmitModal}>confirm submit</button>
                         <button onClick={props.onDeleteSession}>confirm delete</button>
@@ -89,7 +91,7 @@ function json(data: unknown, status = 200): Response {
 
 function installFetch(initialMarker: string | null) {
     let context = serviceContext(initialMarker);
-    const mutate = jest.fn((url: string, request?: RequestInit) => {
+    const mutate = jest.fn((url: string, request?: RequestInit): Response | Promise<Response> => {
         if (url.endsWith("/7/submit")) {
             context = {
                 ...context,
@@ -153,6 +155,56 @@ it("opens the unsigned dated row and the next session, and submits day 7 as a fi
         clientSignature: SIGNATURE,
     });
     expect(dayCard(14, "입력 가능")).toBeEnabled();
+});
+
+it("recovers both the late first-submission notes and a later signed edit", async () => {
+    const { mutate, setContext } = installFetch("1");
+    let finishSubmit!: (response: Response) => void;
+    mutate.mockReturnValueOnce(new Promise<Response>((resolve) => { finishSubmit = resolve; }));
+    const view = await openPage();
+    fireEvent.click(dayCard(7, "입력 가능"));
+    fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: "Submitted notes" } });
+    fireEvent.click(screen.getByRole("button", { name: "sign" }));
+    fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+    fireEvent.click(screen.getByRole("button", { name: "확인" }));
+    expect(mutate).toHaveBeenCalledTimes(1);
+    window.history.pushState(window.history.state, "", `${PATH}?step=day&day=7&page=2`);
+    fireEvent.popState(window);
+    const notes = "Notes added while the first submission was pending";
+    fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: notes } });
+    const submitted = serviceContext("1");
+    submitted.sessions = submitted.sessions.map((row) => row.sessionIndex === 7
+        ? { ...row, locked: true, clientSignature: SIGNATURE, notes: "Submitted notes" } : row);
+    setContext(submitted);
+    await act(async () => { finishSubmit(json({ ok: true })); });
+
+    fireEvent.click(dayCard(7, "제출완료"));
+    const recovery = () => screen.getByRole("dialog", { name: "이어서 작성할까요?" });
+    fireEvent.click(within(recovery()).getByRole("button", { name: "이어서 작성" }));
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue(notes);
+    const etcService = "A different field edited after recovering the notes";
+    fireEvent.change(screen.getByRole("textbox", { name: "other services" }), { target: { value: etcService } });
+    view.unmount();
+    await openPage();
+    fireEvent.click(dayCard(7, "제출완료"));
+    fireEvent.click(within(recovery()).getByRole("button", { name: "취소" }));
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue("Submitted notes");
+    expect(screen.getByRole("textbox", { name: "other services" })).toHaveValue("");
+    window.history.pushState(null, "", `${PATH}?step=overview`);
+    fireEvent.popState(window);
+    fireEvent.click(dayCard(7, "제출완료"));
+    fireEvent.click(within(recovery()).getByRole("button", { name: "이어서 작성" }));
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue(notes);
+    expect(screen.getByRole("textbox", { name: "other services" })).toHaveValue(etcService);
+
+    fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "확인" })); });
+    expect(mutate).toHaveBeenCalledTimes(2);
+    const body = JSON.parse(String(mutate.mock.calls[1]?.[1]?.body));
+    expect(body).toMatchObject({ notes, etcService });
+    expect(body).not.toHaveProperty("clientSignature");
+    fireEvent.click(dayCard(7, "제출완료"));
+    expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
 });
 
 it("restores matching drafts after reload and ignores both legacy and older-numbered drafts and history", async () => {

@@ -1146,27 +1146,69 @@ describe("service-record page load failures", () => {
         expect(window.sessionStorage.getItem(draftKey)).toBeNull();
     });
 
-    it("keeps a newer same-session edit after a delayed delete", async () => {
-        const deletion = deferResponse();
-        const read = deferResponse();
-        const { user } = await confirmDelete(() => deletion.promise, SUBMITTED_CONTEXT, () => read.promise);
-        await goBackTo("?step=overview");
-        await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
-        await user.click(screen.getByRole("button", { name: "서비스 기록 수정" }));
-        const notesBefore = "삭제 요청 후에 다시 작성한 메모";
-        fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notesBefore } });
+    it.each(["empty", "changed marker", "changed case", "occupied"] as const)(
+        "recovers a newer signed edit after a delayed delete only in the original empty slot (%s)",
+        async (target) => {
+            const deletion = deferResponse();
+            const read = deferResponse();
+            const record = {
+                ...SUBMITTED_CONTEXT.sessions[0],
+                id: "ad82088d-a3f6-4e3b-a2b7-30b8e5bd0ffd",
+                serviceRecordCaseId: "027d5a0a-b12a-4ab5-849d-ce18ad644189",
+                answers: { meal: 9 },
+                etcService: "삭제한 기록의 기존 입력",
+                paymentConfirmed: true,
+                momApproval: "approved",
+            };
+            const initial = { ...SUBMITTED_CONTEXT, insertionMarker: "1", sessions: [record] };
+            const { user } = await confirmDelete(() => deletion.promise, initial, () => read.promise);
+            await goBackTo("?step=overview");
+            await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+            await user.click(screen.getByRole("button", { name: "서비스 기록 수정" }));
+            const notesBefore = "삭제 요청 후에 다시 작성한 메모";
+            const etcService = "삭제 요청 후에 새로 쓴 기타 서비스";
+            fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notesBefore } });
+            fireEvent.change(screen.getByRole("textbox", { name: /기타 서비스/ }), { target: { value: etcService } });
 
-        await act(async () => { deletion.resolve(json({ ok: true })); });
-        expect(requestCount("/context")).toBe(2);
-        const notes = `${notesBefore}와 새로고침 중 추가한 메모`;
-        fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notes } });
-        expect(window.sessionStorage.getItem(`daily-service-record-draft:${mockToken}`)).toContain(notes);
-        await act(async () => { read.resolve(json(TWO_DAY_CONTEXT)); });
+            await act(async () => { deletion.resolve(json({ ok: true })); });
+            expect(requestCount("/context")).toBe(2);
+            const notes = `${notesBefore}와 새로고침 중 추가한 메모`;
+            fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notes } });
+            const signedKey = `daily-service-record-signed-draft:${mockToken}:${record.serviceRecordCaseId}:${record.id}`;
+            expect(window.sessionStorage.getItem(signedKey)).toContain(notes);
+            const marker = target === "changed marker" ? "2" : "1";
+            const reload = {
+                ...TWO_DAY_CONTEXT,
+                insertionMarker: marker,
+                sessions: target === "occupied" ? [{
+                    ...INSERTED_DRAFT, notes: null, serviceRecordCaseId: record.serviceRecordCaseId, id: "new-row",
+                }] : target === "changed case" ? [SECOND_SESSION] : [],
+            };
+            await act(async () => { read.resolve(json(reload)); });
 
-        expect(requestCount("/sessions/1")).toBe(1);
-        await user.click(screen.getByRole("button", { name: OPEN_DAY }));
-        expect(screen.getByRole("textbox", { name: /특이사항/ })).toHaveValue(notes);
-    });
+            expect(requestCount("/sessions/1")).toBe(1);
+            if (target === "empty") {
+                const stored = JSON.parse(window.sessionStorage.getItem(`daily-service-record-draft:${mockToken}:1`) ?? "{}");
+                expect(stored.drafts[1].draft).toEqual({ notes, etcService });
+                expect(window.sessionStorage.getItem(signedKey)).toBeNull();
+            }
+            if (target === "changed marker") {
+                await user.click(screen.getByRole("button", { name: "확인" }));
+            }
+            await user.click(screen.getByRole("button", { name: OPEN_DAY }));
+            window.history.pushState(window.history.state, "", "?step=day&day=1&page=2");
+            fireEvent.popState(window);
+            expect(screen.getByRole("textbox", { name: /특이사항/ })).toHaveValue(target === "empty" ? notes : "");
+            expect(screen.getByRole("textbox", { name: /기타 서비스/ })).toHaveValue(target === "empty" ? etcService : "");
+            if (target === "empty") {
+                const draft = JSON.parse(window.sessionStorage.getItem(`daily-service-record-draft:${mockToken}:1`) ?? "{}")
+                    .drafts[1].draft;
+                expect(draft).toMatchObject({ paymentConfirmed: false, _date: "" });
+                expect(draft).not.toHaveProperty("momApproval");
+                expect(draft).not.toHaveProperty("clientSignature");
+            }
+        },
+    );
 
     it("allows explicit draft recovery on another session while the post-delete reload waits", async () => {
         const deletion = deferResponse();

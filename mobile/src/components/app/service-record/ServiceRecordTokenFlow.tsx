@@ -141,6 +141,7 @@ type SessionEdit = {
 };
 type SessionWrite = {
     edit: SessionEdit;
+    deleting: boolean;
     storedDraft: StoredSessionDraft | undefined;
     signedDraft: StoredSignedDraft | null;
 };
@@ -174,16 +175,13 @@ function readSignedDraft(token: string, session?: TokenSession): StoredSignedDra
     }
 }
 
-function writeSignedDraft(token: string, edit: SessionEdit): void {
-    const key = signedDraftKey(token, edit.form.session);
-    if (!key || !edit.signedChanges) return;
-    const value: StoredSignedDraft = {
-        marker: edit.form.marker, revision: edit.draftRevision, draft: edit.signedChanges,
-    };
+function writeSignedDraft(key: string, value: StoredSignedDraft): boolean {
     try {
         window.sessionStorage.setItem(key, JSON.stringify(value));
+        return true;
     } catch {
         // The current wizard history can still retain the edit in memory.
+        return false;
     }
 }
 
@@ -207,11 +205,13 @@ const readStoredFormState = (key: string): StoredFormState | null => {
     }
 };
 const writeStoredFormState = (key: string, value: StoredFormState) => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined") return false;
     try {
         window.sessionStorage.setItem(key, JSON.stringify(value));
+        return true;
     } catch {
         // The form remains usable when session storage is unavailable.
+        return false;
     }
 };
 const clearStoredFormState = (key: string) => {
@@ -223,24 +223,28 @@ const clearStoredFormState = (key: string) => {
     }
 };
 
+function removeStoredSessionDraft(key: string, stored: StoredFormState, day: number): void {
+    const drafts = { ...stored.drafts };
+    delete drafts[day];
+    if (Object.keys(drafts).length === 0) clearStoredFormState(key);
+    else writeStoredFormState(key, { header: stored.header, drafts });
+}
+
 function completeStoredSessionDraft(key: string, write: SessionWrite, clearCoveredDraft: boolean): void {
     const { day } = write.edit.form;
     const stored = readStoredFormState(key);
     const latest = stored?.drafts?.[day];
     if (!latest) return;
-    const drafts = { ...stored.drafts };
     const covered = write.storedDraft;
     const isCovered = covered && covered.revision === latest.revision
         && (latest.revision !== undefined || JSON.stringify(covered.draft) === JSON.stringify(latest.draft));
     if (!isCovered) {
-        drafts[day] = { ...latest, recoverable: true };
-        writeStoredFormState(key, { header: stored.header, drafts });
+        writeStoredFormState(key, {
+            header: stored.header, drafts: { ...stored.drafts, [day]: { ...latest, recoverable: true } },
+        });
         return;
     }
-    if (!clearCoveredDraft) return;
-    delete drafts[day];
-    if (Object.keys(drafts).length === 0) clearStoredFormState(key);
-    else writeStoredFormState(key, { header: stored.header, drafts });
+    if (clearCoveredDraft) removeStoredSessionDraft(key, stored, day);
 }
 
 function isRecordFinalizedStatus(recordStatus?: string | null): boolean {
@@ -251,7 +255,7 @@ function isRecordFinalizedStatus(recordStatus?: string | null): boolean {
  * The token context plus the client's service days. The backend adds `serviceDays` to the context
  * after this UI package's shared type was written; it is optional, so an older context is unchanged.
  */
-type TokenServiceRecordContext = ServiceRecordContext & {
+type TokenServiceRecordContext = Omit<ServiceRecordContext, "sessions"> & {
     sessions: TokenSession[];
     serviceDays?: ServiceDayPolicy;
     insertionMarker?: InsertionMarker;
@@ -259,6 +263,57 @@ type TokenServiceRecordContext = ServiceRecordContext & {
 
 function markerOf(context: TokenServiceRecordContext): InsertionMarker {
     return context.insertionMarker ?? null;
+}
+
+function changedDraftFields(draft: Record<string, unknown>, ...baselines: Record<string, unknown>[]) {
+    return Object.fromEntries(Object.entries(draft).filter(([key, value]) =>
+        baselines.every((baseline) => JSON.stringify(value) !== JSON.stringify(baseline[key])),
+    ));
+}
+
+function carryDraftAcrossSessionWrite(
+    token: string, write: SessionWrite, previous: TokenServiceRecordContext, context: TokenServiceRecordContext,
+    locked: ReadonlySet<number>,
+) {
+    const { form: { day, marker, session, editing }, draftRevision, draft: sentDraft } = write.edit;
+    if (marker !== markerOf(previous) || marker !== markerOf(context)
+        || previous.babyId !== context.babyId || previous.client?.id !== context.client?.id) return;
+    // The link owns the case when no rows remain. Any returned case IDs must also match.
+    const caseId = session?.serviceRecordCaseId ?? previous.sessions.find((row) => row.serviceRecordCaseId)?.serviceRecordCaseId;
+    if (caseId && context.sessions.some((row) => row.serviceRecordCaseId && row.serviceRecordCaseId !== caseId)) return;
+
+    const slot = context.sessions.find((row) => row.sessionIndex === day);
+    const slotKey = draftStorageKey(token, marker);
+    const stored = readStoredFormState(slotKey);
+    const slotDraft = stored?.drafts?.[day];
+    if (write.deleting) {
+        const rowKey = signedDraftKey(token, session);
+        if (!rowKey || slot || context.sessions.some((row) => row.id === session?.id)
+            || !openSessionIndexes(locked, context.totalSessions).includes(day)) return;
+        const latest = readSignedDraft(token, session);
+        if (!latest || latest.marker !== marker
+            || latest.revision <= Math.max(draftRevision, write.signedDraft?.revision ?? 0)
+            || latest.revision <= (slotDraft?.revision ?? 0)) return;
+        const draft = changedDraftFields(latest.draft,
+            sentDraft, initializeDraft(day, previous), write.signedDraft?.draft ?? EMPTY_DRAFT,
+        );
+        if (Object.keys(draft).length > 0 && !writeStoredFormState(slotKey, {
+            ...stored, drafts: { ...stored?.drafts, [day]: { pageIdx: 0, revision: latest.revision, draft } },
+        })) return;
+        clearStoredFormState(rowKey);
+        return;
+    }
+
+    // A first submission creates or locks a row. Give its late edits the stable row identity.
+    const rowKey = signedDraftKey(token, slot);
+    if (editing || !rowKey || (session?.id && session.id !== slot?.id) || !stored || !slotDraft
+        || !slotDraft.recoverable || (slotDraft.revision ?? 0) <= draftRevision) return;
+    const revision = slotDraft.revision ?? 0;
+    const draft = changedDraftFields(slotDraft.draft, sentDraft, initializeDraft(day, context));
+    const signed = readSignedDraft(token, slot);
+    if (Object.keys(draft).length > 0 && (signed?.revision ?? 0) < revision
+        && !writeSignedDraft(rowKey, { marker, revision, draft })) return;
+    removeStoredSessionDraft(slotKey, stored, day);
 }
 
 function isInsertionConflict(status: number, body: unknown): boolean {
@@ -725,6 +780,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (!sessionWrite || !previous || markerOf(previous) !== markerOf(data) || finalized) {
             signedHistoryEdits.current.clear();
         }
+        if (sessionWrite && previous && data.header && !finalized) {
+            carryDraftAcrossSessionWrite(token, sessionWrite, previous, data, locked);
+        }
         if (sessionWrite && currentForm && currentForm.marker === markerOf(data)
             && currentEdit !== sessionWrite.edit
             && data.header && !finalized
@@ -1174,13 +1232,17 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
 
     function persistSignedEdit(edit: SessionEdit) {
         signedHistoryEdits.current.set(edit.form.day, edit);
-        writeSignedDraft(token, edit);
+        const key = signedDraftKey(token, edit.form.session);
+        return Boolean(key && edit.signedChanges
+            && writeSignedDraft(key, { marker: edit.form.marker, revision: edit.draftRevision, draft: edit.signedChanges }));
     }
 
     function restoreDraft(origin: SessionForm | null) {
         const current = activeEdit.current;
         if (!current || !canEditLocalForm(origin) || !ctx || isRecordFinalizedStatus(ctx.recordStatus)) return;
-        const stored = readStoredFormState(draftStorageKey(token, origin.marker))?.drafts?.[origin.day];
+        const slotKey = draftStorageKey(token, origin.marker);
+        const stored = readStoredFormState(slotKey);
+        const slotDraft = stored?.drafts?.[origin.day];
         const signedDraft = readSignedDraft(token, origin.session);
         setRecoveryForm(null);
         if (signedDraft) {
@@ -1195,25 +1257,34 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             replaceEdit(restored);
             return;
         }
-        if (!stored?.recoverable) return;
-        const restored = {
+        if (!stored || !slotDraft?.recoverable) return;
+        const restored: SessionEdit = {
             ...current,
             recovering: true,
-            draftRevision: Math.max(nextRevision.current, stored.revision ?? 0) + 1,
-            draft: initializeDraft(origin.day, ctx, stored),
+            draftRevision: Math.max(nextRevision.current, slotDraft.revision ?? 0) + 1,
+            draft: initializeDraft(origin.day, ctx, slotDraft),
         };
         nextRevision.current = restored.draftRevision;
+        if (signedRecordIdentity(origin.session)) {
+            // Older slot drafts can still be recovered once, then follow the signed row.
+            const signedEdit = { ...restored, recovering: false, signedChanges: changedDraftFields(restored.draft, current.draft) };
+            if (persistSignedEdit(signedEdit)) {
+                removeStoredSessionDraft(slotKey, stored, origin.day);
+                replaceEdit(signedEdit);
+                return;
+            }
+        }
         persistSessionDraft(restored, pageIdx);
         if (origin.editing) signedHistoryEdits.current.set(origin.day, restored);
         replaceEdit(restored);
     }
 
-    function beginSessionWrite(edit: SessionEdit): SessionWrite {
+    function beginSessionWrite(edit: SessionEdit, deleting = false): SessionWrite {
         const { day, marker } = edit.form;
         const storedDraft = readStoredFormState(draftStorageKey(token, marker))?.drafts?.[day];
         const signedDraft = readSignedDraft(token, edit.form.session);
         nextRevision.current = Math.max(nextRevision.current, storedDraft?.revision ?? 0, signedDraft?.revision ?? 0);
-        const write = { edit, storedDraft, signedDraft };
+        const write = { edit, deleting, storedDraft, signedDraft };
         pendingSessionWrite.current = write;
         return write;
     }
@@ -1222,10 +1293,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         return write.edit === activeEdit.current && matchesContext(write.edit.form.marker);
     }
 
-    function reconcileSessionWrite(write: SessionWrite, { clearCoveredDraft, deleting = false }: {
-        clearCoveredDraft: boolean;
-        deleting?: boolean;
-    }) {
+    function reconcileSessionWrite(write: SessionWrite, clearCoveredDraft: boolean) {
         const formIsCurrent = isWriteFormCurrent(write);
         const { form: origin, signedChanges, draftRevision } = write.edit;
         completeStoredSessionDraft(draftStorageKey(token, origin.marker), write, clearCoveredDraft);
@@ -1233,7 +1301,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const latest = readSignedDraft(token, origin.session);
         const covered = write.signedDraft;
         if (signedKey && latest && covered && latest.revision === covered.revision && latest.marker === covered.marker
-            && (deleting || (signedChanges && latest.revision === draftRevision && latest.marker === origin.marker))) {
+            && (write.deleting || (signedChanges && latest.revision === draftRevision && latest.marker === origin.marker))) {
             clearStoredFormState(signedKey);
         }
         const cached = signedHistoryEdits.current.get(origin.day);
@@ -1314,7 +1382,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             }
             // Back can retire the form while the write is still committing.
             if (!matchesContext(marker, generation)) return;
-            const result = reconcileSessionWrite(write, { clearCoveredDraft });
+            const result = reconcileSessionWrite(write, clearCoveredDraft);
             if ((await result.reload)?.sessionWriteFormIsCurrent && wasEditing && matchesContext(marker, result.generation)) {
                 toast({
                     variant: "success",
@@ -1342,7 +1410,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const { day: deletedDay, marker } = origin;
         if (busy || pendingSessionWrite.current || !ctx?.sessions.some((row) => row.sessionIndex === deletedDay)) return;
         const generation = contextGeneration.current;
-        const write = beginSessionWrite(current);
+        const write = beginSessionWrite(current, true);
         setBusy(true);
         try {
             let res: Response;
@@ -1364,7 +1432,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 return;
             }
             if (!matchesContext(marker, generation)) return;
-            const result = reconcileSessionWrite(write, { clearCoveredDraft: true, deleting: true });
+            const result = reconcileSessionWrite(write, true);
             if ((await result.reload)?.sessionWriteFormIsCurrent && matchesContext(marker, result.generation)) {
                 toast({ variant: "success", title: `${deletedDay}회차 기록을 삭제했어요` });
             }
