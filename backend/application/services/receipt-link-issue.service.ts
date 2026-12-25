@@ -60,10 +60,11 @@ export const RECEIPT_LINK_SKIP_MESSAGES: Record<ReceiptLinkSkipReason, string> =
 };
 
 /** An approved staged link that can no longer be delivered: expired, revoked, or no longer the client's current contract. */
-export function receiptLinkUnusableError(): SmsTriggerDeliverySkipError {
+export function receiptLinkUnusableError(recoveryProof?: ReceiptRecoveryProof): SmsTriggerDeliverySkipError {
     return new SmsTriggerDeliverySkipError(
         "receipt_link_unusable",
         "승인된 영수증 링크가 만료되었거나 취소되어 재시도하지 않았습니다",
+        recoveryProof,
     );
 }
 
@@ -171,13 +172,12 @@ export class ReceiptLinkIssueService {
                 throw new ReceiptLinkSkipError("no_contract_document");
             }
             const facts = await this.readBoundContract(client.id, params.branchId);
-            if (facts.kind === "invalid") throw new ReceiptLinkSkipError(facts.skipReason, facts.recoveryProof);
+            const refusal = contractReadProof(facts);
+            if (facts.kind === "invalid") throw new ReceiptLinkSkipError(facts.skipReason, refusal);
 
             const signed = facts.kind === "bound" && hasReceiptSignature(facts.state);
-            const unsigned = facts.kind === "bound" && provesUnsignedContract(facts);
-            if (facts.kind === "bound" && !signed && !unsigned) {
-                throw new ReceiptLinkSkipError("contract_not_signed",
-                    awaitsReissue(facts) ? missingContractProof(facts.doc.id) : undefined);
+            if (facts.kind === "bound" && !signed && !provesUnsignedContract(facts)) {
+                throw new ReceiptLinkSkipError("contract_not_signed", refusal);
             }
 
             if (!birthday) {
@@ -186,12 +186,8 @@ export class ReceiptLinkIssueService {
                     : undefined;
                 throw new ReceiptLinkSkipError("missing_birthday", proof);
             }
-            if (facts.kind === "absent") {
-                throw new ReceiptLinkSkipError("no_contract_document", { reason: "missing_current_contract", documentId: null });
-            }
-            if (!signed) {
-                throw new ReceiptLinkSkipError("contract_not_signed", { reason: "live_unsigned_contract", documentId: facts.doc.id });
-            }
+            if (facts.kind === "absent") throw new ReceiptLinkSkipError("no_contract_document", refusal);
+            if (!signed) throw new ReceiptLinkSkipError("contract_not_signed", refusal);
             doc = { id: facts.doc.id, documentId: facts.doc.documentId };
         } else {
             if (!birthday) throw new ReceiptLinkSkipError("missing_birthday");
@@ -247,12 +243,9 @@ export class ReceiptLinkIssueService {
     private async assertBoundContractSigned(clientId: number, branchId: string, expected: ContractDocumentRef,
         { attachRecoveryProof }: { attachRecoveryProof: boolean }) {
         const facts = await this.readBoundContract(clientId, branchId);
-        if (facts.kind === "invalid") {
-            throw new ReceiptLinkSkipError(facts.skipReason, attachRecoveryProof ? facts.recoveryProof : undefined);
-        }
-        if (facts.kind !== "bound" || !sameContract(facts.doc, expected) || !hasReceiptSignature(facts.state)) {
-            throw new ReceiptLinkSkipError("contract_not_signed");
-        }
+        if (facts.kind === "bound" && sameContract(facts.doc, expected) && hasReceiptSignature(facts.state)) return;
+        throw new ReceiptLinkSkipError(facts.kind === "invalid" ? facts.skipReason : "contract_not_signed",
+            attachRecoveryProof ? contractReadProof(facts, expected) : undefined);
     }
 
     private async readBoundContract(clientId: number, branchId: string, transaction?: Prisma.TransactionClient) {
@@ -284,12 +277,15 @@ export class ReceiptLinkIssueService {
 
     private async observePendingPdf(clientId: number, branchId: string, expected: ContractDocumentRef): Promise<ReceiptRecoveryProof | undefined> {
         const facts = await this.readBoundContract(clientId, branchId);
-        if (facts.kind === "invalid") return facts.recoveryProof;
+        const refusal = contractReadProof(facts, expected);
+        if (refusal) return refusal;
         if (facts.kind !== "bound" || !sameContract(facts.doc, expected) || !hasKnownLiveStatuses(facts)
             || !hasReceiptSignature(facts.state) || !isSyncingGeneration(facts.state)) return;
         if (await this.mirrorRepository.findFile(facts.doc.documentId, "document")) return;
         // A successful local read of the absence must still describe the same signed generation.
         const current = await this.readBoundContract(clientId, branchId);
+        const currentRefusal = contractReadProof(current, facts.doc);
+        if (currentRefusal) return currentRefusal;
         if (current.kind !== "bound" || !sameContract(current.doc, facts.doc) || !hasKnownLiveStatuses(current)
             || !hasReceiptSignature(current.state) || !isSyncingGeneration(current.state)
             || current.state.detailSourceUpdatedDate!.getTime() !== facts.state.detailSourceUpdatedDate!.getTime()
@@ -368,6 +364,8 @@ export class ReceiptLinkIssueService {
         const attachRecoveryProof = recoveryTarget !== undefined;
         try {
             let documentId: string | null = typeof target === "string" ? target : null;
+            // Set only for the due-time preparation; attached where this contract read is refused.
+            let refusal: ReceiptRecoveryProof | undefined;
             if (typeof target === "string") {
                 const local = await this.eformsignDocRepository.findByDocumentIdUnscoped(target);
                 if (local?.document.isVoided) throw new ReceiptLinkSkipError("contract_voided");
@@ -380,9 +378,8 @@ export class ReceiptLinkIssueService {
                         throw new ReceiptLinkSkipError("no_contract_document");
                     }
                     const facts = await this.readBoundContract(client.id, target.branchId);
-                    if (facts.kind === "invalid") {
-                        throw new ReceiptLinkSkipError(facts.skipReason, attachRecoveryProof ? facts.recoveryProof : undefined);
-                    }
+                    refusal = recoveryTarget && contractReadProof(facts, recoveryTarget.document);
+                    if (facts.kind === "invalid") throw new ReceiptLinkSkipError(facts.skipReason, refusal);
                     doc = facts.kind === "bound" ? facts.doc : null;
                 } else {
                     doc = client
@@ -397,11 +394,11 @@ export class ReceiptLinkIssueService {
                     && target.expectedEformsignDocId !== undefined
                     && doc.id !== target.expectedEformsignDocId
                 ) {
-                    throw receiptLinkUnusableError();
+                    throw receiptLinkUnusableError(refusal);
                 }
                 documentId = doc?.documentId ?? null;
             }
-            if (!documentId) throw new ReceiptLinkSkipError("no_contract_document");
+            if (!documentId) throw new ReceiptLinkSkipError("no_contract_document", refusal);
             const file: EformsignStoredDocumentFile | null =
                 await this.mirrorRepository.findFile(documentId, "document");
             if (!file?.content) throw new ReceiptLinkSkipError("pdf_unavailable", recoveryTarget
@@ -601,8 +598,25 @@ function invalidContract(skipReason: ReceiptLinkSkipReason = "contract_not_signe
     return { kind: "invalid" as const, skipReason, recoveryProof };
 }
 
-function missingContractProof(documentId: number): ReceiptRecoveryProof {
+function missingContractProof(documentId: number | null): ReceiptRecoveryProof {
     return { reason: "missing_current_contract", documentId };
+}
+
+/**
+ * The one classification of a contract read while a due receipt is prepared: the proof that lets
+ * the original wait, or none. `expected` is the contract being prepared, once there is one.
+ */
+function contractReadProof(
+    facts: Awaited<ReturnType<ReceiptLinkIssueService["readBoundContract"]>>,
+    expected?: ContractDocumentRef,
+): ReceiptRecoveryProof | undefined {
+    if (facts.kind === "invalid") return facts.recoveryProof;
+    if (facts.kind === "absent") return missingContractProof(null);
+    if (!hasReceiptSignature(facts.state)) {
+        if (provesUnsignedContract(facts)) return { reason: "live_unsigned_contract", documentId: facts.doc.id };
+        return awaitsReissue(facts) ? missingContractProof(facts.doc.id) : undefined;
+    }
+    return expected && !sameContract(facts.doc, expected) ? missingContractProof(expected.id) : undefined;
 }
 
 function isEndedContractStatus(status: string): boolean {

@@ -568,28 +568,49 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
             await expectSentFor(f, original, document);
         });
 
-        it.each(["voided with a stored PDF", "ended at 042 by the re-sync of a missing PDF"] as const)(
+        /** The receipt's own re-sync through the real mirror service; only the provider's HTTP answers are faked. */
+        function resyncAsEnded(f: ReceiptFixture, document: Contract, downloadStatus: 200 | 404) {
+            const detail = mirrorDetail({ documentId: document.documentId, statusType: "042", updatedDate: originalDue });
+            const credentials = { withCredentials: (_owner: unknown, _scope: unknown,
+                callback: (credential: { accessToken: string }) => unknown) => callback({ accessToken: "synthetic" }) };
+            const owner = new MirrorUnassignedEformsignDocUsecase(credentials as never, {} as never, f.docRepo);
+            const mirrorService = new EformsignDocumentMirrorService({ getDocument: async () => detail } as never,
+                credentials as never, f.mirror, owner, {} as never, {
+                    downloadDocumentFile: async () => ({ status: downloadStatus,
+                        body: downloadStatus === 200 ? pdf : Buffer.alloc(0),
+                        contentType: "application/pdf", contentDisposition: null }),
+                } as never);
+            f.vendor.syncDocument.mockImplementationOnce((async (...args: Parameters<typeof mirrorService.syncDocument>) => {
+                await mirrorService.syncDocument(...args);
+            }) as never);
+        }
+
+        it.each(["voided with a stored PDF", "ended at 042 by a re-sync whose PDF download answers 404",
+            "ended at 042 by a re-sync whose PDF download answers 200"] as const)(
             "starts waiting when the signed contract is %s during the preflight", async change => {
                 const f = await fixture();
                 const document = await makeContract(f.client.id);
                 const stored = change === "voided with a stored PDF";
+                const downloadStatus = change.endsWith("200") ? 200 : 404;
                 await syncGeneration(document, "signed", stored);
                 if (stored) voidAfterNextFileRead(f, document);
-                else {
-                    f.vendor.syncDocument.mockImplementationOnce(async () => {
-                        const detail = mirrorDetail({ documentId: document.documentId, statusType: "042", updatedDate: new Date() });
-                        await db.raw.eformsign_doc.update({ where: { id: document.id },
-                            data: { statusType: "042", detailPayload: detail as unknown as Prisma.InputJsonValue } });
-                    });
-                }
+                else resyncAsEnded(f, document, downloadStatus);
                 await f.retry.update(branchId, f.rule.id, true);
                 const original = await firstAttempt(f);
                 expect(f.vendor.syncDocument).toHaveBeenCalledTimes(stored ? 0 : 1);
+                if (!stored) {
+                    // The branch-owned row keeps its status; only the mirror detail shows the end.
+                    expect(await db.raw.eformsign_doc.findUniqueOrThrow({ where: { id: document.id } }))
+                        .toMatchObject({ statusType: "070", voidedAt: null,
+                            detailPayload: { current_status: { status_type: "042" } } });
+                }
                 expect(original).toMatchObject({ recoveryState: "eligible", recoveryReason: "missing_current_contract",
-                    cancelReason: skip(stored ? "contract_voided" : "pdf_unavailable"),
+                    cancelReason: skip(stored ? "contract_voided"
+                        : downloadStatus === 200 ? "contract_not_signed" : "pdf_unavailable"),
                     payload: { receiptRecovery: { documentId: document.id } } });
                 await expectWaiting(f, original);
                 advance(originalDue, 1);
+                if (!stored) await voidContract(document);
                 const replacement = await makeContract(f.client.id);
                 await syncGeneration(replacement, "signed", true);
                 await f.trigger.wakeReceiptRecoveryForDocument(branchId, replacement.documentId);
@@ -641,6 +662,97 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
                 expect(await getOriginal(f.rule.id)).toMatchObject(refused);
                 await outcomes(original, noDelivery);
             });
+
+        /** The contract reads that follow the first one while a due receipt is prepared. */
+        const laterReads = ["after the PDF is loaded", "on the first pending-PDF read", "between the pending-PDF reads",
+            "in the check after preflight"] as const;
+        type LaterRead = typeof laterReads[number];
+
+        /** Prepares a signed contract at its due time and applies the change just before the named read. */
+        async function changeBeforeRead(f: ReceiptFixture, document: Contract, moment: LaterRead, change: () => Promise<void>) {
+            const pending = moment === "on the first pending-PDF read" || moment === "between the pending-PDF reads";
+            await syncGeneration(document, "signed", !pending);
+            const read = f.mirror.findFile.bind(f.mirror);
+            const changeAfterRead = async (...args: Parameters<typeof read>) => {
+                const file = await read(...args);
+                await change();
+                return file;
+            };
+            const check = f.issue.assertDocumentSyncReady.bind(f.issue);
+            const syncReady = jest.spyOn(f.issue, "assertDocumentSyncReady");
+            if (moment === "after the PDF is loaded") {
+                jest.spyOn(f.mirror, "findFile").mockImplementationOnce(changeAfterRead);
+            } else if (moment === "on the first pending-PDF read") {
+                f.vendor.syncDocument.mockImplementationOnce(async () => {
+                    await change();
+                    throw new Error("synthetic vendor read failure");
+                });
+            } else if (moment === "between the pending-PDF reads") {
+                jest.spyOn(f.mirror, "findFile").mockImplementationOnce(read).mockImplementationOnce(changeAfterRead);
+            } else {
+                syncReady.mockImplementationOnce(async (target, recoveryTarget) => {
+                    await change();
+                    return check(target, recoveryTarget);
+                });
+            }
+            await f.retry.update(branchId, f.rule.id, true);
+            const original = await firstAttempt(f);
+            expect(syncReady).toHaveBeenCalledTimes(moment === "in the check after preflight" ? 1 : 0);
+            return original;
+        }
+
+        const laterChanges = ["detached from the client", "replaced by an unsigned contract",
+            "replaced by a contract with no mirror detail", "replaced by a signed contract"] as const;
+
+        it.each([
+            ["voided", "between the pending-PDF reads"] as const,
+            ...laterChanges.flatMap(change => laterReads.map(moment => [change, moment] as const)),
+        ])("starts waiting when the contract is %s %s", async (change, moment) => {
+            const f = await fixture();
+            const document = await makeContract(f.client.id);
+            let replacement: Contract | undefined;
+            const original = await changeBeforeRead(f, document, moment, async () => {
+                if (change === "detached from the client") {
+                    await db.raw.eformsign_doc.update({ where: { id: document.id }, data: { clientId: null } });
+                    return;
+                }
+                await voidContract(document);
+                if (change === "voided") return;
+                replacement = await makeContract(f.client.id);
+                if (change === "replaced by an unsigned contract") await syncGeneration(replacement, "unsigned", false);
+                if (change === "replaced by a signed contract") await syncGeneration(replacement, "signed", true);
+            });
+            expect(original).toMatchObject({ recoveryState: "eligible",
+                recoveryReason: change === "replaced by an unsigned contract" ? "live_unsigned_contract" : "missing_current_contract",
+                payload: { receiptRecovery: { documentId: change === "detached from the client" ? null
+                    : change === "replaced by an unsigned contract" || change === "replaced by a contract with no mirror detail"
+                        ? replacement!.id : document.id } } });
+            advance(originalDue, 1);
+            if (change !== "replaced by a signed contract") {
+                await f.trigger.dispatchDueJobs();
+                await expectWaiting(f, original);
+                replacement ??= await makeContract(f.client.id);
+                await syncGeneration(replacement, "signed", true);
+                await f.trigger.wakeReceiptRecoveryForDocument(branchId, replacement.documentId);
+            }
+            await expectSentFor(f, original, replacement!);
+        });
+
+        it.each(laterReads)("never sends an older signed contract when the prepared one is detached %s", async moment => {
+            const f = await fixture();
+            const older = await makeContract(f.client.id);
+            await syncGeneration(older, "signed", true);
+            const document = await makeContract(f.client.id);
+            const original = await changeBeforeRead(f, document, moment, async () => {
+                await db.raw.eformsign_doc.update({ where: { id: document.id }, data: { clientId: null } });
+            });
+            expect(original).toMatchObject({ recoveryState: "eligible", recoveryReason: "missing_current_contract",
+                payload: { receiptRecovery: { documentId: document.id } } });
+            advance(originalDue, 1);
+            await f.trigger.wakeReceiptRecoveryForDocument(branchId, older.documentId);
+            await f.trigger.dispatchDueJobs();
+            await expectWaiting(f, original);
+        });
 
         it("keeps an unknown row status without mirror detail terminal", async () => {
             const f = await fixture();
