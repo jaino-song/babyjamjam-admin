@@ -16,6 +16,7 @@ import { resolveClientServiceState } from "domain/value-objects/service-status.v
 import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 
 import { hasSettledRecordLinkCarrierOutcome, readLegacyLinkOccurrence } from "./service-record-legacy-link-occurrence";
+import { isServiceRecordTokenPastLife, serviceRecordTokenLifeFacts } from "./service-record-token.service";
 
 export { RECORD_LINK_GROUP_LOG_MARKER } from "./service-record-legacy-link-occurrence";
 export const RECORD_LINK_GROUP_CHANGED = "제공기록지 링크의 담당자 또는 발송 대상이 변경되었습니다";
@@ -293,14 +294,24 @@ export async function resolveRecordLinkGroup(tx: Prisma.TransactionClient, job: 
         where: {
             id: { in: ids }, branchId: job.branchId, scheduleId: job.employeeScheduleId,
             employeeId: row.recipientEmployeeId, expectedPhoneHash: recordLinkHash(phone),
-            active: true, revokedAt: null, lockedAt: null, expiresAt: { gt: new Date() },
+            active: true, revokedAt: null, lockedAt: null,
         },
-        select: { id: true, serviceRecordCaseId: true, linkTokenHash: true },
+        select: { id: true, serviceRecordCaseId: true, linkTokenHash: true, expiresAt: true },
     });
+    // A token past `expiresAt` still lives while its record case is open (see isServiceRecordTokenPastLife).
+    const now = Date.now();
+    const caseRows = tokens.some(({ expiresAt }) => expiresAt.getTime() <= now)
+        ? await tx.service_record_case.findMany({
+            where: { id: { in: members.map(({ caseId }) => caseId) }, ...source.scope },
+            select: { id: true, status: true, completedAt: true, finalizedAt: true, babyId: true, baby: { select: { active: true } } },
+        }) : [];
     const links = members.flatMap(member => {
         const token = tokens.find(token => token.id === proofs.get(member.caseId)
             && (token.serviceRecordCaseId === member.caseId || (token.serviceRecordCaseId === null && source.householdBabyCount === 1)));
-        return token ? [{ activeRank: member.activeRank, linkToken: token.linkTokenHash }] : [];
+        const caseRow = caseRows.find(({ id }) => id === member.caseId);
+        const facts = caseRow ? serviceRecordTokenLifeFacts(caseRow, source.schedule.client) : null;
+        return token && !isServiceRecordTokenPastLife(token, facts, now)
+            ? [{ activeRank: member.activeRank, linkToken: token.linkTokenHash }] : [];
     });
     if (links.length !== members.length) return null;
     return { employeeId: row.recipientEmployeeId, links, householdBabyCount: source.householdBabyCount, variables: recordLinkGroupVariables(source, members[0]!) };
