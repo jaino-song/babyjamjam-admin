@@ -21,6 +21,11 @@ import { getAdminSessionStatus } from "./sessionStatus";
 
 const SOURCE_COMPONENT = "OverviewStep";
 
+export function getOverviewActionComponents(root: string): { bar: string; actions: string } {
+    const bar = `${root}_body_overview-bar`;
+    return { bar, actions: `${bar}_leading_overview-actions` };
+}
+
 export type OverviewStepProps = Pick<
     ServiceRecordWizardProps,
     | "data-component"
@@ -69,6 +74,7 @@ export function OverviewStep({
     adminCommitActions,
 }: OverviewStepProps) {
     const child = (suffix: string) => `${root}_${suffix}`;
+    const actionComponents = getOverviewActionComponents(root);
     const adminEditing = ADMIN_MODE && !readOnly; // SRW:575
     const { displayDateForSession } = resolvePlannedDates({ context, day, adminMode: ADMIN_MODE, draft, defaultDate });
 
@@ -125,10 +131,10 @@ export function OverviewStep({
             </div>
             {adminConfirmAction || adminCommitActions ? (
                 <StickyActionBar
-                    data-component={child("body_overview-bar")}
+                    data-component={actionComponents.bar}
                     leading={adminConfirmAction ? (
                         // `contents`: the bar lays the buttons out, the wrapper is only the hook (SRW:858).
-                        <div data-component={child("body_overview-actions")} data-slot="overview-actions" className="contents">
+                        <div data-component={actionComponents.actions} data-slot="overview-actions" className="contents">
                             {adminConfirmAction}
                         </div>
                     ) : undefined}

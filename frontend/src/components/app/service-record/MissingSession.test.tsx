@@ -112,10 +112,18 @@ it("inserts December 15 after a six-move preview, refetches the selected case an
     const cards = () => Array.from(container.querySelectorAll('[data-slot="day"]'));
     expect(fetchMock).not.toHaveBeenCalled();
     expect(cards()[6]).toHaveTextContent("수정 완료");
-    const actions = container.querySelector('[data-slot="edit-actions"]')!;
+    const actions = container.querySelector<HTMLElement>('[data-slot="edit-actions"]')!;
     expect(Array.from(actions.children).map((button) => button.textContent)).toEqual([
         "기본정보 수정", "누락 회차 삽입", "수정 이력 보기",
     ]);
+    const trigger = within(actions).getByRole("button", { name: "누락 회차 삽입" });
+    expect(trigger).toBeEnabled();
+    const bar = actions.closest('[data-source-component="StickyActionBar"]')!;
+    const barComponent = bar.getAttribute("data-component");
+    expect(actions.parentElement?.parentElement).toHaveAttribute("data-component", `${barComponent}_leading`);
+    expect(actions.parentElement).toHaveAttribute("data-component", `${barComponent}_leading_overview-actions`);
+    expect(actions).toHaveAttribute("data-component", `${barComponent}_leading_overview-actions_edit-actions`);
+    expect(trigger).toHaveAttribute("data-component", `${barComponent}_leading_overview-actions_edit-actions_insert`);
 
     const picker = openInsertion();
     expect(within(picker).getByRole("button", { name: "변경 내용 확인" })).toBeDisabled();
@@ -223,6 +231,19 @@ it("rejects an eligibility version newer than the editor and never sends a previ
 it("does not offer insertion for closed records and leaves history available", () => {
     openWizard({ ...overview, record: { ...overview.record!, status: "COMPLETED" } });
     expect(screen.queryByRole("button", { name: "누락 회차 삽입" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "수정 이력 보기" })).toBeEnabled();
+    expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it.each([
+    ["awaiting migration review", { status: "MIGRATION_REVIEW_REQUIRED" }],
+    ["completed without finalization", { completedAt: "2026-12-24T00:00:00Z" }],
+] as const)("disables insertion for a case %s and leaves history available", (_, recordPatch) => {
+    openWizard({ ...overview, record: { ...overview.record!, ...recordPatch } });
+    const trigger = screen.getByRole("button", { name: "누락 회차 삽입" });
+    expect(trigger).toBeDisabled();
+    fireEvent.click(trigger);
+    expect(screen.queryByRole("dialog", { name: "누락 회차 삽입" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "수정 이력 보기" })).toBeEnabled();
     expect(fetchMock).not.toHaveBeenCalled();
 });

@@ -148,7 +148,7 @@ describe("OverviewStep", () => {
             const leading = byComponent("body_overview-bar_leading")!;
             const actions = document.querySelector<HTMLElement>('[data-slot="overview-actions"]')!;
             const commit = document.querySelector<HTMLElement>('[data-slot="overview-commit"]')!;
-            expect(actions).toHaveAttribute("data-component", `${ROOT}_body_overview-actions`);
+            expect(actions).toHaveAttribute("data-component", `${ROOT}_body_overview-bar_leading_overview-actions`);
             expect(commit).toHaveAttribute("data-component", `${ROOT}_body_overview-commit`);
             expect(leading).toContainElement(actions);
             expect(within(actions).getByRole("button", { name: "기본정보 수정" })).toBeInTheDocument();
