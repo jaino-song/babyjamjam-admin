@@ -347,6 +347,7 @@ export interface CreateServiceRecordEditDraftInput {
     serviceRecordCaseId: string;
     actorUserId: string;
     sourceCaseVersion: number;
+    expectedSourceCaseVersion?: number;
     sourceFingerprint: string;
     sourceSnapshot: ServiceRecordEditJsonValue;
     changes?: ServiceRecordEditJsonValue;
@@ -732,6 +733,7 @@ export interface IServiceRecordEditRepository {
      * lock as `createOrResumeDraft`. Returns null (and creates nothing) when one exists, including
      * one a concurrent writer just created; it never returns a draft this call did not create.
      */
+    findActiveDraftForStart(input: CreateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft | null>;
     createDraftIfNoneActive(input: CreateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft | null>;
     findActiveDraft(branchId: string, serviceRecordCaseId: string): Promise<ServiceRecordEditDraft | null>;
     findDraft(branchId: string, serviceRecordCaseId: string, draftId: string): Promise<ServiceRecordEditDraft | null>;
