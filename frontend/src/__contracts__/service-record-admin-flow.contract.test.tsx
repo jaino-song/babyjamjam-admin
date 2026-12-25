@@ -307,6 +307,7 @@ describe("service-record admin editor contract", () => {
             expect(jest.mocked(adminServiceRecordEditApi.startDraft).mock.calls[0]).toEqual([
                 CLIENT_ID,
                 { sessions: [{ sessionIndex: 1, answers: { sitzBath: "미실시" } }] },
+                undefined, 1,
             ]);
             expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
             expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 1, { householdDisplay: true });
@@ -354,7 +355,7 @@ describe("service-record admin editor contract", () => {
             const preview = await startCommit();
             expect(await within(preview).findByText(PINNED_COPY.previewHeader)).toBeInTheDocument();
             expect(preview.querySelector('[data-slot="session-change"]')).not.toBeInTheDocument();
-            expect(jest.mocked(adminServiceRecordEditApi.startDraft).mock.calls[0]).toEqual([CLIENT_ID, { header: { momBirth: "1999-01-01" } }]);
+            expect(jest.mocked(adminServiceRecordEditApi.startDraft).mock.calls[0]).toEqual([CLIENT_ID, { header: { momBirth: "1999-01-01" } }, undefined, 1]);
             expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
             fireEvent.click(within(preview).getByRole("button", { name: PINNED_COPY.commit }));
 
@@ -380,7 +381,7 @@ describe("service-record admin editor contract", () => {
             fireEvent.click(within(preview).getByRole("button", { name: PINNED_COPY.commit }));
 
             await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
-            expect(jest.mocked(adminServiceRecordEditApi.startDraft).mock.calls[0]).toEqual([CLIENT_ID, { header: { deliveryType: "제왕절개" } }]);
+            expect(jest.mocked(adminServiceRecordEditApi.startDraft).mock.calls[0]).toEqual([CLIENT_ID, { header: { deliveryType: "제왕절개" } }, undefined, 1]);
             expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
             expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 1, PREVIEW_ID, UUID, { householdDisplay: true });
         });
@@ -424,7 +425,7 @@ describe("service-record admin editor contract", () => {
                 expect(within(box).getByText("서비스 제공일")).toBeInTheDocument();
             }
             // No content changed, so the draft starts empty and the move is applied on top.
-            expect(jest.mocked(adminServiceRecordEditApi.startDraft).mock.calls[0]).toEqual([CLIENT_ID, undefined]);
+            expect(jest.mocked(adminServiceRecordEditApi.startDraft).mock.calls[0]).toEqual([CLIENT_ID, undefined, undefined, 1]);
             expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledTimes(1);
             expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith(
                 "draft-1", 1, {}, undefined, undefined, [{ sessionIndex: 1, toDate: "2026-09-10", shiftFollowing: true }],

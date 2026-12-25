@@ -955,7 +955,7 @@ export function ServiceRecordAdminWizard({
         let prepared: { id: string; version: number } | null = null;
         try {
             const existing = await adminServiceRecordEditApi.getDraft(clientId, ...(selectedCaseId === undefined ? [] : [selectedCaseId]));
-            if (!sameSource(sourceIdentity, existing)) {
+            if (!sourceIdentity || !sameSource(sourceIdentity, existing)) {
                 setPreviewOpen(false);
                 setPreview(null);
                 showRefreshModal();
@@ -966,7 +966,9 @@ export function ServiceRecordAdminWizard({
                 await adminServiceRecordEditApi.discardDraft(existing.draft.id, existing.draft.draftVersion);
             }
             const changes = pendingToChanges(pending);
-            let state = await adminServiceRecordEditApi.startDraft(clientId, changes, ...(selectedCaseId === undefined ? [] : [selectedCaseId]));
+            let state = await adminServiceRecordEditApi.startDraft(
+                clientId, changes, selectedCaseId, sourceIdentity.sourceCaseVersion,
+            );
             if (!state.draft || state.draft.status !== "ACTIVE") {
                 setPreviewOpen(false);
                 setPreview(null);
