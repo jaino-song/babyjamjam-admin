@@ -1,7 +1,8 @@
 import { StrictMode } from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { Toaster } from "@/components/ui/toaster";
 import { useTokenBusinessDayCalendar } from "@/hooks/useTokenBusinessDayCalendar";
 import { dismissServiceRecordGuide } from "@/test-utils/service-record-guide";
 
@@ -9,7 +10,8 @@ import ServiceRecordPage from "../page";
 
 jest.setTimeout(30_000);
 
-jest.mock("next/navigation", () => ({ useParams: () => ({ token: "fake-load-test-token" }) }));
+let mockToken = "fake-load-test-token";
+jest.mock("next/navigation", () => ({ useParams: () => ({ token: mockToken }) }));
 // jsdom does not implement the signature canvas, so let the test sign through onChange.
 jest.mock("@/components/app/service-record/SignaturePad", () => ({
     SignaturePad: ({ onChange, locked }: { onChange: (value: string) => void; locked: boolean }) => (
@@ -79,14 +81,24 @@ const PHONE_MISMATCH = "휴대폰 번호가 일치하지 않아요";
 const CONTEXT = { totalSessions: 1, startDate: "2026-12-01", sessions: [] };
 const TWO_DAY_CONTEXT = { ...CONTEXT, totalSessions: 2, header: {} };
 const SUBMITTED_DAY = /(?:^|\s)1\s*제출완료$/;
+const OPEN_DAY = /(?:^|\s)1\s*입력 가능$/;
 const SERVER_NOTES = "서버에 저장된 테스트 기록";
-const submittedOverview = () => json({
+const SUBMITTED_CONTEXT = {
     ...TWO_DAY_CONTEXT,
     sessions: [{
         sessionIndex: 1, locked: true, serviceDate: "2026-12-01",
         clientSignature: "fake-signature", notes: SERVER_NOTES,
     }],
-});
+};
+const submittedOverview = () => json(SUBMITTED_CONTEXT);
+const SECOND_DAY = /(?:^|\s)2\s*제출완료$/;
+const SECOND_SESSION = {
+    ...SUBMITTED_CONTEXT.sessions[0], sessionIndex: 2, serviceDate: "2026-12-02", paymentConfirmed: true,
+    id: "record-two", serviceRecordCaseId: "case-one",
+};
+const INSERTED_DRAFT = {
+    ...SUBMITTED_CONTEXT.sessions[0], locked: false, clientSignature: null,
+};
 
 function json(data: unknown, status = 200): Response {
     return { status, ok: status >= 200 && status < 300, json: async () => data } as Response;
@@ -94,6 +106,12 @@ function json(data: unknown, status = 200): Response {
 
 function noAnswer(): Promise<Response> {
     return Promise.reject(new TypeError("Failed to fetch"));
+}
+
+function deferResponse() {
+    let resolve!: (response: Response) => void;
+    const promise = new Promise<Response>((settle) => { resolve = settle; });
+    return { promise, resolve };
 }
 
 function waitForAbort<T>(signal?: AbortSignal | null, bodyError?: DOMException): Promise<T> {
@@ -121,7 +139,7 @@ const fetchMock = jest.fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>(
 
 function serve(routes: Record<string, Reply> = {}) {
     fetchMock.mockImplementation(async (input, init) => {
-        const path = String(input).slice(`/api${PAGE}`.length);
+        const path = String(input).slice(`/api/service-record/${mockToken}`.length);
         const reply = routes[path] ?? ({ "/link": validLink, "/context": overview } as Record<string, Reply>)[path];
         if (!reply) throw new Error(`Unexpected test request: ${path}`);
         return reply(init);
@@ -158,6 +176,7 @@ describe("service-record page load failures", () => {
     const originalFetch = global.fetch;
 
     beforeEach(() => {
+        mockToken = "fake-load-test-token";
         jest.useFakeTimers({ now: new Date("2026-12-03T04:00:00Z") });
         fetchMock.mockReset();
         mockCapturedEvents.length = 0;
@@ -866,21 +885,28 @@ describe("service-record page load failures", () => {
         await user.click(screen.getByRole("button", { name: "확인하기" }));
     }
 
-    async function submitFirstDay(reload: Reply) {
-        const context = jest.fn(reload).mockReturnValueOnce(json(TWO_DAY_CONTEXT));
+    async function submitFirstDay(
+        reload: Reply,
+        submit: Reply = () => json({ ok: true }),
+        initial: unknown = TWO_DAY_CONTEXT,
+    ) {
+        const context = jest.fn(reload).mockReturnValueOnce(json(initial));
         serve({
             "/context": context,
-            "/sessions/1/submit": () => json({ ok: true }),
+            "/sessions/1/submit": submit,
         });
         const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
         render(<ServiceRecordPage />);
         await advance();
         expect(screen.queryByRole("button", { name: SUBMITTED_DAY })).not.toBeInTheDocument();
-        await user.click(screen.getByRole("button", { name: "기록 시작" }));
-        await user.click(screen.getByLabelText("서비스 제공일"));
-        const dateSheet = within(screen.getByRole("dialog", { name: "1회차 서비스 제공일" }));
-        await user.click(dateSheet.getByRole("button", { name: "2026.12.01(화)" }));
-        await user.click(dateSheet.getByRole("button", { name: "선택" }));
+        const firstDay = screen.queryByRole("button", { name: "기록 시작" });
+        await user.click(firstDay ?? screen.getByRole("button", { name: OPEN_DAY }));
+        if (firstDay) {
+            await user.click(screen.getByLabelText("서비스 제공일"));
+            const dateSheet = within(screen.getByRole("dialog", { name: "1회차 서비스 제공일" }));
+            await user.click(dateSheet.getByRole("button", { name: "2026.12.01(화)" }));
+            await user.click(dateSheet.getByRole("button", { name: "선택" }));
+        }
         await advance();
         await user.type(screen.getByRole("spinbutton", { name: "식사" }), "2");
         await user.type(screen.getByRole("spinbutton", { name: "간식" }), "1");
@@ -910,6 +936,516 @@ describe("service-record page load failures", () => {
         await advance(10);
         expect(window.location.search).toBe(search);
     }
+
+    it("refreshes the overview when a first submit succeeds after Back", async () => {
+        const submit = deferResponse();
+        await submitFirstDay(submittedOverview, () => submit.promise);
+        for (const step of ["?step=day&day=1&page=2", "?step=day&day=1&page=1", "?step=day&day=1&page=0", "?step=overview"]) {
+            await goBackTo(step);
+        }
+        expect(screen.getByRole("button", { name: OPEN_DAY })).toBeInTheDocument();
+        expect(requestCount("/context")).toBe(1);
+        const draftKey = `daily-service-record-draft:${mockToken}`;
+        expect(window.sessionStorage.getItem(draftKey)).not.toBeNull();
+
+        await act(async () => { submit.resolve(json({ ok: true })); });
+
+        expect(paths()).toEqual(["/link", "/context", "/sessions/1/submit", "/context"]);
+        expect(window.location.search).toBe("?step=overview");
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(window.sessionStorage.getItem(draftKey)).toBeNull();
+    });
+
+    async function confirmDelete(reply: Reply, initial = SUBMITTED_CONTEXT, reload: Reply = () => json(TWO_DAY_CONTEXT)) {
+        const context = jest.fn(reload).mockReturnValueOnce(json(initial));
+        serve({ "/context": context, "/sessions/1": reply });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        const view = render(<><ServiceRecordPage /><Toaster /></>);
+        await advance();
+        await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+        await user.click(screen.getByRole("button", { name: "기록 삭제" }));
+        const dialog = screen.getByRole("dialog", { name: "1회차 기록을 삭제할까요?" });
+        await user.click(within(dialog).getByRole("button", { name: "삭제" }));
+        expect(requestCount("/sessions/1")).toBe(1);
+        return { ...view, user };
+    }
+
+    it("refreshes the overview when a delete succeeds after Back", async () => {
+        const deletion = deferResponse();
+        await confirmDelete(() => deletion.promise);
+        await goBackTo("?step=overview");
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+        expect(requestCount("/context")).toBe(1);
+
+        await act(async () => { deletion.resolve(json({ ok: true })); });
+
+        expect(paths()).toEqual(["/link", "/context", "/sessions/1", "/context"]);
+        expect(screen.getByRole("button", { name: OPEN_DAY })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: SUBMITTED_DAY })).not.toBeInTheDocument();
+        expect(screen.queryByText("1회차 기록을 삭제했어요")).not.toBeInTheDocument();
+    });
+
+    it.each([
+        ["submit", false],
+        ["delete", false],
+        ["delete", true],
+    ] as const)("keeps another session's edits after a delayed %s (reload retry: %s)", async (operation, retry) => {
+        const write = deferResponse();
+        const read = deferResponse();
+        const initial = { ...TWO_DAY_CONTEXT, totalSessions: 3, insertionMarker: "1", sessions: [INSERTED_DRAFT, SECOND_SESSION] };
+        const savedFirst = operation === "submit" ? SUBMITTED_CONTEXT.sessions : [];
+        const refreshed = { ...initial, sessions: [...savedFirst, SECOND_SESSION] };
+        const reload = jest.fn<ReturnType<Reply>, Parameters<Reply>>(() => json(refreshed));
+        if (retry) {
+            reload.mockReturnValueOnce(json({}, 503)).mockReturnValueOnce(json({}, 503))
+                .mockReturnValueOnce(json({}, 503)).mockReturnValueOnce(json({}, 503));
+        } else {
+            reload.mockReturnValueOnce(read.promise);
+        }
+        let user: ReturnType<typeof userEvent.setup>;
+        if (operation === "submit") {
+            user = await submitFirstDay(reload, () => write.promise, initial);
+            for (const step of ["?step=day&day=1&page=2", "?step=day&day=1&page=1", "?step=day&day=1&page=0"]) {
+                await goBackTo(step);
+            }
+        } else {
+            ({ user } = await confirmDelete(
+                () => write.promise,
+                { ...initial, sessions: [...SUBMITTED_CONTEXT.sessions, SECOND_SESSION] },
+                reload,
+            ));
+        }
+        await goBackTo("?step=overview");
+        await user.click(screen.getByRole("button", { name: SECOND_DAY }));
+        await user.click(screen.getByRole("button", { name: "서비스 기록 수정" }));
+        const notes = screen.getByRole("textbox", { name: /특이사항/ });
+        fireEvent.change(notes, { target: { value: "다른 회차에 새로 작성한 메모" } });
+        const historyEntry = window.location.search;
+        let latestNotes = "다른 회차에 새로 작성한 메모";
+
+        await act(async () => { write.resolve(json({ ok: true })); });
+        if (retry) {
+            await advance(7000);
+            await user.click(expectLoadFailed(AFTER_WRITE));
+            await advance();
+        } else {
+            expect(requestCount("/context")).toBe(2);
+            latestNotes += "와 새로고침 중 추가한 메모";
+            fireEvent.change(notes, { target: { value: latestNotes } });
+            expect(notes).toHaveValue(latestNotes);
+            await goBackTo("?step=day&day=2&page=3");
+            expect(screen.getByText(latestNotes)).toBeInTheDocument();
+            expect(screen.getByRole("button", { name: "확인" })).toBeDisabled();
+            await act(async () => { read.resolve(json(refreshed)); });
+            expect(window.location.search).toBe("?step=day&day=2&page=3");
+            expect(screen.getByText(latestNotes)).toBeInTheDocument();
+            window.history.forward();
+            await advance(10);
+            expect(window.location.search).toBe(historyEntry);
+        }
+
+        expect(requestCount("/context")).toBe(retry ? 6 : 2);
+        expect(window.location.search).toBe(historyEntry);
+        expect(screen.getByRole("textbox", { name: /특이사항/ })).toHaveValue(latestNotes);
+        await user.click(screen.getByRole("button", { name: "저장" }));
+        expect(screen.getByText("2회차 기록 수정")).toBeInTheDocument();
+        expect(screen.getByText(latestNotes)).toBeInTheDocument();
+        for (const step of [historyEntry, "?step=day&day=2&page=3", "?step=overview"]) {
+            await goBackTo(step);
+        }
+        expect(screen.getByRole("button", { name: operation === "submit" ? SUBMITTED_DAY : OPEN_DAY })).toBeInTheDocument();
+    });
+
+    it.each([false, true])("restores a signed edit on Forward after Back to overview (reload settled: %s)", async (settleBeforeForward) => {
+        const deletion = deferResponse();
+        const read = deferResponse();
+        const initial = { ...TWO_DAY_CONTEXT, totalSessions: 3, insertionMarker: "1", sessions: [...SUBMITTED_CONTEXT.sessions, SECOND_SESSION] };
+        const refreshed = { ...initial, sessions: [SECOND_SESSION] };
+        const { user } = await confirmDelete(() => deletion.promise, initial, () => read.promise);
+        await goBackTo("?step=overview");
+        await user.click(screen.getByRole("button", { name: SECOND_DAY }));
+        await user.click(screen.getByRole("button", { name: "서비스 기록 수정" }));
+        const editPage = window.location.search;
+        await act(async () => { deletion.resolve(json({ ok: true })); });
+        expect(requestCount("/context")).toBe(2);
+        const notes = "삭제 후 새로고침 중 작성한 두 번째 회차 메모";
+        fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notes } });
+        await goBackTo("?step=day&day=2&page=3");
+        await goBackTo("?step=overview");
+        if (settleBeforeForward) await act(async () => { read.resolve(json(refreshed)); });
+
+        window.history.forward();
+        await advance(10);
+        expect(screen.getByText(notes)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "확인" })).toHaveProperty("disabled", !settleBeforeForward);
+        window.history.forward();
+        await advance(10);
+        expect(window.location.search).toBe(editPage);
+        expect(screen.getByRole("textbox", { name: /특이사항/ })).toHaveValue(notes);
+        if (!settleBeforeForward) await act(async () => { read.resolve(json(refreshed)); });
+        expect(screen.getByRole("textbox", { name: /특이사항/ })).toHaveValue(notes);
+        expect(requestCount("/sessions/2/submit")).toBe(0);
+    });
+
+    it.each([true, false])("recovers same-session notes added during the submit reload (edited before response: %s)", async (editBeforeResponse) => {
+        const submit = deferResponse();
+        const read = deferResponse();
+        const marker = "1";
+        const initial = { ...TWO_DAY_CONTEXT, insertionMarker: marker };
+        const saved = { ...SUBMITTED_CONTEXT.sessions[0], id: "record-one", serviceRecordCaseId: "case-one", caseSessionIndex: 1 };
+        const refreshed = { ...SUBMITTED_CONTEXT, sessions: [saved], insertionMarker: marker };
+        const reload = jest.fn<ReturnType<Reply>, Parameters<Reply>>(() => json(refreshed)).mockReturnValueOnce(read.promise);
+        const user = await submitFirstDay(reload, () => submit.promise, initial);
+        const notesPage = "?step=day&day=1&page=2";
+        const draftKey = `daily-service-record-draft:${mockToken}:${marker}`;
+        const signedKey = `daily-service-record-signed-draft:${mockToken}:case-one:record-one`;
+        if (editBeforeResponse) {
+            await goBackTo(notesPage);
+            const notes = "제출 응답 전에 작성한 메모";
+            fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notes } });
+            expect(window.sessionStorage.getItem(draftKey)).toContain(notes);
+        }
+        await act(async () => { submit.resolve(json(saved, 201)); });
+        expect(requestCount("/context")).toBe(2);
+        if (!editBeforeResponse) {
+            expect(window.sessionStorage.getItem(draftKey)).toBeNull();
+            await goBackTo(notesPage);
+            expect(window.sessionStorage.getItem(draftKey)).toBeNull();
+        }
+        const newNotes = "제출 요청 후에 추가한 메모";
+        fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: newNotes } });
+        expect(window.sessionStorage.getItem(signedKey)).toContain(newNotes);
+        expect(window.sessionStorage.getItem(`daily-service-record-draft:${mockToken}`)).toBeNull();
+        const request = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/sessions/1/submit"))?.[1];
+        expect(request?.body).not.toContain(newNotes);
+        await user.click(screen.getByRole("button", { name: "다음" }));
+        expect(screen.getByText(newNotes)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "확인" })).toBeDisabled();
+        expect(requestCount("/sessions/1/submit")).toBe(1);
+
+        await act(async () => { read.resolve(json(refreshed)); });
+
+        expect(window.sessionStorage.getItem(signedKey)).toContain(newNotes);
+        expect(window.sessionStorage.getItem(draftKey)).toBeNull();
+        await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+        let recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
+        expect(screen.queryByText(newNotes)).not.toBeInTheDocument();
+        await user.click(within(recovery).getByRole("button", { name: "취소" }));
+        expect(screen.getByText(SERVER_NOTES)).toBeInTheDocument();
+        await goBackTo("?step=overview");
+        await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+        recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
+        await user.click(within(recovery).getByRole("button", { name: "이어서 작성" }));
+        expect(screen.getByText(newNotes)).toBeInTheDocument();
+        expect(requestCount("/sessions/1/submit")).toBe(1);
+        await user.click(screen.getByRole("button", { name: "확인" }));
+        const confirmation = screen.getByRole("dialog", { name: "제출하시겠어요?" });
+        await user.click(within(confirmation).getByRole("button", { name: "확인" }));
+        const requests = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/sessions/1/submit"));
+        expect(requests).toHaveLength(2);
+        expect(JSON.parse(String(requests[1][1]?.body))).toMatchObject({ notes: newNotes });
+        expect(JSON.parse(String(requests[1][1]?.body))).not.toHaveProperty("clientSignature");
+        expect(window.sessionStorage.getItem(signedKey)).toBeNull();
+    });
+
+    it.each(["same row", "retry", "cancelled read", "replacement row", "new marker"] as const)(
+        "reopens a first submission with its latest draft while the context reload waits (%s)",
+        async (outcome) => {
+            const submit = deferResponse();
+            const read = deferResponse();
+            const marker = "1";
+            const saved = {
+                ...SUBMITTED_CONTEXT.sessions[0], id: "record-one", serviceRecordCaseId: "case-one", caseSessionIndex: 1,
+                paymentConfirmed: true, momApproval: "approved", etcService: null,
+            };
+            const replacement = { ...saved, id: "replacement", clientSignature: "replacement-signature" };
+            const refreshed = {
+                ...SUBMITTED_CONTEXT,
+                sessions: [outcome === "replacement row" || outcome === "new marker" ? replacement : saved],
+                insertionMarker: outcome === "new marker" ? "2" : marker,
+            };
+            const reload = jest.fn<ReturnType<Reply>, Parameters<Reply>>(() => json(refreshed)).mockReturnValueOnce(read.promise);
+            if (outcome === "retry") {
+                reload.mockReturnValueOnce(json({}, 503)).mockReturnValueOnce(json({}, 503)).mockReturnValueOnce(json({}, 503));
+            }
+            const user = await submitFirstDay(reload, () => submit.promise, { ...TWO_DAY_CONTEXT, insertionMarker: marker });
+            const slotKey = `daily-service-record-draft:${mockToken}:${marker}`;
+            const signedKey = `daily-service-record-signed-draft:${mockToken}:case-one:record-one`;
+            const dayPages = [0, 1, 2].map((page) => `?step=day&day=1&page=${page}`);
+            const notes = "제출 응답 전에 작성한 메모";
+            const etcService = "다시 열고 작성한 기타 서비스";
+
+            await goBackTo(dayPages[2]);
+            fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notes } });
+            await act(async () => { submit.resolve(json(saved, 201)); });
+            expect(requestCount("/context")).toBe(2);
+            expect(window.sessionStorage.getItem(slotKey)).toBeNull();
+
+            async function reopenNotesPage() {
+                for (const page of [dayPages[1], dayPages[0], "?step=overview"]) await goBackTo(page);
+                for (const page of dayPages) {
+                    window.history.forward();
+                    await advance(10);
+                    expect(window.location.search).toBe(page);
+                }
+                expect(screen.getByRole("textbox", { name: /특이사항/ })).toHaveValue(notes);
+                expect(screen.getByText("1회차 · 2026.12.01")).toBeInTheDocument();
+                expect(screen.getByRole("button", { name: "결제 확인 완료" })).toHaveAttribute("aria-pressed", "true");
+            }
+
+            await reopenNotesPage();
+            fireEvent.change(screen.getByRole("textbox", { name: /기타 서비스/ }), { target: { value: etcService } });
+            await reopenNotesPage();
+            expect(screen.getByRole("textbox", { name: /기타 서비스/ })).toHaveValue(etcService);
+            expect(JSON.parse(window.sessionStorage.getItem(signedKey) ?? "null")).toEqual({
+                marker, revision: expect.any(Number), draft: { notes, etcService },
+            });
+            expect(window.sessionStorage.getItem(slotKey)).toBeNull();
+
+            if (outcome === "cancelled read") {
+                cleanup();
+                render(<ServiceRecordPage />);
+                await advance();
+                await act(async () => { read.resolve(json({ ...refreshed, sessions: [replacement] })); });
+            } else {
+                await act(async () => { read.resolve(outcome === "retry" ? json({}, 503) : json(refreshed)); });
+            }
+            if (outcome === "retry") {
+                await advance(7000);
+                await goBackTo(dayPages[1]);
+                await user.click(expectLoadFailed(AFTER_WRITE));
+                await advance();
+            }
+            if (outcome === "new marker") await user.click(screen.getByRole("button", { name: "확인" }));
+            await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+
+            if (outcome === "replacement row" || outcome === "new marker") {
+                expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
+                expect(screen.getByText(SERVER_NOTES)).toBeInTheDocument();
+                expect(screen.queryByText(notes)).not.toBeInTheDocument();
+                expect(screen.queryByText(etcService)).not.toBeInTheDocument();
+            } else {
+                let recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
+                await user.click(within(recovery).getByRole("button", { name: "취소" }));
+                expect(screen.getByText(SERVER_NOTES)).toBeInTheDocument();
+                await goBackTo("?step=overview");
+                await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+                recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
+                await user.click(within(recovery).getByRole("button", { name: "이어서 작성" }));
+                expect(screen.getByText(notes)).toBeInTheDocument();
+                expect(screen.getByText(etcService)).toBeInTheDocument();
+                expect(screen.getByRole("group", { name: /결제 확인/ })).toHaveTextContent("확인 완료");
+                expect(screen.getByText("2026.12.01(화)")).toBeInTheDocument();
+            }
+            expect(requestCount("/sessions/1/submit")).toBe(1);
+        },
+    );
+
+    it.each(["empty", "changed marker", "changed case", "occupied"] as const)(
+        "recovers a newer signed edit after a delayed delete only in the original empty slot (%s)",
+        async (target) => {
+            const deletion = deferResponse();
+            const read = deferResponse();
+            const record = {
+                ...SUBMITTED_CONTEXT.sessions[0],
+                id: "ad82088d-a3f6-4e3b-a2b7-30b8e5bd0ffd",
+                serviceRecordCaseId: "027d5a0a-b12a-4ab5-849d-ce18ad644189",
+                answers: { meal: 9 },
+                etcService: "삭제한 기록의 기존 입력",
+                paymentConfirmed: true,
+                momApproval: "approved",
+            };
+            const initial = { ...SUBMITTED_CONTEXT, insertionMarker: "1", sessions: [record] };
+            const { user } = await confirmDelete(() => deletion.promise, initial, () => read.promise);
+            await goBackTo("?step=overview");
+            await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+            await user.click(screen.getByRole("button", { name: "서비스 기록 수정" }));
+            const notesBefore = "삭제 요청 후에 다시 작성한 메모";
+            const etcService = "삭제 요청 후에 새로 쓴 기타 서비스";
+            fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notesBefore } });
+            fireEvent.change(screen.getByRole("textbox", { name: /기타 서비스/ }), { target: { value: etcService } });
+
+            await act(async () => { deletion.resolve(json({ ok: true })); });
+            expect(requestCount("/context")).toBe(2);
+            const notes = `${notesBefore}와 새로고침 중 추가한 메모`;
+            fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notes } });
+            const signedKey = `daily-service-record-signed-draft:${mockToken}:${record.serviceRecordCaseId}:${record.id}`;
+            expect(window.sessionStorage.getItem(signedKey)).toContain(notes);
+            const marker = target === "changed marker" ? "2" : "1";
+            const reload = {
+                ...TWO_DAY_CONTEXT,
+                insertionMarker: marker,
+                sessions: target === "occupied" ? [{
+                    ...INSERTED_DRAFT, notes: null, serviceRecordCaseId: record.serviceRecordCaseId, id: "new-row",
+                }] : target === "changed case" ? [SECOND_SESSION] : [],
+            };
+            await act(async () => { read.resolve(json(reload)); });
+
+            expect(requestCount("/sessions/1")).toBe(1);
+            if (target === "empty") {
+                const stored = JSON.parse(window.sessionStorage.getItem(`daily-service-record-draft:${mockToken}:1`) ?? "{}");
+                expect(stored.drafts[1].draft).toEqual({ notes, etcService });
+                expect(window.sessionStorage.getItem(signedKey)).toBeNull();
+            }
+            if (target === "changed marker") {
+                await user.click(screen.getByRole("button", { name: "확인" }));
+            }
+            await user.click(screen.getByRole("button", { name: OPEN_DAY }));
+            window.history.pushState(window.history.state, "", "?step=day&day=1&page=2");
+            fireEvent.popState(window);
+            expect(screen.getByRole("textbox", { name: /특이사항/ })).toHaveValue(target === "empty" ? notes : "");
+            expect(screen.getByRole("textbox", { name: /기타 서비스/ })).toHaveValue(target === "empty" ? etcService : "");
+            if (target === "empty") {
+                const draft = JSON.parse(window.sessionStorage.getItem(`daily-service-record-draft:${mockToken}:1`) ?? "{}")
+                    .drafts[1].draft;
+                expect(draft).toMatchObject({ paymentConfirmed: false, _date: "" });
+                expect(draft).not.toHaveProperty("momApproval");
+                expect(draft).not.toHaveProperty("clientSignature");
+            }
+        },
+    );
+
+    it("allows explicit draft recovery on another session while the post-delete reload waits", async () => {
+        const deletion = deferResponse();
+        const read = deferResponse();
+        const notes = "이어서 작성할 두 번째 회차 메모";
+        const initial = { ...TWO_DAY_CONTEXT, insertionMarker: "1", sessions: [...SUBMITTED_CONTEXT.sessions, SECOND_SESSION] };
+        window.sessionStorage.setItem(`daily-service-record-draft:${mockToken}:1`, JSON.stringify({
+            drafts: { 2: { pageIdx: 3, draft: { notes }, revision: 1, recoverable: true } },
+        }));
+        const { user } = await confirmDelete(() => deletion.promise, initial, () => read.promise);
+        await act(async () => { deletion.resolve(json({ ok: true })); });
+        expect(requestCount("/context")).toBe(2);
+        await goBackTo("?step=overview");
+        await user.click(screen.getByRole("button", { name: SECOND_DAY }));
+        const recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
+        await user.click(within(recovery).getByRole("button", { name: "이어서 작성" }));
+        expect(screen.getByText(notes)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "확인" })).toBeDisabled();
+
+        await act(async () => { read.resolve(json({ ...initial, sessions: [SECOND_SESSION] })); });
+
+        expect(window.location.search).toBe("?step=day&day=2&page=3");
+        expect(screen.getByText(notes)).toBeInTheDocument();
+        expect(screen.queryByText("1회차 기록을 삭제했어요")).not.toBeInTheDocument();
+        expect(paths()).toEqual(["/link", "/context", "/sessions/1", "/context"]);
+    });
+
+    it("keeps input under its original marker when the post-delete reload reveals an insertion", async () => {
+        const deletion = deferResponse();
+        const read = deferResponse();
+        const { user } = await confirmDelete(() => deletion.promise, SUBMITTED_CONTEXT, () => read.promise);
+        await act(async () => { deletion.resolve(json({ ok: true })); });
+        expect(requestCount("/context")).toBe(2);
+        await goBackTo("?step=overview");
+        await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+        await user.click(screen.getByRole("button", { name: "기록 삭제" }));
+        expect(screen.queryByRole("dialog", { name: "1회차 기록을 삭제할까요?" })).not.toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: "서비스 기록 수정" }));
+        const notes = "회차 번호가 바뀌기 전에 쓴 메모";
+        fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notes } });
+        const draftKey = `daily-service-record-draft:${mockToken}`;
+        expect(window.sessionStorage.getItem(draftKey)).toContain(notes);
+        const oldEntry = window.history.state;
+        const oldUrl = window.location.href;
+
+        await act(async () => {
+            read.resolve(json({ ...TWO_DAY_CONTEXT, insertionMarker: "1", sessions: [INSERTED_DRAFT, SECOND_SESSION] }));
+        });
+
+        const notification = screen.getByRole("dialog", { name: ERROR_MODAL });
+        await user.click(within(notification).getByRole("button", { name: "확인" }));
+        expect(window.location.search).toBe("?step=overview");
+        window.history.pushState(oldEntry, "", oldUrl);
+        act(() => { window.dispatchEvent(new PopStateEvent("popstate", { state: oldEntry })); });
+        expect(window.location.search).toBe("?step=overview");
+        await user.click(screen.getByRole("button", { name: OPEN_DAY }));
+        expect(screen.queryByText(notes)).not.toBeInTheDocument();
+        expect(window.sessionStorage.getItem(draftKey)).toContain(notes);
+        expect(window.sessionStorage.getItem(`${draftKey}:1`)).not.toContain(notes);
+        expect(requestCount("/sessions/1")).toBe(1);
+        expect(requestCount("/sessions/1/submit")).toBe(0);
+    });
+
+    it("ignores a failed delete response after Back retires its confirmation", async () => {
+        const deletion = deferResponse();
+        await confirmDelete(() => deletion.promise);
+        await goBackTo("?step=overview");
+
+        await act(async () => { deletion.resolve(json({}, 500)); });
+
+        expect(requestCount("/context")).toBe(1);
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("keeps the overview from a new insertion marker when an earlier delete reply arrives", async () => {
+        const deletion = deferResponse();
+        const { user } = await confirmDelete(() => deletion.promise);
+        await goBackTo("?step=overview");
+        const inserted = {
+            ...TWO_DAY_CONTEXT,
+            insertionMarker: "1",
+            sessions: [{ ...SUBMITTED_CONTEXT.sessions[0], sessionIndex: 2 }],
+        };
+        const context = jest.fn(() => json(TWO_DAY_CONTEXT)).mockReturnValueOnce(json(inserted));
+        serve({ "/context": context });
+        act(() => { window.dispatchEvent(new Event("focus")); });
+        await advance();
+        const notification = screen.getByRole("dialog", { name: ERROR_MODAL });
+        await user.click(within(notification).getByRole("button", { name: "확인" }));
+        const movedDay = /(?:^|\s)2\s*제출완료$/;
+        expect(screen.getByRole("button", { name: movedDay })).toBeInTheDocument();
+
+        await act(async () => { deletion.resolve(json({ ok: true })); });
+
+        expect(context).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole("button", { name: movedDay })).toBeInTheDocument();
+        expect(screen.queryByText("1회차 기록을 삭제했어요")).not.toBeInTheDocument();
+    });
+
+    it("keeps the new case overview when a response arrives for the previous token", async () => {
+        const deletion = deferResponse();
+        const view = await confirmDelete(() => deletion.promise);
+        mockToken = "other-case-token";
+        window.history.replaceState(null, "", `/service-record/${mockToken}`);
+        const context = jest.fn(submittedOverview);
+        serve({ "/context": context });
+        view.rerender(<><ServiceRecordPage /><Toaster /></>);
+        await advance();
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+        const requestTotal = fetchMock.mock.calls.length;
+
+        await act(async () => { deletion.resolve(json({ ok: true })); });
+
+        expect(fetchMock).toHaveBeenCalledTimes(requestTotal);
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+        expect(screen.queryByText("1회차 기록을 삭제했어요")).not.toBeInTheDocument();
+    });
+
+    it("ignores an edit success toast action after a marker refresh", async () => {
+        serve({ "/context": submittedOverview, "/sessions/1/submit": () => json({ ok: true }) });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        render(<><ServiceRecordPage /><Toaster /></>);
+        await advance();
+        await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+        await user.click(screen.getByRole("button", { name: "확인" }));
+        const confirmation = screen.getByRole("dialog", { name: "제출하시겠어요?" });
+        await user.click(within(confirmation).getByRole("button", { name: "확인" }));
+        await advance();
+        expect(screen.getByRole("button", { name: "기록 보기" })).toBeInTheDocument();
+
+        serve({ "/context": () => json({ ...SUBMITTED_CONTEXT, insertionMarker: "1" }) });
+        act(() => { window.dispatchEvent(new Event("focus")); });
+        await advance();
+        const notification = screen.getByRole("dialog", { name: ERROR_MODAL });
+        await user.click(within(notification).getByRole("button", { name: "확인" }));
+        await user.click(screen.getByRole("button", { name: "기록 보기" }));
+
+        expect(window.location.search).toBe("?step=overview");
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+    });
 
     it("ignores browser history after a first day submit until retry loads the fresh record", async () => {
         const user = await submitFirstDay(() => json({}, 503));
@@ -993,7 +1529,7 @@ describe("service-record page load failures", () => {
         expect(fetchMock.mock.calls[2]?.[1]?.method).toBe("DELETE");
     });
 
-    it("keeps the review step busy on browser back while a post-submit reload waits", async () => {
+    it("honors browser back while a post-submit reload waits and reconciles the submitted day", async () => {
         const reload = jest.fn(submittedOverview).mockReturnValueOnce(json({}, 503));
         await submitFirstDay(reload);
         const reviewStep = /기록 내용 확인 \(4\/4\)/;
@@ -1003,8 +1539,8 @@ describe("service-record page load failures", () => {
         expect(paths()).toEqual(initialRequests);
 
         await goBackTo("?step=day&day=1&page=2");
-        expect(screen.getByText(reviewStep)).toHaveTextContent("1회차");
-        expect(screen.getByRole("button", { name: "확인" })).toBeDisabled();
+        expect(screen.getByRole("textbox", { name: /특이사항/ })).toBeInTheDocument();
+        expect(screen.queryByText(reviewStep)).not.toBeInTheDocument();
         expect(paths()).toEqual(initialRequests);
         await advance(990);
         expect(paths()).toEqual([...initialRequests, "/context"]);
@@ -1020,7 +1556,7 @@ describe("service-record page load failures", () => {
         expect(paths()).toEqual(requests);
 
         await goBackTo("?step=day&day=1&page=2");
-        expect(screen.getByText(/기록 내용 확인 \(4\/4\)/)).toHaveTextContent("1회차");
+        expect(screen.getByRole("textbox", { name: /특이사항/ })).toBeInTheDocument();
         await advance(490);
         expect(paths()).toEqual([...requests, "/context"]);
         expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
