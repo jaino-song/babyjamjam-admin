@@ -1,5 +1,5 @@
 import { StrictMode } from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { Toaster } from "@/components/ui/toaster";
@@ -1148,6 +1148,99 @@ describe("service-record page load failures", () => {
         expect(JSON.parse(String(requests[1][1]?.body))).not.toHaveProperty("clientSignature");
         expect(window.sessionStorage.getItem(signedKey)).toBeNull();
     });
+
+    it.each(["same row", "retry", "cancelled read", "replacement row", "new marker"] as const)(
+        "reopens a first submission with its latest draft while the context reload waits (%s)",
+        async (outcome) => {
+            const submit = deferResponse();
+            const read = deferResponse();
+            const marker = "1";
+            const saved = {
+                ...SUBMITTED_CONTEXT.sessions[0], id: "record-one", serviceRecordCaseId: "case-one", caseSessionIndex: 1,
+                paymentConfirmed: true, momApproval: "approved", etcService: null,
+            };
+            const replacement = { ...saved, id: "replacement", clientSignature: "replacement-signature" };
+            const refreshed = {
+                ...SUBMITTED_CONTEXT,
+                sessions: [outcome === "replacement row" || outcome === "new marker" ? replacement : saved],
+                insertionMarker: outcome === "new marker" ? "2" : marker,
+            };
+            const reload = jest.fn<ReturnType<Reply>, Parameters<Reply>>(() => json(refreshed)).mockReturnValueOnce(read.promise);
+            if (outcome === "retry") {
+                reload.mockReturnValueOnce(json({}, 503)).mockReturnValueOnce(json({}, 503)).mockReturnValueOnce(json({}, 503));
+            }
+            const user = await submitFirstDay(reload, () => submit.promise, { ...TWO_DAY_CONTEXT, insertionMarker: marker });
+            const slotKey = `daily-service-record-draft:${mockToken}:${marker}`;
+            const signedKey = `daily-service-record-signed-draft:${mockToken}:case-one:record-one`;
+            const dayPages = [0, 1, 2].map((page) => `?step=day&day=1&page=${page}`);
+            const notes = "제출 응답 전에 작성한 메모";
+            const etcService = "다시 열고 작성한 기타 서비스";
+
+            await goBackTo(dayPages[2]);
+            fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notes } });
+            await act(async () => { submit.resolve(json(saved, 201)); });
+            expect(requestCount("/context")).toBe(2);
+            expect(window.sessionStorage.getItem(slotKey)).toBeNull();
+
+            async function reopenNotesPage() {
+                for (const page of [dayPages[1], dayPages[0], "?step=overview"]) await goBackTo(page);
+                for (const page of dayPages) {
+                    window.history.forward();
+                    await advance(10);
+                    expect(window.location.search).toBe(page);
+                }
+                expect(screen.getByRole("textbox", { name: /특이사항/ })).toHaveValue(notes);
+                expect(screen.getByText("1회차 · 2026.12.01")).toBeInTheDocument();
+                expect(screen.getByRole("button", { name: "결제 확인 완료" })).toHaveAttribute("aria-pressed", "true");
+            }
+
+            await reopenNotesPage();
+            fireEvent.change(screen.getByRole("textbox", { name: /기타 서비스/ }), { target: { value: etcService } });
+            await reopenNotesPage();
+            expect(screen.getByRole("textbox", { name: /기타 서비스/ })).toHaveValue(etcService);
+            expect(JSON.parse(window.sessionStorage.getItem(signedKey) ?? "null")).toEqual({
+                marker, revision: expect.any(Number), draft: { notes, etcService },
+            });
+            expect(window.sessionStorage.getItem(slotKey)).toBeNull();
+
+            if (outcome === "cancelled read") {
+                cleanup();
+                render(<ServiceRecordPage />);
+                await advance();
+                await act(async () => { read.resolve(json({ ...refreshed, sessions: [replacement] })); });
+            } else {
+                await act(async () => { read.resolve(outcome === "retry" ? json({}, 503) : json(refreshed)); });
+            }
+            if (outcome === "retry") {
+                await advance(7000);
+                await goBackTo(dayPages[1]);
+                await user.click(expectLoadFailed(AFTER_WRITE));
+                await advance();
+            }
+            if (outcome === "new marker") await user.click(screen.getByRole("button", { name: "확인" }));
+            await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+
+            if (outcome === "replacement row" || outcome === "new marker") {
+                expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
+                expect(screen.getByText(SERVER_NOTES)).toBeInTheDocument();
+                expect(screen.queryByText(notes)).not.toBeInTheDocument();
+                expect(screen.queryByText(etcService)).not.toBeInTheDocument();
+            } else {
+                let recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
+                await user.click(within(recovery).getByRole("button", { name: "취소" }));
+                expect(screen.getByText(SERVER_NOTES)).toBeInTheDocument();
+                await goBackTo("?step=overview");
+                await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+                recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
+                await user.click(within(recovery).getByRole("button", { name: "이어서 작성" }));
+                expect(screen.getByText(notes)).toBeInTheDocument();
+                expect(screen.getByText(etcService)).toBeInTheDocument();
+                expect(screen.getByRole("group", { name: /결제 확인/ })).toHaveTextContent("확인 완료");
+                expect(screen.getByText("2026.12.01(화)")).toBeInTheDocument();
+            }
+            expect(requestCount("/sessions/1/submit")).toBe(1);
+        },
+    );
 
     it.each(["empty", "changed marker", "changed case", "occupied"] as const)(
         "recovers a newer signed edit after a delayed delete only in the original empty slot (%s)",

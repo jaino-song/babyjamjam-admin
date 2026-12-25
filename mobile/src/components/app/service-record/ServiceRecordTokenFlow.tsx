@@ -653,12 +653,20 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         storedDraft?: StoredSessionDraft,
         historyEdit?: SessionEdit,
     ) => {
-        const revision = historyEdit?.draftRevision ?? storedDraft?.revision ?? 0;
-        nextRevision.current = Math.max(nextRevision.current, revision);
         const session = context.sessions.find((row) => row.sessionIndex === day);
         const form = { day, marker: markerOf(context), editing, session };
+        const write = reloadingSessionWrite.current;
+        const submission = write?.firstSubmission;
+        // The slot copy was retired by POST. Only the pending reload can reopen its original form.
+        const pendingDraft = !editing && submission?.savedIdentity && write === pendingSessionWrite.current
+            && submission.context === context && context === currentContext.current
+            && write.edit.form.day === day && write.edit.form.marker === form.marker
+            ? submission.lateDraft ?? { draft: write.edit.draft, revision: write.edit.draftRevision }
+            : undefined;
+        const revision = historyEdit?.draftRevision ?? pendingDraft?.revision ?? storedDraft?.revision ?? 0;
+        nextRevision.current = Math.max(nextRevision.current, revision);
         const signedChanges = historyEdit?.signedChanges;
-        const savedChanges = signedChanges ? { draft: signedChanges } : storedDraft;
+        const savedChanges = signedChanges ? { draft: signedChanges } : pendingDraft ?? storedDraft;
         replaceEdit({
             form, draftRevision: revision, signedChanges,
             draft: historyEdit?.recovering ? historyEdit.draft : initializeDraft(day, context, savedChanges),
@@ -1201,11 +1209,13 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const submission = write?.firstSubmission;
         if (submission && submission.context === currentContext.current
             && write.edit.form.day === day && write.edit.form.marker === marker) {
+            if (edit.draftRevision > write.edit.draftRevision && edit.draftRevision >= (submission.lateDraft?.revision ?? 0)) {
+                submission.lateDraft = sessionDraft;
+            }
             if (submission.savedIdentity !== undefined) {
                 storeLateSubmissionDraft(token, write, sessionDraft);
                 return;
             }
-            if (edit.draftRevision > write.edit.draftRevision) submission.lateDraft = sessionDraft;
         }
         writeStoredFormState(key, { header, drafts: { ...stored?.drafts, [day]: sessionDraft } });
     }, [header, token]);
@@ -1432,8 +1442,12 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 if (!mounted.current || closed.current) return;
                 const identity = recordIdentity(savedRow);
                 const originalIdentity = recordIdentity(origin.session);
+                const originalCase = submission.context.sessions.find((row) => row.serviceRecordCaseId)?.serviceRecordCaseId;
+                const matchesSlot = savedRow && typeof savedRow === "object" && "sessionIndex" in savedRow
+                    && savedRow.sessionIndex === submittedDay && "serviceRecordCaseId" in savedRow
+                    && (!originalCase || originalCase === savedRow.serviceRecordCaseId);
                 // Keep late edits under the saved row's key while any context reload is pending.
-                submission.savedIdentity = originalIdentity && originalIdentity !== identity ? null : identity;
+                submission.savedIdentity = matchesSlot && (!originalIdentity || originalIdentity === identity) ? identity : null;
                 if (submission.lateDraft) storeLateSubmissionDraft(token, write, submission.lateDraft);
                 completeStoredSessionDraft(draftStorageKey(token, marker), write, clearCoveredDraft);
             }
