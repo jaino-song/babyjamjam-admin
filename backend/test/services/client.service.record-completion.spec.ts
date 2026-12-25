@@ -113,6 +113,34 @@ describe("ClientService record completion", () => {
         }
     });
 
+    it("shows the 기록 미완료 warning badge, not 완료, for an overdue client", async () => {
+        const client = confirmedClient(1, PAST_END);
+        const { service } = createService([client], [record(client.id)]);
+
+        const [row] = await service.findAll(BRANCH_ID);
+
+        expect(row).toMatchObject({ serviceStatus: "completed", serviceRecordOverdue: true });
+        expect(row?.badges.filter(({ key }) => key === "service_status")).toEqual([
+            expect.objectContaining({ status: "recordIncomplete", label: "기록 미완료", tone: "warning" }),
+        ]);
+    });
+
+    it.each([
+        ["a completed record", "complete", [record(1, NOW)]],
+        ["a latched completion", "latched", [record(1)]],
+        ["no record case", "none", []],
+    ] as const)("keeps the 완료 badge for a past-end client with %s", async (_name, completion, cases) => {
+        const clients = [confirmedClient(1, PAST_END)];
+        const { service, listPaginated } = createService(clients, [...cases]);
+        listPaginated.mockResolvedValue(pageOf(clients, new Map([[1, completion]])));
+
+        const page = await service.findAllPaginated(BRANCH_ID, 1, 3);
+
+        expect(page.data[0]).toMatchObject({ serviceStatus: "completed", serviceRecordOverdue: false });
+        expect(page.data[0]?.badges.find(({ key }) => key === "service_status"))
+            .toMatchObject({ status: "completed", label: "완료", tone: "success" });
+    });
+
     it("shows the completed badge before the end date when all cases are closed and writes back the status", async () => {
         const client = confirmedClient(1, FUTURE_END);
         const { service, repository } = createService([client], [record(client.id, NOW), record(client.id, NOW)]);

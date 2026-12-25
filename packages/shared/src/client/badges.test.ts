@@ -25,3 +25,28 @@ describe("legacyClientBadges contract status", () => {
             .some((badge) => badge.label === "철회 요청됨")).toBe(false);
     });
 });
+
+describe("legacyClientBadges record-incomplete badge", () => {
+    const serviceBadge = (input: Parameters<typeof legacyClientBadges>[0]) =>
+        legacyClientBadges(input).find((badge) => badge.key === "service_status");
+
+    it("shows 기록 미완료 as a warning for a completed client whose record is overdue", () => {
+        expect(serviceBadge({ serviceStatus: "completed", serviceRecordOverdue: true })).toMatchObject({
+            status: "recordIncomplete",
+            label: "기록 미완료",
+            tone: "warning",
+        });
+    });
+
+    it.each([false, null, undefined])("keeps 완료 for a completed client when serviceRecordOverdue is %s", (serviceRecordOverdue) => {
+        expect(serviceBadge({ serviceStatus: "completed", serviceRecordOverdue })).toMatchObject({
+            status: "completed",
+            label: "완료",
+            tone: "success",
+        });
+    });
+
+    it("ignores the overdue flag for a status other than completed", () => {
+        expect(serviceBadge({ serviceStatus: "active", serviceRecordOverdue: true })).toMatchObject({ status: "active", label: "진행중" });
+    });
+});

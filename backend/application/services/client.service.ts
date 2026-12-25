@@ -249,6 +249,7 @@ export type ClientBadgeStatus =
     | "terminated"
     | "expired"
     | "completed"
+    | "recordIncomplete"
     | "signed"
     | "breastPump"
     | "careCenter";
@@ -1021,7 +1022,7 @@ export class ClientService {
         ]);
     }
 
-    private mapServiceStatusToBadge(status: string | null): {
+    private mapServiceStatusToBadge(status: string | null, serviceRecordOverdue = false): {
         status: ClientBadgeStatus;
         label: string;
         tone: ClientBadgeTone;
@@ -1038,7 +1039,9 @@ export class ClientService {
             case SERVICE_STATUS.TERMINATED:
                 return { status: "terminated", label: "중단", tone: "danger" };
             case SERVICE_STATUS.COMPLETED:
-                return { status: "completed", label: "완료", tone: "success" };
+                return serviceRecordOverdue
+                    ? { status: "recordIncomplete", label: "기록 미완료", tone: "warning" }
+                    : { status: "completed", label: "완료", tone: "success" };
             default:
                 return { status: "pending", label: "-", tone: "warning" };
         }
@@ -1163,6 +1166,8 @@ export class ClientService {
         /** The current contract is 040/045 (철회 요청됨): still live, cancellation only requested. */
         contractRevokeRequested: boolean;
         serviceStatus: string | null;
+        /** Completed by the dates, but the service record is incomplete: shown as 기록 미완료. */
+        serviceRecordOverdue?: boolean;
         breastPump: boolean;
         careCenter: boolean | null;
     }): ClientBadge[] {
@@ -1213,7 +1218,7 @@ export class ClientService {
             });
         }
 
-        const serviceBadge = this.mapServiceStatusToBadge(params.serviceStatus);
+        const serviceBadge = this.mapServiceStatusToBadge(params.serviceStatus, params.serviceRecordOverdue);
         badges.push({
             key: "service_status",
             status: serviceBadge.status,
@@ -2073,6 +2078,7 @@ export class ClientService {
                 contractActionRequired: this.computeContractActionRequired(contractSignals, calendar),
                 contractRevokeRequested: documentStatus === "revoke_requested",
                 serviceStatus: computedStatus,
+                serviceRecordOverdue: serviceState.serviceRecordOverdue,
                 breastPump: client.breastPump,
                 careCenter: client.careCenter,
             });
