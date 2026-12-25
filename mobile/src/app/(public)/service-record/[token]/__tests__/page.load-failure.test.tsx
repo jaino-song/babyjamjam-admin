@@ -1057,6 +1057,70 @@ describe("service-record page load failures", () => {
         expect(screen.getByRole("button", { name: operation === "submit" ? SUBMITTED_DAY : OPEN_DAY })).toBeInTheDocument();
     });
 
+    it.each([false, true])("saves a reopened signed record with fresh values and new edits (notes edited again: %s)", async (editNotesAgain) => {
+        const read = deferResponse();
+        const record = {
+            ...SUBMITTED_CONTEXT.sessions[0], id: "record-one", serviceRecordCaseId: "case-one", caseSessionIndex: 1,
+            etcService: "기존 기타 서비스", paymentConfirmed: true, momApproval: "approved",
+        };
+        const initial = { ...SUBMITTED_CONTEXT, insertionMarker: "1", sessions: [record] };
+        const savedNotes = "첫 번째 수정에서 저장한 메모";
+        const saved = { ...record, notes: savedNotes };
+        const refreshed = { ...initial, sessions: [saved] };
+        const context = jest.fn<ReturnType<Reply>, Parameters<Reply>>(() => json(refreshed))
+            .mockReturnValueOnce(json(initial)).mockReturnValueOnce(read.promise);
+        const submit = jest.fn<ReturnType<Reply>, Parameters<Reply>>(() => json(saved, 201));
+        serve({ "/context": context, "/sessions/1/submit": submit });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        render(<ServiceRecordPage />);
+        await advance();
+
+        async function openServiceFields() {
+            await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+            await user.click(screen.getByRole("button", { name: "서비스 기록 수정" }));
+        }
+
+        async function saveServiceFields() {
+            await user.click(screen.getByRole("button", { name: "저장" }));
+            await user.click(screen.getByRole("button", { name: "확인" }));
+            const confirmation = screen.getByRole("dialog", { name: "제출하시겠어요?" });
+            await user.click(within(confirmation).getByRole("button", { name: "확인" }));
+            await advance();
+        }
+
+        await openServiceFields();
+        fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: savedNotes } });
+        await saveServiceFields();
+        expect(requestCount("/context")).toBe(2);
+        expect(submit).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String(submit.mock.calls[0][0]?.body))).toHaveProperty("notes", savedNotes);
+
+        for (const step of ["?step=day&day=1&page=2", "?step=day&day=1&page=3", "?step=overview"]) {
+            await goBackTo(step);
+        }
+        await openServiceFields();
+        const details = "다시 열고 수정한 기타 서비스";
+        const nextNotes = editNotesAgain ? SERVER_NOTES : savedNotes;
+        fireEvent.change(screen.getByRole("textbox", { name: /기타 서비스/ }), { target: { value: details } });
+        if (editNotesAgain) {
+            const notes = screen.getByRole("textbox", { name: /특이사항/ });
+            fireEvent.change(notes, { target: { value: "다시 열고 수정한 메모" } });
+            fireEvent.change(notes, { target: { value: nextNotes } });
+        }
+
+        await act(async () => { read.resolve(json(refreshed)); });
+        await saveServiceFields();
+        expect(submit).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(String(submit.mock.calls[1][0]?.body))).toEqual({
+            serviceDate: record.serviceDate,
+            answers: { etcService: details, notes: nextNotes, paymentConfirmed: true },
+            etcService: details,
+            notes: nextNotes,
+            paymentConfirmed: true,
+            momApproval: "approved",
+        });
+    });
+
     it.each([false, true])("restores a signed edit on Forward after Back to overview (reload settled: %s)", async (settleBeforeForward) => {
         const deletion = deferResponse();
         const read = deferResponse();

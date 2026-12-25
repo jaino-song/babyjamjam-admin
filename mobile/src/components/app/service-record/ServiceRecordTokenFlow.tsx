@@ -829,6 +829,16 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             && (currentForm.editing
                 ? locked.has(currentForm.day) && sameSignedRecord(currentForm.session, data.sessions.find((row) => row.sessionIndex === currentForm.day))
                 : openSessionIndexes(locked, data.totalSessions).includes(currentForm.day))) {
+            const savedForm = sessionWrite.edit.form;
+            if (!sessionWrite.deleting && !currentEdit.recovering && currentForm.editing && savedForm.editing
+                && currentForm.day === savedForm.day && sameSignedRecord(currentForm.session, savedForm.session)) {
+                // The reopened form started from the old row. Carry only its edited fields onto the saved row.
+                const changes = currentEdit.signedChanges;
+                replaceEdit({
+                    ...currentEdit,
+                    draft: initializeDraft(currentForm.day, data, changes ? { draft: changes } : undefined),
+                });
+            }
             // Reconcile the server copy without reinitializing another edit or its history entry.
             replaceContext(data);
             setScreen("day");
@@ -858,7 +868,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (previous && markerOf(previous) !== markerOf(data)) {
             setErrorNotificationMessage(INSERTION_REFRESH_NOTICE);
         }
-    }, [navigateTo, replaceContext, token]);
+    }, [navigateTo, replaceContext, replaceEdit, token]);
 
     const isVerifiedScreen = screen === "service" || screen === "overview" || screen === "day" || screen === "done";
     const shouldRefreshContext = isVerifiedScreen && ctx !== null && !ctx.termination;
