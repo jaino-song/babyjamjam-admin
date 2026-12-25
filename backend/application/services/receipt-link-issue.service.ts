@@ -211,7 +211,7 @@ export class ReceiptLinkIssueService {
         // Refresh can change the signature, binding or current contract even
         // when a readable file is returned.
         if (automatic) {
-            await this.assertBoundContractSigned(client.id, params.branchId, doc);
+            await this.assertBoundContractSigned(client.id, params.branchId, doc, { attachRecoveryProof: true });
         } else {
             await this.assertContractSigned(doc.documentId);
         }
@@ -244,9 +244,12 @@ export class ReceiptLinkIssueService {
         if (!hasReceiptSignature(await this.resolveMirrorState(documentId))) throw new ReceiptLinkSkipError("contract_not_signed");
     }
 
-    private async assertBoundContractSigned(clientId: number, branchId: string, expected: ContractDocumentRef) {
+    private async assertBoundContractSigned(clientId: number, branchId: string, expected: ContractDocumentRef,
+        { attachRecoveryProof }: { attachRecoveryProof: boolean }) {
         const facts = await this.readBoundContract(clientId, branchId);
-        if (facts.kind === "invalid") throw new ReceiptLinkSkipError(facts.skipReason);
+        if (facts.kind === "invalid") {
+            throw new ReceiptLinkSkipError(facts.skipReason, attachRecoveryProof ? facts.recoveryProof : undefined);
+        }
         if (facts.kind !== "bound" || !sameContract(facts.doc, expected) || !hasReceiptSignature(facts.state)) {
             throw new ReceiptLinkSkipError("contract_not_signed");
         }
@@ -281,6 +284,7 @@ export class ReceiptLinkIssueService {
 
     private async observePendingPdf(clientId: number, branchId: string, expected: ContractDocumentRef): Promise<ReceiptRecoveryProof | undefined> {
         const facts = await this.readBoundContract(clientId, branchId);
+        if (facts.kind === "invalid") return facts.recoveryProof;
         if (facts.kind !== "bound" || !sameContract(facts.doc, expected) || !hasKnownLiveStatuses(facts)
             || !hasReceiptSignature(facts.state) || !isSyncingGeneration(facts.state)) return;
         if (await this.mirrorRepository.findFile(facts.doc.documentId, "document")) return;
@@ -359,6 +363,9 @@ export class ReceiptLinkIssueService {
               },
         recoveryTarget?: { branchId: string; clientId: number; document: ContractDocumentRef },
     ): Promise<void> {
+        // Only the due-time preparation passes a recovery target. A held, already prepared
+        // receipt is validated without one and must not start a wait.
+        const attachRecoveryProof = recoveryTarget !== undefined;
         try {
             let documentId: string | null = typeof target === "string" ? target : null;
             if (typeof target === "string") {
@@ -373,7 +380,9 @@ export class ReceiptLinkIssueService {
                         throw new ReceiptLinkSkipError("no_contract_document");
                     }
                     const facts = await this.readBoundContract(client.id, target.branchId);
-                    if (facts.kind === "invalid") throw new ReceiptLinkSkipError(facts.skipReason);
+                    if (facts.kind === "invalid") {
+                        throw new ReceiptLinkSkipError(facts.skipReason, attachRecoveryProof ? facts.recoveryProof : undefined);
+                    }
                     doc = facts.kind === "bound" ? facts.doc : null;
                 } else {
                     doc = client
@@ -401,7 +410,8 @@ export class ReceiptLinkIssueService {
             if (typeof target !== "string" && target.automatic && target.eformsignDocId === undefined) {
                 const expectedId = target.expectedEformsignDocId;
                 if (expectedId === undefined) throw receiptLinkUnusableError();
-                await this.assertBoundContractSigned(target.clientId, target.branchId, { id: expectedId, documentId });
+                await this.assertBoundContractSigned(target.clientId, target.branchId, { id: expectedId, documentId },
+                    { attachRecoveryProof });
             } else {
                 await this.assertContractSigned(documentId);
             }
