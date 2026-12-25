@@ -184,13 +184,25 @@ describe("the four create-only templates on an old ten-key branch snapshot", () 
     const newKeys = [SystemTemplateKey.CONTRACT_GUIDE, SystemTemplateKey.MATERNAL_NOTICE,
         SystemTemplateKey.PROVIDER_NOTICE, SystemTemplateKey.SERVICE_RECORD_REMINDER];
 
-    it("preserves all frozen bodies and exposes four empty defaults without writing the snapshot", async () => {
+    it("preserves all frozen bodies and exposes the four registry defaults without writing the snapshot", async () => {
         const { repository, tx } = setup([], newKeys);
         const templates = await repository.findAllByBranch(branchId);
-        expect(templates).toHaveLength(16);
+        expect(templates).toHaveLength(Object.values(SystemTemplateKey).length);
         for (const template of templates) {
-            expect(template.content).toBe(newKeys.includes(template.templateKey) ? "" : `frozen-${template.templateKey}`);
+            expect(template.content).toBe(newKeys.includes(template.templateKey)
+                ? SYSTEM_TEMPLATE_REGISTRY[template.templateKey].defaultContent
+                : `frozen-${template.templateKey}`);
         }
+        expect(tx.branch.update).not.toHaveBeenCalled();
+    });
+
+    it("serves the owner's wording for the missed-dates key that an older branch snapshot never held", async () => {
+        const { repository, tx } = setup([], SystemTemplateKey.SERVICE_RECORD_MISSED_DATES);
+        const templates = await repository.findAllByBranch(branchId);
+        const missedDates = templates.find((template) => template.templateKey === SystemTemplateKey.SERVICE_RECORD_MISSED_DATES);
+        expect(missedDates?.content).toBe(SYSTEM_TEMPLATE_REGISTRY[SystemTemplateKey.SERVICE_RECORD_MISSED_DATES].defaultContent);
+        expect(missedDates?.content).toContain("{{missedDates}}");
+        expect(templates.find((template) => template.templateKey === SystemTemplateKey.SERVICE_INFO)?.content).toBe("frozen-SERVICE_INFO");
         expect(tx.branch.update).not.toHaveBeenCalled();
     });
 

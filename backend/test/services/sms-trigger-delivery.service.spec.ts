@@ -1612,6 +1612,10 @@ describe("SMS system-template variable coverage", () => {
         bankName: "fixture-bankName",
         accNum: "fixture-accNum",
         serviceRecordUrl: "fixture-serviceRecordUrl",
+        // The two caregiver missed-record reminders fill these from their own job builder.
+        branchName: "fixture-branchName",
+        missedDate: "fixture-missedDate",
+        missedDates: "fixture-missedDates",
         // Normally injected by the delivery-time payload enricher, not derived from the
         // client record; the fixture supplies it directly so SERVICE_END_NOTICE renders here.
         receiptUrl: "fixture-receiptUrl",
