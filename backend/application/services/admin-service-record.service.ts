@@ -45,6 +45,7 @@ import {
 } from "./service-record-link-group.service";
 import { ServiceRecordLinkService } from "./service-record-link.service";
 import {
+    SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS,
     keepsServiceRecordTokenAlive,
     serviceRecordTokenLifeFacts,
     type ServiceRecordTokenLifeFacts,
@@ -997,8 +998,10 @@ export class AdminServiceRecordService {
             verifiedAt: token.verifiedAt,
             expiresAt: token.expiresAt,
             state,
-            // The clock has run out and the open record alone keeps the link alive.
-            validUntilRecordComplete: state === "active" && token.expiresAt.getTime() <= Date.now(),
+            // The clock has run out and the open record alone keeps a link alive that the caregiver can still use:
+            // a locked token or one with spent phone-check attempts is refused, so it is not flagged.
+            validUntilRecordComplete: state === "active" && token.expiresAt.getTime() <= Date.now()
+                && !token.lockedAt && token.failedAttempts < SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS,
         };
     }
 

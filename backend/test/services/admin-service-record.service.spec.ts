@@ -389,6 +389,7 @@ describe("AdminServiceRecordService", () => {
         };
         const tokenRow = {
             createdAt: new Date("2026-12-01T00:00:00.000Z"), verifiedAt: null as Date | null, revokedAt: null as Date | null, active: true,
+            lockedAt: null as Date | null, failedAttempts: 0,
             serviceRecordCaseId: "case-1" as string | null, expiresAt: new Date("2026-12-18T15:00:00.000Z"),
         };
 
@@ -439,6 +440,8 @@ describe("AdminServiceRecordService", () => {
             ["the client's end date is before the rule start", { client: { endDate: new Date("2026-11-30T00:00:00.000Z") } }, "expired"],
             ["the token is revoked", { token: { revokedAt: new Date("2026-12-10T00:00:00.000Z") } }, "revoked"],
             ["the token is inactive", { token: { active: false } }, "revoked"],
+            ["the token is locked", { token: { lockedAt: new Date("2026-12-10T00:00:00.000Z") } }, "active"],
+            ["the phone-check attempts are spent", { token: { failedAttempts: 5 } }, "active"],
         ])("does not flag the link when %s", async (_label, input, state) => {
             await expect(tokenOf(input)).resolves.toMatchObject({ state, validUntilRecordComplete: false });
         });
