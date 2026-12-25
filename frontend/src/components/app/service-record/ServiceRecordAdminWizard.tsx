@@ -54,7 +54,7 @@ import {
 
 import { ServiceRecordEditPreviewDialog } from "./ServiceRecordEditPreviewDialog";
 import { AdminServiceDateSheet } from "@/components/app/ui/service-record";
-import { serviceRecordCaseLabel, serviceRecordEditorApiPath, serviceRecordEditorPath } from "@/features/service-records/utils/case-selection";
+import { activeCaseBabyLabel, caseSummaryWithSavedHeader, serviceRecordCaseLabel, serviceRecordEditorApiPath, serviceRecordEditorPath } from "@/features/service-records/utils/case-selection";
 import { ServiceRecordCasePicker } from "./ServiceRecordCasePicker";
 import { RevisionHistoryView } from "./RevisionHistoryView";
 import { describeScheduleBlockingReasons, GENERIC_BLOCKING_REASON } from "./service-record-blocking-reasons";
@@ -335,7 +335,9 @@ export function buildAdminServiceRecordView(
     const sessions = [...sessionByIndex.values()].sort((left, right) => left.sessionIndex - right.sessionIndex);
     const firstAssignment = assignments[0];
     const header = normalizeHeader(
-        record?.header ?? assignments.find((assignment) => assignment.header)?.header ?? null,
+        activeCaseBabyLabel(overview.cases?.find((item) => item.caseId === record?.id))
+            ? record?.header
+            : record?.header ?? assignments.find((assignment) => assignment.header)?.header ?? null,
     );
     const sessionEmployee = sessions.find((session) => session.employeeId != null && session.employeeName);
     const firstEmployee = firstAssignment?.employee
@@ -618,6 +620,7 @@ export function ServiceRecordAdminWizard({
     // Nothing is saved until 수정 확정: confirmed edits wait here, in this tab only.
     const [pending, setPending] = useState<PendingEdits>(EMPTY_PENDING);
     const [confirmedOverlay, setConfirmedOverlay] = useState<{
+        caseId: string;
         overview: AdminServiceRecordEditorOverview;
         changes: AdminServiceRecordEditChanges;
     } | null>(null);
@@ -703,8 +706,15 @@ export function ServiceRecordAdminWizard({
     const hasInvalidChangedStoolColor = hasInvalidServiceRecordStoolColor(patch.answers ?? {});
     const changed = !supplemental && (editingHeader
         ? Object.keys(headerPatch).length > 0 : Object.keys(patch).length > 1 || Boolean(dateMove));
-    const selectedCase = overview.cases?.find((item) => item.caseId === overview.record?.id);
-    const caseLabels = Object.fromEntries((overview.cases ?? []).map((item) => [item.caseId, serviceRecordCaseLabel(item)]));
+    const savedName = confirmedOverlay?.overview === overview && confirmedOverlay.caseId === overview.record?.id
+        ? confirmedOverlay.changes.header?.babyName : undefined;
+    const selectedSummary = overview.cases?.find((item) => item.caseId === overview.record?.id);
+    const selectedCase = selectedSummary && caseSummaryWithSavedHeader(selectedSummary, overview.record);
+    const savedCase = selectedCase && savedName !== undefined ? { ...selectedCase, babyName: savedName } : selectedCase;
+    const babyLabel = activeCaseBabyLabel(savedCase);
+    const caseLabels = Object.fromEntries((overview.cases ?? []).map((item) => [
+        item.caseId, serviceRecordCaseLabel(savedCase?.caseId === item.caseId ? savedCase : item),
+    ]));
     const recordLabel = ({ caseId, babyName }: ServiceRecordEditHouseholdRecordRef) =>
         caseLabels && Object.hasOwn(caseLabels, caseId) ? caseLabels[caseId] : babyName?.trim() || "다른 아기";
     const locked = busy || needsReload || Boolean(supplemental) || selectedCase?.retired === true;
@@ -734,7 +744,8 @@ export function ServiceRecordAdminWizard({
         const response = await fetch(serviceRecordEditorApiPath(clientId, selectedCaseId), { cache: "no-store" });
         if (!response.ok) throw new Error("reload");
         const fresh = parseOverview(await response.json());
-        if (!fresh) throw new Error("reload");
+        const expectedCaseId = selectedCaseId ?? (babyLabel ? caseId.current : null);
+        if (!fresh || (expectedCaseId && fresh.record?.id !== expectedCaseId)) throw new Error("reload");
         const state = await adminServiceRecordEditApi.getDraft(clientId, ...(selectedCaseId === undefined ? [] : [selectedCaseId]));
         if (!sameSource(before, state)) throw new Error("기록이 조회 중 변경되었습니다. 다시 불러와 주세요.");
         setOverview(fresh);
@@ -1058,7 +1069,7 @@ export function ServiceRecordAdminWizard({
                 request.draftId, request.draftVersion, request.previewId, request.idempotencyKey, { householdDisplay: true },
             );
             if (result.status === "confirmed") {
-                setConfirmedOverlay({ overview, changes: pendingToOverlay(pending, baseVector) });
+                setConfirmedOverlay({ caseId: result.caseId, overview, changes: pendingToOverlay(pending, baseVector) });
                 setPageConfirmedSessionIndexes((current) => new Set([...current, ...confirmedSessionIndexes]));
             }
             confirmedVersion = result.caseVersion;
@@ -1157,7 +1168,7 @@ export function ServiceRecordAdminWizard({
         baseView.context.sessions.map((session) => ({ sessionIndex: session.sessionIndex, draft: draftForSession(session) })),
         pending.sessions,
     );
-    const previewHeaderChanges = computePendingHeaderChanges(headerToInput(baseView.context.header), pending.header);
+    const previewHeaderChanges = computePendingHeaderChanges(headerToInput(baseView.context.header), pending.header, babyLabel);
     const errorLine = error || needsReload ? (
         <div data-component={`${ADMIN_WIZARD_COMPONENT}_body_overview-commit_error`} data-slot="commit-error" className="flex flex-col items-start gap-2">
             <p role="alert" className="text-sm text-v3-burgundy">
@@ -1175,6 +1186,11 @@ export function ServiceRecordAdminWizard({
     ) : null;
     return (
         <>
+            {savedCase && (babyLabel ? screen === "overview" && !historyOpen : selectedCaseId) ? (
+                <p data-component="desktop_service-record-admin_selected-case" data-slot="selected-case" className="[overflow-wrap:anywhere]">
+                    {serviceRecordCaseLabel(savedCase)}
+                </p>
+            ) : null}
             {screen !== "overview" ? errorLine : null}
             {baseView.scheduleProjectionBlockingReasons.length && !historyOpen ? (
                 <Alert data-component={`${ADMIN_WIZARD_COMPONENT}_schedule-blocked`} variant="warning">
@@ -1198,11 +1214,12 @@ export function ServiceRecordAdminWizard({
             ) : null}
             {/* Rollback: add `ServiceRecordWizard` to the "@babyjamjam/service-record-ui" import and render <ServiceRecordWizard …> instead of <AdminServiceRecordScreen …> (same props). */}
             {historyOpen ? (
-                <RevisionHistoryView data-component={`${ADMIN_WIZARD_COMPONENT}_revision-history`} clientId={clientId} caseId={selectedCaseId} onBack={() => setHistoryOpen(false)} />
+                <RevisionHistoryView data-component={`${ADMIN_WIZARD_COMPONENT}_revision-history`} clientId={clientId} caseId={selectedCaseId ?? (babyLabel ? savedCase?.caseId : undefined)}
+                    babyLabel={babyLabel} onBack={() => setHistoryOpen(false)} />
             ) : (
                 <AdminServiceRecordScreen
                     data-component={ADMIN_WIZARD_COMPONENT}
-                    screen={screen} phone="" phoneError={null}
+                    screen={screen} phone="" phoneError={null} babyLabel={supplemental ? null : babyLabel}
                     context={supplemental ? { ...baseView.context, sessions: [...baseView.context.sessions.filter((item) => item.sessionIndex !== day), supplemental.session] } : displayContext}
                     changedSessionIndexes={changedSessionIndexes}
                     adminEditedSessionIndexes={adminEditedSessionIndexes}
@@ -1311,11 +1328,11 @@ export function ServiceRecordAdminWizard({
             )}
             <ServiceRecordEditPreviewDialog open={previewOpen} onOpenChange={(open) => { if (!open) void closePreview(); }}
                 preview={preview} busy={preparing} onConfirm={confirmCommit}
-                caseLabels={caseLabels}
+                caseLabels={caseLabels} babyLabel={babyLabel}
                 sessionChanges={previewSessionChanges} headerChanges={previewHeaderChanges}
                 confirmBusy={busy} confirmError={error} data-component={`${ADMIN_WIZARD_COMPONENT}_commit-preview`} />
             <AdminServiceDateSheet open={dateDialogOpen} onOpenChange={setDateDialogOpen}
-                currentServiceDate={String(draft._date || sourceDate)} calendar={calendar} sessionLabel={`${day}회차`}
+                currentServiceDate={String(draft._date || sourceDate)} calendar={calendar} sessionLabel={babyLabel ? `${babyLabel} ${day}회차` : `${day}회차`}
                 windowStart={offsetCaseDate(overview.record?.startDate, -CAREGIVER_DATE_WINDOW_DAYS)}
                 windowEnd={offsetCaseDate(overview.record?.endDate, CAREGIVER_DATE_WINDOW_DAYS)}
                 startDate={overview.record?.startDate} endDate={overview.record?.endDate} otherSessions={otherDateSessions}
@@ -1432,7 +1449,7 @@ export function ServiceRecordAdminViewer({ clientId, caseId: selectedCaseId }: S
                 }
                 const payload = await response.json().catch(() => null);
                 const overview = parseOverview(payload);
-                if (!overview) {
+                if (!overview || (selectedCaseId && overview.record && overview.record.id !== selectedCaseId)) {
                     setState({ kind: "error", target, status: 500 });
                     return;
                 }
@@ -1490,22 +1507,14 @@ export function ServiceRecordAdminViewer({ clientId, caseId: selectedCaseId }: S
             linkFor={(caseId) => serviceRecordEditorPath(clientId, caseId)}
         />;
     }
-    const selected = overview.cases?.find((item) => item.caseId === overview.record?.id);
     return (
-        <>
-            {selectedCaseId && selected ? (
-                <p data-component="desktop_service-record-admin_selected-case" data-slot="selected-case">
-                    {serviceRecordCaseLabel(selected)}
-                </p>
-            ) : null}
-            <ServiceRecordAdminWizard
-                key={target}
-                clientId={clientId}
-                selectedCaseId={selectedCaseId}
-                overview={overview}
-                initialDraftState={visibleState.draftState}
-                initialDraftErrorStatus={visibleState.draftErrorStatus}
-            />
-        </>
+        <ServiceRecordAdminWizard
+            key={target}
+            clientId={clientId}
+            selectedCaseId={selectedCaseId}
+            overview={overview}
+            initialDraftState={visibleState.draftState}
+            initialDraftErrorStatus={visibleState.draftErrorStatus}
+        />
     );
 }

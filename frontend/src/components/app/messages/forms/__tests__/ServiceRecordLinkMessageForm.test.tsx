@@ -1,6 +1,7 @@
 import { TextDecoder } from "node:util";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render as renderComponent, screen, waitFor } from "@testing-library/react";
+import { AxiosHeaders } from "axios";
 
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
@@ -375,6 +376,31 @@ describe("ServiceRecordLinkMessageForm", () => {
     expect(screen.getByText("{{clientName}}")).toBeInTheDocument();
     expect(screen.getByText("{{serviceStartDate}}")).toBeInTheDocument();
     expect(screen.getByText("{{serviceRecordUrl}}")).toBeInTheDocument();
+  });
+
+  it("uses each saved name in the record selector without adding another baby suffix", async () => {
+    jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValueOnce({
+      data: {
+        assignments: [],
+        cases: ["이아기", " 이애기 "].map((babyName, index) => ({
+          caseId: `case-${index + 1}`, babyId: `baby-${index + 1}`, rank: index + 1, babyCount: 2,
+          babyName, legacyName: null, retired: false, status: "IN_PROGRESS",
+          assignees: [{ id: 30, name: "홍제공" }],
+          linkAssignments: [{ scheduleId: 11, employeeId: 30, assignmentVersion: 1 }],
+          totalSessions: 10, submittedSessions: 1,
+        })),
+      },
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config: { headers: new AxiosHeaders() },
+    });
+    render(<ServiceRecordLinkMessageForm />);
+    fireEvent.click(screen.getByRole("combobox", { name: "관리사님 성함" }));
+    fireEvent.click(screen.getByRole("combobox", { name: "산모님 성함" }));
+
+    expect(await screen.findByRole("checkbox", { name: "첫째(이아기)" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "둘째(이애기)" })).toBeChecked();
   });
 
   it("uses the registered phone for a selected legacy record", async () => {

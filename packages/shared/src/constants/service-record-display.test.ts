@@ -1,4 +1,41 @@
-import { getSignatureStatusMeta } from "./service-record-display";
+import { getSignatureStatusMeta, serviceRecordBabyLabel, serviceRecordCaseLabel } from "./service-record-display";
+
+describe("serviceRecordBabyLabel", () => {
+    it.each([
+        [1, 2, " 이아기 ", "첫째(이아기)"],
+        [2, 2, "이애기", "둘째(이애기)"],
+        [3, 3, "김별", "셋째(김별)"],
+        [11, 11, "김별", "11번째(김별)"],
+        [11, 11, null, "11번째 아기"],
+        [1, 2, "  ", "첫째 아기"],
+        [1, 2, 42, "첫째 아기"],
+    ])("formats rank %s of %s with saved name %s as %s", (rank, babyCount, babyName, expected) => {
+        expect(serviceRecordBabyLabel({ rank, babyCount, babyName })).toBe(expected);
+    });
+
+    it.each([
+        [1, 1], [1, null], [1, undefined], [null, 2], [0, 2], [1.5, 2], [3, 2], [1, 2.5], [1, Infinity],
+    ])("returns no label for rank %s of %s", (rank, babyCount) => {
+        expect(serviceRecordBabyLabel({ rank, babyCount, babyName: "이아기" })).toBeNull();
+    });
+});
+
+describe("serviceRecordCaseLabel", () => {
+    it("shows the saved name for a valid multiple birth and keeps an unnamed rank bare", () => {
+        expect(serviceRecordCaseLabel({ rank: 1, legacyName: null, babyCount: 2, babyName: " 이아기 " })).toBe("첫째(이아기)");
+        expect(serviceRecordCaseLabel({ rank: 1, legacyName: null, babyCount: 2 })).toBe("첫째");
+        expect(serviceRecordCaseLabel({ rank: 11, legacyName: null, babyCount: 11 })).toBe("11번째");
+    });
+
+    it("preserves legacy, retired and single-birth labels", () => {
+        expect(serviceRecordCaseLabel({ rank: null, legacyName: " 기존 이름 " })).toBe("기존 이름");
+        expect(serviceRecordCaseLabel({ rank: null, legacyName: null })).toBe("기존 제공기록지");
+        expect(serviceRecordCaseLabel({ rank: null, legacyName: null, babyCount: 2, babyName: "보관 이름", retired: true }))
+            .toBe("기존 제공기록지");
+        expect(serviceRecordCaseLabel({ rank: 1, legacyName: null, babyCount: 1, babyName: "이아기" })).toBe("첫째");
+        expect(serviceRecordCaseLabel({ rank: 11, legacyName: null })).toBe("11번째 아기");
+    });
+});
 
 describe("getSignatureStatusMeta", () => {
     it("derives tone and label from the status code, not from English keywords in the Korean detail", () => {

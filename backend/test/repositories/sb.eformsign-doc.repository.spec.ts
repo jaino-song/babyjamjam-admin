@@ -455,7 +455,7 @@ describe("SbEformsignDocRepository", () => {
         });
 
         it("reads the same row set as the client summary: no branch, purge or sync-state filter", async () => {
-            const rows = [{ id: 3, documentId: "doc-3", branchId: null, clientId: 55, expired: false,
+            const rows = [{ id: 3, documentId: "doc-3", branchId: null, clientId: 55,
                 permanentPurgeRequestedAt: new Date("2026-07-01T00:00:00Z") }];
             eformsignDocModel.findMany.mockResolvedValueOnce(rows);
 
@@ -482,7 +482,6 @@ describe("SbEformsignDocRepository", () => {
                     documentId: true,
                     branchId: true,
                     clientId: true,
-                    expired: true,
                     documentKind: true,
                     serviceRecordCaseId: true,
                     templateId: true,
@@ -596,16 +595,51 @@ describe("SbEformsignDocRepository", () => {
 
     it("review query excludes voided rows while keeping live review contracts", async () => {
         eformsignDocModel.findMany.mockImplementation(async ({ where }) => [
-            { documentId: "live", branchId: "branch-1", detailPayload: null, stepRecipientName: "산모", voidedAt: null },
-            { documentId: "voided", branchId: "branch-1", detailPayload: null, stepRecipientName: "산모", voidedAt: new Date() },
+            { documentId: "live", statusType: "070", branchId: "branch-1", detailPayload: null, stepRecipientName: "산모", voidedAt: null },
+            { documentId: "voided", statusType: "070", branchId: "branch-1", detailPayload: null, stepRecipientName: "산모", voidedAt: new Date() },
         ].filter((doc) => where.voidedAt === undefined || doc.voidedAt === where.voidedAt));
         const docs = await repository.findReviewStageContracts();
         expect(docs.map((doc) => doc.documentId)).toEqual(["live"]);
         expect(eformsignDocModel.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
-            documentKind: "contract", statusType: { in: ["070", "70", "doc_request_reviewer"] }, permanentPurgeRequestedAt: null, voidedAt: null,
+            documentKind: "contract",
+            statusType: { in: ["070", "70", "doc_request_reviewer", "060", "60", "doc_request_participant"] },
+            permanentPurgeRequestedAt: null,
+            voidedAt: null,
             OR: [{ clientId: null }, { client: { is: { deletedAt: null } } }],
         } }));
     });
+
+    it("keeps review requests and provider confirmations while excluding customer and unnamed participant steps", async () => {
+        eformsignDocModel.findMany.mockResolvedValue([
+            { ...legacyRow, documentId: "A", statusType: "070", stepType: "06", stepName: "검토자 1" },
+            { ...legacyRow, documentId: "B", statusType: "060", stepType: "05", stepName: "제공기관 확인" },
+            { ...legacyRow, documentId: "C", statusType: "060", stepType: "05", stepName: "이용자" },
+            { ...legacyRow, documentId: "D", statusType: "060", stepType: "05", stepName: "" },
+            { ...legacyRow, documentId: "E", statusType: "doc_request_participant", stepType: "05", stepName: "제공기관 확인" },
+            { ...legacyRow, documentId: "F", statusType: "070", stepType: "06", stepName: "" },
+            { ...legacyRow, documentId: "G", statusType: "060", stepType: "06", stepName: "이용자" },
+            { ...legacyRow, documentId: "H", statusType: "060", stepType: "06", stepName: "" },
+        ]);
+
+        const docs = await repository.findReviewStageContracts();
+
+        expect(docs.map((doc) => doc.documentId)).toEqual(["A", "B", "E", "F"]);
+    });
+
+    it("passes through the stored expiry flag on review-stage contracts", async () => {
+        eformsignDocModel.findMany.mockResolvedValue([
+            { ...legacyRow, documentId: "expired", statusType: "070", expired: true },
+            { ...legacyRow, documentId: "live", statusType: "070", expired: false },
+        ]);
+
+        const docs = await repository.findReviewStageContracts();
+
+        expect(docs).toMatchObject([
+            { documentId: "expired", expired: true },
+            { documentId: "live", expired: false },
+        ]);
+    });
+
     it("excludes purge-pending rows from the headquarters list", async () => {
         eformsignDocModel.findMany.mockResolvedValue([legacyRow]);
 

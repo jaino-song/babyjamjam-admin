@@ -24,7 +24,7 @@ export function ServiceRecordMissingList({ items, error, onRetry, onSelectClient
   const clientCount = new Set(items.map(({ clientId }) => clientId)).size;
   const titleFor = (item: ServiceRecordMissingClients["items"][number]) => {
     if ((item.babyCount ?? 0) < 2 && !item.legacyName) return item.clientName;
-    return `${item.clientName} · ${serviceRecordCaseLabel({ rank: item.rank ?? null, legacyName: item.legacyName ?? null })}`;
+    return `${item.clientName} · ${serviceRecordCaseLabel({ rank: item.rank ?? null, babyCount: item.babyCount, babyName: item.babyName, legacyName: item.legacyName ?? null })}`;
   };
   const countLabel = items.length === clientCount ? `${clientCount}명` : `${clientCount}명 · 기록지 ${items.length}건`;
   return <div data-component={base} data-slot="contract-document-jobs-list" data-source-component="ServiceRecordMissingList" className="contract-document-jobs-list">
@@ -47,6 +47,7 @@ export function ServiceRecordMissingList({ items, error, onRetry, onSelectClient
             onSlotClick={item => item.caseId ? onSelectClient(item.clientId, item.caseId) : onSelectClient(item.clientId)}
             render={({ item, index }) => item ? <AnimatedSlotListItemContent data-component={`${base}_missing_content_list_item-${index}`} icon={ClipboardX}
               iconContainerClassName="border border-amber-700/20 bg-amber-100 text-amber-700" title={titleFor(item)}
+              titleClassName={(item.babyCount ?? 0) > 1 ? "whitespace-normal [overflow-wrap:anywhere]" : undefined}
               subtitle={`${item.primaryEmployeeName} 관리사 · ${item.unwrittenThroughSessionIndex}회차 미작성`}
               status={<StatusBadge data-component={`${base}_missing_content_list_item-${index}_status_badge`} variant="danger">미작성</StatusBadge>} /> : null} />
             : <p data-component={`${base}_missing_content_empty`} data-slot="contract-document-jobs-empty" className="contract-document-jobs-empty">미작성 중인 서비스가 없습니다.</p>}

@@ -23,6 +23,7 @@ import { ServiceRecordCalendarBanner } from "@/components/app/service-record/Ser
 import { ServiceRecordTerminationBanner } from "@/components/app/service-record/ServiceRecordTerminationBanner";
 import { useTokenBusinessDayCalendar } from "@/hooks/useTokenBusinessDayCalendar";
 import { type ServiceDayPolicy } from "@/lib/date/business-days";
+import { verifiedServiceRecordBabyLabel } from "@/lib/service-records/baby-display";
 import {
     serviceRecordCalendarYears,
     normalizeServiceRecordLinkToken,
@@ -1072,6 +1073,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         && (screen === "overview" || screen === "day")
         && calendarError !== null;
     const termination = isVerifiedScreen ? ctx?.termination : undefined;
+    const babyLabel = screen === "day" ? verifiedServiceRecordBabyLabel(ctx) : null;
+    const dayRecordLabel = babyLabel ? `${babyLabel} ${day}회차 기록` : `${day}회차 기록`;
+    const deleteQuestion = `${dayRecordLabel}을 삭제할까요?`;
 
     return (
         <>
@@ -1131,7 +1135,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                         onOpenChange={setSubmitModalOpen}
                         data-component="mobile_service-record_submit-modal"
                         title="제출하시겠어요?"
-                        description={`확인하면 ${day}회차 기록이 ${editing ? "수정 제출" : "제출"}됩니다. 제출하시겠어요?`}
+                        description={`확인하면 ${dayRecordLabel}이 ${editing ? "수정 제출" : "제출"}됩니다. 제출하시겠어요?`}
                         isDescriptionVisuallyHidden={false}
                         cancelLabel="취소"
                         approvalLabel="확인"
@@ -1143,6 +1147,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 serviceDateSheet: dateSheetOpen && ctx ? (
                     <ServiceDateSheet
                         data-component="mobile_service-record_wizard_service-date-sheet"
+                        babyLabel={babyLabel}
                         context={ctx}
                         day={day}
                         value={(draft._date as string) || defaultDate(day)}
@@ -1160,8 +1165,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                         data-component="mobile_service-record_wizard_delete-modal"
                         open={deleteModalOpen}
                         onOpenChange={(open) => { if (!busy) setDeleteModalOpen(open); }}
-                        title={`${day}회차 기록을 삭제할까요?`}
-                        description={`기록과 고객 서명이 모두 삭제됩니다. ${day}회차 기록을 삭제할까요?`}
+                        title={deleteQuestion}
+                        description={`기록과 고객 서명이 모두 삭제됩니다. ${deleteQuestion}`}
                         isDescriptionVisuallyHidden={false}
                         cancelLabel="취소"
                         approvalLabel="삭제"

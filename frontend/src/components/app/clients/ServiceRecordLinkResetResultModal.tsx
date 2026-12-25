@@ -12,6 +12,7 @@ interface ServiceRecordLinkResetResultModalProps {
     open: boolean;
     serviceRecordUrl?: string;
     household?: ServiceRecordHouseholdResetResult | null;
+    babyLabel?: string | null;
     onClose: () => void;
     onCopy: (serviceRecordUrl: string) => void;
 }
@@ -21,6 +22,7 @@ export function ServiceRecordLinkResetResultModal({
     open,
     serviceRecordUrl,
     household,
+    babyLabel,
     onClose,
     onCopy,
 }: ServiceRecordLinkResetResultModalProps) {
@@ -35,7 +37,7 @@ export function ServiceRecordLinkResetResultModal({
             }}
             data-component={dataComponent}
             dataComponent={dataComponent == null ? "desktop_clients-detail_reset-service-record-link_result" : undefined}
-            title="제공기록지 링크가 재설정되었습니다"
+            title={babyLabel ? `${babyLabel} 제공기록지 링크가 재설정되었습니다` : "제공기록지 링크가 재설정되었습니다"}
             description="메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."
             isDescriptionVisuallyHidden={false}
             size="detail"
@@ -50,7 +52,9 @@ export function ServiceRecordLinkResetResultModal({
                         const component = dataComponent ? `${dataComponent}_body_baby-${activeRank}-url` : undefined;
                         return (
                             <div key={activeRank}>
-                                <label htmlFor={id} className="mb-2 block text-sm font-medium text-v3-text">{label}</label>
+                                <label htmlFor={id} className="mb-2 block text-sm font-medium text-v3-text [overflow-wrap:anywhere]">
+                                    {label}
+                                </label>
                                 <Textarea
                                     id={id}
                                     data-component={component}
@@ -64,7 +68,7 @@ export function ServiceRecordLinkResetResultModal({
                     })}
                     {multiBaby.skippedLabels ? (
                         <p data-component={dataComponent ? `${dataComponent}_body_skipped-links` : undefined}
-                            className="text-sm text-v3-text">
+                            className="text-sm text-v3-text [overflow-wrap:anywhere]">
                             {multiBaby.skippedLabels} 링크는 재설정하지 못했어요.
                         </p>
                     ) : null}

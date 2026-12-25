@@ -342,11 +342,11 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     await installPhase3ShellFixture(page);
     await installMessagesApprovalFixture(page);
     let historyRequests = 0;
+    let refreshRequests = 0;
     let historyMode: "401" | "403" | "network" | "503" = "401";
     await page.route("**/api/auth/refresh**", async (route) => {
-      await route.fulfill(
-        phase3Json({ message: "refresh unavailable" }, historyMode === "401" ? 401 : 200),
-      );
+      refreshRequests += 1;
+      await route.fulfill(phase3Json({ success: true }));
     });
     await page.route("**/api/message-trigger-jobs/upcoming**", async (route) => {
       await route.fulfill(phase3Json([]));
@@ -367,24 +367,49 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     });
 
     const runAndReadCount = async (mode: typeof historyMode) => {
+      await page.goto("about:blank");
       historyMode = mode;
       historyRequests = 0;
+      refreshRequests = 0;
       await page.goto("/messages/history");
       await page.waitForTimeout(mode === "network" || mode === "503" ? 2200 : 1200);
       return historyRequests;
     };
 
+    const unauthorized = await runAndReadCount("401");
+    expect(refreshRequests).toBe(1);
     const attempts = {
-      unauthorized: await runAndReadCount("401"),
+      unauthorized,
       forbidden: await runAndReadCount("403"),
       network: await runAndReadCount("network"),
       server: await runAndReadCount("503"),
     };
-    // React Query retry:false keeps page failures from adding query-level
-    // retries. The API client still retries one network transport failure,
-    // while a resolved 503 gets no transport retry; 401 adds one auth-refresh
-    // request and 403 remains a single request.
+    // A 401 with a successful refresh and a network failure each resend history once.
+    // 403 and 503 each get one history request.
     expect(attempts).toEqual({ unauthorized: 2, forbidden: 1, network: 2, server: 1 });
+  });
+
+  test("5b. sends the user to login when the session refresh is refused", async ({ page }) => {
+    await installPhase3ShellFixture(page);
+    await installMessagesApprovalFixture(page);
+    let refreshRequests = 0;
+    await page.route("**/api/auth/refresh**", async (route) => {
+      refreshRequests += 1;
+      await route.fulfill(phase3Json({ message: "refresh unavailable" }, 401));
+    });
+    await page.route("**/api/message-trigger-jobs/upcoming**", async (route) => {
+      await route.fulfill(phase3Json([]));
+    });
+    await page.route("**/api/message-logs/page**", async (route) => {
+      await route.fulfill(phase3Json({ message: "unauthorized" }, 401));
+    });
+
+    const loginRequested = page.waitForRequest(
+      (request) => request.resourceType() === "document" && new URL(request.url()).pathname === "/login",
+    );
+    await Promise.all([loginRequested, page.goto("/messages/history", { waitUntil: "commit" })]);
+    expect(refreshRequests).toBeGreaterThan(0);
+    // The history count varies when a cache refetch races with login navigation.
   });
 
   test("6. keeps legacy and unsafe mutation failures safe and prevents replay", async ({ page }) => {

@@ -213,6 +213,7 @@ describe("ClientServiceRecords", () => {
         ].map((item, index) => ({
             ...item,
             babyCount: 2,
+            babyName: index === 0 ? " 이아기 " : "이애기",
             legacyName: null,
             retired: false,
             status: "IN_PROGRESS",
@@ -228,15 +229,23 @@ describe("ClientServiceRecords", () => {
             return clientId === client.id && selectedCase ? {
                 cases,
                 legacyLinkAssignment: null,
-                record: { ...createRecord("IN_PROGRESS"), id: selectedCase.caseId },
-                assignments: [assignment],
+                record: { ...createRecord("IN_PROGRESS"), id: selectedCase.caseId, header: {
+                    momName: "테스트 산모", momBirth: null, babyName: selectedCase.babyName ?? null,
+                    babyBirth: "2026-07-16", deliveryType: null, babyWeight: "3.2", createdAt: TEST_START_DATE, updatedAt: TEST_START_DATE,
+                } },
+                assignments: [{ ...assignment, sessions: decemberSessions.slice(0, 1) }],
             } : undefined;
         });
         mockMutateAsync.mockResolvedValue({ ok: true, status: "sent" });
         renderComponent({ cases, record: null, assignments: [], legacyLinkAssignment: null });
 
-        fireEvent.click(screen.getByRole("button", { name: /^첫째 ·/ }));
-        fireEvent.click(screen.getByRole("button", { name: /^둘째 ·/ }));
+        fireEvent.click(screen.getByRole("button", { name: /^첫째\(이아기\) ·/ }));
+        expect(screen.getByText("첫째(이아기) 성명")).toBeInTheDocument();
+        expect(screen.getByText("첫째(이아기) 출생일자")).toBeInTheDocument();
+        expect(screen.getByText("첫째(이아기) 몸무게")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: /^둘째\(이애기\) ·/ }));
+        expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
+        expect(screen.getByText("둘째(이애기) 성명")).toBeInTheDocument();
         await act(async () => {
             fireEvent.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
         });
@@ -248,6 +257,8 @@ describe("ClientServiceRecords", () => {
                 target: { employeeId: assignment.employee.id, members: [{ caseId: secondCaseId, assignmentVersion: 7 }] },
             },
         ]]);
+        fireEvent.click(screen.getByRole("button", { name: /제출완료/ }));
+        expect(screen.getByText("둘째(이애기) 기록", { exact: true })).toBeInTheDocument();
     });
 
     it("shows just the latest case header, not stale assignment headers", () => {
@@ -499,6 +510,60 @@ describe("ClientServiceRecords", () => {
         });
     });
 
+    it("identifies each selected child in the visible and accessible resend question", async () => {
+        const user = userEvent.setup();
+        const assignment = createAssignment(1, "sent");
+        const cases: NonNullable<ServiceRecordOverview["cases"]> = [" 이아기 ", "이애기"].map((babyName, index) => ({
+            caseId: `case-${index + 1}`,
+            babyId: `baby-${index + 1}`,
+            rank: index + 1,
+            babyCount: 2,
+            babyName,
+            legacyName: null,
+            retired: false,
+            status: "IN_PROGRESS",
+            assignees: [assignment.employee],
+            linkAssignments: [{
+                scheduleId: assignment.scheduleId, employeeId: assignment.employee.id, assignmentVersion: index + 1,
+            }],
+            totalSessions: 1,
+            submittedSessions: 0,
+        }));
+        mockUseClientServiceRecords.mockImplementation((_clientId, options) => {
+            const selectedCase = cases.find(({ caseId }) => caseId === options?.caseId);
+            if (!selectedCase) return undefined;
+            return {
+                cases,
+                legacyLinkAssignment: null,
+                record: {
+                    ...createRecord("IN_PROGRESS"),
+                    id: selectedCase.caseId,
+                    header: {
+                        momName: null, momBirth: null, babyName: selectedCase.babyName ?? null, babyBirth: null,
+                        deliveryType: null, babyWeight: null, createdAt: TEST_START_DATE, updatedAt: TEST_START_DATE,
+                    },
+                },
+                assignments: [assignment],
+            };
+        });
+        renderComponent({ cases, record: null, assignments: [], legacyLinkAssignment: null });
+
+        for (const label of ["첫째(이아기)", "둘째(이애기)"]) {
+            await user.click(screen.getByRole("button", { name: `${label} · ${assignment.employee.name} · 0/1회차` }));
+            await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
+
+            const question = `${label} 제공기록지 메시지를 재전송하시겠습니까?`;
+            const description = `기존 링크가 그대로 포함된 메시지를 다시 전송합니다. ${question}`;
+            const dialog = screen.getByRole("dialog", { name: question });
+            expect(dialog).toHaveAccessibleDescription(description);
+            const body = within(dialog).getByText(description);
+            expect(body).toBeVisible();
+            expect(body).not.toHaveClass("sr-only");
+            await user.click(within(dialog).getByRole("button", { name: "취소" }));
+        }
+        expect(mockMutateAsync).not.toHaveBeenCalled();
+    });
+
     describe("resend confirmation while the link starts sending", () => {
         const RESEND_DIALOG = "제공기록지 메시지를 재전송하시겠습니까?";
         const rerenderWith = (
@@ -667,6 +732,35 @@ describe("ClientServiceRecords", () => {
         expect(backButton.querySelector("span")).toHaveTextContent("‹");
         expect(screen.getByText("완료")).toBeInTheDocument();
         expect(screen.queryByText("✓ 완료")).not.toBeInTheDocument();
+    });
+
+    it.each([
+        { rank: 2, babyCount: 2, babyName: " 이애기 ", heading: "둘째(이애기) 기록" },
+        { rank: 2, babyCount: 2, babyName: null, heading: "둘째 아기 기록" },
+        { rank: 1, babyCount: 1, babyName: "이아기", heading: "신생아 기록" },
+    ])("renders the $heading section in session detail", ({ rank, babyCount, babyName, heading }) => {
+        const record = createRecord("IN_PROGRESS");
+        renderComponent({
+            record: {
+                ...record,
+                header: {
+                    momName: null, momBirth: null, babyName, babyBirth: null,
+                    deliveryType: null, babyWeight: null, createdAt: TEST_START_DATE, updatedAt: TEST_START_DATE,
+                },
+            },
+            cases: [{
+                caseId: record.id, babyId: "baby-1", rank, babyCount, babyName,
+                legacyName: null, retired: false, status: record.status,
+                assignees: [], totalSessions: 1, submittedSessions: 1,
+            }],
+            assignments: [createAssignment(1, "sent", decemberSessions.slice(0, 1))],
+        });
+
+        fireEvent.click(screen.getByRole("button", { name: /제출완료/ }));
+
+        expect(screen.getByText(heading, { exact: true })).toHaveAttribute(
+            "data-component", `${TEST_COMPONENT}_sessions-card_row_detail_section-baby_title`,
+        );
     });
 
     it("opens an empty detail for an unsubmitted session", async () => {

@@ -88,7 +88,6 @@ export interface EformsignContractCandidateRow {
     documentId: string;
     branchId: string | null;
     clientId: number | null;
-    expired: boolean;
     documentKind: string | null;
     serviceRecordCaseId: string | null;
     templateId: string | null;
@@ -247,8 +246,9 @@ export interface UpsertEformsignDocByDocumentIdOptions {
 }
 
 /**
- * A maternity contract sitting at the provider-review stage (070), with the
- * auto-finalize bookkeeping the nightly scheduler and the dashboard both read.
+ * A maternity contract waiting for the provider at the review request (070) or
+ * the provider confirm step (060), with the auto-finalize bookkeeping the nightly
+ * scheduler and the dashboard both read.
  * `contractEndDate` is parsed from the mirrored detail payload (YYYY-MM-DD) and
  * null when the stored detail carries no recoverable end date.
  */
@@ -257,6 +257,8 @@ export interface ReviewStageContract {
     branchId: string | null;
     customerName: string | null;
     contractEndDate: string | null;
+    /** eformsign's own document expiry flag, mirrored in the expired column. */
+    expired: boolean;
     autoFinalizeAttempts: number;
     autoFinalizeLastAttemptAt: Date | null;
     autoFinalizeLastError: string | null;
@@ -333,7 +335,10 @@ export interface IEformsignDocRepository {
     findContractEndDatesByDocumentIds(documentIds: string[]): Promise<Map<string, string>>;
 
     findVoidedByNames(userIds: string[]): Promise<Map<string, string | null>>;
-    /** All provider-review-stage (070) contracts, unscoped — the nightly auto-finalize pool and the dashboard card share this. */
+    /**
+     * Unscoped pool of contracts waiting for the provider at the review request
+     * (070) or provider confirm step (060). Excludes the customer's signing step.
+     */
     findReviewStageContracts(): Promise<ReviewStageContract[]>;
     /**
      * Records one failed auto-finalize attempt and returns the new attempt count,

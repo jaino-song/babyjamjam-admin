@@ -37,7 +37,7 @@ const json = (data: unknown, status = 200) => ({ ok: status < 400, status, json:
 const original = { sessionIndex: 1, serviceDate: "2026-11-02", locked: true, clientSignature: "saved" };
 const mockFetch = jest.fn();
 let sessions = [original];
-let contextErrorResponse: Response | undefined;
+let contextResponse: Response | undefined;
 let submitResponse: Response;
 let deleteResponse: Response;
 
@@ -46,12 +46,12 @@ beforeEach(() => {
     window.sessionStorage.clear();
     window.history.replaceState(null, "", "/service-record/test-token");
     sessions = [original];
-    contextErrorResponse = undefined;
+    contextResponse = undefined;
     submitResponse = json({});
     deleteResponse = json({ deleted: true, sessionIndex: 1 });
     mockFetch.mockImplementation(async (input: string, init?: RequestInit) => {
         if (input.endsWith("/link")) return json({ valid: true });
-        if (input.endsWith("/context")) return contextErrorResponse ?? json({ totalSessions: 3, startDate: "2026-11-02", endDate: "2026-11-17", header: {}, sessions });
+        if (input.endsWith("/context")) return contextResponse ?? json({ totalSessions: 3, startDate: "2026-11-02", endDate: "2026-11-17", header: {}, sessions });
         if (input.endsWith("/submit")) return submitResponse;
         if (init?.method === "DELETE") { if (deleteResponse.ok) sessions = []; return deleteResponse; }
         return json({}, 404);
@@ -174,9 +174,29 @@ it("cancel leaves the record and DELETE untouched; confirm deletes then reloads 
     expect(toast).toHaveBeenCalledWith({ variant: "success", title: "1회차 기록을 삭제했어요" });
 });
 
+it.each([
+    [1, " 이아기 ", "첫째(이아기)"],
+    [2, "이애기", "둘째(이애기)"],
+])("identifies child %i in the visible and accessible delete question", async (rank, babyName, label) => {
+    contextResponse = json({
+        babyId: `baby-${rank}`, babyRank: rank, babyCount: 2, header: { babyName },
+        totalSessions: 3, startDate: "2026-11-02", endDate: "2026-11-17", sessions,
+    });
+    await openEdit();
+    fireEvent.click(screen.getByText("delete"));
+
+    const question = `${label} 1회차 기록을 삭제할까요?`;
+    const description = `기록과 고객 서명이 모두 삭제됩니다. ${question}`;
+    const dialog = screen.getByRole("dialog", { name: question });
+    expect(dialog).toHaveAccessibleDescription(description);
+    const body = within(dialog).getByText(description);
+    expect(body).toBeVisible();
+    expect(body).not.toHaveClass("sr-only");
+});
+
 it("shows an after-write load failure without a success toast when the delete reload exhausts its retries", async () => {
     await openEdit();
-    contextErrorResponse = json({}, 503);
+    contextResponse = json({}, 503);
     jest.useFakeTimers();
 
     fireEvent.click(screen.getByText("delete"));
