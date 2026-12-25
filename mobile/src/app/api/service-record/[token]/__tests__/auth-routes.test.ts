@@ -2,10 +2,12 @@
  * @jest-environment node
  */
 import { NextRequest } from "next/server";
+import { createProblemDetails } from "@babyjamjam/shared/errors/problem-details";
 
 import { serverAPIClient } from "@/lib/api/server";
 
-import { DELETE as deleteSession } from "../sessions/[index]/route";
+import { DELETE as deleteSession, PUT as saveSession } from "../sessions/[index]/route";
+import { POST as submitSession } from "../sessions/[index]/submit/route";
 import { GET as getContext } from "../context/route";
 import { POST as verifyPhone } from "../verify/route";
 
@@ -13,6 +15,7 @@ jest.mock("@/lib/api/server", () => ({
     serverAPIClient: {
         get: jest.fn(),
         post: jest.fn(),
+        put: jest.fn(),
         delete: jest.fn(),
     },
 }));
@@ -60,6 +63,52 @@ describe("service-record authentication routes", () => {
         expect(response.status).toBe(200);
         expect(mockGet).toHaveBeenCalledWith("/service-record/context", {
             headers: { Authorization: "Bearer persisted-access-token" },
+        });
+    });
+});
+
+describe("session insertion marker BFF", () => {
+    const params = { params: Promise.resolve({ token: "t", index: "7" }) };
+    const body = { serviceDate: "2026-12-15" };
+
+    it.each([
+        ["PUT", saveSession, serverAPIClient.put, "/service-record/sessions/7"],
+        ["POST", submitSession, serverAPIClient.post, "/service-record/sessions/7/submit"],
+        ["DELETE", deleteSession, serverAPIClient.delete, "/service-record/sessions/7"],
+    ] as const)("forwards the originating marker and access cookie on %s", async (method, handler, upstream, path) => {
+        const upstreamMock = upstream as jest.Mock;
+        upstreamMock.mockResolvedValue({ status: 200, data: {} });
+        const response = await handler(new NextRequest("http://localhost/api/service-record/t/sessions/7", {
+            method,
+            headers: {
+                cookie: "service_record_access=synthetic-access",
+                "x-service-record-insertion": "2",
+                "Content-Type": "application/json",
+            },
+            ...(method === "DELETE" ? {} : { body: JSON.stringify(body) }),
+        }), params);
+
+        const config = { headers: { Authorization: "Bearer synthetic-access", "x-service-record-insertion": "2" } };
+        expect(upstreamMock).toHaveBeenLastCalledWith(path, ...(method === "DELETE" ? [config] : [body, config]));
+        expect(response.status).toBe(200);
+        expect(response.headers.get("Cache-Control")).toContain("no-store");
+    });
+
+    it("preserves the stale marker problem field in the sanitized response", async () => {
+        const problem = createProblemDetails({
+            code: "REQUEST_CONFLICT",
+            requestId: "e3b8cfea-187a-4958-a26a-32a4deef71eb",
+            locale: "ko-KR",
+            errors: [{ pointer: "/insertionMarker", code: "INVALID_VALUE", location: "custom", detail: "회차를 다시 확인해 주세요." }],
+        });
+        mockPost.mockRejectedValue({ response: { status: 409, data: problem } });
+        const response = await submitSession(new NextRequest("http://localhost/api/service-record/t/sessions/7/submit", {
+            method: "POST", body: JSON.stringify(body),
+        }), params);
+
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({
+            code: "REQUEST_CONFLICT", errors: [expect.objectContaining({ pointer: "/insertionMarker" })],
         });
     });
 });

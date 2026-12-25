@@ -29,6 +29,7 @@ jest.mock("@/components/app/service-record/ServiceRecordWizard", () => ({
             <button onClick={() => props.onOpenDay(1)}>open day 1</button>
             <button onClick={() => props.onOpenSubmitModal()}>open submit modal</button>
             {props.slots?.submitModal}
+            {props.slots?.errorNotification}
         </div>
     ),
 }));
@@ -147,6 +148,33 @@ describe("service-record page edit snackbar", () => {
         await waitFor(() => expect(screen.getByTestId("screen")).toHaveTextContent("day"));
         expect(screen.getByTestId("day")).toHaveTextContent("1");
         expect(screen.getByTestId("editing")).toHaveTextContent("true");
+    });
+
+    it("does not offer a toast action if the post-submit reload already has a different marker", async () => {
+        const sessions = [session(1, true), session(2, false)];
+        installFetch(sessions, jsonResponse({}), jsonResponse({
+            totalSessions: 2, startDate: "2026-07-17", header: { name: "x" }, sessions, insertionMarker: "1",
+        }));
+        const user = await openAndConfirm("overview");
+        await waitFor(() => expect(screen.getByTestId("screen")).toHaveTextContent("overview"));
+        await user.click(await screen.findByRole("button", { name: "확인" }));
+        expect(screen.queryByRole("button", { name: "기록 보기" })).not.toBeInTheDocument();
+    });
+
+    it("does not open a toast's old session after a later context reload changes its marker", async () => {
+        const sessions = [session(1, true), session(2, false)];
+        const fetchMock = installFetch(sessions);
+        const user = await openAndConfirm("overview");
+        const action = await screen.findByRole("button", { name: "기록 보기" });
+        fetchMock.mockResolvedValueOnce(jsonResponse({
+            totalSessions: 2, startDate: "2026-07-17", header: { name: "x" }, sessions, insertionMarker: "1",
+        }));
+        await act(async () => { window.dispatchEvent(new Event("focus")); });
+        expect(await screen.findByText(/회차 순서가 바뀌었어요/)).toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: "확인" }));
+        await user.click(action);
+        expect(screen.getByTestId("screen")).toHaveTextContent("overview");
+        expect(screen.getByTestId("editing")).toHaveTextContent("false");
     });
 
     it("shows no snackbar for a first submit", async () => {

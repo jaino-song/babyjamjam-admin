@@ -83,7 +83,7 @@ describe("ServiceRecordEntryController caregiver endpoints (Integration)", () =>
             ServiceRecordEntryController["deleteSession"]
         >[0], 3);
         expect(result).toEqual({ deleted: true, sessionIndex: 3 });
-        expect(moduleFixture.get(ServiceRecordEntryService).deleteSession).toHaveBeenCalledWith(serviceRecordContext, 3);
+        expect(moduleFixture.get(ServiceRecordEntryService).deleteSession).toHaveBeenCalledWith(serviceRecordContext, 3, undefined);
         expect(ServiceRecordEntryController.prototype).not.toHaveProperty("previewScheduleChange");
         expect(ServiceRecordEntryController.prototype).not.toHaveProperty("createScheduleChange");
     });

@@ -75,6 +75,7 @@ describe("service-record page submit errors", () => {
         const user = userEvent.setup();
         render(<ServiceRecordPage />);
         await waitFor(() => expect(screen.getByTestId("screen")).toHaveTextContent("overview"));
+        await user.click(screen.getByRole("button", { name: "open day 1" }));
         await user.click(screen.getByRole("button", { name: "open submit modal" }));
         await user.click(await screen.findByRole("button", { name: "확인" }));
     }
@@ -177,7 +178,7 @@ describe("service-record page submit errors", () => {
         installFetch(jsonResponse({ code: "REQUEST_CONFLICT" }, 409));
         await submit();
         expect(await screen.findByText("이미 처리되었거나 수정할 수 없는 상태예요.")).toBeInTheDocument();
-        expect(screen.getByTestId("screen")).toHaveTextContent("overview");
+        expect(screen.getByTestId("screen")).toHaveTextContent("day");
         expect(screen.getByTestId("phone-notice")).toBeEmptyDOMElement();
     });
 
@@ -225,6 +226,7 @@ describe("service-record page submit errors", () => {
             const user = userEvent.setup();
             render(<ServiceRecordPage />);
             await waitFor(() => expect(screen.getByTestId("screen")).toHaveTextContent("overview"));
+            await user.click(screen.getByRole("button", { name: "open day 1" }));
             await user.click(screen.getByRole("button", { name: "open submit modal" }));
             await user.click(await screen.findByRole("button", { name: "확인" }));
             await expectSentToPhone();

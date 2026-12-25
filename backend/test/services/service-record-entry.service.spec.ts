@@ -152,7 +152,7 @@ function createHarness(options: {
     const caseFindUnique = jest.fn().mockResolvedValue(transactionRecord);
     const ensureForClient = options.ensureForClient ?? jest.fn().mockResolvedValue(null);
     const transactionClient = {
-        admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
+        admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null), count: jest.fn().mockResolvedValue(0) },
         $queryRaw: jest.fn().mockResolvedValue([{ id: CASE_ID }]),
         service_record_token: {
             findUnique: jest.fn().mockResolvedValue(
@@ -252,7 +252,7 @@ function branchHolidayCalendar(...extraHolidays: string[]): HolidayCalendarServi
 
 function createContextPrisma(record: ReturnType<typeof createRecord>) {
     return {
-        admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
+        admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null), count: jest.fn().mockResolvedValue(0) },
         service_record_case: {
             findFirst: jest.fn().mockResolvedValue(record),
             findUnique: jest.fn().mockResolvedValue({ ...record, days: [] }),
@@ -268,6 +268,113 @@ function createContextPrisma(record: ReturnType<typeof createRecord>) {
         },
     };
 }
+
+describe("ServiceRecordEntryService insertion marker", () => {
+    const shiftedDraft = createDay({
+        id: "inserted-day",
+        caseSessionIndex: 7,
+        sessionIndex: 7,
+        serviceDate: new Date("2026-12-15"),
+        locked: false,
+        submittedAt: null,
+        clientSignature: null,
+        clientSignedAt: null,
+        momApproval: null,
+    });
+
+    const submittedDates = [
+        "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14",
+        "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23",
+    ];
+    const submittedRows = (shifted: boolean) => submittedDates.map((date, offset) => {
+        const index = offset + 1 + (shifted && offset >= 6 ? 1 : 0);
+        return createDay({ id: `original-${offset + 1}`, sessionIndex: index, caseSessionIndex: index, serviceDate: new Date(date) });
+    });
+    const record = createRecord({
+        requiredSessionCount: 40,
+        startDate: new Date("2026-12-07"),
+        endDate: new Date("2027-01-25"),
+    });
+    const markerQuery = { where: {
+        branchId: BRANCH_ID,
+        targetType: "service_record_case",
+        targetId: CASE_ID,
+        action: "service_record.missing_session_insert",
+        outcome: "success",
+    } };
+    const staleConflict = { status: 409, response: {
+        code: "REQUEST_CONFLICT",
+        errors: [expect.objectContaining({ pointer: "/insertionMarker" })],
+    } };
+
+    it("re-reads the days if an insertion commits across the context read", async () => {
+        const prisma = createContextPrisma(record);
+        prisma.admin_audit_event.count.mockResolvedValueOnce(0).mockResolvedValue(1);
+        prisma.service_record_case.findUnique
+            .mockResolvedValueOnce({ ...record, days: submittedRows(false) })
+            .mockResolvedValueOnce({ ...record, days: [...submittedRows(true), shiftedDraft] });
+        const service = new ServiceRecordEntryService(prisma as never, {} as never, {} as never, createHolidayCalendarStub());
+
+        const result = await service.getContext(context);
+
+        expect(result.insertionMarker).toBe("1");
+        expect(result.totalSessions).toBe(40);
+        expect(result.sessions.find((row) => row.sessionIndex === 7)).toMatchObject({
+            id: shiftedDraft.id, locked: false, serviceDate: new Date("2026-12-15"),
+            clientSignature: null, submittedAt: null,
+        });
+        expect(result.sessions.find((row) => row.sessionIndex === 8)).toMatchObject({
+            id: "original-7", locked: true, serviceDate: new Date("2026-12-16"), clientSignature: SIGNATURE,
+        });
+        expect(prisma.admin_audit_event.count).toHaveBeenCalledTimes(3);
+        expect(prisma.admin_audit_event.count).toHaveBeenCalledWith(markerQuery);
+    });
+
+    it.each([undefined, "1", "", "2, 2"])("rejects stale save, submit, and delete with marker %s", async (marker) => {
+        const h = createHarness({ existing: shiftedDraft, transactionRecord: record });
+        const tx = h.transactionClient;
+        tx.admin_audit_event.count.mockResolvedValue(2);
+
+        await expect(h.service.upsertSession(context, 7, createDto(), false, marker)).rejects.toMatchObject(staleConflict);
+        await expect(h.service.upsertSession(context, 7, createDto(), true, marker)).rejects.toMatchObject(staleConflict);
+        await expect(h.service.deleteSession(context, 7, marker)).rejects.toMatchObject(staleConflict);
+
+        expect(tx.admin_audit_event.count).toHaveBeenCalledWith(markerQuery);
+        expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(tx.admin_audit_event.count.mock.invocationCallOrder[0]!);
+        expect(tx.service_record_day.findUnique).not.toHaveBeenCalled();
+        expect(h.upsert).not.toHaveBeenCalled();
+        expect(h.editLogCreate).not.toHaveBeenCalled();
+        expect(tx.service_record_day_archive.create).not.toHaveBeenCalled();
+        expect(tx.service_record_day.delete).not.toHaveBeenCalled();
+        expect(h.lifecycle.recompute).not.toHaveBeenCalled();
+    });
+
+    it.each([7, 20])("submits the new dated row with a fresh signature and preserves schedule index %s", async (scheduleIndex) => {
+        const existing = { ...shiftedDraft, sessionIndex: scheduleIndex };
+        const h = createHarness({ existing, days: submittedRows(true), transactionRecord: record });
+        h.transactionClient.admin_audit_event.count.mockResolvedValue(1);
+        const dto = createDto({ serviceDate: "2026-12-15" });
+
+        await expect(h.service.upsertSession(context, 7, { ...dto, clientSignature: undefined }, true, "1"))
+            .rejects.toMatchObject({ status: 400, response: {
+                code: "VALIDATION_FAILED", errors: [expect.objectContaining({ pointer: "/clientSignature" })],
+            } });
+        await expect(h.service.upsertSession(context, 7, dto, true, "1")).resolves.toMatchObject({
+            id: shiftedDraft.id, caseSessionIndex: 7, sessionIndex: 7, locked: true,
+            clientSignature: SIGNATURE, submittedAt: expect.any(Date), clientSignedAt: expect.any(Date),
+        });
+        expect(h.editLogCreate).not.toHaveBeenCalled();
+        expect(h.upsert).toHaveBeenCalledWith(expect.objectContaining({
+            update: expect.objectContaining({ scheduleId: shiftedDraft.scheduleId, sessionIndex: scheduleIndex }),
+        }));
+        expect(h.updateMany).toHaveBeenCalledTimes(1);
+
+        const next = createHarness({ days: submittedRows(true), transactionRecord: record });
+        next.transactionClient.admin_audit_event.count.mockResolvedValue(1);
+        await expect(next.service.upsertSession(context, 14, createDto({ serviceDate: "2026-12-24" }), true, "1"))
+            .resolves.toMatchObject({ caseSessionIndex: 14, locked: true, clientSignature: SIGNATURE });
+    });
+});
 
 function createConcurrentHarness() {
     type SessionWrite = Partial<ReturnType<typeof createDay>> & { locked: boolean };
@@ -343,6 +450,7 @@ function createConcurrentHarness() {
         $transaction: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) => {
             let acquired = false;
             const tx = {
+                admin_audit_event: { count: jest.fn().mockResolvedValue(0) },
                 $queryRaw: jest.fn(async (query: unknown) => {
                     lockQueries.push(query);
                     caseLockObserved = true;
@@ -579,6 +687,7 @@ describe("ServiceRecordEntryService.upsertSession", () => {
             startDate: new Date("2026-09-03"), endDate: new Date("2026-09-08"),
         });
         const prisma = {
+            admin_audit_event: { count: jest.fn().mockResolvedValue(0) },
             service_record_case: {
                 findFirst: jest.fn().mockResolvedValue(record),
                 findUnique: jest.fn().mockResolvedValue(record),

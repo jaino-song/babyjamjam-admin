@@ -5,6 +5,7 @@ import {
     Put,
     Delete,
     Body,
+    Headers,
     Param,
     Req,
     ParseIntPipe,
@@ -27,6 +28,7 @@ import {
 } from "interface/dto/service-record-entry.dto";
 
 type ServiceRecordRequest = Request & { serviceRecordContext: ServiceRecordTokenContext };
+const INSERTION_MARKER_HEADER = "x-service-record-insertion";
 
 /** `?year=` of the token-page holiday read; unlike the admin read it is required. */
 export class ServiceRecordHolidaysQueryDto {
@@ -106,8 +108,9 @@ export class ServiceRecordEntryController {
         @Req() req: ServiceRecordRequest,
         @Param("index", ParseIntPipe) index: number,
         @Body() dto: UpsertSessionDto,
+        @Headers(INSERTION_MARKER_HEADER) insertionMarker?: string,
     ) {
-        return this.service.upsertSession(req.serviceRecordContext, index, dto, false);
+        return this.service.upsertSession(req.serviceRecordContext, index, dto, false, insertionMarker);
     }
 
     @UseGuards(ServiceRecordGuard)
@@ -115,8 +118,9 @@ export class ServiceRecordEntryController {
     deleteSession(
         @Req() req: ServiceRecordRequest,
         @Param("index", ParseIntPipe) index: number,
+        @Headers(INSERTION_MARKER_HEADER) insertionMarker?: string,
     ) {
-        return this.service.deleteSession(req.serviceRecordContext, index);
+        return this.service.deleteSession(req.serviceRecordContext, index, insertionMarker);
     }
 
     @UseGuards(ServiceRecordGuard)
@@ -125,8 +129,9 @@ export class ServiceRecordEntryController {
         @Req() req: ServiceRecordRequest,
         @Param("index", ParseIntPipe) index: number,
         @Body() dto: UpsertSessionDto,
+        @Headers(INSERTION_MARKER_HEADER) insertionMarker?: string,
     ) {
-        return this.service.upsertSession(req.serviceRecordContext, index, dto, true);
+        return this.service.upsertSession(req.serviceRecordContext, index, dto, true, insertionMarker);
     }
 
     @UseGuards(ServiceRecordGuard)
