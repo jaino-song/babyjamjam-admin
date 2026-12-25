@@ -12,10 +12,25 @@ describe("evaluateAutoFinalize", () => {
         ctx: { sinceDate: string; todayKst: string; graceDays?: number; maxAttempts?: number } = context,
     ) {
         return evaluateAutoFinalize(
-            { contractEndDate, autoFinalizeAttempts: attempts },
+            { contractEndDate, autoFinalizeAttempts: attempts, expired: false },
             ctx,
         );
     }
+
+    it("excludes expired contracts and keeps otherwise identical live contracts eligible", () => {
+        const due = { contractEndDate: "2026-08-10", autoFinalizeAttempts: 0 };
+        const run = { sinceDate: "2026-08-08", todayKst: "2026-08-20" };
+
+        expect(evaluateAutoFinalize({ ...due, expired: true }, run)).toEqual({ eligible: false, reason: "expired" });
+        expect(evaluateAutoFinalize({ ...due, expired: false }, run)).toEqual({ eligible: true });
+    });
+
+    it("checks expiry before the attempt limit", () => {
+        expect(evaluateAutoFinalize(
+            { contractEndDate: "2026-08-10", autoFinalizeAttempts: 3, expired: true },
+            { sinceDate: "2026-08-08", todayKst: "2026-08-20" },
+        )).toEqual({ eligible: false, reason: "expired" });
+    });
 
     it("is due on the end date for the 17:00 KST run, with no grace period configured", () => {
         expect(verdict("2026-08-10", 0, { ...context, graceDays: 0 })).toEqual({ eligible: true });
