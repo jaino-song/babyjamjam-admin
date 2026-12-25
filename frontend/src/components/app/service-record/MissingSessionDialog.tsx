@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { FormDialogShell } from "@/components/app/ui/FormDialogShell";
 import { LoadingState } from "@/components/app/ui/LoadingState";
@@ -18,8 +18,8 @@ type MissingSessionDialogProps = {
     clientId: string;
     caseId: string;
     sourceVersion: number;
-    triggerRef: RefObject<HTMLButtonElement | null>;
     onClose: () => void;
+    onCloseAutoFocus: (event: Event) => void;
     onReloadRequired: (message: string) => void;
     onConfirm: (preview: MissingSessionPreview, expectedVersion: number, signal: AbortSignal) => Promise<void>;
 };
@@ -56,7 +56,7 @@ function checkPreview(preview: MissingSessionPreview, details: MissingSessionDet
 }
 
 export function MissingSessionDialog({
-    "data-component": root, clientId, caseId, sourceVersion, triggerRef, onClose, onReloadRequired, onConfirm,
+    "data-component": root, clientId, caseId, sourceVersion, onClose, onCloseAutoFocus, onReloadRequired, onConfirm,
 }: MissingSessionDialogProps) {
     const [eligibility, setEligibility] = useState<Eligibility>({ kind: "loading" });
     const [attempt, setAttempt] = useState(0);
@@ -156,7 +156,7 @@ export function MissingSessionDialog({
                 size="compact"
                 mobileSheet
                 showCloseButton={action !== "confirm"}
-                onCloseAutoFocus={(event) => { event.preventDefault(); triggerRef.current?.focus(); }}
+                onCloseAutoFocus={onCloseAutoFocus}
                 contentClassName="bg-white px-4 py-4 sm:px-6"
                 footerClassName="grid grid-cols-2 gap-2"
                 footer={

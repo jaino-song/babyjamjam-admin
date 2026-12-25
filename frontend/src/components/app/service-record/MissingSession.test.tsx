@@ -202,8 +202,10 @@ it.each(["preview", "confirmation"])("requires reload on a stale %s and never re
         fireEvent.click(screen.getByRole("button", { name: "변경 내용 확인" }));
     }
 
-    expect(await screen.findByRole("button", { name: "최신 기록 불러오기" })).toBeInTheDocument();
+    const reload = await screen.findByRole("button", { name: "최신 기록 불러오기" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "누락 회차 삽입" })).toBeDisabled();
+    await waitFor(() => expect(reload).toHaveFocus());
     expect(fetchMock).toHaveBeenCalledTimes(step === "confirmation" ? 3 : 2);
 });
 
