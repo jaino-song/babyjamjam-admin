@@ -24,6 +24,7 @@ import { StandaloneReceiptPreparationService } from "./standalone-receipt-prepar
 import { ReceiptLinkTokenService } from "./receipt-link-token.service";
 import {
     SmsTriggerPayloadEnricher,
+    type ReceiptDeliveryCheck,
     type ReceiptReadiness,
     SmsTriggerPayloadEnricherRegistry,
 } from "./sms-trigger-payload-enricher.registry";
@@ -142,25 +143,27 @@ export class ReceiptLinkDeliveryEnricher implements SmsTriggerPayloadEnricher, O
         }
     }
 
-    async checkRecovery(branchId: string, clientId: number, documentId: number | null,
-        transaction: Prisma.TransactionClient, preparedJob?: MessageTriggerJobEntity): Promise<ReceiptReadiness> {
-        if (!preparedJob) return this.issueService.checkRecovery(branchId, clientId, documentId, transaction);
+    async checkRecovery(branchId: string, clientId: number, check: ReceiptDeliveryCheck,
+        transaction: Prisma.TransactionClient): Promise<ReceiptReadiness> {
+        if (check.kind !== "prepared") return this.issueService.checkRecovery(branchId, clientId, check, transaction);
 
+        const { job: preparedJob, admittedDocumentId } = check;
         if (preparedJob.branchId !== branchId || preparedJob.clientId !== clientId) return { kind: "terminal" };
         const generation = this.readPersistedGeneration(preparedJob);
         if (!generation) return { kind: "terminal" };
         // Pre-rollout ordinary snapshots bind the image through the persisted
         // contract token. Recovered jobs also need their prepared generation.
-        if (generation === "legacy" && (documentId !== null || preparedJob.dedupeKey.startsWith(RECEIPT_RECOVERY_PREFIX))) {
+        if (generation === "legacy" && (admittedDocumentId !== undefined || preparedJob.dedupeKey.startsWith(RECEIPT_RECOVERY_PREFIX))) {
             return { kind: "terminal" };
         }
         const preparedDocumentId = generation === "legacy"
             ? (await this.readActiveStagedToken(preparedJob, transaction))?.eformsignDocId
             : generation.documentId;
-        if (preparedDocumentId == null || (documentId !== null && documentId !== preparedDocumentId)) {
+        if (preparedDocumentId == null || (admittedDocumentId !== undefined && admittedDocumentId !== preparedDocumentId)) {
             return { kind: "terminal" };
         }
-        const readiness = await this.issueService.checkRecovery(branchId, clientId, preparedDocumentId, transaction, generation);
+        const readiness = await this.issueService.checkRecovery(branchId, clientId,
+            { kind: "pinned", documentId: preparedDocumentId }, transaction, generation);
         if (readiness.kind !== "ready") return readiness;
         // Sample token validity again after waiting for document locks and reading the PDF.
         const token = await this.readActiveStagedToken(preparedJob, transaction);

@@ -2337,12 +2337,16 @@ export class MessageTriggerService {
         const senderApproved = await hasApprovedReceiptSender(tx, branchId);
         const recipe = senderApproved && proof && !parent.canceledByUser
             ? await this.readReceiptRecipe(tx, parent, proof, parent.recoveryReason) : null;
+        const sendable = recipe === "recipient_data_missing" ? null : recipe;
+        const due = Math.max(parent.scheduledFor.getTime(), sendable?.job.scheduledFor.getTime() ?? 0);
+        const recheck = now.getTime() + RECEIPT_RECOVERY_RECHECK_MS;
+        const nextCheckAt = new Date(due > now.getTime() ? Math.min(due, recheck) : recheck);
         const transition = async (state: "eligible" | "ineligible_terminal" | "admitted", documentId?: number) => {
             const updated = await tx.message_trigger_job.updateMany({
                 where: { id, branchId, status: "canceled", recoveryState: "eligible",
                     recoveryEpoch: parent.recoveryEpoch, nextCheckAt: parent.nextCheckAt },
                 data: { recoveryState: state,
-                    nextCheckAt: state === "eligible" ? new Date(now.getTime() + RECEIPT_RECOVERY_RECHECK_MS) : null,
+                    nextCheckAt: state === "eligible" ? nextCheckAt : null,
                     ...(documentId === undefined ? {} : { payload: { ...(parent.payload as Prisma.JsonObject),
                         receiptRecovery: { ...proof, admittedDocumentId: documentId } } }) },
             });
@@ -2352,13 +2356,14 @@ export class MessageTriggerService {
             await transition("ineligible_terminal");
             return;
         }
-        const readiness = await this.smsDelivery!.checkReceiptRecovery(branchId, parent.clientId, proof.documentId, tx);
-        if (readiness.kind === "terminal") {
-            await transition("ineligible_terminal");
+        if (recipe === "recipient_data_missing" || !recipe.targetMatches || due > now.getTime()) {
+            await transition("eligible");
             return;
         }
-        if (readiness.kind !== "ready" || !recipe.targetMatches || parent.scheduledFor > now) {
-            await transition("eligible");
+        const readiness = await this.smsDelivery!.checkReceiptRecovery(branchId, parent.clientId,
+            { kind: "waiting_original", observedDocumentId: proof.documentId }, tx);
+        if (readiness.kind !== "ready") {
+            await transition(readiness.kind === "terminal" ? "ineligible_terminal" : "eligible");
             return;
         }
         if (await this.jobRepository.hasAcceptedOccurrence(recipe.job, tx)) {
@@ -2390,7 +2395,7 @@ export class MessageTriggerService {
 
     private async readReceiptRecipe(
         tx: Prisma.TransactionClient, parent: message_trigger_job, proof: ReceiptObservation, reason: ReceiptRecoveryReason,
-    ): Promise<{ job: MessageTriggerJobEntity; targetMatches: boolean } | null> {
+    ): Promise<{ job: MessageTriggerJobEntity; targetMatches: boolean } | "recipient_data_missing" | null> {
         const { branchId, clientId, ruleId } = parent;
         if (!branchId || clientId === null || parent.employeeScheduleId !== null || !parent.recoveryEpoch
             || !await lockClientForScheduleWrite(tx, branchId, clientId)) return null;
@@ -2400,8 +2405,15 @@ export class MessageTriggerService {
         if (epoch?.getTime() !== parent.recoveryEpoch.getTime()) return null;
         const client = await this.readClientAutomationSource(branchId, clientId, tx);
         if (!client) return null;
-        const recipe = buildClientMessageRecipe(rule, client, parent.scheduledFor, { manual: isManualMessageTriggerJob(parent) });
-        if (!recipe) return null;
+        const options = { manual: isManualMessageTriggerJob(parent) };
+        const recipe = buildClientMessageRecipe(rule, client, parent.scheduledFor, options);
+        if (!recipe) {
+            // Report missing data only when a phone and service dates alone would make a recipe.
+            const completed = buildClientMessageRecipe(rule, { ...client, phone: client.phone || "-",
+                startDate: client.startDate ?? parent.scheduledFor, endDate: client.endDate ?? parent.scheduledFor },
+            parent.scheduledFor, options);
+            return completed ? "recipient_data_missing" : null;
+        }
         return { job: MessageTriggerJobEntity.create({ ...recipe, branchId }),
             targetMatches: await targetClientStatusAllowsSend(tx, rule.targetClientStatus, branchId, clientId) };
     }
@@ -2457,9 +2469,10 @@ export class MessageTriggerService {
         const proof = parent && readReceiptObservation(parent.payload);
         if (!parent || !proof || proof.admittedDocumentId == null) return false;
         const current = await this.readReceiptRecipe(tx, parent, proof, child.recoveryReason);
-        if (!current?.targetMatches || child.recipientPhone !== current.job.recipientPhone
+        if (!current || current === "recipient_data_missing" || !current.targetMatches || child.recipientPhone !== current.job.recipientPhone
             || child.scheduledFor.getTime() !== Math.max(parent.scheduledFor.getTime(), child.createdAt.getTime(), current.job.scheduledFor.getTime())) return false;
-        return (await this.smsDelivery.checkReceiptRecovery(branchId, clientId, proof.admittedDocumentId, tx, job)).kind === "ready";
+        return (await this.smsDelivery.checkReceiptRecovery(branchId, clientId,
+            { kind: "prepared", job, admittedDocumentId: proof.admittedDocumentId }, tx)).kind === "ready";
     }
 
     private async fenceOrdinaryReceiptProvider(tx: Prisma.TransactionClient, job: MessageTriggerJobEntity) {
@@ -2468,7 +2481,7 @@ export class MessageTriggerService {
         const senderApproved = await hasApprovedReceiptSender(tx, branchId);
         const clientLocked = await lockClientForScheduleWrite(tx, branchId, clientId);
         const readiness = senderApproved && clientLocked
-            ? await this.smsDelivery!.checkReceiptRecovery(branchId, clientId, null, tx, job) : null;
+            ? await this.smsDelivery!.checkReceiptRecovery(branchId, clientId, { kind: "prepared", job }, tx) : null;
         if (readiness?.kind === "ready") return "allow" as const;
         const updated = await tx.message_trigger_job.updateMany({
             where: { id: job.id, branchId, clientId, status: "dispatching", claimToken: job.claimToken },
@@ -2518,7 +2531,7 @@ export class MessageTriggerService {
         if (!parent || !proof || proof.admittedDocumentId == null || child.clientId === null
             || !this.receiptRetrySettings || !this.smsDelivery) return cancel(RECEIPT_RECOVERY_REFUSED);
         const recipe = await this.readReceiptRecipe(tx, parent, proof, child.recoveryReason);
-        if (!recipe || !recipe.targetMatches) return cancel(RECEIPT_RECOVERY_REFUSED);
+        if (!recipe || recipe === "recipient_data_missing" || !recipe.targetMatches) return cancel(RECEIPT_RECOVERY_REFUSED);
         const due = new Date(Math.max(child.createdAt.getTime(), parent.scheduledFor.getTime(), recipe.job.scheduledFor.getTime()));
         const changed = child.scheduledFor.getTime() !== due.getTime() || child.recipientPhone !== recipe.job.recipientPhone
             || agentBindingHash(agentAutomationSourcePayload(child.payload, child.templateKey))
@@ -2569,7 +2582,9 @@ export class MessageTriggerService {
             }
         }
         if (due > new Date()) return "lost";
-        const readiness = await this.smsDelivery.checkReceiptRecovery(branchId, child.clientId, proof.admittedDocumentId, tx, prepared);
+        const readiness = await this.smsDelivery.checkReceiptRecovery(branchId, child.clientId, prepared
+            ? { kind: "prepared", job: prepared, admittedDocumentId: proof.admittedDocumentId }
+            : { kind: "pinned", documentId: proof.admittedDocumentId }, tx);
         return readiness.kind === "ready" ? "allow" : cancel(RECEIPT_RECOVERY_REFUSED);
     }
 
