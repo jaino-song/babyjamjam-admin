@@ -208,10 +208,23 @@ describeE2E("missing-session admin API and PostgreSQL writes", () => {
     });
     const activeDrafts = (f: Fixture) => prisma.service_record_edit_draft.count({ where: { ...f.caseScope, status: "ACTIVE" } });
 
-    async function preview(f: Fixture): Promise<string> {
+    const laterDraftDates = ["2026-12-24", "2026-12-26"];
+    const movesWithLaterDrafts = [...moves, ...laterDraftDates.map((serviceDate, offset) => ({
+        serviceDate, from: 13 + offset, to: 14 + offset,
+    }))];
+
+    async function addLaterDrafts(f: Fixture, firstKey: number) {
+        await prisma.service_record_day.createMany({ data: laterDraftDates.map((serviceDate, offset) => ({
+            ...f.caseScope, scheduleId: f.schedule.id, employeeId: f.employee.id, employeeNameSnapshot: f.employee.name,
+            caseSessionIndex: 13 + offset, sessionIndex: offset === 0 ? firstKey : 30,
+            serviceDate: new Date(serviceDate), locked: false, notes: `later-draft-${offset + 1}`, answers: {},
+        })) });
+    }
+
+    async function preview(f: Fixture, expectedMoves = moves): Promise<string> {
         const response = await post(f, body(false)).expect(200);
         expect(response.body).toEqual({
-            caseId: f.record.id, serviceDate: targetDate, sessionIndex: 7, moves, fingerprint: expect.any(String),
+            caseId: f.record.id, serviceDate: targetDate, sessionIndex: 7, moves: expectedMoves, fingerprint: expect.any(String),
         });
         return response.body.fingerprint;
     }
@@ -362,6 +375,52 @@ describeE2E("missing-session admin API and PostgreSQL writes", () => {
         expect((await readDays(f))[6]).toMatchObject({
             id: before[6]!.id, caseSessionIndex: 7, sessionIndex: 7, locked: false, notes,
         });
+    });
+
+    it("blocks a prefix key collision when the second moved draft later opens", async () => {
+        const f = await fixture();
+        await addLaterDrafts(f, 13);
+        const fingerprint = await preview(f, movesWithLaterDrafts);
+        const prefix = (await readDays(f))[5]!;
+        await prisma.service_record_day.update({ where: { id: prefix.id }, data: { sessionIndex: 15 } });
+        const before = await readDays(f);
+        const record = await readRecord(f);
+
+        expect((await options(f).expect(200)).body.eligibleDates).not.toContain(targetDate);
+        await post(f, body(false)).expect(409);
+        await post(f, body(true, fingerprint)).expect(409);
+        expect(await readDays(f)).toEqual(before);
+        expect(await readRecord(f)).toEqual(record);
+        expect(await readAudit(f)).toEqual([]);
+
+        const ctx = await caregiver(f);
+        await entry.upsertSession(ctx, 13, { ...lockedEdit(before[12]!, before[12]!.notes!), clientSignature: syntheticSignature }, true);
+        await entry.upsertSession(ctx, 14, { serviceDate: laterDraftDates[1]!, notes: "Still editable" }, false);
+        expect((await readDays(f)).slice(-2)).toMatchObject([
+            { id: before[12]!.id, caseSessionIndex: 13, sessionIndex: 13, locked: true },
+            { id: before[13]!.id, caseSessionIndex: 14, sessionIndex: 14, locked: false, notes: "Still editable" },
+        ]);
+    });
+
+    it("lets the first moved draft release the second moved draft's write key", async () => {
+        const f = await fixture();
+        await addLaterDrafts(f, 14);
+        const ctx = await caregiver(f);
+        const before = await readDays(f);
+        expect((await options(f).expect(200)).body.eligibleDates).toContain(targetDate);
+        await post(f, body(true, await preview(f, movesWithLaterDrafts))).expect(200);
+        const moved = (await readDays(f)).slice(-2);
+        expect(moved).toMatchObject([
+            { id: before[12]!.id, caseSessionIndex: 14, sessionIndex: 15, serviceDate: before[12]!.serviceDate, locked: false },
+            { id: before[13]!.id, caseSessionIndex: 15, sessionIndex: 31, serviceDate: before[13]!.serviceDate, locked: false },
+        ]);
+
+        await entry.upsertSession(ctx, 14, { ...lockedEdit(moved[0]!, moved[0]!.notes!), clientSignature: syntheticSignature }, true, "1");
+        await entry.upsertSession(ctx, 15, { serviceDate: laterDraftDates[1]!, notes: "Opened after #14" }, false, "1");
+        expect((await readDays(f)).slice(-2)).toMatchObject([
+            { id: moved[0]!.id, caseSessionIndex: 14, sessionIndex: 14, locked: true, clientSignature: syntheticSignature },
+            { id: moved[1]!.id, caseSessionIndex: 15, sessionIndex: 15, locked: false, notes: "Opened after #14" },
+        ]);
     });
 
     it("rejects transient collisions for legacy schedule keys 10, 9, 8 at case indices 7, 8, 9", async () => {

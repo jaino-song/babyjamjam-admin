@@ -118,7 +118,8 @@ function keysAllowInsertion(
     updates: SessionUpdate[],
     scheduleId: number,
     index: number,
-    lastEditableIndex: number,
+    nextOpenIndex: number,
+    totalSessions: number,
 ): boolean {
     const caseKeys = new Map<number | null, boolean>();
     const scheduleKey = (schedule: number, session: number) => `${schedule}/${session}`;
@@ -141,11 +142,16 @@ function keysAllowInsertion(
     }
     if (!reserve({ caseSessionIndex: index, scheduleId, sessionIndex: index }, false)) return false;
 
-    // Drafts and gaps through the next open session write aligned keys on the
-    // active schedule. Each upsert can reuse the key owned by its own row.
-    for (const row of scheduleKeys.values()) {
-        if (row.scheduleId === scheduleId && row.sessionIndex <= lastEditableIndex
-            && row.caseSessionIndex !== row.sessionIndex && !caseKeys.get(row.sessionIndex)) return false;
+    // Drafts and gaps write aligned keys. A later slot can only open once
+    // every slot from nextOpenIndex up to that slot has been submitted, so
+    // those rows will have released their legacy keys. Older drafts can be
+    // skipped, and editing a locked row preserves its key.
+    for (const { scheduleId: ownerScheduleId, caseSessionIndex, sessionIndex } of scheduleKeys.values()) {
+        if (ownerScheduleId !== scheduleId || sessionIndex > totalSessions
+            || caseSessionIndex === sessionIndex || caseKeys.get(sessionIndex)) continue;
+        const ownerSubmitsFirst = caseSessionIndex !== null && caseSessionIndex >= nextOpenIndex
+            && caseSessionIndex < sessionIndex && !caseKeys.get(caseSessionIndex);
+        if (!ownerSubmitsFirst) return false;
     }
     return true;
 }
@@ -231,8 +237,7 @@ function planForDate(
         if (nextDate > source.endDate || nextOwners.length !== 1
             || nextOwners[0]?.scheduleId !== source.activeScheduleId) return null;
     }
-    const lastEditableIndex = Math.min(nextOpenIndex, source.totalSessions);
-    if (!keysAllowInsertion(source.days, updates, assignment.scheduleId, index, lastEditableIndex)) return null;
+    if (!keysAllowInsertion(source.days, updates, assignment.scheduleId, index, nextOpenIndex, source.totalSessions)) return null;
     return {
         serviceDate: date,
         sessionIndex: index,
