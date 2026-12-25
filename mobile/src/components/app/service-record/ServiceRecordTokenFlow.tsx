@@ -453,8 +453,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         }
     }, []);
 
-    function matchesContext(marker: InsertionMarker): boolean {
+    function matchesContext(marker: InsertionMarker, generation = contextGeneration.current): boolean {
         return mounted.current && !closed.current && !contextIsStale.current
+            && generation === contextGeneration.current
             && currentContext.current !== null && markerOf(currentContext.current) === marker;
     }
 
@@ -1022,6 +1023,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     async function submitDay(origin: SessionForm | null) {
         if (!isCurrentForm(origin) || origin !== form || busy) return;
         const { day: submittedDay, marker } = origin;
+        const generation = contextGeneration.current;
         const wasEditing = editing;
         const serviceDate = (draft["_date"] as string) ?? defaultDate(submittedDay);
         setBusy(true);
@@ -1044,8 +1046,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 if (isCurrentForm(origin)) setErrorNotificationMessage("제출됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 제출해 주세요.");
                 return;
             }
-            if (!isCurrentForm(origin)) return;
             if (!res.ok) {
+                if (!isCurrentForm(origin)) return;
                 if (handleAuthLost(res)) return;
                 const e: unknown = await res.json().catch(() => ({}));
                 if (!isCurrentForm(origin)) return;
@@ -1075,19 +1077,20 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 }
                 return;
             }
-            if (!editing) clearStoredSessionDraft(draftStorageKey(token, marker), submittedDay);
-            setSubmitConfirmation(null);
-            setEditing(false);
-            setMomSignature(null);
-            const loaded = await loadContext("push", { afterWrite: true });
-            if (loaded && wasEditing && currentContext.current && markerOf(currentContext.current) === marker
-                && mounted.current && !closed.current) {
+            // Back can retire the form while the write is still committing.
+            if (!matchesContext(marker, generation)) return;
+            const formIsActive = isCurrentForm(origin);
+            if (!wasEditing) clearStoredSessionDraft(draftStorageKey(token, marker), submittedDay);
+            if (formIsActive) setSubmitConfirmation(null);
+            const reload = loadContext(formIsActive ? "push" : "replace", { afterWrite: true });
+            const reloadGeneration = contextGeneration.current;
+            if (await reload && formIsActive && wasEditing && matchesContext(marker, reloadGeneration)) {
                 toast({
                     variant: "success",
                     title: `${submittedDay}회차 수정이 저장됐어요`,
                     action: (
                         <ToastAction onClick={() => {
-                            if (matchesContext(marker)) openDayRef.current(submittedDay, true);
+                            if (matchesContext(marker, reloadGeneration)) openDayRef.current(submittedDay, true);
                         }}>
                             기록 보기
                         </ToastAction>
@@ -1101,6 +1104,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (!isCurrentForm(origin) || origin !== form) return;
         const { day: deletedDay, marker } = origin;
         if (busy || !ctx?.sessions.some((row) => row.sessionIndex === deletedDay)) return;
+        const generation = contextGeneration.current;
         setBusy(true);
         try {
             let res: Response;
@@ -1110,9 +1114,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 if (isCurrentForm(origin)) setErrorNotificationMessage("삭제됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.");
                 return;
             }
-            if (!isCurrentForm(origin)) return;
-            if (handleAuthLost(res)) return;
             if (!res.ok) {
+                if (!isCurrentForm(origin) || handleAuthLost(res)) return;
                 const body: unknown = await res.json().catch(() => ({}));
                 if (!isCurrentForm(origin)) return;
                 if (isInsertionConflict(res.status, body)) {
@@ -1122,13 +1125,17 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 setErrorNotificationMessage(problemMessage(res.status, body, "기록을 삭제하지 못했어요."));
                 return;
             }
+            if (!matchesContext(marker, generation)) return;
+            const formIsActive = isCurrentForm(origin);
             clearStoredSessionDraft(draftStorageKey(token, marker), deletedDay);
-            setDeleteConfirmation(null);
-            const loaded = await loadContext("push", { afterWrite: true });
-            if (loaded && currentContext.current && markerOf(currentContext.current) === marker
-                && mounted.current && !closed.current) toast({ variant: "success", title: `${deletedDay}회차 기록을 삭제했어요` });
+            if (formIsActive) setDeleteConfirmation(null);
+            const reload = loadContext(formIsActive ? "push" : "replace", { afterWrite: true });
+            const reloadGeneration = contextGeneration.current;
+            if (await reload && formIsActive && matchesContext(marker, reloadGeneration)) {
+                toast({ variant: "success", title: `${deletedDay}회차 기록을 삭제했어요` });
+            }
         } catch {
-            if (mounted.current && !closed.current) setErrorNotificationMessage("기록을 삭제하지 못했어요.");
+            if (isCurrentForm(origin)) setErrorNotificationMessage("기록을 삭제하지 못했어요.");
         } finally {
             setBusy(false);
         }

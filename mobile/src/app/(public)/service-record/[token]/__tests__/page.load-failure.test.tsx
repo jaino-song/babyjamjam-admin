@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { Toaster } from "@/components/ui/toaster";
 import { useTokenBusinessDayCalendar } from "@/hooks/useTokenBusinessDayCalendar";
 import { dismissServiceRecordGuide } from "@/test-utils/service-record-guide";
 
@@ -9,7 +10,8 @@ import ServiceRecordPage from "../page";
 
 jest.setTimeout(30_000);
 
-jest.mock("next/navigation", () => ({ useParams: () => ({ token: "fake-load-test-token" }) }));
+let mockToken = "fake-load-test-token";
+jest.mock("next/navigation", () => ({ useParams: () => ({ token: mockToken }) }));
 // jsdom does not implement the signature canvas, so let the test sign through onChange.
 jest.mock("@/components/app/service-record/SignaturePad", () => ({
     SignaturePad: ({ onChange, locked }: { onChange: (value: string) => void; locked: boolean }) => (
@@ -79,14 +81,16 @@ const PHONE_MISMATCH = "휴대폰 번호가 일치하지 않아요";
 const CONTEXT = { totalSessions: 1, startDate: "2026-12-01", sessions: [] };
 const TWO_DAY_CONTEXT = { ...CONTEXT, totalSessions: 2, header: {} };
 const SUBMITTED_DAY = /(?:^|\s)1\s*제출완료$/;
+const OPEN_DAY = /(?:^|\s)1\s*입력 가능$/;
 const SERVER_NOTES = "서버에 저장된 테스트 기록";
-const submittedOverview = () => json({
+const SUBMITTED_CONTEXT = {
     ...TWO_DAY_CONTEXT,
     sessions: [{
         sessionIndex: 1, locked: true, serviceDate: "2026-12-01",
         clientSignature: "fake-signature", notes: SERVER_NOTES,
     }],
-});
+};
+const submittedOverview = () => json(SUBMITTED_CONTEXT);
 
 function json(data: unknown, status = 200): Response {
     return { status, ok: status >= 200 && status < 300, json: async () => data } as Response;
@@ -94,6 +98,12 @@ function json(data: unknown, status = 200): Response {
 
 function noAnswer(): Promise<Response> {
     return Promise.reject(new TypeError("Failed to fetch"));
+}
+
+function deferResponse() {
+    let resolve!: (response: Response) => void;
+    const promise = new Promise<Response>((settle) => { resolve = settle; });
+    return { promise, resolve };
 }
 
 function waitForAbort<T>(signal?: AbortSignal | null, bodyError?: DOMException): Promise<T> {
@@ -121,7 +131,7 @@ const fetchMock = jest.fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>(
 
 function serve(routes: Record<string, Reply> = {}) {
     fetchMock.mockImplementation(async (input, init) => {
-        const path = String(input).slice(`/api${PAGE}`.length);
+        const path = String(input).slice(`/api/service-record/${mockToken}`.length);
         const reply = routes[path] ?? ({ "/link": validLink, "/context": overview } as Record<string, Reply>)[path];
         if (!reply) throw new Error(`Unexpected test request: ${path}`);
         return reply(init);
@@ -158,6 +168,7 @@ describe("service-record page load failures", () => {
     const originalFetch = global.fetch;
 
     beforeEach(() => {
+        mockToken = "fake-load-test-token";
         jest.useFakeTimers({ now: new Date("2026-12-03T04:00:00Z") });
         fetchMock.mockReset();
         mockCapturedEvents.length = 0;
@@ -866,11 +877,11 @@ describe("service-record page load failures", () => {
         await user.click(screen.getByRole("button", { name: "확인하기" }));
     }
 
-    async function submitFirstDay(reload: Reply) {
+    async function submitFirstDay(reload: Reply, submit: Reply = () => json({ ok: true })) {
         const context = jest.fn(reload).mockReturnValueOnce(json(TWO_DAY_CONTEXT));
         serve({
             "/context": context,
-            "/sessions/1/submit": () => json({ ok: true }),
+            "/sessions/1/submit": submit,
         });
         const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
         render(<ServiceRecordPage />);
@@ -910,6 +921,134 @@ describe("service-record page load failures", () => {
         await advance(10);
         expect(window.location.search).toBe(search);
     }
+
+    it("refreshes the overview when a first submit succeeds after Back", async () => {
+        const submit = deferResponse();
+        await submitFirstDay(submittedOverview, () => submit.promise);
+        for (const step of ["?step=day&day=1&page=2", "?step=day&day=1&page=1", "?step=day&day=1&page=0", "?step=overview"]) {
+            await goBackTo(step);
+        }
+        expect(screen.getByRole("button", { name: OPEN_DAY })).toBeInTheDocument();
+        expect(requestCount("/context")).toBe(1);
+        const draftKey = `daily-service-record-draft:${mockToken}`;
+        expect(window.sessionStorage.getItem(draftKey)).not.toBeNull();
+
+        await act(async () => { submit.resolve(json({ ok: true })); });
+
+        expect(paths()).toEqual(["/link", "/context", "/sessions/1/submit", "/context"]);
+        expect(window.location.search).toBe("?step=overview");
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(window.sessionStorage.getItem(draftKey)).toBeNull();
+    });
+
+    async function confirmDelete(reply: Reply) {
+        const context = jest.fn(() => json(TWO_DAY_CONTEXT)).mockReturnValueOnce(submittedOverview());
+        serve({ "/context": context, "/sessions/1": reply });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        const view = render(<><ServiceRecordPage /><Toaster /></>);
+        await advance();
+        await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+        await user.click(screen.getByRole("button", { name: "기록 삭제" }));
+        const dialog = screen.getByRole("dialog", { name: "1회차 기록을 삭제할까요?" });
+        await user.click(within(dialog).getByRole("button", { name: "삭제" }));
+        expect(requestCount("/sessions/1")).toBe(1);
+        return { ...view, user };
+    }
+
+    it("refreshes the overview when a delete succeeds after Back", async () => {
+        const deletion = deferResponse();
+        await confirmDelete(() => deletion.promise);
+        await goBackTo("?step=overview");
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+        expect(requestCount("/context")).toBe(1);
+
+        await act(async () => { deletion.resolve(json({ ok: true })); });
+
+        expect(paths()).toEqual(["/link", "/context", "/sessions/1", "/context"]);
+        expect(screen.getByRole("button", { name: OPEN_DAY })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: SUBMITTED_DAY })).not.toBeInTheDocument();
+        expect(screen.queryByText("1회차 기록을 삭제했어요")).not.toBeInTheDocument();
+    });
+
+    it("ignores a failed delete response after Back retires its confirmation", async () => {
+        const deletion = deferResponse();
+        await confirmDelete(() => deletion.promise);
+        await goBackTo("?step=overview");
+
+        await act(async () => { deletion.resolve(json({}, 500)); });
+
+        expect(requestCount("/context")).toBe(1);
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("keeps the overview from a new insertion marker when an earlier delete reply arrives", async () => {
+        const deletion = deferResponse();
+        const { user } = await confirmDelete(() => deletion.promise);
+        await goBackTo("?step=overview");
+        const inserted = {
+            ...TWO_DAY_CONTEXT,
+            insertionMarker: "1",
+            sessions: [{ ...SUBMITTED_CONTEXT.sessions[0], sessionIndex: 2 }],
+        };
+        const context = jest.fn(() => json(TWO_DAY_CONTEXT)).mockReturnValueOnce(json(inserted));
+        serve({ "/context": context });
+        act(() => { window.dispatchEvent(new Event("focus")); });
+        await advance();
+        const notification = screen.getByRole("dialog", { name: ERROR_MODAL });
+        await user.click(within(notification).getByRole("button", { name: "확인" }));
+        const movedDay = /(?:^|\s)2\s*제출완료$/;
+        expect(screen.getByRole("button", { name: movedDay })).toBeInTheDocument();
+
+        await act(async () => { deletion.resolve(json({ ok: true })); });
+
+        expect(context).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole("button", { name: movedDay })).toBeInTheDocument();
+        expect(screen.queryByText("1회차 기록을 삭제했어요")).not.toBeInTheDocument();
+    });
+
+    it("keeps the new case overview when a response arrives for the previous token", async () => {
+        const deletion = deferResponse();
+        const view = await confirmDelete(() => deletion.promise);
+        mockToken = "other-case-token";
+        window.history.replaceState(null, "", `/service-record/${mockToken}`);
+        const context = jest.fn(submittedOverview);
+        serve({ "/context": context });
+        view.rerender(<><ServiceRecordPage /><Toaster /></>);
+        await advance();
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+        const requestTotal = fetchMock.mock.calls.length;
+
+        await act(async () => { deletion.resolve(json({ ok: true })); });
+
+        expect(fetchMock).toHaveBeenCalledTimes(requestTotal);
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+        expect(screen.queryByText("1회차 기록을 삭제했어요")).not.toBeInTheDocument();
+    });
+
+    it("ignores an edit success toast action after a marker refresh", async () => {
+        serve({ "/context": submittedOverview, "/sessions/1/submit": () => json({ ok: true }) });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        render(<><ServiceRecordPage /><Toaster /></>);
+        await advance();
+        await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+        await user.click(screen.getByRole("button", { name: "확인" }));
+        const confirmation = screen.getByRole("dialog", { name: "제출하시겠어요?" });
+        await user.click(within(confirmation).getByRole("button", { name: "확인" }));
+        await advance();
+        expect(screen.getByRole("button", { name: "기록 보기" })).toBeInTheDocument();
+
+        serve({ "/context": () => json({ ...SUBMITTED_CONTEXT, insertionMarker: "1" }) });
+        act(() => { window.dispatchEvent(new Event("focus")); });
+        await advance();
+        const notification = screen.getByRole("dialog", { name: ERROR_MODAL });
+        await user.click(within(notification).getByRole("button", { name: "확인" }));
+        await user.click(screen.getByRole("button", { name: "기록 보기" }));
+
+        expect(window.location.search).toBe("?step=overview");
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+    });
 
     it("ignores browser history after a first day submit until retry loads the fresh record", async () => {
         const user = await submitFirstDay(() => json({}, 503));
