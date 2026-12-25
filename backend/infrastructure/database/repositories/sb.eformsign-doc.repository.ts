@@ -29,6 +29,8 @@ import {
     UpsertUnassignedEformsignDocOptions,
 } from "domain/repositories/eformsign-doc.repository.interface";
 import { isProviderReviewWorkflowStep } from "domain/utils/eformsign-status-code";
+import { clientCalendarDate, type ClientRecordCompletion } from "domain/value-objects/service-status.vo";
+import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 import {
     EFORMSIGN_DOC_DOMAIN_READ_SELECT,
     readWithEformsignDocCompat,
@@ -602,6 +604,8 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
             select: {
                 documentId: true,
                 branchId: true,
+                clientId: true,
+                client: { select: { endDate: true } },
                 customerName: true,
                 statusType: true,
                 stepName: true,
@@ -626,7 +630,28 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
             return isProviderReviewWorkflowStep({ stepType: null, stepName: doc.stepName });
         });
 
+        // The record-completion fact is read per branch, as the client list does,
+        // so a client's open case in another branch can never hold this contract.
+        const clientIdsByBranch = new Map<string, number[]>();
+        for (const doc of providerStageDocs) {
+            if (!doc.branchId || typeof doc.clientId !== "number") continue;
+            const ids = clientIdsByBranch.get(doc.branchId);
+            if (ids) ids.push(doc.clientId);
+            else clientIdsByBranch.set(doc.branchId, [doc.clientId]);
+        }
+        const completionByBranch = new Map<string, Map<number, ClientRecordCompletion>>();
+        for (const [branchId, clientIds] of clientIdsByBranch) {
+            completionByBranch.set(
+                branchId,
+                await loadClientRecordCompletion(this.prismaService, branchId, clientIds),
+            );
+        }
+
         return providerStageDocs.map((doc) => {
+            const clientRecordCompletion: ClientRecordCompletion =
+                doc.branchId && typeof doc.clientId === "number"
+                    ? completionByBranch.get(doc.branchId)?.get(doc.clientId) ?? "none"
+                    : "none";
             const endDate =
                 doc.detailPayload && typeof doc.detailPayload === "object"
                     ? extractEformsignContractEndDate(
@@ -646,6 +671,8 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                 autoFinalizeAttempts: doc.autoFinalizeAttempts,
                 autoFinalizeLastAttemptAt: doc.autoFinalizeLastAttemptAt,
                 autoFinalizeLastError: doc.autoFinalizeLastError,
+                clientEndDate: doc.client?.endDate ? clientCalendarDate(doc.client.endDate) : null,
+                clientRecordCompletion,
             };
         });
     }

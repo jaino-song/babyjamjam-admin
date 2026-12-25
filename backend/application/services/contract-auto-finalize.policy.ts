@@ -6,6 +6,7 @@
 
 import { DEFAULT_CONTRACT_AUTO_FINALIZE_CONFIG } from "domain/entities/system-setting.entity";
 import type { ReviewStageContract } from "domain/repositories/eformsign-doc.repository.interface";
+import { clientRecordCompletionRuleApplies } from "domain/value-objects/service-status.vo";
 
 /** Initial attempt plus two retries, per the approved design. */
 export const CONTRACT_AUTO_FINALIZE_MAX_ATTEMPTS = 3;
@@ -20,16 +21,19 @@ export type AutoFinalizeVerdict =
     | { eligible: true }
     | {
         eligible: false;
-        reason: "expired" | "no-end-date" | "end-date-not-passed" | "before-activation" | "attempts-exhausted";
+        reason: "expired" | "no-end-date" | "end-date-not-passed" | "before-activation" | "attempts-exhausted" | "client-record-incomplete";
     };
 
 /**
  * A contract is due at the 17:00 KST run on its end date. Contracts missed by a
  * delayed or unavailable scheduler remain eligible on later runs, while the
- * activation date fences out the pre-launch backlog permanently.
+ * activation date fences out the pre-launch backlog permanently. A client whose
+ * service record is still open (and who is under the record-completion rule)
+ * holds the contract at the review step until the record completes.
  */
 export function evaluateAutoFinalize(
-    contract: Pick<ReviewStageContract, "contractEndDate" | "autoFinalizeAttempts" | "expired">,
+    contract: Pick<ReviewStageContract, "contractEndDate" | "autoFinalizeAttempts" | "expired">
+        & Partial<Pick<ReviewStageContract, "clientEndDate" | "clientRecordCompletion">>,
     context: { sinceDate: string; todayKst: string; graceDays?: number; maxAttempts?: number },
 ): AutoFinalizeVerdict {
     if (contract.expired) {
@@ -48,6 +52,16 @@ export function evaluateAutoFinalize(
     const dueDate = addCalendarDays(contract.contractEndDate, context.graceDays ?? DEFAULT_CONTRACT_AUTO_FINALIZE_CONFIG.graceDays);
     if (dueDate > context.todayKst) {
         return { eligible: false, reason: "end-date-not-passed" };
+    }
+    // While the client's service record is open the client is not 완료, so the
+    // contract stays at the review step. Not an attempt and not a failure: the
+    // contract is evaluated again on the next run.
+    if (
+        contract.clientRecordCompletion === "incomplete"
+        && isValidIsoDate(contract.clientEndDate)
+        && clientRecordCompletionRuleApplies(new Date(`${contract.clientEndDate}T00:00:00.000Z`))
+    ) {
+        return { eligible: false, reason: "client-record-incomplete" };
     }
     return { eligible: true };
 }

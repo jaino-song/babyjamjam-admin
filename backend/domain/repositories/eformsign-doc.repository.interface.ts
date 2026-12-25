@@ -1,5 +1,6 @@
 import { EformsignDocEntity } from "domain/entities/eformsign-doc.entity";
 import type { Prisma } from "@prisma/client";
+import type { ClientRecordCompletion } from "domain/value-objects/service-status.vo";
 
 export interface EformsignLinkConfirmationCandidate {
     documentId: string;
@@ -262,6 +263,14 @@ export interface ReviewStageContract {
     autoFinalizeAttempts: number;
     autoFinalizeLastAttemptAt: Date | null;
     autoFinalizeLastError: string | null;
+    /** End date (YYYY-MM-DD) of the linked client; null when the contract has no linked client or the client has none. */
+    clientEndDate: string | null;
+    /**
+     * Service-record completion of the linked client ("none" when there is no
+     * linked client or no countable in-house record case). Read together with
+     * `clientEndDate` to decide whether the record-completion rule applies.
+     */
+    clientRecordCompletion: ClientRecordCompletion;
 }
 
 export interface IEformsignDocRepository {
