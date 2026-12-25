@@ -87,15 +87,28 @@ describe("OverviewStep", () => {
         expect(within(days()[0]).queryByText("수정 완료")).not.toBeInTheDocument();
     });
 
-    it.each([false, true])("gives an admin-edited unsubmitted session the done look (readOnly=%s)", (readOnly) => {
-        const props = makeProps({ readOnly, adminEditedSessionIndexes: new Set([2]) });
-        expect(props.lockedDays.has(2)).toBe(false);
-        render(<OverviewStep {...props} />);
+    it.each([false, true])("keeps a dated session unsubmitted after an admin note is saved (readOnly=%s)", (readOnly) => {
+        const props = makeProps({ readOnly });
+        const { rerender } = render(<OverviewStep {...props} changedSessionIndexes={new Set([2])} />);
 
         const second = days()[1];
-        expect(second).toHaveAttribute("data-state", "done");
-        expect(second).toHaveClass("bg-v3-primary-light");
-        expect(within(second).getByText("수정 완료")).toHaveClass("text-status-success-fg");
+        expect(second).toHaveAttribute("data-state", "changed");
+        expect(within(second).getByText("수정중")).toHaveClass("text-status-warning-fg");
+
+        const savedContext = {
+            ...props.context,
+            sessions: props.context.sessions.map((session) =>
+                session.sessionIndex === 2 ? { ...session, notes: "관리자 메모" } : session),
+        };
+        rerender(<OverviewStep {...props} context={savedContext} adminEditedSessionIndexes={new Set([2])} />);
+
+        expect(second).toHaveAttribute("data-state", "readonly");
+        expect(second).not.toHaveClass("bg-v3-primary-light");
+        expect(within(second).getByText("미제출")).toHaveClass("font-bold", "text-status-warning-fg");
+        expect(within(second).queryByText("수정 완료")).not.toBeInTheDocument();
+        expect(within(second).queryByText("수정중")).not.toBeInTheDocument();
+        fireEvent.click(second);
+        expect(props.onOpenDay).toHaveBeenLastCalledWith(2, false);
     });
 
     it("opens a day with the session index and whether it was submitted", () => {

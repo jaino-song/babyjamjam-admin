@@ -16,7 +16,7 @@ import { ReviewRow, ReviewRowGrid, ReviewSection, StickyActionBar } from "@/comp
 
 import { ADMIN_MODE, DayPageHead } from "./DayPageStep";
 import { Badge } from "@/components/ui/badge";
-import { getAdminSessionStatus } from "./sessionStatus";
+import { getAdminSessionStatus, isDatedUnsignedSession } from "./sessionStatus";
 
 const SOURCE_COMPONENT = "ReviewStep";
 
@@ -136,7 +136,7 @@ export function ReviewStep({
         adminEdited: Boolean(adminEditedSessionIndexes?.has(day)),
         done: Boolean(lockedDays?.has(day)),
         adminEditing: !readOnly,
-        unsubmitted: Boolean(currentSession?.serviceDate && !signatureValue && !currentSession.clientSignedAt),
+        unsubmitted: isDatedUnsignedSession(currentSession),
     });
     const displayDate = (date: string) => date
         ? `${formatShortDate(date)}(${"일월화수목금토"[new Date(`${date.slice(0, 10)}T00:00:00Z`).getUTCDay()]})`
