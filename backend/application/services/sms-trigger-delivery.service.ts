@@ -5,7 +5,7 @@ import { hasApprovedRecordLinkSender, lockRecordLinkSchedule } from "infrastruct
 import { isRecordLinkGroup, recordLinkHash, resolveRecordLinkGroup, RECORD_LINK_GROUP_CHANGED, RECORD_LINK_GROUP_LOG_MARKER } from "./service-record-link-group-source";
 import { serviceRecordGroupUrl } from "./service-record-link-group.service";
 import { RECEIPT_RECOVERY_PREFIX, type ReceiptRecoveryProof } from "domain/constants/receipt-job-recovery";
-import type { ReceiptReadiness } from "./sms-trigger-payload-enricher.registry";
+import type { ReceiptDeliveryCheck, ReceiptReadiness } from "./sms-trigger-payload-enricher.registry";
 import {
     isStandaloneReceiptJob, standaloneReceiptReference, STANDALONE_RECEIPT_HISTORY_PLACEHOLDER, STANDALONE_RECEIPT_LOG_REFERENCE,
     type StandaloneReceiptRequest,
@@ -161,10 +161,10 @@ export class SmsTriggerDeliveryService {
         return this.receiptRefusals.get(job);
     }
 
-    checkReceiptRecovery(branchId: string, clientId: number, documentId: number | null,
-        transaction: Prisma.TransactionClient, preparedJob?: MessageTriggerJobEntity): Promise<ReceiptReadiness> {
+    checkReceiptRecovery(branchId: string, clientId: number, check: ReceiptDeliveryCheck,
+        transaction: Prisma.TransactionClient): Promise<ReceiptReadiness> {
         return this.enricherRegistry?.get(MessageTriggerTemplateKey.SERVICE_END_NOTICE)?.checkRecovery?.(
-            branchId, clientId, documentId, transaction, preparedJob,
+            branchId, clientId, check, transaction,
         ) ?? Promise.resolve({ kind: "terminal" });
     }
 
