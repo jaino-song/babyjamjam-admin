@@ -78,13 +78,19 @@ describe("SbEformsignDocRepository", () => {
     let eformsignDocModel: ReturnType<typeof createMockPrismaEformsignDoc>;
     let repository: SbEformsignDocRepository;
     let userModel: { findMany: jest.Mock };
+    let serviceRecordCaseModel: { findMany: jest.Mock };
+    let adminAuditEventModel: { findMany: jest.Mock };
 
     beforeEach(() => {
         eformsignDocModel = createMockPrismaEformsignDoc();
         userModel = { findMany: jest.fn() };
+        serviceRecordCaseModel = { findMany: jest.fn().mockResolvedValue([]) };
+        adminAuditEventModel = { findMany: jest.fn().mockResolvedValue([]) };
         repository = new SbEformsignDocRepository({
             eformsign_doc: eformsignDocModel,
             user: userModel,
+            service_record_case: serviceRecordCaseModel,
+            admin_audit_event: adminAuditEventModel,
         } as unknown as PrismaService);
     });
 
@@ -624,6 +630,78 @@ describe("SbEformsignDocRepository", () => {
         const docs = await repository.findReviewStageContracts();
 
         expect(docs.map((doc) => doc.documentId)).toEqual(["A", "B", "E", "F"]);
+    });
+
+    describe("review-stage contracts carry the client's record completion", () => {
+        const reviewRow = (overrides: Record<string, unknown>) => ({
+            ...legacyRow,
+            statusType: "070",
+            stepType: "06",
+            stepName: "검토자 1",
+            branchId: "branch-1",
+            client: { endDate: new Date("2026-12-10T00:00:00.000Z") },
+            ...overrides,
+        });
+
+        it("reports an open countable record case as incomplete, with the client's end date", async () => {
+            eformsignDocModel.findMany.mockResolvedValue([reviewRow({ documentId: "open", clientId: 55 })]);
+            serviceRecordCaseModel.findMany.mockResolvedValue([{ clientId: 55, completedAt: null, status: "COLLECTING" }]);
+
+            const docs = await repository.findReviewStageContracts();
+
+            expect(docs).toMatchObject([
+                { documentId: "open", clientEndDate: "2026-12-10", clientRecordCompletion: "incomplete" },
+            ]);
+            expect(serviceRecordCaseModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({ branchId: "branch-1", clientId: { in: [55] } }),
+            }));
+            expect(eformsignDocModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                select: expect.objectContaining({ clientId: true, client: { select: { endDate: true } } }),
+            }));
+        });
+
+        it("reports a complete record, a client without a record case, and an unlinked contract", async () => {
+            eformsignDocModel.findMany.mockResolvedValue([
+                reviewRow({ documentId: "done", clientId: 56 }),
+                reviewRow({ documentId: "no-case", clientId: 57 }),
+                reviewRow({ documentId: "unlinked", clientId: null, client: null }),
+            ]);
+            serviceRecordCaseModel.findMany.mockResolvedValue([
+                { clientId: 56, completedAt: new Date("2026-12-11T00:00:00.000Z"), status: "COMPLETED" },
+            ]);
+
+            const docs = await repository.findReviewStageContracts();
+
+            expect(docs).toMatchObject([
+                { documentId: "done", clientRecordCompletion: "complete" },
+                { documentId: "no-case", clientRecordCompletion: "none" },
+                { documentId: "unlinked", clientEndDate: null, clientRecordCompletion: "none" },
+            ]);
+        });
+
+        it("reads each branch separately and does not query when no contract has a linked client", async () => {
+            eformsignDocModel.findMany.mockResolvedValue([
+                reviewRow({ documentId: "a", clientId: 55, branchId: "branch-1" }),
+                reviewRow({ documentId: "b", clientId: 70, branchId: "branch-2" }),
+                reviewRow({ documentId: "c", clientId: 71, branchId: null }),
+            ]);
+            serviceRecordCaseModel.findMany.mockImplementation(async ({ where }) =>
+                where.branchId === "branch-2" ? [{ clientId: 70, completedAt: null, status: "COLLECTING" }] : []);
+
+            const docs = await repository.findReviewStageContracts();
+
+            expect(docs.map((doc) => [doc.documentId, doc.clientRecordCompletion])).toEqual([
+                ["a", "none"],
+                ["b", "incomplete"],
+                ["c", "none"],
+            ]);
+            expect(serviceRecordCaseModel.findMany).toHaveBeenCalledTimes(2);
+
+            serviceRecordCaseModel.findMany.mockClear();
+            eformsignDocModel.findMany.mockResolvedValue([reviewRow({ clientId: null, client: null })]);
+            await repository.findReviewStageContracts();
+            expect(serviceRecordCaseModel.findMany).not.toHaveBeenCalled();
+        });
     });
 
     it("passes through the stored expiry flag on review-stage contracts", async () => {

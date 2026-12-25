@@ -27,6 +27,8 @@ function contract(overrides: Partial<ReviewStageContract> = {}): ReviewStageCont
         autoFinalizeAttempts: 0,
         autoFinalizeLastAttemptAt: null,
         autoFinalizeLastError: null,
+        clientEndDate: null,
+        clientRecordCompletion: "none",
         ...overrides,
     };
 }
@@ -154,6 +156,50 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining("Reused"));
         expect(repository.recordAutoFinalizeFailure).not.toHaveBeenCalled();
         expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
+    });
+
+    it("holds a contract whose client record is open: no job, no attempt, no notification, retried next night", async () => {
+        const held = contract({
+            documentId: "doc-open",
+            clientEndDate: "2026-12-10",
+            clientRecordCompletion: "incomplete",
+        });
+        repository.findReviewStageContracts.mockResolvedValue([held]);
+
+        await service.autoFinalizeDueContracts();
+
+        expect(documentJobService.enqueueFinalizeDocument).not.toHaveBeenCalled();
+        expect(repository.recordAutoFinalizeFailure).not.toHaveBeenCalled();
+        expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
+        expect(capture).not.toHaveBeenCalled();
+
+        // The next night the record is complete: the same contract is taken as before.
+        repository.findReviewStageContracts.mockResolvedValue([
+            { ...held, clientRecordCompletion: "complete" as const },
+        ]);
+
+        await service.autoFinalizeDueContracts();
+
+        expect(documentJobService.enqueueFinalizeDocument).toHaveBeenCalledTimes(1);
+        expect(documentJobService.enqueueFinalizeDocument).toHaveBeenCalledWith(
+            expect.objectContaining({ documentId: "doc-open", source: "auto_finalize" }),
+        );
+        expect(repository.recordAutoFinalizeFailure).not.toHaveBeenCalled();
+        expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
+    });
+
+    it("keeps taking the other due contracts when one is held for its record", async () => {
+        repository.findReviewStageContracts.mockResolvedValue([
+            contract({ documentId: "doc-open", clientEndDate: "2026-12-10", clientRecordCompletion: "incomplete" }),
+            contract({ documentId: "doc-free", clientEndDate: "2026-12-10", clientRecordCompletion: "complete" }),
+            contract({ documentId: "doc-old", clientEndDate: "2026-11-30", clientRecordCompletion: "incomplete" }),
+            contract({ documentId: "doc-none" }),
+        ]);
+
+        await service.autoFinalizeDueContracts();
+
+        expect(documentJobService.enqueueFinalizeDocument.mock.calls.map(([input]) => input.documentId))
+            .toEqual(["doc-free", "doc-old", "doc-none"]);
     });
 
     it("enqueues exactly once per eligible document without calling the browser finalizer", async () => {

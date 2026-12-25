@@ -142,6 +142,7 @@ export class ContractAutoFinalizeSchedulerService {
 
         const due: ReviewStageContract[] = [];
         let expiredCount = 0;
+        let recordIncompleteCount = 0;
         for (const contract of contracts) {
             const config = contract.branchId ? configs.get(contract.branchId) : undefined;
             if (config?.enabled === false) {
@@ -158,6 +159,11 @@ export class ContractAutoFinalizeSchedulerService {
                 due.push(contract);
             } else if (verdict.reason === "expired") {
                 expiredCount += 1;
+            } else if (verdict.reason === "client-record-incomplete") {
+                recordIncompleteCount += 1;
+                this.logger.debug(
+                    `[Contract Auto Finalize] Skipping ${contract.documentId}: client service record is not complete; will be evaluated again next run`,
+                );
             } else if (verdict.reason === "no-end-date") {
                 this.logger.warn(
                     `[Contract Auto Finalize] ${contract.documentId} has no recoverable contract end date; leaving for manual handling`,
@@ -167,6 +173,11 @@ export class ContractAutoFinalizeSchedulerService {
         if (expiredCount > 0) {
             this.logger.log(
                 `[Contract Auto Finalize] ${expiredCount} contract(s) skipped: step deadline expired on eformsign; left for manual handling`,
+            );
+        }
+        if (recordIncompleteCount > 0) {
+            this.logger.log(
+                `[Contract Auto Finalize] ${recordIncompleteCount} contract(s) held: client service record is not complete`,
             );
         }
         if (due.length === 0) return;
