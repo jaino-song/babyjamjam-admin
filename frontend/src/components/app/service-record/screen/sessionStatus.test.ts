@@ -22,4 +22,14 @@ describe("getAdminSessionStatus", () => {
     ] as const)("pending=%s adminEdited=%s done=%s adminEditing=%s", (pending, adminEdited, done, adminEditing, label, tone) => {
         expect(getAdminSessionStatus({ pending, adminEdited, done, adminEditing })).toEqual({ label, tone });
     });
+
+    it.each([
+        [false, false, false, "미제출", "warning"],
+        [false, true, false, "미제출", "warning"],
+        [true, true, false, "수정중", "warning"],
+        [false, true, true, "수정 완료", "success"],
+        [false, false, true, "제출완료", undefined],
+    ] as const)("with a dated unsigned row: pending=%s adminEdited=%s done=%s", (pending, adminEdited, done, label, tone) => {
+        expect(getAdminSessionStatus({ pending, adminEdited, done, adminEditing: true, unsubmitted: true })).toEqual({ label, tone });
+    });
 });

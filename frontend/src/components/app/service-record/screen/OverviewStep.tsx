@@ -17,7 +17,7 @@ import {
     OVERVIEW_HELP_READONLY_COPY,
     OVERVIEW_TITLE,
 } from "./ids";
-import { getAdminSessionStatus } from "./sessionStatus";
+import { getAdminSessionStatus, isDatedUnsignedSession } from "./sessionStatus";
 
 const SOURCE_COMPONENT = "OverviewStep";
 
@@ -105,9 +105,10 @@ export function OverviewStep({
                         const changed = Boolean(changedSessionIndexes?.has(sessionIndex));
                         const serviceDate = displayDateForSession(sessionIndex, session);
                         const adminEdited = Boolean(adminEditedSessionIndexes?.has(sessionIndex));
-                        const state: DayCardState = changed ? "changed" : adminEdited || done ? "done" : "readonly";
-                        const unsubmitted = Boolean(session?.serviceDate && !session.clientSignature && !session.clientSignedAt);
-                        const status = getAdminSessionStatus({ pending: changed, adminEdited, done, adminEditing, unsubmitted });
+                        const status = getAdminSessionStatus({
+                            pending: changed, adminEdited, done, adminEditing, unsubmitted: isDatedUnsignedSession(session),
+                        });
+                        const state: DayCardState = changed ? "changed" : done || status.tone === "success" ? "done" : "readonly";
                         return (
                             <DayCard
                                 key={sessionIndex}
