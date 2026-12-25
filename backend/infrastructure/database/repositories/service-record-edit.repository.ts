@@ -1819,7 +1819,7 @@ async function lockBlockingRevisionDocumentStates(
     `);
 }
 
-async function clientDateChangeDocumentsBlockTrim(
+export async function clientDateChangeDocumentsBlockTrim(
     db: Prisma.TransactionClient,
     scope: { branchId: string; clientId: number },
     { id, currentRevisionId, currentUsableRevisionId, currentUsableDocumentVersion }: Pick<

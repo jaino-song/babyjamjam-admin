@@ -1,3 +1,5 @@
+import { currentSessionIndexAfterInsertions } from "application/policies/service-record-missing-session.policy";
+import { AdminServiceRecordMissingSessionRepository } from "infrastructure/database/repositories/admin-service-record-missing-session.repository";
 import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { readBackfilledScalarHousehold } from "application/policies/baby-record-provenance.policy";
 import { resolveAdminServiceRecordTarget } from "./admin-service-record-target";
@@ -158,6 +160,7 @@ export class AdminServiceRecordService {
         @Optional() private readonly linkGroups?: ServiceRecordLinkGroupService,
         @Optional() private readonly lifecycle?: ServiceRecordLifecycleService,
         @Optional() private readonly adminAudit?: AdminAuditEventWriter,
+        @Optional() private readonly missingSessions?: AdminServiceRecordMissingSessionRepository,
     ) {}
 
     async adoptLegacyCase(
@@ -461,11 +464,15 @@ export class AdminServiceRecordService {
             return { ...overview, scheduleProjection: await this.loadScheduleProjection(branchId, clientId, calendar) };
         }
         if (this.editRepository) {
-            const revisions = await this.editRepository.listRevisionsForChanges(branchId, clientId, selectedId);
+            const [revisions, insertions] = await Promise.all([
+                this.editRepository.listRevisionsForChanges(branchId, clientId, selectedId),
+                this.missingSessions?.readAuditEvents(branchId, selectedId) ?? [],
+            ]);
             const confirmedAtBySession = new Map<number, Date>();
             for (const revision of revisions) {
                 const changes = buildServiceRecordRevisionChanges(revision);
-                for (const { sessionIndex } of changes.sessions) {
+                for (const change of changes.sessions) {
+                    const sessionIndex = currentSessionIndexAfterInsertions(change.sessionIndex, revision, insertions);
                     const previous = confirmedAtBySession.get(sessionIndex);
                     if (!previous || revision.confirmedAt > previous) {
                         confirmedAtBySession.set(sessionIndex, revision.confirmedAt);
