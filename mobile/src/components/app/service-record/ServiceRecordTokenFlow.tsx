@@ -451,6 +451,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const draft = edit?.draft ?? EMPTY_DRAFT;
     const nextRevision = useRef(0);
     const pendingSessionWrite = useRef<SessionWrite | null>(null);
+    const reloadingSessionWrite = useRef<SessionWrite | undefined>(undefined);
     const editing = form?.editing ?? false;
     const [clientSignature, setMomSignature] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
@@ -492,6 +493,17 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
 
     function isCurrentForm(origin: SessionForm | null): origin is SessionForm {
         return origin !== null && origin === activeEdit.current?.form && matchesContext(origin.marker);
+    }
+
+    const canUseLocalContext = useCallback((context: TokenServiceRecordContext) => {
+        // The visible form and its history still own local input during a session write's reload.
+        return mounted.current && !closed.current && context === currentContext.current
+            && (!contextIsStale.current || reloadingSessionWrite.current !== undefined);
+    }, []);
+
+    function canEditLocalForm(origin: SessionForm | null): origin is SessionForm {
+        return origin !== null && origin === activeEdit.current?.form && ctx !== null
+            && canUseLocalContext(ctx) && origin.marker === markerOf(ctx);
     }
 
     const activateForm = useCallback((
@@ -799,34 +811,39 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         historyMode: HistoryMode = "replace",
         { afterWrite = false, run, sessionWrite }: { afterWrite?: boolean; run?: ReadRun; sessionWrite?: SessionWrite } = {},
     ) => {
-        if (closed.current) return false;
+        if (closed.current) return null;
         contextGeneration.current += 1;
         if (afterWrite) contextIsStale.current = true;
+        reloadingSessionWrite.current = afterWrite && !run ? sessionWrite : undefined;
         const readRun = run ?? beginRead(readControl.current, () => mounted.current && !closed.current);
         const result = await readWithRetry<TokenServiceRecordContext>(
             "/context", (path, init, getTimeoutReason) => api(path, init, true, getTimeoutReason), readRun,
         );
-        if (!readRun.isCurrent() || result.kind === "stopped") return false;
+        if (!readRun.isCurrent() || result.kind === "stopped") return null;
+        reloadingSessionWrite.current = undefined;
+        // A navigation during the reload owns the current history entry.
+        const sessionWriteFormIsCurrent = sessionWrite?.edit === activeEdit.current;
+        const settledHistoryMode = sessionWrite && !sessionWriteFormIsCurrent ? "replace" : historyMode;
         if (result.kind === "exhausted") {
             navigateTo("load-failed", {
-                failedLoad: { historyMode, afterWrite, sessionWrite },
+                failedLoad: { historyMode: settledHistoryMode, afterWrite, sessionWrite },
                 keepForm: Boolean(sessionWrite),
             });
-            return false;
+            return null;
         }
         if (result.kind === "definitive") {
             const authLost = result.status === 401 || result.status === 403;
             if (afterWrite && authLost) {
-                await redirectAfterAuthLoss(historyMode, null, readRun.isCurrent);
-                return false;
+                await redirectAfterAuthLoss(settledHistoryMode, null, readRun.isCurrent);
+                return null;
             }
             replaceContext(null);
-            navigateTo(authLost ? "phone" : "invalid", { mode: historyMode });
-            return false;
+            navigateTo(authLost ? "phone" : "invalid", { mode: settledHistoryMode });
+            return null;
         }
-        failedLoad.current = { historyMode, afterWrite: false };
-        applyLoadedContext(result.data, historyMode, sessionWrite);
-        return true;
+        failedLoad.current = { historyMode: settledHistoryMode, afterWrite: false };
+        applyLoadedContext(result.data, settledHistoryMode, sessionWrite);
+        return { sessionWriteFormIsCurrent };
     }, [api, applyLoadedContext, navigateTo, redirectAfterAuthLoss, replaceContext]);
 
     // Validate the public link first, then restore a previously verified browser session.
@@ -872,9 +889,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
 
     useEffect(() => {
         const handlePopState = () => {
-            if (contextIsStale.current) return;
             const pathToken = /^\/service-record\/([^/]+)\/?$/.exec(window.location.pathname)?.[1];
-            if (closed.current || !ctx || ctx !== currentContext.current
+            if (!ctx || !canUseLocalContext(ctx)
                 || !pathToken || normalizeServiceRecordLinkToken(pathToken) !== token) return;
             const target = readWizardHistory();
             if (!target) return;
@@ -935,7 +951,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
 
         window.addEventListener("popstate", handlePopState);
         return () => window.removeEventListener("popstate", handlePopState);
-    }, [activateForm, ctx, navigateTo, replaceEdit, token]);
+    }, [activateForm, canUseLocalContext, ctx, navigateTo, replaceEdit, token]);
 
     const lockedDays = useMemo(() => new Set((ctx?.sessions ?? []).filter((s) => s.locked).map((s) => s.sessionIndex)), [ctx]);
     const openDays = useCallback(() => openSessionIndexes(lockedDays, ctx?.totalSessions ?? 0), [lockedDays, ctx?.totalSessions]);
@@ -1027,6 +1043,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         }
         const current = activeEdit.current;
         if (screen === "day" && current && current.form === form && (!editing || current.recovering)) {
+            const written = reloadingSessionWrite.current?.edit;
+            // Moving between steps can persist the page index. The covered revision was already saved.
+            if (written && written.form.day === form.day && written.form.marker === form.marker
+                && written.draftRevision === current.draftRevision) return;
             persistSessionDraft(current, pageIdx);
         }
     }, [ctx, editing, form, header, pageIdx, persistSessionDraft, screen, token]);
@@ -1058,7 +1078,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     }
 
     function openDay(d: number, editExisting = false) {
-        if (!ctx || !matchesContext(markerOf(ctx)) || d < 1 || d > ctx.totalSessions
+        if (!ctx || !canUseLocalContext(ctx) || d < 1 || d > ctx.totalSessions
             || isRecordFinalizedStatus(ctx.recordStatus)) return;
         const marker = markerOf(ctx);
         const session = ctx.sessions.find((row) => row.sessionIndex === d);
@@ -1078,7 +1098,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
 
     function restoreDraft(origin: SessionForm | null) {
         const current = activeEdit.current;
-        if (!current || !isCurrentForm(origin) || !ctx || isRecordFinalizedStatus(ctx.recordStatus)) return;
+        if (!current || !canEditLocalForm(origin) || !ctx || isRecordFinalizedStatus(ctx.recordStatus)) return;
         const stored = readStoredFormState(draftStorageKey(token, origin.marker))?.drafts?.[origin.day];
         setRecoveryForm(null);
         if (!stored?.recoverable) return;
@@ -1114,7 +1134,6 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             setDeleteConfirmation(null);
         }
         return {
-            formIsCurrent,
             reload: loadContext(formIsCurrent ? "push" : "replace", { afterWrite: true, sessionWrite: write }),
             generation: contextGeneration.current,
         };
@@ -1184,7 +1203,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             // Back can retire the form while the write is still committing.
             if (!matchesContext(marker, generation)) return;
             const result = reconcileSessionWrite(write, clearCoveredDraft);
-            if (await result.reload && result.formIsCurrent && wasEditing && matchesContext(marker, result.generation)) {
+            if ((await result.reload)?.sessionWriteFormIsCurrent && wasEditing && matchesContext(marker, result.generation)) {
                 toast({
                     variant: "success",
                     title: `${submittedDay}회차 수정이 저장됐어요`,
@@ -1234,7 +1253,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             }
             if (!matchesContext(marker, generation)) return;
             const result = reconcileSessionWrite(write, true);
-            if (await result.reload && result.formIsCurrent && matchesContext(marker, result.generation)) {
+            if ((await result.reload)?.sessionWriteFormIsCurrent && matchesContext(marker, result.generation)) {
                 toast({ variant: "success", title: `${deletedDay}회차 기록을 삭제했어요` });
             }
         } catch {
@@ -1249,7 +1268,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     useLayoutEffect(() => { openDayRef.current = openDay; });
 
     function handleServiceDateChange(next: string) {
-        if (!isCurrentForm(form)) return;
+        if (!canEditLocalForm(form)) return;
         setServiceDateError(null);
         setField("_date", next);
         setDateSheetOpen(false);
@@ -1257,7 +1276,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
 
     function updateDraft(change: (current: SessionEdit["draft"]) => SessionEdit["draft"]) {
         const current = activeEdit.current;
-        if (!current || !isCurrentForm(form)) return;
+        if (!current || !canEditLocalForm(form)) return;
         const writing = pendingSessionWrite.current?.edit.form;
         const next = {
             ...current,
@@ -1282,7 +1301,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     }
 
     function navigateDayPage(nextPage: number) {
-        if (isCurrentForm(form)) navigateTo("day", { mode: "push", day: form.day, pageIdx: nextPage });
+        const current = activeEdit.current;
+        if (!current || !canEditLocalForm(form)) return;
+        replaceEdit({ ...current });
+        navigateTo("day", { mode: "push", day: form.day, pageIdx: nextPage });
     }
 
     const isRecordFinalized = isRecordFinalizedStatus(ctx?.recordStatus);
@@ -1326,7 +1348,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             onDeliveryTypeChange={(value) => setHeader((current) => ({ ...current, deliveryType: value }))}
             onSaveHeader={saveHeader}
             onOpenDay={openDay}
-            onOpenDateSheet={() => { if (isCurrentForm(form)) setDateSheetOpen(true); }}
+            onOpenDateSheet={() => { if (canEditLocalForm(form)) setDateSheetOpen(true); }}
             onDeleteSession={() => { if (isCurrentForm(form)) setDeleteConfirmation(form); }}
             serviceDateError={serviceDateError}
             onServiceDateChange={handleServiceDateChange}
@@ -1334,7 +1356,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             onToggleMulti={toggleMulti}
             onSignatureChange={(signature) => {
                 const current = activeEdit.current;
-                if (!current || !isCurrentForm(form)) return;
+                if (!current || !canEditLocalForm(form)) return;
                 replaceEdit({ ...current });
                 setMomSignature(signature);
             }}
