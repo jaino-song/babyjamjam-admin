@@ -196,6 +196,12 @@ describeE2E("missing-session admin API and PostgreSQL writes", () => {
     const readDays = (f: Fixture) => prisma.service_record_day.findMany({
         where: f.caseScope, orderBy: { caseSessionIndex: "asc" },
     });
+    const lockedEdit = (day: Awaited<ReturnType<typeof readDays>>[number], notes: string): UpsertSessionDto => ({
+        serviceDate: day.serviceDate.toISOString().slice(0, 10),
+        momApproval: "approved",
+        paymentConfirmed: day.paymentConfirmed,
+        notes,
+    });
     const readRecord = (f: Fixture) => prisma.service_record_case.findUniqueOrThrow({ where: { id: f.record.id } });
     const readAudit = (f: Fixture) => prisma.admin_audit_event.findMany({
         where: successfulMissingSessionAuditScope(f.branch.id, f.record.id),
@@ -392,14 +398,19 @@ describeE2E("missing-session admin API and PostgreSQL writes", () => {
         const ctx = await caregiver(f);
         const fingerprint = await preview(f);
         const before = await readDays(f);
-        await entry.upsertSession(ctx, 7, { serviceDate: dates[6]!, notes: "Caregiver saved first" }, true);
+        const original = before[6]!;
+        const edit = lockedEdit(original, "Caregiver saved first");
+        await entry.upsertSession(ctx, 7, edit, true);
         const afterEdit = await readDays(f);
-        expect(afterEdit[6]).toMatchObject({
-            id: before[6]!.id, clientSignature: before[6]!.clientSignature, submittedAt: before[6]!.submittedAt,
-            serviceDate: before[6]!.serviceDate, notes: "Caregiver saved first",
-        });
+        expect(afterEdit).toEqual([
+            ...before.slice(0, 6),
+            { ...original, notes: edit.notes, updatedAt: expect.any(Date) },
+            ...before.slice(7),
+        ]);
         expect((await readRecord(f)).version).toBe(originalVersion);
-        await post(f, body(true, fingerprint)).expect(409);
+        expect(await preview(f)).not.toBe(fingerprint);
+        const staleConfirm = await post(f, body(true, fingerprint)).expect(409);
+        expect(staleConfirm.body).toMatchObject({ code: "REQUEST_CONFLICT" });
         expect(await readDays(f)).toEqual(afterEdit);
         expect(await readAudit(f)).toEqual([]);
     });
@@ -407,12 +418,13 @@ describeE2E("missing-session admin API and PostgreSQL writes", () => {
     it("rejects a stale caregiver save and delete when insertion wins first", async () => {
         const f = await fixture();
         const ctx = await caregiver(f);
+        const original = (await readDays(f))[6]!;
+        const edit = lockedEdit(original, "Stale edit");
         const fingerprint = await preview(f);
         await post(f, body(true, fingerprint)).expect(200);
         const after = await readDays(f);
         const record = await readRecord(f);
-        await expect(entry.upsertSession(ctx, 7, { serviceDate: dates[6]!, notes: "Stale edit" }, true))
-            .rejects.toMatchObject({ status: 409 });
+        await expect(entry.upsertSession(ctx, 7, edit, true)).rejects.toMatchObject({ status: 409 });
         await expect(entry.deleteSession(ctx, 7)).rejects.toMatchObject({ status: 409 });
         expect(await readDays(f)).toEqual(after);
         expect(await readRecord(f)).toEqual(record);
