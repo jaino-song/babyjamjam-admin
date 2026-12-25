@@ -110,43 +110,44 @@ function coveringAssignments(assignments: MissingSessionAssignment[], date: stri
     return assignments.filter(({ startDate, endDate }) => startDate <= date && date <= endDate);
 }
 
+type SessionKeys = Pick<MissingSessionDay, "caseSessionIndex" | "scheduleId" | "sessionIndex">;
+
 /** Model the two immediate PostgreSQL unique constraints in actual statement order. */
 function keysAllowInsertion(
     days: MissingSessionDay[],
     updates: SessionUpdate[],
     scheduleId: number,
     index: number,
-    nextOpenIndex: number,
-    nextOwner: MissingSessionAssignment | undefined,
+    lastEditableIndex: number,
 ): boolean {
-    const caseKeys = new Set(days.map((day) => day.caseSessionIndex));
+    const caseKeys = new Map<number | null, boolean>();
     const scheduleKey = (schedule: number, session: number) => `${schedule}/${session}`;
-    const occupiedSchedules = days.flatMap((day) => day.scheduleId === null
-        ? [] : [scheduleKey(day.scheduleId, day.sessionIndex)]);
-    const scheduleKeys = new Set(occupiedSchedules);
-    if (scheduleKeys.size !== occupiedSchedules.length) return false;
-    const reserve = (caseIndex: number, schedule: number | null, scheduleIndex: number): boolean => {
-        const key = schedule === null ? null : scheduleKey(schedule, scheduleIndex);
-        if (caseKeys.has(caseIndex) || (key !== null && scheduleKeys.has(key))) return false;
-        caseKeys.add(caseIndex);
-        if (key !== null) scheduleKeys.add(key);
+    const scheduleKeys = new Map<string, SessionKeys>();
+    const reserve = (row: SessionKeys, locked: boolean): boolean => {
+        const { caseSessionIndex, scheduleId, sessionIndex } = row;
+        const key = scheduleId === null ? null : scheduleKey(scheduleId, sessionIndex);
+        if (caseKeys.has(caseSessionIndex) || (key !== null && scheduleKeys.has(key))) return false;
+        caseKeys.set(caseSessionIndex, locked);
+        if (key !== null) scheduleKeys.set(key, row);
         return true;
     };
-    for (const update of updates) {
-        const { day } = update;
+    for (const day of days) {
+        if (!reserve(day, day.locked)) return false;
+    }
+    for (const { day, caseSessionIndex, sessionIndex } of updates) {
         caseKeys.delete(day.caseSessionIndex);
         if (day.scheduleId !== null) scheduleKeys.delete(scheduleKey(day.scheduleId, day.sessionIndex));
-        if (!reserve(update.caseSessionIndex, day.scheduleId, update.sessionIndex)) return false;
+        if (!reserve({ caseSessionIndex, scheduleId: day.scheduleId, sessionIndex }, day.locked)) return false;
     }
-    if (!reserve(index, scheduleId, index)) return false;
-    if (!nextOwner) return true;
+    if (!reserve({ caseSessionIndex: index, scheduleId, sessionIndex: index }, false)) return false;
 
-    // A caregiver creates the next row with aligned indices. If a draft
-    // already exists at that index, its own key is released by its upsert.
-    const nextDraft = updates.find((update) => update.caseSessionIndex === nextOpenIndex);
-    const nextKey = scheduleKey(nextOwner.scheduleId, nextOpenIndex);
-    return !scheduleKeys.has(nextKey) || Boolean(nextDraft
-        && nextDraft.day.scheduleId === nextOwner.scheduleId && nextDraft.sessionIndex === nextOpenIndex);
+    // Drafts and gaps through the next open session write aligned keys on the
+    // active schedule. Each upsert can reuse the key owned by its own row.
+    for (const row of scheduleKeys.values()) {
+        if (row.scheduleId === scheduleId && row.sessionIndex <= lastEditableIndex
+            && row.caseSessionIndex !== row.sessionIndex && !caseKeys.get(row.sessionIndex)) return false;
+    }
+    return true;
 }
 
 function insertIntoPlannedVector(
@@ -218,7 +219,6 @@ function planForDate(
     const lastSubmitted = updates.find(({ day }) => day.locked);
     if (!lastSubmitted) return null;
     const nextOpenIndex = lastSubmitted.caseSessionIndex + 1;
-    let nextOwner: MissingSessionAssignment | undefined;
     if (nextOpenIndex <= source.totalSessions) {
         const existing = updates.find(({ caseSessionIndex }) => caseSessionIndex === nextOpenIndex);
         const lastDate = missingSessionDate(lastSubmitted.day.serviceDate);
@@ -228,11 +228,11 @@ function planForDate(
             : planned?.[nextOpenIndex - 1]?.serviceDate
                 ?? calendar.nextBusinessDay(current.startDate > lastDate ? offsetDate(current.startDate, -1) : lastDate);
         const nextOwners = coveringAssignments(source.activeAssignments, nextDate);
-        nextOwner = nextOwners[0];
         if (nextDate > source.endDate || nextOwners.length !== 1
-            || nextOwner?.scheduleId !== source.activeScheduleId) return null;
+            || nextOwners[0]?.scheduleId !== source.activeScheduleId) return null;
     }
-    if (!keysAllowInsertion(source.days, updates, assignment.scheduleId, index, nextOpenIndex, nextOwner)) return null;
+    const lastEditableIndex = Math.min(nextOpenIndex, source.totalSessions);
+    if (!keysAllowInsertion(source.days, updates, assignment.scheduleId, index, lastEditableIndex)) return null;
     return {
         serviceDate: date,
         sessionIndex: index,

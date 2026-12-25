@@ -68,6 +68,30 @@ describe("missing-session planning", () => {
         expect(plan?.updates.at(-1)).toMatchObject({ caseSessionIndex: 8, sessionIndex: 21 });
     });
 
+    it("rejects an insertion that would block a moved draft's aligned caregiver save", () => {
+        const input = source();
+        input.days[5]!.sessionIndex = 8;
+        Object.assign(input.days[6]!, { sessionIndex: 20, locked: false, submittedAt: null });
+        input.days[7]!.sessionIndex = 30;
+        expect(getPlans(input).map(({ serviceDate }) => serviceDate)).not.toContain("2026-12-15");
+    });
+
+    it.each(["draft", "empty"])("rejects a moved key that blocks an unchanged %s slot", (slot) => {
+        const input = source();
+        input.days[4]!.sessionIndex = 30;
+        Object.assign(input.days[5]!, { sessionIndex: 20, locked: false, submittedAt: null });
+        input.days[6]!.sessionIndex = 5;
+        if (slot === "empty") input.days.splice(5, 1);
+        expect(getPlans(input).map(({ serviceDate }) => serviceDate)).not.toContain("2026-12-15");
+    });
+
+    it.each([7, 20])("allows a moved draft whose aligned write is safe with legacy key %i", (sessionIndex) => {
+        const input = source();
+        Object.assign(input.days[6]!, { sessionIndex, locked: false, submittedAt: null });
+        const plan = getPlans(input).find(({ serviceDate }) => serviceDate === "2026-12-15");
+        expect(plan?.updates.at(-1)).toMatchObject({ caseSessionIndex: 8, sessionIndex: sessionIndex + 1 });
+    });
+
     it("rejects a final insert collision with an unchanged prefix key", () => {
         const input = source();
         input.days[5]!.sessionIndex = 7;

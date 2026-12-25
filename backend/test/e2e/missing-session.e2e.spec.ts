@@ -334,6 +334,36 @@ describeE2E("missing-session admin API and PostgreSQL writes", () => {
         expect(await readAudit(f)).toEqual([]);
     });
 
+    it("blocks an insertion that would make an existing caregiver draft unsavable", async () => {
+        const f = await fixture();
+        const ctx = await caregiver(f);
+        const fingerprint = await preview(f);
+        const original = await readDays(f);
+        await prisma.$transaction(async (tx) => {
+            await tx.service_record_day.update({ where: { id: original[7]!.id }, data: { sessionIndex: 30 } });
+            await tx.service_record_day.update({ where: { id: original[5]!.id }, data: { sessionIndex: 8 } });
+            await tx.service_record_day.update({ where: { id: original[6]!.id }, data: {
+                sessionIndex: 20, locked: false, submittedAt: null, momApproval: null,
+                clientSignature: null, clientSignedAt: null,
+            } });
+        });
+        const before = await readDays(f);
+        const record = await readRecord(f);
+        const response = await options(f).expect(200);
+        expect(response.body.eligibleDates).not.toContain(targetDate);
+        await post(f, body(false)).expect(409);
+        await post(f, body(true, fingerprint)).expect(409);
+        expect(await readDays(f)).toEqual(before);
+        expect(await readRecord(f)).toEqual(record);
+        expect(await readAudit(f)).toEqual([]);
+
+        const notes = "Still editable on the original caregiver link";
+        await entry.upsertSession(ctx, 7, { serviceDate: dates[6]!, notes }, false);
+        expect((await readDays(f))[6]).toMatchObject({
+            id: before[6]!.id, caseSessionIndex: 7, sessionIndex: 7, locked: false, notes,
+        });
+    });
+
     it("rejects transient collisions for legacy schedule keys 10, 9, 8 at case indices 7, 8, 9", async () => {
         const f = await fixture();
         const fingerprint = await preview(f);
