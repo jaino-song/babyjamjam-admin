@@ -94,6 +94,7 @@ const submittedOverview = () => json(SUBMITTED_CONTEXT);
 const SECOND_DAY = /(?:^|\s)2\s*제출완료$/;
 const SECOND_SESSION = {
     ...SUBMITTED_CONTEXT.sessions[0], sessionIndex: 2, serviceDate: "2026-12-02", paymentConfirmed: true,
+    id: "record-two", serviceRecordCaseId: "case-one",
 };
 const INSERTED_DRAFT = {
     ...SUBMITTED_CONTEXT.sessions[0], locked: false, clientSignature: null,
@@ -1054,6 +1055,37 @@ describe("service-record page load failures", () => {
             await goBackTo(step);
         }
         expect(screen.getByRole("button", { name: operation === "submit" ? SUBMITTED_DAY : OPEN_DAY })).toBeInTheDocument();
+    });
+
+    it.each([false, true])("restores a signed edit on Forward after Back to overview (reload settled: %s)", async (settleBeforeForward) => {
+        const deletion = deferResponse();
+        const read = deferResponse();
+        const initial = { ...TWO_DAY_CONTEXT, totalSessions: 3, insertionMarker: "1", sessions: [...SUBMITTED_CONTEXT.sessions, SECOND_SESSION] };
+        const refreshed = { ...initial, sessions: [SECOND_SESSION] };
+        const { user } = await confirmDelete(() => deletion.promise, initial, () => read.promise);
+        await goBackTo("?step=overview");
+        await user.click(screen.getByRole("button", { name: SECOND_DAY }));
+        await user.click(screen.getByRole("button", { name: "서비스 기록 수정" }));
+        const editPage = window.location.search;
+        await act(async () => { deletion.resolve(json({ ok: true })); });
+        expect(requestCount("/context")).toBe(2);
+        const notes = "삭제 후 새로고침 중 작성한 두 번째 회차 메모";
+        fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notes } });
+        await goBackTo("?step=day&day=2&page=3");
+        await goBackTo("?step=overview");
+        if (settleBeforeForward) await act(async () => { read.resolve(json(refreshed)); });
+
+        window.history.forward();
+        await advance(10);
+        expect(screen.getByText(notes)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "확인" })).toHaveProperty("disabled", !settleBeforeForward);
+        window.history.forward();
+        await advance(10);
+        expect(window.location.search).toBe(editPage);
+        expect(screen.getByRole("textbox", { name: /특이사항/ })).toHaveValue(notes);
+        if (!settleBeforeForward) await act(async () => { read.resolve(json(refreshed)); });
+        expect(screen.getByRole("textbox", { name: /특이사항/ })).toHaveValue(notes);
+        expect(requestCount("/sessions/2/submit")).toBe(0);
     });
 
     it.each([true, false])("recovers same-session notes added during the submit reload (edited before response: %s)", async (editBeforeResponse) => {

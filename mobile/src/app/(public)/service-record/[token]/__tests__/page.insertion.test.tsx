@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 
 import type { MobileServiceRecordWizardProps } from "@/components/app/service-record/ServiceRecordWizard";
 import { OverviewStep } from "@/components/app/service-record/screen/OverviewStep";
@@ -55,10 +55,19 @@ const SUBMITTED_DATES = [
     "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14",
     "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23",
 ];
-const INSERTED_DAY = { sessionIndex: 7, serviceDate: "2026-12-15", locked: false, clientSignature: null };
+const INSERTED_DAY = {
+    id: "inserted-record",
+    serviceRecordCaseId: "case-one",
+    sessionIndex: 7,
+    serviceDate: "2026-12-15",
+    locked: false,
+    clientSignature: null,
+};
 
 function serviceContext(marker: string | null) {
     const submitted = SUBMITTED_DATES.map((serviceDate, index) => ({
+        id: `record-${index + 1}`,
+        serviceRecordCaseId: "case-one",
         sessionIndex: index + 1 + (marker !== null && index >= 6 ? 1 : 0),
         serviceDate,
         locked: true,
@@ -97,7 +106,11 @@ function installFetch(initialMarker: string | null) {
         if (url.endsWith("/verify")) return json({ ok: true });
         return mutate(url, init);
     });
-    return { mutate, setMarker: (marker: string) => { context = serviceContext(marker); } };
+    return {
+        mutate,
+        setMarker: (marker: string) => { context = serviceContext(marker); },
+        setContext: (next: ReturnType<typeof serviceContext>) => { context = next; },
+    };
 }
 
 async function openPage() {
@@ -204,6 +217,83 @@ it("keeps the previous draft isolated when verification returns a new insertion 
     fireEvent.click(dayCard(7, "입력 가능"));
     expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue("");
     expect(window.sessionStorage.getItem(draftKey("1"))).toContain("before verification");
+});
+
+it("recovers a signed edit only after confirmation on its moved record after focus and remount", async () => {
+    const { setContext, mutate } = installFetch(null);
+    const view = await openPage();
+    fireEvent.click(dayCard(7, "제출완료"));
+    const originalHistory = window.history.state;
+    const originalUrl = window.location.href;
+    const notes = "서명된 일곱 번째 기록에 쓴 메모";
+    fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: notes } });
+    fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+    const queuedSubmit = (mockWizardProps.slots?.submitModal as ReactElement<{ onApprove: () => Promise<void> }>).props.onApprove;
+
+    const refreshed = serviceContext("1");
+    refreshed.sessions = refreshed.sessions.map((session) => session.sessionIndex === 8
+        ? { ...session, paymentConfirmed: true } : session);
+    setContext(refreshed);
+    await act(async () => { fireEvent.focus(window); });
+    expect(screen.getByTestId("screen")).toHaveTextContent("overview");
+    expect(JSON.parse(window.sessionStorage.getItem("daily-service-record-signed-draft:test-token:case-one:record-7") ?? "null"))
+        .toMatchObject({ marker: null, draft: { notes } });
+    fireEvent.click(screen.getByRole("button", { name: "확인" }));
+    window.history.pushState(originalHistory, "", originalUrl);
+    fireEvent.popState(window, { state: originalHistory });
+    expect(screen.getByTestId("screen")).toHaveTextContent("overview");
+    fireEvent.click(dayCard(7, "입력 가능"));
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue("");
+    expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
+    await act(async () => { await queuedSubmit(); });
+    expect(mutate).not.toHaveBeenCalled();
+    view.unmount();
+
+    await openPage();
+    fireEvent.click(dayCard(8, "제출완료"));
+    expect(screen.getByTestId("date")).toHaveTextContent("2026-12-16");
+    let recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
+    fireEvent.click(within(recovery).getByRole("button", { name: "취소" }));
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue("");
+
+    window.history.pushState(null, "", `${PATH}?step=overview`);
+    fireEvent.popState(window);
+    fireEvent.click(dayCard(8, "제출완료"));
+    recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
+    fireEvent.click(within(recovery).getByRole("button", { name: "이어서 작성" }));
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue(notes);
+    expect(mockWizardProps.clientSignature).toBeNull();
+    expect(mutate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "확인" })); });
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(mutate).toHaveBeenCalledWith(expect.stringContaining("/sessions/8/submit"), expect.objectContaining({
+        headers: expect.objectContaining({ "x-service-record-insertion": "1" }),
+    }));
+    const body = JSON.parse(String(mutate.mock.calls[0]?.[1]?.body));
+    expect(body).toMatchObject({ notes, serviceDate: "2026-12-16", paymentConfirmed: true });
+    expect(body).not.toHaveProperty("clientSignature");
+    fireEvent.click(dayCard(8, "제출완료"));
+    expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
+});
+
+it.each(["case", "record"])("keeps signed drafts isolated when the %s identity differs", async (identity) => {
+    const { setContext } = installFetch(null);
+    const view = await openPage();
+    fireEvent.click(dayCard(7, "제출완료"));
+    fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: "private signed draft" } });
+
+    const refreshed = serviceContext("1");
+    refreshed.sessions = refreshed.sessions.map((session) => session.sessionIndex === 8 ? {
+        ...session,
+        ...(identity === "case" ? { serviceRecordCaseId: "another-case" } : { id: "another-record" }),
+    } : session);
+    setContext(refreshed);
+    view.unmount();
+    await openPage();
+    fireEvent.click(dayCard(8, "제출완료"));
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue("");
+    expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
 });
 
 it.each([["submit", "확인"], ["delete", "삭제"]])(
