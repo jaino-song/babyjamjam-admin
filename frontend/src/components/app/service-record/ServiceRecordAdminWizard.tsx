@@ -64,6 +64,7 @@ import { formatMissingSessionDate } from "./MissingSessionChanges";
 import { describeScheduleBlockingReasons, GENERIC_BLOCKING_REASON } from "./service-record-blocking-reasons";
 import { computePendingHeaderChanges, computePendingSessionChanges } from "./pending-session-changes";
 import { AdminServiceRecordScreen } from "./screen/AdminServiceRecordScreen";
+import { getOverviewActionComponents } from "./screen/OverviewStep";
 import { moveServiceRecordSessionDate } from "@babyjamjam/shared/utils/service-record-schedule";
 
 import type {
@@ -95,6 +96,7 @@ export type AdminServiceRecordEditorOverview = Omit<ServiceRecordOverview, "reco
 };
 
 const ADMIN_WIZARD_COMPONENT = "desktop_service-record-admin_wizard";
+const EDIT_ACTIONS_COMPONENT = `${getOverviewActionComponents(ADMIN_WIZARD_COMPONENT).actions}_edit-actions`;
 const CLOSED_INSERTION_CASE_STATUSES = new Set([
     "FINALIZING", "DOCUMENTS_CREATED", "COMPLETED", "FINALIZATION_FAILED", "TERMINATED_REVIEW_REQUIRED",
 ]);
@@ -732,7 +734,9 @@ export function ServiceRecordAdminWizard({
     const insertionCase = overview.record;
     const showInsertion = Boolean(insertionCase && !insertionCase.finalizedAt && !selectedCase?.retired
         && !CLOSED_INSERTION_CASE_STATUSES.has(insertionCase.status));
-    const canOpenInsertion = showInsertion && !locked && !hasPending && !refreshModalOpen && Boolean(sourceIdentity);
+    const canOpenInsertion = showInsertion && !insertionCase?.completedAt
+        && insertionCase?.status !== "MIGRATION_REVIEW_REQUIRED"
+        && !locked && !hasPending && !refreshModalOpen && Boolean(sourceIdentity);
     const dateEditingDisabled = locked || !writtenSessionIndexes.has(day) || !calendarReady
         || baseView.scheduleProjectionBlockingReasons.length > 0;
     const resetLocal = () => {
@@ -1346,14 +1350,14 @@ export function ServiceRecordAdminWizard({
                             </>
                         ) : null,
                         adminConfirmAction: !hasPending ? (
-                            <div data-component={`${ADMIN_WIZARD_COMPONENT}_body_overview_edit-actions`} data-slot="edit-actions" className="contents">
+                            <div data-component={EDIT_ACTIONS_COMPONENT} data-slot="edit-actions" className="contents">
                                 <Button data-component={`${ADMIN_WIZARD_COMPONENT}_body_overview_header-edit`} data-slot="header-edit" type="button" variant="positive-outline" disabled={busy || selectedCase?.retired}
                                     className={`min-w-0 flex-1 border-[hsl(214,100%,34%)]! ${showInsertion ? "max-sm:whitespace-normal max-sm:px-1.5 max-sm:text-xs!" : ""}`}
                                     onClick={() => { setHeaderDraft(headerToInput(displayContext.header)); setScreen("service"); }}>
                                     기본정보 수정
                                 </Button>
                                 {showInsertion ? (
-                                    <Button ref={insertionTrigger} data-component={`${ADMIN_WIZARD_COMPONENT}_body_overview_edit-actions_insert`}
+                                    <Button ref={insertionTrigger} data-component={`${EDIT_ACTIONS_COMPONENT}_insert`}
                                         data-slot="missing-session-insert" type="button" variant="positive" disabled={!canOpenInsertion || insertionOpen}
                                         className="min-w-0 flex-1 max-sm:whitespace-normal max-sm:px-1.5 max-sm:text-xs!"
                                         onClick={() => { if (canOpenInsertion) setInsertionOpen(true); }}>
