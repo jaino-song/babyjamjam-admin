@@ -33,6 +33,17 @@ function getPlans(input = source()) {
     return eligibleMissingSessionPlans(input, calendar, "2026-12-24");
 }
 
+function appendLaterDrafts(input: MissingSessionSource, firstKey = 13) {
+    for (const [offset, serviceDate] of ["2026-12-24", "2026-12-26"].entries()) {
+        const caseSessionIndex = 13 + offset;
+        input.days.push({
+            ...input.days[0]!, id: `row-${caseSessionIndex}`, caseSessionIndex,
+            sessionIndex: offset === 0 ? firstKey : 30, serviceDate: new Date(serviceDate),
+            locked: false, submittedAt: null,
+        });
+    }
+}
+
 describe("missing-session planning", () => {
     it("produces six descending row updates and displays the six moves in ascending order", () => {
         const plan = getPlans().find(({ serviceDate }) => serviceDate === "2026-12-15")!;
@@ -61,11 +72,59 @@ describe("missing-session planning", () => {
         expect(planned).toHaveLength(40);
     });
 
-    it("supports nonaligned indices when the moves and the next open slot remain collision-free", () => {
+    it("supports nonaligned indices outside the contracted slots after moving", () => {
         const input = source();
-        input.days[6]!.sessionIndex = 20;
+        input.days[6]!.sessionIndex = 40;
         const plan = getPlans(input).find(({ serviceDate }) => serviceDate === "2026-12-15");
-        expect(plan?.updates.at(-1)).toMatchObject({ caseSessionIndex: 8, sessionIndex: 21 });
+        expect(plan?.updates.at(-1)).toMatchObject({ caseSessionIndex: 8, sessionIndex: 41 });
+    });
+
+    it("rejects an insertion that would block a moved draft's aligned caregiver save", () => {
+        const input = source();
+        input.days[5]!.sessionIndex = 8;
+        Object.assign(input.days[6]!, { sessionIndex: 20, locked: false, submittedAt: null });
+        input.days[7]!.sessionIndex = 30;
+        expect(getPlans(input).map(({ serviceDate }) => serviceDate)).not.toContain("2026-12-15");
+    });
+
+    it.each(["draft", "empty"])("rejects a moved key that blocks an unchanged %s slot", (slot) => {
+        const input = source();
+        input.days[4]!.sessionIndex = 30;
+        Object.assign(input.days[5]!, { sessionIndex: 20, locked: false, submittedAt: null });
+        input.days[6]!.sessionIndex = 5;
+        if (slot === "empty") input.days.splice(5, 1);
+        expect(getPlans(input).map(({ serviceDate }) => serviceDate)).not.toContain("2026-12-15");
+    });
+
+    it.each([7, 40])("allows a moved draft whose aligned write is safe with legacy key %i", (sessionIndex) => {
+        const input = source();
+        Object.assign(input.days[6]!, { sessionIndex, locked: false, submittedAt: null });
+        const plan = getPlans(input).find(({ serviceDate }) => serviceDate === "2026-12-15");
+        expect(plan?.updates.at(-1)).toMatchObject({ caseSessionIndex: 8, sessionIndex: sessionIndex + 1 });
+    });
+
+    it.each([15, 40])("rejects a locked prefix key that blocks future slot %i", (sessionIndex) => {
+        const input = source();
+        input.days[5]!.sessionIndex = sessionIndex;
+        appendLaterDrafts(input);
+        expect(getPlans(input).map(({ serviceDate }) => serviceDate)).not.toContain("2026-12-15");
+    });
+
+    it("rejects a future key held by a draft the caregiver can skip", () => {
+        const input = source();
+        Object.assign(input.days[6]!, { sessionIndex: 14, locked: false, submittedAt: null });
+        appendLaterDrafts(input, 20);
+        expect(getPlans(input).map(({ serviceDate }) => serviceDate)).not.toContain("2026-12-15");
+    });
+
+    it("allows later drafts that free their legacy keys as they are submitted in order", () => {
+        const input = source();
+        appendLaterDrafts(input, 14);
+        const plan = getPlans(input).find(({ serviceDate }) => serviceDate === "2026-12-15");
+        expect(plan?.updates.slice(0, 2)).toMatchObject([
+            { caseSessionIndex: 15, sessionIndex: 31 },
+            { caseSessionIndex: 14, sessionIndex: 15 },
+        ]);
     });
 
     it("rejects a final insert collision with an unchanged prefix key", () => {
