@@ -20,6 +20,7 @@ import { ServiceRecordEntryService } from "application/services/service-record-e
 import { ServiceRecordTokenService } from "application/services/service-record-token.service";
 import { ServiceRecordLinkGroupService } from "application/services/service-record-link-group.service";
 import { ServiceRecordLinkService } from "application/services/service-record-link.service";
+import { ServiceRecordReminderRuleService } from "application/services/service-record-reminder-rule.service";
 import { ServiceRecordGuard } from "infrastructure/auth/service-record.guard";
 import { ServiceRecordEditAgentCapabilitiesProvider } from "application/usecases/service-record/service-record-edit-agent-capabilities.provider";
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
@@ -55,6 +56,7 @@ import { HolidayModule } from "./holiday.module";
         ServiceRecordTokenService,
         ServiceRecordLinkService,
         ServiceRecordLinkGroupService,
+        ServiceRecordReminderRuleService,
         ServiceRecordLifecycleService,
         ServiceRecordFinalizationSchedulerService,
         ServiceRecordLinkReconciliationService,
@@ -85,6 +87,7 @@ import { HolidayModule } from "./holiday.module";
         AdminAuditEventWriter,
         ServiceRecordTokenService,
         ServiceRecordLinkService,
+        ServiceRecordReminderRuleService,
         ServiceRecordLifecycleService,
         MessageAutomationIntentService,
         SERVICE_RECORD_EDIT_REPOSITORY,
