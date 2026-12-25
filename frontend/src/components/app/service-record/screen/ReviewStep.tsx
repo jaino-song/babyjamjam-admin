@@ -136,6 +136,7 @@ export function ReviewStep({
         adminEdited: Boolean(adminEditedSessionIndexes?.has(day)),
         done: Boolean(lockedDays?.has(day)),
         adminEditing: !readOnly,
+        unsubmitted: Boolean(currentSession?.serviceDate && !signatureValue && !currentSession.clientSignedAt),
     });
     const displayDate = (date: string) => date
         ? `${formatShortDate(date)}(${"일월화수목금토"[new Date(`${date.slice(0, 10)}T00:00:00Z`).getUTCDay()]})`

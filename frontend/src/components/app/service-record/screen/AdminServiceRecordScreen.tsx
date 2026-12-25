@@ -1,5 +1,7 @@
 "use client";
 
+import type { ReactNode } from "react";
+
 import {
     DAY_PAGES,
     getWizardProgress,
@@ -22,6 +24,7 @@ export type AdminServiceRecordScreenProps = ServiceRecordWizardProps & {
     babyLabel?: string | null;
     adminEditedSessionIndexes?: ReadonlySet<number>;
     baseSessionDraft?: Record<string, unknown>;
+    overviewNotice?: ReactNode;
 };
 
 /** `ReviewStep` requires an action; the admin wizard always passes one, so the shared wizard's fallback button (SRW:1024) is not built. */
@@ -55,6 +58,7 @@ export function AdminServiceRecordScreen({
     changedSessionIndexes,
     adminEditedSessionIndexes,
     baseSessionDraft,
+    overviewNotice,
     clientSignature,
     busy,
     lockedDays,
@@ -161,6 +165,7 @@ export function AdminServiceRecordScreen({
                     lockedDays={lockedDays}
                     onOpenDay={onOpenDay}
                     serviceDateDisplay={slots?.serviceDateDisplay}
+                    overviewNotice={overviewNotice}
                     overviewSupplemental={slots?.overviewSupplemental}
                     adminConfirmAction={slots?.adminConfirmAction}
                     adminCommitActions={slots?.adminCommitActions}

@@ -1,5 +1,7 @@
 "use client";
 
+import type { ReactNode } from "react";
+
 import {
     formatShortDate,
     resolvePlannedDates,
@@ -31,6 +33,7 @@ export type OverviewStepProps = Pick<
     | "onOpenDay"
 > & {
     adminEditedSessionIndexes?: ReadonlySet<number>;
+    overviewNotice?: ReactNode;
     /** The step only renders with a loaded context (SRW:813). */
     context: NonNullable<ServiceRecordWizardProps["context"]>;
     serviceDateDisplay?: ServiceRecordWizardSlots["serviceDateDisplay"];
@@ -60,6 +63,7 @@ export function OverviewStep({
     lockedDays,
     onOpenDay,
     serviceDateDisplay,
+    overviewNotice,
     overviewSupplemental,
     adminConfirmAction,
     adminCommitActions,
@@ -87,6 +91,7 @@ export function OverviewStep({
                 >
                     {readOnly ? OVERVIEW_HELP_READONLY_COPY : OVERVIEW_HELP_COPY}
                 </p>
+                {overviewNotice}
                 <DayCardGrid data-component={child("body_day-grid")}>
                     {Array.from({ length: context.totalSessions }, (_, index) => index + 1).map((sessionIndex) => {
                         const session = context.sessions.find((row) => row.sessionIndex === sessionIndex);
@@ -95,7 +100,8 @@ export function OverviewStep({
                         const serviceDate = displayDateForSession(sessionIndex, session);
                         const adminEdited = Boolean(adminEditedSessionIndexes?.has(sessionIndex));
                         const state: DayCardState = changed ? "changed" : adminEdited || done ? "done" : "readonly";
-                        const status = getAdminSessionStatus({ pending: changed, adminEdited, done, adminEditing });
+                        const unsubmitted = Boolean(session?.serviceDate && !session.clientSignature && !session.clientSignedAt);
+                        const status = getAdminSessionStatus({ pending: changed, adminEdited, done, adminEditing, unsubmitted });
                         return (
                             <DayCard
                                 key={sessionIndex}

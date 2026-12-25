@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { CalendarPlus } from "lucide-react";
 
 import {
     DAY_PAGES,
@@ -43,6 +44,7 @@ import {
     type ServiceRecordEditPreviewBlockingReason,
     type ServiceRecordPlannedSession,
 } from "@/features/service-records/types";
+import { missingSessionApi, type MissingSessionPreview } from "@/features/service-records/api/missing-session.api";
 import { subscribeServiceRecordCaseChanges } from "@/features/service-records/case-events";
 import { normalizeHeaderChanges, normalizeSessionChanges } from "@/features/service-records/utils/admin-edit-normalization";
 import { useUnsavedChangesGuard } from "@/features/service-records/hooks/use-unsaved-changes-guard";
@@ -57,6 +59,8 @@ import { AdminServiceDateSheet } from "@/components/app/ui/service-record";
 import { activeCaseBabyLabel, caseSummaryWithSavedHeader, serviceRecordCaseLabel, serviceRecordEditorApiPath, serviceRecordEditorPath } from "@/features/service-records/utils/case-selection";
 import { ServiceRecordCasePicker } from "./ServiceRecordCasePicker";
 import { RevisionHistoryView } from "./RevisionHistoryView";
+import { MissingSessionDialog } from "./MissingSessionDialog";
+import { formatMissingSessionDate } from "./MissingSessionChanges";
 import { describeScheduleBlockingReasons, GENERIC_BLOCKING_REASON } from "./service-record-blocking-reasons";
 import { computePendingHeaderChanges, computePendingSessionChanges } from "./pending-session-changes";
 import { AdminServiceRecordScreen } from "./screen/AdminServiceRecordScreen";
@@ -91,6 +95,9 @@ export type AdminServiceRecordEditorOverview = Omit<ServiceRecordOverview, "reco
 };
 
 const ADMIN_WIZARD_COMPONENT = "desktop_service-record-admin_wizard";
+const CLOSED_INSERTION_CASE_STATUSES = new Set([
+    "FINALIZING", "DOCUMENTS_CREATED", "COMPLETED", "FINALIZATION_FAILED", "TERMINATED_REVIEW_REQUIRED",
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -649,6 +656,10 @@ export function ServiceRecordAdminWizard({
     const [screen, setScreen] = useState<"overview" | "day" | "service">("overview");
     // Read-only 수정 이력 view; it replaces the screen, and the screen state stays on the overview behind it.
     const [historyOpen, setHistoryOpen] = useState(false);
+    const [insertionOpen, setInsertionOpen] = useState(false);
+    const [insertedSession, setInsertedSession] = useState<MissingSessionPreview | null>(null);
+    const insertionTrigger = useRef<HTMLButtonElement>(null);
+    const insertionReloadCaseId = useRef<string | undefined>(undefined);
     const [day, setDay] = useState(1);
     const [pageIdx, setPageIdx] = useState(DAY_PAGES.length - 1);
     const [draft, setDraft] = useState<Record<string, unknown>>({});
@@ -718,6 +729,10 @@ export function ServiceRecordAdminWizard({
     const recordLabel = ({ caseId, babyName }: ServiceRecordEditHouseholdRecordRef) =>
         caseLabels && Object.hasOwn(caseLabels, caseId) ? caseLabels[caseId] : babyName?.trim() || "다른 아기";
     const locked = busy || needsReload || Boolean(supplemental) || selectedCase?.retired === true;
+    const insertionCase = overview.record;
+    const showInsertion = Boolean(insertionCase && !insertionCase.finalizedAt && !selectedCase?.retired
+        && !CLOSED_INSERTION_CASE_STATUSES.has(insertionCase.status));
+    const canOpenInsertion = showInsertion && !locked && !hasPending && !refreshModalOpen && Boolean(sourceIdentity);
     const dateEditingDisabled = locked || !writtenSessionIndexes.has(day) || !calendarReady
         || baseView.scheduleProjectionBlockingReasons.length > 0;
     const resetLocal = () => {
@@ -739,15 +754,18 @@ export function ServiceRecordAdminWizard({
         setError(null);
         setScreen("day");
     };
-    const refresh = async () => {
-        const before = await adminServiceRecordEditApi.getDraft(clientId, ...(selectedCaseId === undefined ? [] : [selectedCaseId]));
-        const response = await fetch(serviceRecordEditorApiPath(clientId, selectedCaseId), { cache: "no-store" });
+    const refresh = async (targetCaseId = selectedCaseId, signal?: AbortSignal, minimumVersion = 0) => {
+        const caseArgument = targetCaseId === undefined ? [] : [targetCaseId];
+        const before = await adminServiceRecordEditApi.getDraft(clientId, ...caseArgument);
+        const response = await fetch(serviceRecordEditorApiPath(clientId, targetCaseId), { cache: "no-store", ...(signal ? { signal } : {}) });
         if (!response.ok) throw new Error("reload");
         const fresh = parseOverview(await response.json());
-        const expectedCaseId = selectedCaseId ?? (babyLabel ? caseId.current : null);
+        const expectedCaseId = targetCaseId ?? (babyLabel ? caseId.current : null);
         if (!fresh || (expectedCaseId && fresh.record?.id !== expectedCaseId)) throw new Error("reload");
-        const state = await adminServiceRecordEditApi.getDraft(clientId, ...(selectedCaseId === undefined ? [] : [selectedCaseId]));
-        if (!sameSource(before, state)) throw new Error("기록이 조회 중 변경되었습니다. 다시 불러와 주세요.");
+        const state = await adminServiceRecordEditApi.getDraft(clientId, ...caseArgument);
+        if (signal?.aborted) throw new Error("Editor refresh was canceled");
+        if (!sameSource(before, state) || state.sourceCaseVersion < minimumVersion) throw new Error("기록이 조회 중 변경되었습니다. 다시 불러와 주세요.");
+        insertionReloadCaseId.current = undefined;
         setOverview(fresh);
         setConfirmedOverlay(null);
         setPageConfirmedSessionIndexes(new Set());
@@ -767,7 +785,7 @@ export function ServiceRecordAdminWizard({
         if (saving.current) return;
         saving.current = true;
         setBusy(true);
-        try { await refresh(); }
+        try { await refresh(insertionReloadCaseId.current); }
         catch { setError("최신 기록을 불러오지 못했습니다. 다시 불러와 주세요."); }
         finally { saving.current = false; setBusy(false); }
     };
@@ -866,6 +884,8 @@ export function ServiceRecordAdminWizard({
         } finally { saving.current = false; setBusy(false); }
     };
     const showRefreshModal = () => {
+        if (insertionOpen) insertionReloadCaseId.current = insertionCase?.id;
+        setInsertionOpen(false);
         setPreviewOpen(false);
         setRefreshModalOpen(true);
     };
@@ -1056,6 +1076,54 @@ export function ServiceRecordAdminWizard({
         const unsubscribeCase = subscribeServiceRecordCaseChanges((event) => handleCaseEvent(event), () => { void catchUpOnOpen(); });
         return () => { unsubscribeRevision(); unsubscribeCase(); };
     }, []);
+    const insertionNeedsReload = (message: string) => {
+        insertionReloadCaseId.current = insertionCase?.id;
+        setInsertionOpen(false);
+        setNeedsReload(true);
+        setError(message);
+    };
+    const confirmInsertion = async (previewed: MissingSessionPreview, expectedVersion: number, signal: AbortSignal) => {
+        if (!canOpenInsertion || saving.current || previewed.caseId !== insertionCase?.id
+            || expectedVersion !== sourceIdentity?.sourceCaseVersion) {
+            insertionNeedsReload("기록이 변경되었어요. 최신 기록을 불러와 주세요.");
+            return;
+        }
+        saving.current = true;
+        confirmInFlight.current = true;
+        setBusy(true);
+        try {
+            const result = await missingSessionApi.submit(clientId, previewed.caseId, {
+                serviceDate: previewed.serviceDate, expectedVersion, confirm: true, fingerprint: previewed.fingerprint,
+            }, signal);
+            if (signal.aborted) return;
+            const confirmedMoves = new Map(result.moves.map((move) => [move.from, move]));
+            const sameMoves = confirmedMoves.size === previewed.moves.length && confirmedMoves.size === result.moves.length
+                && previewed.moves.every((move) => {
+                    const confirmed = confirmedMoves.get(move.from);
+                    return confirmed?.to === move.to && confirmed.serviceDate === move.serviceDate;
+                });
+            if (result.fingerprint !== previewed.fingerprint || result.sessionIndex !== previewed.sessionIndex || !sameMoves) {
+                throw new Error("Unexpected missing session confirmation");
+            }
+            setInsertedSession(result);
+            try {
+                await refresh(result.caseId, signal, expectedVersion + 1);
+                publishServiceRecordRevisionSync({ caseId: result.caseId, caseVersion: knownVersion.current });
+                setInsertionOpen(false);
+            } catch {
+                if (!signal.aborted) insertionNeedsReload("회차를 삽입했어요. 최신 기록을 다시 불러와 주세요.");
+            }
+        } finally {
+            confirmInFlight.current = false;
+            const buffered = bufferedEvents.current;
+            bufferedEvents.current = [];
+            if (!signal.aborted) {
+                for (const event of buffered) applyCaseEvent(event);
+                setBusy(false);
+            }
+            saving.current = false;
+        }
+    };
     /** 수정 확정, step 2: the preview was approved. */
     const confirmCommit = async () => {
         const request = commitRequest.current;
@@ -1148,7 +1216,7 @@ export function ServiceRecordAdminWizard({
         setBusy(true);
         setRefreshFailed(false);
         try {
-            await refresh();
+            await refresh(insertionReloadCaseId.current);
             // Stay blocked if the data just loaded is already older than a change announced meanwhile.
             if (knownVersion.current >= foreignVersion.current) setRefreshModalOpen(false);
         } catch {
@@ -1217,7 +1285,7 @@ export function ServiceRecordAdminWizard({
             {/* Rollback: add `ServiceRecordWizard` to the "@babyjamjam/service-record-ui" import and render <ServiceRecordWizard …> instead of <AdminServiceRecordScreen …> (same props). */}
             {historyOpen ? (
                 <RevisionHistoryView data-component={`${ADMIN_WIZARD_COMPONENT}_revision-history`} clientId={clientId} caseId={selectedCaseId ?? (babyLabel ? savedCase?.caseId : undefined)}
-                    babyLabel={babyLabel} onBack={() => setHistoryOpen(false)} />
+                    babyLabel={babyLabel} insertionCaseId={insertionCase?.id} onBack={() => setHistoryOpen(false)} />
             ) : (
                 <AdminServiceRecordScreen
                     data-component={ADMIN_WIZARD_COMPONENT}
@@ -1225,6 +1293,14 @@ export function ServiceRecordAdminWizard({
                     context={supplemental ? { ...baseView.context, sessions: [...baseView.context.sessions.filter((item) => item.sessionIndex !== day), supplemental.session] } : displayContext}
                     changedSessionIndexes={changedSessionIndexes}
                     adminEditedSessionIndexes={adminEditedSessionIndexes}
+                    overviewNotice={insertedSession?.caseId === insertionCase?.id && insertedSession ? (
+                        <Alert data-component={`${ADMIN_WIZARD_COMPONENT}_body_insertion-success`} data-slot="notice" role="status" variant="success">
+                            <AlertDescription>
+                                <strong>{formatMissingSessionDate(insertedSession.serviceDate)}에 {insertedSession.sessionIndex}회차를 삽입했어요.</strong>
+                                <span className="block">관리사가 기존 링크에서 작성할 수 있어요.</span>
+                            </AlertDescription>
+                        </Alert>
+                    ) : null}
                     baseSessionDraft={baseSessionDraft}
                     header={screen === "service" ? headerDraft : headerToInput(displayContext.header)}
                     headerErrors={screen === "service" && !locked ? headerErrors : undefined}
@@ -1272,12 +1348,20 @@ export function ServiceRecordAdminWizard({
                         adminConfirmAction: !hasPending ? (
                             <div data-component={`${ADMIN_WIZARD_COMPONENT}_body_overview_edit-actions`} data-slot="edit-actions" className="contents">
                                 <Button data-component={`${ADMIN_WIZARD_COMPONENT}_body_overview_header-edit`} data-slot="header-edit" type="button" variant="positive-outline" disabled={busy || selectedCase?.retired}
-                                    className="min-w-0 flex-1 border-[hsl(214,100%,34%)]!"
+                                    className={`min-w-0 flex-1 border-[hsl(214,100%,34%)]! ${showInsertion ? "max-sm:whitespace-normal max-sm:px-1.5 max-sm:text-xs!" : ""}`}
                                     onClick={() => { setHeaderDraft(headerToInput(displayContext.header)); setScreen("service"); }}>
                                     기본정보 수정
                                 </Button>
-                                <Button data-component={`${ADMIN_WIZARD_COMPONENT}_body_overview_history-open`} data-slot="history-open" type="button" variant="positive" disabled={busy}
-                                    className="min-w-0 flex-1"
+                                {showInsertion ? (
+                                    <Button ref={insertionTrigger} data-component={`${ADMIN_WIZARD_COMPONENT}_body_overview_edit-actions_insert`}
+                                        data-slot="missing-session-insert" type="button" variant="positive" disabled={!canOpenInsertion || insertionOpen}
+                                        className="min-w-0 flex-1 max-sm:whitespace-normal max-sm:px-1.5 max-sm:text-xs!"
+                                        onClick={() => { if (canOpenInsertion) setInsertionOpen(true); }}>
+                                        <CalendarPlus aria-hidden="true" className="max-sm:hidden" />누락 회차 삽입
+                                    </Button>
+                                ) : null}
+                                <Button data-component={`${ADMIN_WIZARD_COMPONENT}_body_overview_history-open`} data-slot="history-open" type="button" variant={showInsertion ? "positive-outline" : "positive"} disabled={busy}
+                                    className={`min-w-0 flex-1 ${showInsertion ? "max-sm:whitespace-normal max-sm:px-1.5 max-sm:text-xs!" : ""}`}
                                     onClick={() => setHistoryOpen(true)}>
                                     수정 이력 보기
                                 </Button>
@@ -1382,6 +1466,19 @@ export function ServiceRecordAdminWizard({
                 title="페이지를 나가시겠어요?" description="수정이 저장되지 않았어요." isDescriptionVisuallyHidden={false}
                 cancelLabel="머무르기" approvalLabel="나가기" onApprove={leaveGuard.leave}
                 data-component={`${ADMIN_WIZARD_COMPONENT}_page-leave-modal`} />
+            {insertionOpen && insertionCase && sourceIdentity && (
+                <MissingSessionDialog
+                    key={`${clientId}:${insertionCase.id}`}
+                    data-component={`${ADMIN_WIZARD_COMPONENT}_insertion`}
+                    clientId={clientId}
+                    caseId={insertionCase.id}
+                    sourceVersion={sourceIdentity.sourceCaseVersion}
+                    triggerRef={insertionTrigger}
+                    onClose={() => setInsertionOpen(false)}
+                    onReloadRequired={insertionNeedsReload}
+                    onConfirm={confirmInsertion}
+                />
+            )}
             {/* Blocking: the only way out is 확인, so close requests (outside click, Escape) are ignored. */}
             <Dialog open={refreshModalOpen} onOpenChange={() => undefined}>
                 <FormDialogShell mobileSheet size="compact" showCloseButton={false} title="새로운 수정 사항이 있어서 새로고침이 필요해요"
