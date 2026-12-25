@@ -661,6 +661,7 @@ export function ServiceRecordAdminWizard({
     const [insertionOpen, setInsertionOpen] = useState(false);
     const [insertedSession, setInsertedSession] = useState<MissingSessionPreview | null>(null);
     const insertionTrigger = useRef<HTMLButtonElement>(null);
+    const reloadButton = useRef<HTMLButtonElement>(null);
     const insertionReloadCaseId = useRef<string | undefined>(undefined);
     const [day, setDay] = useState(1);
     const [pageIdx, setPageIdx] = useState(DAY_PAGES.length - 1);
@@ -1080,6 +1081,13 @@ export function ServiceRecordAdminWizard({
         const unsubscribeCase = subscribeServiceRecordCaseChanges((event) => handleCaseEvent(event), () => { void catchUpOnOpen(); });
         return () => { unsubscribeRevision(); unsubscribeCase(); };
     }, []);
+    const restoreInsertionFocus = (event: Event) => {
+        const trigger = insertionTrigger.current;
+        const target = trigger && !trigger.disabled ? trigger : reloadButton.current;
+        if (!target || target.disabled) return;
+        event.preventDefault();
+        target.focus();
+    };
     const insertionNeedsReload = (message: string) => {
         insertionReloadCaseId.current = insertionCase?.id;
         setInsertionOpen(false);
@@ -1253,7 +1261,7 @@ export function ServiceRecordAdminWizard({
                     <Button data-component={`${ADMIN_WIZARD_COMPONENT}_body_overview-commit_error_retry`} type="button" size="sm" variant="outline" disabled={busy} onClick={() => void discardPrepared(true)}>다시 시도</Button>
                 ) : null}
                 {needsReload || cleanupFailed ? (
-                    <Button data-component={`${ADMIN_WIZARD_COMPONENT}_body_overview-commit_error_reload`} type="button" size="sm" variant="outline" disabled={busy} onClick={() => void reload()}>최신 기록 불러오기</Button>
+                    <Button ref={reloadButton} data-component={`${ADMIN_WIZARD_COMPONENT}_body_overview-commit_error_reload`} type="button" size="sm" variant="outline" disabled={busy} onClick={() => void reload()}>최신 기록 불러오기</Button>
                 ) : null}
             </div>
         </div>
@@ -1477,8 +1485,8 @@ export function ServiceRecordAdminWizard({
                     clientId={clientId}
                     caseId={insertionCase.id}
                     sourceVersion={sourceIdentity.sourceCaseVersion}
-                    triggerRef={insertionTrigger}
                     onClose={() => setInsertionOpen(false)}
+                    onCloseAutoFocus={restoreInsertionFocus}
                     onReloadRequired={insertionNeedsReload}
                     onConfirm={confirmInsertion}
                 />
