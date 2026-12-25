@@ -1093,18 +1093,20 @@ describe("service-record page load failures", () => {
         const read = deferResponse();
         const marker = "1";
         const initial = { ...TWO_DAY_CONTEXT, insertionMarker: marker };
-        const refreshed = { ...SUBMITTED_CONTEXT, insertionMarker: marker };
+        const saved = { ...SUBMITTED_CONTEXT.sessions[0], id: "record-one", serviceRecordCaseId: "case-one", caseSessionIndex: 1 };
+        const refreshed = { ...SUBMITTED_CONTEXT, sessions: [saved], insertionMarker: marker };
         const reload = jest.fn<ReturnType<Reply>, Parameters<Reply>>(() => json(refreshed)).mockReturnValueOnce(read.promise);
         const user = await submitFirstDay(reload, () => submit.promise, initial);
         const notesPage = "?step=day&day=1&page=2";
         const draftKey = `daily-service-record-draft:${mockToken}:${marker}`;
+        const signedKey = `daily-service-record-signed-draft:${mockToken}:case-one:record-one`;
         if (editBeforeResponse) {
             await goBackTo(notesPage);
             const notes = "제출 응답 전에 작성한 메모";
             fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notes } });
             expect(window.sessionStorage.getItem(draftKey)).toContain(notes);
         }
-        await act(async () => { submit.resolve(json({ ok: true })); });
+        await act(async () => { submit.resolve(json(saved, 201)); });
         expect(requestCount("/context")).toBe(2);
         if (!editBeforeResponse) {
             expect(window.sessionStorage.getItem(draftKey)).toBeNull();
@@ -1113,7 +1115,7 @@ describe("service-record page load failures", () => {
         }
         const newNotes = "제출 요청 후에 추가한 메모";
         fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: newNotes } });
-        expect(window.sessionStorage.getItem(draftKey)).toContain(newNotes);
+        expect(window.sessionStorage.getItem(signedKey)).toContain(newNotes);
         expect(window.sessionStorage.getItem(`daily-service-record-draft:${mockToken}`)).toBeNull();
         const request = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/sessions/1/submit"))?.[1];
         expect(request?.body).not.toContain(newNotes);
@@ -1124,7 +1126,8 @@ describe("service-record page load failures", () => {
 
         await act(async () => { read.resolve(json(refreshed)); });
 
-        expect(window.sessionStorage.getItem(draftKey)).toContain(newNotes);
+        expect(window.sessionStorage.getItem(signedKey)).toContain(newNotes);
+        expect(window.sessionStorage.getItem(draftKey)).toBeNull();
         await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
         let recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
         expect(screen.queryByText(newNotes)).not.toBeInTheDocument();
@@ -1143,7 +1146,7 @@ describe("service-record page load failures", () => {
         expect(requests).toHaveLength(2);
         expect(JSON.parse(String(requests[1][1]?.body))).toMatchObject({ notes: newNotes });
         expect(JSON.parse(String(requests[1][1]?.body))).not.toHaveProperty("clientSignature");
-        expect(window.sessionStorage.getItem(draftKey)).toBeNull();
+        expect(window.sessionStorage.getItem(signedKey)).toBeNull();
     });
 
     it.each(["empty", "changed marker", "changed case", "occupied"] as const)(

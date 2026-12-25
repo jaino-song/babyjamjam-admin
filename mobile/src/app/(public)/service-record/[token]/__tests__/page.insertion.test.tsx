@@ -92,14 +92,12 @@ function json(data: unknown, status = 200): Response {
 function installFetch(initialMarker: string | null) {
     let context = serviceContext(initialMarker);
     const mutate = jest.fn((url: string, request?: RequestInit): Response | Promise<Response> => {
-        if (url.endsWith("/7/submit")) {
-            context = {
-                ...context,
-                sessions: context.sessions.map((item) => item.sessionIndex === 7
-                    ? { ...item, locked: true, clientSignature: SIGNATURE } : item),
-            };
-        }
-        return json({ method: request?.method });
+        const index = Number(url.match(/\/sessions\/(\d+)\/submit$/)?.[1]);
+        const row = context.sessions.find((item) => item.sessionIndex === index);
+        if (!row) return json({ method: request?.method });
+        const saved = { ...row, locked: true, clientSignature: SIGNATURE, caseSessionIndex: index };
+        context = { ...context, sessions: context.sessions.map((item) => item === row ? saved : item) };
+        return json(saved);
     });
     global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
@@ -176,7 +174,7 @@ it("recovers both the late first-submission notes and a later signed edit", asyn
     submitted.sessions = submitted.sessions.map((row) => row.sessionIndex === 7
         ? { ...row, locked: true, clientSignature: SIGNATURE, notes: "Submitted notes" } : row);
     setContext(submitted);
-    await act(async () => { finishSubmit(json({ ok: true })); });
+    await act(async () => { finishSubmit(json(submitted.sessions.find((row) => row.sessionIndex === 7))); });
 
     fireEvent.click(dayCard(7, "제출완료"));
     const recovery = () => screen.getByRole("dialog", { name: "이어서 작성할까요?" });
@@ -205,6 +203,77 @@ it("recovers both the late first-submission notes and a later signed edit", asyn
     expect(body).not.toHaveProperty("clientSignature");
     fireEvent.click(dayCard(7, "제출완료"));
     expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
+});
+
+const FIRST_SAVE = {
+    id: "first-save",
+    serviceRecordCaseId: "case-one",
+    sessionIndex: 13,
+    caseSessionIndex: 13,
+    serviceDate: "2026-12-24",
+    locked: true,
+    clientSignature: SIGNATURE,
+    notes: "Saved notes",
+};
+const LATE_NOTES = "Notes written after submitting the previously empty session";
+
+async function startDelayedFirstSave() {
+    const { mutate, setContext } = installFetch(null);
+    let finishSubmit!: (response: Response) => void;
+    mutate.mockReturnValueOnce(new Promise<Response>((resolve) => { finishSubmit = resolve; }));
+    const view = await openPage();
+    fireEvent.click(dayCard(13, "입력 가능"));
+    fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: FIRST_SAVE.notes } });
+    fireEvent.click(screen.getByRole("button", { name: "sign" }));
+    fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+    fireEvent.click(screen.getByRole("button", { name: "확인" }));
+    expect(mutate).toHaveBeenCalledTimes(1);
+    window.history.pushState(window.history.state, "", `${PATH}?step=day&day=13&page=2`);
+    fireEvent.popState(window);
+    fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: LATE_NOTES } });
+    return { finishSubmit, setContext, view };
+}
+
+it.each([
+    ["a replacement row", FIRST_SAVE, { ...FIRST_SAVE, id: "replacement" }],
+    ["a different case", FIRST_SAVE, { ...FIRST_SAVE, serviceRecordCaseId: "case-two" }],
+    ["a submit response missing the row ID", { ...FIRST_SAVE, id: undefined }, FIRST_SAVE],
+    ["a submit response missing the case ID", { ...FIRST_SAVE, serviceRecordCaseId: undefined }, FIRST_SAVE],
+])("keeps late notes out of recovery with %s before and after insertion", async (_scenario, response, row) => {
+    const { finishSubmit, setContext, view } = await startDelayedFirstSave();
+    const visibleRow = { ...row, notes: "Current server notes" };
+    const unchangedMarker = serviceContext(null);
+    unchangedMarker.sessions.push(visibleRow);
+    setContext(unchangedMarker);
+    await act(async () => { finishSubmit(json(response)); });
+
+    fireEvent.click(dayCard(13, "제출완료"));
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue(visibleRow.notes);
+    expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
+
+    const inserted = serviceContext("1");
+    inserted.sessions.push({ ...visibleRow, sessionIndex: 14 });
+    setContext(inserted);
+    view.unmount();
+    await openPage();
+    fireEvent.click(dayCard(14, "제출완료"));
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue(visibleRow.notes);
+    expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
+});
+
+it("recovers late notes on the row returned by submit when the first reload already renumbered it", async () => {
+    const { finishSubmit, setContext } = await startDelayedFirstSave();
+    const inserted = serviceContext("1");
+    inserted.sessions.push({ ...FIRST_SAVE, sessionIndex: 14 });
+    setContext(inserted);
+    await act(async () => { finishSubmit(json(FIRST_SAVE, 201)); });
+    fireEvent.click(screen.getByRole("button", { name: "확인" }));
+
+    fireEvent.click(dayCard(14, "제출완료"));
+    const recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
+    expect(screen.getByLabelText("notes")).toHaveValue(FIRST_SAVE.notes);
+    fireEvent.click(within(recovery).getByRole("button", { name: "이어서 작성" }));
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue(LATE_NOTES);
 });
 
 it("restores matching drafts after reload and ignores both legacy and older-numbered drafts and history", async () => {

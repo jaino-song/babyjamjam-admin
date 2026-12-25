@@ -111,6 +111,20 @@ describe("session insertion marker BFF", () => {
             code: "REQUEST_CONFLICT", errors: [expect.objectContaining({ pointer: "/insertionMarker" })],
         });
     });
+
+    it("passes the saved session body through the public submit proxy", async () => {
+        const saved = {
+            id: "saved-row", serviceRecordCaseId: "case-one", sessionIndex: 7, caseSessionIndex: 7,
+            serviceDate: "2026-12-15", locked: true, notes: "Saved notes",
+        };
+        mockPost.mockResolvedValue({ status: 201, data: saved });
+        const response = await submitSession(new NextRequest("http://localhost/api/service-record/t/sessions/7/submit", {
+            method: "POST", body: JSON.stringify(body),
+        }), params);
+
+        expect(response.status).toBe(201);
+        expect(await response.json()).toEqual(saved);
+    });
 });
 
 
