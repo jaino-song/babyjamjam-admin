@@ -1,9 +1,10 @@
 import { Test, TestingModule } from "@nestjs/testing";
-import { ExecutionContext, INestApplication, ValidationPipe } from "@nestjs/common";
+import { ExecutionContext, INestApplication } from "@nestjs/common";
 import request from "supertest";
 import { ClientController } from "interface/controllers/client.controller";
 import { ClientService } from "application/services/client.service";
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
+import { GlobalValidationPipe } from "infrastructure/pipes/global-validation.pipe";
 import { TenantGuard } from "infrastructure/tenant/tenant.guard";
 import { ClientEntity } from "domain/entities/client.entity";
 import { GUARDS_METADATA } from "@nestjs/common/constants";
@@ -128,7 +129,7 @@ describe("ClientController (Integration)", () => {
             .compile();
 
         app = moduleFixture.createNestApplication();
-        app.useGlobalPipes(new ValidationPipe({ transform: true }));
+        app.useGlobalPipes(new GlobalValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
         await app.listen(0, "127.0.0.1");
 
         clientService = moduleFixture.get(ClientService);
@@ -230,6 +231,57 @@ describe("ClientController (Integration)", () => {
                 .send({ allowBusinessDayMismatch: confirmed }).expect(400);
             expect(clientService.create).not.toHaveBeenCalled();
             expect(clientService.update).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("copaymentReceivedDate", () => {
+        const createBody = { name: "Copayment client", careCenter: false, voucherClient: false, breastPump: false };
+
+        describe.each(["POST /clients", "PATCH /clients/:id"])("%s", (route) => {
+            const isCreate = route === "POST /clients";
+            const send = (body: { copaymentReceivedDate?: unknown }) => isCreate
+                ? request(app.getHttpServer()).post("/clients").send({ ...createBody, ...body })
+                : request(app.getHttpServer()).patch("/clients/1").send(body);
+
+            it.each([
+                "2026-12-08", "2028-02-29", null, undefined,
+                "1000-01-01", "2000-02-29", "2024-02-29", "2026-12-31", "2027-01-01", "9999-12-31",
+            ])("accepts and forwards %p", async (date) => {
+                clientService.create.mockResolvedValue(createMockClient());
+                clientService.update.mockResolvedValue(createMockUpdatedClient());
+
+                await send(date === undefined ? {} : { copaymentReceivedDate: date }).expect(isCreate ? 201 : 200);
+
+                const expected = expect.objectContaining({ copaymentReceivedDate: date });
+                if (isCreate) expect(clientService.create).toHaveBeenCalledWith("org-1", expected);
+                else expect(clientService.update).toHaveBeenCalledWith("org-1", 1, expected);
+            });
+
+            it.each([
+                "2026-13-01", "2026-02-30", "2026-12-23T00:00:00Z", "20261223", "", 20261223, {},
+                "0100-01-01", "0999-12-31", "0000-01-01", "2026-02-29", ["2026-12-23"],
+                "abc", "1900-02-29", "2100-02-29", "2026-04-31", "2026-00-10", "2026-01-00",
+                "2026-12-23\n", true, false,
+            ])(
+                "rejects %p with a structured 400 for copaymentReceivedDate",
+                async (value) => {
+                    const response = await send({ copaymentReceivedDate: value }).expect(400);
+
+                    expect(response.body).toMatchObject({
+                        code: "VALIDATION_FAILED",
+                        outcome: "NOT_APPLIED",
+                        message: expect.arrayContaining([expect.any(String)]),
+                        errors: [{
+                            pointer: "/copaymentReceivedDate",
+                            code: "INVALID_FORMAT",
+                            detail: "입력 형식이 올바르지 않아요.",
+                            location: "body",
+                        }],
+                    });
+                    expect(clientService.create).not.toHaveBeenCalled();
+                    expect(clientService.update).not.toHaveBeenCalled();
+                },
+            );
         });
     });
 

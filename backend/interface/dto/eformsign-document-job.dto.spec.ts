@@ -7,6 +7,8 @@ import {
 } from "domain/entities/eformsign-document-job.entity";
 import { toEformsignDocumentJobResponse } from "./eformsign-document-job.dto";
 
+afterEach(() => jest.restoreAllMocks());
+
 const job = (overrides: Partial<EformsignDocumentJobProps> = {}): EformsignDocumentJobEntity =>
     new EformsignDocumentJobEntity({
         id: "job-1", branchId: "branch-a", clientId: 7, documentId: "doc-1",
@@ -156,6 +158,7 @@ describe("toEformsignDocumentJobResponse display projection", () => {
     });
 
     it("preserves existing fields and masks the manual claim without leaking internal inputs", () => {
+        jest.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-03T00:00:00.000Z"));
         const response = toEformsignDocumentJobResponse(job({
             contractGeneration: "private-generation",
             payload: { contractData: { customerContact: "private-contact", accessToken: "private-token", templateId: "private-template" } },
@@ -176,8 +179,54 @@ describe("toEformsignDocumentJobResponse display projection", () => {
     });
 });
 
+describe("document job manual claim display", () => {
+    const expiresAtMs = Date.parse("2026-11-03T00:10:00.000Z");
+
+    it.each([
+        ["before expiry", expiresAtMs - 1, "manual_in_progress"],
+        ["at expiry", expiresAtMs, "manual_in_progress"],
+        ["after expiry", expiresAtMs + 1, null],
+    ] as const)("projects a valid claim %s", (_label, nowMs, expectedProgressStep) => {
+        jest.spyOn(Date, "now").mockReturnValue(nowMs);
+
+        const response = toEformsignDocumentJobResponse(job({
+            status: "requires_attention",
+            payload: null,
+            progressStep: `manual_in_progress:staff-private:${expiresAtMs}`,
+            progressDetail: "info-inserted",
+            lastErrorCode: "PROVIDER_STATE_UNFINISHED",
+        }));
+
+        expect(response).toMatchObject({
+            status: "requires_attention",
+            progressStep: expectedProgressStep,
+            progressDetail: "info-inserted",
+            recoveryKind: "verify_result",
+            lastErrorCode: "PROVIDER_STATE_UNFINISHED",
+        });
+        expect(JSON.stringify(response)).not.toMatch(/staff-private|manual_in_progress:/);
+        expect(JSON.stringify(response)).not.toContain(String(expiresAtMs));
+    });
+
+    it.each([
+        "manual_in_progress:",
+        "manual_in_progress:staff-private",
+        "manual_in_progress:staff-private:invalid-expiry",
+    ])("masks malformed reserved step %s as occupied", progressStep => {
+        const response = toEformsignDocumentJobResponse(job({ progressStep }));
+
+        expect(response.progressStep).toBe("manual_in_progress");
+        expect(JSON.stringify(response)).not.toMatch(/staff-private|manual_in_progress:/);
+    });
+
+    it.each([null, "manual_in_progress", "preparing", "manual_resolved"])("preserves nonclaim step %s", progressStep => {
+        expect(toEformsignDocumentJobResponse(job({ progressStep })).progressStep).toBe(progressStep);
+    });
+});
+
 describe("document job progress detail", () => {
     it.each(["client-started", "info-inserted", "creating", "sent"])("exposes display stage %s while masking a manual claim", progressDetail => {
+        jest.spyOn(Date, "now").mockReturnValue(Date.parse("2026-09-01T00:00:00.000Z"));
         expect(toEformsignDocumentJobResponse(job({ progressDetail, progressStep: "manual_in_progress:private-user:1790000000000" })))
             .toMatchObject({ progressDetail, progressStep: "manual_in_progress" });
     });

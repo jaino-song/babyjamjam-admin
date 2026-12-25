@@ -93,9 +93,12 @@ describe("VoucherPriceInfoController (Integration)", () => {
     });
 
     describe("read endpoint guard metadata", () => {
+        it("exposes findByType without guards", () => {
+            expect(getMethodGuards("findByType")).toEqual([]);
+        });
+
         it.each([
             ["list"],
-            ["findByType"],
             ["getDistinctYears"],
             ["findById"],
         ] as const)("should protect %s with JWT and tenant guards", (methodName) => {
