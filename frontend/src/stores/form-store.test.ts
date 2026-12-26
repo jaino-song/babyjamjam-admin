@@ -146,11 +146,11 @@ describe("form store form-attached client id", () => {
     expect(store()).toMatchObject({ clientId: 73, formAttachedClientId: 73, registeredClientId: null });
   });
 
-  it("is kept when the same client id is set again", () => {
+  it("is cleared when the same client id is set again", () => {
     store().setClientIdKeepingEndDate(73);
     store().setClientId(73);
 
-    expect(store().formAttachedClientId).toBe(73);
+    expect(store()).toMatchObject({ clientId: 73, formAttachedClientId: null });
   });
 
   it.each([501, null])("is cleared when the client id changes to %s", (next) => {

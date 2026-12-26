@@ -1534,6 +1534,57 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
       expect(mockToast.mock.calls).toEqual(DROPPED_TOASTS);
     });
 
+    // The customer the first press attached, picked again: the draft holds the stored values, not the form's attach.
+    it.each([
+      { attached: "reused", id: 73, picked: "by hand" },
+      { attached: "reused", id: 73, picked: "on a message screen" },
+      { attached: "registered", id: 999, picked: "by hand" },
+      { attached: "registered", id: 999, picked: "on a message screen" },
+    ])("keeps the end date of the $attached customer picked again $picked", async ({ attached, id, picked }) => {
+      // Ten days of service where the typed draft had fifteen.
+      const stored: Client = {
+        ...CLIENT_A, id, name: "정다라", phone: "010-5555-6666", duration: 10, startDate: "2026-09-07", endDate: "2026-09-17",
+      };
+      const page = renderPage();
+      openNewClientDraft();
+      if (attached === "reused") mockCreateClient.mockRejectedValueOnce(httpError(409, DUPLICATE_PHONE));
+      const firstRequest = deferred();
+      mockCreateClient.mockImplementationOnce(() => firstRequest.promise);
+      await pressSubmit();
+      if (attached === "reused") await answerDialog("확인");
+      page.unmount();
+      const second = renderPage();
+      fireEvent.click(headerSendButton());
+      const check = deferred();
+      mockRefreshForSave.mockImplementationOnce(() => check.promise);
+      await pressSubmit();
+      // The first press attaches its customer and is still sending, so it has not emptied the voucher fields.
+      mockEnqueue.mockImplementationOnce(() => deferred().promise);
+      await settle(() => firstRequest.resolve(stored));
+      await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1));
+      expect(draft()).toMatchObject({ clientId: id, formAttachedClientId: id });
+
+      second.unmount();
+      mockClients = [CLIENT_A, CLIENT_B, stored];
+      if (picked === "by hand") {
+        renderPage();
+        fireEvent.click(headerSendButton());
+        selectClient(stored);
+      } else {
+        pickOnMessageScreen(stored);
+      }
+      expect(draft()).toMatchObject({ clientId: id, voucherDuration: "10", endDate: "2026-09-17" });
+      const changed = createKrBusinessDayCalendar(["2026-09-08", "2026-10-05"], {
+        version: "kr-test-changed", supportedYears: [2026, 2027],
+      });
+
+      await settle(() => check.resolve({ ok: true, calendar: changed, changed: true }));
+
+      expect(draft().endDate).toBe("2026-09-17");
+      expect(mockEnqueue).toHaveBeenCalledTimes(1);
+      expect(mockToast.mock.calls).toEqual(DROPPED_TOASTS);
+    });
+
     it("does not count attaching the customer the run registered as another customer", async () => {
       renderPage();
       openNewClientDraft();

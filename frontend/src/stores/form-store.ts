@@ -5,7 +5,7 @@ interface FormStore {
     clientId: number | null;
     // 계약서 폼이 방금 새로 등록해 초안에 붙인 고객 id. 저장된 고객 정보와 비교해 묻지 않는 대상이에요.
     registeredClientId: number | null;
-    // 계약서 폼이 이 초안에 붙인 고객 id. 새로 등록한 고객과 다시 쓴 고객 모두예요.
+    // 계약서 폼이 이 초안에 붙인 고객 id. 새로 등록한 고객과 다시 쓴 고객 모두예요. setClientId는 같은 id를 써도 지워요.
     formAttachedClientId: number | null;
     isManualEntry: boolean;
     name: string;
@@ -140,7 +140,7 @@ export const useFormStore = create<FormStore>((set) => {
         setClientId: (clientId: number | null) => set((state) => ({
             clientId,
             registeredClientId: clientId === state.clientId ? state.registeredClientId : null,
-            formAttachedClientId: clientId === state.clientId ? state.formAttachedClientId : null,
+            formAttachedClientId: null,
             keptEndDateInputs: clientId !== null && clientId === state.clientId ? state.keptEndDateInputs : null,
         })),
         setClientIdKeepingEndDate: (clientId: number | null) => set((state) => ({
