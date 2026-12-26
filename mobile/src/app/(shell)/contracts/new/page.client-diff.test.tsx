@@ -15,6 +15,7 @@ import {
   getKoreanHolidays,
   KR_BUILTIN_CALENDAR,
 } from "@/lib/date/business-days";
+import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
 let useFormStore: typeof import("@/stores/form-store").useFormStore;
 const JANUARY_2027 = new Date("2027-01-12T12:00:00.000Z");
 
@@ -2814,6 +2815,289 @@ describe("mobile contract form - leaving before the first write keeps the draft"
       expect(mockDispatchHeadless.mock.calls[0][0]).toMatchObject(typedAmounts);
     },
   );
+
+  describe("a draft that now describes someone else, and the feedback of a failed draft", () => {
+    const KNOWN_FAILURE = { ok: false, reason: "template_workflow_config_invalid" };
+    const OTHER_PHONE = "010-7777-8888";
+    const otherClient = () => makeClient({ id: 9, name: "다른 고객", phone: "01077778888" });
+
+    const previousButton = () => screen.getByRole("button", { name: "이전" });
+    const submissionAlert = () => document.querySelector(
+      '[data-component="mobile_contracts-new_screen_root_submission-alert"]',
+    );
+    const dispatchedClientId = (call: number): unknown => mockDispatchHeadless.mock.calls[call]?.[1];
+
+    beforeEach(() => {
+      // clearAllMocks keeps queued one-time answers, so a failed test would hand its own to the next one.
+      mockCreateClient.mockReset().mockResolvedValue({ id: 8 });
+      mockDispatchHeadless.mockReset().mockResolvedValue({ ok: true, documentId: "doc-1", durationMs: 1 });
+    });
+
+    function backToFirstStep() {
+      for (let step = 0; step < 3; step += 1) fireEvent.click(previousButton());
+    }
+
+    function forwardToLastStep() {
+      next();
+      next();
+      next();
+    }
+
+    async function waitForSubmissionToEnd() {
+      await waitFor(() => expect(previousButton()).toBeEnabled());
+      await waitFor(() => expect(screen.getByRole("button", { name: "계약서 생성" })).toBeInTheDocument());
+    }
+
+    async function submitAndFail() {
+      submit();
+      await waitFor(() => expect(submissionAlert()).not.toBeNull());
+      await waitForSubmissionToEnd();
+    }
+
+    it.each(["the calendar check", "the registration", "the dispatch"] as const)(
+      "locks the previous-step button while %s is pending and frees it after a known failure",
+      async (pending) => {
+        let finish!: () => Promise<unknown>;
+        const hold = (mock: jest.Mock, value: unknown) => {
+          mock.mockReturnValueOnce(new Promise((resolve) => {
+            finish = () => act(async () => resolve(value));
+          }));
+        };
+        if (pending === "the calendar check") {
+          const check = holdCalendarCheck();
+          finish = () => check.resolve(unchanged);
+        }
+        if (pending === "the registration") hold(mockCreateClient, { id: 8 });
+        if (pending === "the dispatch") hold(mockDispatchHeadless, KNOWN_FAILURE);
+        else mockDispatchHeadless.mockResolvedValueOnce(KNOWN_FAILURE);
+
+        await openDraft("a new client", typedAmounts);
+        submit();
+        if (pending === "the registration") await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(1));
+        if (pending === "the dispatch") await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(1));
+
+        expect(previousButton()).toBeDisabled();
+        invokeReactClick(previousButton());
+        expect(input("period-card_start-date-input")).toBeInTheDocument();
+
+        await finish();
+        await waitFor(() => expect(submissionAlert()).not.toBeNull());
+        await waitFor(() => expect(previousButton()).toBeEnabled());
+        fireEvent.click(previousButton());
+        expect(priceInputs()[0]).toBeInTheDocument();
+      },
+    );
+
+    async function answerRegistrationAfterTheDraftChanged(change: { name?: string; phone?: string }) {
+      let finishCreate!: (client: { id: number }) => void;
+      mockCreateClient.mockReturnValueOnce(new Promise<{ id: number }>((resolve) => {
+        finishCreate = resolve;
+      }));
+      mockDispatchHeadless.mockResolvedValueOnce(KNOWN_FAILURE);
+      const view = await openDraft("a new client", typedAmounts);
+      submit();
+      await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(1));
+      const sent = mockCreateClient.mock.calls[0][0] as { name: string; phone: string };
+
+      // The screen offers no way here during a submission, so the draft is changed in the store.
+      act(() => {
+        if (change.name) useFormStore.getState().setName(change.name);
+        if (change.phone) useFormStore.getState().setPhone(change.phone);
+      });
+      await act(async () => finishCreate({ id: 8 }));
+      await waitFor(() => expect(submissionAlert()).not.toBeNull());
+      await waitForSubmissionToEnd();
+      // The run itself goes on with what it sent.
+      expect(dispatchedClientId(0)).toBe(8);
+      return { view, sent };
+    }
+
+    it.each([
+      ["the name and phone", { name: "다른 고객", phone: OTHER_PHONE }],
+      ["only the phone", { phone: OTHER_PHONE }],
+    ])("does not attach a late registration answer to a draft whose %s changed", async (_case, change) => {
+      const { view, sent } = await answerRegistrationAfterTheDraftChanged(change);
+      expect(useFormStore.getState().clientId).toBeNull();
+
+      mockClients = [makeClient(), makeClient({ id: 8, name: sent.name, phone: sent.phone })];
+      const { default: ContractCreationPage } = await import("./page");
+      view.rerender(<ContractCreationPage />);
+      mockCreateClient.mockResolvedValueOnce({ id: 12 });
+      submit();
+
+      await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(2));
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+      expect(dispatchedClientId(1)).toBe(12);
+    });
+
+    it("does not attach a late registration answer to a draft whose name changed", async () => {
+      await answerRegistrationAfterTheDraftChanged({ name: "다른 고객" });
+
+      expect(useFormStore.getState().clientId).toBeNull();
+    });
+
+    it("does not keep an unattached registration for a retry, even after the draft is changed back", async () => {
+      const { sent } = await answerRegistrationAfterTheDraftChanged({ phone: OTHER_PHONE });
+      act(() => useFormStore.getState().setPhone(sent.phone));
+      mockCreateClient.mockResolvedValueOnce({ id: 12 });
+      submit();
+
+      await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(2));
+      expect(mockCreateClient).toHaveBeenCalledTimes(2);
+      expect(dispatchedClientId(1)).toBe(12);
+    });
+
+    it.each([
+      ["picking another client", () => {
+        mockClients = [otherClient()];
+        fireEvent.click(screen.getByRole("button", { name: "기존 고객 선택" }));
+      }],
+      ["picking the same client again", () => fireEvent.click(screen.getByRole("button", { name: "기존 고객 선택" }))],
+      ["the clear button", () => fireEvent.click(screen.getByRole("button", { name: "고객 선택 해제" }))],
+      ["typing over the picked client's name", () => {
+        fireEvent.change(clientNameInput(), { target: { value: "다른 이름" } });
+      }],
+      ["choosing manual entry", () => fireEvent.click(screen.getByRole("button", { name: "직접 입력" }))],
+    ])("clears a failed submission's alert after %s", async (_case, changeClient) => {
+      mockDispatchHeadless.mockResolvedValueOnce(KNOWN_FAILURE);
+      await openDraft("an unchanged client", null);
+      await submitAndFail();
+      backToFirstStep();
+      expect(submissionAlert()).not.toBeNull();
+
+      changeClient();
+
+      expect(submissionAlert()).toBeNull();
+    });
+
+    it("clears the changed-calendar message when another client is picked", async () => {
+      mockedCalendarHook.mockReturnValue(calendarResult(async () => ({ ...unchanged, changed: true })));
+      await openDraft("an unchanged client", null);
+      submit();
+      expect(await screen.findByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE)).toBeInTheDocument();
+      await waitForSubmissionToEnd();
+      backToFirstStep();
+
+      mockClients = [otherClient()];
+      selectStoredClient();
+      forwardToLastStep();
+
+      expect(screen.queryByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE)).toBeNull();
+    });
+
+    it("keeps the alert while the name of a hand-typed draft is edited", async () => {
+      mockDispatchHeadless.mockResolvedValueOnce(KNOWN_FAILURE);
+      await openDraft("a phone-matched client", null);
+      await submitAndFail();
+      backToFirstStep();
+
+      fireEvent.change(clientNameInput(), { target: { value: "새로운 고객님" } });
+
+      expect(submissionAlert()).not.toBeNull();
+    });
+
+    it("keeps the changed-calendar message while the name of a hand-typed draft is edited", async () => {
+      mockedCalendarHook.mockReturnValue(calendarResult(async () => ({ ...unchanged, changed: true })));
+      await openDraft("a new client", null);
+      submit();
+      expect(await screen.findByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE)).toBeInTheDocument();
+      await waitForSubmissionToEnd();
+      backToFirstStep();
+
+      fireEvent.change(clientNameInput(), { target: { value: "새로운 고객님" } });
+      fireEvent.change(areaSelect(), { target: { value: "Namdonggu" } });
+      forwardToLastStep();
+
+      expect(screen.getByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE)).toBeInTheDocument();
+    });
+
+    it("keeps the alert and the disabled button after another pick while the submission is locked", async () => {
+      mockDispatchHeadless.mockResolvedValueOnce({ ok: false, outcome: "UNKNOWN" });
+      await openDraft("an unchanged client", null);
+      await submitAndFail();
+      backToFirstStep();
+
+      mockClients = [otherClient()];
+      selectStoredClient();
+
+      expect(submissionAlert()).not.toBeNull();
+      expect(screen.getByRole("button", { name: "다음" })).toBeDisabled();
+    });
+
+    async function failWithHandTypedStoredClient(match: "name and phone" | "phone only") {
+      mockDispatchHeadless.mockResolvedValueOnce(KNOWN_FAILURE);
+      await openDraft("a phone-matched client", retypedAmounts);
+      if (match === "name and phone") {
+        backToFirstStep();
+        fireEvent.change(clientNameInput(), { target: { value: "테스트 고객" } });
+        fireEvent.change(areaSelect(), { target: { value: "Namdonggu" } });
+        forwardToLastStep();
+      }
+      await submitAndFail();
+      expect(dispatchedClientId(0)).toBe(7);
+    }
+
+    it.each(["name and phone", "phone only"] as const)(
+      "does not reuse a client matched by %s after only the phone was changed",
+      async (match) => {
+        await failWithHandTypedStoredClient(match);
+        const updates = mockUpdateClient.mock.calls.length;
+        backToFirstStep();
+        fireEvent.change(phoneInput(), { target: { value: "01099990000" } });
+        forwardToLastStep();
+        submit();
+
+        await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(2));
+        expect(mockUpdateClient).toHaveBeenCalledTimes(updates);
+        expect(mockCreateClient).toHaveBeenCalledTimes(1);
+        expect(dispatchedClientId(1)).toBe(8);
+      },
+    );
+
+    it.each(["name and phone", "phone only"] as const)(
+      "reuses a client matched by %s on a retry with nothing changed",
+      async (match) => {
+        await failWithHandTypedStoredClient(match);
+        const updates = mockUpdateClient.mock.calls.length;
+        submit();
+
+        await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(2));
+        expect(mockUpdateClient).toHaveBeenCalledTimes(updates);
+        expect(mockCreateClient).not.toHaveBeenCalled();
+        expect(dispatchedClientId(1)).toBe(7);
+      },
+    );
+
+    it("does not reuse a matched client after the draft's name was changed outside the client field", async () => {
+      await failWithHandTypedStoredClient("phone only");
+      mockClients = [makeClient(), makeClient({ id: 9, name: "다른 고객" })];
+      act(() => useFormStore.getState().setName("다른 고객"));
+      submit();
+
+      await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(2));
+      expect(dispatchedClientId(1)).toBe(9);
+    });
+
+    it("updates the client it registered, without a question, after only the address was changed", async () => {
+      mockDispatchHeadless.mockResolvedValueOnce(KNOWN_FAILURE);
+      mockCreateClient.mockImplementationOnce(async (payload: { name: string; phone: string }) => {
+        mockClients = [makeClient(), makeClient({ id: 8, name: payload.name, phone: payload.phone })];
+        return { id: 8 };
+      });
+      await openDraft("a new client", typedAmounts);
+      await submitAndFail();
+      backToFirstStep();
+      fireEvent.change(addressInput(), { target: { value: "인천시 서구" } });
+      forwardToLastStep();
+      submit();
+
+      await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(mockCreateClient).toHaveBeenCalledTimes(1);
+      expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+      expect(mockUpdateClient.mock.calls[0][0]).toMatchObject({ id: 8, dto: { address: "인천시 서구" } });
+    });
+  });
 });
 
 describe("mobile contract form - type and duration come from the selected client", () => {

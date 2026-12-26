@@ -385,6 +385,8 @@ export default function ContractCreationPage() {
   const selectedClientRef = useRef<Pick<Client, "id" | "name"> | null>(null);
   const persistedClientIdRef = useRef<number | null>(null);
   const persistedClientSnapshotRef = useRef<string | null>(null);
+  // 위 두 ref를 남긴 제출의 이름과 전화번호예요. 고객 id가 없는 초안은 둘 다 같을 때만 그 고객을 다시 써요.
+  const persistedClientIdentityRef = useRef<{ name: string; phone: string } | null>(null);
   const retryWithPersistedClientRef = useRef(false);
   const defaultPaymentDate = useMemo(() => isContractReissue ? "" : todayIsoDate(), [isContractReissue]);
   const hasAppliedPaymentStepDefaultRef = useRef(false);
@@ -814,12 +816,20 @@ export default function ContractCreationPage() {
     setRegisteredBaseline(loadedClientBaselineRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 고객이 바뀌거나 목록이 도착했을 때만 저장값을 만들어요.
   }, [allClients, clientId]);
+  // 제출 실패 안내는 그 초안의 것이라 고객 칸에서 고객이 바뀌면 함께 지워요. 잠긴 동안에는 버튼이 막힌 이유라서 남겨요.
+  const clearDraftFeedback = () => {
+    if (submissionLockRef.current) return;
+    setSubmissionAlert(null);
+    setProgressErrorHint(null);
+    setCalendarSaveMessage(null);
+  };
   const resetPaymentDate = (nextPaymentDate: string) => {
     paymentDateInputTouchedRef.current = false;
     setPaymentDate(nextPaymentDate);
     setPaymentDateInput(nextPaymentDate);
   };
   const handleClientSelect = (selectedClientId: number | null, client: Client | null) => {
+    clearDraftFeedback();
     pickedVoucherYearRef.current = false;
     setClientSelectionCount((count) => count + 1);
     if (selectedClientId !== clientId) {
@@ -934,6 +944,7 @@ export default function ContractCreationPage() {
     const hasSelectedClientSnapshot = clientId !== null && selectedClientRef.current !== null;
     const willClearSelectedClient = hasSelectedClientSnapshot && !matchesSelectedClient;
     if (willClearSelectedClient) {
+      clearDraftFeedback();
       pickedVoucherYearRef.current = false;
       resetPaymentDate(todayIsoDate());
       clearRegisteredPrices();
@@ -948,6 +959,7 @@ export default function ContractCreationPage() {
   };
 
   const handleClientManualEntry = (query: string) => {
+    clearDraftFeedback();
     pickedVoucherYearRef.current = false;
     persistedClientIdRef.current = null;
     persistedClientSnapshotRef.current = null;
@@ -1184,7 +1196,8 @@ export default function ContractCreationPage() {
   };
 
   const handlePrev = () => {
-    if (activeStep === 0) return;
+    // 제출 중에 앞 단계에서 다른 고객을 입력하면 늦게 온 결과가 그 초안에 붙어요.
+    if (activeStep === 0 || isSubmitting) return;
     setActiveStep((s) => s - 1);
   };
 
@@ -1345,7 +1358,9 @@ export default function ContractCreationPage() {
       setCalendarSaveMessage(null);
       // 1. Manual-entry client creation. The confirmed id is retained in the
       // form store so an uncertain dispatch never suggests deleting it.
-      const reusePersistedClient = retryWithPersistedClientRef.current;
+      const persistedIdentity = persistedClientIdentityRef.current;
+      const reusePersistedClient = retryWithPersistedClientRef.current
+        && (clientId !== null || (persistedIdentity?.name === name && persistedIdentity.phone === phone));
       retryWithPersistedClientRef.current = false;
       let finalClientId = reusePersistedClient
         ? persistedClientIdRef.current ?? clientId ?? storedClientByIdentity?.id ?? storedClientByPhone?.id ?? null
@@ -1422,6 +1437,8 @@ export default function ContractCreationPage() {
         }
       }
 
+      // True when the client registered by this run is no longer the one the open draft describes.
+      let registeredForAnotherDraft = false;
       if (!reusePersistedClient && !finalClientId && isManualEntry) {
         const autoRegistrationPayload = {
           ...clientData,
@@ -1461,7 +1478,10 @@ export default function ContractCreationPage() {
           return;
         }
         finalClientId = newClient.id;
-        if (isMountedRef.current) setClientId(finalClientId);
+        const draft = useFormStore.getState();
+        registeredForAnotherDraft = draft.name !== autoRegistrationPayload.name
+          || draft.phone !== autoRegistrationPayload.phone;
+        if (isMountedRef.current && !registeredForAnotherDraft) setClientId(finalClientId);
       }
       if (!finalClientId) {
         showErrorToast("고객 정보를 먼저 선택하거나 등록해 주세요.");
@@ -1514,9 +1534,10 @@ export default function ContractCreationPage() {
           setRegisteredBaseline({ ...pickedBaseline, snapshot: persistedSnapshot });
         }
       }
-      if (!reusePersistedClient || shouldUpdatePersistedClient) {
+      if (!registeredForAnotherDraft && (!reusePersistedClient || shouldUpdatePersistedClient)) {
         persistedClientIdRef.current = finalClientId;
         persistedClientSnapshotRef.current = clientPersistenceSnapshot;
+        persistedClientIdentityRef.current = { name, phone };
       }
 
       // Provider identity remains server-owned; this page sends only contract data.
@@ -1626,7 +1647,7 @@ export default function ContractCreationPage() {
           setProgressErrorHint(knownHeadlessFailure.message);
           setSubmissionAlert(knownHeadlessFailure);
           setIsProgressModalOpen(false);
-          retryWithPersistedClientRef.current = true;
+          retryWithPersistedClientRef.current = !registeredForAnotherDraft;
           return;
         }
         if (normalizedHeadless.verified) {
@@ -2424,7 +2445,7 @@ export default function ContractCreationPage() {
                 data-component="mobile_contracts-new_screen_root_page_root_actions_previous-button"
                 type="button"
                 onClick={handlePrev}
-                disabled={isFirstStep}
+                disabled={isFirstStep || isSubmitting}
                 className={cn(styles.wizardButton, styles.secondaryButton)}
               >
                 이전
