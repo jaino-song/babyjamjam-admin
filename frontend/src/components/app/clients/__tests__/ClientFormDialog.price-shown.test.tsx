@@ -293,6 +293,15 @@ describe.each(["dialog", "panel"] as const)("ClientFormDialog shows the amounts 
       expectAmounts([""]);
     });
 
+    it("shows a cut client's stored amounts while the voucher lookup is loading", async () => {
+      // A cut client's amounts are not looked up again, so there is nothing to wait for.
+      mockVoucherLookup = { isLoading: true };
+      await open({ client: { ...voucherClient, duration: 10, originalDuration: 15 } });
+
+      expectAmounts(storedAmounts);
+      expectAmountsLocked();
+    });
+
     it("shows a self-pay client's held full price when only a refetch over loaded rows is paused", async () => {
       mockOutOfPocketLookup = { data: outOfPocketRows, isLoading: false, isPaused: true };
       await open({ client: { ...selfPayClient, duration: null } });
