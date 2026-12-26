@@ -229,6 +229,14 @@ describe("form store kept end date inputs", () => {
     expect(kept()).toEqual(INPUTS);
   });
 
+  it("is empty after a customer is written without an id over none", () => {
+    useFormStore.getState().markEndDateKept();
+
+    useFormStore.getState().setClientId(null);
+
+    expect(kept()).toBeNull();
+  });
+
   it("is empty after a first client id is written over none", () => {
     useFormStore.getState().markEndDateKept();
 

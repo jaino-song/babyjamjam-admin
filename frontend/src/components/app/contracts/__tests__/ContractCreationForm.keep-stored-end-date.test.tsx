@@ -806,6 +806,32 @@ describe("ContractCreationForm — a picked client keeps its stored end date", (
         });
       });
 
+      // A hand-typed recipient has no id, so the write leaves the draft's id as it was: none.
+      it.each([
+        ["typed", "2026-10-02"],
+        ["emptied", ""],
+      ])("calculates for a hand-typed recipient taken over another hand-typed customer, whose end date was %s", async (_case, endDate) => {
+        const view = openHandTypedContract(endDate);
+        view.unmount();
+        const store = useFormStore.getState();
+        store.setClientId(null);
+        store.setName("박하늘");
+        store.setPhone("010-7777-8888");
+        render(buildUi());
+        mockCreateClientMutateAsync.mockResolvedValueOnce({ id: 1000 });
+
+        submit();
+
+        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(1));
+        expect(mockCreateClientMutateAsync).toHaveBeenCalledWith(
+          expect.objectContaining({ name: "박하늘", endDate: "2026-09-30" }),
+        );
+        expect(mockEnqueueMutateAsync.mock.calls[0][0]).toMatchObject({
+          clientId: 1000,
+          contractData: { customerName: "박하늘", endDate: "2026-09-30" },
+        });
+      });
+
       it("keeps the typed end date of a client the form registered when the send is retried", async () => {
         const view = await registerThenFail("2026-10-02");
         reopen(view);

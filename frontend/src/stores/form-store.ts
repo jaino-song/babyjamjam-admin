@@ -43,7 +43,7 @@ interface FormStore {
     // 직원이 직접 버린 초안의 draftToken 목록. resetAll이 지우지 않아요.
     discardedDraftTokens: readonly number[];
     // Client selection setters
-    // 고객 id가 다른 값이 되면 keptEndDateInputs를 지워요.
+    // 고객 id가 다른 값이 되거나 id 없이 쓰면 keptEndDateInputs를 지워요.
     setClientId: (clientId: number | null) => void;
     // 계약서 폼이 등록·재사용한 고객을 붙이거나 등록한 고객을 뗄 때만 써요. keptEndDateInputs를 남겨요.
     setClientIdKeepingEndDate: (clientId: number | null) => void;
@@ -136,12 +136,12 @@ export const useFormStore = create<FormStore>((set) => {
         draftToken: 0,
         discardedDraftTokens: [],
         // Client selection setters
-        // 지키는 종료일은 다른 고객에게 넘기지 않아요.
+        // 지키는 종료일은 다른 고객에게 넘기지 않아요. id 없이 쓰는 고객은 직접 입력한 다른 사람일 수 있어요.
         setClientId: (clientId: number | null) => set((state) => ({
             clientId,
             registeredClientId: clientId === state.clientId ? state.registeredClientId : null,
             formAttachedClientId: clientId === state.clientId ? state.formAttachedClientId : null,
-            keptEndDateInputs: clientId === state.clientId ? state.keptEndDateInputs : null,
+            keptEndDateInputs: clientId !== null && clientId === state.clientId ? state.keptEndDateInputs : null,
         })),
         setClientIdKeepingEndDate: (clientId: number | null) => set((state) => ({
             clientId,
