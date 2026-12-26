@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Logger, OnApplicationBootstrap } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import {
     MessageTriggerEventType,
@@ -59,13 +59,27 @@ export const SERVICE_RECORD_REMINDER_RULES: readonly ServiceRecordReminderRuleDe
  * It creates no job and sends nothing; the reminder job that uses these rows lives elsewhere.
  */
 @Injectable()
-export class ServiceRecordReminderRuleService {
+export class ServiceRecordReminderRuleService implements OnApplicationBootstrap {
+    private readonly logger = new Logger(ServiceRecordReminderRuleService.name);
+
     constructor(
         @Inject(MESSAGE_AUTOMATION_DATABASE)
         private readonly prisma: MessageAutomationDatabase,
         private readonly automationLock: MessageTemplateAutomationLockService,
         private readonly activation: MessageAutomationActivationService,
     ) {}
+
+    /** Creates the rows at start-up. A failure is logged and never stops the application; the daily run retries it. */
+    async onApplicationBootstrap(): Promise<void> {
+        try {
+            await this.ensureRules();
+        } catch (error) {
+            this.logger.error(
+                "[Service Record Reminder] Could not create the reminder rule rows at start-up",
+                error instanceof Error ? error.stack : String(error),
+            );
+        }
+    }
 
     /** Creates each global rule row when it is absent; an existing row is never touched. */
     async ensureRules(): Promise<void> {
@@ -98,6 +112,15 @@ export class ServiceRecordReminderRuleService {
     }
 
     private async ensureRule(definition: ServiceRecordReminderRuleDefinition): Promise<void> {
+        try {
+            await this.createRuleIfAbsent(definition);
+        } catch (error) {
+            // Another instance created the same row first: the row exists, which is what was asked for.
+            if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) throw error;
+        }
+    }
+
+    private async createRuleIfAbsent(definition: ServiceRecordReminderRuleDefinition): Promise<void> {
         await this.automationLock.runExclusive(definition.systemTemplateKey, async (transaction) => {
             // Only write when the rule is absent (serialised by the lock above, so no create race):
             // `update: {}` would still return the row and read as a change to the realtime hint.

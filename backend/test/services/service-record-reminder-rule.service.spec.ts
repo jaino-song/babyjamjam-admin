@@ -1,3 +1,5 @@
+import { Logger } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import {
     SERVICE_RECORD_MISSED_DATES_RULE_ID,
     SERVICE_RECORD_REMINDER_RULE_ID,
@@ -113,11 +115,50 @@ describe("ServiceRecordReminderRuleService.ensureRules", () => {
         expect(transaction.message_trigger_rule.upsert).not.toHaveBeenCalled();
     });
 
+    it("treats a duplicate-row error from a second instance as the row being there", async () => {
+        const { service, transaction } = setup();
+        transaction.message_trigger_rule.create.mockRejectedValueOnce(
+            new Prisma.PrismaClientKnownRequestError("Unique constraint failed", { code: "P2002", clientVersion: "test" }),
+        );
+
+        await expect(service.ensureRules()).resolves.toBeUndefined();
+        // The second rule is still attempted after the first one raced.
+        expect(transaction.message_trigger_rule.create).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not hide any other error", async () => {
+        const { service, transaction } = setup();
+        transaction.message_trigger_rule.create.mockRejectedValueOnce(new Error("connection lost"));
+
+        await expect(service.ensureRules()).rejects.toThrow("connection lost");
+    });
+
     it("defines exactly the two rules of the brief, with no new event type", () => {
         expect(SERVICE_RECORD_REMINDER_RULES.map(({ id, eventType, offsetType }) => [id, eventType, offsetType])).toEqual([
             [SERVICE_RECORD_REMINDER_RULE_ID, "SERVICE_START", "SAME_DAY"],
             [SERVICE_RECORD_MISSED_DATES_RULE_ID, "SERVICE_END", "SAME_DAY"],
         ]);
+    });
+});
+
+describe("ServiceRecordReminderRuleService start-up", () => {
+    it("creates both rows once when the application starts", async () => {
+        const { service, rules } = setup();
+
+        await service.onApplicationBootstrap();
+
+        expect([...rules.keys()].sort()).toEqual([SERVICE_RECORD_MISSED_DATES_RULE_ID, SERVICE_RECORD_REMINDER_RULE_ID]);
+    });
+
+    it("logs a failure and does not stop the application from starting", async () => {
+        const { service, transaction } = setup();
+        transaction.message_trigger_rule.create.mockRejectedValue(new Error("database not ready"));
+        const logged = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+
+        await expect(service.onApplicationBootstrap()).resolves.toBeUndefined();
+
+        expect(logged).toHaveBeenCalledWith(expect.stringContaining("start-up"), expect.stringContaining("database not ready"));
+        logged.mockRestore();
     });
 });
 

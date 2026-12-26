@@ -138,7 +138,7 @@ exports.AgentAutomationConsentSchema = zod_1.z.object({
 });
 exports.AgentAutomationConsentInputSchema = zod_1.z.object({ choice: client_input_policy_1.AutomationConsentChoiceSchema }).strict();
 /** Delivery descriptions contain references, never phone/name/body preimages. */
-exports.AgentAutomationEffectKindSchema = zod_1.z.enum(["client-rule", "employee-assignment", "service-record-link", "caregiver-service"]);
+exports.AgentAutomationEffectKindSchema = zod_1.z.enum(["client-rule", "employee-assignment", "service-record-link", "service-record-reminder", "caregiver-service"]);
 exports.AgentAutomationQuestionAvailabilitySchema = zod_1.z.enum(["available", "none", "unavailable"]);
 exports.AgentAutomationUnavailableReasonSchema = zod_1.z.enum([
     "missing-input", "missing-default-rules", "sender-unavailable", "unsupported-content", "source-unavailable",

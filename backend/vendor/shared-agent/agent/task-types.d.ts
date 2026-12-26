@@ -247,6 +247,7 @@ export declare const AgentAutomationEffectKindSchema: z.ZodEnum<{
     "client-rule": "client-rule";
     "employee-assignment": "employee-assignment";
     "service-record-link": "service-record-link";
+    "service-record-reminder": "service-record-reminder";
     "caregiver-service": "caregiver-service";
 }>;
 export declare const AgentAutomationQuestionAvailabilitySchema: z.ZodEnum<{
@@ -268,6 +269,7 @@ export declare const AgentAutomationEffectSummarySchema: z.ZodObject<{
         "client-rule": "client-rule";
         "employee-assignment": "employee-assignment";
         "service-record-link": "service-record-link";
+        "service-record-reminder": "service-record-reminder";
         "caregiver-service": "caregiver-service";
     }>;
     recipientType: z.ZodEnum<{
@@ -320,6 +322,7 @@ export declare const AgentAutomationQuestionSchema: z.ZodObject<{
             "client-rule": "client-rule";
             "employee-assignment": "employee-assignment";
             "service-record-link": "service-record-link";
+            "service-record-reminder": "service-record-reminder";
             "caregiver-service": "caregiver-service";
         }>;
         recipientType: z.ZodEnum<{
@@ -561,6 +564,7 @@ export declare const AgentTaskSchema: z.ZodObject<{
                 "client-rule": "client-rule";
                 "employee-assignment": "employee-assignment";
                 "service-record-link": "service-record-link";
+                "service-record-reminder": "service-record-reminder";
                 "caregiver-service": "caregiver-service";
             }>;
             recipientType: z.ZodEnum<{
@@ -914,6 +918,7 @@ export declare const AgentTaskMutationResponseSchema: z.ZodObject<{
                     "client-rule": "client-rule";
                     "employee-assignment": "employee-assignment";
                     "service-record-link": "service-record-link";
+                    "service-record-reminder": "service-record-reminder";
                     "caregiver-service": "caregiver-service";
                 }>;
                 recipientType: z.ZodEnum<{

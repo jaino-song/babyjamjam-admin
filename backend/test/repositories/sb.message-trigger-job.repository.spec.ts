@@ -1368,6 +1368,66 @@ describe("SbMessageTriggerJobRepository", () => {
         );
     });
 
+    describe("insertPendingIfAbsent", () => {
+        const insertedRow = (job: MessageTriggerJobEntity) => ({
+            id: "job-new", branch_id: "branch-1", rule_id: "rule-1", status: "pending", scheduled_for: job.scheduledFor,
+            attempts: 0, next_attempt_at: null, sent_at: null, canceled_at: null, cancel_reason: null, client_id: 1,
+            employee_schedule_id: null, recipient_type: MessageTriggerRecipientType.CLIENT, recipient_phone: "01012345678",
+            template_key: MessageTriggerTemplateKey.SERVICE_INFO, dedupe_key: job.dedupeKey, payload: job.payload,
+            created_at: new Date("2026-07-09T00:00:00.000Z"), updated_at: new Date("2026-07-09T00:00:00.000Z"),
+        });
+
+        it("inserts a new row and says it created it", async () => {
+            const job = createJob();
+            queryRaw.mockResolvedValueOnce([insertedRow(job)]);
+
+            const result = await repository.insertPendingIfAbsent(job);
+
+            expect(result.created).toBe(true);
+            expect(result.job).toMatchObject({ id: "job-new", status: "pending", dedupeKey: job.dedupeKey });
+            expect(queryRaw).toHaveBeenCalledTimes(1);
+            const sqlText = getSqlText(queryRaw.mock.calls[0][0]).replace(/\s+/g, " ");
+            expect(sqlText).toContain('INSERT INTO "message_trigger_job"');
+            expect(sqlText).toContain('ON CONFLICT ("dedupe_key") DO NOTHING');
+            expect(sqlText).not.toContain("DO UPDATE");
+            expect(messageTriggerJobModel.findUnique).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["pending", {}],
+            ["canceled", { cancelReason: "system canceled", canceledAt: new Date("2026-07-09T00:30:00.000Z") }],
+            ["sent", { sentAt: new Date("2026-07-09T00:01:00.000Z"), attempts: 1 }],
+            ["failed", { attempts: 1, cancelReason: "provider rejected" }],
+        ])("leaves an existing %s row with the same key exactly as it is", async (status, overrides) => {
+            const existing = createRow({ status, ...overrides });
+            queryRaw.mockResolvedValueOnce([]);
+            messageTriggerJobModel.findUnique.mockResolvedValueOnce(existing);
+
+            const result = await repository.insertPendingIfAbsent(createJob());
+
+            expect(result.created).toBe(false);
+            expect(result.job).toMatchObject({
+                status, attempts: existing.attempts, cancelReason: existing.cancelReason, sentAt: existing.sentAt,
+                canceledAt: existing.canceledAt,
+            });
+            // The only write is the insert that does nothing on a conflict: no update, no reactivation.
+            expect(queryRaw).toHaveBeenCalledTimes(1);
+            expect(messageTriggerJobModel.update).not.toHaveBeenCalled();
+            expect(messageTriggerJobModel.updateMany).not.toHaveBeenCalled();
+            expect(messageTriggerJobModel.findUnique).toHaveBeenCalledWith({
+                where: { ...ordinaryAutomationJobWhere(), dedupeKey: "rule-1:client:1" },
+            });
+        });
+
+        it("refuses a job that is not an ordinary automation job", async () => {
+            const job = createJob();
+            job.dedupeKey = `${AGENT_AUTOMATION_RECORD_DEDUPE_PREFIX}forged`;
+
+            await expect(repository.insertPendingIfAbsent(job)).rejects.toThrow();
+            expect(queryRaw).not.toHaveBeenCalled();
+        });
+    });
+
     it("upsertPending's guarded WHERE clause excludes a user-canceled row from resurrection (resurrection guard)", async () => {
         queryRaw.mockResolvedValueOnce([]);
         messageTriggerJobModel.findUnique.mockResolvedValueOnce(createRow({

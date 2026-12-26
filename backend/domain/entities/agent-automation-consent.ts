@@ -1,6 +1,7 @@
 import type { AgentAutomationEffectSummary, AgentAutomationQuestion } from "@babyjamjam/shared";
 import { AGENT_SMS_RULE_ID_PREFIX, CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS, MessageTriggerTemplateKey, isCaregiverTriggerTemplate } from "domain/constants/message-trigger-catalog";
 import { SERVICE_RECORD_LINK_RULE_ID } from "domain/constants/service-record-link-message";
+import { isServiceRecordReminderRuleId } from "domain/constants/service-record-reminder-message";
 
 /** Protected question recipe; only its public question may enter an owned REST snapshot. */
 export interface AgentTaskAutomationState {
@@ -120,6 +121,7 @@ export function isAgentAutomationCoverageScopeValid(scope: AgentAutomationCovera
     if (scope.kind === "client-rule") return scope.scheduleId === null && scope.scheduleIdentity === null && scope.recipientType === "client";
     if (scope.scheduleId === null || scope.scheduleIdentity === null) return false;
     if (scope.kind === "service-record-link") return scope.recipientType === "primary-employee";
+    if (scope.kind === "service-record-reminder") return scope.recipientType === "primary-employee" || scope.recipientType === "secondary-employee";
     return (scope.kind === "employee-assignment" || scope.kind === "caregiver-service") && (scope.recipientType === "primary-employee" || scope.recipientType === "secondary-employee");
 }
 
@@ -129,6 +131,10 @@ export function isAgentAutomationOperationValid(operation: Pick<AgentAutomationS
         return operation.ruleId === SERVICE_RECORD_LINK_RULE_ID && operation.scheduleId !== null
             && operation.recipientType === "primary-employee";
     }
+    if (operation.kind === "service-record-reminder") {
+        return isServiceRecordReminderRuleId(operation.ruleId) && operation.scheduleId !== null
+            && (operation.recipientType === "primary-employee" || operation.recipientType === "secondary-employee");
+    }
     if (operation.ruleId.startsWith("system:") || operation.ruleId.startsWith(AGENT_SMS_RULE_ID_PREFIX)) return false;
     if (operation.kind === "client-rule") return operation.scheduleId === null && operation.recipientType === "client";
     return (operation.kind === "employee-assignment" || operation.kind === "caregiver-service") && operation.scheduleId !== null
@@ -137,6 +143,8 @@ export function isAgentAutomationOperationValid(operation: Pick<AgentAutomationS
 
 export function isAgentAutomationEffectVariantValid(effect: AgentAutomationEffect): boolean {
     if (!isAgentAutomationOperationValid(effect)) return false;
+    // Reminders have a scope kind only so the gate can answer for them; no effect of this kind is ever produced.
+    if (effect.kind === "service-record-reminder") return false;
     if (effect.kind === "service-record-link") return effect.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_LINK;
     if (effect.kind === "employee-assignment") return effect.templateKey === MessageTriggerTemplateKey.EMPLOYEE_ASSIGNED;
     if (effect.kind === "caregiver-service") return isCaregiverTriggerTemplate(effect.templateKey);
