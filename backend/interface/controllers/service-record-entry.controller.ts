@@ -29,6 +29,7 @@ import {
 
 type ServiceRecordRequest = Request & { serviceRecordContext: ServiceRecordTokenContext };
 const INSERTION_MARKER_HEADER = "x-service-record-insertion";
+const ROW_VERSION_HEADER = "x-service-record-row-version";
 
 /** `?year=` of the token-page holiday read; unlike the admin read it is required. */
 export class ServiceRecordHolidaysQueryDto {
@@ -109,8 +110,9 @@ export class ServiceRecordEntryController {
         @Param("index", ParseIntPipe) index: number,
         @Body() dto: UpsertSessionDto,
         @Headers(INSERTION_MARKER_HEADER) insertionMarker?: string,
+        @Headers(ROW_VERSION_HEADER) rowVersion?: string,
     ) {
-        return this.service.upsertSession(req.serviceRecordContext, index, dto, false, insertionMarker);
+        return this.service.upsertSession(req.serviceRecordContext, index, dto, false, insertionMarker, rowVersion);
     }
 
     @UseGuards(ServiceRecordGuard)
@@ -119,8 +121,9 @@ export class ServiceRecordEntryController {
         @Req() req: ServiceRecordRequest,
         @Param("index", ParseIntPipe) index: number,
         @Headers(INSERTION_MARKER_HEADER) insertionMarker?: string,
+        @Headers(ROW_VERSION_HEADER) rowVersion?: string,
     ) {
-        return this.service.deleteSession(req.serviceRecordContext, index, insertionMarker);
+        return this.service.deleteSession(req.serviceRecordContext, index, insertionMarker, rowVersion);
     }
 
     @UseGuards(ServiceRecordGuard)
@@ -130,8 +133,9 @@ export class ServiceRecordEntryController {
         @Param("index", ParseIntPipe) index: number,
         @Body() dto: UpsertSessionDto,
         @Headers(INSERTION_MARKER_HEADER) insertionMarker?: string,
+        @Headers(ROW_VERSION_HEADER) rowVersion?: string,
     ) {
-        return this.service.upsertSession(req.serviceRecordContext, index, dto, true, insertionMarker);
+        return this.service.upsertSession(req.serviceRecordContext, index, dto, true, insertionMarker, rowVersion);
     }
 
     @UseGuards(ServiceRecordGuard)

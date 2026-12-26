@@ -1,19 +1,73 @@
+import { INestApplication } from "@nestjs/common";
+import { Test } from "@nestjs/testing";
+import request from "supertest";
+
+import { HolidayCalendarService } from "application/services/holiday-calendar.service";
+import { ServiceRecordEntryService } from "application/services/service-record-entry.service";
+import { ServiceRecordTokenService } from "application/services/service-record-token.service";
+import { RateLimitGuard } from "infrastructure/auth/rate-limit.guard";
 import { ServiceRecordEntryController } from "./service-record-entry.controller";
 
 describe("ServiceRecordEntryController session mutations", () => {
-    it("passes the insertion marker to the draft-save, submit, and delete service calls", () => {
-        const service = { upsertSession: jest.fn(), deleteSession: jest.fn() };
-        const controller = new ServiceRecordEntryController(service as never, {} as never);
-        const context = { tokenId: "synthetic-token", branchId: "branch", scheduleId: 1, employeeId: 2 };
-        const request = { serviceRecordContext: context } as Parameters<ServiceRecordEntryController["saveSession"]>[0];
-        const dto = { serviceDate: "2026-12-15" };
+    let app: INestApplication;
+    const service = {
+        upsertSession: jest.fn().mockResolvedValue({}),
+        deleteSession: jest.fn().mockResolvedValue({}),
+    };
+    const context = { tokenId: "synthetic-token", branchId: "branch", scheduleId: 1, employeeId: 2 };
+    const dto = { serviceDate: "2026-12-15" };
+    const version = "a".repeat(64);
 
-        controller.saveSession(request, 7, dto, "2");
-        controller.submitSession(request, 7, dto, "2");
-        controller.deleteSession(request, 7, "2");
+    beforeAll(async () => {
+        const module = await Test.createTestingModule({
+            controllers: [ServiceRecordEntryController],
+            providers: [
+                { provide: ServiceRecordEntryService, useValue: service },
+                { provide: HolidayCalendarService, useValue: {} },
+                {
+                    provide: ServiceRecordTokenService,
+                    useValue: { resolveAccess: jest.fn(async (token) => token === "verified" ? context : null) },
+                },
+            ],
+        }).overrideGuard(RateLimitGuard).useValue({ canActivate: () => true }).compile();
+        app = module.createNestApplication({ logger: false });
+        await app.init();
+    });
 
-        expect(service.upsertSession.mock.calls).toEqual([[context, 7, dto, false, "2"], [context, 7, dto, true, "2"]]);
-        expect(service.deleteSession).toHaveBeenCalledWith(context, 7, "2");
+    afterAll(async () => {
+        await app?.close();
+    });
+
+    beforeEach(() => jest.clearAllMocks());
+
+    it("passes both preconditions on all three authenticated session mutations", async () => {
+        const http = request(app.getHttpServer());
+        const headers = {
+            Authorization: "Bearer verified",
+            "X-Service-Record-Insertion": "2",
+            "X-Service-Record-Row-Version": version,
+        };
+        await http.put("/service-record/sessions/7").set(headers).send(dto).expect(200);
+        await http.post("/service-record/sessions/7/submit").set(headers).send(dto).expect(201);
+        await http.delete("/service-record/sessions/7").set(headers).expect(200);
+
+        expect(service.upsertSession.mock.calls).toEqual([
+            [context, 7, dto, false, "2", version],
+            [context, 7, dto, true, "2", version],
+        ]);
+        expect(service.deleteSession).toHaveBeenCalledWith(context, 7, "2", version);
+    });
+
+    it("passes an omitted row version through for the legacy session client", async () => {
+        await request(app.getHttpServer()).put("/service-record/sessions/7")
+            .set("Authorization", "Bearer verified").set("x-service-record-insertion", "2").send(dto).expect(200);
+        expect(service.upsertSession).toHaveBeenCalledWith(context, 7, dto, false, "2", undefined);
+    });
+
+    it("keeps the token guard in force when a row version is supplied", async () => {
+        await request(app.getHttpServer()).post("/service-record/sessions/7/submit")
+            .set("Authorization", "Bearer rejected").set("x-service-record-row-version", version).send(dto).expect(401);
+        expect(service.upsertSession).not.toHaveBeenCalled();
     });
 });
 
