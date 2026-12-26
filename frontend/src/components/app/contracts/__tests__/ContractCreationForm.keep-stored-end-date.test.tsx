@@ -681,6 +681,7 @@ describe("ContractCreationForm — a picked client keeps its stored end date", (
       typeEndDate("2026-10-02");
       act(() => {
         useFormStore.getState().setClientId(999);
+        useFormStore.getState().setRegisteredClientId(999);
       });
       act(() => {
         useFormStore.getState().setClientId(null);

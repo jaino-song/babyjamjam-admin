@@ -130,10 +130,17 @@ export const useFormStore = create<FormStore>((set) => {
         draftToken: 0,
         discardedDraftTokens: [],
         // Client selection setters
-        setClientId: (clientId: number | null) => set((state) => ({
-            clientId,
-            registeredClientId: clientId === state.clientId ? state.registeredClientId : null,
-        })),
+        setClientId: (clientId: number | null) => set((state) => {
+            // 지키는 종료일은 다른 고객에게 넘기지 않아요. 고객이 없던 초안에 붙이거나, 방금 등록한 고객을 떼거나 바꿀 때는 남겨요.
+            const keepsEndDate = clientId === state.clientId
+                || state.clientId === null
+                || (state.registeredClientId !== null && state.clientId === state.registeredClientId);
+            return {
+                clientId,
+                registeredClientId: clientId === state.clientId ? state.registeredClientId : null,
+                keptEndDateInputs: keepsEndDate ? state.keptEndDateInputs : null,
+            };
+        }),
         setRegisteredClientId: (registeredClientId: number | null) => set({ registeredClientId }),
         setIsManualEntry: (isManualEntry: boolean) => set({ isManualEntry }),
         setName: (name: string) => set({ name }),
@@ -143,6 +150,7 @@ export const useFormStore = create<FormStore>((set) => {
         setBirthDate: (birthDate: string) => set({ birthDate }),
         setAddress: (address: string) => set({ address }),
         resetClientFields: () => set({
+            keptEndDateInputs: null,
             clientId: null,
             isManualEntry: false,
             name: "",

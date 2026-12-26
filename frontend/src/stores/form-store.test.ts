@@ -153,6 +153,7 @@ describe("form store kept end date inputs", () => {
     ["its clearing action", () => useFormStore.getState().clearKeptEndDateInputs()],
     ["discardDraft", () => useFormStore.getState().discardDraft()],
     ["resetAll", () => useFormStore.getState().resetAll()],
+    ["resetClientFields", () => useFormStore.getState().resetClientFields()],
   ])("is empty after %s", (_name, write) => {
     useFormStore.getState().markEndDateKept();
 
@@ -165,12 +166,46 @@ describe("form store kept end date inputs", () => {
     useFormStore.getState().markEndDateKept();
 
     useFormStore.getState().startNewDraft();
-    useFormStore.getState().setClientId(501);
-    useFormStore.getState().setClientId(null);
-    useFormStore.getState().resetClientFields();
+    useFormStore.getState().setName("박하늘");
     useFormStore.getState().setStartDate("2026-09-08");
     useFormStore.getState().setVoucherDuration("16");
 
     expect(kept()).toEqual(INPUTS);
+  });
+
+  it("stays when the same client id is written again", () => {
+    useFormStore.getState().setClientId(501);
+    useFormStore.getState().markEndDateKept();
+
+    useFormStore.getState().setClientId(501);
+
+    expect(kept()).toEqual(INPUTS);
+  });
+
+  it("stays when a first client id is written over none", () => {
+    useFormStore.getState().markEndDateKept();
+
+    useFormStore.getState().setClientId(501);
+
+    expect(kept()).toEqual(INPUTS);
+  });
+
+  it.each([null, 502])("stays when the registered client's id changes to %s", (next) => {
+    useFormStore.getState().setClientId(999);
+    useFormStore.getState().setRegisteredClientId(999);
+    useFormStore.getState().markEndDateKept();
+
+    useFormStore.getState().setClientId(next);
+
+    expect(kept()).toEqual(INPUTS);
+  });
+
+  it.each([null, 502])("is empty after a selected client's id changes to %s", (next) => {
+    useFormStore.getState().setClientId(501);
+    useFormStore.getState().markEndDateKept();
+
+    useFormStore.getState().setClientId(next);
+
+    expect(kept()).toBeNull();
   });
 });

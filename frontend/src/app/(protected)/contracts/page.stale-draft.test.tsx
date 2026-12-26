@@ -1421,4 +1421,45 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
       },
     );
   });
+
+  // The message screens write the client of the same draft while the contract form is closed.
+  describe("an end date kept for a customer that another screen then removed or replaced", () => {
+    // CLIENT_A's stored end date is 2026-09-29; this calendar computes 2026-09-25 for its start date and duration.
+    function leaveFormAndWrite(write: () => void) {
+      const page = renderPage();
+      openDraftFor(CLIENT_A);
+      expect(draft().endDate).toBe("2026-09-29");
+      page.unmount();
+      write();
+      renderPage();
+    }
+
+    async function expectEndDateOnScreen(endDate: string) {
+      await goToStep(3);
+      expect(screen.getByLabelText("계약 종료일")).toHaveValue(endDate);
+      expect(draft().endDate).toBe(endDate);
+    }
+
+    it.each([
+      { screenWrite: "a hand-typed recipient", write: () => draft().setClientId(null) },
+      { screenWrite: "a sent link message", write: () => draft().resetClientFields() },
+    ])("registers and sends the calculated end date for the customer typed after $screenWrite", async ({ write }) => {
+      leaveFormAndWrite(write);
+      retypeCustomer(CUSTOMER_B);
+
+      await expectEndDateOnScreen("2026-09-25");
+      await pressSubmit();
+
+      await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1));
+      expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({ ...CUSTOMER_B, endDate: "2026-09-25" }));
+      expect(mockEnqueue.mock.calls[0][0].contractData).toMatchObject({ endDate: "2026-09-25" });
+    });
+
+    it("calculates the end date after another customer's id was written", async () => {
+      leaveFormAndWrite(() => draft().setClientId(CLIENT_B.id));
+      fireEvent.click(headerSendButton());
+
+      await expectEndDateOnScreen("2026-09-25");
+    });
+  });
 });
