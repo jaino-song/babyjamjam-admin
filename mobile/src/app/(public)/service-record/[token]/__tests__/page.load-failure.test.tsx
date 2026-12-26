@@ -1199,8 +1199,12 @@ describe("service-record page load failures", () => {
                 render(<ServiceRecordPage />);
                 await advance();
                 await user.click(screen.getByRole("button", { name: A_SUBMITTED }));
-                expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
                 expect(screen.getByText("first")).toBeInTheDocument();
+                expect(screen.queryByText("second")).not.toBeInTheDocument();
+                const movedRecovery = within(screen.getByRole("dialog", { name: "이어서 작성할까요?" }));
+                await user.click(movedRecovery.getByRole("button", { name: "이어서 작성" }));
+                expect(screen.getByText("second")).toBeInTheDocument();
+                expect(requestCount(A_PATH)).toBe(1);
             }
         } finally {
             quota?.mockRestore();
@@ -1303,7 +1307,7 @@ describe("service-record page load failures", () => {
         }
     });
 
-    it.each(["same row", "replacement", "new marker"])("refreshes an open signed recovery prompt only for the same row (%s)", async (outcome) => {
+    it.each(["same row", "replacement", "new marker"])("rebinds an open signed recovery prompt only within the same slot (%s)", async (outcome) => {
         const post = deferResponse();
         const read = deferResponse();
         const rowA = { ...A_ROW, sessionIndex: 1, serviceDate: "2026-07-03" };
@@ -1331,9 +1335,14 @@ describe("service-record page load failures", () => {
             expect(screen.getByText("recover me")).toBeInTheDocument();
         } else {
             await user.click(within(screen.getByRole("dialog", { name: ERROR_MODAL })).getByRole("button", { name: "확인" }));
+            expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
             await user.click(screen.getByRole("button", { name: SECOND_DAY }));
             expect(screen.getByText(SERVER_NOTES)).toBeInTheDocument();
             expect(screen.queryByText("recover me")).not.toBeInTheDocument();
+            if (outcome === "new marker") {
+                await user.click(recovery().getByRole("button", { name: "이어서 작성" }));
+                expect(screen.getByText("recover me")).toBeInTheDocument();
+            }
         }
         expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
         expect(requestCount("/sessions/2/submit")).toBe(0);

@@ -39,7 +39,7 @@ import {
 
 import {
     changedDraftFields, hasDraftConflict, markerOf, matchesSavedSubmission, recordIdentity, requestWithDeadline,
-    sameCase, sameRow, sameSlot, sameValue, sameVersion, sessionTarget, writeHeaders,
+    sameCase, sameRow, sameSignedDraftRecord, sameSlot, sameValue, sameVersion, sessionTarget, writeHeaders,
     type InsertionMarker, type SessionTarget, type SubmissionBody, type TokenServiceRecordContext, type TokenSession,
 } from "./token-session-write";
 
@@ -152,7 +152,8 @@ type SubmissionFence = {
     bodies?: SubmissionBody[];
 };
 
-// The stable row key finds the draft after renumbering. Its marker records where it was written.
+// The stable row key finds the draft after renumbering. Marker tracks its latest write;
+// target and baseline are the original server snapshot used for recovery and review.
 type StoredSignedDraft = {
     marker: InsertionMarker;
     revision: number;
@@ -172,7 +173,7 @@ function sameSignedRecord(before?: TokenSession, after?: TokenSession): boolean 
 }
 
 function signedDraftKey(token: string, session?: TokenSession): string | null {
-    const identity = signedRecordIdentity(session);
+    const identity = session?.clientSignature ? signedRecordIdentity(session) : null;
     return identity ? signedDraftStorageKey(token, identity) : null;
 }
 
@@ -496,7 +497,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const key = signedDraftKey(token, session);
         if (!key) return null;
         const saved = signedDrafts.current.has(key) ? signedDrafts.current.get(key) ?? null : readSignedDraftAtKey(key);
-        return saved?.target && !sameRow(saved.target, target) ? null : saved;
+        const original = saved?.target ?? saved?.review?.target;
+        return original && !sameSignedDraftRecord(original, target) ? null : saved;
     }, [token]);
     const saveSignedDraft = useCallback((key: string, value: StoredSignedDraft | null) => {
         signedDrafts.current.set(key, value);
@@ -578,8 +580,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             // Pin the snapshot before navigation or a refresh can retire the prompt.
             saveSignedDraft(key, {
                 ...saved,
-                baseline: saved.baseline ?? initializeDraft(form.day, context),
-                target: saved.target ?? form.target,
+                baseline: saved.baseline ?? saved.review?.baseline ?? initializeDraft(form.day, context),
+                target: saved.target ?? saved.review?.target ?? form.target,
             });
         }
         replaceRecoveryPrompt({ form });
@@ -1294,15 +1296,15 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (activeEdit.current?.review) setErrorNotificationMessage(ROW_REVIEW_NOTICE);
     }
 
-    function persistSignedEdit(edit: SessionEdit) {
+    function persistSignedEdit(edit: SessionEdit, recovered?: StoredSignedDraft) {
         const { form, review, signedChanges } = edit;
         signedHistoryEdits.current.set(form.day, edit);
         const key = signedDraftKey(token, form.session);
         if (!key || !signedChanges) return false;
-        const target = review?.target ?? readSignedDraft(form.session, form.target)?.target;
         return Boolean(saveSignedDraft(key, {
-            marker: form.marker, revision: edit.draftRevision, draft: signedChanges, baseline: edit.baseline,
-            target, review,
+            marker: form.marker, revision: edit.draftRevision, draft: signedChanges, review,
+            baseline: review?.baseline ?? recovered?.baseline ?? edit.baseline,
+            target: review?.target ?? recovered?.target ?? form.target,
         }));
     }
 
@@ -1332,7 +1334,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             target: saved.target ?? origin.target, baseline, draft: { ...baseline, ...changes },
         } : undefined);
         nextRevision.current = Math.max(nextRevision.current, saved.revision ?? 0) + 1;
-        const signed = Boolean(signedRecordIdentity(origin.session));
+        const signed = Boolean(signedDraftKey(token, origin.session));
         const restored: SessionEdit = {
             ...current, draftRevision: nextRevision.current,
             review,
@@ -1340,7 +1342,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             draft: initializeDraft(origin.day, ctx, { draft: changes }),
         };
         if (signed) {
-            const persisted = persistSignedEdit(restored);
+            const persisted = persistSignedEdit(restored, signedDraft ?? undefined);
             if (!signedDraft && persisted) eraseSlotDraft(slotKey, origin.day);
         } else {
             persistSessionDraft(restored, pageIdx);

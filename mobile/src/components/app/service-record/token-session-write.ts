@@ -68,6 +68,12 @@ export function sameVersion(a: SessionTarget, b: SessionTarget): boolean {
     return sameRow(a, b) && a.versioned === b.versioned && a.rowVersion === b.rowVersion;
 }
 
+// Only signed draft recovery can follow a persisted record to a different slot.
+export function sameSignedDraftRecord(a: SessionTarget, b: SessionTarget): boolean {
+    return a.occupied && b.occupied && a.linkCase === b.linkCase
+        && Boolean(a.caseId && a.rowId) && a.caseId === b.caseId && a.rowId === b.rowId;
+}
+
 export function writeHeaders(target: SessionTarget): Record<string, string> | null {
     const headers = sessionInsertionHeaders(target.marker);
     if (!target.versioned) return headers;
