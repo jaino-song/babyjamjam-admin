@@ -2464,6 +2464,20 @@ export class MessageTriggerService {
         });
     }
 
+    /** A recovery child refused during its preparation: its original waits again if a wait can follow, or the child ends. */
+    private async settleRefusedReceiptChild(job: MessageTriggerJobEntity, proof: ReceiptRecoveryProof | null): Promise<void> {
+        const branchId = job.branchId!;
+        // Without a proof there is nothing to wait for.
+        if (!proof) await this.persistTriggerJobStatus(job, "persist canceled trigger preparation");
+        await this.messageAutomationBranchLockService!.runExclusive(branchId, async tx => {
+            // The fence writes the child itself, and a reopening deletes it: nothing to persist afterwards.
+            if (proof) await this.fenceReceiptChild(tx, job, "processing", undefined, false, job.cancelReason!);
+            const ended = await tx.message_trigger_job.findFirst({ where: { id: job.id, branchId, status: "canceled" },
+                select: { cancelReason: true } });
+            if (ended) await this.failHeldReceiptDrafts(tx, branchId, job.id, ended.cancelReason);
+        });
+    }
+
     /**
      * Ends the unsent drafts of a refused receipt job. They stay attached to it, and their marker
      * makes retryById refuse to resend their outdated content.
@@ -2552,6 +2566,9 @@ export class MessageTriggerService {
         tx: Prisma.TransactionClient, selected: Pick<message_trigger_job, "id" | "branchId" | "claimToken">,
         stage: "pending" | "processing" | "dispatching", prepared?: MessageTriggerJobEntity,
         expire = false,
+        // The skip message of a preparation that already refused this child: readiness is not asked again,
+        // as its cause may be gone by now while nothing has prepared the child.
+        skipMessage?: string,
     ): Promise<"allow" | "canceled" | "released" | "reopened" | "lost"> {
         const child = await tx.message_trigger_job.findFirst({ where: { id: selected.id, branchId: selected.branchId, status: stage,
             ...(stage === "pending" ? {} : { claimToken: selected.claimToken }) } });
@@ -2616,17 +2633,19 @@ export class MessageTriggerService {
             }
         }
         if (due > new Date()) return "lost";
-        const readiness = await this.smsDelivery.checkReceiptRecovery(branchId, child.clientId, prepared
-            ? { kind: "prepared", job: prepared, admittedDocumentId: proof.admittedDocumentId }
-            : { kind: "pinned", documentId: proof.admittedDocumentId }, tx);
+        const readiness = skipMessage !== undefined ? { kind: "waiting" as const }
+            : await this.smsDelivery.checkReceiptRecovery(branchId, child.clientId, prepared
+                ? { kind: "prepared", job: prepared, admittedDocumentId: proof.admittedDocumentId }
+                : { kind: "pinned", documentId: proof.admittedDocumentId }, tx);
         if (readiness.kind === "ready") return "allow";
+        const refusedReason = skipMessage ?? RECEIPT_RECOVERY_REFUSED;
         // A wait can outlive this refusal: the original waits again, unless an attempt of this
         // child may have reached the provider or it has already done so too often.
         if (readiness.kind === "terminal" || await this.hasStartedReceiptAttempt(tx, branchId, child.id)) {
-            return cancel(RECEIPT_RECOVERY_REFUSED);
+            return cancel(refusedReason);
         }
         const reopenings = proof.reopenings ?? 0;
-        const canceled = await cancel(RECEIPT_RECOVERY_REFUSED);
+        const canceled = await cancel(refusedReason);
         if (canceled === "lost") return canceled;
         if (reopenings >= RECEIPT_RECOVERY_REOPEN_LIMIT) {
             this.logger.warn(`Receipt recovery reopen limit reached for job ${parent.id}`);
@@ -5081,9 +5100,10 @@ export class MessageTriggerService {
                 // Delivery policy skips can cancel in memory without writing
                 // the job. Persist through the claim-token fence so the row
                 // cannot remain processing or overwrite a newer claim.
-                const proof = automaticReceipt && !receiptChild && !resend ? this.smsDelivery!.receiptRefusal(job) : undefined;
-                if (proof !== undefined) await this.captureReceiptCancellation(job, proof, observedReceiptRule);
-                else await this.persistTriggerJobStatus(job, "persist canceled trigger preparation");
+                const proof = automaticReceipt && !resend ? this.smsDelivery!.receiptRefusal(job) : undefined;
+                if (proof === undefined) await this.persistTriggerJobStatus(job, "persist canceled trigger preparation");
+                else if (receiptChild) await this.settleRefusedReceiptChild(job, proof);
+                else await this.captureReceiptCancellation(job, proof, observedReceiptRule);
             }
             return true;
         }

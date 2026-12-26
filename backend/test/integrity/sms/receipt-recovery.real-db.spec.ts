@@ -2667,18 +2667,20 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
                 .toMatchObject({ documentId: document.id, sourceUpdatedDate: detailSourceUpdatedDate!.toISOString() });
         });
 
-        it.each(["birthday", "file"] as const)("waits again for a missing %s and sends once after it is restored", async missing => {
+        it.each(["birthday", "file", "signature"] as const)("waits again for a missing %s and sends once after it is restored", async missing => {
             const { f, original, child, document } = await admittedChild();
             const file = await db.raw.eformsign_doc_file.findFirstOrThrow({
                 where: { eformsignDocId: document.id, fileType: "document" },
             });
             const setBirthday = (birthday: string | null) => db.raw.client.update({ where: { id: f.client.id }, data: { birthday } });
             if (missing === "birthday") await setBirthday(null);
-            else await db.raw.eformsign_doc_file.delete({ where: { id: file.id } });
+            else if (missing === "file") await db.raw.eformsign_doc_file.delete({ where: { id: file.id } });
+            else await syncGeneration(document, "unsigned", false);
             await sendNow(f, child.id);
             await expectReopened(f, original, document);
             if (missing === "birthday") await setBirthday("19940510");
-            else await db.raw.eformsign_doc_file.create({ data: file });
+            else if (missing === "file") await db.raw.eformsign_doc_file.create({ data: file });
+            else await syncGeneration(document, "signed", true);
             nextMinute();
             await wakeAndExpectOneReceipt(f, original, document);
         });
@@ -2895,6 +2897,144 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
             await wakeAndExpectOneReceipt(f, original, await reissue(f));
             await expect(f.transport.retryById(branchId, draft.id)).rejects.toMatchObject({ status: 409 });
             expect(sendSms).toHaveBeenCalledTimes(1);
+        });
+
+        /** Runs `before` after the preparation fence, ahead of the contract reads of the preparation. */
+        function duringPreparation(f: Fixture, before: () => Promise<unknown>, after?: () => Promise<unknown>) {
+            const prepare = f.delivery.prepareJob.bind(f.delivery);
+            return jest.spyOn(f.delivery, "prepareJob").mockImplementationOnce(async job => {
+                await before();
+                const preparation = await prepare(job);
+                await after?.();
+                return preparation;
+            });
+        }
+
+        /** An admitted child, prepared and then held by quiet hours until `release`. */
+        async function heldChild() {
+            const admitted = await admittedChild();
+            const { f, child } = admitted;
+            await configureQuietHold(f, "14:30", "15:30");
+            advance(child.scheduledFor, 1);
+            await f.trigger.dispatchDueJobs();
+            const release = new Date("2026-11-24T06:30:00.000Z");
+            expect(await db.raw.message_trigger_job.findUnique({ where: { id: child.id } }))
+                .toMatchObject({ status: "pending", nextAttemptAt: release });
+            const draft = await db.raw.message_log.findFirstOrThrow({ where: { branchId, triggerJobId: child.id } });
+            expect(draft).toMatchObject({ status: "pending",
+                variables: expect.objectContaining({ quietHoursDisposition: "DEFER" }) });
+            return { ...admitted, draft, release };
+        }
+
+        it.each(["first preparation", "release of a held child"] as const)(
+            "waits again after a void during the %s and sends once for the reissued contract", async moment => {
+                const held = moment === "release of a held child" ? await heldChild() : null;
+                const { f, original, child, document } = held ?? await admittedChild();
+                const prepare = duringPreparation(f, () => voidContract(document));
+                if (held) {
+                    jest.setSystemTime(held.release);
+                    await f.trigger.dispatchDueJobs();
+                } else await sendNow(f, child.id);
+                expect(prepare).toHaveBeenCalledTimes(1);
+                await expectReopened(f, original, document);
+                expect(await db.raw.message_trigger_job.findUnique({ where: { id: child.id } })).toBeNull();
+                if (held) expect((await retiredDraft(child.id)).id).toBe(held.draft.id);
+                nextMinute();
+                await wakeAndExpectOneReceipt(f, original, await reissue(f));
+            },
+        );
+
+        /** An admitted child, prepared and then held behind another attempt of the same occurrence. */
+        async function occurrenceHeldChild() {
+            const admitted = await admittedChild();
+            const { f, child } = admitted;
+            const manual = await manuallyAdmit(f, "in_flight");
+            await sendNow(f, child.id);
+            manual.recordProviderResult({ accepted: false, errorMessage: "definitely declined" });
+            await f.acceptance.persist(manual);
+            const held = await db.raw.message_trigger_job.findUniqueOrThrow({ where: { id: child.id } });
+            expect(held).toMatchObject({ status: "pending", nextAttemptAt: expect.any(Date) });
+            const draft = await db.raw.message_log.findFirstOrThrow({ where: { branchId, triggerJobId: child.id } });
+            expect((draft.variables as Prisma.JsonObject)["quietHoursDisposition"]).toBeUndefined();
+            return { ...admitted, draft, release: held.nextAttemptAt! };
+        }
+
+        it.each(["quiet hours", "occurrence hold"] as const)(
+            "stays final for a child held by %s and refused without a proof, and refuses a resend of its draft", async kind => {
+                const { f, original, child, document, draft, release } =
+                    await (kind === "quiet hours" ? heldChild() : occurrenceHeldChild());
+                duringPreparation(f, () => independent.raw.receipt_link_token.updateMany({
+                    where: { branchId, eformsignDocId: document.id }, data: { active: false, revokedAt: new Date() },
+                }));
+                jest.setSystemTime(release);
+                await f.trigger.dispatchDueJobs();
+                expect(await childOf(original)).toMatchObject({ id: child.id, status: "canceled", cancelReason: linkUnusable });
+                expect(await getOriginal(f.rule.id)).toMatchObject({ recoveryState: "admitted", nextCheckAt: null });
+                expect(await db.raw.message_log.findUnique({ where: { id: draft.id } })).toMatchObject({ errorMessage: linkUnusable });
+                await expectResendRefused(f, draft.id, child.id);
+                nextMinute();
+                const next = await reissue(f);
+                await f.trigger.wakeReceiptRecoveryForDocument(branchId, next.documentId);
+                await f.trigger.dispatchDueJobs();
+                await outcomes(original, { children: 1, accepted: 0, calls: 0 });
+            },
+        );
+
+        it("reopens at most five times through refused preparations and then ends the child with the skip message", async () => {
+            const { f, original, document } = await admittedChild();
+            const warn = jest.spyOn(Logger.prototype, "warn");
+            let current = document;
+            for (let refusal = 1; refusal <= 6; refusal++) {
+                const child = (await childOf(original))!;
+                expect(child).toMatchObject({ status: "pending" });
+                duringPreparation(f, () => voidContract(current));
+                await sendNow(f, child.id);
+                if (refusal === 6) break;
+                await expectReopened(f, original, current, refusal);
+                nextMinute();
+                current = await reissue(f);
+                await f.trigger.wakeReceiptRecoveryForDocument(branchId, current.documentId);
+            }
+            const warnings = warn.mock.calls.map(([message]) => message).filter(message => String(message).startsWith("Receipt recovery"));
+            expect(warnings).toEqual([
+                ...[1, 2, 3, 4, 5].map(count => `Receipt recovery reopened job ${original.id} (${count})`),
+                `Receipt recovery reopen limit reached for job ${original.id}`,
+            ]);
+            expect(await childOf(original)).toMatchObject({ status: "canceled", cancelReason: skip("contract_voided") });
+            expect(await getOriginal(f.rule.id)).toMatchObject({
+                recoveryState: "admitted", nextCheckAt: null, payload: { receiptRecovery: { reopenings: 5 } },
+            });
+            nextMinute();
+            const next = await reissue(f);
+            await f.trigger.wakeReceiptRecoveryForDocument(branchId, next.documentId);
+            await f.trigger.dispatchDueJobs();
+            await outcomes(original, { children: 1, accepted: 0, calls: 0 });
+        });
+
+        it("reopens for a PDF that is stored again before the reopening", async () => {
+            const { f, original, child, document } = await admittedChild();
+            const file = await db.raw.eformsign_doc_file.findFirstOrThrow({
+                where: { eformsignDocId: document.id, fileType: "document" },
+            });
+            duringPreparation(f, () => db.raw.eformsign_doc_file.delete({ where: { id: file.id } }),
+                () => db.raw.eformsign_doc_file.create({ data: file }));
+            await sendNow(f, child.id);
+            await expectReopened(f, original, document);
+            nextMinute();
+            await wakeAndExpectOneReceipt(f, original, document);
+        });
+
+        it("counts one reopening when a client sync reopens the parent while the child is being prepared", async () => {
+            const { f, original, child, document } = await admittedChild();
+            const editor = worker(independent);
+            const errors = jest.spyOn(Logger.prototype, "error");
+            duringPreparation(f, () => voidContract(document),
+                () => editor.trigger.syncClientRulesForClient(branchId, f.client.id, false));
+            await sendNow(f, child.id);
+            expect(errors).not.toHaveBeenCalled();
+            await expectReopened(f, original, document);
+            nextMinute();
+            await wakeAndExpectOneReceipt(f, original, await reissue(f));
         });
 
         it("waits again for a child reclaimed after a crashed preparation", async () => {
