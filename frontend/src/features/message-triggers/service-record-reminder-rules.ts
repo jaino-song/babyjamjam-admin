@@ -1,4 +1,7 @@
-import type { TriggerTemplateKey } from "./types";
+import {
+  SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS,
+  type ServiceRecordReminderTriggerTemplateKey,
+} from "@babyjamjam/shared/types/message";
 
 /**
  * The two caregiver reminders for missed service records are global system rules. Their stored
@@ -6,13 +9,7 @@ import type { TriggerTemplateKey } from "./types";
  * that names them shows these fixed words instead of the stored event, offset or time.
  * The rules are identified by template key, never by id.
  */
-export const SERVICE_RECORD_REMINDER_RULE_TEMPLATE_KEYS = [
-  "SERVICE_RECORD_REMINDER",
-  "SERVICE_RECORD_MISSED_DATES",
-] as const satisfies readonly TriggerTemplateKey[];
-
-export type ServiceRecordReminderRuleTemplateKey =
-  (typeof SERVICE_RECORD_REMINDER_RULE_TEMPLATE_KEYS)[number];
+export type ServiceRecordReminderRuleTemplateKey = ServiceRecordReminderTriggerTemplateKey;
 
 export interface ServiceRecordReminderRulePresentation {
   /** When the reminder goes out, in words. */
@@ -37,7 +34,7 @@ const SERVICE_RECORD_REMINDER_RULE_PRESENTATION: Readonly<
 export function isServiceRecordReminderRuleTemplateKey(
   templateKey: string | null | undefined,
 ): templateKey is ServiceRecordReminderRuleTemplateKey {
-  return (SERVICE_RECORD_REMINDER_RULE_TEMPLATE_KEYS as readonly string[]).includes(templateKey ?? "");
+  return (SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS as readonly string[]).includes(templateKey ?? "");
 }
 
 export function getServiceRecordReminderRulePresentation(
