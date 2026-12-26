@@ -143,6 +143,21 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
         });
     });
 
+    describe("reminder A and the client's end date", () => {
+        it("an end date that moved to a later day than the missed day does not stop the reminder of a missed day inside the period", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            const row = await createdAndQueued(world);
+            expect(row["ruleId"]).toBe(SERVICE_RECORD_REMINDER_RULE_ID);
+            world.tables["client"]![0]!["endDate"] = utc("2026-12-20");
+
+            await world.dispatch();
+
+            expect(row["status"]).toBe("sent");
+            expect(world.sent).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe("a reminder with no usable link is skipped", () => {
         it.each([
             ["no link row", (tables: Record<string, Row[]>) => { tables["service_record_token"]!.length = 0; }],
@@ -311,6 +326,25 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
             expect(message).toContain("12월 10일(목)");
             expect(message).not.toContain("12월 9일(수)");
             expect(message).toContain("오늘은 김산모 산모님의 서비스 종료일입니다.");
+        });
+
+        it.each([
+            ["later", "2026-12-14"],
+            ["earlier", "2026-12-10"],
+        ])("the client's end date moved %s after the job was made: skipped with the end-date reason, the provider is not called", async (_name, movedTo) => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            endsToday(world, allButTwo);
+            const row = await createdAndQueued(world);
+            expect(row["ruleId"]).toBe(SERVICE_RECORD_MISSED_DATES_RULE_ID);
+            world.tables["client"]![0]!["endDate"] = utc(movedTo);
+
+            await world.dispatch();
+
+            expect(world.sent).not.toHaveBeenCalled();
+            expect(row["status"]).toBe("canceled");
+            expect(row["cancelReason"]).toBe(`${SKIPPED}${REASONS.END_DATE_CHANGED}`);
+            expect(row).toMatchObject({ attempts: 0, nextAttemptAt: null });
         });
 
         it("an empty list is skipped", async () => {

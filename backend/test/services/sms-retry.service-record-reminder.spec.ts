@@ -268,6 +268,38 @@ describe("a failed caregiver reminder SMS is re-sent only while it is still righ
         });
     });
 
+    describe("reminder B and the client's end date moving before a same-day re-send", () => {
+        it.each([
+            ["later", "2026-12-14"],
+            ["earlier", "2026-12-10"],
+        ])("the end date moved %s: the automatic re-send is refused through the real retry gate, nothing is sent", async (_name, movedTo) => {
+            const world = newWorld();
+            endsToday(world);
+            const { jobId, logId } = await firstSendFails(world);
+            world.tables["client"]![0]!["endDate"] = utc(movedTo);
+            jest.setSystemTime(RETRY_AT);
+
+            await world.retryScheduler.retryFailedMessages();
+
+            expectRefusedAutomatic(world, logId, jobId);
+            await expectNothingMoreDue(world);
+        });
+
+        it("the end date moved: the manual 재전송 is a code-only conflict, nothing is sent", async () => {
+            const world = newWorld();
+            endsToday(world);
+            const { logId } = await firstSendFails(world);
+            world.tables["client"]![0]!["endDate"] = utc("2026-12-14");
+            jest.setSystemTime(RETRY_AT);
+            const before = structuredClone(world.tables["message_log"]);
+
+            await expectConflict(world.retry.retryById(REMINDER_BRANCH_ID, logId));
+
+            expect(world.sent).toHaveBeenCalledTimes(1);
+            expect(world.tables["message_log"]).toEqual(before);
+        });
+    });
+
     describe("manual 재전송 (retryById)", () => {
         it("nothing changed: sent again with the same receiver and text", async () => {
             const world = newWorld();
