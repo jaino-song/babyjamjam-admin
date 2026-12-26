@@ -167,6 +167,7 @@
     "weeks-label": "Service Weeks",
     "duration-label": "Service Duration",
     "duration-placeholder": "Days",
+    "load-failed": "Could not load price information",
     "full-price-label": "Total Service Amount",
     "grant-price-label": "Government Grant",
     "actual-price-label": "Out-of-Pocket"
