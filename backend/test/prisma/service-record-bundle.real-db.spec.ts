@@ -48,13 +48,31 @@ async function household(tx: Prisma.TransactionClient, childCount: number) {
     return { scope, scheduleData, bundle, targets };
 }
 
+async function installConstraintDiagnostics(tx: Prisma.TransactionClient) {
+    // The fixture transaction rolls back this function along with the test rows.
+    await tx.$executeRaw`
+        CREATE FUNCTION pg_temp.bundle_constraint_diagnostics(statement_format text, args text[])
+        RETURNS TABLE (state_code text, constraint_name text)
+        LANGUAGE plpgsql AS $diagnostics$
+        BEGIN
+            EXECUTE format(statement_format, VARIADIC args);
+        EXCEPTION WHEN integrity_constraint_violation THEN
+            GET STACKED DIAGNOSTICS state_code = RETURNED_SQLSTATE, constraint_name = CONSTRAINT_NAME;
+            RETURN NEXT;
+        END;
+        $diagnostics$
+    `;
+}
+
 async function rejectSql(tx: Prisma.TransactionClient, sql: Prisma.Sql, code: string, constraint: string) {
-    await tx.$executeRaw`SAVEPOINT invalid_bundle`;
-    await expect(tx.$executeRaw(sql)).rejects.toMatchObject({
-        code: "P2010", meta: { code, message: expect.stringContaining(constraint) },
-    });
-    await tx.$executeRaw`ROLLBACK TO SAVEPOINT invalid_bundle`;
-    await tx.$executeRaw`RELEASE SAVEPOINT invalid_bundle`;
+    // PostgreSQL quotes each bound fixture value as a literal before running the test statement.
+    const statement = sql.strings.map(part => part.replaceAll("%", "%%")).join("%L");
+    const args = Prisma.join(sql.values.map(value => Prisma.sql`${value}::text`));
+    const diagnostics = await tx.$queryRaw<Array<{ state_code: string; constraint_name: string }>>`
+        SELECT state_code, constraint_name
+        FROM pg_temp.bundle_constraint_diagnostics(${statement}, ARRAY[${args}])
+    `;
+    expect(diagnostics).toEqual([{ state_code: code, constraint_name: constraint }]);
 }
 
 function insertMember(data: Prisma.service_record_link_bundle_memberUncheckedCreateInput) {
@@ -185,6 +203,7 @@ describeReal("service-record link bundle storage (real PostgreSQL)", () => {
 
     it("rejects a foreign parent scope, the wrong baby's case and a missing assignment version", async () => {
         await withFixtures(async tx => {
+            await installConstraintDiagnostics(tx);
             const own = await household(tx, 2);
             const foreign = await household(tx, 1);
             const [first, second] = own.targets;
@@ -227,6 +246,7 @@ describeReal("service-record link bundle storage (real PostgreSQL)", () => {
 
     it("enforces distinct link and access storage and keeps a reset request unique after revocation", async () => {
         await withFixtures(async tx => {
+            await installConstraintDiagnostics(tx);
             const { bundle } = await household(tx, 2);
             const resetRequestId = randomUUID();
             const accessTokenHash = hash(`efa_bundle__${randomBytes(26).toString("base64url")}`);
