@@ -170,6 +170,22 @@ const UNSUPPORTED_YEAR_CLIENT: Client = {
   endDate: "2028-01-26",
 };
 
+const CLIENT_WITHOUT_VOUCHER: Client = {
+  ...STORED_CLIENT,
+  id: 505,
+  name: "정다은",
+  phone: "010-5555-6666",
+  type: null,
+  duration: null,
+  fullPrice: null,
+  grant: null,
+  actualPrice: null,
+  startDate: "2026-10-05",
+  endDate: "2026-10-16",
+};
+
+const CLIENT_WITH_OWN_VOUCHER: Client = { ...OTHER_CLIENT, id: 506, type: "프리미엄" };
+
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 
 function buildUi(props: { initialClient?: Client; activeStep?: number } = {}) {
@@ -389,5 +405,69 @@ describe("ContractCreationForm — a picked client keeps its stored end date", (
     });
 
     expect(useFormStore.getState().endDate).toBe("2026-09-30");
+  });
+
+  it("leaves type and duration empty for the next client who has none, keeping that client's stored end date", async () => {
+    const view = renderForm([STORED_CLIENT, CLIENT_WITHOUT_VOUCHER]);
+    pickClient(view, 501);
+    pickClient(view, 505);
+
+    expect(useFormStore.getState()).toMatchObject({
+      voucherType: "",
+      voucherDuration: "",
+      fullPrice: "",
+      grant: "",
+      actualPrice: "",
+    });
+    expect(useFormStore.getState().endDate).toBe("2026-10-16");
+    expect(screen.getByLabelText("계약 종료일")).toHaveValue("2026-10-16");
+
+    // Amounts alone cannot send the previous client's type and duration.
+    act(() => {
+      const store = useFormStore.getState();
+      store.setFullPrice("900000");
+      store.setGrant("700000");
+      store.setActualPrice("200000");
+      store.setPaymentDate("2026-10-05");
+      store.setArea("인천");
+    });
+    await act(async () => {
+      submit();
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(mockEnqueueMutateAsync).not.toHaveBeenCalled();
+
+    // Only what staff choose for this client is offered and sent.
+    act(() => {
+      useFormStore.getState().setVoucherType("프리미엄");
+      useFormStore.getState().setVoucherDuration("10");
+    });
+    submit();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("(없음) → 프리미엄")).toBeInTheDocument();
+    expect(within(dialog).getByText("(없음) → 10일")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/일반|15일/)).not.toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "계약서에만 반영" }));
+    });
+    await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(1));
+    expect(mockEnqueueMutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: 505,
+        contractData: expect.objectContaining({ type: "프리미엄", days: "10" }),
+      }),
+    );
+  });
+
+  it("takes the next client's own type and duration", () => {
+    const view = renderForm([STORED_CLIENT, CLIENT_WITH_OWN_VOUCHER]);
+    pickClient(view, 501);
+    pickClient(view, 506);
+
+    expect(useFormStore.getState()).toMatchObject({
+      voucherType: "프리미엄",
+      voucherDuration: "10",
+      endDate: "2026-10-16",
+    });
   });
 });

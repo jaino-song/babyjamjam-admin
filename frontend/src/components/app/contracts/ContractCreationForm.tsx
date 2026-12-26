@@ -121,6 +121,7 @@ const VOUCHER_TYPE_REQUIRED_MESSAGE = "바우처 유형을 선택해 주세요";
 const VOUCHER_DURATION_REQUIRED_MESSAGE = "기간을 선택해 주세요";
 const PRICE_REQUIRED_MESSAGE = "금액을 입력해 주세요";
 const PRICE_LOAD_FAILED_MESSAGE_KEY = "price-info-msg.load-failed";
+const CREATION_FAILED_MESSAGE = "계약서 생성 중 오류가 발생했어요.";
 
 function getAreaTemplateDisplayLabel(areaId: string, templateName?: string | null): string {
   const mappedLabel = AREA_TEMPLATE_DISPLAY_LABELS[areaId];
@@ -515,6 +516,16 @@ function getVoucherTypeLabel(type: string): string {
   return type;
 }
 
+// 제출을 시작한 초안이 이미 다른 초안으로 바뀌었는지. 바뀌었으면 늦게 온 응답으로 화면과 store를 건드리지 않아요.
+function isDraftReplaced(draftToken: number): boolean {
+  return useFormStore.getState().draftToken !== draftToken;
+}
+
+// 그 초안을 직원이 직접 버렸는지. 화면 초기화처럼 다른 이유로 바뀐 초안과 구분해요.
+function isDraftDiscarded(draftToken: number): boolean {
+  return useFormStore.getState().discardedDraftTokens.includes(draftToken);
+}
+
 // 영업일 달력에 미리 받아 둘 연도예요. 시작일·종료일이 속한 해와, 시작일 다음 해(종료일이 해를 넘길 수 있어요)를 포함해요.
 function getContractCalendarYears(startDate: string, endDate: string): number[] {
   const years = new Set<number>();
@@ -681,6 +692,8 @@ export const ContractCreationForm = ({
     setVoucherDuration,
     setVoucherYear,
     setArea,
+    startNewDraft,
+    discardDraft,
     resetAll,
   } = useFormStore();
   const { data: clients, isLoading: isClientsLoading } = useAllClients();
@@ -979,7 +992,7 @@ export const ContractCreationForm = ({
   };
 
   const handleCancel = () => {
-    resetAll();
+    discardDraft();
     setDueDateInput("");
     resetCreationSession();
     setActiveStep(0);
@@ -989,7 +1002,7 @@ export const ContractCreationForm = ({
   };
 
   const handleStartNewContractCreation = () => {
-    resetAll();
+    discardDraft();
     setDueDateInput("");
     resetCreationSession();
     setActiveStep(0);
@@ -1012,6 +1025,8 @@ export const ContractCreationForm = ({
     loadedClientBaselineRef.current = nextBaseline;
     keptEndDateInputsRef.current = null;
     setRegisteredBaseline(nextBaseline);
+    // 다른 고객을 고르거나 선택을 해제하면 새 초안이에요.
+    if (useFormStore.getState().clientId !== selectedClientId) startNewDraft();
     setClientId(selectedClientId);
     if (selectedClientId !== clientId || !paymentDateTouchedRef.current) {
       paymentDateTouchedRef.current = false;
@@ -1036,12 +1051,8 @@ export const ContractCreationForm = ({
       setBirthDate(client.birthDate || "");
       setBirthDateInput(toIsoDateOnly(client.birthDate || ""));
 
-      if (client.type) {
-        setVoucherType(client.type);
-      }
-      if (client.duration) {
-        setVoucherDuration(client.duration.toString());
-      }
+      setVoucherType(client.type ?? "");
+      setVoucherDuration(client.duration ? client.duration.toString() : "");
       setFullPrice(client.fullPrice ?? "");
       setGrant(client.grant ?? "");
       setActualPrice(client.actualPrice ?? "");
@@ -1201,7 +1212,13 @@ export const ContractCreationForm = ({
     setAttemptedSteps((previous) => (previous.includes(step) ? previous : [...previous, step]));
   };
 
-  const handleContractCreation = async () => {
+  // 저장하기 전에 초안이 바뀌어 그만두는 제출이에요. 직원이 직접 버린 게 아니면 실패를 알려요.
+  const reportDroppedSubmission = (draftToken: number) => {
+    if (isDraftDiscarded(draftToken)) return;
+    toast({ variant: "destructive", description: CREATION_FAILED_MESSAGE });
+  };
+
+  const handleContractCreation = async (draftToken: number) => {
     if (isSubmittingRef.current) return;
     const dateProblem = getFirstProblemTarget(CONTRACT_INFO_STEP_INDEX);
     if (dateProblem) {
@@ -1281,6 +1298,11 @@ export const ContractCreationForm = ({
               rows: diffRows,
               showPeriodLockedNote: omitPeriodFields && diffRows.some((row) => CLIENT_PERIOD_DIFF_KEYS.has(row.key)),
             });
+            // 아직 아무것도 저장하지 않았어요. 초안이 바뀌었으면 여기서 그만둬요.
+            if (isDraftReplaced(draftToken)) {
+              if (decision !== "cancel") reportDroppedSubmission(draftToken);
+              return;
+            }
             if (decision === "cancel") {
               setActiveStep(CONTRACT_INFO_STEP_INDEX);
               return;
@@ -1329,19 +1351,24 @@ export const ContractCreationForm = ({
             // 중복 판별은 공개 계약 코드로 하고, 배포 전환 구간에는 레거시
             // clientId 페이로드도 받아든다.
             const isDuplicatePhone = conflict.code === "CLIENT_PHONE_ALREADY_REGISTERED" || Boolean(conflict.clientId);
-            if (!isDuplicatePhone) {
+            // 초안이 바뀌었으면 기존 고객으로 진행할지 물을 수 없어서 등록 실패로 끝내요.
+            if (!isDuplicatePhone || isDraftReplaced(draftToken)) {
               // Locally authored copy — the upstream conflict body is never
               // stringified into the error.
               throw new AuthoredSubmissionError("고객 자동 등록에 실패했어요.");
             }
             const shouldReuse = await requestConfirmation("이미 같은 전화번호의 고객이 있습니다. 기존 고객으로 계약을 진행할까요?");
             if (!shouldReuse) return;
+            if (isDraftReplaced(draftToken)) {
+              reportDroppedSubmission(draftToken);
+              return;
+            }
             reusedExistingClient = true;
             newClient = await createClientMutation.mutateAsync({ ...autoRegistrationPayload, reuseExistingClient: true });
           }
           finalClientId = newClient.id;
           if (!reusedExistingClient) autoRegisteredClientId = newClient.id;
-          setClientId(newClient.id);
+          if (!isDraftReplaced(draftToken)) setClientId(newClient.id);
         }
         const shouldUpdatePersistedClient = clientUpdateMode !== "skip" && clientId !== null;
         if (shouldUpdatePersistedClient) {
@@ -1377,7 +1404,7 @@ export const ContractCreationForm = ({
               },
           });
           // 저장된 값이 바뀌었으니 다음 비교는 방금 저장한 값을 기준으로 해요.
-          if (loadedBaseline && formDiffSnapshot) {
+          if (loadedBaseline && formDiffSnapshot && !isDraftReplaced(draftToken)) {
             const persistedSnapshot: ClientDiffSnapshot = { ...loadedBaseline.snapshot };
             for (const key of CLIENT_DIFF_KEYS) {
               const isAssignmentKey = key === "primaryEmployeeId" || key === "secondaryEmployeeId";
@@ -1446,8 +1473,9 @@ export const ContractCreationForm = ({
           // An earlier uncertain enqueue remains unsafe even if a later request is rejected.
           const status = isAxiosError(error) ? error.response?.status : undefined;
           const wasRejected = status !== undefined && ((status >= 400 && status < 500) || status === 503);
-          if (!wasRejected) hadUncertainEnqueueRef.current = true;
-          if (hadUncertainEnqueueRef.current) {
+          // 바뀐 초안의 불확실한 전송은 지금 초안의 다음 실패 안내로 이어지지 않아요.
+          if (!wasRejected && !isDraftReplaced(draftToken)) hadUncertainEnqueueRef.current = true;
+          if (!wasRejected || hadUncertainEnqueueRef.current) {
             throw new AuthoredSubmissionError("전송 여부를 확인하지 못했어요. 처리중 목록에서 이 고객의 작업을 확인해 주세요.");
           }
           throw error;
@@ -1460,8 +1488,9 @@ export const ContractCreationForm = ({
           throw new AuthoredSubmissionError("전자문서 작업을 완료하지 못했어요. 처리중 목록에서 확인해 주세요.");
         }
         creationRequestRef.current = null;
-        handleVoucherTypeChange("");
         toast({ description: supersedeDocumentId ? "계약서 재발행을 시작했어요" : "전자문서 생성을 시작했어요" });
+        if (isDraftReplaced(draftToken)) return;
+        handleVoucherTypeChange("");
         if (onSuccess) onSuccess();
         else onClose?.();
       } catch (error) {
@@ -1471,22 +1500,34 @@ export const ContractCreationForm = ({
         const normalized = normalizeApiError(error, { locale: "ko-KR", operation: "mutation" });
         const creationFailureCopy = error instanceof AuthoredSubmissionError
           ? error.message
-          : normalized.verified ? normalized.message : "계약서 생성 중 오류가 발생했어요.";
+          : normalized.verified ? normalized.message : CREATION_FAILED_MESSAGE;
+        const remainingClientCopy = `${creationFailureCopy} 방금 자동 등록된 고객이 남아 있어요.`;
+        console.error("Error creating contract:", summarizeErrorForLog(error));
+        // 초안이 바뀐 뒤의 실패는 지금 폼에 표시하지 않고 토스트로만 알려요.
+        if (isDraftReplaced(draftToken)) {
+          toast({
+            variant: "destructive",
+            description: autoRegisteredClientId ? remainingClientCopy : creationFailureCopy,
+          });
+          return;
+        }
         if (autoRegisteredClientId) {
-          setSubmitError(`${creationFailureCopy} 방금 자동 등록된 고객이 남아 있어요.`);
+          setSubmitError(remainingClientCopy);
           if (await requestConfirmation("방금 자동 등록된 고객이 남아 있습니다. 고객을 삭제할까요?")) {
             try {
               await deleteClientMutation.mutateAsync(autoRegisteredClientId);
-              setClientId(null);
+              if (!isDraftReplaced(draftToken)) setClientId(null);
             } catch (deleteError) {
               if (isAxiosError(deleteError)) {
                 const normalizedDelete = normalizeApiError(deleteError, { locale: "ko-KR", operation: "mutation" });
-                setSubmitError(normalizedDelete.verified ? normalizedDelete.message : "고객 삭제에 실패했어요.");
+                const deleteFailureCopy = normalizedDelete.verified ? normalizedDelete.message : "고객 삭제에 실패했어요.";
+                if (isDraftReplaced(draftToken)) toast({ variant: "destructive", description: deleteFailureCopy });
+                else setSubmitError(deleteFailureCopy);
               }
             }
           }
+          if (isDraftReplaced(draftToken)) return;
         }
-        console.error("Error creating contract:", summarizeErrorForLog(error));
         setActiveStep(CONTRACT_INFO_STEP_INDEX);
         markCreationProgressFailed();
         if (!autoRegisteredClientId) {
@@ -1793,8 +1834,14 @@ export const ContractCreationForm = ({
     }
     isSubmittingRef.current = true;
     onSubmissionStateChange?.(true);
+    const draftToken = useFormStore.getState().draftToken;
     try {
       const fresh = await refreshForSave();
+      // 달력을 확인하는 동안 초안이 바뀌었으면 아무것도 저장하거나 보내지 않아요.
+      if (isDraftReplaced(draftToken)) {
+        reportDroppedSubmission(draftToken);
+        return;
+      }
       setCalendarRefreshFailed(!fresh.ok);
       if (!fresh.ok) return;
       let recalculated = false;
@@ -1819,12 +1866,12 @@ export const ContractCreationForm = ({
       onSubmissionStateChange?.(false);
     }
     setActiveStep(CONTRACT_CREATION_PROCESSING_STEP_INDEX);
-    void handleContractCreation();
+    void handleContractCreation(draftToken);
   };
 
   const handleRetryContractCreation = () => {
     setActiveStep(CONTRACT_CREATION_PROCESSING_STEP_INDEX);
-    void handleContractCreation();
+    void handleContractCreation(useFormStore.getState().draftToken);
   };
 
   const wizardSteps: WizardStep[] = [

@@ -32,6 +32,10 @@ interface FormStore {
     voucherDuration: string;
     voucherYear: number;
     area: string;
+    // 지금 화면의 계약 초안을 구분하는 값. 초안이 바뀌면 달라져요.
+    draftToken: number;
+    // 직원이 직접 버린 초안의 draftToken 목록. resetAll이 지우지 않아요.
+    discardedDraftTokens: readonly number[];
     // Client selection setters
     setClientId: (clientId: number | null) => void;
     setIsManualEntry: (isManualEntry: boolean) => void;
@@ -68,6 +72,10 @@ interface FormStore {
     setVoucherDuration: (voucherDuration: string) => void;
     setVoucherYear: (voucherYear: number) => void;
     setArea: (area: string) => void;
+    // 필드는 그대로 두고 새 초안으로 구분해요 (다른 고객 선택).
+    startNewDraft: () => void;
+    // 직원이 작성 중인 초안을 직접 버려요 (취소, 새로 작성). 초기화하면서 버린 초안으로 남겨요.
+    discardDraft: () => void;
     // Reset all fields to initial state (for cancel/successful submission)
     resetAll: () => void;
 }
@@ -108,6 +116,8 @@ const INITIAL_STATE = {
 export const useFormStore = create<FormStore>((set) => {
     return {
         ...INITIAL_STATE,
+        draftToken: 0,
+        discardedDraftTokens: [],
         // Client selection setters
         setClientId: (clientId: number | null) => set({ clientId }),
         setIsManualEntry: (isManualEntry: boolean) => set({ isManualEntry }),
@@ -174,6 +184,12 @@ export const useFormStore = create<FormStore>((set) => {
         setVoucherDuration: (voucherDuration: string) => set({ voucherDuration }),
         setVoucherYear: (voucherYear: number) => set({ voucherYear }),
         setArea: (area: string) => set({ area }),
-        resetAll: () => set(INITIAL_STATE),
+        startNewDraft: () => set((state) => ({ draftToken: state.draftToken + 1 })),
+        discardDraft: () => set((state) => ({
+            ...INITIAL_STATE,
+            draftToken: state.draftToken + 1,
+            discardedDraftTokens: [...state.discardedDraftTokens, state.draftToken],
+        })),
+        resetAll: () => set((state) => ({ ...INITIAL_STATE, draftToken: state.draftToken + 1 })),
     }
 })
