@@ -40,6 +40,7 @@ const mockEmployees = [
   { id: 12, name: "다른 제공인력", phone: "01000000012", workArea: [] },
 ];
 const mockPrices = [{ type: "B가2형", duration: "10", fullPrice: "100", grant: "75", actualPrice: "25" }];
+let mockPriceRows: ((typeof mockPrices)[number] & { id?: number })[] = mockPrices;
 const mockYears = [2026];
 const mockEmpty: never[] = [];
 const mockPush = jest.fn();
@@ -76,7 +77,7 @@ jest.mock("@/hooks/useEmployees", () => ({
 }));
 jest.mock("@/hooks/useVoucherData", () => ({
   useVoucherYears: () => ({ data: mockYears }),
-  useVoucherPriceInfos: () => ({ data: mockPrices }),
+  useVoucherPriceInfos: () => ({ data: mockPriceRows }),
   useOutOfPocketPriceInfos: () => ({ data: mockEmpty }),
 }));
 jest.mock("@/hooks/useBusinessDayCalendar");
@@ -308,6 +309,7 @@ function expectRecheckBetweenRefreshAndPatch() {
 beforeEach(() => {
   jest.clearAllMocks();
   useClientWizardStore.getState().reset();
+  mockPriceRows = mockPrices;
   mockAuth = { data: manager, status: "success", fetchStatus: "idle", refetch: mockRefetch };
   mockIsPending = false;
   record = recordFixture();
@@ -1087,4 +1089,32 @@ it("a hold before a choice exists does not mark the later select invalid", async
   const control = await findSelect();
   expect(control).not.toHaveAttribute("aria-invalid");
   expect(control).not.toHaveAccessibleDescription();
+});
+
+it.each([
+  ["the same amounts", "100"],
+  ["new amounts", "110"],
+])("says why when the price rows change during the record recheck (%s)", async (_case, fullPrice) => {
+  const wizard = await open({ fullPrice: null, grant: null, actualPrice: null });
+  // Moving the start date away and back makes the filled table amounts part of the save.
+  go(2);
+  choose(screen.getByRole("textbox", { name: /^시작일/ }), "2026-11-03");
+  choose(screen.getByRole("textbox", { name: /^시작일/ }), "2026-11-02");
+  go(1);
+  choose(await findSelect(), "1");
+  next();
+  const read = deferred<void>();
+  const answer = get.getMockImplementation()!;
+  get.mockImplementation(async (url, config) => { await read.promise; return answer(url, config); });
+  save();
+  await waitFor(() => expect(mockRecheck).toHaveBeenCalled());
+
+  // A refreshed row has its own id, so the save key changes even when the amounts are the same.
+  mockPriceRows = [{ ...mockPrices[0], id: 2, fullPrice }];
+  await act(async () => { wizard.refresh(); });
+  await act(async () => read.resolve());
+
+  expect(mockUpdateClient).not.toHaveBeenCalled();
+  go(2);
+  expect(screen.getByText("요금 정보가 바뀌었어요. 금액을 확인한 뒤 다시 저장해 주세요.")).toBeInTheDocument();
 });
