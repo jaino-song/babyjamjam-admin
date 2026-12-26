@@ -1,5 +1,18 @@
 @~/.agents/playbook/AGENTS.md
 
+## 백엔드 단위 테스트를 반복할 때
+
+같은 spec을 여러 번 수정·검증할 때는 저장소 루트의 대화형 터미널에서 Jest를 한 번 띄운다.
+아래 예시 경로는 실제 검증할 `backend/` 기준 경로로 바꾼다.
+
+```sh
+pnpm --filter ./backend test --runInBand --runTestsByPath domain/utils/holiday-review.spec.ts --watchAll
+```
+
+- 변경 후 새 실행의 파일명·테스트 수·결과를 확인한다. 자동 실행이 없으면 Enter로 다시 실행한다.
+- Prisma 스키마·생성물, 의존성, 설정, 환경이 바뀌면 종료 후 다시 시작한다. 종료할 때는 `q`를 누르고 프로세스 종료를 확인한다.
+- 대화형 입력이나 파일 감시가 불안정하면 `--watchAll`을 빼고 실행한다. 최종 검증은 감시를 종료하고 후보 커밋에서 기존 전체 테스트와 타입 검사를 새로 실행한다.
+
 ## Repo-local: UI 작업 규칙 (BabyJamJam Design System)
 
 frontend/mobile의 UI를 만들거나 고치기 전에 **반드시** 다음 두 파일을 먼저 읽는다:
@@ -15,12 +28,38 @@ frontend/mobile의 UI를 만들거나 고치기 전에 **반드시** 다음 두 
 - page의 className에는 layout 클래스만 — 시각 스타일(`bg-*`, `text-*`, `border-*`, `rounded-*`, `shadow-*`)은 컴포넌트 내부로.
 - 필요한 컴포넌트가 없으면 page에 만들지 말고, 디자인 시스템에 추가를 먼저 제안한다.
 
+## 로컬 패키지 lint를 반복할 때
+
+같은 작업 트리에서 패키지 전체를 여러 번 검사할 때는 ESLint의 파일 내용 기반 캐시를 쓴다.
+저장소 루트에서 아래 `./backend`를 검사 대상(`./frontend`, `./mobile` 포함)으로 바꾼다.
+
+```sh
+pnpm --filter ./backend run lint --cache --cache-strategy content --cache-location node_modules/.cache/agent-lint.eslintcache
+```
+
+첫 실행이 캐시를 만든다. 패키지별 로컬 캐시를 다른 작업 트리와 공유하지 않는다.
+의존성·설정·플러그인·공유 규칙이나 파일 간 참조 관계가 바뀌면 해당 캐시를 폐기하고 기존 lint 명령을 쓴다.
+최종 검증과 CI는 기존 캐시 없는 명령으로 실행하고 `lint:ui-architecture` 등 별도 검사도 그대로 수행한다.
+
 ## Repo-local: 인증이 필요한 로컬 QA
 
 - 작업 worktree를 만든 직후 `env-bootstrap`을 실행한다.
 - 브라우저 QA 서버는 desktop에서 `pnpm qa:fe`, mobile에서 `pnpm qa:mobile -- --port <port>`로 실행한다.
 - 두 명령은 `frontend/.env.local`의 서버 전용 `LOCAL_AUTO_LOGIN_*` 값만 로컬 개발 프로세스에 전달한다. 값이 없거나 로컬 백엔드가 아닌 경우 서버 시작 전에 실패해야 한다.
 - 자동 로그인 QA에 `next start`, 터널, reverse proxy, 비루프백 호스트를 사용하지 않는다. 배포와 production-mode 검증은 수동 로그인 경계를 유지한다.
+
+## 로컬에서 타입 검사를 반복할 때
+
+모바일 소스를 여러 번 수정할 때는 출력을 계속 읽고 종료할 수 있는 터미널에서 아래 명령을 저장소 루트 기준으로 한 번 실행한다. 프런트엔드는 `./mobile`을 `./frontend`로 바꾼다.
+
+```sh
+pnpm --filter ./mobile run type-check --watch --preserveWatchOutput --pretty false
+```
+
+- 최초 검사가 끝난 뒤 편집한다. 저장할 때마다 해당 변경의 새 검사 시작과 완료 메시지, 오류 수를 확인한다. 이전 출력으로 통과를 판단하지 않는다.
+- 설정·의존성·생성 파일이 바뀌거나 변경 감지가 누락되면 종료하고 기존 단발 명령으로 다시 검사한다.
+- 작업을 마치면 Ctrl+C로 종료하고 프로세스가 끝났는지 확인한다. 감시가 어렵거나 메모리가 부족하면 처음부터 단발 명령을 쓴다.
+- 최종 검증은 감시를 종료한 뒤 후보 커밋에서 기존 타입 검사와 필수 검사를 새로 실행한다.
 
 ## Repo-local: QA DB와 테스트 계정
 
@@ -43,3 +82,15 @@ frontend/mobile의 UI를 만들거나 고치기 전에 **반드시** 다음 두 
 - 고객·제공인력 테이블에는 이메일 칸이 없다. 이메일은 이메일 수신이 필요한 흐름(예: 전자서명 수신자)에 입력할 때 쓴다.
 - 새 테스트 고객·제공인력이 필요하면 위 연락처로 `개발QA점`에 `QA-` 접두어 이름으로 만든다. 지점별로 같은 전화번호는 한 번만 등록할 수 있다.
 - 다른 지점에 같은 전화번호로 등록된 고객·제공인력 레코드는 개발자 본인의 실제 기록이다. QA에 쓰지 않는다.
+
+## PR 검사 상태를 한 번에 조회할 때
+
+여러 워크플로의 진행 상황만 볼 때는 저장소 루트에서 PR 단위로 조회한다. 예시의 `1159`를 대상 PR 번호로 바꾼다.
+
+```sh
+gh pr view 1159 --json headRefOid,statusCheckRollup
+```
+
+먼저 `headRefOid`가 확인 중인 후보 SHA와 같은지 대조한다. 다르면 해당 후보의 결과로 쓰지 않는다.
+실패·누락·재실행, 단계별 로그나 아티팩트 확인에는 해당 실행을 `gh run view`로 직접 조회한다.
+목록이 비었거나 일부만 보이면 미확인으로 둔다. 최종 판정에는 기존 필수 검사와 후보 SHA별 검증·감사 절차를 그대로 적용한다.

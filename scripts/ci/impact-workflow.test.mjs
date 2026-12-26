@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { classifyPaths, complete } from './impact.mjs';
@@ -283,12 +284,55 @@ function backendStepsAtBase(jobs, previousSteps) {
     assert.deepEqual(job.steps.slice(0, -1), setup, 'dedicated jobs use the same dependency setup');
   }
   assert.deepEqual(database.services, jobs.checks.services, 'both jobs keep a dedicated ephemeral PostgreSQL service');
-  steps.push(database.steps.at(-1));
+  const databaseStep = database.steps.at(-1);
+  const { SHARD, ...databaseEnv } = databaseStep.env;
+  assert.equal(SHARD, '${{ matrix.shard }}');
+  const shardOption = ' --shard="$SHARD/3"';
+  const shardCommand = `pnpm --filter ./backend test --runInBand${shardOption} test/prisma/ test/integrity/`;
+  assert.equal(databaseStep.run.split(shardCommand).length, 2, 'exactly one sharded real-database Jest command');
+  steps.push({...databaseStep, run: databaseStep.run.replace(shardCommand, shardCommand.replace(shardOption, '')), env: databaseEnv});
   return steps;
 }
 const reusable = parse(read('ci-impact.yml'));
 const loader = reusable.jobs.classify.steps.find(s=>s.id==='impact').run;
 const expectedNames={backend:'backend · type-check · lint · test',frontend:'frontend · type-check · lint · test · build',mobile:'type-check · lint · test · build'};
+function frontendStepsAtBase(checks, previousSteps) {
+  const {steps, strategy, ...job} = checks;
+  assert.deepEqual(strategy, {
+    'fail-fast': false,
+    matrix: {lane: ['static', 'build', 'jest-1', 'jest-2']},
+  }, 'frontend checks require the exact four-lane matrix');
+  assert.deepEqual(job, {
+    name: 'frontend application checks (${{ matrix.lane }})',
+    needs: 'impact',
+    if: "needs.impact.outputs.frontend == 'true'",
+    'timeout-minutes': 30,
+    'runs-on': 'ubuntu-latest',
+  }, 'frontend checks preserve the job condition, dependency, runner, and failure behavior');
+
+  const laneCondition = lane => `matrix.lane == '${lane}'`;
+  const unitTests = previousSteps.find(step => step.name === 'Unit tests');
+  const firstShard = steps.findIndex(step => step.name === 'Unit tests (1/2)');
+  assert.ok(firstShard >= 0, 'frontend checks require the first Jest shard');
+  for (const shard of [1, 2]) {
+    assert.deepEqual(steps[firstShard + shard - 1], {
+      ...unitTests,
+      name: `Unit tests (${shard}/2)`,
+      if: laneCondition(`jest-${shard}`),
+      run: `${unitTests.run} --shard=${shard}/2`,
+    }, `frontend checks require Jest shard ${shard}/2 with its exact command and condition`);
+  }
+
+  const staticSteps = ['Type check', 'Lint', 'data-component re-entry guard', 'UI architecture gate', 'e2e copy drift gate'];
+  // Project only the validated lane predicates and Jest split out of the pinned comparison.
+  return [...steps.slice(0, firstShard), unitTests, ...steps.slice(firstShard + 2)].map(step => {
+    const lane = step.name === 'Build' ? 'build' : staticSteps.includes(step.name) ? 'static' : undefined;
+    if (lane === undefined) return step;
+    const {if: condition, ...historicalStep} = step;
+    assert.equal(condition, laneCondition(lane), `frontend ${step.name} must run in the ${lane} lane`);
+    return historicalStep;
+  });
+}
 function enabled(job,selected,event='pull_request',operation='ci') {
   // Execute authored job predicates, including GitHub's implicit success(needs).
   let expression=(job.if ?? 'true').replace(/^\$\{\{\s*|\s*\}\}$/g,'');
@@ -310,7 +354,8 @@ for(const app of apps) test(`${app}: parsed executable graph and stable gate`,()
     if(id==='verify') assert.equal(checkout.with['fetch-depth'],0);
   }
   const previousSteps = parse(old(file)).jobs.verify.steps;
-  const appSteps = (app==='backend'?backendStepsAtBase(j,previousSteps):j.checks.steps.filter(step=>step.name!=='CI impact routing contracts')).map(step=> {
+  const appSteps = (app==='frontend'?frontendStepsAtBase(j.checks,previousSteps)
+    :app==='backend'?backendStepsAtBase(j,previousSteps):j.checks.steps.filter(step=>step.name!=='CI impact routing contracts')).map(step=> {
     if(app==='backend' && step.uses?.startsWith('actions/checkout@')) {const copy=structuredClone(step);delete copy.with['fetch-depth'];return copy;}
     return step;
   });
@@ -326,6 +371,39 @@ for(const app of apps) test(`${app}: parsed executable graph and stable gate`,()
     if(app==='mobile') assert.equal(enabled(j.e2e,r.selected),r.selected.mobile);
   }
   if(app==='backend') {assert.equal(enabled(j.impact,{backend:true},'workflow_dispatch','lightnode-status'),false);assert.equal(enabled(j.verify,{backend:true},'workflow_dispatch','lightnode-status'),false);}
+});
+test('frontend checks reject matrix, shard, setup and gate regressions', async t => {
+  const file = 'frontend-ci.yml';
+  const checks = parse(read(file)).jobs.checks;
+  const previousSteps = parse(old(file)).jobs.verify.steps;
+  const assertFrontendChecks = job => assert.deepEqual(frontendStepsAtBase(job, previousSteps), previousSteps,
+    'preserve all existing frontend application checks');
+  assertFrontendChecks(checks);
+  const cases = [
+    ['missing matrix lane', job => job.strategy.matrix.lane.pop(), /exact four-lane matrix/],
+    ['excluded matrix lane', job => { job.strategy.matrix.exclude = [{lane: 'jest-2'}]; }, /exact four-lane matrix/],
+    ['fail-fast enabled', job => { job.strategy['fail-fast'] = true; }, /exact four-lane matrix/],
+    ['job continue-on-error', job => { job['continue-on-error'] = true; }, /failure behavior/],
+    ['missing first Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (1/2)'); }, /first Jest shard/],
+    ['missing second Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (2/2)'); }, /require Jest shard 2\/2/],
+    ['duplicate shard command', (_, step) => { step('Unit tests (2/2)').run = step('Unit tests (1/2)').run; }, /require Jest shard 2\/2/],
+    ['misrouted Jest shard', (_, step) => { step('Unit tests (2/2)').if = step('Unit tests (1/2)').if; }, /require Jest shard 2\/2/],
+    ['shard continue-on-error', (_, step) => { step('Unit tests (1/2)')['continue-on-error'] = true; }, /require Jest shard 1\/2/],
+    ['conditional install', (_, step) => { step('Install dependencies').if = "matrix.lane == 'static'"; }, /preserve all existing frontend application checks/],
+    ['shallow checkout', job => { job.steps[0].with['fetch-depth'] = 1; }, /preserve all existing frontend application checks/],
+    ['missing DOM guard', job => { job.steps = job.steps.filter(step => step.name !== 'data-component re-entry guard'); }, /preserve all existing frontend application checks/],
+    ['changed copy drift gate', (_, step) => { step('e2e copy drift gate').run += ' || true'; }, /preserve all existing frontend application checks/],
+    ['skipped UI architecture gate', (_, step) => { step('UI architecture gate').if = false; }, /must run in the static lane/],
+    ['wrong build lane', (_, step) => { step('Build').if = "matrix.lane == 'static'"; }, /must run in the build lane/],
+    ['step continue-on-error', (_, step) => { step('Lint')['continue-on-error'] = true; }, /preserve all existing frontend application checks/],
+  ];
+  for (const [label, mutate, error] of cases) {
+    await t.test(label, () => {
+      const copy = structuredClone(checks);
+      mutate(copy, name => copy.steps.find(step => step.name === name));
+      assert.throws(() => assertFrontendChecks(copy), error);
+    });
+  }
 });
 test('backend checks runner pin rejects latest, 26.04, missing and array values',()=>{
   const text=read('backend-ci.yml'),block=jobText(text,'checks');
@@ -353,8 +431,14 @@ test('backend full events select every suite and PR-only skips require a valid s
   for (const id of ['unit', 'real-database']) assert.equal(jobs[id]['timeout-minutes'], 15);
   assert.deepEqual(jobs.unit.strategy, {
     'fail-fast': false,
-    matrix: {shard: "${{ fromJSON(needs.test-scope.outputs.mode == 'related' && '[0]' || '[1,2,3]') }}"},
+    matrix: {shard: "${{ fromJSON(needs.test-scope.outputs.mode == 'related' && '[0]' || '[1,2,3,4,5]') }}"},
   });
+  assert.equal(jobs.unit.name, "backend unit tests · ${{ matrix.shard == 0 && 'related' || format('shard {0}/5', matrix.shard) }}");
+  assert.deepEqual(jobs['real-database'].strategy, {
+    'fail-fast': false,
+    matrix: {shard: [1, 2, 3]},
+  });
+  assert.equal(jobs['real-database'].name, 'backend real-database specs · shard ${{ matrix.shard }}/3');
   assert.equal(jobs['real-database'].if, "needs.test-scope.outputs.real-database == 'true'");
   assert.equal(jobs.verify['continue-on-error'], undefined);
 
@@ -384,13 +468,54 @@ test('backend full events select every suite and PR-only skips require a valid s
   for (const env of [
     {...full, CHECKS_RESULT:'skipped'}, {...full, SCOPE_RESULT:'skipped'},
     {...full, UNIT_RESULT:'failure'}, {...full, UNIT_RESULT:'cancelled'}, {...full, UNIT_RESULT:'skipped'},
-    {...full, DATABASE_RESULT:'skipped'}, {...full, SCOPE_DATABASE:'false', DATABASE_RESULT:'skipped'},
+    {...full, DATABASE_RESULT:'failure'}, {...full, DATABASE_RESULT:'cancelled'}, {...full, DATABASE_RESULT:'skipped'},
+    {...full, SCOPE_DATABASE:'false', DATABASE_RESULT:'skipped'},
     {...full, SCOPE_MODE:'related'}, {...related, SCOPE_DATABASE:''},
     {...related, DATABASE_RESULT:'failure'}, {...related, SCOPE_DATABASE:'true'},
     {...unselected, UNIT_RESULT:'failure'},
   ]) {
     const run = spawnSync('bash', ['-eu', '-c', gate.run], {encoding:'utf8', env:{...process.env,...env}});
     assert.notEqual(run.status, 0, JSON.stringify(env));
+  }
+});
+test('backend unit step dispatches five Jest shards and retains the related path checks', t => {
+  const step = parse(read('backend-ci.yml')).jobs.unit.steps.at(-1);
+  assert.deepEqual(step.env, {
+    CI: true,
+    SCOPE_MODE: '${{ needs.test-scope.outputs.mode }}',
+    SCOPE_FILES: '${{ needs.test-scope.outputs.files }}',
+    SHARD: '${{ matrix.shard }}',
+  });
+  const bin = mkdtempSync(resolve(tmpdir(), 'backend-unit-dispatch-'));
+  t.after(() => rmSync(bin, {recursive: true, force: true}));
+  writeFileSync(resolve(bin, 'pnpm'), '#!/bin/sh\nprintf \'%s\\n\' "$@"\nexit "$JEST_STATUS"\n', {mode: 0o700});
+  const run = (mode, shard, files = '[]', status = '0') => spawnSync('bash', ['-eu', '-c', step.run], {
+    cwd: root, encoding: 'utf8',
+    env: {PATH: `${bin}:${process.env.PATH}`, SCOPE_MODE: mode, SHARD: shard, SCOPE_FILES: files, JEST_STATUS: status},
+  });
+  const args = result => {
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split('\n').filter(arg => !arg.startsWith('--testPathIgnorePatterns='));
+  };
+  for (const shard of ['1', '2', '3', '4', '5']) {
+    assert.deepEqual(args(run('full', shard)), ['--filter', './backend', 'test', `--shard=${shard}/5`]);
+  }
+  assert.equal(run('full', '5', '[]', '7').status, 7, 'a Jest failure fails its shard');
+  assert.deepEqual(args(run('related', '0', '["backend/service.ts"]')), [
+    '--filter', './backend', 'test', '--passWithNoTests', '--findRelatedTests', resolve(root, 'backend/service.ts'),
+  ]);
+  assert.deepEqual(args(run('related', '0')), ['No changed backend source files for Jest']);
+  for (const [mode, shard] of [['full', '0'], ['full', '6'], ['full', '01'], ['full', '1\n'], ['related', '1'], ['unknown', '1']]) {
+    const result = run(mode, shard);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid backend test mode or shard/);
+    assert.equal(result.stdout, '');
+  }
+  for (const files of ['{}', '[1]', '["frontend/page.tsx"]']) {
+    const result = run('related', '0', files);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid backend test scope paths/);
+    assert.equal(result.stdout, '');
   }
 });
 test('backend scope reads the protected helper and bootstraps full coverage when it is absent', t => {
@@ -480,9 +605,29 @@ test('staging patch routing projection rejects duplicate and unrecognized edits'
     assert.throws(() => project(before + after), /old .* text is gone/);
   }
 });
-test('mobile advisory keeps every step/service and full suite; only relevance and direct dependency change',()=>{
+function assertMobileE2ERouting(job) {
+  assert.deepEqual(needs(job), ['impact'], 'mobile E2E waits only for impact');
+  // With no status check function, GitHub applies success() to the sole dependency.
+  assert.doesNotMatch(job.if, /\b(?:always|cancelled|failure|success)\s*\(/i, 'mobile E2E requires implicit success of impact');
+  for (const [event, ref, runsWhenSelected] of [
+    ['pull_request', 'refs/pull/1/merge', true],
+    ['merge_group', 'refs/heads/gh-readonly-queue/dev/pr-1', true],
+    ['workflow_dispatch', 'refs/heads/preview', true],
+    ['push', 'refs/heads/dev', true],
+    ['push', 'refs/heads/main', false],
+    ['push', 'refs/heads/preview', false],
+    ['schedule', 'refs/heads/dev', false],
+  ]) {
+    const jobAtRef = {...job, if: job.if.replaceAll('github.ref', JSON.stringify(ref))};
+    const label = `${event} ${ref}`;
+    assert.equal(enabled(jobAtRef, {mobile:true}, event), runsWhenSelected, `selected mobile on ${label}`);
+    assert.equal(enabled(jobAtRef, {backend:true,frontend:true,mobile:false}, event), false, `unselected mobile on ${label}`);
+    assert.equal(enabled(jobAtRef, {}, event), false, `missing mobile output on ${label}`);
+  }
+}
+test('mobile advisory waits only for impact and keeps every step/service and the full suite',()=>{
   const a=parse(old('mobile-ci.yml')).jobs.e2e,b=parse(read('mobile-ci.yml')).jobs.e2e;
-  assert.deepEqual(needs(b),['verify','impact']);
+  assertMobileE2ERouting(b);
   const {steps:_bSteps,...bRest}=b,{steps:aSteps,...aRest}=a;
   assert.deepEqual({...bRest,needs:a.needs,if:a.if,'runs-on':a['runs-on']},aRest);
   const steps=stepsWithoutBackendBuild(b,'mobile e2e');
@@ -500,6 +645,18 @@ test('mobile advisory keeps every step/service and full suite; only relevance an
   }
   assert.equal(b['runs-on'],'ubuntu-24.04','mobile advisory e2e is pinned to ubuntu-24.04');
   assert.equal(b['continue-on-error'],undefined);assert.ok(b.steps.some(s=>s.run==='pnpm --filter ./mobile run test:e2e'));
+});
+test('mobile advisory routing rejects dependency, status, event and selection regressions', () => {
+  const job = parse(read('mobile-ci.yml')).jobs.e2e;
+  for (const [override, error] of [
+    [{needs:['verify','impact']}, /waits only for impact/],
+    [{if:`always() && (${job.if})`}, /requires implicit success of impact/],
+    [{if:job.if.replace("github.event_name == 'merge_group'", 'false')}, /selected mobile on merge_group/],
+    [{if:job.if.replace(" && github.ref == 'refs/heads/dev'", '')}, /selected mobile on push refs\/heads\/main/],
+    [{if:job.if.replace("needs.impact.outputs.mobile == 'true'", 'true')}, /unselected mobile on pull_request/],
+  ]) {
+    assert.throws(() => assertMobileE2ERouting({...job, ...override}), error);
+  }
 });
 test('reusable classification and completion are self-contained protected-base authority with full bootstrap',()=>{
   assert.deepEqual(reusable.permissions,{contents:'read'});assert.equal(reusable.on.workflow_call.secrets,undefined);

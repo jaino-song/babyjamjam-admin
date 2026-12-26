@@ -2003,8 +2003,9 @@ export class ClientService {
                 replaced: false,
             },
             include: {
-                primaryEmployee: true,
-                secondaryEmployee: true,
+                // Tenant isolation checks the branchId of each nested employee.
+                primaryEmployee: { select: { id: true, name: true, phone: true, branchId: true } },
+                secondaryEmployee: { select: { id: true, name: true, phone: true, branchId: true } },
             },
         });
 

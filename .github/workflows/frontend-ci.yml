@@ -24,6 +24,11 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # Pending runs in a shared group are replaced even if cancellation is off.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   impact:
     uses: ./.github/workflows/ci-impact.yml
@@ -31,11 +36,15 @@ jobs:
       component: frontend
 
   checks:
-    name: frontend application checks
+    name: frontend application checks (${{ matrix.lane }})
     needs: impact
     if: needs.impact.outputs.frontend == 'true'
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [static, build, jest-1, jest-2]
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -61,14 +70,17 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Fail fast on the cheapest, most deterministic gate first.
+      # Run the cheapest, most deterministic static gate first.
       - name: Type check
+        if: matrix.lane == 'static'
         run: pnpm --filter ./frontend run type-check
 
       - name: Lint
+        if: matrix.lane == 'static'
         run: pnpm --filter ./frontend run lint
 
       - name: data-component re-entry guard
+        if: matrix.lane == 'static'
         run: |
           if grep -rln '\[data-component' frontend/src --include='*.css'; then
             echo '::error::CSS must not select on data-component — use data-slot or a semantic class'; exit 1
@@ -79,6 +91,7 @@ jobs:
           fi
 
       - name: UI architecture gate
+        if: matrix.lane == 'static'
         run: pnpm lint:ui-architecture --platform frontend
 
       # Reworded UI copy is invisible to the unit tests below — the Playwright
@@ -86,6 +99,7 @@ jobs:
       # This catches a stale assertion here in seconds instead of there in
       # minutes. Repo-wide, so it also covers mobile when only this job runs.
       - name: e2e copy drift gate
+        if: matrix.lane == 'static'
         run: |
           # A pull request compares against its own base; a push against the
           # head it replaced. Defaulting to origin/dev would compare a dev push
@@ -97,12 +111,20 @@ jobs:
           esac
           pnpm lint:e2e-strings --base "$BASE"
 
-      - name: Unit tests
-        run: pnpm --filter ./frontend test
+      - name: Unit tests (1/2)
+        if: matrix.lane == 'jest-1'
+        run: pnpm --filter ./frontend test --shard=1/2
+        env:
+          CI: true
+
+      - name: Unit tests (2/2)
+        if: matrix.lane == 'jest-2'
+        run: pnpm --filter ./frontend test --shard=2/2
         env:
           CI: true
 
       - name: Build
+        if: matrix.lane == 'build'
         run: pnpm --filter ./frontend run build
 
   verify:
