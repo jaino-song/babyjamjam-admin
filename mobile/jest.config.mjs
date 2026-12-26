@@ -1,3 +1,5 @@
+import { availableParallelism } from "node:os";
+
 import nextJest from "next/jest.js";
 
 // Date logic (dashboard analytics windows) is KST business-time; default the
@@ -10,7 +12,13 @@ const createJestConfig = nextJest({
   dir: "./",
 });
 
+const localMaxWorkers = 3;
+
 const customJestConfig = {
+  // Jest defaults to one fewer worker than available CPUs for single runs.
+  ...(!process.env.CI && availableParallelism() > localMaxWorkers + 1
+    ? { maxWorkers: localMaxWorkers }
+    : {}),
   cacheDirectory: "<rootDir>/node_modules/.cache/jest",
   testEnvironment: "jest-environment-jsdom",
   setupFilesAfterEnv: ["<rootDir>/jest.setup.ts"],
