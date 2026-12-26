@@ -163,11 +163,14 @@ JSON 배열 형식으로만 응답해주세요 (설명이나 마크다운 없이
   }
 
   /**
-   * 기간 정규화: 앞뒤 공백과 숫자 뒤의 "일" 제거 (그 밖의 값은 추측하지 않음)
+   * 기간 정규화: JSON 숫자, 또는 앞뒤 공백과 숫자 뒤의 "일"을 빼면 0-9만 남는
+   * 문자열만 읽음 (그 밖의 값은 추측하지 않고 NaN)
    */
   private normalizeDuration(duration: unknown): number {
-    if (typeof duration !== "string") return Number(duration);
-    return Number(duration.trim().replace(/(\d)\s*일$/, "$1"));
+    if (typeof duration === "number") return duration;
+    if (typeof duration !== "string") return NaN;
+    const days = duration.trim().replace(/(\d)\s*일$/, "$1");
+    return /^\d+$/.test(days) ? Number(days) : NaN;
   }
 
   /**
