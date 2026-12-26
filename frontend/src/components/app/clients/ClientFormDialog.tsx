@@ -37,6 +37,7 @@ import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { holdServicePeriod, matchesStoredServiceDayCount, slideServicePeriodEnd, type HeldServicePeriod } from "./service-period-slide";
 import { CalendarLoadNotice } from "@/components/app/holidays/CalendarLoadNotice";
 import { useFieldInputStates } from "@/hooks/useFieldInputStates";
+import { getMissingManualCreateServiceDate } from "@/lib/clients/manual-create-service-dates";
 import {
     useAvailableClientAreas,
     useOutOfPocketPriceInfos,
@@ -726,6 +727,8 @@ function ClientFormContent({
 
     const fields = useFieldInputStates<ClientInputField>();
     const resetFieldStates = fields.reset;
+    // Panel navigation can validate a step before the first save attempt.
+    const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
     const [error, setError] = useState<ClientFormErrorState | null>(null);
     const [endDateServerError, setEndDateServerError] = useState<string | null>(null);
     // Fields whose server error the user already edited away; set again by each new error.
@@ -1436,6 +1439,7 @@ function ClientFormContent({
                 setError(null);
                 setEndDateServerError(null);
                 resetFieldStates();
+                setHasAttemptedSubmit(false);
                 pendingFieldFocusRef.current = null;
                 setPendingDurationConfirmation(null);
                 setPendingContractInfoChange(null);
@@ -1777,6 +1781,7 @@ function ClientFormContent({
     }));
 
     const inputValueOf = (field: ClientInputField): string => String(formData[field] ?? "");
+    const missingServiceDate = isEditMode ? null : getMissingManualCreateServiceDate(formData);
 
     const handleInputChange = (field: ClientInputField, value: string) => {
         if (field === "endDate") {
@@ -1818,6 +1823,10 @@ function ClientFormContent({
             label,
         );
         if (formatMessage) return formatMessage;
+
+        if ((settled || hasAttemptedSubmit) && field === missingServiceDate) {
+            return { tone: "error", text: t(locale, "clients.form.error-service-dates-required") };
+        }
 
         if (field === "birthday" && value.length === 10 && !isValidBirthdayIsoDate(value)) {
             return { tone: "error", text: t(locale, "form.validation.birthday-future") };
@@ -2387,8 +2396,8 @@ function ClientFormContent({
             return;
         }
 
-        // 고객 기본 정보만 필수이며 서비스 정보는 상담 단계에서 비워둘 수 있다.
         // 필드 문제는 해당 필드의 라벨 행 메시지로 보여 주고 첫 문제 필드로 이동한다.
+        setHasAttemptedSubmit(true);
         fields.setSubmitted(true);
         const firstProblemField = getFirstProblemField(CLIENT_INPUT_FIELDS);
         if (firstProblemField) {

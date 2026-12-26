@@ -54,12 +54,26 @@ jest.mock("@/lib/api/client", () => ({
 const mockApiGet = api.get as jest.MockedFunction<typeof api.get>;
 
 const FIELD_MESSAGE_SELECTOR = '[data-slot="field-message"], [data-slot="field-error-message"]';
+const serviceDatesRequiredMessage = "대기·진행·완료로 등록하려면 서비스 시작일과 종료일을 먼저 입력해 주세요.";
+const serviceStartDate = "2026-12-01";
+const serviceEndDate = "2026-12-19";
 
 async function renderPage() {
   render(<NewClientPage />);
   await act(async () => {
     await Promise.resolve();
   });
+}
+
+async function openContractStep() {
+  await renderPage();
+  fireEvent.change(screen.getByLabelText(/이름/), { target: { value: "홍길동" } });
+  fireEvent.change(screen.getByLabelText(/연락처/), { target: { value: "01012345678" } });
+  const next = screen.getByRole("button", { name: "다음" });
+  await waitFor(() => expect(next).toBeEnabled());
+  fireEvent.click(next);
+  fireEvent.click(screen.getByRole("button", { name: "다음" }));
+  return screen.getByRole("button", { name: "등록" });
 }
 
 describe("NewClientPage inline field messages", () => {
@@ -153,6 +167,80 @@ describe("NewClientPage inline field messages", () => {
 
     expect(screen.getByText("종료일은 시작일 이후여야 해요")).toBeInTheDocument();
     expect(screen.getByLabelText("종료일")).toHaveAttribute("aria-invalid", "true");
+  });
+
+  describe.each(["waiting", "active", "completed"])("creating as %s", (serviceStatus) => {
+    it.each([
+      { missing: "no dates", startDate: "", endDate: "", focusLabel: "시작일" },
+      { missing: "no start date", startDate: "", endDate: serviceEndDate, focusLabel: "시작일" },
+      { missing: "no end date", startDate: serviceStartDate, endDate: "", focusLabel: "종료일" },
+    ])("blocks creation with $missing, focuses the field, and submits after correction", async ({ startDate, endDate, focusLabel }) => {
+      mockCreateClient.mockResolvedValue({ id: 5 });
+      const submit = await openContractStep();
+      const start = screen.getByLabelText("시작일");
+      const end = screen.getByLabelText("종료일");
+      if (startDate) fireEvent.change(start, { target: { value: startDate } });
+      if (endDate) fireEvent.change(end, { target: { value: endDate } });
+      fireEvent.change(screen.getByLabelText("계약 상태"), { target: { value: serviceStatus } });
+      expect(screen.queryByText(serviceDatesRequiredMessage)).not.toBeInTheDocument();
+
+      await act(async () => { fireEvent.click(submit); });
+
+      expect(mockCreateClient).not.toHaveBeenCalled();
+      const firstMissingDate = screen.getByLabelText(focusLabel);
+      expect(firstMissingDate).toHaveFocus();
+      expect(firstMissingDate).toHaveAttribute("aria-invalid", "true");
+      expect(firstMissingDate).toHaveAccessibleDescription(serviceDatesRequiredMessage);
+      expect(screen.getByText(serviceDatesRequiredMessage)).toHaveAttribute("data-slot", "field-error-message");
+
+      if (!startDate) fireEvent.change(start, { target: { value: serviceStartDate } });
+      if (!startDate && !endDate) {
+        expect(start).not.toHaveAccessibleDescription(serviceDatesRequiredMessage);
+        expect(end).toHaveAccessibleDescription(serviceDatesRequiredMessage);
+      }
+      if (!endDate) fireEvent.change(end, { target: { value: serviceEndDate } });
+      expect(screen.queryByText(serviceDatesRequiredMessage)).not.toBeInTheDocument();
+
+      await act(async () => { fireEvent.click(submit); });
+      expect(mockCreateClient).toHaveBeenCalledTimes(1);
+      expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+        serviceStatus, startDate: serviceStartDate, endDate: serviceEndDate,
+      }));
+    });
+  });
+
+  it.each([
+    { serviceStatus: "pre_booking", startDate: null, endDate: null },
+    { serviceStatus: "active", startDate: serviceStartDate, endDate: serviceEndDate },
+  ])("registers as $serviceStatus on the first submission with valid input", async ({ serviceStatus, startDate, endDate }) => {
+    mockCreateClient.mockResolvedValue({ id: 5 });
+    const submit = await openContractStep();
+    if (startDate) fireEvent.change(screen.getByLabelText("시작일"), { target: { value: startDate } });
+    if (endDate) fireEvent.change(screen.getByLabelText("종료일"), { target: { value: endDate } });
+    fireEvent.change(screen.getByLabelText("계약 상태"), { target: { value: serviceStatus } });
+
+    await act(async () => { fireEvent.click(submit); });
+
+    expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({ serviceStatus, startDate, endDate }));
+  });
+
+  it("clears the date error and registers an undated pre-booking", async () => {
+    mockCreateClient.mockResolvedValue({ id: 5 });
+    const submit = await openContractStep();
+    const status = screen.getByLabelText("계약 상태");
+    fireEvent.change(status, { target: { value: "waiting" } });
+    await act(async () => { fireEvent.click(submit); });
+    expect(screen.getByLabelText("시작일")).toHaveAccessibleDescription(serviceDatesRequiredMessage);
+
+    fireEvent.change(status, { target: { value: "pre_booking" } });
+    expect(screen.queryByText(serviceDatesRequiredMessage)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("시작일")).not.toHaveAttribute("aria-invalid", "true");
+
+    await act(async () => { fireEvent.click(submit); });
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+    expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+      serviceStatus: "pre_booking", startDate: null, endDate: null,
+    }));
   });
 
   it("shows the phone duplicate check in progress in the phone slot, not in the step error box", async () => {
