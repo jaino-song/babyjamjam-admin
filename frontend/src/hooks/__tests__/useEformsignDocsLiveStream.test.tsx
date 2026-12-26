@@ -102,6 +102,23 @@ const advance = async (ms: number) => {
 
 const unauthorizedRefresh = () => Object.assign(new Error("401"), { response: { status: 401 } });
 
+function controlledRead() {
+  let resolveRead!: (value: string) => void;
+  let rejectRead!: (error: Error) => void;
+  const pendingRead = new Promise<string>((resolve, reject) => {
+    resolveRead = resolve;
+    rejectRead = reject;
+  });
+  const onAbort = jest.fn();
+  const queryFn = jest.fn<Promise<string>, [{ signal: AbortSignal }]>()
+    .mockImplementationOnce(({ signal }) => {
+      signal.addEventListener("abort", onAbort);
+      return pendingRead;
+    })
+    .mockResolvedValue("current");
+  return { queryFn, onAbort, resolveRead, rejectRead };
+}
+
 describe("useEformsignDocsLiveStream", () => {
   let queryClient: QueryClient;
   let invalidateSpy: jest.SpyInstance;
@@ -255,6 +272,76 @@ describe("useEformsignDocsLiveStream", () => {
       jest.advanceTimersByTime(100_000);
     });
     expect(MockEventSource.instances).toHaveLength(1);
+  });
+
+  test.each(["visible", "hidden"] as const)("coalesces docs-changed hints during cold reads in a %s tab", async (visibility) => {
+    invalidateSpy.mockRestore();
+    act(() => setVisibility(visibility));
+    const reads = QUERY_KEYS.map(() => controlledRead());
+    renderHook(() => useQueries({
+      queries: QUERY_KEYS.map((queryKey, index) => ({ ...QUERY_OPTIONS, queryKey, queryFn: reads[index].queryFn })),
+    }), { wrapper });
+    mountStream();
+    const source = MockEventSource.instances[0];
+    act(() => source.fireOpen());
+    const snapshot = () => ({
+      reads: reads.map(({ queryFn }) => queryFn.mock.calls.length),
+      aborts: reads.map(({ onAbort }) => onAbort.mock.calls.length),
+      data: QUERY_KEYS.map((queryKey) => queryClient.getQueryData(queryKey)),
+    });
+    const pending = { reads: [1, 1, 1], aborts: [0, 0, 0], data: [undefined, undefined, undefined] };
+    expect(snapshot()).toEqual(pending);
+    for (let hint = 0; hint < 3; hint += 1) {
+      act(() => source.emit("docs-changed"));
+      await flush();
+      expect(snapshot()).toEqual(pending);
+      expect(QUERY_KEYS.map((queryKey) => queryClient.getQueryState(queryKey)?.isInvalidated)).toEqual([true, true, true]);
+    }
+
+    for (const { resolveRead } of reads) resolveRead("old");
+    await flush();
+    const afterSettle = snapshot();
+    act(() => setVisibility("visible"));
+    await advance(1);
+    const settled = { reads: [2, 2, 2], aborts: [0, 0, 0], data: ["current", "current", "current"] };
+    expect({ afterSettle, afterWake: snapshot() }).toEqual({ afterSettle: settled, afterWake: settled });
+    expect(MockEventSource.instances).toEqual([source]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test.each(["inactive", "rejected"] as const)("does not repeat a cold read after docs-changed when it becomes %s", async (outcome) => {
+    invalidateSpy.mockRestore();
+    const queryKey = QUERY_KEYS[0];
+    const { queryFn, onAbort, resolveRead, rejectRead } = controlledRead();
+    const { rerender } = renderHook(({ enabled }) => useQuery({ ...QUERY_OPTIONS, queryKey, queryFn, enabled }), {
+      wrapper,
+      initialProps: { enabled: true },
+    });
+    mountStream();
+    const source = MockEventSource.instances[0];
+    act(() => {
+      source.fireOpen();
+      source.emit("docs-changed");
+    });
+    expect(queryClient.getQueryState(queryKey)).toMatchObject({ fetchStatus: "fetching", isInvalidated: true });
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    const error = new Error("Synthetic cold read failure");
+    if (outcome === "inactive") {
+      rerender({ enabled: false });
+      expect(queryClient.getQueryCache().find({ queryKey })?.isActive()).toBe(false);
+      resolveRead("old");
+    } else {
+      rejectRead(error);
+    }
+    await flush();
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(onAbort).not.toHaveBeenCalled();
+    expect(queryClient.getQueryState(queryKey)).toMatchObject({
+      data: outcome === "inactive" ? "old" : undefined,
+      error: outcome === "rejected" ? error : null,
+      fetchStatus: "idle",
+    });
   });
 
   describe("hidden tab reconnect", () => {
@@ -487,21 +574,14 @@ describe("useEformsignDocsLiveStream", () => {
     test.each([
       { scenario: "deferred", hidden: true, dispose: false, finalValue: "current", readCount: 2 },
       { scenario: "disposed", hidden: true, dispose: true, finalValue: "old", readCount: 1 },
-      { scenario: "visible-only", hidden: false, dispose: false, finalValue: "old", readCount: 1 },
+      { scenario: "visible-only", hidden: false, dispose: false, finalValue: "current", readCount: 2 },
       { scenario: "deferred with cached data", hidden: true, dispose: false, finalValue: "current", readCount: 2, cached: "seed" },
+      { scenario: "visible-only with cached data", hidden: false, dispose: false, finalValue: "current", readCount: 2, cached: "seed" },
     ])("handles an already pending read after a $scenario reconnect", async ({ hidden, dispose, finalValue, readCount, cached }) => {
       invalidateSpy.mockRestore();
       const queryKey = QUERY_KEYS[0];
       if (cached) queryClient.setQueryData(queryKey, cached);
-      let resolveOld!: (value: string) => void;
-      const oldRead = new Promise<string>((resolve) => { resolveOld = resolve; });
-      const onAbort = jest.fn();
-      const queryFn = jest.fn<Promise<string>, [{ signal: AbortSignal }]>()
-        .mockImplementationOnce(({ signal }) => {
-          signal.addEventListener("abort", onAbort);
-          return oldRead;
-        })
-        .mockResolvedValue("current");
+      const { queryFn, onAbort, resolveRead } = controlledRead();
       renderHook(() => useQuery({ ...QUERY_OPTIONS, queryKey, queryFn, refetchOnMount: "always" }), { wrapper });
       const { unmount } = mountStream();
       const first = MockEventSource.instances[0];
@@ -516,15 +596,19 @@ describe("useEformsignDocsLiveStream", () => {
       }
       await advance(hidden ? 1 : 3_000);
       act(() => MockEventSource.instances[1].fireOpen());
-      expect({ reads: queryFn.mock.calls.length, aborts: onAbort.mock.calls.length }).toEqual({ reads: 1, aborts: 0 });
+      const immediateReplacement = !hidden && cached !== undefined;
+      const expectedAborts = immediateReplacement ? 1 : 0;
+      expect({ reads: queryFn.mock.calls.length, aborts: onAbort.mock.calls.length }).toEqual({
+        reads: immediateReplacement ? 2 : 1, aborts: expectedAborts,
+      });
       expect(queryClient.getQueryState(queryKey)).toMatchObject({
         data: cached, fetchStatus: "fetching", isInvalidated: true,
       });
 
       if (dispose) unmount(); // Query observer remains mounted and owns the request.
-      resolveOld("old");
+      resolveRead("old");
       await flush();
-      expect(onAbort).not.toHaveBeenCalled();
+      expect(onAbort).toHaveBeenCalledTimes(expectedAborts);
       expect({
         reads: queryFn.mock.calls.length,
         data: queryClient.getQueryData(queryKey),
@@ -544,19 +628,8 @@ describe("useEformsignDocsLiveStream", () => {
       async function reopenWithPendingRead() {
         invalidateSpy.mockRestore();
         queryClient.setQueryData(queryKey, "stale", { updatedAt: Date.now() - QUERY_OPTIONS.staleTime });
-        let resolveRead!: (value: string) => void;
-        let rejectRead!: (error: Error) => void;
-        const pendingRead = new Promise<string>((resolve, reject) => {
-          resolveRead = resolve;
-          rejectRead = reject;
-        });
-        const onAbort = jest.fn();
-        const queryFn = jest.fn<Promise<string>, [{ signal: AbortSignal }]>()
-          .mockImplementationOnce(({ signal }) => {
-            signal.addEventListener("abort", onAbort);
-            return pendingRead;
-          })
-          .mockResolvedValue("current");
+        const read = controlledRead();
+        const { queryFn, onAbort } = read;
         mountStream();
         // Keep the query active without a React render rebuilding the cleared cache.
         const observer = new QueryObserver(queryClient, { ...QUERY_OPTIONS, queryKey, queryFn });
@@ -578,7 +651,7 @@ describe("useEformsignDocsLiveStream", () => {
         expect(queryClient.getQueryState(queryKey)).toMatchObject({
           data: "stale", error: null, fetchStatus: "fetching", isInvalidated: true,
         });
-        return { queryFn, onAbort, resolveRead, rejectRead };
+        return read;
       }
 
       function readState(queryFn: jest.Mock) {
