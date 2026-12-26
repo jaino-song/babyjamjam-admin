@@ -543,6 +543,14 @@ function draftStillNamesCustomer(sent: { name: string; phone: string }): boolean
     && draft.phone.replace(/\D/g, "") === sent.phone.replace(/\D/g, "");
 }
 
+// 지금 초안의 고객이 이 실행이 맡은 고객과 다른지. 고객 없이 시작한 실행에게, 같은 초안의 다른 제출이 등록해 붙인 고객은 다른 고객이 아니에요.
+// 메시지 화면이 고객 id를 바꾸면 registeredClientId가 지워져요.
+function draftHoldsOtherClient(runClientId: number | null): boolean {
+  const { clientId, registeredClientId } = useFormStore.getState();
+  if (clientId === runClientId) return false;
+  return runClientId !== null || clientId !== registeredClientId;
+}
+
 // 영업일 달력에 미리 받아 둘 연도예요. 시작일·종료일이 속한 해와, 시작일 다음 해(종료일이 해를 넘길 수 있어요)를 포함해요.
 function getContractCalendarYears(startDate: string, endDate: string): number[] {
   const years = new Set<number>();
@@ -1283,7 +1291,7 @@ export const ContractCreationForm = ({
     // 이 실행이 맡은 고객 id. 이 실행이 고객을 붙이거나 떼면 따라 바뀌어요. 메시지 화면은 draftToken을 바꾸지 않고 다른 고객을 써요.
     let runClientId = clientId;
     const isReplaced = (): boolean =>
-      customerChanged || isDraftReplaced(draftToken) || useFormStore.getState().clientId !== runClientId;
+      customerChanged || isDraftReplaced(draftToken) || draftHoldsOtherClient(runClientId);
     try {
       if (employeeId === null || (showEmployee2 && employee2Id === null)) {
         // 문제는 제공인력 선택 필드의 라벨 줄 메시지로 보여줘요.
@@ -1946,7 +1954,7 @@ export const ContractCreationForm = ({
       // 메시지 화면이 다른 고객을 쓴 초안과, 이름·연락처가 달라진 새 고객 초안도 다른 초안이에요.
       if (
         isDraftReplaced(draftToken)
-        || useFormStore.getState().clientId !== clientId
+        || draftHoldsOtherClient(clientId)
         || (clientId === null && !draftStillNamesCustomer({ name, phone }))
       ) {
         reportDroppedSubmission(draftToken);

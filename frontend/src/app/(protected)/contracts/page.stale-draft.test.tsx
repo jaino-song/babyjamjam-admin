@@ -1559,4 +1559,97 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
       expect(mockToast).not.toHaveBeenCalled();
     });
   });
+
+  describe("a second press of the same draft after the first registered its customer", () => {
+    const DUPLICATE_QUESTION = "이미 같은 전화번호의 고객이 있습니다. 기존 고객으로 계약을 진행할까요?";
+    // What the server returns for the customer the first press registered.
+    const registeredAnswer = { ...CLIENT_A, id: 999, name: "정다라", phone: "010-5555-6666" };
+
+    /** Staff press, leave, come back and press again; the first press registers its customer meanwhile. */
+    async function pressTwice(stage: "registration" | "calendar check") {
+      const page = renderPage();
+      const first = await submitPendingRegistration();
+      page.unmount();
+      renderPage();
+      fireEvent.click(headerSendButton());
+      const second = deferred();
+      if (stage === "registration") mockCreateClient.mockImplementationOnce(() => second.promise);
+      else mockRefreshForSave.mockImplementationOnce(() => second.promise);
+      await pressSubmit();
+
+      await settle(() => first.resolve({ id: 999 }));
+      await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1));
+      expect(draft()).toMatchObject({ clientId: 999, registeredClientId: 999 });
+
+      if (stage === "registration") {
+        await settle(() => second.reject(httpError(409, DUPLICATE_PHONE)));
+      } else {
+        mockCreateClient.mockRejectedValueOnce(httpError(409, DUPLICATE_PHONE));
+        await settle(() => second.resolve(calendarFresh));
+      }
+    }
+
+    describe.each(["registration", "calendar check"] as const)("with the second press in its %s", (stage) => {
+      it("sends the second contract when staff reuse the customer", async () => {
+        await pressTwice(stage);
+        expect(await screen.findByRole("dialog")).toHaveTextContent(DUPLICATE_QUESTION);
+        expect(mockToast.mock.calls).toEqual([[{ description: STARTED }]]);
+
+        mockCreateClient.mockResolvedValueOnce(registeredAnswer);
+        await answerDialog("확인");
+
+        await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(2));
+        expect(mockEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({ clientId: 999 }));
+        expect(mockCreateClient).toHaveBeenLastCalledWith(expect.objectContaining({ reuseExistingClient: true }));
+      });
+
+      it("sends nothing more when staff do not reuse the customer", async () => {
+        await pressTwice(stage);
+        expect(await screen.findByRole("dialog")).toHaveTextContent(DUPLICATE_QUESTION);
+
+        await answerDialog("취소");
+
+        expect(mockEnqueue).toHaveBeenCalledTimes(1);
+        expect(mockCreateClient).toHaveBeenCalledTimes(2);
+        expect(mockToast.mock.calls).toEqual([[{ description: STARTED }]]);
+      });
+    });
+
+    it("still counts a message screen's customer as another one for a run that registers its own", async () => {
+      const page = renderPage();
+      const registration = await submitPendingRegistration();
+      page.unmount();
+      // The service record message screen writes only the id.
+      draft().setClientId(CLIENT_B.id);
+      renderPage();
+      fireEvent.click(headerSendButton());
+
+      await settle(() => registration.resolve({ id: 999 }));
+
+      await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1));
+      expect(draft()).toMatchObject({ clientId: CLIENT_B.id, registeredClientId: null, voucherType: "A가1형" });
+    });
+
+    it("does not let a run of a picked customer empty the draft a later press registered", async () => {
+      const page = renderPage();
+      openDraftFor(CLIENT_A);
+      const first = await submitPendingEnqueue();
+      page.unmount();
+      // A message screen takes a hand typed recipient, then staff submit that draft.
+      draft().setClientId(null);
+      draft().setName("정다라");
+      draft().setPhone("010-5555-6666");
+      renderPage();
+      fireEvent.click(headerSendButton());
+      mockEnqueue.mockImplementationOnce(() => deferred().promise);
+      await pressSubmit();
+      await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(2));
+      expect(draft()).toMatchObject({ clientId: 999, registeredClientId: 999 });
+
+      await settle(() => first.resolve(accepted));
+
+      expect(draft()).toMatchObject({ clientId: 999, voucherType: "A가1형", voucherDuration: "15" });
+      expect(form()).toBeInTheDocument();
+    });
+  });
 });
