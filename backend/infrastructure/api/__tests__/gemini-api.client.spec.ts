@@ -45,15 +45,33 @@ describe("GeminiApiClient price table answer parsing", () => {
         expect(parsed.map((item) => item.duration)).toEqual([
             NaN,
             NaN,
-            0,
-            0,
-            1.5,
+            NaN,
+            NaN,
+            NaN,
             NaN,
             NaN,
             NaN,
             NaN,
         ]);
     });
+
+    it.each([10, "10", " 10 ", "10일", "10 일"])("reads the duration %j as 10 days", (duration) => {
+        expect(parseAnswer([duration])[0]?.duration).toBe(10);
+    });
+
+    it.each([
+        [1.5, 1.5],
+        ["0", 0],
+    ])("keeps the duration %j as %j for the apps to block", (duration, expected) => {
+        expect(parseAnswer([duration])[0]?.duration).toBe(expected);
+    });
+
+    it.each([true, "0x10", "1e2", "+5", [5], null, "", "  ", "abc"])(
+        "leaves the duration %j unreadable",
+        (duration) => {
+            expect(parseAnswer([duration])[0]?.duration).toBeNaN();
+        },
+    );
 
     it("parses amounts and types of the same answer as before", () => {
         const parsed = parseAnswer(["10일", "열흘"]);

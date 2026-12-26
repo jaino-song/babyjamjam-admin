@@ -41,7 +41,7 @@ export class CreateVoucherPriceInfoDto {
 
 export class UpdateVoucherPriceInfoDto {
     @IsOptional()
-    @IsString()
+    @Matches(NOT_BLANK_PATTERN)
     type?: string | null;
 
     @IsOptional()

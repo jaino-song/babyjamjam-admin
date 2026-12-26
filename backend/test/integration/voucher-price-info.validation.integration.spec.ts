@@ -140,6 +140,29 @@ describe("VoucherPriceInfo write validation (GlobalValidationPipe)", () => {
             expectRefused(response, "/type", "INVALID_FORMAT");
             expectNothingWritten();
         });
+
+        it.each(["", "   ", 5])("refuses update type %j", async (type) => {
+            const response = await update({ type });
+
+            expectRefused(response, "/type", "INVALID_FORMAT");
+            expect(response.body.errors).toHaveLength(1);
+            expectNothingWritten();
+        });
+
+        it("accepts a non-blank update type and passes it on unchanged", async () => {
+            await update({ type: "A통합1형" }).expect(200);
+
+            expect(service.update).toHaveBeenCalledWith(3, expect.objectContaining({ type: "A통합1형" }));
+        });
+
+        it.each([
+            ["left out", {}],
+            ["null", { type: null }],
+        ])("keeps the stored type when an update has it %s", async (_label, type) => {
+            await update({ duration: "10", ...type }).expect(200);
+
+            expect(service.update).toHaveBeenCalledWith(3, expect.objectContaining({ type: undefined }));
+        });
     });
 
     describe("3. update amounts", () => {
