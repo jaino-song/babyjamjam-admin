@@ -1066,13 +1066,11 @@ export default function NewClientPage() {
   const arePriceInputsLocked = store.voucherClient
     ? isAutoFillPending || !store.type || !chosenDuration || isPriceLoading
     : !chosenDuration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
-  // A locked full price still shows what a save will send: with no duration chosen, or after a failed lookup.
+  // A locked full price still shows what a save will send; it is blank only while its price lookup is pending.
   const isFullPriceLookupPending = store.voucherClient
     ? isAutoFillPending || isPriceLookupPending
     : isOutOfPocketPriceLoading || (isOutOfPocketPricePaused && !outOfPocketPriceInfos);
-  const hasFullPriceLookupFailed = store.voucherClient ? isVoucherPriceUnavailable : isOutOfPocketPriceError;
-  const isFullPriceBlank = !isCut && arePriceInputsLocked
-    && (isFullPriceLookupPending || (Boolean(chosenDuration) && !hasFullPriceLookupFailed));
+  const isFullPriceBlank = !isCut && arePriceInputsLocked && isFullPriceLookupPending;
 
   const shouldClearVoucherPrices = canAutoFillVoucherPrices && !isPriceLookupPending && !selectedPriceInfo;
   const voucherPriceSaveKey = repricing

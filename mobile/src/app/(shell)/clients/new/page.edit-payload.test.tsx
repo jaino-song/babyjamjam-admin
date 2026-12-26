@@ -1792,6 +1792,16 @@ describe("mobile client wizard voucher lookup before save", () => {
       expect(await register()).toMatchObject({ duration: null, ...offTable });
     });
 
+    it("shows the full price of a prefill that has a duration and no type, and registers it", async () => {
+      // A contract whose document has no voucher type prefills like this.
+      useClientDialogStore.getState().setPrefillClient({ ...draft, type: "", endDate: "2027-01-04", ...offTable });
+      await act(async () => { render(<NewClientPage />); });
+
+      expectShown("111,000", "51,000", "60,000");
+      expect(field("fullPrice")).toBeDisabled();
+      expect(await register()).toMatchObject({ duration: 5, ...offTable });
+    });
+
     it("shows the amounts a type change kept while no duration is chosen", async () => {
       mockLookupByType["A통합1형"] = { data: [{ ...row2026, id: 9, type: "A통합1형", ...offTable }] };
       await voucherEdit(prices2026);

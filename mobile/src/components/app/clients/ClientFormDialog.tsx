@@ -529,15 +529,11 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const arePriceInputsLocked = formData.voucherClient
         ? isAutoFillPending || !formData.type || !formData.duration || isPriceLoading
         : !formData.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
-    // A locked full price still shows what a save will send: with no duration chosen, or after a failed lookup.
+    // A locked full price still shows what a save will send; it is blank only while its price lookup is pending.
     const isFullPriceLookupPending = formData.voucherClient
         ? isAutoFillPending || isPriceLookupPending
         : isOutOfPocketPriceLoading || (isOutOfPocketPricePaused && !outOfPocketPriceInfos);
-    const hasFullPriceLookupFailed = formData.voucherClient
-        ? Boolean(formData.type) && isVoucherPriceError
-        : isOutOfPocketPriceError;
-    const isFullPriceBlank = !isCut && arePriceInputsLocked
-        && (isFullPriceLookupPending || (Boolean(formData.duration) && !hasFullPriceLookupFailed));
+    const isFullPriceBlank = !isCut && arePriceInputsLocked && isFullPriceLookupPending;
 
     const shouldClearVoucherPrices = canAutoFillVoucherPrices && !isPriceLookupPending && !selectedPriceInfo;
     const voucherPriceSaveKey = repricing

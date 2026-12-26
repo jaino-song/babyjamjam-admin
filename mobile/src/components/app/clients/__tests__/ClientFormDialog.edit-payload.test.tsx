@@ -863,6 +863,16 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
               expect(calledDto()).toEqual({ address: "인천시 연수구" });
             });
 
+            it("shows the full price of a client stored with a duration and no type", async () => {
+              await openVoucherEdit({ type: null, ...offTable });
+
+              expect(input("fullPrice")).toBeDisabled();
+              checkAmounts(offTable);
+              await changeAddress();
+              await submitEdit();
+              expect(calledDto()).toEqual({ address: "인천시 연수구" });
+            });
+
             it("shows the amounts a type change kept while no duration is chosen", async () => {
               await openVoucherEdit(prices2026);
               await choose("type", "A통합-1형");
