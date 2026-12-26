@@ -26,6 +26,8 @@ interface FormStore {
     // Contract details
     startDate: string;
     endDate: string;
+    // 지금 종료일을 계산하지 않고 그대로 두기로 한 시작일·기간. 계약서 폼이 다시 열려도 이 값이면 종료일을 지켜요.
+    keptEndDateInputs: { startDate: string; voucherDuration: string } | null;
     fullPrice: string;
     grant: string;
     actualPrice: string;
@@ -67,7 +69,10 @@ interface FormStore {
     resetEmployee2Fields: () => void;
     // Contract details setters
     setStartDate: (startDate: string) => void;
+    // 종료일을 쓰면 keptEndDateInputs는 지워져요. 지켜야 하는 종료일이면 이어서 markEndDateKept를 불러요.
     setEndDate: (endDate: string) => void;
+    markEndDateKept: () => void;
+    clearKeptEndDateInputs: () => void;
     setFullPrice: (fullPrice: string) => void;
     setGrant: (grant: string) => void;
     setActualPrice: (actualPrice: string) => void;
@@ -108,6 +113,7 @@ const INITIAL_STATE = {
     employee2Phone: "",
     startDate: "",
     endDate: "",
+    keptEndDateInputs: null,
     fullPrice: "",
     grant: "",
     actualPrice: "",
@@ -184,7 +190,11 @@ export const useFormStore = create<FormStore>((set) => {
         }),
         // Contract details setters
         setStartDate: (startDate: string) => set({ startDate }),
-        setEndDate: (endDate: string) => set({ endDate }),
+        setEndDate: (endDate: string) => set({ endDate, keptEndDateInputs: null }),
+        markEndDateKept: () => set((state) => ({
+            keptEndDateInputs: { startDate: state.startDate, voucherDuration: state.voucherDuration },
+        })),
+        clearKeptEndDateInputs: () => set({ keptEndDateInputs: null }),
         setFullPrice: (fullPrice: string) => set({ fullPrice }),
         setGrant: (grant: string) => set({ grant }),
         setActualPrice: (actualPrice: string) => set({ actualPrice }),

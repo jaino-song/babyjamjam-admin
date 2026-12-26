@@ -733,7 +733,8 @@ export const ContractCreationForm = ({
   const [calendarRefreshFailed, setCalendarRefreshFailed] = useState(false);
   const [clientSelectionRevision, setClientSelectionRevision] = useState(0);
   // 고객 정보의 종료일을 쓰거나 계산에 필요한 정보가 없으면, 시작일 또는 기간을 고칠 때까지 계산하지 않아요.
-  const keptEndDateInputsRef = useRef<{ startDate: string; voucherDuration: string } | null>(null);
+  // 폼이 다시 열려도 이어지도록 초안에 남긴 값에서 시작해요.
+  const keptEndDateInputsRef = useRef(useFormStore.getState().keptEndDateInputs);
   // 자동 계산이 달력이 지원하지 않는 연도에 닿아 종료일을 계산하지 못했는지. 이전 종료일을 남기지 않고 비운 채 안내해요.
   const [isEndDateUnsupported, setIsEndDateUnsupported] = useState(false);
 
@@ -803,6 +804,8 @@ export const ContractCreationForm = ({
       }
       keptEndDateInputsRef.current = null;
     }
+    // 여기부터는 지금 종료일을 지키지 않아요. 시작일·기간을 되돌린 뒤 폼을 다시 열어도 같아요.
+    useFormStore.getState().clearKeptEndDateInputs();
     if (!startDate || !voucherDuration) {
       autoEndDateOwnedRef.current = false;
       pendingAutoEndDateRef.current = false;
@@ -1090,6 +1093,7 @@ export const ContractCreationForm = ({
           startDate: clientStartDate,
           voucherDuration: useFormStore.getState().voucherDuration,
         };
+        useFormStore.getState().markEndDateKept();
       }
       setClientSelectionRevision((revision) => revision + 1);
 
@@ -2376,9 +2380,13 @@ export const ContractCreationForm = ({
                   autoEndDateOwnedRef.current = false;
                   setIsEndDateUnsupported(false);
                   setEndDateInput(formatted);
-                  if (formatted !== endDate && (formatted.length === 10 || formatted.length === 0)) {
-                    editedServiceDateRef.current = { field: "endDate", value: formatted };
-                    setEndDate(formatted);
+                  if (formatted.length === 10 || formatted.length === 0) {
+                    if (formatted !== endDate) {
+                      editedServiceDateRef.current = { field: "endDate", value: formatted };
+                      setEndDate(formatted);
+                    }
+                    // 직원이 적거나 비운 종료일은 폼을 다시 열어도 그대로 둬요.
+                    useFormStore.getState().markEndDateKept();
                   }
                 }}
                 data-component="desktop_contracts_creation_form_end-date-input"
