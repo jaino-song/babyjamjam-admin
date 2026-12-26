@@ -848,7 +848,8 @@ describe("messages page — server system-template catalog", () => {
       for (const label of variableLabels) {
         expect(screen.getAllByText(label).length).toBeGreaterThan(0);
       }
-      expect(screen.getByText("기본 템플릿 · 이 화면에서는 직접 발송할 수 없습니다.")).toBeInTheDocument();
+      expect(document.querySelector('[data-component="desktop_messages_sections_template-detail-send-availability"]'))
+        .toHaveTextContent("이 화면에서는 직접 발송할 수 없습니다.");
 
       fireEvent.click(screen.getByRole("tab", { name: "미리보기" }));
       expect(document.querySelector(previewText)).toHaveTextContent(body);
