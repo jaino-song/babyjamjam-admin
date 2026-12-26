@@ -120,7 +120,17 @@ export function useRealtimeInvalidation(enabled = true, identity: string | null 
         const backoff = createReconnectBackoff();
 
         const invalidateRoots = (roots: QueryKey[]) => {
+            // A singleton root already matches its descendants in this batch.
+            const singletonRoots = new Set<string>();
+            for (const root of roots) {
+                if (root.length === 1 && typeof root[0] === "string") {
+                    singletonRoots.add(root[0]);
+                }
+            }
             for (const queryKey of roots) {
+                if (queryKey.length > 1 && typeof queryKey[0] === "string" && singletonRoots.has(queryKey[0])) {
+                    continue;
+                }
                 void queryClient.invalidateQueries({ queryKey });
             }
         };
