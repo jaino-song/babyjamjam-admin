@@ -21,6 +21,8 @@ const mockVoucherRows = [
 ];
 const outOfPocketRows = [{ id: 1, duration: 10, fullPrice: "1620000" }];
 let mockVoucherLookup: MockLookup | null = null;
+// The lookup without a year, which returns every year's rows of the type.
+let mockAllYearsLookup: MockLookup | null = null;
 let mockOutOfPocketLookup: MockLookup;
 
 jest.mock("@/hooks/useBusinessDayCalendar");
@@ -36,8 +38,9 @@ jest.mock("@/hooks/useVoucherData", () => ({
   useAvailableClientAreas: () => ({ data: [], isLoading: false }),
   useAreaTemplates: () => ({ data: [], isLoading: false }),
   useOutOfPocketPriceInfos: () => mockOutOfPocketLookup,
-  useVoucherPriceInfos: (type: string) => {
+  useVoucherPriceInfos: (type: string, year?: number) => {
     if (!type) return { data: [], isLoading: false };
+    if (year === undefined && mockAllYearsLookup) return mockAllYearsLookup;
     return mockVoucherLookup ?? { data: mockVoucherRows, isLoading: false };
   },
   useVoucherYears: () => ({ data: [2026, 2027], isLoading: false }),
@@ -113,6 +116,7 @@ const lastStep = CLIENT_FORM_STEPPER_STEPS.length - 1;
 beforeEach(() => {
   jest.useFakeTimers({ now: new Date("2026-12-22T12:00:00+09:00") });
   mockVoucherLookup = null;
+  mockAllYearsLookup = null;
   mockOutOfPocketLookup = { data: outOfPocketRows, isLoading: false, isError: false };
   jest.mocked(api.get).mockReset().mockResolvedValue({ data: { exists: false } });
   mockCreateClient.mockReset().mockResolvedValue(voucherClient);
@@ -194,6 +198,17 @@ describe.each(["dialog", "panel"] as const)("ClientFormDialog shows the amounts 
     });
   });
 
+  it("shows a contract's amounts that have a duration but no type, and registers them", async () => {
+    // No single price row matched the contract, so the candidate has its duration and amounts without a type.
+    const view = await open({ prefill: { ...contractPrefill, type: "", duration: 10 } });
+
+    await waitFor(() => expectAmounts(storedAmounts));
+    expectAmountsLocked();
+    expect(await create(view.showStep)).toMatchObject({
+      type: null, duration: 10, fullPrice: "1234000", grant: "734000", actualPrice: "500000",
+    });
+  });
+
   it.each([
     ["type", "voucher-type", "A통합1형"],
     ["price year", "voucher-year", "2027"],
@@ -238,6 +253,24 @@ describe.each(["dialog", "panel"] as const)("ClientFormDialog shows the amounts 
   });
 
   describe("while a price lookup is pending", () => {
+    it("keeps the amounts blank while a moved start date waits for every year's rows", async () => {
+      mockAllYearsLookup = { isLoading: true };
+      mockOutOfPocketLookup = { isLoading: false, isError: true };
+      const view = await open({
+        client: { ...voucherClient, duration: 10, startDate: "2026-12-14", endDate: "2026-12-28" },
+      });
+      expectAmounts(storedAmounts);
+
+      view.showStep(lastStep);
+      fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2027-01-04" } });
+      // The save waits for the same lookup.
+      await waitFor(() => expect(screen.getByRole("button", { name: "저장" })).toBeDisabled());
+      view.showStep(1);
+
+      expectAmounts(["", "", ""]);
+      expectAmountsLocked();
+    });
+
     const pendingLookups: Array<[string, MockLookup]> = [
       ["loading", { isLoading: true }],
       ["paused", { isLoading: false, isPaused: true }],
@@ -258,6 +291,14 @@ describe.each(["dialog", "panel"] as const)("ClientFormDialog shows the amounts 
 
       expectAmountsLocked(1);
       expectAmounts([""]);
+    });
+
+    it("shows a self-pay client's held full price when only a refetch over loaded rows is paused", async () => {
+      mockOutOfPocketLookup = { data: outOfPocketRows, isLoading: false, isPaused: true };
+      await open({ client: { ...selfPayClient, duration: null } });
+
+      expectAmounts(["900,000"]);
+      expectAmountsLocked(1);
     });
 
     it("keeps a self-pay client's full price blank while loading with a duration", async () => {

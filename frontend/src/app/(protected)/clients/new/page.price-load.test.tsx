@@ -521,7 +521,8 @@ describe("NewClientPage voucher price year changes", () => {
     await openWith2026Prices();
     typeHeldAmounts();
     if (driver === "type") {
-      fireEvent.change(screen.getByLabelText("바우처 유형"), { target: { value: "A통합1" } });
+      fireEvent.change(screen.getByLabelText("바우처 유형"), { target: { value: "A통합1형" } });
+      expect(useClientWizardStore.getState().type).toBe("A통합1형");
     } else {
       nextYearQuery = loaded([VOUCHER_ROW_2027]);
       fireEvent.change(screen.getByLabelText("바우처 연도"), { target: { value: "2027" } });

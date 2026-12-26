@@ -1056,10 +1056,9 @@ function ClientFormContent({
     const isPriceLookupPending = formData.voucherClient
         ? isVoucherPricePending
         : isOutOfPocketPriceLoading || (isOutOfPocketPricePaused && outOfPocketPriceInfos === undefined);
-    // With no duration, or after a failed lookup, a locked amount still shows what a save will send.
-    const showsHeldPrices = !isPriceLookupPending
-        && (!formData.duration || (!formData.voucherClient && isOutOfPocketPriceError));
-    const arePriceInputsBlank = !isCut && arePriceInputsLocked && !showsHeldPrices;
+    // A locked amount still shows what a save will send, unless the lookup behind it has not answered.
+    const arePriceInputsBlank = !isCut && arePriceInputsLocked
+        && (isPriceLookupPending || isVoucherPriceBlockingSave);
 
     const voucherPricesForSave = useMemo(() => {
         if ((!usesVoucherTablePrices && !canUseNewYearPrices) || isVoucherPriceBlockingSave) return null;
