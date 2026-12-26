@@ -268,6 +268,44 @@ describe("desktop document job polling", () => {
     expect(getJobs).toHaveBeenCalledTimes(0);
   });
 
+  it("resumes a warm paused summary only once across repeated hidden reconnects", async () => {
+    const { result } = renderHook(useDocumentJobs, { wrapper: jobsWrapper });
+    await advance(1);
+    act(() => {
+      changeVisibility("hidden");
+      goOffline();
+    });
+    await advance(SUMMARY_INTERVAL);
+    expect(client.getQueryState(SUMMARY_KEY)).toMatchObject({
+      fetchStatus: "paused",
+      data: makeSummary(),
+      fetchFailureCount: 0,
+    });
+    expect(getSummary).toHaveBeenCalledTimes(1);
+
+    let resolveSummary: (value: EformsignDocumentJobSummary) => void = () => {};
+    const resumedSummary = new Promise<EformsignDocumentJobSummary>((resolve) => {
+      resolveSummary = resolve;
+    });
+    getSummary.mockReturnValue(resumedSummary);
+
+    // Both reconnects reach the listener before React cleans up the paused effect.
+    act(() => {
+      reconnect();
+      goOffline();
+      reconnect();
+    });
+    await advance(1);
+    expect(getSummary).toHaveBeenCalledTimes(2);
+    expect(client.getQueryState(SUMMARY_KEY)?.fetchStatus).toBe("fetching");
+
+    await act(async () => resolveSummary(makeSummary({ activeCount: 1 })));
+    await advance(1);
+    expect(client.getQueryState(SUMMARY_KEY)?.fetchStatus).toBe("idle");
+    expect(result.current.summary?.activeCount).toBe(1);
+    expect(getSummary).toHaveBeenCalledTimes(2);
+  });
+
   it("leaves a paused summary retry with a prior failure to resume when visible", async () => {
     renderHook(useDocumentJobs, { wrapper: jobsWrapper });
     await advance(1);
