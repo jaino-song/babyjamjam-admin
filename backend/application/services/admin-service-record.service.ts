@@ -1,3 +1,5 @@
+import { currentSessionIndexAfterInsertions } from "application/policies/service-record-missing-session.policy";
+import { AdminServiceRecordMissingSessionRepository } from "infrastructure/database/repositories/admin-service-record-missing-session.repository";
 import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { readBackfilledScalarHousehold } from "application/policies/baby-record-provenance.policy";
 import { resolveAdminServiceRecordTarget } from "./admin-service-record-target";
@@ -158,6 +160,7 @@ export class AdminServiceRecordService {
         @Optional() private readonly linkGroups?: ServiceRecordLinkGroupService,
         @Optional() private readonly lifecycle?: ServiceRecordLifecycleService,
         @Optional() private readonly adminAudit?: AdminAuditEventWriter,
+        @Optional() private readonly missingSessions?: AdminServiceRecordMissingSessionRepository,
     ) {}
 
     async adoptLegacyCase(
@@ -226,7 +229,8 @@ export class AdminServiceRecordService {
         clientId: number,
         caseId?: string,
     ): Promise<AdminServiceRecordOverviewDto> {
-        return this.loadOverview(branchId, clientId, caseId, false);
+        const { overview } = await this.loadOverview(branchId, clientId, caseId, false);
+        return overview;
     }
 
     private async loadOverview(
@@ -234,7 +238,7 @@ export class AdminServiceRecordService {
         clientId: number,
         caseId: string | undefined,
         includeSignatures: boolean,
-    ): Promise<AdminServiceRecordOverviewDto> {
+    ): Promise<{ overview: AdminServiceRecordOverviewDto; caseVersion?: number }> {
         const scope = { branchId, clientId };
         const client = await this.prisma.client.findFirst({
             where: { id: clientId, branchId, deletedAt: null },
@@ -242,7 +246,7 @@ export class AdminServiceRecordService {
         });
         if (!client) {
             if (includeSignatures || caseId !== undefined) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
-            return { record: null, assignments: [], legacyLinkAssignment: null };
+            return { overview: { record: null, assignments: [], legacyLinkAssignment: null } };
         }
         const target = await resolveAdminServiceRecordTarget(
             this.prisma, { ...scope, caseId }, includeSignatures && caseId !== undefined ? "read" : "overview",
@@ -344,7 +348,7 @@ export class AdminServiceRecordService {
 
         // An ambiguous household gets a list only. Never combine unbound schedule data with siblings.
         if (summaryOnly) {
-            return { cases, record: null, assignments: [], legacyLinkAssignment: null, serviceDays, ...unboundVisitSummary };
+            return { overview: { cases, record: null, assignments: [], legacyLinkAssignment: null, serviceDays, ...unboundVisitSummary } };
         }
 
         const legacy = !hasMultipleCasesOrBabies && target?.kind !== "retired";
@@ -425,7 +429,7 @@ export class AdminServiceRecordService {
             && selectedId ? await this.loadScheduleProjection(branchId, clientId, calendar, selectedId)
             : undefined;
 
-        return {
+        const overview: AdminServiceRecordOverviewDto = {
             cases,
             legacyLinkAssignment,
             record: ownedRecord ? this.mapCase(ownedRecord, signatureDocs, includeSignatures, calendar) : null,
@@ -444,6 +448,7 @@ export class AdminServiceRecordService {
             ...unboundVisitSummary,
             serviceDays,
         };
+        return { overview, caseVersion: caseRows.find(({ id }) => id === selectedId)?.version };
     }
 
     /**
@@ -453,19 +458,40 @@ export class AdminServiceRecordService {
      * client before delegating to that existing read path.
      */
     async getClientEditor(branchId: string, clientId: number, caseId?: string): Promise<AdminServiceRecordOverviewDto> {
-        const overview = await this.loadOverview(branchId, clientId, caseId, true);
+        const overview = await this.readClientEditor(branchId, clientId, caseId)
+            ?? await this.readClientEditor(branchId, clientId, caseId);
+        if (!overview) throw codeOnlyProblemException("REQUEST_CONFLICT");
+        return overview;
+    }
+
+    private async readClientEditor(branchId: string, clientId: number, caseId?: string): Promise<AdminServiceRecordOverviewDto | null> {
+        const { overview, caseVersion } = await this.loadOverview(branchId, clientId, caseId, true);
         const selectedId = overview.record?.id;
-        if (!selectedId) {
-            if (overview.cases?.length) return overview;
-            const calendar = await this.holidayCalendar.forBranch(branchId);
-            return { ...overview, scheduleProjection: await this.loadScheduleProjection(branchId, clientId, calendar) };
+        if (!selectedId && overview.cases?.length) return overview;
+        if (!overview.scheduleProjection) {
+            const branchCalendar = await this.holidayCalendar.forBranch(branchId);
+            const calendar = selectedId && overview.serviceDays ? branchCalendar.withServiceDays(overview.serviceDays) : branchCalendar;
+            overview.scheduleProjection = await this.loadScheduleProjection(branchId, clientId, calendar, selectedId);
         }
-        if (this.editRepository) {
-            const revisions = await this.editRepository.listRevisionsForChanges(branchId, clientId, selectedId);
+        if (selectedId && this.editRepository) {
+            const [revisions, insertions] = await Promise.all([
+                this.editRepository.listRevisionsForChanges(branchId, clientId, selectedId),
+                this.missingSessions?.readAuditEvents(branchId, selectedId) ?? [],
+            ]);
+            // Insertions and confirmed edits advance the case version atomically with
+            // the rows and history. Recheck after both reads before mapping by index.
+            const current = await this.prisma.service_record_case.findFirst({
+                where: { id: selectedId, branchId, clientId, client: { branchId, deletedAt: null } },
+                select: { version: true },
+            });
+            if (!current) throw codeOnlyProblemException("RESOURCE_NOT_FOUND");
+            if (current.version !== caseVersion) return null;
+
             const confirmedAtBySession = new Map<number, Date>();
             for (const revision of revisions) {
                 const changes = buildServiceRecordRevisionChanges(revision);
-                for (const { sessionIndex } of changes.sessions) {
+                for (const change of changes.sessions) {
+                    const sessionIndex = currentSessionIndexAfterInsertions(change.sessionIndex, revision, insertions);
                     const previous = confirmedAtBySession.get(sessionIndex);
                     if (!previous || revision.confirmedAt > previous) {
                         confirmedAtBySession.set(sessionIndex, revision.confirmedAt);
@@ -476,14 +502,7 @@ export class AdminServiceRecordService {
                 .sort(([left], [right]) => left - right)
                 .map(([sessionIndex, confirmedAt]) => ({ sessionIndex, confirmedAt: confirmedAt.toISOString() }));
         }
-        // getClientOverview carries the projection for the production DI
-        // graph.  Keep the editor's explicit unavailable result for tests or
-        // legacy modules that omit the optional edit repository.
-        if (overview.scheduleProjection) return overview;
-        const branchCalendar = await this.holidayCalendar.forBranch(branchId);
-        const calendar = overview.serviceDays ? branchCalendar.withServiceDays(overview.serviceDays) : branchCalendar;
-        const scheduleProjection = await this.loadScheduleProjection(branchId, clientId, calendar, selectedId);
-        return { ...overview, scheduleProjection };
+        return overview;
     }
 
     /** Read append-only revision history and safe document-operation state. */

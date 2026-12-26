@@ -25,6 +25,8 @@ import {
 } from "application/services/admin-service-record.service";
 import { ConfirmInitialNoProviderDocumentBodyDto } from "interface/dto/eformsign-document-job.dto";
 import { ServiceRecordInitialNoProviderDocumentService } from "infrastructure/eformsign/service-record-initial-no-provider-document.service";
+import { AdminServiceRecordMissingSessionService } from "application/services/admin-service-record-missing-session.service";
+import { AdminMissingSessionRequestDto } from "interface/dto/admin-service-record-missing-session.dto";
 import { AdminServiceRecordEditService } from "application/services/admin-service-record-edit.service";
 import { ServiceRecordCaseEventBus } from "application/services/service-record-case-event-bus.service";
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
@@ -107,6 +109,7 @@ export class AdminServiceRecordController {
         private readonly adminServiceRecordEditService: AdminServiceRecordEditService,
         private readonly caseEventBus: ServiceRecordCaseEventBus,
         @Optional() private readonly initialNoProviderDocument?: ServiceRecordInitialNoProviderDocumentService,
+        @Optional() private readonly missingSessionService?: AdminServiceRecordMissingSessionService,
     ) {}
 
     /**
@@ -150,6 +153,38 @@ export class AdminServiceRecordController {
         @Query(new AdminServiceRecordCaseQueryPipe()) query?: { caseId?: string },
     ) {
         return this.adminServiceRecordService.getClientOverview(tenant.branchId ?? "", clientId, ...caseArgument(query));
+    }
+
+    @Get("client/:clientId/cases/:caseId/missing-session")
+    @UseGuards(BranchManagerGuard)
+    getMissingSessionOptions(
+        @CurrentTenant() tenant: VerifiedTenantPrincipal,
+        @Param("clientId", ParseIntPipe) clientId: number,
+        @Param("caseId", ParseUUIDPipe) caseId: string,
+        @Query(new AdminServiceRecordNoQueryPipe()) _query?: Record<string, never>,
+    ) {
+        void _query;
+        if (!this.missingSessionService) throw codeOnlyProblemException("DEPENDENCY_UNAVAILABLE");
+        return this.missingSessionService.getOptions({ branchId: tenant.branchId, clientId, caseId });
+    }
+
+    @Post("client/:clientId/cases/:caseId/missing-session")
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(BranchManagerGuard)
+    previewOrInsertMissingSession(
+        @CurrentTenant() tenant: VerifiedTenantPrincipal,
+        @Param("clientId", ParseIntPipe) clientId: number,
+        @Param("caseId", ParseUUIDPipe) caseId: string,
+        @Body() body: AdminMissingSessionRequestDto,
+        @Query(new AdminServiceRecordNoQueryPipe()) _query?: Record<string, never>,
+    ) {
+        void _query;
+        if (!this.missingSessionService) throw codeOnlyProblemException("DEPENDENCY_UNAVAILABLE");
+        return this.missingSessionService.previewOrConfirm(
+            { branchId: tenant.branchId, clientId, caseId },
+            body,
+            { userId: tenant.userId, globalRole: tenant.globalRole, branchRole: tenant.branchRole },
+        );
     }
 
     @Post("client/:clientId/cases/:caseId/adopt")
