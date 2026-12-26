@@ -108,6 +108,17 @@ describe("clientListTabWhere record completion", () => {
         expect(resolveClientServiceState(row, "latched", NOW)).toEqual({ status: "completed", serviceRecordOverdue: false });
     });
 
+    it("keeps a latched client that ended past the rule start with an open case exclusively in the completed tab", () => {
+        const row = { id: 17, ...clientRow([closed, activeBabyOpen], "12-05", { serviceStatus: "completed" }) };
+
+        // Without the latch the record facts alone would make it 기록 미완료: the latch is what keeps it out.
+        expect(matchesWhere(row, clientListTabWhere("record_incomplete", BRANCH, todayStart, D))).toBe(true);
+
+        const matched = tabs.filter((tab) => matchesWhere(row, clientListTabWhere(tab, BRANCH, todayStart, D, [row.id])));
+        expect(matched).toEqual(["completed"]);
+        expect(resolveClientServiceState(row, "latched", NOW)).toEqual({ status: "completed", serviceRecordOverdue: false });
+    });
+
     function generatedMatrix(): { row: ClientRow; ruleStartDate: ClientCalendarDate | null }[] {
         const statuses = [null, "active", "completed", "terminated", "replacement_requested"];
         const confirmations = [day("11-01"), null];
