@@ -303,9 +303,19 @@ test("required Mobile CI listens on dev PRs and runs the same mandatory Jest", a
     const checks = jobBlock(workflow, "checks", fileName);
     assert.ok(checks.includes("    needs: impact"));
     assert.ok(checks.includes("    if: needs.impact.outputs.mobile == 'true'"));
-    assert.doesNotMatch(checks.join("\n"), /continue-on-error:/);
+    assert.doesNotMatch(checks.join("\n"), /\bcontinue-on-error['"]?\s*:/, "Mobile CI checks must fail on errors");
 
     const steps = stepBlocks(checks, "checks", fileName);
+    const contentLines = (lines) => lines.filter((line) => line.trim() && !line.trimStart().startsWith("#"));
+    const strategyStart = checks.indexOf("    strategy:");
+    assert.notEqual(strategyStart, -1, "Mobile CI must define the checks matrix strategy");
+    assert.deepEqual(contentLines(checks.slice(strategyStart, checks.indexOf("    steps:"))), [
+        "    strategy:",
+        "      fail-fast: false",
+        "      matrix:",
+        "        lane: [static, build, jest-1, jest-2]",
+    ], "Mobile CI must run the exact matrix without exclusions or fail-fast");
+
     const checkout = steps.find((step) => step.some((line) => line.includes("actions/checkout@")));
     assertUnconditionalStep(checkout, "Mobile CI must checkout the event revision");
     assert.doesNotMatch(checkout.join("\n"), /^\s+ref:/m);
@@ -316,16 +326,25 @@ test("required Mobile CI listens on dev PRs and runs the same mandatory Jest", a
     assert.equal(installs.length, 1, "Mobile CI must have exactly one dependency install step");
     const [install] = installs;
     assertUnconditionalStep(install, "Mobile CI must install dependencies unconditionally");
-    assert.deepEqual(install.filter((line) => line.trim() && !line.trimStart().startsWith("#")), [
+    assert.deepEqual(contentLines(install), [
         "      - name: Install dependencies",
         "        run: pnpm install --frozen-lockfile",
     ], "Mobile CI must install dependencies with the frozen lockfile");
     const installIndex = steps.indexOf(install);
     assert.ok(steps.indexOf(checkout) < installIndex, "Mobile CI must install dependencies after checkout");
-    const jest = steps.find((step) => stepName(step) === "Unit tests");
-    assertUnconditionalStep(jest, "Mobile CI must run Jest whenever mobile impact is selected");
-    assert.match(jest.join("\n"), /^        run: pnpm --filter \.\/mobile test\n        env:\n          CI: true$/m);
-    assert.ok(installIndex < steps.indexOf(jest), "Mobile CI must install dependencies before Jest");
+    const shards = steps.filter((step) => stepName(step).startsWith("Unit tests"));
+    assert.equal(shards.length, 2, "Mobile CI must define exactly two Jest shards");
+    for (const [index, step] of shards.entries()) {
+        const shard = index + 1;
+        assert.deepEqual(contentLines(step), [
+            `      - name: Unit tests (${shard}/2)`,
+            `        if: matrix.lane == 'jest-${shard}'`,
+            `        run: pnpm --filter ./mobile test --shard=${shard}/2`,
+            "        env:",
+            "          CI: true",
+        ], `Mobile CI Jest shard ${shard}/2 must use its exact predicate, command, and CI env`);
+        assert.ok(installIndex < steps.indexOf(step), `Mobile CI must install dependencies before Jest shard ${shard}/2`);
+    }
 
     const verify = jobBlock(workflow, "verify", fileName);
     assert.ok(verify.includes("    name: type-check · lint · test · build"));
