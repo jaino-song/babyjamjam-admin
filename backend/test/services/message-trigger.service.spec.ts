@@ -7686,7 +7686,8 @@ describe("MessageTriggerService", () => {
             };
             const internals = fx.service as unknown as {
                 admitReceiptRecovery: (tx: unknown, id: string, branchId: string, now: Date, eager: boolean) => Promise<void>;
-                fenceReceiptChild: (tx: unknown, selected: unknown, stage: string, prepared?: unknown, expire?: boolean) => Promise<string>;
+                fenceReceiptChild: (tx: unknown, selected: unknown, stage: string, prepared?: unknown, expire?: boolean,
+                    skipMessage?: string) => Promise<string>;
             };
             const admit = async (now: Date) => {
                 tx.message_trigger_job.findFirst.mockImplementation(async () => parent);
@@ -7775,6 +7776,28 @@ describe("MessageTriggerService", () => {
             expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
         });
 
+        it("does not send a held client's child refused during its preparation back to waiting: only the child is canceled, readiness is not asked", async () => {
+            const fx = fixture();
+
+            await expect(fx.internals.fenceReceiptChild(fx.tx, fx.child, "processing", undefined, false, "메시지 발송 건너뜀: 영수증 링크")).resolves.toBe("canceled");
+
+            // The only write is the child's own cancel; the parent (recovery state, reopenings) is never updated.
+            const writes = fx.tx.message_trigger_job.updateMany.mock.calls.map(([arg]) => arg as
+                { where: { id: string }; data: { status?: string; cancelReason?: string; recoveryState?: string; payload?: unknown } });
+            expect(writes).toHaveLength(1);
+            expect(writes[0]!.where.id).toBe(fx.child.id);
+            expect(writes[0]!.data).toMatchObject({ status: "canceled", cancelReason: RECEIPT_RECOVERY_REFUSED });
+            expect(writes.some(({ where, data }) => where.id === fx.parent.id || data.recoveryState !== undefined
+                || JSON.stringify(data.payload ?? {}).includes("reopenings"))).toBe(false);
+            // The child row is kept (a reopen deletes it), no draft is retired, the readiness check and the provider are not reached.
+            expect(fx.tx.message_trigger_job.delete).not.toHaveBeenCalled();
+            expect(fx.tx.$executeRaw).not.toHaveBeenCalled();
+            expect(fx.checkReceiptRecovery).not.toHaveBeenCalled();
+            expect(fx.deliveryService.sendJob).not.toHaveBeenCalled();
+            expect(fx.deliveryService.sendPreparedJob).not.toHaveBeenCalled();
+            expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
+        });
+
         it("control: the same child of a client that is not held is reopened when readiness answers waiting", async () => {
             const fx = fixture({ serviceRecordIncomplete: false });
             fx.checkReceiptRecovery.mockResolvedValue({ kind: "waiting" });
@@ -7790,6 +7813,29 @@ describe("MessageTriggerService", () => {
             expect(fx.checkReceiptRecovery).toHaveBeenCalledTimes(1);
             const writes = fx.tx.message_trigger_job.updateMany.mock.calls.map(([arg]) => arg as
                 { where: { id: string }; data: { recoveryState?: string; payload?: { receiptRecovery?: { reopenings?: number } } } });
+            expect(writes.find(({ where }) => where.id === fx.parent.id)?.data).toMatchObject({
+                recoveryState: "eligible", payload: { receiptRecovery: { reopenings: 1 } } });
+            expect(fx.tx.message_trigger_job.delete).toHaveBeenCalledWith({ where: { id: fx.child.id, branchId } });
+            expect(fx.deliveryService.sendJob).not.toHaveBeenCalled();
+        });
+
+        it("control: the same child of a client that is not held, refused during its preparation, reopens its original without asking readiness", async () => {
+            const fx = fixture({ serviceRecordIncomplete: false });
+            // Make the child identical to what the recipe would send, so the fence does not refresh it first.
+            const proof = { event: fx.rule.eventType, slot: receiptRuleSlot(fx.rule), documentId: 5, admittedDocumentId: 5 };
+            const recipe = await (fx.service as unknown as { readReceiptRecipe: (...args: unknown[]) => Promise<{ job: MessageTriggerJobEntity }> })
+                .readReceiptRecipe(fx.tx, fx.parent, proof, "live_unsigned_contract");
+            Object.assign(fx.child, { payload: recipe.job.payload, recipientPhone: recipe.job.recipientPhone, scheduledFor: recipe.job.scheduledFor,
+                createdAt: recipe.job.scheduledFor });
+
+            await expect(fx.internals.fenceReceiptChild(fx.tx, fx.child, "processing", undefined, false, "메시지 발송 건너뜀: 영수증 링크")).resolves.toBe("reopened");
+
+            // The skip message replaces the readiness question.
+            expect(fx.checkReceiptRecovery).not.toHaveBeenCalled();
+            const writes = fx.tx.message_trigger_job.updateMany.mock.calls.map(([arg]) => arg as
+                { where: { id: string }; data: { status?: string; cancelReason?: string; recoveryState?: string; payload?: { receiptRecovery?: { reopenings?: number } } } });
+            expect(writes.find(({ where }) => where.id === fx.child.id)?.data).toMatchObject({
+                status: "canceled", cancelReason: "메시지 발송 건너뜀: 영수증 링크" });
             expect(writes.find(({ where }) => where.id === fx.parent.id)?.data).toMatchObject({
                 recoveryState: "eligible", payload: { receiptRecovery: { reopenings: 1 } } });
             expect(fx.tx.message_trigger_job.delete).toHaveBeenCalledWith({ where: { id: fx.child.id, branchId } });
