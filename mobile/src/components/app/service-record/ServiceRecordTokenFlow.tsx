@@ -129,6 +129,7 @@ function openSessionIndexes(lockedDays: ReadonlySet<number>, totalSessions: numb
 
 type SessionForm = { day: number; marker: InsertionMarker; editing: boolean; target: SessionTarget; session?: TokenSession };
 type DraftReview = { target: SessionTarget; baseline: Record<string, unknown>; draft: Record<string, unknown> };
+type RecoveryPrompt = { form: SessionForm; target: SessionTarget; baseline: Record<string, unknown> };
 type SessionEdit = {
     form: SessionForm;
     draftRevision: number;
@@ -560,7 +561,15 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const [dateSheetOpen, setDateSheetOpen] = useState(false);
     const [deleteConfirmation, setDeleteConfirmation] = useState<SubmitIntent | null>(null);
     const deleteIntent = useRef<SubmitIntent | null>(null);
-    const [recoveryForm, setRecoveryForm] = useState<SessionForm | null>(null);
+    const [recoveryPrompt, setRecoveryPrompt] = useState<RecoveryPrompt | null>(null);
+    const activeRecovery = useRef<RecoveryPrompt | null>(null);
+    const replaceRecoveryPrompt = useCallback((prompt: RecoveryPrompt | null) => {
+        activeRecovery.current = prompt;
+        setRecoveryPrompt(prompt);
+    }, []);
+    const openRecoveryPrompt = useCallback((form: SessionForm, context: TokenServiceRecordContext) => {
+        replaceRecoveryPrompt({ form, target: form.target, baseline: initializeDraft(form.day, context) });
+    }, [replaceRecoveryPrompt]);
     const [serviceDateError, setServiceDateError] = useState<string | null>(null);
     const navigateTo = useCallback((
         nextScreen: Screen,
@@ -579,7 +588,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         setReviewForm(null);
         setDateSheetOpen(false);
         setDeleteConfirmation(null);
-        setRecoveryForm(null);
+        replaceRecoveryPrompt(null);
         setServiceDateError(null);
         if (nextScreen !== "day" && !options.keepForm) replaceEdit(null);
         if (options.day !== undefined) setDay(options.day);
@@ -587,7 +596,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (options.mode && options.mode !== "none") {
             writeWizardHistory(nextScreen, options.mode, options.day, options.pageIdx, activeEdit.current?.form);
         }
-    }, [replaceEdit]);
+    }, [replaceEdit, replaceRecoveryPrompt]);
 
     function matchesContext(marker: InsertionMarker, generation = contextGeneration.current): boolean {
         return mounted.current && !closed.current && !contextIsStale.current
@@ -812,7 +821,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 }
                 replaceContext(data);
                 replaceEdit(next);
-                setRecoveryForm((recovery) => recovery === currentForm ? fresh : null);
+                const prompt = activeRecovery.current;
+                // Rebind the dialog to the fresh form while retaining its original server snapshot.
+                replaceRecoveryPrompt(prompt?.form === currentForm ? { ...prompt, form: fresh } : null);
                 if (!sameVersion(currentForm.target, fresh.target)) setMomSignature(null);
                 setSubmitConfirmation(null);
                 setDeleteConfirmation(null);
@@ -848,7 +859,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         } else if (sessionWrite && currentForm && !isSessionLocked(currentForm, sessionWrite) && !finalized) {
             setErrorNotificationMessage(ROW_REVIEW_NOTICE);
         }
-    }, [navigateTo, readSignedDraft, readSlotDrafts, replaceContext, replaceEdit, token]);
+    }, [navigateTo, readSignedDraft, readSlotDrafts, replaceContext, replaceEdit, replaceRecoveryPrompt, token]);
 
     const isVerifiedScreen = screen === "service" || screen === "overview" || screen === "day" || screen === "done";
     const shouldRefreshContext = isVerifiedScreen && ctx !== null && !ctx.termination;
@@ -1117,12 +1128,12 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 day: targetDay,
                 pageIdx: targetPageIdx,
             });
-            if (recovery) setRecoveryForm(recovery);
+            if (recovery) openRecoveryPrompt(recovery, ctx);
         };
 
         window.addEventListener("popstate", handlePopState);
         return () => window.removeEventListener("popstate", handlePopState);
-    }, [activateForm, canUseLocalContext, ctx, navigateTo, readSignedDraft, readSlotDrafts, replaceEdit, token]);
+    }, [activateForm, canUseLocalContext, ctx, navigateTo, openRecoveryPrompt, readSignedDraft, readSlotDrafts, replaceEdit, token]);
 
     const lockedDays = useMemo(() => new Set((ctx?.sessions ?? []).filter((s) => s.locked).map((s) => s.sessionIndex)), [ctx]);
     const openDays = useCallback(() => openSessionIndexes(lockedDays, ctx?.totalSessions ?? 0), [lockedDays, ctx?.totalSessions]);
@@ -1271,7 +1282,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const origin = activateForm(d, ctx, shouldEdit, storedDraft);
         navigateTo("day", { mode: "push", day: d, pageIdx: initialPageIdx });
         if (shouldEdit && !isSessionLocked(origin, pendingSessionWrite.current)
-            && (canRecoverSlotDraft(stored, target) || readSignedDraft(session, target))) setRecoveryForm(origin);
+            && (canRecoverSlotDraft(stored, target) || readSignedDraft(session, target))) openRecoveryPrompt(origin, ctx);
         if (activeEdit.current?.review) setErrorNotificationMessage(ROW_REVIEW_NOTICE);
     }
 
@@ -1294,20 +1305,23 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         saveSlotDrafts(key, Object.keys(drafts).length ? { header: stored?.header, drafts } : null);
     }
 
-    function restoreDraft(origin: SessionForm | null) {
+    function restoreDraft(prompt: RecoveryPrompt) {
+        if (activeRecovery.current !== prompt) return;
+        const { form: origin } = prompt;
         const current = activeEdit.current;
         if (!current || !canEditLocalForm(origin) || !ctx || isRecordFinalizedStatus(ctx.recordStatus)) return;
         const slotKey = draftStorageKey(token, origin.marker);
         const slotDraft = readSlotDrafts(slotKey)?.drafts?.[origin.day];
         const signedDraft = readSignedDraft(origin.session, origin.target);
-        setRecoveryForm(null);
+        replaceRecoveryPrompt(null);
         const saved = signedDraft ?? (canRecoverSlotDraft(slotDraft, origin.target) ? slotDraft : undefined);
         if (!saved) return;
         const changes = signedDraft ? saved.draft : changedDraftFields(
             initializeDraft(origin.day, ctx, saved), current.baseline,
         );
-        const review = saved.review ?? (saved.baseline && hasDraftConflict(changes, saved.baseline, current.baseline) ? {
-            target: origin.target, baseline: saved.baseline, draft: { ...saved.baseline, ...changes },
+        const baseline = saved.baseline ?? (signedDraft ? prompt.baseline : undefined);
+        const review = saved.review ?? (baseline && hasDraftConflict(changes, baseline, current.baseline) ? {
+            target: saved.target ?? prompt.target, baseline, draft: { ...baseline, ...changes },
         } : undefined);
         nextRevision.current = Math.max(nextRevision.current, saved.revision ?? 0) + 1;
         const signed = Boolean(signedRecordIdentity(origin.session));
@@ -1870,16 +1884,18 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 onApprove={() => reviewLatest(reviewForm)}
             />
         )}
-        {recoveryForm && (
+        {recoveryPrompt && (
             <ApprovalTwoButtonModal
                 open
-                onOpenChange={(open) => { if (!open) setRecoveryForm(null); }}
+                onOpenChange={(open) => {
+                    if (!open && activeRecovery.current === recoveryPrompt) replaceRecoveryPrompt(null);
+                }}
                 data-component="mobile_service-record_draft-recovery"
                 title="이어서 작성할까요?"
                 description="저장하지 않은 내용이 이 탭에 남아 있어요. 불러온 내용을 검토한 뒤 다시 제출할 수 있어요."
                 isDescriptionVisuallyHidden={false}
                 approvalLabel="이어서 작성"
-                onApprove={() => restoreDraft(recoveryForm)}
+                onApprove={() => restoreDraft(recoveryPrompt)}
             />
         )}
         {termination || showCalendarNotice ? (

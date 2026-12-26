@@ -1339,6 +1339,92 @@ describe("service-record page load failures", () => {
         expect(requestCount("/sessions/2/submit")).toBe(0);
     });
 
+    it.each(["overlapping notes", "unrelated date", "cancel"])("checks a legacy signed recovery against the row before refresh (%s)", async (outcome) => {
+        const post = deferResponse();
+        const secondPost = deferResponse();
+        const read = deferResponse();
+        const rowA = { ...A_ROW, sessionIndex: 1, serviceDate: "2026-07-03" };
+        const rowB = { ...SECOND_SESSION, serviceDate: "2026-07-07", rowVersion: B_VERSION };
+        const initial = {
+            ...TWO_DAY_CONTEXT, totalSessions: 3, startDate: "2026-07-03", insertionMarker: "1", sessionWriteVersion: 1,
+            sessions: [rowA, rowB],
+        };
+        const fresh = { ...initial, sessions: [
+            { ...rowA, locked: true, rowVersion: FRESH_VERSION, clientSignature: SIGNATURE },
+            { ...rowB, serviceDate: "2026-07-06", rowVersion: FRESH_VERSION,
+                notes: outcome === "unrelated date" ? SERVER_NOTES : "new server note" },
+        ] };
+        const recoveryKey = "daily-service-record-signed-draft:fake-load-test-token:case-one:record-two";
+        const legacyDraft = JSON.stringify({
+            marker: "1", revision: 1, draft: { notes: "older unsent note", etcService: "unsent walk" },
+        });
+        window.sessionStorage.setItem(recoveryKey, legacyDraft);
+        const user = await submitFirstDay(() => read.promise, () => post.promise, initial);
+        await act(async () => { post.resolve(json({}, 201)); });
+        const openSecondDay = async () => {
+            showHistoryStep("?step=overview", false);
+            await user.click(screen.getByRole("button", { name: SECOND_DAY }));
+        };
+        const recovery = () => within(screen.getByRole("dialog", { name: "이어서 작성할까요?" }));
+        await openSecondDay();
+        expect(recovery().getByRole("button", { name: "이어서 작성" })).toBeEnabled();
+        await act(async () => { read.resolve(json(fresh)); });
+        serve({ "/context": () => json(fresh), "/sessions/2/submit": () => secondPost.promise });
+
+        if (outcome === "cancel") {
+            await user.click(recovery().getByRole("button", { name: "취소" }));
+            expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
+            expect(screen.getByText("new server note")).toBeInTheDocument();
+            expect(window.sessionStorage.getItem(recoveryKey)).toBe(legacyDraft);
+            expect(requestCount("/sessions/2/submit")).toBe(0);
+            return;
+        }
+
+        await user.click(recovery().getByRole("button", { name: "이어서 작성" }));
+        if (outcome === "unrelated date") {
+            expect(screen.getByText("2026.07.06(월)")).toBeInTheDocument();
+            expect(screen.getByText("older unsent note")).toBeInTheDocument();
+            await confirmDay(user);
+            expect(submissionRequests("/sessions/2/submit")).toEqual([expect.objectContaining({
+                headers: expect.objectContaining({ "x-service-record-row-version": FRESH_VERSION }),
+                body: expect.objectContaining({ serviceDate: "2026-07-06", notes: "older unsent note", etcService: "unsent walk" }),
+            })]);
+            await act(async () => { secondPost.resolve(json({}, 201)); });
+            return;
+        }
+
+        const dismissNotice = async () => {
+            const notice = screen.queryByRole("dialog", { name: ERROR_MODAL });
+            if (notice) await user.click(within(notice).getByRole("button", { name: "확인" }));
+        };
+        const attemptOrdinarySubmit = async () => {
+            const confirm = screen.queryByRole("button", { name: "확인" });
+            if (confirm) await user.click(confirm);
+            const submission = screen.queryByRole("dialog", { name: "제출하시겠어요?" });
+            if (submission) await user.click(within(submission).getByRole("button", { name: "확인" }));
+            expect(requestCount("/sessions/2/submit")).toBe(0);
+        };
+        await dismissNotice();
+        expect(screen.getByText("older unsent note")).toBeInTheDocument();
+        await attemptOrdinarySubmit();
+
+        await openSecondDay();
+        await user.click(recovery().getByRole("button", { name: "이어서 작성" }));
+        await dismissNotice();
+        expect(screen.getByText("older unsent note")).toBeInTheDocument();
+        await attemptOrdinarySubmit();
+        await user.click(screen.getByRole("button", { name: "최신 기록 확인" }));
+        const review = within(screen.getByRole("dialog", { name: "최신 기록을 확인할까요?" }));
+        await user.click(review.getByRole("button", { name: "최신 값 확인" }));
+        expect(screen.getByText("new server note")).toBeInTheDocument();
+        expect(screen.getByText("unsent walk")).toBeInTheDocument();
+        expect(JSON.parse(window.sessionStorage.getItem(`${QUOTA_KEY}:review:2:${B_VERSION}`) ?? "null"))
+            .toMatchObject({ drafts: { 2: {
+                target: { rowVersion: B_VERSION }, baseline: { notes: SERVER_NOTES }, draft: { notes: "older unsent note" },
+            } } });
+        expect(requestCount("/sessions/2/submit")).toBe(0);
+    });
+
     it.each(["same draft", "saved", "replacement", "new marker", "archived empty"] as const)(
         "rechecks an ambiguous versioned submit before replay (%s)", async (outcome) => {
             const initial = decemberContext();
