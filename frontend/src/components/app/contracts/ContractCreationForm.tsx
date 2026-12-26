@@ -682,6 +682,7 @@ export const ContractCreationForm = ({
     voucherYear,
     area,
     setClientId,
+    setClientIdKeepingEndDate,
     setRegisteredClientId,
     setName,
     setPhone,
@@ -1419,7 +1420,7 @@ export const ContractCreationForm = ({
           finalClientId = newClient.id;
           if (!reusedExistingClient) autoRegisteredClientId = newClient.id;
           if (!isReplaced()) {
-            setClientId(newClient.id);
+            setClientIdKeepingEndDate(newClient.id);
             runClientId = newClient.id;
             if (!reusedExistingClient) setRegisteredClientId(newClient.id);
             // 다시 쓴 고객은 이미 저장된 고객이라, 다음 제출부터는 고른 고객처럼 저장값과 비교해요.
@@ -1588,7 +1589,7 @@ export const ContractCreationForm = ({
             try {
               await deleteClientMutation.mutateAsync(autoRegisteredClientId);
               if (!isReplaced()) {
-                setClientId(null);
+                setClientIdKeepingEndDate(null);
                 runClientId = null;
               }
             } catch (deleteError) {

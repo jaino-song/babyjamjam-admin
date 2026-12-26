@@ -44,8 +44,18 @@ jest.mock("@/providers/LocaleProvider", () => ({
   useLocale: () => "ko",
 }));
 
+// Read while the contract payload is built, which is where a test can make a submission fail
+// between registering the client and enqueuing the contract.
+let mockIssuerPhoneError: Error | null = null;
 jest.mock("@/hooks/useGetAuthUser", () => ({
-  useGetAuthUser: () => ({ data: { phone: "010-1234-5678" } }),
+  useGetAuthUser: () => ({
+    data: {
+      get phone() {
+        if (mockIssuerPhoneError) throw mockIssuerPhoneError;
+        return "010-1234-5678";
+      },
+    },
+  }),
 }));
 
 jest.mock("@/hooks/useEformsign", () => ({
@@ -67,11 +77,12 @@ jest.mock("@/services/api", () => ({
   },
 }));
 
+let mockLoadedClients: Client[] = [];
 jest.mock("@/hooks/useClients", () => ({
   useCreateClient: () => ({ mutateAsync: (...args: unknown[]) => mockCreateClientMutateAsync(...args), isPending: false }),
   useUpdateClient: () => ({ mutateAsync: (...args: unknown[]) => mockUpdateClientMutateAsync(...args), isPending: false }),
   useDeleteClient: () => ({ mutateAsync: (...args: unknown[]) => mockDeleteClientMutateAsync(...args), isPending: false }),
-  useAllClients: () => ({ data: [], isLoading: false }),
+  useAllClients: () => ({ data: mockLoadedClients, isLoading: false }),
 }));
 
 jest.mock("@/hooks/useEmployees", () => ({
@@ -234,6 +245,8 @@ describe("ContractCreationForm — a picked client keeps its stored end date", (
     mockUpdateClientMutateAsync.mockReset().mockResolvedValue({});
     mockDeleteClientMutateAsync.mockReset().mockResolvedValue({});
     mockEnqueueMutateAsync.mockReset().mockResolvedValue({});
+    mockLoadedClients = [];
+    mockIssuerPhoneError = null;
     useFormStore.getState().resetAll();
     mockedHook.mockImplementation(() => hookResult());
   });
@@ -680,16 +693,150 @@ describe("ContractCreationForm — a picked client keeps its stored end date", (
       const view = openHandTypedDraft();
       typeEndDate("2026-10-02");
       act(() => {
-        useFormStore.getState().setClientId(999);
+        useFormStore.getState().setClientIdKeepingEndDate(999);
         useFormStore.getState().setRegisteredClientId(999);
       });
       act(() => {
-        useFormStore.getState().setClientId(null);
+        useFormStore.getState().setClientIdKeepingEndDate(null);
       });
 
       reopen(view);
 
       expectEndDate("2026-10-02");
+    });
+
+    // The message screens write the client of the same draft through the store's general setter.
+    describe("and a message screen changed the client", () => {
+      function openHandTypedContract(endDate: string) {
+        const view = openHandTypedDraft();
+        act(() => {
+          const store = useFormStore.getState();
+          store.setPhone("010-5555-6666");
+          store.setArea("인천");
+          store.setEmployeeSelection(7, "최가나", "010-0000-5787");
+          store.setVoucherType("일반");
+          store.setFullPrice("1000000");
+          store.setGrant("800000");
+          store.setActualPrice("200000");
+          store.setPaymentDate("2026-09-07");
+        });
+        typeEndDate(endDate);
+        return view;
+      }
+
+      // The form registers the hand-typed client, then the contract request is rejected.
+      async function registerThenFail(endDate: string) {
+        const view = openHandTypedContract(endDate);
+        mockEnqueueMutateAsync.mockRejectedValueOnce(
+          Object.assign(new Error("HTTP 503"), { isAxiosError: true, response: { status: 503, data: {} } }),
+        );
+        submit();
+        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(screen.getByTestId("contract-creation-submit")).toBeEnabled());
+        expect(useFormStore.getState().clientId).toBe(999);
+        return view;
+      }
+
+      it.each([
+        ["typed", "2026-10-02"],
+        ["emptied", ""],
+      ])("calculates for the customer typed after the registered one was removed, whose end date was %s", async (_case, endDate) => {
+        const view = await registerThenFail(endDate);
+        view.unmount();
+        useFormStore.getState().setClientId(null);
+        render(buildUi());
+        act(() => {
+          useFormStore.getState().setName("박하늘");
+          useFormStore.getState().setPhone("010-7777-8888");
+        });
+        mockCreateClientMutateAsync.mockResolvedValueOnce({ id: 1000 });
+
+        submit();
+
+        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(2));
+        expect(mockCreateClientMutateAsync).toHaveBeenLastCalledWith(
+          expect.objectContaining({ name: "박하늘", endDate: "2026-09-30" }),
+        );
+        expect(mockEnqueueMutateAsync.mock.calls[1][0]).toMatchObject({
+          clientId: 1000,
+          contractData: { customerName: "박하늘", endDate: "2026-09-30" },
+        });
+      });
+
+      it.each([
+        {
+          written: "with that client's dates",
+          write: (client: Client) => {
+            const store = useFormStore.getState();
+            store.setClientId(client.id);
+            store.setName(client.name);
+            store.setPhone(client.phone ?? "");
+            store.setStartDate(client.startDate ?? "");
+            store.setEndDate(client.endDate ?? "");
+            store.setVoucherType(client.type ?? "");
+            store.setVoucherDuration(String(client.duration));
+          },
+          startDate: "2026-10-05",
+          days: 10,
+        },
+        {
+          written: "without dates",
+          write: (client: Client) => useFormStore.getState().setClientId(client.id),
+          startDate: "2026-09-07",
+          days: 15,
+        },
+      ])("does not keep a typed end date for a stored client attached $written", async ({ write, startDate, days }) => {
+        mockLoadedClients = [OTHER_CLIENT];
+        const view = openHandTypedContract("2026-10-02");
+        view.unmount();
+        write(OTHER_CLIENT);
+        render(buildUi());
+        const calculated = BRANCH_CALENDAR.calcEndDateBusinessDays(startDate, days);
+
+        expectEndDate(calculated);
+        submit();
+        const dialog = await screen.findByRole("dialog");
+        await act(async () => {
+          fireEvent.click(within(dialog).getByRole("button", { name: "계약서에만 반영" }));
+        });
+        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(1));
+        expect(mockEnqueueMutateAsync.mock.calls[0][0]).toMatchObject({
+          clientId: OTHER_CLIENT.id,
+          contractData: { endDate: calculated },
+        });
+      });
+
+      it("keeps the typed end date of a client the form registered when the send is retried", async () => {
+        const view = await registerThenFail("2026-10-02");
+        reopen(view);
+
+        expectEndDate("2026-10-02");
+        submit();
+
+        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(2));
+        expect(mockEnqueueMutateAsync.mock.calls[1][0]).toMatchObject({
+          clientId: 999,
+          contractData: { endDate: "2026-10-02" },
+        });
+      });
+
+      it("keeps the typed end date after the registered client is deleted on request", async () => {
+        const view = openHandTypedContract("2026-10-02");
+        mockIssuerPhoneError = new Error("issuer");
+        submit();
+        const dialog = await screen.findByRole("dialog");
+        await act(async () => {
+          fireEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+        });
+        await waitFor(() => expect(useFormStore.getState().clientId).toBeNull());
+        expect(mockDeleteClientMutateAsync).toHaveBeenCalledWith(999);
+        expectEndDate("2026-10-02");
+
+        mockIssuerPhoneError = null;
+        reopen(view);
+
+        expectEndDate("2026-10-02");
+      });
     });
   });
 });

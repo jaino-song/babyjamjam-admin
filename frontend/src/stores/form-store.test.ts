@@ -182,22 +182,35 @@ describe("form store kept end date inputs", () => {
     expect(kept()).toEqual(INPUTS);
   });
 
-  it("stays when a first client id is written over none", () => {
+  it("is empty after a first client id is written over none", () => {
     useFormStore.getState().markEndDateKept();
 
     useFormStore.getState().setClientId(501);
 
-    expect(kept()).toEqual(INPUTS);
+    expect(kept()).toBeNull();
   });
 
-  it.each([null, 502])("stays when the registered client's id changes to %s", (next) => {
+  it.each([null, 502])("is empty after the registered client's id changes to %s", (next) => {
     useFormStore.getState().setClientId(999);
     useFormStore.getState().setRegisteredClientId(999);
     useFormStore.getState().markEndDateKept();
 
     useFormStore.getState().setClientId(next);
 
+    expect(kept()).toBeNull();
+  });
+
+  it("stays when the form attaches the client it registered, and when it removes that client", () => {
+    useFormStore.getState().markEndDateKept();
+
+    useFormStore.getState().setClientIdKeepingEndDate(999);
+    useFormStore.getState().setRegisteredClientId(999);
     expect(kept()).toEqual(INPUTS);
+    expect(useFormStore.getState().clientId).toBe(999);
+
+    useFormStore.getState().setClientIdKeepingEndDate(null);
+    expect(kept()).toEqual(INPUTS);
+    expect(useFormStore.getState()).toMatchObject({ clientId: null, registeredClientId: null });
   });
 
   it.each([null, 502])("is empty after a selected client's id changes to %s", (next) => {
