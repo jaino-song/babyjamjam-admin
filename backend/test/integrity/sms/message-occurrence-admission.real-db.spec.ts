@@ -294,7 +294,7 @@ describeReal("message occurrence provider admission (PostgreSQL)", () => {
             const { jobs, rules, dispatch } = worker(policy, true);
             const source = await createMessageTriggerRule(db.raw, tracker, { branchId, templateKey: SERVICE_INFO });
             const activeRule = await rules.findByIdIncludingGlobal(branchId, source.id);
-            const recipe = activeRule && buildClientMessageRecipe(activeRule, { ...customer, name: customer.name! }, at);
+            const recipe = activeRule && buildClientMessageRecipe(activeRule, { ...customer, name: customer.name!, serviceRecordIncomplete: false }, at);
             if (!recipe) throw new Error("Expected a canonical client job recipe");
             // Materialize before the operator send so this exercises dispatch admission of an already-pending job.
             const pending = await jobs.create(MessageTriggerJobEntity.create(recipe));
@@ -706,7 +706,7 @@ describeReal("message occurrence provider admission (PostgreSQL)", () => {
         const stamp = new Date("2026-11-01T12:00:00.000Z");
         const preview = async (id: string) => (await describeClientMessageEffect({
             branchId, delivery, rule: (await rules.findByIdIncludingGlobal(branchId, id))!,
-            client: { ...customer, name: customer.name!, endDate: new Date("2026-11-10") },
+            client: { ...customer, name: customer.name!, endDate: new Date("2026-11-10"), serviceRecordIncomplete: false },
             subject: { kind: "client", clientId: customer.id, clientIdentity: "c".repeat(64) },
             policy: { dispatchEnabled: true, senderApproved: true, senderIdentityDigest: "a".repeat(64),
                 senderApprovedAt: null, pastTriggerEnabled: true, pastTriggerConfig: { sendIntervalMinutes: 1, ruleOrder: [] } },

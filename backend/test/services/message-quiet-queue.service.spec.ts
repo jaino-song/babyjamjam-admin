@@ -1754,7 +1754,7 @@ describe("sealed automatic source across quiet release", () => {
     it.each([false, true])("preserves the real authority seal and rechecks changed source=%s at 08:00", async changed => {
         const f = memoryQueue(); f.configuration.pastExpiryHours = 1; f.configure(f.configuration);
         const client: ClientTriggerSource = { id: 7, name: "synthetic", phone: "01000000011", type: null, createdAt: original,
-            startDate: null, endDate: null, serviceEndNoticeSentAt: null };
+            startDate: null, endDate: null, serviceEndNoticeSentAt: null, serviceRecordIncomplete: false };
         Object.assign(f.tables["client"]![0]!, { createdAt: original, smsAutomationEnabled: true });
         const rule = MessageTriggerRuleEntity.reconstitute("88000000-0000-4000-8000-000000000099", f.branchId, "synthetic", true,
             MessageTriggerEventType.CLIENT_CREATED, MessageTriggerOffsetType.IMMEDIATE, 0, MessageTriggerRecipientType.CLIENT, MessageTriggerTemplateKey.INFO, original, original);

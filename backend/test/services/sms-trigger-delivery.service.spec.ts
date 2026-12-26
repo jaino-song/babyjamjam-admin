@@ -125,7 +125,7 @@ describe("dispatch through a prepared occurrence hold", () => {
         };
         const row = f.tables["client"]![0]!;
         Object.assign(row, client);
-        jest.spyOn(f.core, "readClientAutomationSource").mockResolvedValue(client);
+        jest.spyOn(f.core, "readClientAutomationSource").mockImplementation(async () => ({ ...client, serviceRecordIncomplete: false }));
 
         const generation = { documentId: 42, sourceUpdatedDate: night, sha256: "a".repeat(64) };
         const tokenService = new ReceiptLinkTokenService({
@@ -159,7 +159,7 @@ describe("dispatch through a prepared occurrence hold", () => {
             return raw(sql);
         });
 
-        const recipe = buildClientMessageRecipe(rule, client, night)!;
+        const recipe = buildClientMessageRecipe(rule, { ...client, serviceRecordIncomplete: false }, night)!;
         const job = await f.jobs.create(MessageTriggerJobEntity.create({ ...recipe, branchId: f.branchId }));
         Object.assign(f.tables["message_trigger_job"]![0]!, { originalJobId: null, canceledByUser: false });
         const dispatch = () => f.core.dispatchPendingJobNow(job.id, { expectedBranchId: f.branchId });
@@ -227,10 +227,10 @@ describe("dispatch through a prepared occurrence hold", () => {
         const client = { id: 7, name: "이전 이름", phone: "01000000011", createdAt: night, type: null,
             startDate: null, endDate: null, serviceEndNoticeSentAt: null };
         Object.assign(f.tables["client"]![0]!, client);
-        jest.spyOn(f.core, "readClientAutomationSource").mockResolvedValue(client);
+        jest.spyOn(f.core, "readClientAutomationSource").mockImplementation(async () => ({ ...client, serviceRecordIncomplete: false }));
         Object.assign(f.core, { ruleRepository: { findByIdIncludingGlobal: async () => rule }, smsDelivery: f.sms });
         const job = await f.jobs.create(MessageTriggerJobEntity.create({
-            ...buildClientMessageRecipe(rule, client, night)!, branchId: f.branchId,
+            ...buildClientMessageRecipe(rule, { ...client, serviceRecordIncomplete: false }, night)!, branchId: f.branchId,
         }));
         const dispatch = () => f.core.dispatchPendingJobNow(job.id, { expectedBranchId: f.branchId });
         expect(await dispatch()).toMatchObject({ status: "pending", nextAttemptAt: release });

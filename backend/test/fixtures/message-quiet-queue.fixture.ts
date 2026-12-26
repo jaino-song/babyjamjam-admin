@@ -113,6 +113,8 @@ export function memoryQueue(templateBody?: string) {
         message_log: model("message_log"), message_trigger_job: model("message_trigger_job"), message_trigger_rule: model("message_trigger_rule"),
         message_trigger_rule_branch_override: model("message_trigger_rule_branch_override"),
         client: model("client"), employee: model("employee"), system_setting: model("system_setting"),
+        // The client source reader reads the completion state of the client's record cases; this client has none.
+        service_record_case: { findMany: jest.fn(async () => []) },
         message_occurrence_claim: model("message_occurrence_claim"), message_occurrence_manual_attempt: model("message_occurrence_manual_attempt"),
         $executeRaw: jest.fn(async (input?: Prisma.Sql | TemplateStringsArray) => {
             const sql = input && "sql" in input ? input : undefined;

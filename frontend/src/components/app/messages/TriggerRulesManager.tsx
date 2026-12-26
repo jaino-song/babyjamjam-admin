@@ -446,6 +446,7 @@ const PREVIEW_REASON_LABELS: Record<string, string> = {
   rule_unavailable: "발송 규칙을 확인할 수 없습니다.", group_unavailable: "발송 규칙을 확인할 수 없습니다.",
   "anchor 없음": "기준 날짜가 없습니다.", "자격 미충족": "발송 조건을 충족하지 않습니다.", "전화번호 없음": "전화번호가 없습니다.",
   "동일 제공인력 중복 제외": "같은 제공인력이므로 중복 대상에서 제외합니다.", "배정 없음": "배정 일정이 없습니다.",
+  "제공기록지 완성 후 발송": "제공기록지 완성 후 발송",
 };
 function formatPreviewReason(reason: string | null) {
   if (reason === null) return "없음";

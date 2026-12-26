@@ -3038,6 +3038,15 @@ describe("canonical recipient groups and read-only preview", () => {
     expect(result.querySelectorAll('[data-source-component="InfoCard"]')).toHaveLength(recipients.length);
     expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
   });
+  it("shows the held end-notice reason of the server as its own text, not the generic fallback", async () => {
+    const held = { ...client, templateKey: "SERVICE_END_NOTICE", body: null, count: 0, scheduledFor: null, anchorSource: "client.endDate",
+      anchorDate: "2026-12-26", outcome: "skip", reason: "제공기록지 완성 후 발송" } as unknown as MessageTriggerRuleGroupPreviewRecipient;
+    configure(baseGroup, [held]); openGroup(); await previewGroup();
+    const result = document.querySelector(`[data-component="${DC}_trigger-rules-server-preview_result"]`)!;
+    expect(result).toHaveTextContent("발송 가능 0건");
+    expect(result).toHaveTextContent("제공기록지 완성 후 발송");
+    expect(result).not.toHaveTextContent("발송 조건과 수신자 정보를 확인해 주세요.");
+  });
   it("blocks save and read-only preview with an empty required mapping", () => {
     const actions = configure(); openGroup();
     fireEvent.click(screen.getByLabelText("수신 대상"));

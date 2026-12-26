@@ -583,9 +583,11 @@ export class ClientAutomationImpactService implements ClientAutomationImpactPort
     }
 
     private mergeSource(before: ClientTriggerSource | null, values: ClientAutomationWriteValues, now: Date): ClientTriggerSource {
+        // A client edit changes neither the record state nor the booking: `before` keeps the value the reader found.
         const source: ClientTriggerSource = before ? { ...before } : {
             id: 0, name: "", phone: null, type: null, startDate: null, endDate: null, duration: null,
-            fullPrice: null, grant: null, actualPrice: null, serviceEndNoticeSentAt: null, area: null, createdAt: now,
+            fullPrice: null, grant: null, actualPrice: null, serviceEndNoticeSentAt: null, serviceRecordIncomplete: false,
+            area: null, createdAt: now,
         };
         for (const field of FIELDS) if (values[field] !== undefined) Object.assign(source, { [field]: values[field] });
         return source;

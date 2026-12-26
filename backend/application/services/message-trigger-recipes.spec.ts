@@ -1,6 +1,9 @@
 import { MessageTriggerEventType as Event, MessageTriggerOffsetType as Offset, MessageTriggerRecipientType as Recipient, MessageTriggerTemplateKey as Template } from "domain/constants/message-trigger-catalog";
 import { MessageTriggerRuleEntity } from "domain/entities/message-trigger-rule.entity";
-import { buildClientMessageRecipe, buildEmployeeAssignmentMessageRecipe, type ClientTriggerSource, type EmployeeAssignmentScheduleSource } from "./message-trigger-recipes";
+import {
+    buildClientMessageRecipe, buildEmployeeAssignmentMessageRecipe, isServiceEndNoticeHeldForRecord,
+    type ClientTriggerSource, type EmployeeAssignmentScheduleSource,
+} from "./message-trigger-recipes";
 
 const now = new Date("2026-09-17T03:04:05.000Z");
 function rule(template = Template.SERVICE_INFO, recipient = Recipient.CLIENT) {
@@ -10,7 +13,7 @@ function rule(template = Template.SERVICE_INFO, recipient = Recipient.CLIENT) {
 const client: ClientTriggerSource = {
     id: 11, name: "합성 고객", phone: "01000000011", type: null,
     startDate: new Date("2026-09-24T23:00:00.000Z"), endDate: null,
-    serviceEndNoticeSentAt: null, createdAt: now,
+    serviceEndNoticeSentAt: null, serviceRecordIncomplete: false, createdAt: now,
 };
 const schedule: EmployeeAssignmentScheduleSource = {
     id: 22, branchId: "branch-1", clientId: 11, workAddress: "합성 주소",
@@ -82,5 +85,70 @@ describe("shared message recipes for preview and materialization", () => {
         expect(changed.payload.employeeScheduleFingerprint).not.toBe(primary.payload.employeeScheduleFingerprint);
         expect(buildEmployeeAssignmentMessageRecipe(rule(Template.EMPLOYEE_ASSIGNED, Recipient.SECONDARY_EMPLOYEE),
             { ...schedule, secondaryEmployee: null }, now)).toBeNull();
+    });
+
+    describe("the automatic end notice waits for an open service record", () => {
+        const endRule = (template = Template.SERVICE_END_NOTICE, offset = Offset.SAME_DAY, days = 0) => MessageTriggerRuleEntity.reconstitute(
+            "rule-end", "branch-1", "합성 종료 규칙", true, Event.SERVICE_END, offset, days, Recipient.CLIENT, template, now, now);
+        const base: ClientTriggerSource = { ...client, endDate: new Date("2026-12-26T00:00:00.000Z"), serviceStatus: "active" };
+        const latch = new Date("2026-12-26T09:30:00.000Z");
+        const cases = [true, false].flatMap((field) => [true, false].flatMap((manual) => [
+            "2026-11-30", "2026-12-01",
+        ].flatMap((end) => [null, "terminated", "replacement_requested", "active"].flatMap((status) => [true, false].map((latched) => ({
+            field, manual, end, status, latched,
+            held: field && !manual && end === "2026-12-01" && (status === null || status === "active") && !latched,
+        }))))));
+
+        it.each(cases)("field $field manual $manual end $end status $status latch $latched", ({ field, manual, end, status, latched, held }) => {
+            const source: ClientTriggerSource = { ...base, endDate: new Date(`${end}T00:00:00.000Z`), serviceStatus: status,
+                serviceRecordIncomplete: field, ...(latched ? { serviceRecordCompletedForDispatchAt: latch } : {}) };
+            const recipe = buildClientMessageRecipe(endRule(), source, now, manual ? { manual: true } : {});
+            if (held) {
+                expect(recipe).toBeNull();
+                return;
+            }
+            // Not held: the end-date job, or (terminated, automatic) none as before, or the latch-time job.
+            if (status === "terminated" && !manual) {
+                expect(recipe).toBeNull();
+            } else if (latched) {
+                expect(recipe!.scheduledFor).toEqual(latch);
+                expect(recipe!.payload.serviceRecordCompletion).toBe(true);
+            } else {
+                expect(recipe!.scheduledFor.toISOString().slice(0, 10)).toBe(end);
+                expect(recipe!.payload.serviceRecordCompletion).toBeUndefined();
+            }
+        });
+
+        it("leaves the before-end reminder and other templates unchanged while the record is open", () => {
+            const open = { ...base, serviceRecordIncomplete: true };
+            for (const template of [Template.SERVICE_END_REMINDER, Template.SURVEY]) {
+                expect(buildClientMessageRecipe(endRule(template), open, now)).toEqual(buildClientMessageRecipe(endRule(template), base, now));
+                expect(buildClientMessageRecipe(endRule(template), open, now)).not.toBeNull();
+            }
+            // A before-end rule is never held, whatever its template: with a latch it builds nothing at completion.
+            const reminder = endRule(Template.SERVICE_END_NOTICE, Offset.BEFORE_DAYS, 1);
+            expect(buildClientMessageRecipe(reminder, open, now)).toEqual(buildClientMessageRecipe(reminder, base, now));
+            expect(buildClientMessageRecipe(reminder, open, now)).not.toBeNull();
+            expect(buildClientMessageRecipe(rule(), { ...open, startDate: client.startDate }, now)).not.toBeNull();
+        });
+
+        it("builds the latched client's end notice at the latch time as before", () => {
+            const recipe = buildClientMessageRecipe(endRule(), { ...base, serviceRecordIncomplete: true, serviceRecordCompletedForDispatchAt: latch }, now)!;
+            expect(recipe.scheduledFor).toEqual(latch);
+            expect(buildClientMessageRecipe(endRule(), { ...base, serviceRecordCompletedForDispatchAt: latch, serviceEndNoticeSentAt: now }, now)).toBeNull();
+        });
+
+        it("builds the end-date job for a client without a record case", () => {
+            const recipe = buildClientMessageRecipe(endRule(), base, now)!;
+            expect(recipe.scheduledFor.toISOString().slice(0, 10)).toBe("2026-12-26");
+            expect(recipe.templateKey).toBe(Template.SERVICE_END_NOTICE);
+        });
+
+        it("decides from one pure function that a send-time latch of true also lifts", () => {
+            const facts = { serviceRecordIncomplete: true, serviceStatus: "active", endDate: new Date("2026-12-26T00:00:00.000Z") };
+            expect(isServiceEndNoticeHeldForRecord(facts)).toBe(true);
+            expect(isServiceEndNoticeHeldForRecord({ ...facts, serviceRecordCompletedForDispatchAt: true })).toBe(false);
+            expect(isServiceEndNoticeHeldForRecord({ ...facts, endDate: null })).toBe(false);
+        });
     });
 });

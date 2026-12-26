@@ -11353,7 +11353,7 @@ describe("ClientService ordinary caregiver authority successors", () => {
             senderApprovedAt: null, pastTriggerEnabled: true, pastTriggerConfig: { sendIntervalMinutes: 1, ruleOrder: [] } };
         // Keep unrelated legacy-source/config boundaries bounded. The caregiver SourceReader method itself is real.
         jest.spyOn(sources, "readClientAutomationSettings").mockResolvedValue(settings);
-        jest.spyOn(sources, "readClientAutomationSource").mockImplementation(async () => ({ ...client, serviceEndNoticeSentAt: null, area: null }));
+        jest.spyOn(sources, "readClientAutomationSource").mockImplementation(async () => ({ ...client, serviceEndNoticeSentAt: null, serviceRecordIncomplete: false, area: null }));
         jest.spyOn(sources, "readClientAutomationSchedules").mockResolvedValue([]);
         jest.spyOn(sources, "readClientAutomationServiceRecordLinks").mockResolvedValue([]);
         const templates = new CaregiverTemplateResolverService(database as never);

@@ -618,7 +618,7 @@ describe("RULE-2 actual core/template service/repository absence boundary", () =
     ])("uses the Korean calendar for CLIENT_CREATED preview at $createdAt without writes", async ({ createdAt, anchorDate, scheduledFor }) => {
         const f = coreFixture();
         jest.spyOn(f.core, "readClientAutomationSource").mockResolvedValue({ id: 7, name: "합성 고객", phone: "01000000007", type: null,
-            createdAt: new Date(createdAt), startDate: null, endDate: null, serviceEndNoticeSentAt: null });
+            createdAt: new Date(createdAt), startDate: null, endDate: null, serviceEndNoticeSentAt: null, serviceRecordIncomplete: false });
         const writes = jest.fn();
         Object.assign(f.core, { prisma: { $transaction: async <T>(work: (tx: unknown) => Promise<T>) => work({
             client: { update: writes }, message_trigger_job: { create: writes }, service_record_token: { create: writes },
@@ -632,6 +632,29 @@ describe("RULE-2 actual core/template service/repository absence boundary", () =
         expect(f.repository.createGroup).not.toHaveBeenCalled();
         expect(f.repository.create).not.toHaveBeenCalled();
         expect(f.locks).toEqual([]);
+    });
+    it.each([
+        { label: "an open record", source: {}, reason: "제공기록지 완성 후 발송", outcome: "skip" },
+        { label: "an open record and no phone", source: { phone: null }, reason: "전화번호 없음", outcome: "skip" },
+        { label: "a latched record", source: { serviceRecordCompletedForDispatchAt: new Date("2026-12-05T00:00:00.000Z"), serviceRecordIncomplete: false }, reason: null, outcome: "ready" },
+        // A terminated client has no recipe today (existing fallback text); the held label must not take its place.
+        { label: "a manual status", source: { serviceStatus: "terminated" }, reason: "anchor 없음", outcome: "skip" },
+        { label: "a record that is not open", source: { serviceRecordIncomplete: false }, reason: null, outcome: "ready" },
+    ])("lists the end notice of a client with $label as $outcome ($reason) in the preview", async ({ source, reason, outcome }) => {
+        const f = coreFixture();
+        jest.spyOn(f.core, "readClientAutomationSource").mockResolvedValue({ id: 7, name: "합성 고객", phone: "01000000007", type: null,
+            createdAt: new Date("2026-10-01T00:00:00.000Z"), startDate: new Date("2026-12-01T00:00:00.000Z"), endDate: new Date("2026-12-20T00:00:00.000Z"),
+            serviceEndNoticeSentAt: null, serviceRecordIncomplete: true, ...source });
+        Object.assign(f.core, { prisma: { $transaction: async <T>(work: (tx: unknown) => Promise<T>) => work({}) },
+            deliveryService: { resolveCanonicalDeliverySnapshot: async () => ({ message: "합성 종료 안내" }) } });
+
+        const preview = await f.facade.preview(branch, { draft: draft({ eventType: MessageTriggerEventType.SERVICE_END,
+            offsetType: MessageTriggerOffsetType.SAME_DAY, offsetDays: 0, sendTime: "10:30",
+            recipientTemplates: { CLIENT: MessageTriggerTemplateKey.SERVICE_END_NOTICE } }), clientId: 7 });
+
+        expect(preview.recipients).toHaveLength(1);
+        expect(preview.recipients[0]).toMatchObject({ outcome, reason, templateKey: MessageTriggerTemplateKey.SERVICE_END_NOTICE });
+        expect(preview.count).toBe(outcome === "ready" ? 1 : 0);
     });
     it("never freezes caregiver global text through active group validation or an unrelated first edit", async () => {
         const f = coreFixture(); let snapshot: unknown = null;
