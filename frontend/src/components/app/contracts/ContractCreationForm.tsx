@@ -42,7 +42,7 @@ import { useEnqueueEformsignDocumentCreation } from "@/hooks/useEformsignDocumen
 import type { ContractDataDto } from "@/backend/application/dto/contract.dto";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
-import { CalendarLoadNotice } from "@/components/app/holidays/CalendarLoadNotice";
+import { CalendarLoadNotice, UNSUPPORTED_YEAR_NOTICE_TEXT } from "@/components/app/holidays/CalendarLoadNotice";
 import {
   HeadlessProgressStepper,
   type HeadlessProgressState,
@@ -122,6 +122,8 @@ const VOUCHER_DURATION_REQUIRED_MESSAGE = "기간을 선택해 주세요";
 const PRICE_REQUIRED_MESSAGE = "금액을 입력해 주세요";
 const PRICE_LOAD_FAILED_MESSAGE_KEY = "price-info-msg.load-failed";
 const CREATION_FAILED_MESSAGE = "계약서 생성 중 오류가 발생했어요.";
+// CalendarLoadNotice가 폼 안에 보여주는 문장과 같아요.
+const CALENDAR_LOAD_FAILED_MESSAGE = "공휴일 정보를 불러오지 못했어요.";
 
 function getAreaTemplateDisplayLabel(areaId: string, templateName?: string | null): string {
   const mappedLabel = AREA_TEMPLATE_DISPLAY_LABELS[areaId];
@@ -619,6 +621,14 @@ export const ContractCreationForm = ({
   const contractOnlyChoiceRef = useRef<{ clientId: number; formKey: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
+  // 직원이 폼을 떠난 뒤에도 눌러 둔 제출은 이어져요.
+  const isFormMountedRef = useRef(true);
+  useEffect(() => {
+    isFormMountedRef.current = true;
+    return () => {
+      isFormMountedRef.current = false;
+    };
+  }, []);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const creationRequestRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const hadUncertainEnqueueRef = useRef(false);
@@ -1248,6 +1258,11 @@ export const ContractCreationForm = ({
     toast({ variant: "destructive", description: CREATION_FAILED_MESSAGE });
   };
 
+  // 폼에 보일 실패 문장은, 직원이 폼을 떠난 뒤면 아무도 못 봐서 같은 문장을 토스트로 알려요.
+  const toastIfFormLeft = (description: string) => {
+    if (!isFormMountedRef.current) toast({ variant: "destructive", description });
+  };
+
   const handleContractCreation = async (draftToken: number) => {
     if (isSubmittingRef.current) return;
     const dateProblem = getFirstProblemTarget(CONTRACT_INFO_STEP_INDEX);
@@ -1583,7 +1598,9 @@ export const ContractCreationForm = ({
           });
           return;
         }
-        if (autoRegisteredClientId) {
+        toastIfFormLeft(autoRegisteredClientId ? remainingClientCopy : creationFailureCopy);
+        // 떠난 폼은 삭제할지 물을 수 없어요. 고객이 남아 있다는 것은 위 토스트가 알려요.
+        if (autoRegisteredClientId && isFormMountedRef.current) {
           setSubmitError(remainingClientCopy);
           if (await requestConfirmation("방금 자동 등록된 고객이 남아 있습니다. 고객을 삭제할까요?")) {
             try {
@@ -1597,7 +1614,10 @@ export const ContractCreationForm = ({
                 const normalizedDelete = normalizeApiError(deleteError, { locale: "ko-KR", operation: "mutation" });
                 const deleteFailureCopy = normalizedDelete.verified ? normalizedDelete.message : "고객 삭제에 실패했어요.";
                 if (isReplaced()) toast({ variant: "destructive", description: deleteFailureCopy });
-                else setSubmitError(deleteFailureCopy);
+                else {
+                  setSubmitError(deleteFailureCopy);
+                  toastIfFormLeft(deleteFailureCopy);
+                }
               }
             }
           }
@@ -1923,7 +1943,10 @@ export const ContractCreationForm = ({
         return;
       }
       setCalendarRefreshFailed(!fresh.ok);
-      if (!fresh.ok) return;
+      if (!fresh.ok) {
+        toastIfFormLeft(CALENDAR_LOAD_FAILED_MESSAGE);
+        return;
+      }
       let recalculated = false;
       if (!keptEndDateInputsRef.current && (autoEndDateOwnedRef.current || pendingAutoEndDateRef.current)) {
         try {
@@ -1934,11 +1957,14 @@ export const ContractCreationForm = ({
         } catch {
           setEndDate("");
           setIsEndDateUnsupported(true);
+          toastIfFormLeft(UNSUPPORTED_YEAR_NOTICE_TEXT);
           return;
         }
       }
       if (fresh.changed || recalculated) {
-        setSubmitError(t(locale, "common.calendar-changed-before-save"));
+        const calendarChangedCopy = t(locale, "common.calendar-changed-before-save");
+        setSubmitError(calendarChangedCopy);
+        toastIfFormLeft(calendarChangedCopy);
         return;
       }
     } finally {
