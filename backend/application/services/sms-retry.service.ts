@@ -8,7 +8,7 @@ import { hasApprovedRecordLinkSender, lockRecordLinkSchedule, permitsRecordLinkR
 import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 import { RECEIPT_RECOVERY_PREFIX } from "domain/constants/receipt-job-recovery";
 import { MessageTriggerService } from "./message-trigger.service";
-import { SmsTriggerDeliverySkipError } from "./sms-trigger-payload-enricher.registry";
+import { SmsTriggerDeliverySkipError, SmsTriggerPayloadEnricherRegistry } from "./sms-trigger-payload-enricher.registry";
 import { isStandaloneReceiptJob, STANDALONE_RECEIPT_LOG_REFERENCE } from "domain/entities/standalone-receipt-request";
 import { SERVICE_END_NOTICE_SMS_LOG_TEMPLATE_KEY } from "domain/constants/service-end-notice-message";
 import { OCCURRENCE_ALREADY_ACCEPTED } from "domain/entities/message-occurrence";
@@ -71,6 +71,11 @@ import { agentBindingHash } from "domain/repositories/agent-linked-action.types"
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
 import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import { SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RESCHEDULED_REASON, SERVICE_RECORD_LINK_RULE_ID, SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY } from "domain/constants/service-record-link-message";
+import {
+    isServiceRecordReminderLogTemplateKey,
+    isServiceRecordReminderRuleId,
+    SERVICE_RECORD_REMINDER_RETRY_REFUSED_REASON,
+} from "domain/constants/service-record-reminder-message";
 import { MESSAGE_TRIGGER_JOB_REPOSITORY, IMessageTriggerJobRepository } from "domain/repositories/message-trigger-job.repository.interface";
 import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
 
@@ -195,6 +200,8 @@ export class SmsRetryService {
         private readonly quietHours?: MessageQuietHoursService,
         private readonly defaultSender?: AligoDefaultSenderPolicyService,
         @Optional() private readonly messageTriggers?: MessageTriggerService,
+        // The caregiver reminders are re-checked through their own enricher; absent means a reminder is never re-sent.
+        @Optional() private readonly enricherRegistry?: SmsTriggerPayloadEnricherRegistry,
     ) {}
 
     async getRetryDelayMs(branchId: string | null): Promise<number> {
@@ -318,6 +325,12 @@ export class SmsRetryService {
             // 그 외 pending/시작됨/불확실/수락됨 상태를 새 시도로 되살리지 않는다.
             if (sourceLog.status !== "failed" || sourceLog.providerAcceptanceState !== "rejected") return sourceLog;
         }
+        // A caregiver reminder is sent again only while it is still right to send (checked again at each place below).
+        if (isServiceRecordReminderLogTemplateKey(sourceLog.templateKey) && !await this.permitsReminderRetry(sourceLog)) {
+            if (invocation !== "automatic") throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+            await this.supersedeRefusedReminderRetry(sourceLog);
+            return sourceLog;
+        }
         if (grouped && !this.hasConfirmedRecordLinkRejection(sourceLog)) return null;
         if (invocation === "automatic" && sourceLog.variables["origin"] === "ADMIN_DIRECT"
             && sourceLog.variables["manualQueueMode"] === "internal") return sourceLog;
@@ -366,6 +379,10 @@ export class SmsRetryService {
                     if (!await this.permitsRecordLinkRetry(sourceLog, transaction, invocation)) {
                         await this.retireRefusedAutomaticLegacyRecordLinkRetry(sourceLog, transaction, invocation, grouped);
                         return { kind: "claimed", log: null };
+                    }
+                    if (!await this.permitsReminderRetry(sourceLog, transaction)) {
+                        await this.supersedeRefusedReminderRetry(sourceLog, transaction);
+                        return { kind: "terminal", log: sourceLog };
                     }
                     const policySkip = await this.supersedeForRulePolicy(transaction, sourceLog, rulePolicy);
                     if (policySkip) return { kind: "terminal", log: policySkip };
@@ -528,6 +545,11 @@ export class SmsRetryService {
                 await this.retireRefusedAutomaticLegacyRecordLinkRetry(sourceLog, tx, invocation, grouped);
                 return null;
             }
+            if (tx && !await this.permitsReminderRetry(sourceLog, tx)) {
+                if (invocation !== "automatic") throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+                await this.supersedeRefusedReminderRetry(sourceLog, tx);
+                return null;
+            }
             const phone = manualPhoneCandidate && tx
                 ? await this.readClientRetryPhone(tx, sourceLog, await this.readAutomaticRetrySource(tx, sourceLog))
                 : undefined;
@@ -587,6 +609,36 @@ export class SmsRetryService {
         if (!providerAttempt) return this.quietDeferredLogs.has(retryLog) ? this.logRepository.findByIdInBranch(retryLog.branchId!, retryLog.id) : retryLog;
 
         return this.sendRetryAttempt(sourceLog, schedule, retryLog, providerAttempt, invocation, retryDelayMs, standaloneSnapshot);
+    }
+
+    /**
+     * A reminder log may be re-sent only while the reminder is still right to send (the enricher's staged
+     * check for its job), and only if the stored receiver and text are what the job renders now. Anything
+     * that cannot be established, including an error while checking, means no.
+     */
+    private async permitsReminderRetry(source: MessageLogEntity, tx?: Prisma.TransactionClient): Promise<boolean> {
+        if (!isServiceRecordReminderLogTemplateKey(source.templateKey)) return true;
+        try {
+            if (!source.branchId || !source.triggerJobId || !this.jobRepository || !this.smsTriggerDeliveryService || !this.enricherRegistry) return false;
+            const job = await this.jobRepository.findByIdInBranch(source.branchId, source.triggerJobId, tx);
+            if (!job || !isServiceRecordReminderRuleId(job.ruleId) || job.status === "canceled") return false;
+            const enricher = this.enricherRegistry.get(job.templateKey as MessageTriggerTemplateKey);
+            if (!enricher?.validateStagedSnapshot) return false;
+            await enricher.validateStagedSnapshot(job);
+            const canonical = await this.smsTriggerDeliveryService.resolveCanonicalDeliverySnapshot(job, tx);
+            return source.receiver === canonical.receiver && source.messageBody === canonical.message;
+        } catch (error) {
+            if (!(error instanceof SmsTriggerDeliverySkipError)) {
+                this.logger.warn(`[Retry] Reminder retry check failed for log ${source.id}: ${error instanceof Error ? error.name : "unknown error"}`);
+            }
+            return false;
+        }
+    }
+
+    /** End an automatic retry of a reminder for good: the log stays failed with the reason and is not due again. */
+    private async supersedeRefusedReminderRetry(source: MessageLogEntity, tx?: Prisma.TransactionClient): Promise<void> {
+        source.markRetrySuperseded(SERVICE_RECORD_REMINDER_RETRY_REFUSED_REASON);
+        await this.logRepository.update(source, tx);
     }
 
     private async retireRefusedAutomaticLegacyRecordLinkRetry(
@@ -725,6 +777,11 @@ export class SmsRetryService {
                 }
                 if (tx && !await this.permitsRecordLinkRetry(source, tx, invocation)) {
                     retry.markRetrySuperseded(RECORD_LINK_GROUP_CHANGED);
+                    await this.logRepository.update(retry, tx);
+                    return null;
+                }
+                if (tx && !await this.permitsReminderRetry(source, tx)) {
+                    retry.markRetrySuperseded(SERVICE_RECORD_REMINDER_RETRY_REFUSED_REASON);
                     await this.logRepository.update(retry, tx);
                     return null;
                 }
@@ -923,6 +980,11 @@ export class SmsRetryService {
                     }
                     if (!await this.permitsRecordLinkRetry(finalSource, finalTx, explicitManual ? "manual" : "automatic")) {
                         finalCurrent.markRetrySuperseded(RECORD_LINK_GROUP_CHANGED);
+                        await this.logRepository.update(finalCurrent, finalTx);
+                        return null;
+                    }
+                    if (!await this.permitsReminderRetry(finalSource, finalTx)) {
+                        finalCurrent.markRetrySuperseded(SERVICE_RECORD_REMINDER_RETRY_REFUSED_REASON);
                         await this.logRepository.update(finalCurrent, finalTx);
                         return null;
                     }
