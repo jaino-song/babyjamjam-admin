@@ -6,6 +6,9 @@ import { ClientAutomationImpactService } from "application/services/client-autom
 import { AgentAutomationAuthorityService } from "application/agent/agent-automation-authority.service";
 import { AgentAutomationRecordStoreService, agentAutomationTaskCommitReference } from "application/agent/agent-automation-record-store.service";
 import { agentAutomationCoverageRecordDigest, agentAutomationCoverageScope, agentAutomationGrandfatheredFingerprint } from "application/agent/agent-automation-coverage";
+import { agentAutomationScheduleIdentity } from "application/agent/agent-automation-consent";
+import { SERVICE_RECORD_LINK_RULE_ID } from "domain/constants/service-record-link-message";
+import { SERVICE_RECORD_MISSED_DATES_RULE_ID, SERVICE_RECORD_REMINDER_RULE_ID } from "domain/constants/service-record-reminder-message";
 import type { AgentAutomationCoverage, AgentAutomationScope } from "domain/entities/agent-automation-consent";
 import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
 import {
@@ -538,5 +541,96 @@ describe("Real AgentAutomationAuthorityService + real ClientAutomationImpactServ
         const { service } = buildRealAuthorityChain(coverage);
         const result = await service.checkAutomaticJob(buildTransaction(dispatchedJob), dispatchedJob, "dispatch", render, preparedSnapshotHash);
         expect(result).toMatchObject({ status: "refused" });
+    });
+});
+
+
+/**
+ * u21: the caregiver reminders have their own authority kind (service-record-reminder). With the real authority
+ * service they get the same answer as an ordinary rule with no agent coverage: legacy, so they are sent.
+ */
+describe("AgentAutomationJobAuthorityService.checkAutomaticJob for the caregiver reminders (real AgentAutomationAuthorityService)", () => {
+    const branchId = "20000000-0000-4000-8000-000000009161";
+    const jobId = "40000000-0000-4000-8000-000000009998";
+    const incarnationId = "50000000-0000-4000-8000-000000000010";
+    const clientCreatedAt = new Date("2026-11-01T00:00:00.000Z");
+    const clientIdentity = agentBindingHash({ version: 1, resource: "client", id: 42, createdAt: clientCreatedAt.toISOString() });
+    const recordedAt = "2026-11-05T12:00:00.000Z";
+
+    const reminderJob = (ruleId: string, recipientType: MessageTriggerRecipientType) => MessageTriggerJobEntity.reconstitute(
+        jobId, branchId, ruleId, "pending", new Date("2026-12-11T00:05:00.000Z"), null, null, null, 42, 55, recipientType, "01012345678",
+        ruleId === SERVICE_RECORD_REMINDER_RULE_ID ? MessageTriggerTemplateKey.SERVICE_RECORD_REMINDER : MessageTriggerTemplateKey.SERVICE_RECORD_MISSED_DATES,
+        `${ruleId}:client:42:schedule:55:employee:9:date:2026-12-10`,
+        { memberId: "employee:9", recipientName: "이관리", recipientPhone: "01012345678", employeeId: 9, templateVariables: { reminderDate: "2026-12-10" } },
+        new Date("2026-12-11T00:00:00.000Z"), new Date("2026-12-11T00:00:00.000Z"),
+    );
+
+    const coverageOf = (kind: AgentAutomationScope["kind"], ruleId: string, recipientType: AgentAutomationScope["recipientType"]): AgentAutomationCoverage => {
+        const scope: AgentAutomationScope = { branchId, clientId: 42, clientIdentity, kind, ruleId, scheduleId: 55,
+            scheduleIdentity: agentAutomationScheduleIdentity(incarnationId), recipientType };
+        const record: AgentAutomationCoverage = {
+            kind: "coverage", version: 1, id: `60000000-0000-4000-8000-${String(kind.length).padStart(12, "0")}`, scope: agentAutomationCoverageScope(scope),
+            sequence: 1, previousId: null,
+            origin: { kind: "task", userId: "70000000-0000-4000-8000-000000000001", actionId: "70000000-0000-4000-8000-000000000002",
+                taskId: "70000000-0000-4000-8000-000000000003", taskRevision: 2, consentEventId: "70000000-0000-4000-8000-000000000004" },
+            mutationDigest: "a".repeat(64), grandfatheredScopes: [], recordedAt, recordDigest: "",
+        };
+        record.recordDigest = agentAutomationCoverageRecordDigest(record);
+        return record;
+    };
+
+    /** Like the real store: a coverage is loaded only for the exact scope it was written for, nothing otherwise. */
+    const recordsHolding = (held: AgentAutomationCoverage[]) => ({
+        readLineageEvidence: jest.fn(async (_tx: unknown, scope: AgentAutomationScope) => ({
+            batch: {
+                authorities: [],
+                coverages: held.filter((record) => agentBindingHash(record.scope) === agentBindingHash(agentAutomationCoverageScope(scope))),
+            },
+            creationSubjects: [],
+        })),
+    });
+
+    const transactionFor = (job: MessageTriggerJobEntity) => ({
+        message_trigger_job: { findFirst: jest.fn(async () => job) },
+        client: { findFirst: jest.fn(async () => ({ id: 42, createdAt: clientCreatedAt })) },
+        employee_schedule: { findFirst: jest.fn(async () => ({ incarnationId, replaced: false, terminatedAt: null })) },
+    });
+
+    const serviceWith = (records: ReturnType<typeof recordsHolding>) =>
+        new AgentAutomationJobAuthorityService(new AgentAutomationAuthorityService(records as never), {} as never, {} as never);
+
+    const reminderCases = [SERVICE_RECORD_REMINDER_RULE_ID, SERVICE_RECORD_MISSED_DATES_RULE_ID].flatMap((ruleId) =>
+        [MessageTriggerRecipientType.PRIMARY_EMPLOYEE, MessageTriggerRecipientType.SECONDARY_EMPLOYEE].map((who) => [ruleId, who] as const));
+
+    it.each(reminderCases)("%s for the %s with no coverage at all is legacy", async (ruleId, who) => {
+        const job = reminderJob(ruleId, who);
+        const records = recordsHolding([]);
+
+        for (const mode of ["materialize", "dispatch"] as const) {
+            expect(await serviceWith(records).checkAutomaticJob(transactionFor(job) as never, job, mode, jest.fn())).toEqual({ status: "legacy" });
+        }
+        expect(records.readLineageEvidence).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: "service-record-reminder", ruleId }));
+    });
+
+    const otherKinds = [
+        ["employee-assignment", "31000000-0000-4000-8000-000000000001", "primary-employee"],
+        ["employee-assignment", "31000000-0000-4000-8000-000000000001", "secondary-employee"],
+        ["caregiver-service", "31000000-0000-4000-8000-000000000002", "primary-employee"],
+        ["caregiver-service", "31000000-0000-4000-8000-000000000002", "secondary-employee"],
+        ["service-record-link", SERVICE_RECORD_LINK_RULE_ID, "primary-employee"],
+    ] as const;
+
+    it.each(otherKinds)("an assignment covered under %s (rule %s, %s) still gets legacy for both reminders and both caregivers", async (kind, ruleId, recipient) => {
+        const covered = coverageOf(kind, ruleId, recipient);
+        const records = recordsHolding([covered]);
+        // The double is live: the covering record is loaded for its own scope, and only for it.
+        const ownScope: AgentAutomationScope = { branchId, clientId: 42, clientIdentity, kind, ruleId, scheduleId: 55,
+            scheduleIdentity: agentAutomationScheduleIdentity(incarnationId), recipientType: recipient };
+        expect((await records.readLineageEvidence(undefined, ownScope)).batch.coverages).toEqual([covered]);
+
+        for (const [reminderRule, who] of reminderCases) {
+            const job = reminderJob(reminderRule, who);
+            expect(await serviceWith(records).checkAutomaticJob(transactionFor(job) as never, job, "dispatch", jest.fn())).toEqual({ status: "legacy" });
+        }
     });
 });

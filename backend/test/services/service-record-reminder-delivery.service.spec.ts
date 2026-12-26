@@ -1,8 +1,6 @@
 import { Logger } from "@nestjs/common";
-import { AgentAutomationAuthorityService } from "application/agent/agent-automation-authority.service";
 import { agentAutomationCoverageRecordDigest, agentAutomationCoverageScope } from "application/agent/agent-automation-coverage";
 import { agentAutomationScheduleIdentity } from "application/agent/agent-automation-consent";
-import { AgentAutomationJobAuthorityService } from "application/services/agent-automation-job-authority.service";
 import { AUTOMATION_CONSENT_CANCEL_REASON } from "domain/constants/message-automation-policy";
 import { SMS_DELIVERY_SNAPSHOT_VARIABLE } from "domain/constants/sms-delivery-snapshot";
 import type { AgentAutomationCoverage, AgentAutomationScope } from "domain/entities/agent-automation-consent";
@@ -16,9 +14,9 @@ import {
 } from "domain/constants/service-record-reminder-message";
 import { OCCURRENCE_ALREADY_ACCEPTED } from "domain/entities/message-occurrence";
 import {
-    addBaby, addCase, addEmployee, addOwner, addSubmittedDay, addToken, caseUuid, hashOf, REMINDER_BRANCH_ID, utc, type Row,
+    addBaby, addCase, addEmployee, addOwner, addSubmittedDay, addToken, caseUuid, hashOf, REMINDER_BRANCH_ID, REMINDER_CLIENT_CREATED_AT, REMINDER_SCHEDULE_INCARNATION_ID, utc, type Row,
 } from "../fixtures/service-record-reminder-db.fixture";
-import { reminderDispatch } from "../fixtures/service-record-reminder-dispatch.fixture";
+import { realAuthority, reminderDispatch } from "../fixtures/service-record-reminder-dispatch.fixture";
 
 // Friday 2026-12-11 09:05 Korea time; the missed day is Thursday 2026-12-10.
 const RUN_0905 = new Date("2026-12-11T00:05:00.000Z");
@@ -54,10 +52,10 @@ function twins(world: World, ownerOf2 = 9) {
     tables["client"]!.push({
         id: 10, branchId: tables["employee"]![0]!["branchId"], name: "김산모", serviceStatus: "active", startDate: utc("2026-12-01"),
         endDate: utc("2026-12-31"), bookingConfirmedAt: new Date("2026-11-20T00:00:00.000Z"), deletedAt: null,
-        allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
+        allowSaturdayService: false, allowSundayService: false, allowHolidayService: false, createdAt: REMINDER_CLIENT_CREATED_AT,
     });
     tables["employee_schedule"]!.push({
-        id: 55, branchId: tables["employee"]![0]!["branchId"], clientId: 10, startDate: utc("2026-12-01"), endDate: utc("2026-12-31"),
+        incarnationId: REMINDER_SCHEDULE_INCARNATION_ID, id: 55, branchId: tables["employee"]![0]!["branchId"], clientId: 10, startDate: utc("2026-12-01"), endDate: utc("2026-12-31"),
         replaced: false, terminatedAt: null, primaryEmployeeId: 9, secondaryEmployeeId: 12,
     });
     addBaby(tables, BABY_1, 1);
@@ -219,11 +217,37 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
             expectSkipped(world, row, REASONS.CLIENT_UNAVAILABLE);
         });
 
-        it("the assignment was replaced meanwhile", async () => {
+        it("the assignment was replaced meanwhile: the authority gate, which runs first, cancels it with its own reason", async () => {
             const world = reminderDispatch();
             world.seedBasicWorld();
             const row = await createdAndQueued(world);
             world.tables["employee_schedule"]![0]!["replaced"] = true;
+            await world.dispatch();
+            expect(world.sent).not.toHaveBeenCalled();
+            expect(row["status"]).toBe("canceled");
+            expect(row["cancelReason"]).toBe(AUTOMATION_CONSENT_CANCEL_REASON);
+        });
+
+        it("the caregiver of the assignment changed meanwhile", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            const row = await createdAndQueued(world);
+            world.tables["employee_schedule"]![0]!["primaryEmployeeId"] = 12;
+            await world.dispatch();
+            expectSkipped(world, row, REASONS.ASSIGNMENT_CHANGED);
+        });
+
+        it.each([
+            ["the caregiver's phone changed after the job was created", (world: World, row: Row) => { void row; world.tables["employee"]![0]!["phone"] = "01077776666"; }],
+            ["the phone on the job row no longer matches the caregiver's", (_world: World, row: Row) => { row["recipientPhone"] = "01077776666"; }],
+            ["the phone in the job payload no longer matches the caregiver's", (_world: World, row: Row) => {
+                (row["payload"] as { recipientPhone: string }).recipientPhone = "01077776666";
+            }],
+        ])("%s: skipped as a changed assignment, the provider is not called", async (_name, change) => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            const row = await createdAndQueued(world);
+            change(world, row);
             await world.dispatch();
             expectSkipped(world, row, REASONS.ASSIGNMENT_CHANGED);
         });
@@ -460,18 +484,16 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
         });
     });
 
-    describe("an assignment covered by an AI-agent task (the existing authority gate, unchanged)", () => {
+    describe("the AI-agent authority gate (the real authority services)", () => {
         const id = (n: number) => `97000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-        const INCARNATION = id(10);
-        const CLIENT_CREATED_AT = new Date("2026-11-01T00:00:00.000Z");
 
-        /** A coverage record for the assignment's reminder scope, read through the real authority services. */
-        const coveredAuthority = () => {
+        /** Coverage of the assignment's ordinary employee-assignment scope, loaded only for exactly that scope as the real store does. */
+        const coverageOfAnotherKind = () => {
             const scope: AgentAutomationScope = {
                 branchId: REMINDER_BRANCH_ID, clientId: 10,
-                clientIdentity: agentBindingHash({ version: 1, resource: "client", id: 10, createdAt: CLIENT_CREATED_AT.toISOString() }),
-                kind: "employee-assignment", ruleId: SERVICE_RECORD_REMINDER_RULE_ID, scheduleId: 55,
-                scheduleIdentity: agentAutomationScheduleIdentity(INCARNATION), recipientType: "primary-employee",
+                clientIdentity: agentBindingHash({ version: 1, resource: "client", id: 10, createdAt: REMINDER_CLIENT_CREATED_AT.toISOString() }),
+                kind: "employee-assignment", ruleId: id(3), scheduleId: 55,
+                scheduleIdentity: agentAutomationScheduleIdentity(REMINDER_SCHEDULE_INCARNATION_ID), recipientType: "primary-employee",
             };
             const coverage: AgentAutomationCoverage = {
                 kind: "coverage", version: 1, id: id(100), scope: agentAutomationCoverageScope(scope), sequence: 1, previousId: null,
@@ -479,40 +501,47 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
                 mutationDigest: "a".repeat(64), grandfatheredScopes: [], recordedAt: "2026-11-05T12:00:00.000Z", recordDigest: "",
             };
             coverage.recordDigest = agentAutomationCoverageRecordDigest(coverage);
-            const records = { readLineageEvidence: jest.fn(async () => ({ batch: { authorities: [], coverages: [coverage] }, creationSubjects: [] })) };
-            const sources = {
-                readClientAutomationSettings: jest.fn(async () => ({ status: "available", rules: [], defaultsPresent: true, dispatchEnabled: true,
-                    senderApproved: true, senderApprovedAt: null, pastTriggerEnabled: false, pastTriggerConfig: { sendIntervalMinutes: 1, ruleOrder: [] } })),
-                readClientAutomationSchedules: jest.fn(async () => []),
+            const records = {
+                readLineageEvidence: jest.fn(async (_tx: unknown, requested: AgentAutomationScope) => ({
+                    batch: {
+                        authorities: [],
+                        coverages: agentBindingHash(coverage.scope) === agentBindingHash(agentAutomationCoverageScope(requested)) ? [coverage] : [],
+                    },
+                    creationSubjects: [],
+                })),
             };
-            const sender = { read: () => ({ availability: "available", identityDigest: "a".repeat(64) }) };
-            return new AgentAutomationJobAuthorityService(new AgentAutomationAuthorityService(records as never), sources as never, sender as never);
+            return { authority: realAuthority(records as never), records, ownScope: scope };
         };
 
-        it("the reminder is refused by the gate and ends cancelled with the gate's reason; nothing is sent", async () => {
-            const world = reminderDispatch({ authority: coveredAuthority() as never });
+        it("an assignment covered by an agent task (another kind) still gets its reminder", async () => {
+            const { authority, records, ownScope } = coverageOfAnotherKind();
+            const world = reminderDispatch({ authority: authority as never });
             world.seedBasicWorld();
-            world.tables["client"]![0]!["createdAt"] = CLIENT_CREATED_AT;
-            world.tables["employee_schedule"]![0]!["incarnationId"] = INCARNATION;
             const row = await createdAndQueued(world);
+            // The covering record is real for its own scope.
+            expect((await records.readLineageEvidence(undefined, ownScope)).batch.coverages).toHaveLength(1);
+            records.readLineageEvidence.mockClear();
+
+            await world.dispatch();
+
+            expect(records.readLineageEvidence).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: "service-record-reminder" }));
+            expect(row["status"]).toBe("sent");
+            expect(world.sent).toHaveBeenCalledTimes(1);
+        });
+
+        it("a job with another system rule id is refused by the gate and ends cancelled with the gate's reason; nothing is sent", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            world.tables["message_trigger_rule"]!.push({ id: "system:review-other", branchId: null, isActive: true, deletedAt: null,
+                templateKey: "SERVICE_RECORD_REMINDER", eventType: "SERVICE_START", groupId: null, targetClientStatus: "all", retryOnFailure: false });
+            await world.reminders.run(new Date());
+            const row = world.enqueue({ ...world.created[0]!, ruleId: "system:review-other" } as never);
 
             await world.dispatch();
 
             expect(world.sent).not.toHaveBeenCalled();
             expect(row["status"]).toBe("canceled");
             expect(row["cancelReason"]).toBe(AUTOMATION_CONSENT_CANCEL_REASON);
-        });
-
-        it("the same world without agent coverage sends the reminder (so the refusal above is the coverage, not the setup)", async () => {
-            const world = reminderDispatch();
-            world.seedBasicWorld();
-            world.tables["client"]![0]!["createdAt"] = CLIENT_CREATED_AT;
-            world.tables["employee_schedule"]![0]!["incarnationId"] = INCARNATION;
-            const row = await createdAndQueued(world);
-
-            await world.dispatch();
-
-            expect(row["status"]).toBe("sent");
         });
     });
 

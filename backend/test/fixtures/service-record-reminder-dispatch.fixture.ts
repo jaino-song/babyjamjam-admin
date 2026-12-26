@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { AgentAutomationAuthorityService } from "application/agent/agent-automation-authority.service";
+import { AgentAutomationJobAuthorityService } from "application/services/agent-automation-job-authority.service";
 import { AgentAutomationDeliveryGateService } from "application/services/agent-automation-delivery-gate.service";
 import { SmsAutomationSafeguardService } from "application/services/sms-automation-safeguard.service";
 import { SmsTriggerDeliveryService } from "application/services/sms-trigger-delivery.service";
@@ -25,9 +27,17 @@ import {
  */
 export const REMINDER_DEFAULT_URL_BASE = "https://m.admin.babyjamjam.com/service-record";
 
+/** The real agent authority services over a record store that holds no record at all. */
+export function realAuthority(records: { readLineageEvidence: (...args: never[]) => Promise<unknown> } = {
+    readLineageEvidence: async () => ({ batch: { authorities: [], coverages: [] }, creationSubjects: [] }),
+}) {
+    const sender = { read: () => ({ availability: "available", identityDigest: "a".repeat(64) }) };
+    return new AgentAutomationJobAuthorityService(new AgentAutomationAuthorityService(records as never), {} as never, sender as never);
+}
+
 export function reminderDispatch(options: {
     templates?: Partial<Record<SystemTemplateKey, string>>;
-    /** The job authority the delivery gate asks; by default every job is a legacy (no agent) job. */
+    /** The job authority the delivery gate asks; by default the real services with no agent record of any kind. */
     authority?: { checkAutomaticJob: (...args: never[]) => Promise<unknown> };
 } = {}) {
     const f = memoryQueue();
@@ -75,7 +85,7 @@ export function reminderDispatch(options: {
     const enricher = new ServiceRecordReminderDeliveryEnricher(registry, reader, db as never, f.templates as never, config as never);
     enricher.onModuleInit();
 
-    const gate = new AgentAutomationDeliveryGateService(db as never, f.lock, (options.authority ?? { checkAutomaticJob: async () => ({ status: "legacy" }) }) as never);
+    const gate = new AgentAutomationDeliveryGateService(db as never, f.lock, (options.authority ?? realAuthority()) as never);
     const sms = new SmsTriggerDeliveryService(f.aligo as never, f.templates as never, f.logs, new SmsProviderAcceptanceService(f.logs), registry,
         gate, undefined, f.settings, undefined, f.quiet, f.jobs, f.sender as never, db as never, config as never);
     const safeguard = new SmsAutomationSafeguardService(db as never, f.activation);

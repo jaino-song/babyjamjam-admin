@@ -147,11 +147,16 @@ export function addEmployee(tables: ReminderTables, overrides: Row = {}): Row {
     return row;
 }
 
+/** The real authority services refuse a client without a creation time and a schedule without a UUID incarnation. */
+export const REMINDER_CLIENT_CREATED_AT = new Date("2026-11-01T00:00:00.000Z");
+export const REMINDER_SCHEDULE_INCARNATION_ID = "50000000-0000-4000-8000-000000000055";
+
 export function addClient(tables: ReminderTables, overrides: Row = {}): Row {
     const row: Row = {
         id: 10, branchId: REMINDER_BRANCH_ID, name: "김산모", serviceStatus: "active", startDate: utc("2026-12-01"),
         endDate: utc("2026-12-31"), bookingConfirmedAt: new Date("2026-11-20T00:00:00.000Z"), deletedAt: null,
-        allowSaturdayService: false, allowSundayService: false, allowHolidayService: false, ...overrides,
+        allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
+        createdAt: REMINDER_CLIENT_CREATED_AT, ...overrides,
     };
     tables["client"]!.push(row);
     return row;
@@ -166,7 +171,8 @@ export function addBaby(tables: ReminderTables, id: string, ordinal: number, ove
 export function addSchedule(tables: ReminderTables, overrides: Row = {}): Row {
     const row: Row = {
         id: 55, branchId: REMINDER_BRANCH_ID, clientId: 10, startDate: utc("2026-12-01"), endDate: utc("2026-12-31"),
-        replaced: false, terminatedAt: null, primaryEmployeeId: 9, secondaryEmployeeId: null, ...overrides,
+        replaced: false, terminatedAt: null, primaryEmployeeId: 9, secondaryEmployeeId: null,
+        incarnationId: REMINDER_SCHEDULE_INCARNATION_ID, ...overrides,
     };
     tables["employee_schedule"]!.push(row);
     return row;
