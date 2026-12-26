@@ -1,3 +1,6 @@
+import {
+    revokeRecordBundleMembers, setRecordBundleMemberExpiry,
+} from "application/policies/service-record-link-bundle.policy";
 import { readClientRecordCompletionLatch } from "../utils/client-service-record-completion-latch";
 import { readSessionCutRule } from "../utils/client-session-cut-rule";
 import { readLatestTerminationState, readTerminationSnapshotSource } from "../utils/client-termination-latch";
@@ -2037,6 +2040,10 @@ async function writeActiveTokenExpiry(
         },
         data: { expiresAt },
     });
+    await setRecordBundleMemberExpiry(tx, {
+        branchId, clientId, caseId: serviceRecordCaseId,
+        ...(mode === "raise_only" ? { expiresAt: { lt: expiresAt } } : {}),
+    }, expiresAt);
 }
 
 function jsonValueForConfirmation(response: ServiceRecordEditConfirmResponse): ServiceRecordEditJsonValue {
@@ -3828,6 +3835,9 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             UPDATE "service_record_token" SET active = false, revoked_at = now()
             WHERE service_record_case_id = ${input.serviceRecordCaseId}::uuid AND active = true
         `);
+        await revokeRecordBundleMembers(context.tx, {
+            branchId: input.branchId, caseId: input.serviceRecordCaseId,
+        }, new Date());
         for (const documentId of persistedIds) {
             await ServiceRecordLifecycleService.evaluateInitialSnapshotTerminalOutcomeInTransaction({ branchId: input.branchId, documentId }, context.tx);
         }
@@ -4406,6 +4416,10 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                             },
                             data: { expiresAt },
                         });
+                        await setRecordBundleMemberExpiry(tx, {
+                            branchId: input.branchId, clientId: source.client.id, caseId: source.caseId,
+                            expiresAt: { not: expiresAt },
+                        }, expiresAt);
                     }
                 }
             }

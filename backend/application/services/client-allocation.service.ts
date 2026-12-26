@@ -1,3 +1,4 @@
+import { revokeRecordBundleMembers } from "application/policies/service-record-link-bundle.policy";
 import { readBackfilledScalarHousehold } from "application/policies/baby-record-provenance.policy";
 import {
     admitVoucherCode,
@@ -526,16 +527,23 @@ export async function persistClientAllocation(
     const desired = new Map(plan.assignments.map((row) => [row.babyId ?? insertedByOrdinal.get(row.ordinal)!, row.providerSlot]));
     const history = await tx.service_record_baby_assignment.findMany({
         where: scheduleScope, orderBy: { version: "desc" },
-        select: { id: true, babyId: true, teamSlotId: true, activeOwner: true, version: true },
+        select: { id: true, babyId: true, teamSlotId: true, employeeId: true, activeOwner: true, version: true },
     });
     const slotById = new Map(slots.map((row) => [row.id, row.slot]));
     const changed = history.filter((row) => row.activeOwner === true && (
         retiredSlotIds.has(row.teamSlotId) || desired.get(row.babyId) !== slotById.get(row.teamSlotId)
     ));
-    if (changed.length) await tx.service_record_baby_assignment.updateMany({
-        where: { ...scheduleScope, id: { in: changed.map(({ id }) => id) }, activeOwner: true },
-        data: { activeOwner: null, endedAt: new Date() },
-    });
+    if (changed.length) {
+        const endedAt = new Date();
+        await tx.service_record_baby_assignment.updateMany({
+            where: { ...scheduleScope, id: { in: changed.map(({ id }) => id) }, activeOwner: true },
+            data: { activeOwner: null, endedAt },
+        });
+        await revokeRecordBundleMembers(tx, {
+            ...scheduleScope,
+            OR: changed.map(({ babyId, employeeId, version }) => ({ babyId, employeeId, assignmentVersion: version })),
+        }, endedAt);
+    }
     if (slotChanges.length) await tx.service_record_team_slot.updateMany({
         where: { ...scheduleScope, id: { in: [...retiredSlotIds] }, active: true }, data: { active: false },
     });
@@ -641,6 +649,7 @@ async function revokeRetiredBabyCredentials(tx: Prisma.TransactionClient, scope:
             { serviceRecordCaseId: null },
         ],
     }, now);
+    await revokeRecordBundleMembers(tx, { ...scope, babyId: { in: retired } }, now);
     await tx.message_trigger_job.updateMany({
         where: {
             ...scope,
@@ -775,10 +784,12 @@ async function readContinuingUnboundOwner(
 }
 
 async function endScheduleOwners(tx: Prisma.TransactionClient, scope: AllocationScope, scheduleId: number) {
+    const endedAt = new Date();
     await tx.service_record_baby_assignment.updateMany({
         where: { ...scope, scheduleId, activeOwner: true },
-        data: { activeOwner: null, endedAt: new Date() },
+        data: { activeOwner: null, endedAt },
     });
+    await revokeRecordBundleMembers(tx, { ...scope, scheduleId }, endedAt);
 }
 
 async function revokeScheduleCredentials(tx: Prisma.TransactionClient, scope: AllocationScope, scheduleId: number) {

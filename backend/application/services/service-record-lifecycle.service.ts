@@ -1,3 +1,4 @@
+import { setRecordBundleMemberExpiry } from "application/policies/service-record-link-bundle.policy";
 import type { StartDateChangeMode } from "@babyjamjam/shared/types/start-date-change";
 import { ConflictException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
@@ -738,6 +739,9 @@ export class ServiceRecordLifecycleService {
                 },
                 data: { expiresAt: tokenExpiresAt },
             });
+            await setRecordBundleMemberExpiry(db, {
+                branchId, clientId, caseId: serviceRecordCaseId, expiresAt: { lt: tokenExpiresAt },
+            }, tokenExpiresAt);
         }
         const calendar = sessionCount === null ? await resolveCalendar() : undefined;
         return this.recompute(serviceRecordCaseId, tx, calendar, {
@@ -1847,6 +1851,9 @@ export class ServiceRecordLifecycleService {
                 where: { ...caseScope, active: true, revokedAt: null, expiresAt: { lt: tokenExpiresAt } },
                 data: { expiresAt: tokenExpiresAt },
             });
+            await setRecordBundleMemberExpiry(tx, {
+                branchId, clientId, caseId: record.id, expiresAt: { lt: tokenExpiresAt },
+            }, tokenExpiresAt);
         }
     }
 
