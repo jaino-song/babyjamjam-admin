@@ -87,6 +87,8 @@ describe("useVoucherData contract price reads", () => {
     ["a numeric type", { ...PRICE_ROW, type: 1 }],
     ["a string year", { ...PRICE_ROW, year: "2026" }],
     ["a non-numeric id", { ...PRICE_ROW, id: "1" }],
+    ["a non-digit duration", { ...PRICE_ROW, duration: "10일" }],
+    ["an overlong first amount group", { ...PRICE_ROW, fullPrice: "1234,567" }],
   ])("rejects a price row by type with %s", async (_label, row) => {
     mockedApiGet.mockResolvedValue({ data: [row] });
     const { result } = renderHook(() => useVoucherPriceInfos("A통합1형", 2026), { wrapper: createWrapper(queryClient) });
