@@ -296,20 +296,19 @@ export class ReceiptLinkIssueService {
             select: { voucherClient: true, birthday: true } });
         if (!client) return { kind: "terminal" };
         const followsCurrent = check.kind === "waiting_original";
-        const unavailable = { kind: followsCurrent ? "waiting" : "terminal" } as const;
-        if (!client.voucherClient) return unavailable;
+        // Self-pay ends a pinned or prepared receipt. Every contract state below can still change,
+        // so the receipt waits for it.
+        if (!client.voucherClient) return { kind: followsCurrent ? "waiting" : "terminal" };
         // Include non-candidates as their next committed version could become current.
         await transaction.$queryRaw(Prisma.sql`SELECT id FROM eformsign_doc WHERE client_id = ${clientId} ORDER BY id FOR UPDATE`);
         try {
             const facts = await this.readBoundContract(clientId, branchId, transaction);
-            if (facts.kind !== "bound") return unavailable;
+            if (facts.kind !== "bound") return { kind: "waiting" };
             const generation = prepared === "legacy" ? undefined : prepared;
             if ((!followsCurrent && facts.doc.id !== check.documentId) || (generation && facts.doc.id !== generation.documentId)) {
-                return { kind: "terminal" };
+                return { kind: "waiting" };
             }
-            const signed = hasReceiptSignature(facts.state);
-            if (!signed && !provesUnsignedContract(facts)) return unavailable;
-            if (!signed || !normalizeBirthdayInput(client.birthday ?? "")) return { kind: prepared ? "terminal" : "waiting" };
+            if (!hasReceiptSignature(facts.state) || !normalizeBirthdayInput(client.birthday ?? "")) return { kind: "waiting" };
             if (followsCurrent && check.observedDocumentId !== null && facts.doc.id !== check.observedDocumentId) {
                 // Compare at database precision, including detached purge tombstones.
                 const [order] = await transaction.$queryRaw<{ newer: boolean }[]>`
@@ -320,13 +319,13 @@ export class ReceiptLinkIssueService {
                 if (!order?.newer) return { kind: "waiting" };
             }
             const file = await this.mirrorRepository.findFile(facts.doc.documentId, "document");
-            if (!file?.content) return !prepared && isSyncingGeneration(facts.state) ? { kind: "waiting" } : unavailable;
+            if (!file?.content) return { kind: "waiting" };
             if (generation && (file.sourceUpdatedDate?.getTime() !== generation.sourceUpdatedDate.getTime()
-                || file.sha256 !== generation.sha256)) return { kind: "terminal" };
+                || file.sha256 !== generation.sha256)) return { kind: "waiting" };
             return { kind: "ready", documentId: facts.doc.id };
         } catch (error) {
             if (!prepared) throw error;
-            return { kind: "terminal" };
+            return { kind: "waiting" };
         }
     }
 
@@ -651,11 +650,6 @@ function provesUnsignedContract(facts: { doc: { statusType: string }; state: Efo
         stepType: status?.step_type ?? null,
         stepName: status?.step_name ?? null,
     });
-}
-
-function isSyncingGeneration(state: EformsignDocumentMirrorState): boolean {
-    return state.syncStatus === "syncing" && state.syncError === null && state.permanentPurgeRequestedAt === null
-        && state.detailSourceUpdatedDate !== null && state.detailSyncedAt !== null;
 }
 
 function describe(error: unknown): string {

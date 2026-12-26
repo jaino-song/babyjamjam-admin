@@ -155,7 +155,7 @@ export class SmsTriggerDeliveryService {
 
     private readonly receiptRefusals = new WeakMap<MessageTriggerJobEntity, ReceiptRecoveryProof | null>();
     private readonly receiptProviderFences = new WeakMap<MessageTriggerJobEntity,
-        (transaction: Prisma.TransactionClient) => Promise<"allow" | "canceled" | "released" | "lost">>();
+        (transaction: Prisma.TransactionClient) => Promise<"allow" | "canceled" | "released" | "reopened" | "lost">>();
 
     receiptRefusal(job: MessageTriggerJobEntity): ReceiptRecoveryProof | null | undefined {
         return this.receiptRefusals.get(job);
@@ -169,7 +169,7 @@ export class SmsTriggerDeliveryService {
     }
 
     setReceiptProviderFence(job: MessageTriggerJobEntity,
-        fence: (transaction: Prisma.TransactionClient) => Promise<"allow" | "canceled" | "released" | "lost">): void {
+        fence: (transaction: Prisma.TransactionClient) => Promise<"allow" | "canceled" | "released" | "reopened" | "lost">): void {
         this.receiptProviderFences.set(job, fence);
     }
 
@@ -915,7 +915,7 @@ export class SmsTriggerDeliveryService {
 
         const admission = await runSmsQuietHoursAdmission(this.quietHours, this.systemSettingService, job.branchId, snapshot.receiver,
             async (decision, transaction): Promise<
-                | { kind: "receipt-fenced"; result: "canceled" | "released" }
+                | { kind: "receipt-fenced"; result: "canceled" | "released" | "reopened" }
                 | { kind: "ready"; attempt: MessageLogEntity }
                 | { kind: "held"; hold: MessageQuietHold }
                 | { kind: "standalone-denied"; reason: string }
