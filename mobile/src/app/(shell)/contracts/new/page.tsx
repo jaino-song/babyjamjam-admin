@@ -44,6 +44,7 @@ import {
   INITIAL_HEADLESS_PROGRESS,
   createHeadlessProgressId,
   getSafeHeadlessFailureMessage,
+  getLockedHeadlessFailureHint,
   isHeadlessProgressStepKey,
   resolveFailedHeadlessProgress,
   resolveNextHeadlessProgress,
@@ -65,7 +66,6 @@ import {
   buildContractSubmissionAlert,
   buildHeadlessProviderFailureAlert,
   canUseContractIframeFallback,
-  CONTRACT_OUTCOME_COPY,
   focusContractValidationErrors,
   isHeadlessSuccessResponse,
   isRecord,
@@ -1228,7 +1228,6 @@ export default function ContractCreationPage() {
         completed: false,
         failed: true,
       }));
-      setProgressErrorHint(CONTRACT_OUTCOME_COPY.UNKNOWN.message);
       showSubmissionFailure(new Error("The signing result was not confirmed"), "UNKNOWN");
     }
     closeEformsignModal();
@@ -1658,19 +1657,16 @@ export default function ContractCreationPage() {
             isRecord(headless) && typeof headless.failedStep === "string" ? headless.failedStep : undefined,
             CONTRACT_CREATION_PROGRESS_STEPS,
           ));
-          setProgressErrorHint(knownHeadlessFailure.message);
           setSubmissionAlert(knownHeadlessFailure);
           setIsProgressModalOpen(false);
           retryWithPersistedClientRef.current = !registeredForAnotherDraft;
           return;
         }
         if (normalizedHeadless.verified) {
-          setProgressErrorHint(normalizedHeadless.message);
           showSubmissionFailure(headless, normalizedHeadless.problem?.outcome ?? "UNKNOWN");
           return;
         }
         if (!isRecord(headless) || headless.ok !== false) {
-          setProgressErrorHint(CONTRACT_OUTCOME_COPY.UNKNOWN.message);
           showSubmissionFailure(new Error("The contract dispatch response was invalid"), "UNKNOWN");
           return;
         }
@@ -1685,7 +1681,6 @@ export default function ContractCreationPage() {
         // the 확인 필요 copy and keep the submission locked — no iframe, no
         // retry. Envelopes without the field keep the legacy branches below.
         if (readHeadlessOutcome(headless.outcome) === "UNKNOWN") {
-          setProgressErrorHint(CONTRACT_OUTCOME_COPY.UNKNOWN.message);
           showSubmissionFailure(headless, "UNKNOWN");
           return;
         }
@@ -1705,12 +1700,10 @@ export default function ContractCreationPage() {
                 failed: true,
               }));
               const hint = "전자문서와 PDF 동기화가 완료되지 않았습니다. 계약 목록에서 상태를 확인해 주세요.";
-              setProgressErrorHint(hint);
               showSubmissionFailure(adopted, "UNKNOWN", hint);
               return;
             }
             if (typeof adopted.documentId !== "string" || adopted.documentId.trim().length === 0) {
-              setProgressErrorHint(CONTRACT_OUTCOME_COPY.UNKNOWN.message);
               showSubmissionFailure(new Error("The adopted document response was invalid"), "UNKNOWN");
               return;
             }
@@ -1724,7 +1717,6 @@ export default function ContractCreationPage() {
             queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
           } catch {
             const hint = "전자문서 등록 상태를 확인할 수 없어 계약 목록에서 확인해 주세요.";
-            setProgressErrorHint(hint);
             // The document already exists at the provider, so this stays unknown and locked
             // whatever the adopt call threw.
             showSubmissionFailure(new Error("The document could not be adopted"), "UNKNOWN", hint);
@@ -1736,7 +1728,6 @@ export default function ContractCreationPage() {
           // The verdict says the document exists but could not be adopted here
           // and no remote id was provided to retry the adoption with. Surface
           // the shared check-list copy and keep the submission locked.
-          setProgressErrorHint(CONTRACT_OUTCOME_COPY.PARTIALLY_APPLIED.message);
           showSubmissionFailure(headless, "PARTIALLY_APPLIED");
           return;
         }
@@ -1745,13 +1736,11 @@ export default function ContractCreationPage() {
           || headless.fallbackHint === "manual_check"
           || headless.fallbackHint === "adopt-or-manual"
           || headless.reason === "dispatch_uncertain_manual_reconciliation_required") {
-          setProgressErrorHint(CONTRACT_OUTCOME_COPY.UNKNOWN.message);
           showSubmissionFailure(headless, "UNKNOWN");
           return;
         }
         if (headless.reason === "duplicate_pending_document") {
           const hint = "최근 생성된 진행 중 문서가 있어 계약 목록에서 상태를 확인해 주세요.";
-          setProgressErrorHint(hint);
           showSubmissionFailure(headless, "UNKNOWN", hint);
           return;
         }
@@ -1762,9 +1751,6 @@ export default function ContractCreationPage() {
           reason: headlessFailureReason,
         });
         if (safeFallback) {
-          setProgressErrorHint(getSafeHeadlessFailureMessage(
-            typeof headlessFailureReason === "string" ? headlessFailureReason : undefined,
-          ));
           setIsProgressModalOpen(false);
           try {
             keepSubmittingUntilIframeCloses = await runIframeFallback(contractData, finalClientId, end);
@@ -1774,10 +1760,9 @@ export default function ContractCreationPage() {
           return;
         }
 
-        const hint = getSafeHeadlessFailureMessage(
+        const hint = getLockedHeadlessFailureHint(
           typeof headlessFailureReason === "string" ? headlessFailureReason : undefined,
         );
-        setProgressErrorHint(hint);
         showSubmissionFailure(headless, "UNKNOWN", hint);
       } catch (headlessError) {
         // A thrown dispatch has no server guarantee that the provider was not
@@ -1787,7 +1772,6 @@ export default function ContractCreationPage() {
           undefined,
           CONTRACT_CREATION_PROGRESS_STEPS,
         ));
-        setProgressErrorHint(CONTRACT_OUTCOME_COPY.UNKNOWN.message);
         showSubmissionFailure(headlessError, "UNKNOWN");
         return;
       } finally {
