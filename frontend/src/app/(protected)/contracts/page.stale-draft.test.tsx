@@ -1615,6 +1615,72 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
       });
     });
 
+    /**
+     * The first press finds the phone taken and staff answer yes. Staff leave while the reuse request is pending,
+     * come back and press again; the first press attaches the reused customer meanwhile.
+     */
+    async function pressAgainAfterReuse(stage: "registration" | "calendar check") {
+      const page = renderPage();
+      openNewClientDraft();
+      mockCreateClient.mockRejectedValueOnce(httpError(409, DUPLICATE_PHONE));
+      await pressSubmit();
+      const reuse = deferred();
+      mockCreateClient.mockImplementationOnce(() => reuse.promise);
+      await answerDialog("확인");
+      page.unmount();
+      const again = renderPage();
+      fireEvent.click(headerSendButton());
+      const second = deferred();
+      if (stage === "registration") mockCreateClient.mockImplementationOnce(() => second.promise);
+      else mockRefreshForSave.mockImplementationOnce(() => second.promise);
+      await pressSubmit();
+
+      await settle(() => reuse.resolve(reusedClientAnswer()));
+      await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1));
+      expect(draft()).toMatchObject({ clientId: 73, registeredClientId: null });
+
+      /** The second press finds the phone taken too. */
+      const answerSecondPress = async () => {
+        if (stage === "registration") {
+          await settle(() => second.reject(httpError(409, DUPLICATE_PHONE)));
+        } else {
+          mockCreateClient.mockRejectedValueOnce(httpError(409, DUPLICATE_PHONE));
+          await settle(() => second.resolve(calendarFresh));
+        }
+      };
+      return { page: again, answerSecondPress };
+    }
+
+    describe.each(["registration", "calendar check"] as const)("after a reused customer, with the second press in its %s", (stage) => {
+      it("asks the duplicate phone question again", async () => {
+        const { answerSecondPress } = await pressAgainAfterReuse(stage);
+
+        await answerSecondPress();
+
+        expect(await screen.findByRole("dialog")).toHaveTextContent(DUPLICATE_QUESTION);
+        expect(mockToast.mock.calls).toEqual([[{ description: STARTED }]]);
+      });
+
+      it("still counts a message screen's customer as another one", async () => {
+        const { page, answerSecondPress } = await pressAgainAfterReuse(stage);
+        page.unmount();
+        draft().setClientId(CLIENT_B.id);
+        const requests = mockCreateClient.mock.calls.length;
+
+        await answerSecondPress();
+
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(mockToast.mock.calls).toEqual([
+          [{ description: STARTED }],
+          [{ variant: "destructive", description: stage === "registration" ? REGISTRATION_FAILURE : GENERIC_FAILURE }],
+        ]);
+        // The calendar check stops the run before it registers anyone.
+        expect(mockCreateClient).toHaveBeenCalledTimes(requests);
+        expect(mockEnqueue).toHaveBeenCalledTimes(1);
+        expect(draft().clientId).toBe(CLIENT_B.id);
+      });
+    });
+
     it("still counts a message screen's customer as another one for a run that registers its own", async () => {
       const page = renderPage();
       const registration = await submitPendingRegistration();

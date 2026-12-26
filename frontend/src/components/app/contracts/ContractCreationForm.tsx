@@ -545,12 +545,12 @@ function draftStillNamesCustomer(sent: { name: string; phone: string }): boolean
     && draft.phone.replace(/\D/g, "") === sent.phone.replace(/\D/g, "");
 }
 
-// 지금 초안의 고객이 이 실행이 맡은 고객과 다른지. 고객 없이 시작한 실행에게, 같은 초안의 다른 제출이 등록해 붙인 고객은 다른 고객이 아니에요.
-// 메시지 화면이 고객 id를 바꾸면 registeredClientId가 지워져요.
+// 지금 초안의 고객이 이 실행이 맡은 고객과 다른지. 고객 없이 시작한 실행에게, 같은 초안의 다른 제출이 등록하거나 다시 써서 붙인 고객은 다른 고객이 아니에요.
+// 메시지 화면이 고객 id를 바꾸면 formAttachedClientId가 지워져요.
 function draftHoldsOtherClient(runClientId: number | null): boolean {
-  const { clientId, registeredClientId } = useFormStore.getState();
+  const { clientId, formAttachedClientId } = useFormStore.getState();
   if (clientId === runClientId) return false;
-  return runClientId !== null || clientId !== registeredClientId;
+  return runClientId !== null || clientId !== formAttachedClientId;
 }
 
 // 영업일 달력에 미리 받아 둘 연도예요. 시작일·종료일이 속한 해와, 시작일 다음 해(종료일이 해를 넘길 수 있어요)를 포함해요.

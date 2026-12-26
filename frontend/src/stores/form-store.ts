@@ -5,6 +5,8 @@ interface FormStore {
     clientId: number | null;
     // 계약서 폼이 방금 새로 등록해 초안에 붙인 고객 id. 저장된 고객 정보와 비교해 묻지 않는 대상이에요.
     registeredClientId: number | null;
+    // 계약서 폼이 이 초안에 붙인 고객 id. 새로 등록한 고객과 다시 쓴 고객 모두예요.
+    formAttachedClientId: number | null;
     isManualEntry: boolean;
     name: string;
     phone: string;
@@ -98,6 +100,7 @@ const currentYear = new Date().getFullYear();
 const INITIAL_STATE = {
     clientId: null,
     registeredClientId: null,
+    formAttachedClientId: null,
     isManualEntry: false,
     name: "",
     phone: "",
@@ -137,11 +140,13 @@ export const useFormStore = create<FormStore>((set) => {
         setClientId: (clientId: number | null) => set((state) => ({
             clientId,
             registeredClientId: clientId === state.clientId ? state.registeredClientId : null,
+            formAttachedClientId: clientId === state.clientId ? state.formAttachedClientId : null,
             keptEndDateInputs: clientId === state.clientId ? state.keptEndDateInputs : null,
         })),
         setClientIdKeepingEndDate: (clientId: number | null) => set((state) => ({
             clientId,
             registeredClientId: clientId === state.clientId ? state.registeredClientId : null,
+            formAttachedClientId: clientId,
         })),
         setRegisteredClientId: (registeredClientId: number | null) => set({ registeredClientId }),
         setIsManualEntry: (isManualEntry: boolean) => set({ isManualEntry }),
@@ -154,6 +159,7 @@ export const useFormStore = create<FormStore>((set) => {
         resetClientFields: () => set({
             keptEndDateInputs: null,
             clientId: null,
+            formAttachedClientId: null,
             isManualEntry: false,
             name: "",
             phone: "",
@@ -213,7 +219,11 @@ export const useFormStore = create<FormStore>((set) => {
         setVoucherDuration: (voucherDuration: string) => set({ voucherDuration }),
         setVoucherYear: (voucherYear: number) => set({ voucherYear }),
         setArea: (area: string) => set({ area }),
-        startNewDraft: () => set((state) => ({ draftToken: state.draftToken + 1, registeredClientId: null })),
+        startNewDraft: () => set((state) => ({
+            draftToken: state.draftToken + 1,
+            registeredClientId: null,
+            formAttachedClientId: null,
+        })),
         discardDraft: () => set((state) => ({
             ...INITIAL_STATE,
             draftToken: state.draftToken + 1,
