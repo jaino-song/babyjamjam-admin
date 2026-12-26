@@ -6098,42 +6098,54 @@ describe("ClientService", () => {
             });
         });
 
-        it("should include employee phone numbers from active schedule", async () => {
-            // Arrange
-            const mockClients = [createClientEntity()];
-            listClientsUsecase.execute.mockResolvedValue(mockClients);
+        it("should load only the employee fields needed for client lists and tenant isolation", async () => {
+            const client = createClientEntity();
+            const primaryEmployee = { id: 55, name: "지원자 1", phone: "010-0000-1111" };
+            const secondaryEmployee = { id: 66, name: "지원자 2", phone: "010-0000-2222" };
+            listClientsUsecase.execute.mockResolvedValue([client]);
             prismaService.employee_schedule.findMany.mockResolvedValue([
                 {
-                    clientId: 1,
-                    primaryEmployee: {
-                        id: 55,
-                        name: "지원자 1",
-                        phone: "010-0000-1111",
-                    },
-                    secondaryEmployee: {
-                        id: 66,
-                        name: "지원자 2",
-                        phone: "010-0000-2222",
-                    },
+                    clientId: client.id,
+                    primaryEmployee: { ...primaryEmployee, branchId },
+                    secondaryEmployee: { ...secondaryEmployee, branchId },
                 },
             ]);
 
-            // Act
-            const result = await service.findAll(branchId);
+            const [result] = await service.findAll(branchId);
 
-            // Assert
-            expect(result[0]).toMatchObject({
-                primaryEmployee: {
-                    id: 55,
-                    name: "지원자 1",
-                    phone: "010-0000-1111",
+            expect(result?.primaryEmployee).toStrictEqual(primaryEmployee);
+            expect(result?.secondaryEmployee).toStrictEqual(secondaryEmployee);
+
+            const employeeSelect = { id: true, name: true, phone: true, branchId: true };
+            expect(prismaService.employee_schedule.findMany.mock.calls).toStrictEqual([[{
+                where: {
+                    clientId: { in: [client.id] },
+                    branchId,
+                    replaced: false,
                 },
-                secondaryEmployee: {
-                    id: 66,
-                    name: "지원자 2",
-                    phone: "010-0000-2222",
+                include: {
+                    primaryEmployee: { select: employeeSelect },
+                    secondaryEmployee: { select: employeeSelect },
                 },
-            });
+            }]]);
+        });
+
+        it("should return null for a missing employee phone and a null secondary employee", async () => {
+            const client = createClientEntity();
+            const primaryEmployee = { id: 55, name: "지원자 1" };
+            listClientsUsecase.execute.mockResolvedValue([client]);
+            prismaService.employee_schedule.findMany.mockResolvedValue([
+                {
+                    clientId: client.id,
+                    primaryEmployee: { ...primaryEmployee, branchId },
+                    secondaryEmployee: null,
+                },
+            ]);
+
+            const [result] = await service.findAll(branchId);
+
+            expect(result?.primaryEmployee).toStrictEqual({ ...primaryEmployee, phone: null });
+            expect(result?.secondaryEmployee).toBeNull();
         });
 
         it("flags each finalized stage from one batched finalized-case lookup", async () => {
