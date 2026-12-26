@@ -65,9 +65,10 @@ export function PriceEditModal({
 
     onSave({
       ...item,
-      fullPrice: fullPrice,
-      grant: grant,
-      actualPrice: actualPrice,
+      // 빈 칸은 화면의 합계 검증과 똑같이 0으로 저장한다
+      fullPrice: fullPrice || "0",
+      grant: grant || "0",
+      actualPrice: actualPrice || "0",
     });
     onClose();
   }, [item, fullPrice, grant, actualPrice, onSave, onClose]);
