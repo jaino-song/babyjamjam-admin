@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { type Query, useQueryClient } from "@tanstack/react-query";
 
 import { redirectToLoginOnce } from "@/lib/api/client";
 import {
@@ -17,22 +17,25 @@ const ENDPOINT = "/api/eformsign-docs/events";
 // proxies it hit its duration limit and was killed without firing `error`).
 const HEARTBEAT_TIMEOUT_MS = 70_000;
 
-const DOCS_QUERY_KEY = ["eformsign-documents"] as const;
-const CLIENT_NAMES_QUERY_KEY = ["eformsign-client-names"] as const;
-const STATUS_COUNTS_QUERY_KEY = ["eformsign-status-counts"] as const;
+const QUERY_KEYS = [
+    ["eformsign-documents"],
+    ["eformsign-client-names"],
+    ["eformsign-status-counts"],
+] as const;
+const WAKE_EVENTS = ["pageshow", "focus", "online"] as const;
 
 /**
  * Subscribes to the backend's SSE stream of eformsign-docs mutations.
  *
- * On every `docs-changed` event, invalidates the contracts list + client-name
- * caches so the list-panel refetches without a full page reload.
+ * On every `docs-changed` event, invalidates the contracts list, client-name,
+ * and status-count caches so the page refetches without a full reload.
  *
  * Resilient by design — a single owned connection that re-establishes itself
  * when it drops, so a long-lived tab keeps receiving live updates:
  * - `error` → reopen after a short delay (3 s, doubling to 60 s while it keeps failing).
  * - no `ping`/data within {@link HEARTBEAT_TIMEOUT_MS} → treat as silently dead
  *   and reopen (catches proxy/function timeouts that never fire `error`).
- * - tab becomes visible again while not open → reopen immediately.
+ * - hidden tab → defer new reconnect attempts until the tab returns.
  * All three triggers funnel through one reconnect path, guarded so there is
  * only ever one connection and one pending timer — no overlapping sources or
  * reconnect storms. After a *re*open succeeds, caches are invalidated once to
@@ -65,12 +68,41 @@ export function useEformsignDocsLiveStream(enabled: boolean): void {
         // Set once a reconnect has been scheduled, so the next `open` catches up
         // on changes missed while the stream was down.
         let needsCatchUp = false;
+        let reconnectWasDeferred = false;
         const backoff = createReconnectBackoff();
 
-        const invalidate = () => {
-            void queryClient.invalidateQueries({ queryKey: DOCS_QUERY_KEY });
-            void queryClient.invalidateQueries({ queryKey: CLIENT_NAMES_QUERY_KEY });
-            void queryClient.invalidateQueries({ queryKey: STATUS_COUNTS_QUERY_KEY });
+        async function refetchAfterPendingRead(query: Query) {
+            const pending = query.promise;
+            if (!pending) return;
+            await pending.catch(() => undefined);
+            if (disposed || stopped) return;
+
+            await queryClient.refetchQueries({
+                queryKey: query.queryKey,
+                exact: true,
+                type: "active",
+                predicate: (candidate) => candidate === query && candidate.promise === pending,
+            }, { cancelRefetch: false });
+        }
+
+        const invalidate = (afterDeferral = false) => {
+            for (const queryKey of QUERY_KEYS) {
+                if (!afterDeferral) {
+                    void queryClient.invalidateQueries({ queryKey });
+                    continue;
+                }
+
+                // An in-flight read can satisfy invalidation with a pre-gap
+                // response. Keep that request intact, then refetch once if
+                // the query is still active and no newer read took its place.
+                const pendingQueries = queryClient.getQueryCache().findAll({
+                    queryKey,
+                    type: "active",
+                    predicate: (query) => query.state.fetchStatus !== "idle",
+                });
+                for (const query of pendingQueries) void refetchAfterPendingRead(query);
+                void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
+            }
         };
 
         const clearReconnectTimer = () => {
@@ -103,13 +135,18 @@ export function useEformsignDocsLiveStream(enabled: boolean): void {
         // a delay that has grown to a minute.
         const scheduleReconnect = (mode: "backoff" | "immediate") => {
             if (disposed || stopped) return;
+            const hidden = document.visibilityState === "hidden";
             if (reconnectTimer !== null) {
-                if (mode === "backoff") return;
+                if (!hidden && mode === "backoff") return;
                 clearReconnectTimer();
             }
             closeSource();
             clearHeartbeatTimer();
             needsCatchUp = true;
+            if (hidden) {
+                reconnectWasDeferred = true;
+                return;
+            }
             const delayMs = mode === "backoff" ? backoff.nextDelay() : 0;
             reconnectTimer = window.setTimeout(() => {
                 reconnectTimer = null;
@@ -135,8 +172,10 @@ export function useEformsignDocsLiveStream(enabled: boolean): void {
                 backoff.reset();
                 if (needsCatchUp) {
                     // Reopened after a gap — catch up on anything missed.
+                    const afterDeferral = reconnectWasDeferred;
                     needsCatchUp = false;
-                    invalidate();
+                    reconnectWasDeferred = false;
+                    invalidate(afterDeferral);
                 }
                 resetHeartbeat();
             });
@@ -164,6 +203,12 @@ export function useEformsignDocsLiveStream(enabled: boolean): void {
 
         async function reconnect() {
             if (disposed || stopped || source || attemptController !== null) return;
+            // The tab can hide during the delay. The scheduler already closed
+            // the failed source and cleared its watchdog.
+            if (document.visibilityState === "hidden") {
+                reconnectWasDeferred = true;
+                return;
+            }
 
             const controller = new AbortController();
             attemptController = controller;
@@ -198,12 +243,19 @@ export function useEformsignDocsLiveStream(enabled: boolean): void {
             // A probe is already in flight (bounded by its own timeout); starting
             // another would overlap it.
             if (attemptController !== null) return;
-            if (source && source.readyState === EventSource.OPEN) return;
+            if (source?.readyState === EventSource.OPEN) return;
+            if (reconnectWasDeferred && source?.readyState === EventSource.CONNECTING) return;
             // Back on the tab and the stream isn't open — reconnect now.
             scheduleReconnect("immediate");
         };
 
+        const handleDeferredWake = () => {
+            if (!reconnectWasDeferred || reconnectTimer !== null || source) return;
+            handleVisibilityChange();
+        };
+
         document.addEventListener("visibilitychange", handleVisibilityChange);
+        for (const event of WAKE_EVENTS) window.addEventListener(event, handleDeferredWake);
         // Fresh page load: the middleware just issued current cookies, so open
         // directly. Only reconnects pay for the auth probe.
         attach(new EventSource(ENDPOINT));
@@ -211,6 +263,7 @@ export function useEformsignDocsLiveStream(enabled: boolean): void {
         return () => {
             disposed = true;
             document.removeEventListener("visibilitychange", handleVisibilityChange);
+            for (const event of WAKE_EVENTS) window.removeEventListener(event, handleDeferredWake);
             clearReconnectTimer();
             clearHeartbeatTimer();
             attemptController?.abort();
