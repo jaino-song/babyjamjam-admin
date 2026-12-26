@@ -8,6 +8,7 @@ import type { Client } from "@/lib/client/types";
 import type { ClientAutocomplete } from "@/components/app/clients/ClientAutocomplete";
 import type { HeadlessProgressModal } from "@/components/app/eformsign/HeadlessProgressModal";
 import { useBusinessDayCalendar, type UseBusinessDayCalendarResult } from "@/hooks/useBusinessDayCalendar";
+import { openAuthenticatedEventSource } from "@/lib/api/authenticated-fetch";
 import {
   calcEndDateBusinessDays,
   createKrBusinessDayCalendar,
@@ -2525,5 +2526,301 @@ describe("mobile contract form - an identity-matched client goes through the sam
       dto: expect.objectContaining({ endDate: TYPED_END, expectedEndDate: SERVER_MOVED_END }),
     }));
     expect(mockFetchClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("mobile contract form - leaving before the first write keeps the draft", () => {
+  type RefreshResult = Awaited<ReturnType<UseBusinessDayCalendarResult["refreshForSave"]>>;
+  type WriteTarget = "a new client" | "a phone-matched client" | "an unchanged client";
+
+  const mockedCalendarHook = jest.mocked(useBusinessDayCalendar);
+  const mockedOpenStream = jest.mocked(openAuthenticatedEventSource);
+  const unchanged: RefreshResult = { ok: true, calendar: KR_BUILTIN_CALENDAR, changed: false };
+  const calendarResult = (
+    refreshForSave: UseBusinessDayCalendarResult["refreshForSave"] = async () => unchanged,
+  ): UseBusinessDayCalendarResult => ({
+    calendar: KR_BUILTIN_CALENDAR,
+    ready: true,
+    error: null,
+    retry: jest.fn(),
+    refreshForSave,
+    version: KR_BUILTIN_CALENDAR.version,
+  });
+
+  const typedAmounts = { fullPrice: "120000", grant: "65000", actualPrice: "55000" };
+  // The stored client's own amounts, typed by hand: nothing differs, so the client update is skipped.
+  const retypedAmounts = { fullPrice: "100000", grant: "50000", actualPrice: "50000" };
+  const noAmounts = { fullPrice: "", grant: "", actualPrice: "" };
+
+  const priceInputs = () => [
+    input("price-card_full-price-input"), input("price-card_grant-input"), input("price-card_actual-price-input"),
+  ];
+  const clientNameInput = () => within(field("mobile_contracts-new_client_name-field")).getByRole("textbox");
+
+  beforeEach(() => {
+    mockedCalendarHook.mockReturnValue(calendarResult());
+  });
+
+  afterEach(() => {
+    mockedCalendarHook.mockReturnValue(calendarResult());
+  });
+
+  function holdCalendarCheck() {
+    let resolve!: (result: RefreshResult) => void;
+    let reject!: (error: Error) => void;
+    const pending = new Promise<RefreshResult>((onResolve, onReject) => {
+      resolve = onResolve;
+      reject = onReject;
+    });
+    const refreshForSave = jest.fn(() => pending);
+    mockedCalendarHook.mockReturnValue(calendarResult(refreshForSave));
+    return {
+      refreshForSave,
+      resolve: (result: RefreshResult) => act(async () => resolve(result)),
+      reject: () => act(async () => reject(new Error("calendar unavailable"))),
+    };
+  }
+
+  async function openDraft(target: WriteTarget, amounts: typeof typedAmounts | null) {
+    const { default: ContractCreationPage } = await import("./page");
+    const view = render(<ContractCreationPage />);
+    selectStoredClient();
+    if (target !== "an unchanged client") {
+      fireEvent.change(clientNameInput(), { target: { value: "새로운 고객" } });
+      if (target === "a new client") fireEvent.change(phoneInput(), { target: { value: "01012341234" } });
+      fireEvent.change(areaSelect(), { target: { value: "Namdonggu" } });
+    }
+    next();
+    next();
+    if (amounts) {
+      const [fullPrice, grant, actualPrice] = priceInputs();
+      // A change event needs a new value, so clear the table amount before typing it again.
+      for (const priceInput of [fullPrice, grant, actualPrice]) {
+        fireEvent.change(priceInput, { target: { value: "" } });
+      }
+      fireEvent.change(fullPrice, { target: { value: amounts.fullPrice } });
+      fireEvent.change(grant, { target: { value: amounts.grant } });
+      fireEvent.change(actualPrice, { target: { value: amounts.actualPrice } });
+    }
+    next();
+    return view;
+  }
+
+  function expectNothingWrittenOrSent() {
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(mockedOpenStream).not.toHaveBeenCalled();
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+  }
+
+  it.each(["a new client", "a phone-matched client", "an unchanged client"] as const)(
+    "keeps hand-typed amounts and writes nothing after leaving during the calendar check (%s)",
+    async (target) => {
+      const amounts = target === "an unchanged client" ? retypedAmounts : typedAmounts;
+      const check = holdCalendarCheck();
+      const view = await openDraft(target, amounts);
+      submit();
+      expect(check.refreshForSave).toHaveBeenCalledTimes(1);
+
+      view.unmount();
+      expect(useFormStore.getState()).toMatchObject({ ...amounts, pricesManuallyEdited: true });
+
+      await check.resolve(unchanged);
+      expectNothingWrittenOrSent();
+      expect(useFormStore.getState()).toMatchObject({ ...amounts, pricesManuallyEdited: true });
+    },
+  );
+
+  it.each(["calendar changed", "check failed", "check rejected"] as const)(
+    "keeps hand-typed amounts after leaving during a calendar check that ends as %s",
+    async (ending) => {
+      const check = holdCalendarCheck();
+      const view = await openDraft("a new client", typedAmounts);
+      submit();
+      view.unmount();
+      expect(useFormStore.getState()).toMatchObject({ ...typedAmounts, pricesManuallyEdited: true });
+
+      if (ending === "check rejected") await check.reject();
+      else await check.resolve(ending === "check failed" ? { ok: false } : { ...unchanged, changed: true });
+      expectNothingWrittenOrSent();
+      expect(useFormStore.getState()).toMatchObject({ ...typedAmounts, pricesManuallyEdited: true });
+    },
+  );
+
+  it("shows the kept amounts again and sends them once on a new submit", async () => {
+    const check = holdCalendarCheck();
+    const view = await openDraft("a new client", typedAmounts);
+    submit();
+    view.unmount();
+    await check.resolve(unchanged);
+
+    mockedCalendarHook.mockReturnValue(calendarResult());
+    await renderPage();
+    fireEvent.change(areaSelect(), { target: { value: "Namdonggu" } });
+    next();
+    next();
+    priceInputs().forEach((priceInput, index) => {
+      expect(priceInput).toHaveValue(["120,000", "65,000", "55,000"][index]);
+    });
+    next();
+    submit();
+
+    await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(1));
+    expect(mockDispatchHeadless.mock.calls[0][0]).toMatchObject({ ...typedAmounts, customerName: "새로운 고객" });
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+    expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining(typedAmounts));
+  });
+
+  it.each(["without pressing submit", "during the calendar check"])(
+    "treats table-filled amounts the same when staff leave %s",
+    async (leave) => {
+      const check = holdCalendarCheck();
+      const view = await openDraft("a new client", null);
+      expect(useFormStore.getState()).toMatchObject({ ...retypedAmounts, pricesManuallyEdited: false });
+      if (leave === "during the calendar check") submit();
+
+      view.unmount();
+      expect(useFormStore.getState()).toMatchObject({ ...noAmounts, pricesManuallyEdited: false });
+      await check.resolve(unchanged);
+      expectNothingWrittenOrSent();
+
+      await renderPage();
+      expect(useFormStore.getState()).toMatchObject({ ...retypedAmounts, pricesManuallyEdited: false });
+    },
+  );
+
+  it("keeps the amounts and closes the progress stream after leaving while it opens", async () => {
+    const close = jest.fn();
+    let openStream!: (source: EventSource) => void;
+    mockedOpenStream.mockImplementationOnce(() => new Promise<EventSource>((resolve) => {
+      openStream = resolve;
+    }));
+    const view = await openDraft("an unchanged client", retypedAmounts);
+    submit();
+    await waitFor(() => expect(mockedOpenStream).toHaveBeenCalledTimes(1));
+
+    view.unmount();
+    expect(useFormStore.getState()).toMatchObject({ ...retypedAmounts, pricesManuallyEdited: true });
+
+    await act(async () => openStream({ addEventListener: jest.fn(), close } as unknown as EventSource));
+    expect(close).toHaveBeenCalled();
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(useFormStore.getState()).toMatchObject({ ...retypedAmounts, pricesManuallyEdited: true });
+  });
+
+  it("keeps the draft when the back button is pressed during the calendar check", async () => {
+    const check = holdCalendarCheck();
+    const view = await openDraft("a new client", typedAmounts);
+    submit();
+
+    fireEvent.click(screen.getByRole("button", { name: "계약 목록으로 돌아가기" }));
+    expect(mockPush).toHaveBeenCalledWith("/contracts");
+    const draft = { ...typedAmounts, pricesManuallyEdited: true, name: "새로운 고객", voucherType: "A가1형" };
+    expect(useFormStore.getState()).toMatchObject(draft);
+    view.unmount();
+    expect(useFormStore.getState()).toMatchObject(draft);
+
+    await check.resolve(unchanged);
+    expectNothingWrittenOrSent();
+    expect(useFormStore.getState()).toMatchObject(draft);
+  });
+
+  it("writes nothing when the client difference question is answered after the page is gone", async () => {
+    const view = await openDraft("an unchanged client", typedAmounts);
+    submit();
+    const dialog = await screen.findByRole("dialog", { name: DIFF_TITLE });
+    const answer = within(dialog).getByRole("button", { name: UPDATE_CLIENT });
+    const propsKey = Object.keys(answer).find((key) => key.startsWith("__reactProps$")) ?? "";
+    const { onClick } = (answer as unknown as Record<string, { onClick: (event: unknown) => void }>)[propsKey];
+
+    view.unmount();
+    await act(async () => onClick({ preventDefault: jest.fn(), defaultPrevented: false }));
+
+    expectNothingWrittenOrSent();
+    expect(useFormStore.getState()).toMatchObject({ ...typedAmounts, pricesManuallyEdited: true });
+  });
+
+  it.each(["a new client", "a phone-matched client"] as const)(
+    "still clears the amounts and sends after leaving while %s is being written",
+    async (target) => {
+      let finishWrite!: (client: { id: number }) => void;
+      const write = target === "a new client" ? mockCreateClient : mockUpdateClient;
+      write.mockReturnValueOnce(new Promise<{ id: number }>((resolve) => {
+        finishWrite = resolve;
+      }));
+      const view = await openDraft(target, typedAmounts);
+      submit();
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+
+      view.unmount();
+      expect(useFormStore.getState()).toMatchObject({ ...noAmounts, pricesManuallyEdited: false });
+
+      await act(async () => finishWrite({ id: 8 }));
+      expect(mockDispatchHeadless).toHaveBeenCalledTimes(1);
+      expect(mockDispatchHeadless.mock.calls[0][0]).toMatchObject(typedAmounts);
+    },
+  );
+});
+
+describe("mobile contract form - type and duration come from the selected client", () => {
+  const rows = (type: string) => [5, 10].map((duration) => ({
+    type, duration, fullPrice: `${duration}00000`, grant: `${duration}0000`, actualPrice: `${duration}0000`,
+  }));
+  const rowsByType = new Map(["A가1형", "A통합1형"].map((type) => [type, rows(type)]));
+  const noAmounts = { fullPrice: "", grant: "", actualPrice: "" };
+  const nextClient = (overrides: Partial<Client>) => makeClient({
+    id: 8, name: "이산모", phone: "01077778888", ...noAmounts, ...overrides,
+  });
+
+  beforeEach(() => {
+    // The real hook is disabled, and so stays pending, while no type is chosen.
+    mockUseVoucherPriceInfos.mockImplementation((type: string) => (
+      type ? { data: rowsByType.get(type) } : { isPending: true }
+    ));
+  });
+
+  async function selectClientAThenB(overrides: Partial<Client>) {
+    await renderPage();
+    selectStoredClient();
+    expect(useFormStore.getState()).toMatchObject({ voucherType: "A가1형", voucherDuration: "5", fullPrice: "500000" });
+    mockClients = [nextClient(overrides)];
+    selectStoredClient();
+  }
+
+  it("leaves type, duration and amounts empty for a client with neither, after a client who had both", async () => {
+    await selectClientAThenB({ type: null, duration: null });
+
+    expect(useFormStore.getState()).toMatchObject({ clientId: 8, voucherType: "", voucherDuration: "", ...noAmounts });
+    next();
+    next();
+    expect(input("selection-card_type-select")).toHaveValue("");
+    expect(input("selection-card_duration-select")).toHaveValue("");
+    // Nothing of the previous client can be submitted or offered as a change to this one.
+    next();
+    expect(screen.queryByRole("button", { name: "계약서 생성" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["only a type", { type: "A통합1형", duration: null }, { voucherType: "A통합1형", voucherDuration: "" }],
+    ["only a duration", { type: null, duration: 10 }, { voucherType: "", voucherDuration: "10" }],
+  ])("takes nothing from the previous client for a client with %s", async (_case, stored, expected) => {
+    await selectClientAThenB(stored);
+
+    expect(useFormStore.getState()).toMatchObject({ clientId: 8, ...expected, ...noAmounts });
+  });
+
+  it("takes the next client's own type and duration", async () => {
+    await selectClientAThenB({ type: "A통합1형", duration: 10 });
+
+    expect(useFormStore.getState()).toMatchObject({
+      clientId: 8, voucherType: "A통합1형", voucherDuration: "10",
+      fullPrice: "1000000", grant: "100000", actualPrice: "100000",
+    });
   });
 });
