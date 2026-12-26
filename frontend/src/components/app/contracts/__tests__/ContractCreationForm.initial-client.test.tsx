@@ -92,8 +92,18 @@ jest.mock("@/providers/LocaleProvider", () => ({
   useLocale: () => "ko",
 }));
 
+// Read while the contract payload is built, which is where a test can make a submission fail
+// between registering the client and enqueuing the contract.
+let mockIssuerPhoneError: Error | null = null;
 jest.mock("@/hooks/useGetAuthUser", () => ({
-  useGetAuthUser: () => ({ data: { phone: "010-1234-5678" } }),
+  useGetAuthUser: () => ({
+    data: {
+      get phone() {
+        if (mockIssuerPhoneError) throw mockIssuerPhoneError;
+        return "010-1234-5678";
+      },
+    },
+  }),
 }));
 
 jest.mock("@/hooks/useEformsign", () => ({
@@ -1702,5 +1712,245 @@ describe("ContractCreationForm voucher year", () => {
     mockVoucherYears = [2026, 2025];
     showStep(3);
     expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousRowAmounts });
+  });
+});
+
+// A pressed submission goes on after staff leave the form, and nobody sees what the form would show.
+describe("ContractCreationForm — a failure that arrives after staff left the form", () => {
+  const GENERIC_FAILURE = "계약서 생성 중 오류가 발생했어요.";
+  const UNCERTAIN_FAILURE = "전송 여부를 확인하지 못했어요. 처리중 목록에서 이 고객의 작업을 확인해 주세요.";
+  const REMAINING_CLIENT_FAILURE = `${GENERIC_FAILURE} 방금 자동 등록된 고객이 남아 있어요.`;
+  const destructive = (description: string) => [[{ variant: "destructive", description }]];
+  const httpError = (status: number) =>
+    Object.assign(new Error(`HTTP ${status}`), { isAxiosError: true, response: { status, data: {} } });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(console, "error").mockImplementation(() => undefined);
+    mockEnqueueDocumentCreation.mockReset().mockResolvedValue({ jobId: "job-1", status: "queued", existing: false });
+    mockCreateClientMutateAsync.mockReset().mockResolvedValue({ id: 999 });
+    mockDeleteClientMutateAsync.mockReset().mockResolvedValue({});
+    mockClients = [];
+    mockIssuerPhoneError = null;
+    mockUseVoucherPriceInfos.mockImplementation(() => ({ data: [], isLoading: false }));
+    useFormStore.getState().resetAll();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function deferred<T = unknown>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function submitForm(draft: Parameters<typeof seedValidContract>[0] = {}) {
+    seedValidContract(draft);
+    const onSubmissionStateChange = jest.fn();
+    const view = renderWithProviders(
+      <ContractCreationForm
+        activeStep={CONTRACT_INFO_STEP_INDEX}
+        onActiveStepChange={jest.fn()}
+        onSubmissionStateChange={onSubmissionStateChange}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("contract-creation-submit"));
+    return { view, onSubmissionStateChange };
+  }
+
+  it.each([
+    { kind: "rejection", error: () => httpError(503), copy: GENERIC_FAILURE },
+    { kind: "unknown outcome", error: () => new Error("Network Error"), copy: UNCERTAIN_FAILURE },
+  ])("shows a $kind as one toast", async ({ error, copy }) => {
+    const enqueue = deferred();
+    mockEnqueueDocumentCreation.mockImplementationOnce(() => enqueue.promise);
+    const { view, onSubmissionStateChange } = submitForm();
+    await waitFor(() => expect(mockEnqueueDocumentCreation).toHaveBeenCalledTimes(1));
+    view.unmount();
+
+    await act(async () => enqueue.reject(error()));
+
+    expect(mockToast.mock.calls).toEqual(destructive(copy));
+    expect(onSubmissionStateChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("says that the registered client remains, without asking to delete it", async () => {
+    const registration = deferred();
+    mockCreateClientMutateAsync.mockImplementationOnce(() => registration.promise);
+    const { view, onSubmissionStateChange } = submitForm({ clientId: null });
+    await waitFor(() => expect(mockCreateClientMutateAsync).toHaveBeenCalledTimes(1));
+    view.unmount();
+    mockIssuerPhoneError = new Error("issuer");
+
+    await act(async () => registration.resolve({ id: 999 }));
+
+    expect(mockToast.mock.calls).toEqual(destructive(REMAINING_CLIENT_FAILURE));
+    // A question nobody can answer would leave the run waiting.
+    expect(onSubmissionStateChange).toHaveBeenLastCalledWith(false);
+    expect(mockDeleteClientMutateAsync).not.toHaveBeenCalled();
+    expect(useFormStore.getState().clientId).toBe(999);
+  });
+
+  it("shows a failed removal of the registered client as a toast", async () => {
+    const removal = deferred();
+    mockDeleteClientMutateAsync.mockImplementationOnce(() => removal.promise);
+    mockIssuerPhoneError = new Error("issuer");
+    const { view } = submitForm({ clientId: null });
+    fireEvent.click(await screen.findByRole("button", { name: "확인" }));
+    await waitFor(() => expect(mockDeleteClientMutateAsync).toHaveBeenCalledWith(999));
+    view.unmount();
+
+    await act(async () => removal.reject(httpError(500)));
+
+    expect(mockToast.mock.calls).toEqual(destructive("고객 삭제에 실패했어요."));
+  });
+
+  it("shows the error in the form, with no toast, while the form is open", async () => {
+    mockEnqueueDocumentCreation.mockRejectedValueOnce(httpError(503));
+    submitForm();
+
+    expect(await screen.findByText(GENERIC_FAILURE)).toBeInTheDocument();
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    {
+      outcome: "fails",
+      answer: { ok: false as const },
+      copy: "공휴일 정보를 불러오지 못했어요.",
+    },
+    {
+      outcome: "brings changed holidays",
+      answer: { ok: true as const, changed: true },
+      copy: "공휴일 정보가 바뀌어 날짜를 다시 계산했어요. 확인 후 다시 저장해 주세요.",
+    },
+    {
+      outcome: "cannot calculate the end date",
+      answer: { ok: true as const, changed: false, unsupported: true },
+      copy: UNSUPPORTED_YEAR_NOTICE_TEXT,
+    },
+  ])("when the calendar check before saving $outcome", ({ answer, copy }) => {
+    it.each(["after staff left the form", "while the form is open"])("says so %s", async (when) => {
+      const calendar = useBusinessDayCalendar();
+      const check = deferred<Awaited<ReturnType<typeof calendar.refreshForSave>>>();
+      const pendingCheck = { ...calendar, refreshForSave: () => check.promise };
+      jest.mocked(useBusinessDayCalendar).mockImplementation(() => pendingCheck);
+      try {
+        const { view } = submitForm();
+        if (when === "after staff left the form") view.unmount();
+        const unsupported = "unsupported" in answer;
+        await act(async () => check.resolve((answer.ok
+          ? {
+            ok: true,
+            changed: answer.changed,
+            calendar: unsupported
+              ? { ...calendar.calendar, calcEndDateBusinessDays: () => { throw new Error("unsupported year"); } }
+              : calendar.calendar,
+          }
+          : { ok: false }) as Awaited<ReturnType<typeof calendar.refreshForSave>>));
+
+        expect(mockEnqueueDocumentCreation).not.toHaveBeenCalled();
+        if (when === "after staff left the form") {
+          expect(mockToast.mock.calls).toEqual(destructive(copy));
+        } else {
+          expect(screen.getByText(copy)).toBeInTheDocument();
+          expect(mockToast).not.toHaveBeenCalled();
+        }
+      } finally {
+        jest.mocked(useBusinessDayCalendar).mockImplementation(() => calendar);
+      }
+    });
+  });
+
+  // Every question a run asks has its own answer, so none of them is assumed once nobody can see it.
+  describe("a question of the run", () => {
+    // Differs from the seeded draft only in the address.
+    const storedClient = makeClient({
+      id: 42, name: "정다라", phone: "010-0000-6621", address: "인천시 서구", areaId: "인천",
+    });
+    const duplicatePhone = () => Object.assign(httpError(409), {
+      response: { status: 409, data: { code: "CLIENT_PHONE_ALREADY_REGISTERED" } },
+    });
+
+    function expectNothingWritten() {
+      expect(mockUpdateClientMutateAsync).not.toHaveBeenCalled();
+      expect(mockDeleteClientMutateAsync).not.toHaveBeenCalled();
+      expect(mockEnqueueDocumentCreation).not.toHaveBeenCalled();
+    }
+
+    it("is not asked about a customer difference once the form is gone", async () => {
+      mockClients = [storedClient];
+      const calendar = useBusinessDayCalendar();
+      const check = deferred<Awaited<ReturnType<typeof calendar.refreshForSave>>>();
+      const pendingCheck = { ...calendar, refreshForSave: () => check.promise };
+      jest.mocked(useBusinessDayCalendar).mockImplementation(() => pendingCheck);
+      try {
+        const { view, onSubmissionStateChange } = submitForm();
+        view.unmount();
+
+        await act(async () => check.resolve({ ok: true, calendar: calendar.calendar, changed: false }));
+
+        expect(mockToast.mock.calls).toEqual(destructive(GENERIC_FAILURE));
+        expect(onSubmissionStateChange).toHaveBeenLastCalledWith(false);
+        expectNothingWritten();
+      } finally {
+        jest.mocked(useBusinessDayCalendar).mockImplementation(() => calendar);
+      }
+    });
+
+    it("is not asked about a duplicate phone once the form is gone", async () => {
+      const registration = deferred();
+      mockCreateClientMutateAsync.mockImplementationOnce(() => registration.promise);
+      const { view, onSubmissionStateChange } = submitForm({ clientId: null });
+      await waitFor(() => expect(mockCreateClientMutateAsync).toHaveBeenCalledTimes(1));
+      view.unmount();
+
+      await act(async () => registration.reject(duplicatePhone()));
+
+      expect(mockToast.mock.calls).toEqual(destructive(GENERIC_FAILURE));
+      expect(onSubmissionStateChange).toHaveBeenLastCalledWith(false);
+      expect(mockCreateClientMutateAsync).toHaveBeenCalledTimes(1);
+      expectNothingWritten();
+    });
+
+    it.each([
+      {
+        question: "the customer difference",
+        draft: {},
+        arrange: () => { mockClients = [storedClient]; },
+      },
+      {
+        question: "the duplicate phone",
+        draft: { clientId: null },
+        arrange: () => { mockCreateClientMutateAsync.mockRejectedValueOnce(duplicatePhone()); },
+      },
+      {
+        question: "the removal of the registered customer",
+        draft: { clientId: null },
+        arrange: () => { mockIssuerPhoneError = new Error("issuer"); },
+      },
+    ])("stays unanswered, with nothing written and no toast, when staff leave while $question is asked", async ({ draft, arrange }) => {
+      arrange();
+      const { view, onSubmissionStateChange } = submitForm(draft);
+      await screen.findByRole("dialog");
+      const registrations = mockCreateClientMutateAsync.mock.calls.length;
+
+      view.unmount();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      expect(mockToast).not.toHaveBeenCalled();
+      // The run never settles, so it can reach no later write.
+      expect(onSubmissionStateChange).toHaveBeenLastCalledWith(true);
+      expect(mockCreateClientMutateAsync).toHaveBeenCalledTimes(registrations);
+      expectNothingWritten();
+    });
   });
 });
