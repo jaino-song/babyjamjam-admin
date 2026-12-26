@@ -927,17 +927,18 @@ export class ServiceRecordEntryService {
             }
 
             const submittedAt = lock ? new Date() : existing?.submittedAt ?? null;
-            // A persisted row on a renumbered case may have a distinct schedule key.
-            const existingKey = insertionMarker !== undefined ? existing : null;
+            // Unsigned writes use the validated caregiver schedule and free any
+            // stale key left by insertion. A legacy unlocked row may already be signed.
+            const signedDay = existing?.clientSignature ? existing : null;
             const data = {
                 branchId: ctx.branchId,
-                scheduleId: existingKey ? existingKey.scheduleId : ctx.scheduleId,
+                scheduleId: signedDay ? signedDay.scheduleId : ctx.scheduleId,
                 serviceRecordCaseId: record.id,
                 caseSessionIndex: sessionIndex,
-                employeeId: ctx.employeeId,
-                employeeNameSnapshot: employeeName,
-                formVersion: record.formVersion,
-                sessionIndex: existingKey?.sessionIndex ?? sessionIndex,
+                employeeId: signedDay ? signedDay.employeeId : ctx.employeeId,
+                employeeNameSnapshot: signedDay ? signedDay.employeeNameSnapshot : employeeName,
+                formVersion: signedDay?.formVersion ?? record.formVersion,
+                sessionIndex: signedDay?.sessionIndex ?? sessionIndex,
                 serviceDate,
                 ...(dateChanged ? { periodMismatchKeptAt: null } : {}),
                 answers: answers as Prisma.InputJsonValue,

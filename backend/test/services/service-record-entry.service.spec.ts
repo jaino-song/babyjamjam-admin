@@ -382,7 +382,7 @@ describe("ServiceRecordEntryService insertion marker", () => {
         expect(h.lifecycle.recompute).not.toHaveBeenCalled();
     });
 
-    it.each([7, 20])("submits the new dated row with a fresh signature and preserves schedule index %s", async (scheduleIndex) => {
+    it.each([7, 20])("submits the new dated row with a fresh signature and aligns schedule index %s", async (scheduleIndex) => {
         const existing = { ...shiftedDraft, sessionIndex: scheduleIndex };
         const h = createHarness({ existing, days: submittedRows(true), transactionRecord: record });
         h.transactionClient.admin_audit_event.count.mockResolvedValue(1);
@@ -402,7 +402,7 @@ describe("ServiceRecordEntryService insertion marker", () => {
         expect(saved.rowVersion).toBe(await versionFor(await persistedSubmit(h)));
         expect(h.editLogCreate).not.toHaveBeenCalled();
         expect(h.upsert).toHaveBeenCalledWith(expect.objectContaining({
-            update: expect.objectContaining({ scheduleId: shiftedDraft.scheduleId, sessionIndex: scheduleIndex }),
+            update: expect.objectContaining({ scheduleId: context.scheduleId, sessionIndex: shiftedDraft.caseSessionIndex }),
         }));
         expect(h.updateMany).toHaveBeenCalledTimes(1);
 
@@ -410,6 +410,31 @@ describe("ServiceRecordEntryService insertion marker", () => {
         next.transactionClient.admin_audit_event.count.mockResolvedValue(1);
         await expect(next.service.upsertSession(context, 14, createDto({ serviceDate: "2026-12-24" }), true, "1"))
             .resolves.toMatchObject({ caseSessionIndex: 14, locked: true, clientSignature: SIGNATURE });
+    });
+
+    it("releases the first moved draft's schedule key before saving the next draft", async () => {
+        const first = { ...shiftedDraft, id: "first-moved-draft", caseSessionIndex: 14, sessionIndex: 15, serviceDate: new Date("2026-12-24") };
+        const second = { ...shiftedDraft, id: "second-moved-draft", caseSessionIndex: 15, sessionIndex: 31, serviceDate: new Date("2026-12-28") };
+        const days = [...submittedRows(true), first, second];
+        const submit = createHarness({ existing: first, days, transactionRecord: record });
+        submit.transactionClient.admin_audit_event.count.mockResolvedValue(1);
+
+        await submit.service.upsertSession(context, 14, createDto({ serviceDate: "2026-12-24" }), true, "1", await versionFor(first));
+        const submitted = await persistedSubmit(submit);
+        expect(submitted).toMatchObject({
+            id: first.id, caseSessionIndex: 14, scheduleId: context.scheduleId, sessionIndex: 14,
+            locked: true, clientSignature: SIGNATURE,
+        });
+
+        const draft = createHarness({ existing: second, days: [...submittedRows(true), submitted], transactionRecord: record });
+        draft.transactionClient.admin_audit_event.count.mockResolvedValue(1);
+        await draft.service.upsertSession(context, 15, createDto({ serviceDate: "2026-12-28" }), false, "1", await versionFor(second));
+
+        expect(await draft.upsert.mock.results[0]?.value).toMatchObject({
+            id: second.id, caseSessionIndex: 15, scheduleId: context.scheduleId, sessionIndex: 15,
+            locked: false, clientSignature: null,
+        });
+        expect(draft.updateMany).not.toHaveBeenCalled();
     });
 
     it("re-reads an archive change before exposing an empty slot, and fails closed during churn", async () => {
@@ -444,7 +469,7 @@ describe("ServiceRecordEntryService insertion marker", () => {
     });
 
     it("accepts a guarded signed edit while preserving signing, submission and row identity", async () => {
-        const existing = submittedRows(true)[7]!;
+        const existing = { ...submittedRows(true)[7]!, scheduleId: 11, sessionIndex: 20, employeeId: 21 };
         const h = createHarness({ existing, transactionRecord: record });
         h.transactionClient.admin_audit_event.count.mockResolvedValue(1);
         const guarded = await versionFor(existing);
@@ -455,6 +480,9 @@ describe("ServiceRecordEntryService insertion marker", () => {
             id: existing.id, notes: "signed edit", locked: true, momApproval: "approved",
             clientSignature: SIGNATURE, submittedAt: existing.submittedAt, clientSignedAt: existing.clientSignedAt,
         });
+        expect(h.upsert).toHaveBeenCalledWith(expect.objectContaining({
+            update: expect.objectContaining({ scheduleId: existing.scheduleId, sessionIndex: existing.sessionIndex, employeeId: existing.employeeId }),
+        }));
         expect(saved.rowVersion).not.toBe(guarded);
         expect(h.editLogCreate).toHaveBeenCalledTimes(1);
         expect(h.updateMany).not.toHaveBeenCalled();
@@ -1391,7 +1419,10 @@ describe("ServiceRecordEntryService.upsertSession", () => {
 
     it("silently preserves an existing signature and signed timestamp", async () => {
         const signedAt = new Date("2026-07-01T01:00:00.000Z");
-        const existing = createDay({ locked: false, clientSignature: SIGNATURE, clientSignedAt: signedAt });
+        const existing = createDay({
+            locked: false, clientSignature: SIGNATURE, clientSignedAt: signedAt,
+            scheduleId: 11, sessionIndex: 20, employeeId: 21, employeeNameSnapshot: "이전 제공자", formVersion: 2,
+        });
         const { service, upsert, updateMany } = createHarness({
             existing,
             updateSignature: async () => ({ count: 0 }),
@@ -1402,6 +1433,10 @@ describe("ServiceRecordEntryService.upsertSession", () => {
         }), true);
 
         const updateData = upsert.mock.calls[0][0].update;
+        expect(updateData).toMatchObject({
+            scheduleId: existing.scheduleId, sessionIndex: existing.sessionIndex, employeeId: existing.employeeId,
+            employeeNameSnapshot: existing.employeeNameSnapshot, formVersion: existing.formVersion,
+        });
         expect(updateData).not.toHaveProperty("clientSignature");
         expect(updateData).not.toHaveProperty("clientSignedAt");
         expect(updateMany).toHaveBeenCalledWith({
