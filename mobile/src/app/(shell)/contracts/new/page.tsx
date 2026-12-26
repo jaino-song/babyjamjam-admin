@@ -341,6 +341,8 @@ export default function ContractCreationPage() {
   const isMountedRef = useRef(false);
   const submissionInFlightRef = useRef(false);
   const submissionFinishedRef = useRef(false);
+  // True once the current submission started writing: creating or updating the client, or sending the contract.
+  const submissionWriteStartedRef = useRef(false);
   const submissionLockRef = useRef<ContractSubmissionAlert | null>(null);
   const iframeOutcomeConfirmedRef = useRef(false);
   const confirmationResolverRef = useRef<((approved: boolean) => void) | null>(null);
@@ -594,41 +596,6 @@ export default function ContractCreationPage() {
     setPricesManuallyEdited,
   ]);
 
-  useEffect(() => {
-    if (hasSelectableVoucherType || !fullPrice || !grant || !actualPrice) return;
-
-    const normalizedFullPrice = normalizeAmount(fullPrice);
-    const normalizedGrant = normalizeAmount(grant);
-    const normalizedActualPrice = normalizeAmount(actualPrice);
-    if (!normalizedFullPrice || !normalizedGrant || !normalizedActualPrice) return;
-
-    const matches = (allVoucherPrices ?? []).filter((priceInfo) =>
-      normalizeAmount(priceInfo.fullPrice) === normalizedFullPrice &&
-      normalizeAmount(priceInfo.grant) === normalizedGrant &&
-      normalizeAmount(priceInfo.actualPrice) === normalizedActualPrice,
-    );
-    const matchedPrice =
-      matches.find((priceInfo) => String(priceInfo.duration) === voucherDuration) ??
-      matches[0];
-    const matchedType = matchedPrice?.type?.trim();
-
-    if (!matchedPrice || !matchedType) return;
-
-    setVoucherType(matchedType);
-    setVoucherDuration(String(matchedPrice.duration));
-    setPricesManuallyEdited(true);
-  }, [
-    actualPrice,
-    allVoucherPrices,
-    fullPrice,
-    grant,
-    setPricesManuallyEdited,
-    setVoucherDuration,
-    setVoucherType,
-    hasSelectableVoucherType,
-    voucherDuration,
-  ]);
-
   // Keep the form year in sync with the date-based lookup or the staff's pick.
   useEffect(() => {
     if (voucherYear !== resolvedVoucherYear) {
@@ -673,8 +640,9 @@ export default function ContractCreationPage() {
       isMountedRef.current = false;
       // Keep the submitted amounts visible while the progress modal is open.
       const awaitingConfirmation = clientDiffResolverRef.current !== null || confirmationResolverRef.current !== null;
-      const clearSubmittedPrices = submissionFinishedRef.current
-        || (submissionInFlightRef.current && !awaitingConfirmation);
+      // Leaving before the first write is leaving without submitting, so typed amounts stay.
+      const clearSubmittedPrices = submissionWriteStartedRef.current
+        && (submissionFinishedRef.current || (submissionInFlightRef.current && !awaitingConfirmation));
       if (clearSubmittedPrices || autoFilledFields.has("fullPrice")) setFullPrice("");
       if (clearSubmittedPrices || autoFilledFields.has("grant")) setGrant("");
       if (clearSubmittedPrices || autoFilledFields.has("actualPrice")) setActualPrice("");
@@ -733,6 +701,48 @@ export default function ContractCreationPage() {
       setEndDateUnsupported(true);
     }
   }, [calendarReady, clientSelectionCount, startDate, voucherDuration, setEndDate]);
+
+  // Declared after the end-date effect, which has to see the current inputs before the kept duration advances.
+  useEffect(() => {
+    if (hasSelectableVoucherType || !fullPrice || !grant || !actualPrice) return;
+
+    const normalizedFullPrice = normalizeAmount(fullPrice);
+    const normalizedGrant = normalizeAmount(grant);
+    const normalizedActualPrice = normalizeAmount(actualPrice);
+    if (!normalizedFullPrice || !normalizedGrant || !normalizedActualPrice) return;
+
+    const matches = (allVoucherPrices ?? []).filter((priceInfo) =>
+      normalizeAmount(priceInfo.fullPrice) === normalizedFullPrice &&
+      normalizeAmount(priceInfo.grant) === normalizedGrant &&
+      normalizeAmount(priceInfo.actualPrice) === normalizedActualPrice,
+    );
+    const matchedPrice =
+      matches.find((priceInfo) => String(priceInfo.duration) === voucherDuration) ??
+      matches[0];
+    const matchedType = matchedPrice?.type?.trim();
+
+    if (!matchedPrice || !matchedType) return;
+
+    // As with the only available duration below, the client's stored end date stays.
+    const kept = keptEndDateInputsRef.current;
+    if (kept?.startDate === startDate && kept.voucherDuration === voucherDuration) {
+      kept.voucherDuration = String(matchedPrice.duration);
+    }
+    setVoucherType(matchedType);
+    setVoucherDuration(String(matchedPrice.duration));
+    setPricesManuallyEdited(true);
+  }, [
+    actualPrice,
+    allVoucherPrices,
+    fullPrice,
+    grant,
+    setPricesManuallyEdited,
+    setVoucherDuration,
+    setVoucherType,
+    hasSelectableVoucherType,
+    startDate,
+    voucherDuration,
+  ]);
 
   useEffect(() => {
     if (!voucherType || voucherDuration || !voucherPriceInfos || voucherPriceInfos.length !== 1) return;
@@ -839,9 +849,9 @@ export default function ContractCreationPage() {
       setDueDate(normalizeIsoDate(client.dueDate));
       // 이전 고객의 유형은 버리고 새 고객의 저장된 유형만 골라요. 템플릿이 아직 없으면 위 effect가 나중에 채워요.
       setArea(resolveStoredAreaId(client.areaId, areaTemplates));
-      if (client.type) setVoucherType(client.type);
+      setVoucherType(client.type || "");
       const clientDuration = client.duration ? client.duration.toString() : "";
-      if (clientDuration) setVoucherDuration(clientDuration);
+      setVoucherDuration(clientDuration);
       setFullPrice(client.fullPrice ?? "");
       setGrant(client.grant ?? "");
       setActualPrice(client.actualPrice ?? "");
@@ -854,7 +864,7 @@ export default function ContractCreationPage() {
         // Show the stored end date as-is; only a start/duration edit recalculates it.
         keptEndDateInputsRef.current = {
           startDate: clientStartDate,
-          voucherDuration: clientDuration || voucherDuration,
+          voucherDuration: clientDuration,
         };
         endDateCalcSkippedRef.current = false;
       } else {
@@ -1302,6 +1312,7 @@ export default function ContractCreationPage() {
       return;
     }
     submissionInFlightRef.current = true;
+    submissionWriteStartedRef.current = false;
     setIsSubmitting(true);
     setSubmissionAlert(null);
     setProgressErrorHint(null);
@@ -1309,6 +1320,7 @@ export default function ContractCreationPage() {
     let keepSubmittingUntilIframeCloses = false;
     try {
       const fresh = await refreshForSave();
+      if (!isMountedRef.current) return;
       setCalendarSaveFailed(!fresh.ok);
       if (!fresh.ok) return;
       const kept = keptEndDateInputsRef.current;
@@ -1398,7 +1410,7 @@ export default function ContractCreationPage() {
             rows: diffRows,
             showPeriodLockedNote: omitPeriodFields && diffRows.some((row) => CLIENT_PERIOD_DIFF_KEYS.has(row.key)),
           });
-          if (decision === "cancel") return;
+          if (decision === "cancel" || !isMountedRef.current) return;
         }
         if (decision === "contract-only") {
           contractOnlyChoiceRef.current = { clientId: baselineClientId, formKey };
@@ -1419,6 +1431,7 @@ export default function ContractCreationPage() {
           source: "contract_auto_registration" as const,
         };
         let newClient: unknown;
+        submissionWriteStartedRef.current = true;
         try {
           newClient = await createClientMutation.mutateAsync(autoRegistrationPayload);
         } catch (error) {
@@ -1460,6 +1473,7 @@ export default function ContractCreationPage() {
           ? persistedClientSnapshotRef.current !== clientPersistenceSnapshot
           : clientId !== null || storedClientByIdentity || storedClientByPhone;
       if (shouldUpdatePersistedClient) {
+        submissionWriteStartedRef.current = true;
         try {
           await updateClientMutation.mutateAsync({
             id: finalClientId,
@@ -1542,6 +1556,8 @@ export default function ContractCreationPage() {
         progressSource = await openAuthenticatedEventSource(
           `/api/eformsign-docs/dispatch-headless/progress?progressId=${encodeURIComponent(progressId)}`,
         );
+        // Nothing written yet and the page is gone: stop here. The finally block closes the stream.
+        if (!isMountedRef.current && !submissionWriteStartedRef.current) return;
         progressSourceRef.current = progressSource;
         progressSource.addEventListener("progress", (event) => {
           let data: HeadlessProgressEvent;
@@ -1571,6 +1587,7 @@ export default function ContractCreationPage() {
           );
         });
 
+        submissionWriteStartedRef.current = true;
         const headless: unknown = await eformsignApi.dispatchHeadless(
           contractData,
           finalClientId,
