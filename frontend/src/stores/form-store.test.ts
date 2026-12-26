@@ -129,3 +129,83 @@ describe("form store registered client id", () => {
     expect(store().registeredClientId).toBeNull();
   });
 });
+
+describe("form store kept end date inputs", () => {
+  beforeEach(() => {
+    useFormStore.getState().resetAll();
+    useFormStore.getState().setStartDate("2026-09-07");
+    useFormStore.getState().setVoucherDuration("15");
+  });
+
+  const kept = () => useFormStore.getState().keptEndDateInputs;
+  const INPUTS = { startDate: "2026-09-07", voucherDuration: "15" };
+
+  it("is empty at first and is set only by its own write, to the present start date and duration", () => {
+    expect(kept()).toBeNull();
+
+    useFormStore.getState().markEndDateKept();
+
+    expect(kept()).toEqual(INPUTS);
+  });
+
+  it.each([
+    ["a plain end date write", () => useFormStore.getState().setEndDate("2026-09-29")],
+    ["its clearing action", () => useFormStore.getState().clearKeptEndDateInputs()],
+    ["discardDraft", () => useFormStore.getState().discardDraft()],
+    ["resetAll", () => useFormStore.getState().resetAll()],
+    ["resetClientFields", () => useFormStore.getState().resetClientFields()],
+  ])("is empty after %s", (_name, write) => {
+    useFormStore.getState().markEndDateKept();
+
+    write();
+
+    expect(kept()).toBeNull();
+  });
+
+  it("stays through a new draft and through writes of other fields", () => {
+    useFormStore.getState().markEndDateKept();
+
+    useFormStore.getState().startNewDraft();
+    useFormStore.getState().setName("박하늘");
+    useFormStore.getState().setStartDate("2026-09-08");
+    useFormStore.getState().setVoucherDuration("16");
+
+    expect(kept()).toEqual(INPUTS);
+  });
+
+  it("stays when the same client id is written again", () => {
+    useFormStore.getState().setClientId(501);
+    useFormStore.getState().markEndDateKept();
+
+    useFormStore.getState().setClientId(501);
+
+    expect(kept()).toEqual(INPUTS);
+  });
+
+  it("stays when a first client id is written over none", () => {
+    useFormStore.getState().markEndDateKept();
+
+    useFormStore.getState().setClientId(501);
+
+    expect(kept()).toEqual(INPUTS);
+  });
+
+  it.each([null, 502])("stays when the registered client's id changes to %s", (next) => {
+    useFormStore.getState().setClientId(999);
+    useFormStore.getState().setRegisteredClientId(999);
+    useFormStore.getState().markEndDateKept();
+
+    useFormStore.getState().setClientId(next);
+
+    expect(kept()).toEqual(INPUTS);
+  });
+
+  it.each([null, 502])("is empty after a selected client's id changes to %s", (next) => {
+    useFormStore.getState().setClientId(501);
+    useFormStore.getState().markEndDateKept();
+
+    useFormStore.getState().setClientId(next);
+
+    expect(kept()).toBeNull();
+  });
+});

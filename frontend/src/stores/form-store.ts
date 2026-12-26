@@ -26,6 +26,8 @@ interface FormStore {
     // Contract details
     startDate: string;
     endDate: string;
+    // 지금 종료일을 계산하지 않고 그대로 두기로 한 시작일·기간. 계약서 폼이 다시 열려도 이 값이면 종료일을 지켜요.
+    keptEndDateInputs: { startDate: string; voucherDuration: string } | null;
     fullPrice: string;
     grant: string;
     actualPrice: string;
@@ -67,7 +69,10 @@ interface FormStore {
     resetEmployee2Fields: () => void;
     // Contract details setters
     setStartDate: (startDate: string) => void;
+    // 종료일을 쓰면 keptEndDateInputs는 지워져요. 지켜야 하는 종료일이면 이어서 markEndDateKept를 불러요.
     setEndDate: (endDate: string) => void;
+    markEndDateKept: () => void;
+    clearKeptEndDateInputs: () => void;
     setFullPrice: (fullPrice: string) => void;
     setGrant: (grant: string) => void;
     setActualPrice: (actualPrice: string) => void;
@@ -108,6 +113,7 @@ const INITIAL_STATE = {
     employee2Phone: "",
     startDate: "",
     endDate: "",
+    keptEndDateInputs: null,
     fullPrice: "",
     grant: "",
     actualPrice: "",
@@ -124,10 +130,17 @@ export const useFormStore = create<FormStore>((set) => {
         draftToken: 0,
         discardedDraftTokens: [],
         // Client selection setters
-        setClientId: (clientId: number | null) => set((state) => ({
-            clientId,
-            registeredClientId: clientId === state.clientId ? state.registeredClientId : null,
-        })),
+        setClientId: (clientId: number | null) => set((state) => {
+            // 지키는 종료일은 다른 고객에게 넘기지 않아요. 고객이 없던 초안에 붙이거나, 방금 등록한 고객을 떼거나 바꿀 때는 남겨요.
+            const keepsEndDate = clientId === state.clientId
+                || state.clientId === null
+                || (state.registeredClientId !== null && state.clientId === state.registeredClientId);
+            return {
+                clientId,
+                registeredClientId: clientId === state.clientId ? state.registeredClientId : null,
+                keptEndDateInputs: keepsEndDate ? state.keptEndDateInputs : null,
+            };
+        }),
         setRegisteredClientId: (registeredClientId: number | null) => set({ registeredClientId }),
         setIsManualEntry: (isManualEntry: boolean) => set({ isManualEntry }),
         setName: (name: string) => set({ name }),
@@ -137,6 +150,7 @@ export const useFormStore = create<FormStore>((set) => {
         setBirthDate: (birthDate: string) => set({ birthDate }),
         setAddress: (address: string) => set({ address }),
         resetClientFields: () => set({
+            keptEndDateInputs: null,
             clientId: null,
             isManualEntry: false,
             name: "",
@@ -184,7 +198,11 @@ export const useFormStore = create<FormStore>((set) => {
         }),
         // Contract details setters
         setStartDate: (startDate: string) => set({ startDate }),
-        setEndDate: (endDate: string) => set({ endDate }),
+        setEndDate: (endDate: string) => set({ endDate, keptEndDateInputs: null }),
+        markEndDateKept: () => set((state) => ({
+            keptEndDateInputs: { startDate: state.startDate, voucherDuration: state.voucherDuration },
+        })),
+        clearKeptEndDateInputs: () => set({ keptEndDateInputs: null }),
         setFullPrice: (fullPrice: string) => set({ fullPrice }),
         setGrant: (grant: string) => set({ grant }),
         setActualPrice: (actualPrice: string) => set({ actualPrice }),
