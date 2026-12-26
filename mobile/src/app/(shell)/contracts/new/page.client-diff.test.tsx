@@ -41,6 +41,7 @@ const mockVoucherYears = [2026];
 const mockUseVoucherYears = jest.fn();
 const mockUseVoucherPriceInfos = jest.fn();
 const mockNoVoucherPrices: unknown[] = [];
+let mockAllVoucherPrices: unknown[] = mockNoVoucherPrices;
 
 const STORED_START = "2026-09-10";
 const STORED_END = calcEndDateBusinessDays(STORED_START, 5) ?? "";
@@ -85,7 +86,7 @@ jest.mock("@/hooks", () => ({
   useVoucherYears: () => mockUseVoucherYears(),
   useVoucherPriceInfos: (type: string, year: number) => mockUseVoucherPriceInfos(type, year),
   useAreaTemplates: () => ({ data: mockAreaTemplates }),
-  useAllVoucherPrices: () => ({ data: mockNoVoucherPrices }),
+  useAllVoucherPrices: () => ({ data: mockAllVoucherPrices }),
 }));
 
 jest.mock("@/hooks/useClients", () => ({
@@ -300,6 +301,7 @@ beforeAll(async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockUseRealContractComponents = false;
+  mockAllVoucherPrices = mockNoVoucherPrices;
   mockUseVoucherYears.mockReset().mockReturnValue({ data: mockVoucherYears });
   mockUseVoucherPriceInfos.mockReset().mockReturnValue({ data: mockPriceInfos });
   installEventSourceStub();
@@ -2822,5 +2824,91 @@ describe("mobile contract form - type and duration come from the selected client
       clientId: 8, voucherType: "A통합1형", voucherDuration: "10",
       fullPrice: "1000000", grant: "100000", actualPrice: "100000",
     });
+  });
+});
+
+describe("mobile contract form - a type looked up from the client's own amounts keeps its stored end date", () => {
+  const STORED_PERIOD_START = "2026-10-12";
+  // Deliberately not what ten business days from the start date calculate to.
+  const STORED_PERIOD_END = "2026-10-30";
+  const tableRow = { type: "A통합1형", duration: 10, fullPrice: "200000", grant: "100000", actualPrice: "100000" };
+  const tableRows = [{ ...tableRow, duration: 5, fullPrice: "100000", grant: "50000", actualPrice: "50000" }, tableRow];
+  // Stable references: a fresh array per render would loop the price auto-fill effect.
+  const rowsByType = new Map(["A가1형", "A통합1형"].map((type) => [type, tableRows.map((row) => ({ ...row, type }))]));
+  const lookedUp = { voucherType: "A통합1형", voucherDuration: "10", endDate: STORED_PERIOD_END };
+  const untypedClient = () => makeClient({
+    id: 8, name: "이산모", phone: "01077778888", type: null, duration: null,
+    fullPrice: tableRow.fullPrice, grant: tableRow.grant, actualPrice: tableRow.actualPrice,
+    startDate: STORED_PERIOD_START, endDate: STORED_PERIOD_END,
+  });
+  const endDateInput = () => input("period-card_end-date-input");
+
+  beforeEach(() => {
+    mockAllVoucherPrices = tableRows;
+    mockUseVoucherPriceInfos.mockImplementation((type: string) => (
+      type ? { data: rowsByType.get(type) } : { isPending: true }
+    ));
+  });
+
+  async function selectUntypedClient(form: "after a client with a type" | "on an empty form") {
+    const { default: ContractCreationPage } = await import("./page");
+    const view = render(<ContractCreationPage />);
+    if (form === "after a client with a type") {
+      selectStoredClient();
+      expect(useFormStore.getState()).toMatchObject({ voucherType: "A가1형", voucherDuration: "5" });
+    }
+    mockClients = [untypedClient()];
+    selectStoredClient();
+    return { rerender: () => view.rerender(<ContractCreationPage />) };
+  }
+
+  it.each(["after a client with a type", "on an empty form"] as const)(
+    "takes type and duration from the amounts and keeps the stored end date %s",
+    async (form) => {
+      expect(calcEndDateBusinessDays(STORED_PERIOD_START, 10)).not.toBe(STORED_PERIOD_END);
+
+      await selectUntypedClient(form);
+
+      expect(useFormStore.getState()).toMatchObject({ clientId: 8, ...lookedUp });
+      next();
+      next();
+      next();
+      expect(endDateInput()).toHaveValue(STORED_PERIOD_END);
+    },
+  );
+
+  it("keeps the stored end date when the price table arrives after the client is picked", async () => {
+    mockAllVoucherPrices = mockNoVoucherPrices;
+    const { rerender } = await selectUntypedClient("on an empty form");
+    expect(useFormStore.getState()).toMatchObject({ voucherType: "", voucherDuration: "", endDate: STORED_PERIOD_END });
+
+    mockAllVoucherPrices = tableRows;
+    rerender();
+
+    expect(useFormStore.getState()).toMatchObject(lookedUp);
+  });
+
+  it.each([
+    ["after a client with a type", "start date"],
+    ["after a client with a type", "duration"],
+    ["on an empty form", "start date"],
+    ["on an empty form", "duration"],
+  ] as const)("recalculates on a later staff edit %s (%s edit)", async (form, edit) => {
+    await selectUntypedClient(form);
+    next();
+    next();
+    if (edit === "duration") {
+      fireEvent.change(input("selection-card_duration-select"), { target: { value: "5" } });
+    }
+    next();
+    if (edit === "start date") {
+      expect(endDateInput()).toHaveValue(STORED_PERIOD_END);
+      fireEvent.change(input("period-card_start-date-input"), { target: { value: "2026-10-14" } });
+    }
+
+    const expected = edit === "duration"
+      ? calcEndDateBusinessDays(STORED_PERIOD_START, 5)
+      : calcEndDateBusinessDays("2026-10-14", 10);
+    expect(endDateInput()).toHaveValue(expected);
   });
 });

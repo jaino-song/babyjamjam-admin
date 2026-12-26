@@ -596,41 +596,6 @@ export default function ContractCreationPage() {
     setPricesManuallyEdited,
   ]);
 
-  useEffect(() => {
-    if (hasSelectableVoucherType || !fullPrice || !grant || !actualPrice) return;
-
-    const normalizedFullPrice = normalizeAmount(fullPrice);
-    const normalizedGrant = normalizeAmount(grant);
-    const normalizedActualPrice = normalizeAmount(actualPrice);
-    if (!normalizedFullPrice || !normalizedGrant || !normalizedActualPrice) return;
-
-    const matches = (allVoucherPrices ?? []).filter((priceInfo) =>
-      normalizeAmount(priceInfo.fullPrice) === normalizedFullPrice &&
-      normalizeAmount(priceInfo.grant) === normalizedGrant &&
-      normalizeAmount(priceInfo.actualPrice) === normalizedActualPrice,
-    );
-    const matchedPrice =
-      matches.find((priceInfo) => String(priceInfo.duration) === voucherDuration) ??
-      matches[0];
-    const matchedType = matchedPrice?.type?.trim();
-
-    if (!matchedPrice || !matchedType) return;
-
-    setVoucherType(matchedType);
-    setVoucherDuration(String(matchedPrice.duration));
-    setPricesManuallyEdited(true);
-  }, [
-    actualPrice,
-    allVoucherPrices,
-    fullPrice,
-    grant,
-    setPricesManuallyEdited,
-    setVoucherDuration,
-    setVoucherType,
-    hasSelectableVoucherType,
-    voucherDuration,
-  ]);
-
   // Keep the form year in sync with the date-based lookup or the staff's pick.
   useEffect(() => {
     if (voucherYear !== resolvedVoucherYear) {
@@ -736,6 +701,48 @@ export default function ContractCreationPage() {
       setEndDateUnsupported(true);
     }
   }, [calendarReady, clientSelectionCount, startDate, voucherDuration, setEndDate]);
+
+  // Declared after the end-date effect, which has to see the current inputs before the kept duration advances.
+  useEffect(() => {
+    if (hasSelectableVoucherType || !fullPrice || !grant || !actualPrice) return;
+
+    const normalizedFullPrice = normalizeAmount(fullPrice);
+    const normalizedGrant = normalizeAmount(grant);
+    const normalizedActualPrice = normalizeAmount(actualPrice);
+    if (!normalizedFullPrice || !normalizedGrant || !normalizedActualPrice) return;
+
+    const matches = (allVoucherPrices ?? []).filter((priceInfo) =>
+      normalizeAmount(priceInfo.fullPrice) === normalizedFullPrice &&
+      normalizeAmount(priceInfo.grant) === normalizedGrant &&
+      normalizeAmount(priceInfo.actualPrice) === normalizedActualPrice,
+    );
+    const matchedPrice =
+      matches.find((priceInfo) => String(priceInfo.duration) === voucherDuration) ??
+      matches[0];
+    const matchedType = matchedPrice?.type?.trim();
+
+    if (!matchedPrice || !matchedType) return;
+
+    // As with the only available duration below, the client's stored end date stays.
+    const kept = keptEndDateInputsRef.current;
+    if (kept?.startDate === startDate && kept.voucherDuration === voucherDuration) {
+      kept.voucherDuration = String(matchedPrice.duration);
+    }
+    setVoucherType(matchedType);
+    setVoucherDuration(String(matchedPrice.duration));
+    setPricesManuallyEdited(true);
+  }, [
+    actualPrice,
+    allVoucherPrices,
+    fullPrice,
+    grant,
+    setPricesManuallyEdited,
+    setVoucherDuration,
+    setVoucherType,
+    hasSelectableVoucherType,
+    startDate,
+    voucherDuration,
+  ]);
 
   useEffect(() => {
     if (!voucherType || voucherDuration || !voucherPriceInfos || voucherPriceInfos.length !== 1) return;
