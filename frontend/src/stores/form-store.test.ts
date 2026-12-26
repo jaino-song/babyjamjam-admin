@@ -46,4 +46,43 @@ describe("form store draft token", () => {
 
     expect(draftToken()).toBe(before);
   });
+
+  const isDiscarded = (token: number) => useFormStore.getState().discardedDraftTokens.includes(token);
+
+  it("reads a token as discarded after a staff discard, which also resets the draft", () => {
+    useFormStore.getState().setName("김하늘");
+    const captured = draftToken();
+    useFormStore.getState().discardDraft();
+
+    expect(draftToken()).not.toBe(captured);
+    expect(useFormStore.getState().name).toBe("");
+    expect(isDiscarded(captured)).toBe(true);
+    expect(isDiscarded(draftToken())).toBe(false);
+  });
+
+  it.each(["resetAll", "startNewDraft"] as const)("reads a token as replaced but not discarded after %s", (action) => {
+    const captured = draftToken();
+    useFormStore.getState()[action]();
+
+    expect(draftToken()).not.toBe(captured);
+    expect(isDiscarded(captured)).toBe(false);
+  });
+
+  it("keeps a token replaced by a reset as not discarded when a later draft is discarded", () => {
+    const captured = draftToken();
+    useFormStore.getState().resetAll();
+    useFormStore.getState().discardDraft();
+
+    expect(isDiscarded(captured)).toBe(false);
+  });
+
+  it("keeps a discarded token as discarded after later resets and new drafts", () => {
+    const captured = draftToken();
+    useFormStore.getState().discardDraft();
+    useFormStore.getState().resetAll();
+    useFormStore.getState().startNewDraft();
+    useFormStore.getState().discardDraft();
+
+    expect(isDiscarded(captured)).toBe(true);
+  });
 });

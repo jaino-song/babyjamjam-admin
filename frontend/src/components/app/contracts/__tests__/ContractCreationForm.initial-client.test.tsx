@@ -701,6 +701,42 @@ describe("ContractCreationForm — initialClient mode", () => {
     expect(onSubmissionStateChange.mock.calls[0]).toEqual([true]);
   });
 
+  it("says that nothing was sent when another initialClient replaces the draft during the calendar check", async () => {
+    let answer!: () => void;
+    const calendar = useBusinessDayCalendar();
+    const pendingCheck = {
+      ...calendar,
+      refreshForSave: () => new Promise<Awaited<ReturnType<typeof calendar.refreshForSave>>>((resolve) => {
+        answer = () => resolve({ ok: true, calendar: calendar.calendar, changed: false });
+      }),
+    };
+    jest.mocked(useBusinessDayCalendar).mockImplementation(() => pendingCheck);
+    try {
+      const queryClient = new QueryClient();
+      const form = (initialClient: Client) => (
+        <QueryClientProvider client={queryClient}>
+          <ContractCreationForm initialClient={initialClient} activeStep={3} />
+        </QueryClientProvider>
+      );
+      const view = render(form(clientA));
+      act(() => useFormStore.setState({ employeeId: 7, employeeName: "최가나", employeePhone: "01000005787" }));
+      fireEvent.change(document.getElementById("contract-creation-payment-date")!, { target: { value: "2026-08-05" } });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("contract-creation-submit"));
+      });
+
+      view.rerender(form(clientB));
+      await act(async () => answer());
+
+      expect(mockEnqueueDocumentCreation).not.toHaveBeenCalled();
+      expect(mockToast.mock.calls).toEqual([
+        [{ variant: "destructive", description: "계약서 생성 중 오류가 발생했어요." }],
+      ]);
+    } finally {
+      jest.mocked(useBusinessDayCalendar).mockImplementation(() => calendar);
+    }
+  });
+
   it("signals onSubmissionStateChange(false) even when enqueue rejects", async () => {
     seedValidContract();
     mockEnqueueDocumentCreation.mockRejectedValue(new Error("Network Error"));

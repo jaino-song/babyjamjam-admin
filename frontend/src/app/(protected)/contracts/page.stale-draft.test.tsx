@@ -12,6 +12,7 @@ import type { Client } from "@/lib/client/types";
 import { createKrBusinessDayCalendar } from "@/lib/date/business-days";
 import { eformsignApi } from "@/services/api";
 import { useFormStore } from "@/stores/form-store";
+import { syncMessageDraftScope } from "@/stores/message-draft-scope";
 
 import ContractsPage from "./page";
 
@@ -199,6 +200,8 @@ const FORM_ERROR_SELECTOR = '[data-component="desktop_messages_sections_contract
 const GENERIC_FAILURE = "계약서 생성 중 오류가 발생했어요.";
 const UNCERTAIN_FAILURE = "전송 여부를 확인하지 못했어요. 처리중 목록에서 이 고객의 작업을 확인해 주세요.";
 const STARTED = "전자문서 생성을 시작했어요";
+// A submission dropped for any reason but a staff discard says so, once.
+const DROPPED_TOASTS = [[{ variant: "destructive", description: GENERIC_FAILURE }]];
 
 function deferred<T = unknown>() {
   let resolve!: (value: T) => void;
@@ -456,7 +459,7 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
   describe.each([
     { kind: "a registered client", open: () => openDraftFor(CLIENT_A) },
     { kind: "a new client", open: openNewClientDraft },
-  ])("while the calendar check for $kind is pending", ({ open }) => {
+  ])("while the calendar check for $kind is pending", ({ kind, open }) => {
     async function submitPendingCalendarCheck() {
       const check = deferred();
       mockRefreshForSave.mockImplementationOnce(() => check.promise);
@@ -482,6 +485,7 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
 
       expectNothingSent();
       expectDraftUntouched(snapshot, 0);
+      expect(mockToast).not.toHaveBeenCalled();
     });
 
     it("sends nothing once staff go back to the first step and cancel", async () => {
@@ -503,14 +507,66 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
 
       expectNothingSent();
       expectDraftUntouched(snapshot, 1);
+      expect(mockToast).not.toHaveBeenCalled();
     });
+
+    // Acceptance 2: another screen resets the shared store after the form is gone.
+    it("says once that nothing was sent when the messages screen resets the draft after the form is left", async () => {
+      const page = renderPage();
+      open();
+      const check = await submitPendingCalendarCheck();
+
+      page.unmount();
+      // A branch the scope has not seen, so it resets.
+      act(() => syncMessageDraftScope(`branch-dropped-submission for ${kind}`));
+      expect(draft().name).toBe("");
+      const snapshot = draft();
+      await settle(() => check.resolve(calendarFresh));
+
+      expectNothingSent();
+      expect(draft()).toEqual(snapshot);
+      expect(mockToast.mock.calls).toEqual(DROPPED_TOASTS);
+    });
+
+    // Acceptance 3: a reset from outside while the form stays on screen.
+    it("says once that nothing was sent when the draft is reset from outside under the form", async () => {
+      renderPage();
+      open();
+      const check = await submitPendingCalendarCheck();
+
+      act(() => draft().resetAll());
+      const snapshot = draft();
+      await settle(() => check.resolve(calendarFresh));
+
+      expectNothingSent();
+      expectDraftUntouched(snapshot, 3);
+      expect(mockToast.mock.calls).toEqual(DROPPED_TOASTS);
+    });
+  });
+
+  it("sends the contract once, as usual, when staff reselect the same client during the calendar check", async () => {
+    renderPage();
+    openDraftFor(CLIENT_A);
+    const check = deferred();
+    mockRefreshForSave.mockImplementationOnce(() => check.promise);
+    await pressSubmit();
+
+    openDraftFor(CLIENT_A);
+    expect(currentStep()).toBe(0);
+    await settle(() => check.resolve(calendarFresh));
+
+    await waitFor(() => expect(form()).not.toBeInTheDocument());
+    expect(mockEnqueue).toHaveBeenCalledTimes(1);
+    expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ clientId: CLIENT_A.id }));
+    expect(draft().voucherType).toBe("");
+    expect(mockToast.mock.calls).toEqual([[{ description: STARTED }]]);
   });
 
   it.each([
     { answer: "a clean answer", result: calendarFresh },
     { answer: "a changed calendar", result: { ...calendarFresh, changed: true } },
     { answer: "a failed check", result: { ok: false, calendar: mockCalendar, changed: false } },
-  ])("drops the submission silently when $answer arrives for a replaced draft in the same form", async ({ result }) => {
+  ])("drops the submission with one failure toast when $answer arrives for a replaced draft in the same form", async ({ result }) => {
     renderPage();
     openDraftFor(CLIENT_A);
     const check = deferred();
@@ -523,6 +579,7 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
 
     expect(mockEnqueue).not.toHaveBeenCalled();
     expectDraftUntouched(snapshot, 2);
+    expect(mockToast.mock.calls).toEqual(DROPPED_TOASTS);
     await goToStep(3);
     expect(document.querySelector(FORM_ERROR_SELECTOR)).not.toBeInTheDocument();
     expect(screen.queryByText(/공휴일/)).not.toBeInTheDocument();
@@ -647,7 +704,10 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
 
   // The questions are modal, so only a whole-draft reset (branch or session change) can replace
   // the draft underneath one.
-  it("sends nothing when the client-difference question is answered after the draft was reset", async () => {
+  it.each([
+    { answer: "approved", button: "고객 정보도 수정", toasts: DROPPED_TOASTS },
+    { answer: "cancelled", button: "Close", toasts: [] },
+  ])("sends nothing when the client-difference question is $answer after the draft was reset", async ({ button, toasts }) => {
     renderPage();
     openDraftFor(CLIENT_A);
     act(() => draft().setPhone("010-9999-8888"));
@@ -657,15 +717,19 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
     act(() => draft().resetAll());
     const snapshot = draft();
     await act(async () => {
-      fireEvent.click(within(dialog).getByRole("button", { name: "고객 정보도 수정" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: button }));
     });
 
     expect(mockUpdateClient).not.toHaveBeenCalled();
     expect(mockEnqueue).not.toHaveBeenCalled();
     expect(draft()).toEqual(snapshot);
+    expect(mockToast.mock.calls).toEqual(toasts);
   });
 
-  it("does not reuse the client when the duplicate-phone question is answered after the draft was reset", async () => {
+  it.each([
+    { answer: "approved", button: "확인", toasts: DROPPED_TOASTS },
+    { answer: "declined", button: "취소", toasts: [] },
+  ])("does not reuse the client when the duplicate-phone question is $answer after the draft was reset", async ({ button, toasts }) => {
     renderPage();
     openNewClientDraft();
     mockCreateClient.mockRejectedValueOnce(httpError(409, { code: "CLIENT_PHONE_ALREADY_REGISTERED" }));
@@ -675,12 +739,13 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
     act(() => draft().resetAll());
     const snapshot = draft();
     await act(async () => {
-      fireEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: button }));
     });
 
     expect(mockCreateClient).toHaveBeenCalledTimes(1);
     expect(mockEnqueue).not.toHaveBeenCalled();
     expect(draft()).toEqual(snapshot);
+    expect(mockToast.mock.calls).toEqual(toasts);
   });
 
   it("protects the newer draft from a retried request too", async () => {

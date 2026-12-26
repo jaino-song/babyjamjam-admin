@@ -121,6 +121,7 @@ const VOUCHER_TYPE_REQUIRED_MESSAGE = "바우처 유형을 선택해 주세요";
 const VOUCHER_DURATION_REQUIRED_MESSAGE = "기간을 선택해 주세요";
 const PRICE_REQUIRED_MESSAGE = "금액을 입력해 주세요";
 const PRICE_LOAD_FAILED_MESSAGE_KEY = "price-info-msg.load-failed";
+const CREATION_FAILED_MESSAGE = "계약서 생성 중 오류가 발생했어요.";
 
 function getAreaTemplateDisplayLabel(areaId: string, templateName?: string | null): string {
   const mappedLabel = AREA_TEMPLATE_DISPLAY_LABELS[areaId];
@@ -520,6 +521,11 @@ function isDraftReplaced(draftToken: number): boolean {
   return useFormStore.getState().draftToken !== draftToken;
 }
 
+// 그 초안을 직원이 직접 버렸는지. 화면 초기화처럼 다른 이유로 바뀐 초안과 구분해요.
+function isDraftDiscarded(draftToken: number): boolean {
+  return useFormStore.getState().discardedDraftTokens.includes(draftToken);
+}
+
 // 영업일 달력에 미리 받아 둘 연도예요. 시작일·종료일이 속한 해와, 시작일 다음 해(종료일이 해를 넘길 수 있어요)를 포함해요.
 function getContractCalendarYears(startDate: string, endDate: string): number[] {
   const years = new Set<number>();
@@ -687,6 +693,7 @@ export const ContractCreationForm = ({
     setVoucherYear,
     setArea,
     startNewDraft,
+    discardDraft,
     resetAll,
   } = useFormStore();
   const { data: clients, isLoading: isClientsLoading } = useAllClients();
@@ -985,7 +992,7 @@ export const ContractCreationForm = ({
   };
 
   const handleCancel = () => {
-    resetAll();
+    discardDraft();
     setDueDateInput("");
     resetCreationSession();
     setActiveStep(0);
@@ -995,7 +1002,7 @@ export const ContractCreationForm = ({
   };
 
   const handleStartNewContractCreation = () => {
-    resetAll();
+    discardDraft();
     setDueDateInput("");
     resetCreationSession();
     setActiveStep(0);
@@ -1205,6 +1212,12 @@ export const ContractCreationForm = ({
     setAttemptedSteps((previous) => (previous.includes(step) ? previous : [...previous, step]));
   };
 
+  // 저장하기 전에 초안이 바뀌어 그만두는 제출이에요. 직원이 직접 버린 게 아니면 실패를 알려요.
+  const reportDroppedSubmission = (draftToken: number) => {
+    if (isDraftDiscarded(draftToken)) return;
+    toast({ variant: "destructive", description: CREATION_FAILED_MESSAGE });
+  };
+
   const handleContractCreation = async (draftToken: number) => {
     if (isSubmittingRef.current) return;
     const dateProblem = getFirstProblemTarget(CONTRACT_INFO_STEP_INDEX);
@@ -1286,7 +1299,10 @@ export const ContractCreationForm = ({
               showPeriodLockedNote: omitPeriodFields && diffRows.some((row) => CLIENT_PERIOD_DIFF_KEYS.has(row.key)),
             });
             // 아직 아무것도 저장하지 않았어요. 초안이 바뀌었으면 여기서 그만둬요.
-            if (isDraftReplaced(draftToken)) return;
+            if (isDraftReplaced(draftToken)) {
+              if (decision !== "cancel") reportDroppedSubmission(draftToken);
+              return;
+            }
             if (decision === "cancel") {
               setActiveStep(CONTRACT_INFO_STEP_INDEX);
               return;
@@ -1342,7 +1358,11 @@ export const ContractCreationForm = ({
               throw new AuthoredSubmissionError("고객 자동 등록에 실패했어요.");
             }
             const shouldReuse = await requestConfirmation("이미 같은 전화번호의 고객이 있습니다. 기존 고객으로 계약을 진행할까요?");
-            if (!shouldReuse || isDraftReplaced(draftToken)) return;
+            if (!shouldReuse) return;
+            if (isDraftReplaced(draftToken)) {
+              reportDroppedSubmission(draftToken);
+              return;
+            }
             reusedExistingClient = true;
             newClient = await createClientMutation.mutateAsync({ ...autoRegistrationPayload, reuseExistingClient: true });
           }
@@ -1480,7 +1500,7 @@ export const ContractCreationForm = ({
         const normalized = normalizeApiError(error, { locale: "ko-KR", operation: "mutation" });
         const creationFailureCopy = error instanceof AuthoredSubmissionError
           ? error.message
-          : normalized.verified ? normalized.message : "계약서 생성 중 오류가 발생했어요.";
+          : normalized.verified ? normalized.message : CREATION_FAILED_MESSAGE;
         const remainingClientCopy = `${creationFailureCopy} 방금 자동 등록된 고객이 남아 있어요.`;
         console.error("Error creating contract:", summarizeErrorForLog(error));
         // 초안이 바뀐 뒤의 실패는 지금 폼에 표시하지 않고 토스트로만 알려요.
@@ -1818,7 +1838,10 @@ export const ContractCreationForm = ({
     try {
       const fresh = await refreshForSave();
       // 달력을 확인하는 동안 초안이 바뀌었으면 아무것도 저장하거나 보내지 않아요.
-      if (isDraftReplaced(draftToken)) return;
+      if (isDraftReplaced(draftToken)) {
+        reportDroppedSubmission(draftToken);
+        return;
+      }
       setCalendarRefreshFailed(!fresh.ok);
       if (!fresh.ok) return;
       let recalculated = false;
