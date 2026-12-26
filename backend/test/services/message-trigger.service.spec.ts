@@ -80,7 +80,7 @@ import { createAgentAutomationTaskCommitReference } from "application/agent/agen
 import { SbMessageLogRepository } from "infrastructure/database/repositories/sb.message-log.repository";
 import { SbMessageTriggerJobRepository } from "infrastructure/database/repositories/sb.message-trigger-job.repository";
 import { SmsAutomationSafeguardService } from "application/services/sms-automation-safeguard.service";
-import { RECEIPT_RECOVERY_PREFIX, RECEIPT_RECOVERY_REASONS, receiptRuleSlot, type ReceiptObservation, type ReceiptRecoveryReason } from "domain/constants/receipt-job-recovery";
+import { RECEIPT_RECOVERY_PREFIX, RECEIPT_RECOVERY_REASONS, RECEIPT_RECOVERY_REFUSED, receiptRuleSlot, type ReceiptObservation, type ReceiptRecoveryReason } from "domain/constants/receipt-job-recovery";
 
 // Manual receipt enqueue stubs issuance and does not render a PDF.
 jest.mock("@napi-rs/canvas", () => ({ createCanvas: jest.fn() }));
@@ -552,18 +552,24 @@ describe("MessageTriggerService", () => {
         const claimedJobRead = jest.fn().mockResolvedValue(null);
         type DispatchTransaction = {
             $queryRaw: jest.Mock;
-            message_trigger_job: { findUnique: jest.Mock };
+            message_trigger_job: { findUnique: jest.Mock; updateMany: jest.Mock };
             employee_schedule: { findFirst: jest.Mock };
+            // The send-time end-notice hold reads the client and its record cases inside the claim transaction.
+            client: { findFirst: jest.Mock };
+            service_record_case: { findMany: jest.Mock };
         };
         const transaction: DispatchTransaction = {
             $queryRaw: jest.fn().mockResolvedValue([{ payload: { templateVariables: { [SMS_DELIVERY_SNAPSHOT_VARIABLE]: "synthetic-trigger-prepared" } }, status: "processing", claim_token: "claim-a" }]),
             message_trigger_job: {
                 findUnique: jest.fn().mockImplementation(async ({ where }: { where: { id: string } }) =>
                     claimedJobRead(where.id)),
+                updateMany: jest.fn().mockResolvedValue({ count: 1 }),
             },
             employee_schedule: {
                 findFirst: employeeScheduleFindFirst,
             },
+            client: { findFirst: jest.fn().mockResolvedValue(null) },
+            service_record_case: { findMany: jest.fn().mockResolvedValue([]) },
         };
         const messageAutomationActivationService = createAutomationActivationService();
         const storedCatchUpSiblings: MessageTriggerJobEntity[] = [];
@@ -3034,7 +3040,7 @@ describe("MessageTriggerService", () => {
             scheduledFor: now, recoveryEpoch: now,
         };
         const client = { id: 7, name: "QA-영수증 복구", phone: "010-1234-5678", type: null,
-            startDate: now, endDate: now, serviceEndNoticeSentAt: null, serviceStatus: "terminated" };
+            startDate: now, endDate: now, serviceEndNoticeSentAt: null, serviceRecordIncomplete: false, serviceStatus: "terminated" };
         jest.spyOn(dispatcher.service, "readClientAutomationSource").mockResolvedValue(client);
         Object.assign(dispatcher.service, { receiptRetrySettings: { readMemberEpoch: jest.fn().mockResolvedValue(now) } });
         const tx = { $queryRaw: jest.fn().mockResolvedValue([{ id: client.id }]) };
@@ -3072,7 +3078,7 @@ describe("MessageTriggerService", () => {
         Object.assign(dispatcher.prisma, { message_log: { findFirst: jest.fn().mockResolvedValue(null) } });
         jest.spyOn(dispatcher.service, "readClientAutomationSource").mockResolvedValue({
             id: 1, name: "QA-종료 메시지", phone, serviceStatus, type: null,
-            startDate: null, endDate: job.scheduledFor, serviceEndNoticeSentAt: null,
+            startDate: null, endDate: job.scheduledFor, serviceEndNoticeSentAt: null, serviceRecordIncomplete: false,
         });
         dispatcher.ruleRepository.findByIdIncludingGlobal.mockResolvedValue(rule);
         dispatcher.jobRepository.consumeDispatchSlotsAndFindDueJobs.mockResolvedValue([job]);
@@ -4186,7 +4192,7 @@ describe("MessageTriggerService", () => {
                 id: 1, name: "이전 고객 이름", phone: oldPhone as string | null, type: null,
                 startDate: new Date(shape === "catch-up" ? "2026-06-08" : "2026-06-10"),
                 endDate: serviceEnd ? new Date("2026-06-10") : null,
-                serviceEndNoticeSentAt: null, createdAt: new Date("2026-06-01"),
+                serviceEndNoticeSentAt: null, serviceRecordIncomplete: false, createdAt: new Date("2026-06-01"),
             };
             const client = { ...oldClient, name: "현재 고객 이름", phone: newPhone as string | null };
             const rule = shape === "immediate" ? createRule() : createRule({
@@ -4726,7 +4732,7 @@ describe("MessageTriggerService", () => {
             const dispatcher = createDispatchService();
             const client = { id: 1, name: "현재 산모", phone: "010-9999-8888", type: null,
                 startDate: new Date("2026-10-01"), endDate: new Date("2026-10-20"),
-                serviceEndNoticeSentAt: null, createdAt: new Date("2026-06-01") };
+                serviceEndNoticeSentAt: null, serviceRecordIncomplete: false, createdAt: new Date("2026-06-01") };
             const rule = createRule({ id: jobOverrides.ruleId ?? "rule-1" });
             dispatcher.ruleRepository.findByIdIncludingGlobal.mockResolvedValue(rule);
             jest.spyOn(dispatcher.service, "readClientAutomationSource").mockResolvedValue(client);
@@ -7322,6 +7328,8 @@ describe("MessageTriggerService", () => {
             $transaction: async (work: (tx: unknown) => Promise<unknown>) => work(prisma),
             $queryRaw: jest.fn(async (query: Prisma.Sql) => lockCandidateJobStatuses(query, history.values())),
             message_log: { findMany: jest.fn().mockResolvedValue([]) },
+            // The client source reader reads the completion state of the client's record cases.
+            service_record_case: { findMany: jest.fn().mockResolvedValue([]) },
             message_trigger_job: { findUnique: jest.fn(async ({ where }: { where: { dedupeKey: string } }) => {
                 const row = history.get(where.dedupeKey); return row ? structuredClone(row) : null;
             }) },
@@ -7333,7 +7341,7 @@ describe("MessageTriggerService", () => {
                     type: null,
                     startDate: null,
                     endDate: null,
-                    serviceEndNoticeSentAt: null,
+                    serviceEndNoticeSentAt: null, serviceRecordIncomplete: false,
                     createdAt: new Date("2026-06-27T00:00:00.000Z"),
                     ...clientOverrides,
                 }),
@@ -7375,6 +7383,359 @@ describe("MessageTriggerService", () => {
             messageAutomationBranchLockService,
         };
     };
+
+    describe("end notice held for an open service record (rebuild paths)", () => {
+        const endDate = new Date("2026-12-26T00:00:00.000Z");
+        const booked = new Date("2026-12-01T00:00:00.000Z");
+        const open = (clientId: number) => ({ clientId, completedAt: null, status: "IN_PROGRESS" });
+        const complete = (clientId: number) => ({ clientId, completedAt: booked, status: "SUBMITTED" });
+        beforeEach(() => jest.useFakeTimers().setSystemTime(new Date("2026-12-20T00:00:00.000Z")));
+        afterEach(() => jest.useRealTimers());
+        const noticeRule = (overrides: Parameters<typeof createRule>[0] = {}) => createRule({
+            eventType: MessageTriggerEventType.SERVICE_END, offsetType: MessageTriggerOffsetType.SAME_DAY,
+            templateKey: MessageTriggerTemplateKey.SERVICE_END_NOTICE, ...overrides });
+        const clientRow = (id: number, extra: Record<string, unknown> = {}) => ({ id, name: `고객${id}`, phone: `010-0000-000${id}`,
+            type: null, startDate: null, endDate, serviceStatus: "active", serviceEndNoticeSentAt: null, bookingConfirmedAt: booked,
+            createdAt: new Date("2026-12-01T00:00:00.000Z"), ...extra });
+        // 1 open and booked (held), 2 open but not booked, 3 complete, 4 no case, 5 latched with an open case.
+        const rebuildFixture = (rule = noticeRule({ jobsStale: true })) => {
+            const sync = createSyncService();
+            const rows = [clientRow(1), clientRow(2, { bookingConfirmedAt: null }), clientRow(3), clientRow(4), clientRow(5)];
+            Object.assign(sync.prisma.client, { findMany: jest.fn().mockResolvedValue(rows) });
+            sync.prisma.service_record_case.findMany.mockResolvedValue([open(1), open(2), complete(3), open(5)]);
+            Object.assign(sync.prisma, { admin_audit_event: { findMany: jest.fn().mockResolvedValue([{ targetId: "5" }]) } });
+            const clearJobsStaleIfUnchanged = jest.fn().mockResolvedValue(true);
+            Object.assign(sync.ruleRepository, { findStaleRules: jest.fn().mockResolvedValue([rule]), clearJobsStaleIfUnchanged });
+            return { ...sync, rule, rows, clearJobsStaleIfUnchanged };
+        };
+        const upsertedClients = (sync: ReturnType<typeof rebuildFixture>) =>
+            sync.jobRepository.upsertPendingForRuleGeneration.mock.calls.map((call) => (call[0] as MessageTriggerJobEntity).clientId);
+
+        it("fills the source field of every client from one completion read and skips the latched one", async () => {
+            const sync = rebuildFixture();
+            await (sync.service as unknown as ServiceInternals).rebuildJobsForRule(branchId, sync.rule, false);
+
+            expect(sync.prisma.service_record_case.findMany).toHaveBeenCalledTimes(1);
+            expect(sync.prisma.service_record_case.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({ branchId, clientId: { in: [1, 2, 3, 4, 5] } }) }));
+            // Only the booked client with an open record is held; the latched client is skipped as before.
+            expect(upsertedClients(sync)).toEqual([2, 3, 4]);
+        });
+
+        it("reads no completion state for a rule that is not an end-date rule", async () => {
+            const sync = rebuildFixture(createRule({ eventType: MessageTriggerEventType.SERVICE_START,
+                offsetType: MessageTriggerOffsetType.BEFORE_DAYS, offsetDays: 1, templateKey: MessageTriggerTemplateKey.SERVICE_INFO }));
+            Object.assign(sync.rows[0]!, { startDate: new Date("2027-01-10T00:00:00.000Z") });
+            await (sync.service as unknown as ServiceInternals).rebuildJobsForRule(branchId, sync.rule, false);
+            expect(sync.prisma.service_record_case.findMany).not.toHaveBeenCalled();
+        });
+
+        it("a rule edit rebuilds no end-date job for the held client, keeps one for the others and cancels with a reversible reason", async () => {
+            const sync = rebuildFixture();
+            const reasons: string[] = [];
+            sync.jobRepository.cancelPendingForRuleGeneration.mockImplementation(async (_b: string, _r: string, _u: Date, _s: boolean, reason: string) => {
+                reasons.push(reason); return 1;
+            });
+
+            await (sync.service as unknown as ServiceInternals).processStaleRuleRebuilds();
+
+            // processStaleRule cancels every pending job of the rule ("규칙 재생성", an ordinary rematerialization reason), then rebuilds.
+            expect(reasons).toEqual(["규칙 재생성"]);
+            expect(upsertedClients(sync)).toEqual([2, 3, 4]);
+            expect(sync.clearJobsStaleIfUnchanged).toHaveBeenCalledTimes(1);
+        });
+
+        it("a client edit cancels the pending end-date job with 'Client data changed' and builds none while held", async () => {
+            const sync = createSyncService({ endDate });
+            const rule = noticeRule();
+            sync.ruleRepository.findActiveByEventTypes.mockResolvedValue([rule]);
+            sync.prisma.service_record_case.findMany.mockResolvedValue([]);
+            await sync.service.syncClientRulesForClient(branchId, 1, false);
+            expect(sync.history.size).toBe(1);
+
+            sync.prisma.service_record_case.findMany.mockResolvedValue([open(1)]);
+            sync.prisma.client.findFirst.mockResolvedValue({ ...(await sync.prisma.client.findFirst()), bookingConfirmedAt: booked, serviceStatus: "active" });
+            sync.jobRepository.cancelPendingForRuleGeneration.mockClear();
+            sync.jobRepository.upsertPendingForRuleGeneration.mockClear();
+            await sync.service.syncClientRulesForClient(branchId, 1, false);
+
+            expect(sync.jobRepository.cancelPendingForRuleGeneration.mock.calls.map((call) => call[4])).toEqual(["Client data changed"]);
+            expect(sync.jobRepository.upsertPendingForRuleGeneration).not.toHaveBeenCalled();
+        });
+
+        it("the same client without a record case keeps its end-date job through the same edit", async () => {
+            const sync = createSyncService({ endDate });
+            sync.ruleRepository.findActiveByEventTypes.mockResolvedValue([noticeRule()]);
+            sync.prisma.service_record_case.findMany.mockResolvedValue([]);
+            await sync.service.syncClientRulesForClient(branchId, 1, false);
+            sync.jobRepository.upsertPendingForRuleGeneration.mockClear();
+            await sync.service.syncClientRulesForClient(branchId, 1, false);
+            expect(sync.jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledTimes(1);
+            expect((sync.jobRepository.upsertPendingForRuleGeneration.mock.calls[0]![0] as MessageTriggerJobEntity).scheduledFor.toISOString())
+                .toBe("2026-12-26T00:00:00.000Z");
+        });
+    });
+
+    describe("end notice held for an open service record (send time)", () => {
+        const due = new Date("2026-12-26T00:00:00.000Z");
+        const booked = new Date("2026-12-01T00:00:00.000Z");
+        const jobId = "50000000-0000-4000-8000-000000000001";
+        const open = [{ clientId: 1, completedAt: null, status: "IN_PROGRESS" }];
+        const SETUP_REASON = "필수 정보 누락 (name)";
+        beforeEach(() => jest.useFakeTimers().setSystemTime(due));
+        afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
+
+        type Facts = { cases?: object[]; latched?: boolean; booking?: Date | null; serviceStatus?: string; endDate?: Date; receipt?: boolean };
+        const fixture = (facts: Facts = {}, jobPatch: Partial<MessageTriggerJobEntity> = {}) => {
+            const fx = createDispatchService();
+            const receipt = facts.receipt ?? true;
+            if (receipt) Object.assign(fx.service, { receiptRetrySettings: {}, smsDelivery: {} });
+            const rule = createRule({ id: "rule-end", eventType: MessageTriggerEventType.SERVICE_END,
+                offsetType: MessageTriggerOffsetType.SAME_DAY, templateKey: MessageTriggerTemplateKey.SERVICE_END_NOTICE });
+            const source = { id: 1, name: "김산모", phone: "010-1234-5678", type: null, startDate: null, endDate: facts.endDate ?? due,
+                serviceEndNoticeSentAt: null, serviceRecordIncomplete: false };
+            const recipe = buildClientMessageRecipe(rule, source, new Date(due.getTime() - 60_000))!;
+            const job = Object.assign(MessageTriggerJobEntity.create({ ...recipe, branchId }), { id: jobId }, jobPatch);
+            fx.ruleRepository.findByIdIncludingGlobal.mockResolvedValue(rule);
+            fx.jobRepository.consumeDispatchSlotsAndFindDueJobs.mockResolvedValue([job]);
+            // The pool-side reads of the ordinary dispatch path (terminated-client check, recipient refresh, provider log).
+            fx.prisma.client.findFirst.mockImplementation(async ({ select }: { select: { serviceStatus?: boolean } }) =>
+                select.serviceStatus ? { serviceStatus: "active" } : { phone: source.phone });
+            Object.assign(fx.prisma, { message_log: { findFirst: jest.fn().mockResolvedValue(null) } });
+            jest.spyOn(fx.service, "readClientAutomationSource").mockResolvedValue(source);
+            // Keep the default claimed-row read of the dispatch gate and add the receipt sender approval row.
+            fx.transaction.$queryRaw.mockResolvedValue([{ approved: true, status: "processing", claim_token: "claim-a",
+                payload: { templateVariables: { [SMS_DELIVERY_SNAPSHOT_VARIABLE]: "synthetic-trigger-prepared" } } }]);
+            fx.transaction.client.findFirst.mockResolvedValue({ serviceStatus: facts.serviceStatus ?? "active",
+                endDate: facts.endDate ?? due, bookingConfirmedAt: facts.booking === undefined ? booked : facts.booking });
+            fx.transaction.service_record_case.findMany.mockResolvedValue(facts.cases ?? open);
+            if (facts.latched) Object.assign(fx.transaction, { admin_audit_event: { findMany: jest.fn().mockResolvedValue([{ targetId: "1" }]) } });
+            const fenceOrdinaryReceiptPending = jest.fn().mockResolvedValue(false);
+            Object.assign(fx.jobRepository, { fenceOrdinaryReceiptPending });
+            return { ...fx, rule, job, fenceOrdinaryReceiptPending, cancelWrites: () => fx.transaction.message_trigger_job.updateMany.mock.calls };
+        };
+
+        it("cancels a due held job with the reversible reason before any receipt fence and sends nothing", async () => {
+            const log = jest.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
+            const fx = fixture();
+            fx.fenceOrdinaryReceiptPending.mockImplementation(() => { throw new Error("receipt fence reached"); });
+            const childFence = jest.spyOn(fx.service as unknown as { fenceReceiptChild: () => unknown }, "fenceReceiptChild");
+
+            await fx.service.dispatchDueJobs();
+
+            expect(fx.transaction.message_trigger_job.updateMany).toHaveBeenCalledTimes(1);
+            // Exactly the date reconciler's stale shape: no first_blocked_at, recovery_* or next_check_at.
+            expect(fx.transaction.message_trigger_job.updateMany).toHaveBeenCalledWith({
+                where: { id: jobId, branchId, clientId: 1, status: "pending", canceledByUser: false },
+                data: { status: "canceled", canceledAt: expect.any(Date), cancelReason: CLIENT_DATE_AUTOMATION_CHANGED_REASON,
+                    claimToken: null, nextAttemptAt: null },
+            });
+            expect(CLIENT_DATE_AUTOMATION_CHANGED_REASON).toBe("Service record dates changed");
+            expect(fx.fenceOrdinaryReceiptPending).not.toHaveBeenCalled();
+            expect(childFence).not.toHaveBeenCalled();
+            expect(fx.jobRepository.claimPendingWithRuleFence).not.toHaveBeenCalled();
+            expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
+            expect(fx.deliveryService.sendJob).not.toHaveBeenCalled();
+            expect(fx.job).toMatchObject({ status: "canceled", cancelReason: CLIENT_DATE_AUTOMATION_CHANGED_REASON });
+            const line = log.mock.calls.map(([message]) => String(message)).find((message) => message.includes(jobId))!;
+            expect(line).toContain(`branch ${branchId}`);
+            expect(line).toContain("client 1");
+            expect(line).not.toContain("김산모");
+            expect(line).not.toContain("010-1234-5678");
+        });
+
+        it.each<[string, Facts]>([
+            ["no record case", { cases: [] }],
+            ["every case complete", { cases: [{ clientId: 1, completedAt: booked, status: "SUBMITTED" }] }],
+            ["latched", { latched: true }],
+            ["booking not confirmed", { booking: null }],
+            ["replacement requested", { serviceStatus: "replacement_requested" }],
+            ["end date before the rule starts", { endDate: new Date("2026-11-30T00:00:00.000Z") }],
+        ])("goes on to the receipt checks when %s", async (_label, facts) => {
+            const fx = fixture(facts);
+
+            await fx.service.dispatchDueJobs();
+
+            expect(fx.fenceOrdinaryReceiptPending).toHaveBeenCalledTimes(1);
+            expect(fx.transaction.message_trigger_job.updateMany).not.toHaveBeenCalled();
+            expect(fx.job.status).toBe("pending");
+        });
+
+        it.each<[string, Partial<MessageTriggerJobEntity>]>([
+            ["a manual job", { ruleId: SERVICE_END_NOTICE_RULE_ID, dedupeKey: "system:service_end_notice:client:1:manual:70000000-0000-4000-8000-000000000001" }],
+            ["a task job", { payload: { memberId: "1", recipientName: "x", recipientPhone: "01", templateVariables: {},
+                taskAutomationReference: { version: 1 } as never } }],
+            ["a receipt recovery child", { dedupeKey: `${RECEIPT_RECOVERY_PREFIX}00000000-0000-4000-8000-000000000009` }],
+        ])("never holds %s", async (_label, patch) => {
+            const fx = fixture({}, patch);
+            jest.spyOn(fx.service as unknown as { fenceReceiptChild: () => Promise<string> }, "fenceReceiptChild").mockResolvedValue("lost");
+
+            await fx.service.dispatchDueJobs();
+
+            expect(fx.transaction.client.findFirst).not.toHaveBeenCalledWith(expect.objectContaining({ select: { serviceStatus: true, endDate: true, bookingConfirmedAt: true } }));
+            expect(fx.transaction.message_trigger_job.updateMany).not.toHaveBeenCalled();
+        });
+
+        it("marks a held job that the provider already accepted as sent instead of cancelling it", async () => {
+            const fx = fixture();
+            fx.messageLogRepository.findSentTriggerJobIdsSystemScope.mockResolvedValue(new Set([jobId]));
+
+            await fx.service.dispatchDueJobs();
+
+            expect(fx.transaction.message_trigger_job.updateMany).not.toHaveBeenCalled();
+            expect(fx.transaction.client.findFirst).not.toHaveBeenCalled();
+            expect(fx.job.status).toBe("sent");
+            expect(fx.deliveryService.sendJob).not.toHaveBeenCalled();
+        });
+
+        it("refuses a resend of a held needs_setup job: 409, row untouched, no rebuild", async () => {
+            const fx = fixture({}, { status: "needs_setup", cancelReason: SETUP_REASON, attempts: 1, claimToken: "claim-old" });
+            fx.jobRepository.findByIdInBranch.mockResolvedValue(fx.job);
+            fx.messageSenderApprovalService.getApprovedBranchIds.mockResolvedValue(new Set([branchId]));
+            const rebuild = jest.spyOn(fx.service as unknown as { rebuildClaimedJobFromRecipe: () => unknown }, "rebuildClaimedJobFromRecipe");
+
+            await expect(fx.service.resendNeedsSetupJob(branchId, jobId)).rejects.toMatchObject({ status: 409 });
+
+            expect(fx.transaction.message_trigger_job.updateMany).not.toHaveBeenCalled();
+            expect(fx.jobRepository.claimNeedsSetupWithRuleFence).not.toHaveBeenCalled();
+            expect(fx.jobRepository.update).not.toHaveBeenCalled();
+            expect(rebuild).not.toHaveBeenCalled();
+            expect(fx.fenceOrdinaryReceiptPending).not.toHaveBeenCalled();
+            expect(fx.job).toMatchObject({ status: "needs_setup", cancelReason: SETUP_REASON });
+        });
+
+        it("sends the end-date job of a client without a record case as before", async () => {
+            const fx = fixture({ cases: [], receipt: false });
+            await fx.service.dispatchDueJobs();
+
+            expect(fx.transaction.message_trigger_job.updateMany).not.toHaveBeenCalled();
+            expect(fx.job.status).toBe("sent");
+            expect(fx.deliveryService.sendJob).toHaveBeenCalledTimes(1);
+        });
+
+        it("ends a held job that reaches the claimed-recipe rebuild in a race with a reversible reason", async () => {
+            const fx = fixture();
+            jest.spyOn(fx.service, "readClientAutomationSource").mockResolvedValue({ id: 1, name: "김산모", phone: "010-1234-5678", type: null,
+                startDate: null, endDate: due, serviceEndNoticeSentAt: null, serviceStatus: "active", serviceRecordIncomplete: true });
+
+            const rebuilt = await (fx.service as unknown as { rebuildClaimedJobFromRecipe: (job: MessageTriggerJobEntity, resend: boolean) => Promise<boolean> })
+                .rebuildClaimedJobFromRecipe(fx.job, false);
+
+            // deriveDispatchRecipe finds no recipe -> "target-changed" -> cancelled with the end notice's client-change reason.
+            expect(rebuilt).toBe(false);
+            expect(fx.job).toMatchObject({ status: "canceled", cancelReason: "Client data changed" });
+        });
+    });
+
+    describe("receipt recovery of a client held for an open service record", () => {
+        const endDate = new Date("2026-12-26T00:00:00.000Z");
+        const parentDue = endDate; // 09:00 KST on the original end date
+        const laterEnd = new Date("2027-01-25T00:00:00.000Z"); // the end date moved 30 days later
+        const day = 24 * 60 * 60_000;
+        const epoch = new Date("2026-12-20T00:00:00.000Z");
+        beforeEach(() => jest.useFakeTimers().setSystemTime(parentDue));
+        afterEach(() => jest.useRealTimers());
+
+        const fixture = (source: { endDate?: Date; serviceRecordIncomplete?: boolean; phone?: string | null; latch?: Date } = {}) => {
+            const fx = createDispatchService();
+            const rule = createRule({ id: "rule-end", eventType: MessageTriggerEventType.SERVICE_END,
+                offsetType: MessageTriggerOffsetType.SAME_DAY, templateKey: MessageTriggerTemplateKey.SERVICE_END_NOTICE });
+            const checkReceiptRecovery = jest.fn().mockResolvedValue({ kind: "ready", documentId: 5 });
+            Object.assign(fx.service, { receiptRetrySettings: { readMemberEpoch: jest.fn().mockResolvedValue(epoch) },
+                smsDelivery: { checkReceiptRecovery } });
+            fx.ruleRepository.findByIdIncludingGlobal.mockResolvedValue(rule);
+            jest.spyOn(fx.service, "readClientAutomationSource").mockResolvedValue({ id: 1, name: "김산모",
+                phone: source.phone === undefined ? "010-1234-5678" : source.phone, type: null, startDate: null,
+                endDate: source.endDate ?? endDate, serviceStatus: "active", serviceEndNoticeSentAt: null,
+                serviceRecordIncomplete: source.serviceRecordIncomplete ?? true,
+                ...(source.latch ? { serviceRecordCompletedForDispatchAt: source.latch } : {}) });
+            const payload = { receiptRecovery: { event: rule.eventType, slot: receiptRuleSlot(rule), documentId: 5, admittedDocumentId: 5 } };
+            const parent = { id: "parent-1", branchId, clientId: 1, ruleId: rule.id, employeeScheduleId: null, status: "canceled",
+                originalJobId: null, recoveryState: "eligible", nextCheckAt: parentDue, recoveryReason: "live_unsigned_contract",
+                recoveryEpoch: epoch, canceledByUser: false, scheduledFor: parentDue, templateKey: rule.templateKey,
+                recipientType: "CLIENT", dedupeKey: "automatic-parent", payload };
+            const child = { ...parent, id: "child-1", originalJobId: parent.id, dedupeKey: RECEIPT_RECOVERY_PREFIX + parent.id,
+                status: "pending", recoveryState: null, nextCheckAt: null, claimToken: null, createdAt: parentDue, updatedAt: parentDue,
+                recipientPhone: "010-1234-5678", scheduledFor: parentDue, payload: { memberId: "1" } };
+            const tx = {
+                $queryRaw: jest.fn().mockResolvedValue([{ id: 1, approved: true }]),
+                message_trigger_job: {
+                    findFirst: jest.fn(async ({ where }: { where: { id: string } }) =>
+                        where.id === child.id ? child : where.id === parent.id ? { ...parent, recoveryState: "admitted" } : null),
+                    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+                    create: jest.fn(),
+                },
+                client: { findFirst: jest.fn() },
+            };
+            const internals = fx.service as unknown as {
+                admitReceiptRecovery: (tx: unknown, id: string, branchId: string, now: Date, eager: boolean) => Promise<void>;
+                fenceReceiptChild: (tx: unknown, selected: unknown, stage: string, prepared?: unknown, expire?: boolean) => Promise<string>;
+            };
+            const admit = async (now: Date) => {
+                tx.message_trigger_job.findFirst.mockImplementation(async () => parent);
+                tx.message_trigger_job.updateMany.mockClear();
+                await internals.admitReceiptRecovery(tx, parent.id, branchId, now, true);
+                const [call] = tx.message_trigger_job.updateMany.mock.calls;
+                return call?.[0]?.data as { recoveryState: string; nextCheckAt: Date | null } | undefined;
+            };
+            return { ...fx, rule, parent, child, tx, admit, internals, checkReceiptRecovery };
+        };
+
+        it("keeps the waiting parent eligible with a later check and sends nothing while the client is held", async () => {
+            const fx = fixture();
+            const now = new Date(parentDue.getTime() + day);
+
+            const data = await fx.admit(now);
+
+            expect(data).toMatchObject({ recoveryState: "eligible" });
+            expect(data!.nextCheckAt!.getTime()).toBe(now.getTime() + 60_000);
+            expect(fx.tx.message_trigger_job.create).not.toHaveBeenCalled();
+            expect(fx.checkReceiptRecovery).not.toHaveBeenCalled();
+        });
+
+        it("keeps a held parent without a phone waiting as well", async () => {
+            const fx = fixture({ phone: null });
+            expect(await fx.admit(new Date(parentDue.getTime() + day))).toMatchObject({ recoveryState: "eligible" });
+        });
+
+        it("counts the 90 days from the later end-date due time, not from the original slot", async () => {
+            const fx = fixture({ endDate: laterEnd });
+            expect(await fx.admit(new Date(parentDue.getTime() + 90 * day + 60_000))).toMatchObject({ recoveryState: "eligible" });
+            expect(await fx.admit(new Date(laterEnd.getTime() + 90 * day - 60_000))).toMatchObject({ recoveryState: "eligible" });
+            expect(await fx.admit(new Date(laterEnd.getTime() + 90 * day + 60_000))).toMatchObject({ recoveryState: "ineligible_terminal", nextCheckAt: null });
+        });
+
+        it("once the client is latched the existing recovery behaviour applies (the readiness check runs)", async () => {
+            const fx = fixture({ serviceRecordIncomplete: false, latch: new Date(parentDue.getTime() + day) });
+            fx.checkReceiptRecovery.mockResolvedValue({ kind: "waiting" });
+            const now = new Date(parentDue.getTime() + 2 * day);
+
+            await fx.admit(now);
+
+            expect(fx.checkReceiptRecovery).toHaveBeenCalledTimes(1);
+        });
+
+        it("does not permit a transport retry of a held client's child", async () => {
+            const fx = fixture();
+            const job = MessageTriggerJobEntity.reconstitute(fx.child.id, branchId, fx.rule.id, "processing", parentDue, null, null, null, 1, null,
+                MessageTriggerRecipientType.CLIENT, "010-1234-5678", MessageTriggerTemplateKey.SERVICE_END_NOTICE, fx.child.dedupeKey,
+                { memberId: "1", recipientName: "김산모", recipientPhone: "010-1234-5678", templateVariables: {} }, parentDue, parentDue, 0, null);
+            fx.tx.message_trigger_job.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) =>
+                where.id === fx.parent.id ? { ...fx.parent, recoveryState: "admitted" } : null);
+
+            await expect(fx.service.permitsReceiptTransportRetry(fx.tx as never, fx.child as never, job)).resolves.toBe(false);
+            expect(fx.checkReceiptRecovery).not.toHaveBeenCalled();
+        });
+
+        it("cancels a held client's pending child with RECEIPT_RECOVERY_REFUSED", async () => {
+            const fx = fixture();
+
+            await expect(fx.internals.fenceReceiptChild(fx.tx, fx.child, "pending", undefined, true)).resolves.toBe("canceled");
+
+            expect(fx.tx.message_trigger_job.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                data: expect.objectContaining({ status: "canceled", cancelReason: RECEIPT_RECOVERY_REFUSED }) }));
+        });
+    });
 
     describe("service date jobs after client termination", () => {
         const now = new Date("2026-12-16T00:00:00Z");
@@ -8687,7 +9048,8 @@ describe("MessageTriggerService", () => {
                 lockedBranchId: string,
                 work: (transaction: object) => Promise<unknown>,
             ) => {
-                const transaction = { $queryRaw: prisma.$queryRaw, client: prisma.client, message_log: prisma.message_log };
+                const transaction = { $queryRaw: prisma.$queryRaw, client: prisma.client, message_log: prisma.message_log,
+                    service_record_case: prisma.service_record_case };
                 activeLock = { branchId: lockedBranchId, transaction };
                 try {
                     return await work(transaction);
@@ -11060,7 +11422,7 @@ describe("service-record date reconciliation", () => {
     function fixture() {
         const client = { id: 7, branchId, name: "QA-synthetic", phone: "01000000007", type: null,
             createdAt: new Date("2026-10-01Z"), deletedAt: null, serviceStatus: "waiting", bookingConfirmedAt: new Date("2026-10-01Z"),
-            startDate: new Date("2026-11-10Z"), endDate: new Date("2026-11-20Z"), serviceEndNoticeSentAt: null };
+            startDate: new Date("2026-11-10Z"), endDate: new Date("2026-11-20Z"), serviceEndNoticeSentAt: null, serviceRecordIncomplete: false };
         const schedule = { id: 91, branchId, clientId: 7, incarnationId: "98000000-0000-4000-8000-000000000091",
             primaryEmployeeId: 11, secondaryEmployeeId: null, startDate: new Date(client.startDate), endDate: new Date(client.endDate),
             client, workAddress: "QA-address", replaced: false, terminatedAt: null,
@@ -12235,6 +12597,102 @@ describe("service-record date reconciliation", () => {
         expect(dispatch).toHaveBeenCalledWith(sentCaregiverNotice.id, { expectedBranchId: branchId });
     });
 
+    describe("end notice held until the service record is complete", () => {
+        const endNoticeFixture = () => {
+            const f = fixture();
+            Object.assign(f.endRule, { templateKey: MessageTriggerTemplateKey.SERVICE_END_NOTICE });
+            f.client.startDate = new Date("2026-12-01Z"); f.client.endDate = new Date("2026-12-10Z");
+            f.schedule.startDate = new Date(f.client.startDate); f.schedule.endDate = new Date(f.client.endDate);
+            const dispatch = jest.spyOn(f.service, "dispatchPendingJobNow").mockImplementation(async (id) => {
+                const job = f.rows.find((row) => row.id === id)!; job.status = "sent"; return job;
+            });
+            // The real repository fence over a transaction that answers the predecessor query from the rows themselves.
+            const fence = async (job: MessageTriggerJobEntity) => {
+                const tx = {
+                    message_trigger_job: {
+                        findFirst: jest.fn(async () => ({ updatedAt: new Date(), scheduledFor: job.scheduledFor })),
+                        updateMany: jest.fn(async () => ({ count: 1 })),
+                    },
+                    $queryRaw: jest.fn(async (sql: Prisma.Sql) => {
+                        const reasons = new Set(sql.values.filter((value): value is string => typeof value === "string"));
+                        const protectedRow = f.rows.find((row) => {
+                            const stored = row as unknown as Record<string, unknown>;
+                            return row.id !== job.id && row.status === "canceled" && row.ruleId === job.ruleId && row.clientId === job.clientId
+                                && row.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE && !row.dedupeKey.includes(":manual:")
+                                && (row.canceledByUser || row.cancelReason === MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON
+                                    || (stored["firstBlockedAt"] ?? null) !== null
+                                    || ((stored["recoveryReason"] ?? null) === null && (row.cancelReason === null || !reasons.has(row.cancelReason))));
+                        });
+                        return protectedRow ? [{ id: protectedRow.id }] : [];
+                    }),
+                };
+                const repository = new SbMessageTriggerJobRepository(tx as never);
+                jest.spyOn(repository, "findByIdInBranch").mockImplementation(async (_branch, id) => f.rows.find((row) => row.id === id) ?? null);
+                const allowed = await repository.fenceOrdinaryReceiptPending(tx as never, job, new Date());
+                return { allowed, writes: tx.message_trigger_job.updateMany.mock.calls };
+            };
+            return { ...f, dispatch, fence };
+        };
+        const endNoticeRows = (f: ReturnType<typeof endNoticeFixture>) => f.rows.filter((row) => row.ruleId === f.endRule.id);
+
+        it("sends nothing while the record is open, cancels the waiting job, and sends exactly one at completion that the receipt fence accepts", async () => {
+            const f = endNoticeFixture();
+            const original = f.seed(f.endRule);
+            expect(original.status).toBe("pending");
+
+            // The record is open and the end date is edited: the waiting job is cancelled by the date reconciler, nothing replaces it.
+            f.client.serviceRecordIncomplete = true;
+            f.client.endDate = new Date("2026-12-12Z"); f.schedule.endDate = new Date(f.client.endDate);
+            jest.setSystemTime(new Date("2026-12-11T00:00:00Z"));
+            await f.service.reconcileServiceRecordDateRules(branchId, 7, scope);
+            expect(original).toMatchObject({ status: "canceled", cancelReason: CLIENT_DATE_AUTOMATION_CHANGED_REASON });
+            expect(endNoticeRows(f)).toEqual([original]);
+            expect(f.jobs.upsertPendingForRuleGeneration).not.toHaveBeenCalled();
+
+            // The end date arrives: still nothing is built or sent.
+            jest.setSystemTime(new Date("2026-12-12T09:00:00Z"));
+            await f.service.reconcileServiceRecordDateRules(branchId, 7, scope);
+            expect(endNoticeRows(f)).toEqual([original]);
+            expect(f.dispatch).not.toHaveBeenCalled();
+
+            // Completion latches the client and runs the completion reconcile: exactly one new job, at latch time.
+            const completedAt = new Date("2026-12-14T03:01:02Z");
+            jest.setSystemTime(completedAt);
+            f.client.serviceRecordIncomplete = false;
+            Object.assign(f.client, { serviceRecordCompletedForDispatchAt: completedAt });
+            const completionScope = { ...scope, recordCompletion: true } as const;
+            await f.service.reconcileServiceRecordDateRules(branchId, 7, completionScope);
+            await f.service.reconcileServiceRecordDateRules(branchId, 7, completionScope);
+
+            const created = endNoticeRows(f).filter((row) => row !== original);
+            expect(created).toHaveLength(1);
+            expect(created[0]).toMatchObject({ status: "sent", scheduledFor: completedAt });
+            expect(f.dispatch).toHaveBeenCalledTimes(1);
+            expect(f.dispatch).toHaveBeenCalledWith(created[0]!.id, { expectedBranchId: branchId });
+
+            // The cancelled predecessor is an ordinary rematerialisation, not a protected one: the receipt fence accepts the new job.
+            created[0]!.status = "pending";
+            const accepted = await f.fence(created[0]!);
+            expect(accepted).toEqual({ allowed: true, writes: [] });
+        });
+
+        it("would have been refused by the receipt fence had the held job been cancelled with a protected reason", async () => {
+            const f = endNoticeFixture();
+            const original = f.seed(f.endRule, { status: "canceled", cancelReason: "Some other reason" });
+            const completedAt = new Date("2026-12-14T03:01:02Z");
+            jest.setSystemTime(completedAt);
+            Object.assign(f.client, { serviceRecordCompletedForDispatchAt: completedAt });
+            await f.service.reconcileServiceRecordDateRules(branchId, 7, { ...scope, recordCompletion: true });
+            const created = endNoticeRows(f).find((row) => row !== original)!;
+            created.status = "pending";
+
+            const refused = await f.fence(created);
+
+            expect(refused.allowed).toBe(false);
+            expect(refused.writes).toHaveLength(1);
+        });
+    });
+
     it("defers completion reconciliation while sender approval is off and realigns when it returns", async () => {
         const f = fixture();
         const previous = f.seed();
@@ -12809,7 +13267,7 @@ describe("held client dispatch crash recovery", () => {
             MessageTriggerTemplateKey.CLIENT_GREETING, night, night);
         f.tables["message_trigger_rule"]!.push({ ...rule, deletedAt: null });
         const client = { id: 7, name: "이전 이름", phone: "01000000011", createdAt: night, type: null,
-            startDate: null, endDate: null, serviceEndNoticeSentAt: null };
+            startDate: null, endDate: null, serviceEndNoticeSentAt: null, serviceRecordIncomplete: false };
         Object.assign(f.tables["client"]![0]!, client);
         jest.spyOn(f.core, "readClientAutomationSource").mockResolvedValue(client);
         Object.assign(f.core, { ruleRepository: { findByIdIncludingGlobal: async () => rule }, smsDelivery: f.sms });

@@ -100,9 +100,9 @@ export class ClientAutomationSourceReader {
         const supportsCreatedAt = await hasColumn(transaction ?? this.prisma, "client", "created_at");
         const supportsAreaId = await hasColumn(transaction ?? this.prisma, "client", "area_id");
         // Prisma's type inference does not correctly narrow the `area` relation type when
-        // the select key is inside a conditional spread; cast to ClientTriggerSource explicitly.
+        // the select key is inside a conditional spread; cast to the source shape explicitly.
         const db = transaction ?? this.prisma;
-        const client = await db.client.findFirst({
+        const row = await db.client.findFirst({
             where: { id: clientId, branchId, deletedAt: null },
             select: {
                 id: true,
@@ -113,6 +113,7 @@ export class ClientAutomationSourceReader {
                 endDate: true,
                 serviceStatus: true,
                 serviceEndNoticeSentAt: true,
+                bookingConfirmedAt: true,
                 duration: true,
                 fullPrice: true,
                 grant: true,
@@ -120,9 +121,16 @@ export class ClientAutomationSourceReader {
                 ...(supportsAreaId ? { area: { select: { bankAccountInfo: { select: { bankName: true, accNum: true } } } } } : {}),
                 ...(supportsCreatedAt ? { createdAt: true } : {}),
             },
-        }) as ClientTriggerSource | null;
-        if (!client) return null;
-        const latch = await readClientRecordCompletionLatch(db, { branchId, clientId });
+        }) as (Omit<ClientTriggerSource, "serviceRecordIncomplete"> & { bookingConfirmedAt: Date | null }) | null;
+        if (!row) return null;
+        const { bookingConfirmedAt, ...fields } = row;
+        const [latch, completion] = await Promise.all([
+            readClientRecordCompletionLatch(db, { branchId, clientId }),
+            loadClientRecordCompletion(db, branchId, [clientId]),
+        ]);
+        // Held means an open record on a confirmed booking: only then will completion latch and send.
+        const client: ClientTriggerSource = { ...fields,
+            serviceRecordIncomplete: completion.get(clientId) === "incomplete" && bookingConfirmedAt !== null };
         return latch ? { ...client, serviceRecordCompletedForDispatchAt: latch.createdAt } : client;
     }
 

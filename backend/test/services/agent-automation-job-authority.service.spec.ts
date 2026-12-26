@@ -173,6 +173,7 @@ describe("AgentAutomationJobAuthorityService.checkAutomaticJob grandfathered com
         startDate: new Date("2026-01-01T00:00:00.000Z"),
         endDate: new Date("2026-09-01T00:00:00.000Z"),
         serviceEndNoticeSentAt: null,
+        serviceRecordIncomplete: false,
     };
 
     const rule = MessageTriggerRuleEntity.reconstitute(
@@ -347,7 +348,7 @@ describe("Real AgentAutomationAuthorityService + real ClientAutomationImpactServ
     const before: ClientTriggerSource = {
         id: clientId, name: "김산모", phone: "01012345678", type: null, createdAt,
         startDate: new Date("2026-01-01T00:00:00.000Z"), endDate: new Date("2027-06-01T00:00:00.000Z"),
-        serviceEndNoticeSentAt: null,
+        serviceEndNoticeSentAt: null, serviceRecordIncomplete: false,
     };
 
     const rule = MessageTriggerRuleEntity.reconstitute(

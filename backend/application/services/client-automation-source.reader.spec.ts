@@ -163,6 +163,7 @@ it("selects the stored service status for the branch-scoped client automation so
     const prisma = {
         $queryRawUnsafe: jest.fn().mockResolvedValue([{ exists: true }]),
         client: { findFirst },
+        service_record_case: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const reader = new ClientAutomationSourceReader(prisma as never, {} as never, {} as never, {} as never);
 
@@ -170,6 +171,52 @@ it("selects the stored service status for the branch-scoped client automation so
     expect(findFirst).toHaveBeenCalledWith({
         where: { branchId, id: clientId, deletedAt: null },
         select: expect.objectContaining({ serviceStatus: true }),
+    });
+});
+
+describe("client automation source reader: serviceRecordIncomplete", () => {
+    const open = { clientId, completedAt: null, status: "IN_PROGRESS" };
+    const done = { clientId, completedAt: now, status: "SUBMITTED" };
+    const confirmed = new Date("2026-09-01T00:00:00Z");
+    const latchedAt = new Date("2026-12-26T09:00:00Z");
+    function readerFor(cases: object[], bookingConfirmedAt: Date | null, latch = false, outer: { transaction?: boolean } = {}) {
+        const findFirst = jest.fn().mockResolvedValue({ id: clientId, serviceStatus: "active", bookingConfirmedAt });
+        const handle = {
+            $queryRawUnsafe: jest.fn().mockResolvedValue([{ exists: true }]),
+            client: { findFirst },
+            service_record_case: { findMany: jest.fn().mockResolvedValue(cases) },
+            admin_audit_event: {
+                findFirst: jest.fn().mockResolvedValue(latch ? { createdAt: latchedAt, afterPayload: {} } : null),
+                findMany: jest.fn().mockResolvedValue(latch ? [{ targetId: String(clientId) }] : []),
+            },
+        };
+        const reader = new ClientAutomationSourceReader((outer.transaction ? {} : handle) as never, {} as never, {} as never, {} as never);
+        return { reader, handle, read: () => reader.readClientAutomationSource(branchId, clientId, outer.transaction ? handle as never : undefined) };
+    }
+
+    it.each([
+        ["open record on a confirmed booking", [open], confirmed, false, true],
+        ["open record without a confirmed booking", [open], null, false, false],
+        ["no record case", [], confirmed, false, false],
+        ["every case complete", [done], confirmed, false, false],
+        ["one case open and one complete", [done, open], confirmed, false, true],
+        ["latched client with an open case", [open], confirmed, true, false],
+    ])("%s", async (_label, cases, booking, latch, expected) => {
+        const { read, handle } = readerFor(cases, booking, latch);
+        const source = (await read())!;
+        expect(source.serviceRecordIncomplete).toBe(expected);
+        // The booking date is read for the field only; it is not part of the source shape.
+        expect(source).not.toHaveProperty("bookingConfirmedAt");
+        expect(handle.client.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+            select: expect.objectContaining({ bookingConfirmedAt: true }) }));
+        expect(handle.service_record_case.findMany).toHaveBeenCalledTimes(1);
+        expect(source.serviceRecordCompletedForDispatchAt).toEqual(latch ? latchedAt : undefined);
+    });
+
+    it("reads the state on the transaction handle it was given", async () => {
+        const { read, handle } = readerFor([open], confirmed, false, { transaction: true });
+        expect((await read())!.serviceRecordIncomplete).toBe(true);
+        expect(handle.service_record_case.findMany).toHaveBeenCalledTimes(1);
     });
 });
 
