@@ -56,7 +56,7 @@ function isVoucherAmount(value: unknown): boolean {
 function isVoucherPriceRow(row: unknown): boolean {
   if (typeof row !== "object" || row === null) return false;
   const { id, type, duration, fullPrice, grant, actualPrice, year } = row as Record<string, unknown>;
-  return Number.isFinite(id)
+  return (id === undefined || Number.isFinite(id))
     && (type === null || typeof type === "string")
     && (duration === null || (typeof duration === "string" && /^\d+$/.test(duration)))
     && isVoucherAmount(fullPrice)

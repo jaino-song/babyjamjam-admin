@@ -56,8 +56,8 @@ const invalidResponses: Array<[string, unknown]> = [
   ["a duration that is not digits", [{ ...validRow, duration: "10일" }]],
   ["an empty duration", [{ ...validRow, duration: "" }]],
   ["a numeric type", [{ ...validRow, type: 1 }]],
-  ["a missing id", [{ ...validRow, id: undefined }]],
-  ["a text id", [{ ...validRow, id: "1" }]],
+  ["a non-numeric id", [{ ...validRow, id: "1" }]],
+  ["a null id", [{ ...validRow, id: null }]],
   ["a non-finite id", [{ ...validRow, id: Number.NaN }]],
   ["a text year", [{ ...validRow, year: "2026" }]],
   ["a fractional year", [{ ...validRow, year: 2026.5 }]],
@@ -71,6 +71,15 @@ const validRows = [
   { id: 3, type: "A통합1형", duration: null, fullPrice: "0", grant: "999", actualPrice: "1,000" },
   { ...validRow, id: 4 },
 ];
+
+const rowWithoutId = {
+  type: "A가1형",
+  duration: "10",
+  fullPrice: "1424000",
+  grant: "1201000",
+  actualPrice: "223000",
+  year: 2026,
+};
 
 beforeEach(() => {
   mockedGet.mockReset();
@@ -113,6 +122,13 @@ describe("useVoucherPriceInfos", () => {
     expect(result.isError).toBe(false);
     expect(result.data).toStrictEqual(validRows);
   });
+
+  it("accepts a row without id", async () => {
+    const result = await settle(() => useVoucherPriceInfos("A가1형", 2026), copyRows([rowWithoutId]));
+
+    expect(result.isError).toBe(false);
+    expect(result.data).toStrictEqual([rowWithoutId]);
+  });
 });
 
 describe("useAllVoucherPriceInfos", () => {
@@ -130,6 +146,13 @@ describe("useAllVoucherPriceInfos", () => {
 
     expect(result.isError).toBe(false);
     expect(result.data).toStrictEqual(validRows);
+  });
+
+  it("accepts a row without id", async () => {
+    const result = await settle(() => useAllVoucherPriceInfos(2026), copyRows([rowWithoutId]));
+
+    expect(result.isError).toBe(false);
+    expect(result.data).toStrictEqual([rowWithoutId]);
   });
 });
 
