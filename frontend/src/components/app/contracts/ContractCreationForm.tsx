@@ -454,6 +454,14 @@ function buildClientDiffSnapshotFromForm(form: ClientDiffFormValues): ClientDiff
   };
 }
 
+function buildLoadedClientBaseline(client: Client): LoadedClientBaseline {
+  return {
+    id: client.id,
+    snapshot: buildClientDiffSnapshotFromClient(client),
+    periodLocked: client.serviceRecordPeriodLocked === true,
+  };
+}
+
 function diffClientSnapshots(
   locale: Parameters<typeof t>[0],
   stored: ClientDiffSnapshot,
@@ -674,6 +682,7 @@ export const ContractCreationForm = ({
     voucherYear,
     area,
     setClientId,
+    setRegisteredClientId,
     setName,
     setPhone,
     setBirthday,
@@ -1022,13 +1031,7 @@ export const ContractCreationForm = ({
     // 다른 고객의 값으로 바뀌므로 이전 입력 이력과 메시지는 비워요.
     resetFieldStates();
     setAttemptedSteps([]);
-    const nextBaseline: LoadedClientBaseline | null = selectedClientId !== null && client
-      ? {
-        id: selectedClientId,
-        snapshot: buildClientDiffSnapshotFromClient(client),
-        periodLocked: client.serviceRecordPeriodLocked === true,
-      }
-      : null;
+    const nextBaseline = selectedClientId !== null && client ? buildLoadedClientBaseline(client) : null;
     loadedClientBaselineRef.current = nextBaseline;
     keptEndDateInputsRef.current = null;
     setRegisteredBaseline(nextBaseline);
@@ -1041,6 +1044,8 @@ export const ContractCreationForm = ({
       pendingFocusRef.current = null;
     }
     setClientId(selectedClientId);
+    // 직원이 고른 고객은, 이 폼이 등록했던 고객이어도 이제부터 고른 고객이에요.
+    setRegisteredClientId(null);
     if (selectedClientId !== clientId || !paymentDateTouchedRef.current) {
       paymentDateTouchedRef.current = false;
       const isInitialClient = Boolean(client && initialClient?.id === selectedClientId);
@@ -1279,9 +1284,16 @@ export const ContractCreationForm = ({
         };
         // 기존 고객을 골랐고 입력값이 저장된 고객 정보와 다르면 어떻게 반영할지 먼저 물어봐요.
         // 자동 등록·새로 만든 고객은 이 확인을 거치지 않아요.
-        const loadedBaseline = clientId !== null && loadedClientBaselineRef.current?.id === clientId
+        let loadedBaseline = clientId !== null && loadedClientBaselineRef.current?.id === clientId
           ? loadedClientBaselineRef.current
           : null;
+        // 폼을 닫았다 다시 열면 초안에는 고객이 남고 저장값은 없어요. 불러온 목록의 기록으로 다시 만들어요.
+        // 이 폼이 새로 등록한 고객은 비교하지 않아요.
+        if (!loadedBaseline && selectedClient && selectedClient.id !== useFormStore.getState().registeredClientId) {
+          loadedBaseline = buildLoadedClientBaseline(selectedClient);
+          loadedClientBaselineRef.current = loadedBaseline;
+          setRegisteredBaseline(loadedBaseline);
+        }
         const omitPeriodFields = loadedBaseline?.periodLocked === true;
         let clientUpdateMode: "full" | "assignment-only" | "skip" = "full";
         let formDiffSnapshot: ClientDiffSnapshot | null = null;
@@ -1401,6 +1413,7 @@ export const ContractCreationForm = ({
           if (!reusedExistingClient) autoRegisteredClientId = newClient.id;
           if (!isReplaced()) {
             setClientId(newClient.id);
+            if (!reusedExistingClient) setRegisteredClientId(newClient.id);
             // 다시 쓴 고객은 이미 저장된 고객이라, 다음 제출부터는 고른 고객처럼 저장값과 비교해요.
             if (reusedExistingClient) {
               const reusedBaseline: LoadedClientBaseline = {

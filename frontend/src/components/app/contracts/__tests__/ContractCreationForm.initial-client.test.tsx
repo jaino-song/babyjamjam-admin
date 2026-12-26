@@ -498,7 +498,13 @@ describe("ContractCreationForm — initialClient mode", () => {
     mockClients = [{ ...mockClients[0], copaymentReceivedDate: "2026-11-19" }];
     rerender(form());
     expect(payment).toHaveValue("2026-11-21");
-    await submitQueue("accepted");
+    // The draft's client is in the list with other values, so staff are asked before anything is sent.
+    const submit = screen.getByTestId("contract-creation-submit");
+    fireEvent.click(submit);
+    fireEvent.click(await screen.findByRole("button", { name: "계약서에만 반영" }));
+    await waitFor(() => expect(mockEnqueueDocumentCreation).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(useFormStore.getState().voucherType).toBe(""));
+    expect(submit).toBeDisabled();
     expect(mockEnqueueDocumentCreation).toHaveBeenCalledWith(expect.objectContaining({
       clientId: 42,
       contractData: expect.objectContaining({
