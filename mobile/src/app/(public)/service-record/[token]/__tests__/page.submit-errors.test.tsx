@@ -86,10 +86,10 @@ describe("service-record page submit errors", () => {
         expect(await screen.findByText("이미 처리되었거나 수정할 수 없는 상태예요.")).toBeInTheDocument();
     });
 
-    it("keeps the generic message for an unregistered failure", async () => {
+    it("explains that a server failure leaves the result unconfirmed", async () => {
         installFetch(jsonResponse({}, 500));
         await submit();
-        expect(await screen.findByText("제출에 실패했어요.")).toBeInTheDocument();
+        expect(await screen.findByText(/제출 결과를 확인하지 못했어요/)).toBeInTheDocument();
         expect(screen.queryByText("이미 처리되었거나 수정할 수 없는 상태예요.")).not.toBeInTheDocument();
     });
 
@@ -143,7 +143,7 @@ describe("service-record page submit errors", () => {
         await user.click(screen.getByRole("button", { name: "open submit modal" }));
         await user.click(await screen.findByRole("button", { name: "확인" }));
         const notification = await screen.findByRole("dialog", { name: "요청을 완료하지 못했습니다." });
-        expect(within(notification).getByText("제출됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 제출해 주세요.")).toBeInTheDocument();
+        expect(within(notification).getByText(/제출 결과를 확인하지 못했어요/)).toBeInTheDocument();
         await act(async () => { await jest.advanceTimersByTimeAsync(7000); });
         expect(screen.getByTestId("busy")).toHaveTextContent("false");
         expect(snapshot()).toEqual(before);
@@ -156,22 +156,17 @@ describe("service-record page submit errors", () => {
         expect(fetchMock.mock.calls[2]?.[1]?.method).toBe("POST");
 
         await user.click(within(notification).getByRole("button", { name: "확인" }));
+        await user.click(screen.getByRole("button", { name: "open submit modal" }));
         const confirmation = screen.getByRole("dialog", { name: "제출하시겠어요?" });
-        const submitAgain = within(confirmation).getByRole("button", { name: "확인" });
-        expect(submitAgain).toBeEnabled();
-        if (editing) return;
-
-        await user.click(submitAgain);
-        await waitFor(() => expect(screen.getByTestId("screen")).toHaveTextContent("overview"));
-        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([...requests, submitDay, loadContext]);
+        await user.click(within(confirmation).getByRole("button", { name: "확인" }));
+        expect(await screen.findByText(/결과를 확인할 때까지 다시 제출할 수 없어요/)).toBeInTheDocument();
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([...requests, loadContext]);
         const firstBody = fetchMock.mock.calls[2]?.[1]?.body;
         expect(JSON.parse(String(firstBody))).toMatchObject({
             answers: { notes: "테스트 수정 내용" },
-            clientSignature: "data:image/png;base64,AAAA",
+            ...(!editing ? { clientSignature: "data:image/png;base64,AAAA" } : {}),
         });
-        expect(fetchMock.mock.calls[3]?.[1]).toEqual(expect.objectContaining({ method: "POST", body: firstBody }));
-        expect(window.sessionStorage.getItem(key)).toBeNull();
-        expect(screen.queryByText("제출하시겠어요?")).not.toBeInTheDocument();
+        expect(window.sessionStorage.getItem(key)).toBe(storedBefore);
     });
 
     it("keeps a 409 on the screen with no phone notice", async () => {
