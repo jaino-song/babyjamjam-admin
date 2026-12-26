@@ -244,14 +244,14 @@ describe("SbVoucherPriceInfoRepository", () => {
         describe("given an existing VoucherPriceInfoEntity with changes", () => {
             it("should update voucher with correct data", async () => {
                 // Arrange
-                const entity = new VoucherPriceInfoEntity(15, "vip", BigInt(90), "300000", "150000", "150000", 2025);
+                const entity = new VoucherPriceInfoEntity(15, "vip", BigInt(90), "300000", "180000", "120000", 2025);
                 const updatedRow = createVoucherRow({
                     id: 15,
                     type: "vip",
                     duration: BigInt(90),
                     fullPrice: "300000",
-                    grant: "150000",
-                    actualPrice: "150000",
+                    grant: "180000",
+                    actualPrice: "120000",
                     year: 2025,
                 });
                 voucherModel.update.mockResolvedValue(updatedRow);
@@ -266,35 +266,18 @@ describe("SbVoucherPriceInfoRepository", () => {
                         type: "vip",
                         duration: BigInt(90),
                         fullPrice: "300000",
-                        grant: "150000",
-                        actualPrice: "150000",
+                        grant: "180000",
+                        actualPrice: "120000",
                         year: 2025,
                     },
                 });
-                expect(result).toMatchObject({ id: 15, type: "vip" });
-            });
-        });
-
-        describe("given only price fields are changed", () => {
-            it("should update with new prices", async () => {
-                // Arrange
-                const entity = new VoucherPriceInfoEntity(16, "standard", BigInt(30), "150000", "75000", "75000", 2025);
-                const updatedRow = createVoucherRow({
-                    id: 16,
-                    fullPrice: "150000",
-                    grant: "75000",
-                    actualPrice: "75000",
-                    year: 2025,
+                expect(result).toMatchObject({
+                    id: 15,
+                    type: "vip",
+                    fullPrice: "300000",
+                    grant: "180000",
+                    actualPrice: "120000",
                 });
-                voucherModel.update.mockResolvedValue(updatedRow);
-
-                // Act
-                const result = await repository.update(entity);
-
-                // Assert
-                expect(result.fullPrice).toBe("150000");
-                expect(result.grant).toBe("75000");
-                expect(result.actualPrice).toBe("75000");
             });
         });
 

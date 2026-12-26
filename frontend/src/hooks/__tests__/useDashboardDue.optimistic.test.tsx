@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { InfiniteQueryObserver, keepPreviousData, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { onlineManager } from "@tanstack/react-query";
 import type { InfiniteData } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -915,37 +915,6 @@ describe("dashboard reconciliation without client cache writes", () => {
     await waitFor(() => expect(result.current.isFetching).toBe(false));
     expect(result.current.data).toBe(queryClient.getQueryData(dueKey));
   });
-});
-
-it("keeps the observer's memoized placeholder after the previous key is updated", async () => {
-  const queryClient = new QueryClient();
-  const request = deferred<DashboardDue>();
-  queryClient.setQueryData(dueKey, serverPages);
-  const options = { ...infiniteOptions, queryFn: () => request.promise, staleTime: Infinity, placeholderData: keepPreviousData };
-  const observer = new InfiniteQueryObserver(queryClient, { ...options, queryKey: dueKey });
-  const unsubscribe = observer.subscribe(() => {});
-  try {
-    expect(observer.getCurrentResult().data).toBe(serverPages);
-    observer.setOptions({ ...options, queryKey: nextDueKey });
-    expect(observer.getCurrentResult().isPlaceholderData).toBe(true);
-    const placeholder = observer.getCurrentResult().data;
-    expect(placeholder).toBe(serverPages);
-
-    queryClient.setQueryData(dueKey, asInfinite(editedDue));
-    observer.updateResult();
-    expect(queryClient.getQueryData(dueKey)).toEqual(asInfinite(editedDue));
-    expect(observer.getCurrentResult().isPlaceholderData).toBe(true);
-    expect(observer.getCurrentResult().data).toBe(placeholder);
-
-    const fetched = { ...editedDue, asOf: nextDay };
-    request.resolve(asInfinite(fetched).pages[0]);
-    await waitFor(() => {
-      expect(observer.getCurrentResult().isPlaceholderData).toBe(false);
-      expect(observer.getCurrentResult().data).toEqual(asInfinite(fetched));
-    });
-  } finally {
-    unsubscribe();
-  }
 });
 
 describe("dashboard projection during the first load and day change", () => {

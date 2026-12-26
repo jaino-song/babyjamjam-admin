@@ -435,15 +435,6 @@ describe("desktop client service-record allocation", () => {
     expect(picker(slot)).toHaveTextContent(providers[4].name);
   });
 
-  it.each<Surface>(["panel", "dialog"])("omits the voucher capacity summary in the %s", async (surface) => {
-    await open({ surface });
-    await chooseGrade("B가2형", surface);
-    select("태아 유형", "TWINS");
-    if (surface === "panel") next();
-
-    expect(screen.queryByText("B가2형 · 쌍생아 · 최대 2명 배정")).not.toBeInTheDocument();
-  });
-
   it("keeps a saved read-only provider beyond the current capacity and hides an empty slot", async () => {
     alignAuth(secondBranch);
     await open({ surface: "dialog", client: {

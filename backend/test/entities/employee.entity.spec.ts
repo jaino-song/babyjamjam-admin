@@ -39,15 +39,6 @@ describe("EmployeeEntity", () => {
             expect(employee.openToNextWork).toBe(true);
             expect(employee.registeredDate).toEqual(new Date("2024-01-15"));
         });
-
-        it("should make id readonly", () => {
-            // Arrange
-            const employee = new EmployeeEntity(1, "Test", [], "", "", true, new Date());
-
-            // Assert - TypeScript prevents reassignment at compile time
-            // but we verify it's properly set
-            expect(employee.id).toBe(1);
-        });
     });
 
     // ============================================

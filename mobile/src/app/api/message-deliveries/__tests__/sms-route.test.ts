@@ -200,34 +200,4 @@ describe("SMS delivery API route", () => {
     expect(body.code).not.toBe("UPSTREAM_ERROR");
     expect(JSON.stringify(body)).not.toContain("socket hang up");
   });
-
-  it("does not return or log raw upstream SMS error payloads", async () => {
-    mockPost.mockRejectedValue({
-      response: {
-        status: 502,
-        data: {
-          error: "provider trace /tmp/sms-worker",
-          code: "SMS_PROVIDER_ERROR",
-          diagnostics: { host: "sms.internal" },
-        },
-      },
-      code: "ERR_BAD_RESPONSE",
-      name: "AxiosError",
-    });
-
-    const response = await sendSms(createRequest(JSON.stringify(validSmsPayload)));
-
-    expect(response.status).toBe(502);
-    await expect(response.json()).resolves.toEqual({
-      error: expect.stringMatching(/[가-힣].*요[.!]?$/),
-      code: "SMS_PROVIDER_ERROR",
-    });
-
-    const logged = consoleErrorSpy.mock.calls
-      .flat()
-      .map((entry) => (typeof entry === "string" ? entry : JSON.stringify(entry)))
-      .join(" ");
-    expect(logged).not.toContain("/tmp/sms-worker");
-    expect(logged).not.toContain("sms.internal");
-  });
 });

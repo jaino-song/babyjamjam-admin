@@ -18,9 +18,6 @@ describe("DynamicInput", () => {
     const field = container.querySelector('[data-component="desktop_messages_sections_form-date-input"]');
     expect(field).toBeInTheDocument();
     expect(screen.getByText("시작일")).toBeInTheDocument();
-
-    // …and is the rendered root: the removed `messages-form-dynamic-input` wrapper is gone.
-    expect(container.querySelector('[data-component="desktop_messages_sections_form-dynamic-input"]')).not.toBeInTheDocument();
     expect(container.firstChild).toBe(field);
   });
 
@@ -28,13 +25,15 @@ describe("DynamicInput", () => {
     const number = render(
       <DynamicInput variable={variable({ type: "number" })} value="" onChange={() => {}} />,
     );
-    expect(number.container.querySelector('[data-component="desktop_messages_sections_form-number-input"]')).toBeInTheDocument();
-    expect(number.container.querySelector('[data-component="desktop_messages_sections_form-dynamic-input"]')).not.toBeInTheDocument();
+    const numberField = number.container.querySelector('[data-component="desktop_messages_sections_form-number-input"]');
+    expect(numberField).toBeInTheDocument();
+    expect(number.container.firstChild).toBe(numberField);
 
     const textarea = render(
       <DynamicInput variable={variable({ type: "textarea" })} value="" onChange={() => {}} />,
     );
-    expect(textarea.container.querySelector('[data-component="desktop_messages_sections_form-textarea"]')).toBeInTheDocument();
-    expect(textarea.container.querySelector('[data-component="desktop_messages_sections_form-dynamic-input"]')).not.toBeInTheDocument();
+    const textareaField = textarea.container.querySelector('[data-component="desktop_messages_sections_form-textarea"]');
+    expect(textareaField).toBeInTheDocument();
+    expect(textarea.container.firstChild).toBe(textareaField);
   });
 });

@@ -33,7 +33,6 @@ describe("ClientService.getServiceRecordMissing", () => {
             missingRecordCandidate(1, "하산모", 4),
         ]);
         const result = await service.getServiceRecordMissing(MISSING_RECORD_BRANCH_ID);
-        expect(result.count).toBe(result.items.length);
         expect(result).toEqual({ count: 5, recordCount: 5, items: [
             { clientId: 1, clientName: "하산모", primaryEmployeeName: "이관리", unwrittenThroughSessionIndex: 4, caseId: "case-1", rank: null, babyCount: null, legacyName: null },
             { clientId: 3, clientName: "가산모", primaryEmployeeName: "이관리", unwrittenThroughSessionIndex: 3, caseId: "case-3", rank: null, babyCount: null, legacyName: null },

@@ -47,7 +47,6 @@ describe("retired eformsign provider routes", () => {
         });
         expect(typeof body.error).toBe("string");
         expect(JSON.stringify(body)).not.toContain("server-mediated");
-        expect(JSON.stringify(body)).not.toContain("Use the server-mediated");
         expect(response.headers.get("Content-Type")).toContain("application/problem+json");
         expect(response.headers.get("Cache-Control")).toContain("no-store");
         expect(mockPost).not.toHaveBeenCalled();

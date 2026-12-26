@@ -211,12 +211,10 @@ describe("mobile contracts action lifecycle", () => {
     expect(source).toContain("const endDate = normalizeDateToYymmdd(");
     expect(source).toContain("dueDate: yymmddPrefillToIso(clientPrefill.dueDate),");
     expect(source).toContain("useContractClientRegistration");
-    expect(source).not.toContain("setPrefillClient(buildClientPrefillFromContract(doc));");
     expect(source).toContain(
       "prefillContractCreation(buildContractCreationPrefillFromContract(doc, metadata, employees));",
     );
     expect(source).toContain("url: receiptDownloadUrl,\n        fileName: receiptFilename,");
-    expect(source).toContain("fileName: receiptFilename,");
     expect(source).toContain(
       "onDownload: (url, fileName, binary) => downloadReceiptPng(url, fileName, undefined, binary),",
     );

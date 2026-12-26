@@ -194,9 +194,6 @@ describe("SystemTemplateEntity", () => {
             const result = entity.validateVariables(["name"]);
 
             expect(result).toHaveProperty("valid");
-            expect(result).toHaveProperty("missingVariables");
-            expect(result).toHaveProperty("unknownVariables");
-            expect(result).toHaveProperty("syntaxErrors");
             expect(Array.isArray(result.missingVariables)).toBe(true);
             expect(Array.isArray(result.unknownVariables)).toBe(true);
             expect(Array.isArray(result.syntaxErrors)).toBe(true);
@@ -350,24 +347,6 @@ describe("SystemTemplateVersionEntity", () => {
             expect(entity.versionNumber).toBe(1);
             expect(entity.createdBy).toBe("user-123");
             expect(entity.createdAt).toEqual(props.createdAt);
-        });
-
-        it("should have correct properties", () => {
-            const entity = new SystemTemplateVersionEntity(
-                "v1",
-                "t1",
-                "content",
-                2,
-                null,
-                new Date()
-            );
-
-            expect(entity).toHaveProperty("id");
-            expect(entity).toHaveProperty("templateId");
-            expect(entity).toHaveProperty("content");
-            expect(entity).toHaveProperty("versionNumber");
-            expect(entity).toHaveProperty("createdBy");
-            expect(entity).toHaveProperty("createdAt");
         });
     });
 

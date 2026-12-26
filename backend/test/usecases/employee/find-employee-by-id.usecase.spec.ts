@@ -21,6 +21,10 @@ describe("FindEmployeeByIdUsecase", () => {
             const existingEmployee = EmployeeFactory.create({
                 id: 1,
                 name: "테스트 직원",
+                workArea: ["인천 연수구", "인천 남동구"],
+                phone: "010-5555-6666",
+                grade: "특급",
+                openToNextWork: true,
             });
             mockRepository.setData([existingEmployee]);
 
@@ -28,9 +32,7 @@ describe("FindEmployeeByIdUsecase", () => {
             const result = await usecase.execute(branchId, 1);
 
             // Assert
-            expect(result).not.toBeNull();
-            expect(result?.id).toBe(1);
-            expect(result?.name).toBe("테스트 직원");
+            expect(result).toStrictEqual(existingEmployee);
         });
 
         it("should return null when employee not found", async () => {
@@ -55,28 +57,6 @@ describe("FindEmployeeByIdUsecase", () => {
             expect(result).not.toBeNull();
             expect(result?.id).toBe(3);
             expect(result?.name).toBe("Test Employee 3");
-        });
-
-        it("should return employee with all fields intact", async () => {
-            // Arrange
-            const employee = EmployeeFactory.create({
-                id: 10,
-                name: "풀 데이터 직원",
-                workArea: ["인천 연수구", "인천 남동구"],
-                phone: "010-5555-6666",
-                grade: "특급",
-                openToNextWork: true,
-            });
-            mockRepository.setData([employee]);
-
-            // Act
-            const result = await usecase.execute(branchId, 10);
-
-            // Assert
-            expect(result?.workArea).toEqual(["인천 연수구", "인천 남동구"]);
-            expect(result?.phone).toBe("010-5555-6666");
-            expect(result?.grade).toBe("특급");
-            expect(result?.openToNextWork).toBe(true);
         });
     });
 

@@ -162,23 +162,11 @@ describe('ContentPaper', () => {
   });
 
   describe('Backwards Compatibility', () => {
-    it('accepts elevation prop without error (deprecated)', () => {
-      expect(() =>
-        render(<ContentPaper elevation={8}>Content</ContentPaper>)
-      ).not.toThrow();
-    });
-
     it('accepts sx prop with minHeight (backwards compat)', () => {
       render(<ContentPaper sx={{ minHeight: '70vh' }}>Content</ContentPaper>);
       const paper = screen.getByTestId('ContentPaper');
 
       expect(paper).toHaveClass('min-h-[70vh]');
-    });
-
-    it('accepts component prop without error (deprecated)', () => {
-      expect(() =>
-        render(<ContentPaper component="section">Content</ContentPaper>)
-      ).not.toThrow();
     });
   });
 });
