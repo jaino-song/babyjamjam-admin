@@ -351,10 +351,10 @@ export class EformsignDocumentMirrorService {
 
     private async publishDocumentChange(documentId: string, reason: string): Promise<void> {
         try {
-            const state = await this.mirrorRepository.findState(documentId);
-            if (!state?.branchId) return;
+            const scope = await this.mirrorRepository.findDocumentScope(documentId);
+            if (!scope?.branchId) return;
             this.docsEventBus?.emit({
-                branchId: state.branchId,
+                branchId: scope.branchId,
                 documentId,
                 reason,
             });

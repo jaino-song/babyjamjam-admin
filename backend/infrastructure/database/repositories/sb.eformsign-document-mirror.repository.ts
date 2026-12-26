@@ -12,6 +12,7 @@ import {
     EformsignDocumentFileType,
     EformsignDocumentFileMetadata,
     EformsignDocumentMirrorState,
+    EformsignDocumentScope,
     EformsignDocumentSyncStatus,
     EformsignPermanentPurgeRequest,
     EformsignStoredDocumentFile,
@@ -34,6 +35,13 @@ const PURGE_OWNERSHIP_RETRY_LIMIT = 5;
 export class SbEformsignDocumentMirrorRepository
 implements IEformsignDocumentMirrorRepository {
     constructor(private readonly prisma: PrismaService) {}
+
+    async findDocumentScope(documentId: string): Promise<EformsignDocumentScope | null> {
+        return this.prisma.eformsign_doc.findUnique({
+            where: { documentId },
+            select: { documentId: true, branchId: true },
+        });
+    }
 
     async findState(documentId: string): Promise<EformsignDocumentMirrorState | null> {
         const row = await this.prisma.eformsign_doc.findUnique({
