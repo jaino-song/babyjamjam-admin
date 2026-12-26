@@ -201,6 +201,11 @@ export default function NewClientPage() {
   // A failed refetch behind data that did load: keep the data, say it may be out of date.
   const isActivePriceStale = activePriceQuery.isError && activePriceQuery.data !== undefined;
 
+  // The service step says a failed lookup left the amounts empty; "등록" is pressed on the last step,
+  // so the start date field there says it too.
+  const showsPriceLoadFailure = Boolean(store.voucherClient && store.type && !pricesManuallyEdited
+    && isVoucherPriceQueryError && !voucherPriceInfos?.length);
+
   const availableDurations = useMemo(() => {
     if (!voucherPriceInfos) return [];
     const durations = [...new Set(voucherPriceInfos.map((i) => Number(i.duration)))];
@@ -411,6 +416,10 @@ export default function NewClientPage() {
     message: resolveInputMessage(field),
     ...fields.focusProps(field, inputValueOf(field)),
   });
+
+  // Shown only while the date has no message of its own, and apart from the input's validation.
+  const priceLoadNoticeId = `${clientInputElementId("startDate")}-price-notice`;
+  const showsPriceLoadNotice = showsPriceLoadFailure && !resolveInputMessage("startDate");
 
   const validateStep = (step: number): boolean => {
     fields.setSubmitted(true);
@@ -869,6 +878,16 @@ export default function NewClientPage() {
                 inputMode="numeric"
                 placeholder="2026-12-01"
                 maxLength={10}
+                labelTrailing={showsPriceLoadNotice ? (
+                  <FieldMessageText
+                    id={priceLoadNoticeId}
+                    tone="error"
+                    data-component="desktop_clients-new_contract_step_grid_start-date-field_message"
+                  >
+                    {t(locale, "price-info-msg.load-failed")}
+                  </FieldMessageText>
+                ) : undefined}
+                aria-describedby={showsPriceLoadNotice ? priceLoadNoticeId : undefined}
                 {...getInputFieldProps("startDate")}
               />
             </div>

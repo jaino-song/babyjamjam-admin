@@ -420,6 +420,63 @@ describe("NewClientPage voucher price year changes", () => {
     })));
   });
 
+  describe("notice at the start date field of the last step", () => {
+    const LOAD_FAILED = "요금 정보를 불러오지 못했어요";
+
+    it("says the prices could not be loaded without pressing 등록, and still registers", async () => {
+      const view = await openWith2026Prices();
+      moveStartDateTo2027();
+      expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
+      nextYearQuery = failed();
+      view.rerender(<NewClientPage />);
+
+      const startDate = screen.getByLabelText("시작일");
+      expect(startDate).toHaveAccessibleDescription(LOAD_FAILED);
+      expect(startDate).toHaveAttribute("aria-invalid", "false");
+      expect(registerButton()).toBeEnabled();
+      fireEvent.click(registerButton());
+      await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+        startDate: "2027-01-04", fullPrice: null, grant: null, actualPrice: null,
+      })));
+    });
+
+    it("gives way to the date's own validation message", async () => {
+      const view = await openWith2026Prices();
+      moveStartDateTo2027();
+      // Every year fails, so an unreadable date cannot fall back to a year that loaded.
+      mockUseVoucherPriceInfos.mockImplementation(() => failed());
+      view.rerender(<NewClientPage />);
+      expect(screen.getByText(LOAD_FAILED)).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2027-02-30" } });
+
+      expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
+      expect(screen.getByLabelText("시작일")).toHaveAttribute("aria-invalid", "true");
+      // Nothing still points at the notice that is no longer on screen.
+      const describedBy = screen.getByLabelText("시작일").getAttribute("aria-describedby") ?? "";
+      for (const id of describedBy.split(" ").filter(Boolean)) {
+        expect(document.getElementById(id)).not.toBeNull();
+      }
+    });
+
+    it("is not shown for amounts typed by hand", async () => {
+      await openWith2026Prices();
+      fireEvent.change(fullPriceInput(), { target: { value: "1500000" } });
+      nextYearQuery = failed();
+      moveStartDateTo2027();
+
+      expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
+    });
+
+    it("is not shown when a refresh failed over loaded rows", async () => {
+      const view = await openWith2026Prices();
+      moveStartDateTo2027();
+      nextYearQuery = failedWithData([VOUCHER_ROW_2027]);
+      view.rerender(<NewClientPage />);
+
+      expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
+    });
+  });
+
   it("registers without stale prices after leaving while pending and returning after a failure", async () => {
     const view = await openWith2026Prices();
     moveStartDateTo2027();
