@@ -66,6 +66,7 @@ import {
   buildContractSubmissionAlert,
   buildHeadlessProviderFailureAlert,
   canUseContractIframeFallback,
+  CONTRACT_OUTCOME_COPY,
   focusContractValidationErrors,
   isHeadlessSuccessResponse,
   isRecord,
@@ -101,6 +102,7 @@ import {
   getContractDateProblem,
   getContractDateValues,
   getFieldMessageText,
+  PRICE_LOAD_FAILED_MESSAGE,
   getPhoneProblem,
   resolveBirthdayMessage,
   useFieldInteractions,
@@ -707,6 +709,15 @@ export default function ContractCreationPage() {
     }
   }, [calendarReady, clientSelectionCount, startDate, voucherDuration, setEndDate, setKeptEndDateInputs]);
 
+  // A send that finishes after staff left ends the kept end date in the store only, so the page
+  // opened since then drops its own mark and calculates.
+  useEffect(() => {
+    if (keptEndDateInputs !== null || keptEndDateInputsRef.current === null) return;
+    keptEndDateInputsRef.current = null;
+    endDateCalcInputsRef.current = null;
+    setClientSelectionCount((count) => count + 1);
+  }, [keptEndDateInputs]);
+
   // Declared after the end-date effect, which has to see the current inputs before the kept duration advances.
   useEffect(() => {
     if (hasSelectableVoucherType || !fullPrice || !grant || !actualPrice) return;
@@ -770,13 +781,21 @@ export default function ContractCreationPage() {
     toast({ variant: "destructive", description: message });
   };
 
+  // The toaster outlives this page: staff who have left still learn that the submission failed.
+  const toastAfterLeaving = (title: string) => {
+    toast({ variant: "destructive", title });
+  };
+
   const showSubmissionFailure = (
     error: unknown,
     fallbackOutcome: ProblemOutcome = "UNKNOWN",
     hint?: string,
   ): ContractSubmissionAlert => {
     const alert: PageSubmissionAlert = { ...buildContractSubmissionAlert(error, fallbackOutcome), hint };
-    if (!isMountedRef.current) return alert;
+    if (!isMountedRef.current) {
+      toastAfterLeaving(alert.title);
+      return alert;
+    }
     // The progress window covers the whole page and has no close button, so the alert needs it gone.
     setIsProgressModalOpen(false);
     setSubmissionAlert(alert);
@@ -942,17 +961,42 @@ export default function ContractCreationPage() {
     setClientSelectionCount((count) => count + 1);
   };
 
-  // The dropped customer's stored end date goes with them: it stops being kept, and the effect
-  // above calculates one as it does for a selection without a stored end date. One that staff
-  // typed or emptied differs from the stored one and stays.
-  const releaseStoredEndDate = () => {
+  // The end date is the one stored for the customer the draft holds.
+  const holdsStoredEndDate = (draftClientId: number | null, draftEndDate: string) => {
     const baseline = loadedClientBaselineRef.current;
-    if (clientId === null || baseline?.id !== clientId) return;
-    if (endDate !== baseline.snapshot.endDate.value) return;
+    return draftClientId !== null && baseline?.id === draftClientId
+      && draftEndDate === baseline.snapshot.endDate.value;
+  };
 
+  // The end date stops being kept, and the effect above calculates one as it does for a
+  // selection without a stored end date.
+  const stopKeepingEndDate = () => {
     keptEndDateInputsRef.current = null;
+    setKeptEndDateInputs(null);
     endDateCalcInputsRef.current = null;
     setClientSelectionCount((count) => count + 1);
+  };
+
+  // A sent contract ends what the draft kept for it, so that the next customer typed into the
+  // draft gets neither its end date nor its payment date.
+  const endKeptDatesOfSentContract = (sentClientId: number) => {
+    // A send can finish after staff left and changed the draft, so only a date that is still the sent one ends.
+    // The stored end date of a customer the draft still holds stays theirs. With nothing to end, nothing is written.
+    const draft = useFormStore.getState();
+    // Another stored customer's dates are their own, although one may equal a sent one.
+    if (draft.clientId !== null && draft.clientId !== sentClientId) return;
+    const today = todayIsoDate();
+    if (draft.keptEndDateInputs && toIsoDate(draft.endDate) === effectiveEndDate
+      && !holdsStoredEndDate(draft.clientId, draft.endDate)) stopKeepingEndDate();
+    if (effectivePaymentDate !== today && toIsoDate(draft.paymentDate) === effectivePaymentDate) {
+      resetPaymentDate(today);
+    }
+  };
+
+  // The dropped customer's stored end date goes with them. One that staff typed or emptied
+  // differs from the stored one and stays.
+  const releaseStoredEndDate = () => {
+    if (holdsStoredEndDate(clientId, endDate)) stopKeepingEndDate();
   };
 
   const handleClientNameInputChange = (nextName: string) => {
@@ -1168,6 +1212,10 @@ export default function ContractCreationPage() {
     fieldInteractions.getState("paymentDate", effectivePaymentDateInput),
     { required: true, submitted: isStepSubmitted(activeStep) },
   ));
+  // 고른 유형의 요금표를 불러오지 못한 동안에는 기간 칸에 그 이유를 보여줘요. 등록값 다름 힌트보다 먼저예요.
+  const durationMessage = getLabelMessage("duration", voucherType && isPriceError
+    ? { slot: "field-error-message", id: "contracts-new-duration-message", text: PRICE_LOAD_FAILED_MESSAGE }
+    : null);
   const primaryEmployeeMessage = getRegisteredHint("primaryEmployeeId");
   const secondaryEmployeeMessage = getRegisteredHint("secondaryEmployeeId");
   const startDateMessage = getLabelMessage("startDate", startDateFieldMessage);
@@ -1261,6 +1309,7 @@ export default function ContractCreationPage() {
     contractData: ContractDataDto,
     finalClientId: number,
     expiry: dayjs.Dayjs,
+    titleIfStaffLeft: string,
   ): Promise<boolean> => {
     if (!isEformsignLoaded) {
       showErrorToast("eformsign SDK를 아직 불러오는 중이에요. 잠시 후 다시 시도해 주세요");
@@ -1270,14 +1319,20 @@ export default function ContractCreationPage() {
       contractData,
       finalClientId,
     );
-    if (!isMountedRef.current) return false;
+    if (!isMountedRef.current) {
+      toastAfterLeaving(titleIfStaffLeft);
+      return false;
+    }
     if (!isRecord(documentOption) || !isRecord(documentOption.mode)) {
       throw new Error("The signing document response was invalid");
     }
     iframeOutcomeConfirmedRef.current = false;
     setIsEformsignModalOpen(true);
     setTimeout(() => {
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current) {
+        toastAfterLeaving(titleIfStaffLeft);
+        return;
+      }
       openDocument(documentOption, "eformsign_iframe", {
         onSuccess: async (response) => {
           if (!isValidIframeSuccessResponse(response)) {
@@ -1301,6 +1356,7 @@ export default function ContractCreationPage() {
           }
           iframeOutcomeConfirmedRef.current = true;
           submissionFinishedRef.current = true;
+          endKeptDatesOfSentContract(finalClientId);
           queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
           supersedePreviousContract(finalClientId);
           redirectAfterSuccess(() => {
@@ -1357,7 +1413,10 @@ export default function ContractCreationPage() {
     let keepSubmittingUntilIframeCloses = false;
     try {
       const fresh = await refreshForSave();
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current) {
+        toastAfterLeaving(CONTRACT_OUTCOME_COPY.NOT_APPLIED.title);
+        return;
+      }
       setCalendarSaveFailed(!fresh.ok);
       if (!fresh.ok) return;
       const kept = keptEndDateInputsRef.current;
@@ -1491,6 +1550,11 @@ export default function ContractCreationPage() {
             showSubmissionFailure(error, "NOT_APPLIED");
             return;
           }
+          // A page that is gone cannot ask, so the submission ends here.
+          if (!isMountedRef.current) {
+            toastAfterLeaving(CONTRACT_OUTCOME_COPY.NOT_APPLIED.title);
+            return;
+          }
           const shouldReuse = await requestConfirmation("이미 같은 전화번호의 고객이 있습니다. 기존 고객으로 계약을 진행할까요?");
           if (!shouldReuse) return;
           try {
@@ -1606,7 +1670,10 @@ export default function ContractCreationPage() {
           `/api/eformsign-docs/dispatch-headless/progress?progressId=${encodeURIComponent(progressId)}`,
         );
         // Nothing written yet and the page is gone: stop here. The finally block closes the stream.
-        if (!isMountedRef.current && !submissionWriteStartedRef.current) return;
+        if (!isMountedRef.current && !submissionWriteStartedRef.current) {
+          toastAfterLeaving(CONTRACT_OUTCOME_COPY.NOT_APPLIED.title);
+          return;
+        }
         progressSourceRef.current = progressSource;
         progressSource.addEventListener("progress", (event) => {
           let data: HeadlessProgressEvent;
@@ -1645,6 +1712,7 @@ export default function ContractCreationPage() {
 
         if (isHeadlessSuccessResponse(headless)) {
           submissionFinishedRef.current = true;
+          endKeptDatesOfSentContract(finalClientId);
           supersedePreviousContract(finalClientId);
           redirectAfterSuccess(() => {
             setIsProgressModalOpen(false);
@@ -1673,6 +1741,7 @@ export default function ContractCreationPage() {
             CONTRACT_CREATION_PROGRESS_STEPS,
           ));
           setSubmissionAlert(knownHeadlessFailure);
+          if (!isMountedRef.current) toastAfterLeaving(knownHeadlessFailure.title);
           setIsProgressModalOpen(false);
           retryWithPersistedClientRef.current = !registeredForAnotherDraft;
           return;
@@ -1723,6 +1792,7 @@ export default function ContractCreationPage() {
               return;
             }
             submissionFinishedRef.current = true;
+            endKeptDatesOfSentContract(finalClientId);
             supersedePreviousContract(finalClientId);
             redirectAfterSuccess(() => {
               setIsProgressModalOpen(false);
@@ -1767,8 +1837,17 @@ export default function ContractCreationPage() {
         });
         if (safeFallback) {
           setIsProgressModalOpen(false);
+          // 서명 창은 발송 전 실패에만 열려요. 다만 발송 단계에서 실패했다고 온 답은 계약서가 만들어졌는지 알 수 없어요.
+          const titleIfStaffLeft = headlessFailureStep === "creating" || headlessFailureStep === "sent"
+            ? CONTRACT_OUTCOME_COPY.UNKNOWN.title
+            : CONTRACT_OUTCOME_COPY.NOT_APPLIED.title;
           try {
-            keepSubmittingUntilIframeCloses = await runIframeFallback(contractData, finalClientId, end);
+            keepSubmittingUntilIframeCloses = await runIframeFallback(
+              contractData,
+              finalClientId,
+              end,
+              titleIfStaffLeft,
+            );
           } catch (error) {
             showSubmissionFailure(error, "UNKNOWN");
           }
@@ -2234,7 +2313,7 @@ export default function ContractCreationPage() {
                       dataComponent="mobile_contracts-new_voucher_duration-field"
                       label="기간"
                       required
-                      message={getLabelMessage("duration")}
+                      message={durationMessage}
                     >
                       <div className={cn(styles.selectWrap, isPriceLoading ? styles.loadingSelect : !voucherType && styles.disabledSelect)}>
                         <select
@@ -2243,7 +2322,7 @@ export default function ContractCreationPage() {
                           value={voucherDuration}
                           onChange={(e) => handleDurationChange(e.target.value)}
                           disabled={!voucherType || isPriceLoading}
-                          aria-describedby={getLabelMessage("duration")?.id}
+                          aria-describedby={durationMessage?.id}
                         >
                           <option value="">선택하세요</option>
                           {durationOptions.map((d) => (

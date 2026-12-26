@@ -18,6 +18,7 @@ export const DATE_INVALID_ERROR = "존재하지 않는 날짜예요";
 export const DATE_RANGE_ERROR = "종료일은 시작일 이후여야 해요";
 export const BIRTHDAY_FUTURE_ERROR = "미래 날짜는 입력할 수 없어요";
 export const END_DATE_AUTO_CALC_INFO = "주말·공휴일 제외, 자동 계산";
+export const PRICE_LOAD_FAILED_MESSAGE = "요금 정보를 불러오지 못했어요";
 
 export const PHONE_PLACEHOLDER = "010-1234-5678";
 export const BIRTHDAY_PLACEHOLDER = "1958-03-03";
