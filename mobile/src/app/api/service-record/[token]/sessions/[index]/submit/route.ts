@@ -1,20 +1,16 @@
-import { NextRequest } from "next/server";
+import type { NextRequest } from "next/server";
+
+import { readJsonObjectBody } from "@/lib/api/route-utils";
 import { serverAPIClient } from "@/lib/api/server";
-import { backendJsonResponse, errorResponse, withNoStore } from "@/lib/api/route-utils";
-import { getServiceRecordAuthorization } from "@/lib/api/service-record-auth";
+import { relayServiceRecord, serviceRecordBadRequest } from "@/lib/api/service-record-auth";
+
+import { isServiceRecordSessionIndex } from "../session-index";
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ token: string; index: string }> }) {
-    const { index } = await params;
-    const authorization = getServiceRecordAuthorization(request);
-    try {
-        const body = await request.json().catch(() => ({}));
-        const response = await serverAPIClient.post(
-            `/service-record/sessions/${encodeURIComponent(index)}/submit`,
-            body,
-            { headers: { Authorization: authorization } },
-        );
-        return withNoStore(backendJsonResponse(response));
-    } catch (error) {
-        return errorResponse(error, "submit service record session");
-    }
+    const { token, index } = await params;
+    return relayServiceRecord(request, token, "case", "submit service record session", async (options) => {
+        if (!isServiceRecordSessionIndex(index)) return serviceRecordBadRequest("Invalid session index");
+        const body = await readJsonObjectBody(request);
+        return serverAPIClient.post(`/service-record/sessions/${index}/submit`, body, options);
+    });
 }
