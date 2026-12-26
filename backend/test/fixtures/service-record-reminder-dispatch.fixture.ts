@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { AgentAutomationAuthorityService } from "application/agent/agent-automation-authority.service";
 import { AgentAutomationJobAuthorityService } from "application/services/agent-automation-job-authority.service";
 import { AgentAutomationDeliveryGateService } from "application/services/agent-automation-delivery-gate.service";
+import { MessageRetrySchedulerService } from "application/services/message-retry-scheduler.service";
+import { SmsRetryService } from "application/services/sms-retry.service";
 import { SmsAutomationSafeguardService } from "application/services/sms-automation-safeguard.service";
 import { SmsTriggerDeliveryService } from "application/services/sms-trigger-delivery.service";
 import { SmsProviderAcceptanceService } from "application/services/sms-provider-acceptance.service";
@@ -89,6 +91,10 @@ export function reminderDispatch(options: {
     const sms = new SmsTriggerDeliveryService(f.aligo as never, f.templates as never, f.logs, new SmsProviderAcceptanceService(f.logs), registry,
         gate, undefined, f.settings, undefined, f.quiet, f.jobs, f.sender as never, db as never, config as never);
     const safeguard = new SmsAutomationSafeguardService(db as never, f.activation);
+    // The queue's own `f.retry` has neither the reminder enricher nor the safeguard: this one has both.
+    const retry = new SmsRetryService(f.logs, f.aligo as never, f.approval as never, f.acceptance, f.activation, undefined, sms, f.jobs,
+        safeguard, f.settings, f.quiet, f.sender as never, undefined, registry);
+    const retryScheduler = new MessageRetrySchedulerService(f.logs, retry, { holdsLease: () => true } as never, f.settings);
     const dispatcher = new MessageTriggerService(db as never, new MessageTriggerDeliveryService(sms), f.approval as never, { findByIdIncludingGlobal: async () => null } as never,
         f.jobs, f.logs, f.templates as never, {} as never, f.settings, undefined, f.activation, f.lock, undefined, gate, undefined, safeguard);
     const internals = dispatcher as unknown as Record<string, jest.Mock | (() => unknown)>;
@@ -150,6 +156,6 @@ export function reminderDispatch(options: {
         addToken(tables, linkToken, { serviceRecordCaseId: caseUuid(1) });
     };
 
-    return { f, tables, db, reader, registry, enricher, sms, safeguard, dispatcher, rules, reminders, created, jobsPort, enqueue, dispatch,
+    return { f, tables, db, reader, registry, enricher, sms, safeguard, retry, retryScheduler, dispatcher, rules, reminders, created, jobsPort, enqueue, dispatch,
         seedBasicWorld, config, templateBodies, sent: f.aligo.sendSms, row: (id: string) => tables["message_trigger_job"]!.find((r) => r["id"] === id)! };
 }

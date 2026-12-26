@@ -89,6 +89,15 @@ export function isServiceRecordReminderRuleId(ruleId: string): boolean {
     return ruleId === SERVICE_RECORD_REMINDER_RULE_ID || ruleId === SERVICE_RECORD_MISSED_DATES_RULE_ID;
 }
 
+/** True for a message log written by one of the two reminders (its log template key, not the job's template key). */
+export function isServiceRecordReminderLogTemplateKey(templateKey: string): boolean {
+    return templateKey === SERVICE_RECORD_REMINDER_SMS_LOG_TEMPLATE_KEY
+        || templateKey === SERVICE_RECORD_MISSED_DATES_SMS_LOG_TEMPLATE_KEY;
+}
+
+/** Shown in the message history when a failed reminder SMS is not sent again because it is no longer right to send. */
+export const SERVICE_RECORD_REMINDER_RETRY_REFUSED_REASON = "제공기록지 알림의 발송 조건이 바뀌어 다시 보내지 않았습니다";
+
 /**
  * The date a reminder job was created for, read from its payload: the missed day for reminder A, the end
  * date for reminder B. The send-time recheck and the SMS occurrence ledger both use this one reader, so the

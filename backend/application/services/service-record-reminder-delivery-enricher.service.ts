@@ -61,6 +61,21 @@ interface ReminderCheck {
     missedDates: string[];
 }
 
+/** What a job carries: one url (no rank is stored for it) or the labelled members of a caregiver with several links. */
+interface StoredReminderLinks {
+    ranked: boolean;
+    members: ReminderLinkMember[];
+}
+
+/** The same count and the same `(activeRank, url)` pairs; a single stored url has no rank, so only its url is compared. */
+function sameLinks(stored: StoredReminderLinks, current: readonly ReminderLinkMember[]): boolean {
+    if (stored.members.length !== current.length) return false;
+    const key = ({ activeRank, url }: ReminderLinkMember) => stored.ranked ? `${activeRank}\u0000${url}` : url;
+    const left = stored.members.map(key).sort();
+    const right = current.map(key).sort();
+    return left.every((value, index) => value === right[index]);
+}
+
 function skip(reason: string): never {
     throw new SmsTriggerDeliverySkipError(reason);
 }
@@ -115,11 +130,35 @@ export class ServiceRecordReminderDeliveryEnricher implements SmsTriggerPayloadE
         }
     }
 
-    /** Same cancel checks as `enrich`, without rebuilding the list or the links and without changing the job. */
+    /**
+     * Same cancel checks as `enrich`, without rebuilding the list or the links and without changing the job.
+     * The links the job already carries must be the links that are usable now: a link that was reset is a
+     * different row, so the text that holds the old one must not go out.
+     */
     async validateStagedSnapshot(job: MessageTriggerJobEntity): Promise<void> {
         const now = new Date();
         const { unit } = await this.recheck(job, now);
-        if (!await this.findLinks(unit, now)) skip(NO_LINK);
+        const links = await this.findLinks(unit, now);
+        const stored = this.storedLinks(job);
+        if (!links || !stored || !sameLinks(stored, links)) skip(NO_LINK);
+    }
+
+    /** The links `enrich` wrote into the job: one url, or the labelled members; null when none can be read. */
+    private storedLinks(job: MessageTriggerJobEntity): StoredReminderLinks | null {
+        const variables = job.payload?.templateVariables ?? {};
+        const several = variables[SERVICE_RECORD_REMINDER_LINKS_VARIABLE];
+        if (several) {
+            try {
+                const parsed = JSON.parse(several) as { members?: unknown };
+                const members = Array.isArray(parsed.members) ? parsed.members as Array<Partial<ReminderLinkMember>> : [];
+                if (members.length < 2 || members.some(({ activeRank, url }) => !Number.isSafeInteger(activeRank) || typeof url !== "string")) return null;
+                return { ranked: true, members: members.map(({ activeRank, url }) => ({ activeRank: activeRank as number, url: url as string })) };
+            } catch {
+                return null;
+            }
+        }
+        const url = variables["serviceRecordUrl"];
+        return typeof url === "string" && url !== "" ? { ranked: false, members: [{ activeRank: null, url }] } : null;
     }
 
     private async recheck(job: MessageTriggerJobEntity, now: Date): Promise<ReminderCheck> {

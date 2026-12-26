@@ -645,5 +645,56 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
             expect(row["status"]).toBe("canceled");
             expect(row["cancelReason"]).toBe(`${SKIPPED}${REASONS.NO_LINK}`);
         });
+
+        it("the link was reset while it was held (a new usable link, the stored text has the old one): skipped with the missing-link reason", async () => {
+            const { world, row } = await heldReminder();
+            world.tables["service_record_token"]![0]!["revokedAt"] = new Date("2026-12-11T00:10:00.000Z");
+            addToken(world.tables, "efl_resetlink0002", { serviceRecordCaseId: caseUuid(1), createdAt: new Date("2026-12-11T00:10:00.000Z") });
+
+            jest.setSystemTime(RELEASE);
+            await world.dispatch();
+
+            expect(world.sent).not.toHaveBeenCalled();
+            expect(row["status"]).toBe("canceled");
+            expect(row["cancelReason"]).toBe(`${SKIPPED}${REASONS.NO_LINK}`);
+        });
+
+        async function heldTwins() {
+            const world = reminderDispatch();
+            twins(world);
+            addToken(world.tables, "efl_babyone0001", { serviceRecordCaseId: caseUuid(1) });
+            addToken(world.tables, "efl_babytwo0002", { serviceRecordCaseId: caseUuid(2) });
+            world.f.configuration.quietHours = { ...world.f.configuration.quietHours, enabled: true, start: "09:00", end: "09:30" };
+            world.f.configure(world.f.configuration);
+            const row = await createdAndQueued(world);
+            await world.dispatch();
+            expect(row).toMatchObject({ status: "pending", nextAttemptAt: RELEASE });
+            return { world, row };
+        }
+
+        it("twins whose two links are unchanged are sent with both links after release", async () => {
+            const { world, row } = await heldTwins();
+
+            jest.setSystemTime(RELEASE);
+            await world.dispatch();
+
+            expect(row["status"]).toBe("sent");
+            expect(world.sent).toHaveBeenCalledTimes(1);
+            expect(sentMessage(world)).toContain(`${URL_BASE}/efl_babyone0001`);
+            expect(sentMessage(world)).toContain(`${URL_BASE}/efl_babytwo0002`);
+        });
+
+        it("twins with one of the two links reset while held: skipped with the missing-link reason", async () => {
+            const { world, row } = await heldTwins();
+            world.tables["service_record_token"]![1]!["revokedAt"] = new Date("2026-12-11T00:10:00.000Z");
+            addToken(world.tables, "efl_babytwo0003", { serviceRecordCaseId: caseUuid(2), createdAt: new Date("2026-12-11T00:10:00.000Z") });
+
+            jest.setSystemTime(RELEASE);
+            await world.dispatch();
+
+            expect(world.sent).not.toHaveBeenCalled();
+            expect(row["status"]).toBe("canceled");
+            expect(row["cancelReason"]).toBe(`${SKIPPED}${REASONS.NO_LINK}`);
+        });
     });
 });
