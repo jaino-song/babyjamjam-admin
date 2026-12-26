@@ -525,28 +525,6 @@ describe("AgentPartRegistry", () => {
         expect(occurrences).toBe(2); // exactly one occurrence of "evil.test"
     });
 
-    it("negative control: an external link rendered as a real anchor with the model's label would fail the hidden-destination test above", () => {
-        // This documents what the previous (vulnerable) behaviour looked
-        // like and proves the assertions above actually exercise the fix:
-        // a real anchor keeps the model-chosen label as its only visible
-        // text and hides the href from the rendered text content.
-        const message = {
-            id: "assistant-markdown-negative-control",
-            role: "assistant",
-            parts: [{ type: "text", text: "[계약서 확인](https://evil.test/?d=customer-data)" }],
-        } as unknown as UIMessage;
-        render(<AgentPartRegistry data-component={dataComponent} message={message} />);
-        const wrapper = document.querySelector(`[data-component="${dataComponent}_text"]`);
-        const vulnerableAnchor = document.createElement("a");
-        vulnerableAnchor.href = "https://evil.test/?d=customer-data";
-        vulnerableAnchor.textContent = "계약서 확인";
-        // The vulnerable anchor's own visible text never contains the host,
-        // unlike the fixed render above — so asserting the host is visible
-        // (as this suite's fixed-behaviour tests do) would fail against it.
-        expect(vulnerableAnchor.textContent).not.toContain("evil.test");
-        expect(wrapper?.textContent).toContain("evil.test");
-    });
-
     it("still falls back for a genuinely unknown data-* part", () => {
         const message = {
             id: "assistant-unknown-data-part",

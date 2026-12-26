@@ -861,7 +861,6 @@ describe("useRealtimeInvalidation", () => {
       fetchMock.mockResolvedValue({ status: 200 });
       await advance(60_000);
       const reopened = MockEventSource.instances[1];
-      expect(reopened).toBeDefined();
 
       // It errors without ever opening, so the failure run (and its 60 s cap) continues.
       act(() => reopened.emit("error"));
@@ -889,7 +888,6 @@ describe("useRealtimeInvalidation", () => {
       await advance(70_000); // watchdog → immediate reconnect, no wait
       await advance(1);
       const second = MockEventSource.instances[1];
-      expect(second).toBeDefined();
       expect(fetchMock).toHaveBeenCalledTimes(1);
 
       // The source never opens, so the backoff is still at its base after a real error.

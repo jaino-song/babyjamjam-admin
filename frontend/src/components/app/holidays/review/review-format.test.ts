@@ -60,9 +60,8 @@ describe("review-format", () => {
     expect(describeSkipCode(code)).not.toBe("수정하지 못했어요");
   });
 
-  it("words a finished service day after the new end date as 마무리된 서비스 제공일 rather than a locked-record wording", () => {
+  it("labels a finished service day after the new end date", () => {
     expect(REVIEW_REASON_LABEL.locked_session_after_new_end).toBe("새 종료일 뒤에 마무리된 서비스 제공일 있음");
-    expect(REVIEW_REASON_LABEL.locked_session_after_new_end).not.toContain("잠긴");
   });
 
   it("tells the user a finished-service client was left alone", () => {

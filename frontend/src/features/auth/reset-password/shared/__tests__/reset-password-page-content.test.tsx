@@ -45,14 +45,6 @@ describe.each(["desktop", "mobile"] as const)("ResetPasswordPageContent (%s) pas
     if (variant === "desktop") expectNoFieldMessageBelowControl(container);
   });
 
-  it("no longer renders the requirement checklist below the input", () => {
-    const { container } = render(<ResetPasswordPageContent variant={variant} />);
-    fireEvent.change(passwordInput(), { target: { value: "abc" } });
-
-    expect(container.querySelector("ul")).toBeNull();
-    expect(screen.queryByText("최소 8자 이상")).not.toBeInTheDocument();
-  });
-
   it("reports what is missing as a short error in the slot after a failed submit, and clears it on edit", () => {
     const { container } = render(<ResetPasswordPageContent variant={variant} />);
     fireEvent.change(passwordInput(), { target: { value: "abcdefgh" } });

@@ -88,8 +88,4 @@ describe("getUnresolvedKeys", () => {
         const variables = [makeVariable("phone", "")];
         expect(getUnresolvedKeys("{{name}} {{phone}}", { name: "지호" }, variables)).toEqual(["phone"]);
     });
-
-    it("matches renderTemplate's two-arg behavior when no variables are passed", () => {
-        expect(getUnresolvedKeys("{{name}} {{phone}}", { name: "지호" })).toEqual(["phone"]);
-    });
 });

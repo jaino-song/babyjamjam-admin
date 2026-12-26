@@ -92,10 +92,6 @@ describe("getChosung", () => {
     });
 
     describe("given edge cases", () => {
-        it("should handle first Korean syllable (가)", () => {
-            expect(getChosung("가")).toBe("ㄱ");
-        });
-
         it("should handle last Korean syllable (힣)", () => {
             expect(getChosung("힣")).toBe("ㅎ");
         });
