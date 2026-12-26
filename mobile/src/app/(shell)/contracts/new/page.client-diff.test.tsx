@@ -1164,7 +1164,13 @@ describe("mobile contract form - prices belong to the current contract and clien
         "the final fallback",
         answer({ reason: "CLIENT_ASSIGNMENT_REQUIRED" }),
         UNKNOWN,
-        "고객의 제공인력 배정을 먼저 저장한 뒤 다시 시도해 주세요.",
+        null,
+      ],
+      [
+        "an answer that asks for the iframe after an unsafe reason",
+        answer({ reason: "provider_timeout", fallbackHint: "iframe" }),
+        UNKNOWN,
+        "백엔드 자동 처리 시간이 초과됐어요",
       ],
       [
         "an incomplete mirror",
@@ -1198,6 +1204,7 @@ describe("mobile contract form - prices belong to the current contract and clien
       await failSubmission();
 
       expect(progressWindow()).toBeNull();
+      expect(mockGenerateDocument).not.toHaveBeenCalled();
       const alert = within(submissionAlert());
       expect(alert.getByText(copy.title)).toBeVisible();
       const message = alert.getByText(copy.message, { selector: "p" });
@@ -1227,6 +1234,21 @@ describe("mobile contract form - prices belong to the current contract and clien
       expect(within(submissionAlert()).getByText(expected.message, { selector: "p" })).toBeVisible();
       expect(alertHint()).toBeNull();
       expect(primaryButton()).toBeEnabled();
+    });
+
+    it("shows the reason of a failed progress event in the window while the dispatch is pending", async () => {
+      const source = { addEventListener: jest.fn(), close: jest.fn() };
+      jest.mocked(openAuthenticatedEventSource).mockResolvedValueOnce(source as unknown as EventSource);
+      const release = holdHeadlessDispatch();
+      await openStoredContract(false);
+      submit();
+      await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(1));
+
+      const listener = source.addEventListener.mock.calls.find(([type]) => type === "progress")![1];
+      act(() => listener({ data: JSON.stringify({ step: "failed", reason: "CLIENT_ASSIGNMENT_REQUIRED" }) }));
+
+      expect(progressWindow()).toHaveTextContent("고객의 제공인력 배정을 먼저 저장한 뒤 다시 시도해 주세요.");
+      await release();
     });
 
     it("keeps the window until the redirect after a success", async () => {
@@ -3490,8 +3512,8 @@ describe("mobile contract form - leaving before the first write keeps the draft"
       ],
       [
         "the final fallback",
-        { reason: "CLIENT_ASSIGNMENT_REQUIRED" },
-        "고객의 제공인력 배정을 먼저 저장한 뒤 다시 시도해 주세요.",
+        { reason: "provider_timeout", fallbackHint: "iframe" },
+        "백엔드 자동 처리 시간이 초과됐어요",
       ],
       [
         "an incomplete mirror",
