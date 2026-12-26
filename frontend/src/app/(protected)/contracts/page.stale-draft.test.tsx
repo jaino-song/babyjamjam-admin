@@ -1229,4 +1229,196 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
       await expectAlert(copy);
     });
   });
+
+  describe("a form opened again for the client the draft holds", () => {
+    const DIFF_TITLE = "고객 정보와 다른 내용이 있어요";
+    const NEW_ADDRESS = "인천시 서구";
+    // The end date this calendar computes, so a reopened form differs only where staff edit it.
+    const LISTED_A: Client = { ...CLIENT_A, endDate: "2026-09-25" };
+    /** The record of the customer openNewClientDraft registers, as the refetched list shows it. */
+    const REGISTERED: Client = { ...LISTED_A, id: 999, name: "정다라", phone: "010-5555-6666", address: null };
+
+    // A success empties the type, the duration and the amounts.
+    function enterVoucher(grant = "800000") {
+      act(() => {
+        draft().setVoucherType("A가1형");
+        draft().setVoucherDuration("15");
+        draft().setFullPrice("1000000");
+        draft().setGrant(grant);
+        draft().setActualPrice("200000");
+      });
+    }
+
+    async function submitAndClose() {
+      await pressSubmit();
+      await waitFor(() => expect(form()).not.toBeInTheDocument());
+    }
+
+    function reopenForm(grant?: string) {
+      fireEvent.click(headerSendButton());
+      enterVoucher(grant);
+    }
+
+    async function submitSelectedClientOnce(record: Client = LISTED_A) {
+      mockClients = [record, CLIENT_B];
+      renderPage();
+      openDraftFor(record);
+      await submitAndClose();
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+    }
+
+    async function questionRows() {
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText(DIFF_TITLE)).toBeInTheDocument();
+      return within(dialog).getAllByRole("listitem").map((row) => row.textContent);
+    }
+
+    async function expectNoQuestionAndOneUpdate(id: number) {
+      await pressSubmit();
+      await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+      expect(mockUpdateClient).toHaveBeenCalledWith({ id, dto: expect.objectContaining({ address: NEW_ADDRESS }) });
+    }
+
+    it.each([
+      { button: "고객 정보도 수정", updates: 1, sends: 2 },
+      { button: "계약서에만 반영", updates: 0, sends: 2 },
+      { button: "Close", updates: 0, sends: 1 },
+    ])("asks about a changed address, and $button keeps its usual outcome", async ({ button, updates, sends }) => {
+      await submitSelectedClientOnce();
+      reopenForm();
+      act(() => draft().setAddress(NEW_ADDRESS));
+      await pressSubmit();
+
+      expect(await questionRows()).toEqual([expect.stringContaining(`인천시 남동구 → ${NEW_ADDRESS}`)]);
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+      expect(mockEnqueue).toHaveBeenCalledTimes(1);
+      await answerDialog(button);
+
+      await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(sends));
+      expect(mockUpdateClient).toHaveBeenCalledTimes(updates);
+      if (updates) {
+        expect(mockUpdateClient).toHaveBeenCalledWith({
+          id: CLIENT_A.id, dto: expect.objectContaining({ address: NEW_ADDRESS }),
+        });
+      }
+    });
+
+    it("shows the difference hints again once the stored record is read", async () => {
+      await submitSelectedClientOnce();
+      reopenForm();
+      act(() => draft().setAddress(NEW_ADDRESS));
+      await pressSubmit();
+      await answerDialog("Close");
+
+      fireEvent.click(headerSendButton());
+      expect(screen.getByText("등록된 정보와 달라요.")).toBeInTheDocument();
+    });
+
+    it("keeps a locked service period out of the update", async () => {
+      await submitSelectedClientOnce({ ...LISTED_A, serviceRecordPeriodLocked: true });
+      reopenForm();
+      act(() => {
+        draft().setAddress(NEW_ADDRESS);
+        draft().setStartDate("2026-09-08");
+      });
+      await pressSubmit();
+      expect(await screen.findByRole("dialog")).toHaveTextContent("계약 기간은 계약서에만 반영돼요.");
+      await answerDialog("고객 정보도 수정");
+
+      await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(1));
+      const { dto } = mockUpdateClient.mock.calls[0][0];
+      expect(dto).toMatchObject({ address: NEW_ADDRESS });
+      expect(dto).not.toHaveProperty("duration");
+      expect(dto).not.toHaveProperty("startDate");
+      expect(dto).not.toHaveProperty("endDate");
+    });
+
+    it.each([
+      { saved: "a corrected address", grant: "800000", record: REGISTERED },
+      {
+        saved: "a grant of 0 the server normalised",
+        grant: "0",
+        record: { ...REGISTERED, type: "자부담", grant: "0", actualPrice: "1000000" },
+      },
+    ])("asks nothing about a customer the form registered: $saved", async ({ grant, record }) => {
+      renderPage();
+      openNewClientDraft();
+      act(() => draft().setGrant(grant));
+      await submitAndClose();
+      mockClients = [CLIENT_A, record];
+
+      reopenForm(grant);
+      act(() => draft().setAddress(NEW_ADDRESS));
+      await expectNoQuestionAndOneUpdate(999);
+    });
+
+    it("asks about a registered customer that staff then picked from the list", async () => {
+      renderPage();
+      openNewClientDraft();
+      await submitAndClose();
+      mockClients = [CLIENT_A, REGISTERED];
+
+      openDraftFor(REGISTERED);
+      await submitAndClose();
+      reopenForm();
+      act(() => draft().setAddress(NEW_ADDRESS));
+      await pressSubmit();
+
+      expect(await questionRows()).toEqual([expect.stringContaining(`→ ${NEW_ADDRESS}`)]);
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+    });
+
+    it("asks about a customer reused through the duplicate-phone question", async () => {
+      renderPage();
+      openNewClientDraft();
+      mockCreateClient
+        .mockRejectedValueOnce(httpError(409, DUPLICATE_PHONE))
+        .mockResolvedValueOnce(reusedClientAnswer());
+      await pressSubmit();
+      await answerDialog("확인");
+      await waitFor(() => expect(form()).not.toBeInTheDocument());
+      mockClients = [CLIENT_A, { ...LISTED_A, id: 73, name: "정하늘", phone: "010-5555-6666", address: null }];
+
+      reopenForm();
+      await pressSubmit();
+
+      expect(await questionRows()).toEqual(["산모님 성함정하늘 → 정다라"]);
+    });
+
+    it("asks nothing about a client that is not in the loaded list", async () => {
+      await submitSelectedClientOnce();
+      mockClients = [CLIENT_B];
+      reopenForm();
+      act(() => draft().setAddress(NEW_ADDRESS));
+
+      await expectNoQuestionAndOneUpdate(CLIENT_A.id);
+    });
+
+    it.each(["in the form that selected the client", "in a form opened again"])(
+      "does not ask again after the client update was saved and only the contract failed %s",
+      async (where) => {
+        if (where === "in a form opened again") {
+          await submitSelectedClientOnce();
+          reopenForm();
+        } else {
+          mockClients = [LISTED_A, CLIENT_B];
+          renderPage();
+          openDraftFor(LISTED_A);
+        }
+        const sentBefore = mockEnqueue.mock.calls.length;
+        act(() => draft().setAddress(NEW_ADDRESS));
+        mockEnqueue.mockRejectedValueOnce(httpError(503));
+        await pressSubmit();
+        await answerDialog("고객 정보도 수정");
+        await expectAlert(GENERIC_FAILURE);
+
+        await pressSubmit();
+        await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(sentBefore + 2));
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+      },
+    );
+  });
 });

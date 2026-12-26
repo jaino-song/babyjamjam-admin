@@ -86,3 +86,46 @@ describe("form store draft token", () => {
     expect(isDiscarded(captured)).toBe(true);
   });
 });
+
+describe("form store registered client id", () => {
+  const store = () => useFormStore.getState();
+  const attach = (id: number) => {
+    store().setClientId(id);
+    store().setRegisteredClientId(id);
+  };
+
+  beforeEach(() => {
+    store().resetAll();
+  });
+
+  it("is set only by its own write", () => {
+    expect(store().registeredClientId).toBeNull();
+    store().setClientId(999);
+    store().setName("김하늘");
+
+    expect(store().registeredClientId).toBeNull();
+    store().setRegisteredClientId(999);
+    expect(store().registeredClientId).toBe(999);
+  });
+
+  it("is kept when the same client id is set again", () => {
+    attach(999);
+    store().setClientId(999);
+
+    expect(store().registeredClientId).toBe(999);
+  });
+
+  it.each([501, null])("is cleared when the client id changes to %s", (next) => {
+    attach(999);
+    store().setClientId(next);
+
+    expect(store().registeredClientId).toBeNull();
+  });
+
+  it.each(["startNewDraft", "discardDraft", "resetAll"] as const)("is cleared by %s", (action) => {
+    attach(999);
+    store()[action]();
+
+    expect(store().registeredClientId).toBeNull();
+  });
+});

@@ -3,6 +3,8 @@ import { create } from "zustand";
 interface FormStore {
     // Client selection
     clientId: number | null;
+    // 계약서 폼이 방금 새로 등록해 초안에 붙인 고객 id. 저장된 고객 정보와 비교해 묻지 않는 대상이에요.
+    registeredClientId: number | null;
     isManualEntry: boolean;
     name: string;
     phone: string;
@@ -38,6 +40,8 @@ interface FormStore {
     discardedDraftTokens: readonly number[];
     // Client selection setters
     setClientId: (clientId: number | null) => void;
+    // setClientId 다음에 불러요. 고객 id가 다른 값이 되면 지워져요.
+    setRegisteredClientId: (registeredClientId: number | null) => void;
     setIsManualEntry: (isManualEntry: boolean) => void;
     setName: (name: string) => void;
     setPhone: (phone: string) => void;
@@ -85,6 +89,7 @@ const currentYear = new Date().getFullYear();
 
 const INITIAL_STATE = {
     clientId: null,
+    registeredClientId: null,
     isManualEntry: false,
     name: "",
     phone: "",
@@ -119,7 +124,11 @@ export const useFormStore = create<FormStore>((set) => {
         draftToken: 0,
         discardedDraftTokens: [],
         // Client selection setters
-        setClientId: (clientId: number | null) => set({ clientId }),
+        setClientId: (clientId: number | null) => set((state) => ({
+            clientId,
+            registeredClientId: clientId === state.clientId ? state.registeredClientId : null,
+        })),
+        setRegisteredClientId: (registeredClientId: number | null) => set({ registeredClientId }),
         setIsManualEntry: (isManualEntry: boolean) => set({ isManualEntry }),
         setName: (name: string) => set({ name }),
         setPhone: (phone: string) => set({ phone }),
@@ -184,7 +193,7 @@ export const useFormStore = create<FormStore>((set) => {
         setVoucherDuration: (voucherDuration: string) => set({ voucherDuration }),
         setVoucherYear: (voucherYear: number) => set({ voucherYear }),
         setArea: (area: string) => set({ area }),
-        startNewDraft: () => set((state) => ({ draftToken: state.draftToken + 1 })),
+        startNewDraft: () => set((state) => ({ draftToken: state.draftToken + 1, registeredClientId: null })),
         discardDraft: () => set((state) => ({
             ...INITIAL_STATE,
             draftToken: state.draftToken + 1,
