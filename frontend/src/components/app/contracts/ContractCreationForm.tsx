@@ -1352,6 +1352,12 @@ export const ContractCreationForm = ({
           } else if (previousChoice?.clientId === clientId && previousChoice.formKey === formKey) {
             decision = "contract-only";
           } else {
+            // 떠난 폼은 물을 수 없어요. 답을 정하지 않고 거절한 것처럼 끝내요.
+            if (!isFormMountedRef.current) {
+              toastIfFormLeft(CREATION_FAILED_MESSAGE);
+              setActiveStep(CONTRACT_INFO_STEP_INDEX);
+              return;
+            }
             decision = await requestClientDiffDecision({
               rows: diffRows,
               showPeriodLockedNote: omitPeriodFields && diffRows.some((row) => CLIENT_PERIOD_DIFF_KEYS.has(row.key)),
@@ -1422,6 +1428,10 @@ export const ContractCreationForm = ({
               // Locally authored copy — the upstream conflict body is never
               // stringified into the error.
               throw new AuthoredSubmissionError("고객 자동 등록에 실패했어요.");
+            }
+            if (!isFormMountedRef.current) {
+              toastIfFormLeft(CREATION_FAILED_MESSAGE);
+              return;
             }
             const shouldReuse = await requestConfirmation("이미 같은 전화번호의 고객이 있습니다. 기존 고객으로 계약을 진행할까요?");
             if (!shouldReuse) return;
