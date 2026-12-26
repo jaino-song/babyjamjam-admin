@@ -1291,6 +1291,86 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
                 expect(priceMessage()).not.toBeInTheDocument();
             });
 
+            it.each([
+                ["does not leave an earlier calendar failure in the place of the price message", true],
+                ["shows the price message when the calendar check failed twice and the rows changed during the second", false],
+            ])("%s", async (_title, refreshed) => {
+                const answer = deferred<RefreshForSaveResult>();
+                const refreshForSave = jest.fn<Promise<RefreshForSaveResult>, []>()
+                    .mockResolvedValueOnce({ ok: false })
+                    .mockReturnValueOnce(answer.promise);
+                calendarHook.mockReturnValue({ ...originalCalendar, refreshForSave });
+                const rerender = await openVoucherEdit(prices2026);
+                await editStart("2027-01-04");
+                await act(async () => { save(); });
+                expect(screen.getByText(LOAD_CALENDAR_FAILED)).toBeInTheDocument();
+
+                save();
+                await changeRows(rerender);
+                await act(async () => answer.resolve(refreshed
+                    ? { ok: true, calendar: originalCalendar.calendar, changed: false }
+                    : { ok: false }));
+
+                expectDropped();
+            });
+
+            // The automatic end date is asked about, and the price rows reload with the same amounts under the question.
+            async function openAutoEndDateConfirmation() {
+                preview.mockResolvedValue(answerFor("SLIDE"));
+                decemberLookup = { data: [row2026, tenDayRow] };
+                const rerender = await openVoucherEdit(emptyAmounts);
+                await waitFor(() => expect(input("fullPrice")).toHaveValue("100,000"));
+                await choose("duration", "10일");
+                await choose("duration", "5일");
+                save();
+                const modal = await screen.findByRole("dialog", { name: "서비스 기간 변경" });
+                await reloadOpeningRow(rerender);
+                expect(input("endDate")).toHaveValue("2027-01-04");
+                return { rerender, modal };
+            }
+            const answerRefreshWith = (rerender: () => void, result: RefreshForSaveResult) => {
+                calendarHook.mockReturnValue({ ...originalCalendar, refreshForSave: async () => result });
+                rerender();
+            };
+
+            it("gives the calendar sentence when the confirmed end date moved under reloaded price rows", async () => {
+                const { rerender, modal } = await openAutoEndDateConfirmation();
+                const calendar = createKrBusinessDayCalendar([...KR_BUILTIN_HOLIDAYS, "2026-12-30", "2026-12-31"]);
+                answerRefreshWith(rerender, { ok: true, calendar, changed: true });
+                await confirmEndDate(modal);
+
+                expect(input("endDate")).toHaveValue("2027-01-06");
+                expect(screen.getByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE)).toBeInTheDocument();
+                expect(priceMessage()).not.toBeInTheDocument();
+                expect(updateMutateAsync).not.toHaveBeenCalled();
+
+                answerRefreshWith(rerender, { ok: true, calendar, changed: false });
+                save();
+                expect(await screen.findByRole("dialog", { name: "서비스 기간 변경" })).toBeInTheDocument();
+                expect(updateMutateAsync).not.toHaveBeenCalled();
+            });
+
+            it("keeps the price sentence when the fresh calendar cannot reach the confirmed period", async () => {
+                const { rerender, modal } = await openAutoEndDateConfirmation();
+                const calendar = createKrBusinessDayCalendar([], { supportedYears: [2025] });
+                answerRefreshWith(rerender, { ok: true, calendar, changed: false });
+                await confirmEndDate(modal);
+                expect(updateMutateAsync).not.toHaveBeenCalled();
+                // The unsupported-year notice takes the same place; an end date typed by hand lifts it.
+                await editEndDate("2027-01-06");
+
+                expectDropped();
+            });
+
+            it("gives the price sentence when the confirmed automatic end date did not move", async () => {
+                const { rerender, modal } = await openAutoEndDateConfirmation();
+                answerRefreshWith(rerender, { ok: true, calendar: originalCalendar.calendar, changed: true });
+                await confirmEndDate(modal);
+
+                expect(input("endDate")).toHaveValue("2027-01-04");
+                expectDropped();
+            });
+
             it("closes the start-date confirmation and says why when the prices changed under it", async () => {
               updateMutateAsync.mockRejectedValueOnce(startDateLock());
               const rerender = await openVoucherEdit(prices2026);

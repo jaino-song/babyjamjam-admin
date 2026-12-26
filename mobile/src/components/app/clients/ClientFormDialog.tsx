@@ -1109,7 +1109,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             // Changed prices stop this press before the calendar answer is used: the end date stays and no
             // calendar sentence takes the place of the price one.
             if (latestVoucherPriceSaveKey.current !== voucherPriceSaveKey) {
-                if (fresh.ok) setCalendarSaveFailed(false);
+                // An earlier failed calendar check must not stay in the place of the price message.
+                setCalendarSaveFailed(false);
                 setPendingDurationConfirmation(null);
                 setPendingDocumentConfirmation(null);
                 explainDroppedSave();
@@ -1152,7 +1153,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 setPendingDurationConfirmation(null);
                 setPendingDocumentConfirmation(null);
                 if (!unsupported) setCalendarSaveMessage(CALENDAR_CHANGED_FOR_SAVE_MESSAGE);
-                explainDroppedSave();
+                // A moved end date keeps the calendar sentence: nothing else would tell staff why it moved.
+                if (!recalculated || unsupported) explainDroppedSave();
                 return;
             }
             setCalendarSaveMessage(null);

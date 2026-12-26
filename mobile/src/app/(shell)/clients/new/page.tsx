@@ -1814,7 +1814,7 @@ export default function NewClientPage() {
       if (!isFormCurrent()) return;
       if (latestVoucherPriceSaveKey.current !== voucherPriceSaveKey) {
         // An earlier failed calendar check must not stay in the place of the price message.
-        if (fresh.ok) setCalendarSaveFailed(false);
+        setCalendarSaveFailed(false);
         explainDroppedSave();
         return;
       }
@@ -1860,7 +1860,8 @@ export default function NewClientPage() {
         setCalendarSaveMessage(CALENDAR_CHANGED_FOR_SAVE_MESSAGE);
         setPendingDurationConfirmation(null);
         setPendingDocumentConfirmation(null);
-        explainDroppedSave();
+        // A moved end date keeps the calendar sentence: nothing else would tell staff why it moved.
+        if (recalculatedEnd === store.endDate) explainDroppedSave();
         return;
       }
       setCalendarSaveMessage(null);

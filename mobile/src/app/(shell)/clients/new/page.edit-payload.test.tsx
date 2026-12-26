@@ -1325,6 +1325,66 @@ describe("mobile client wizard voucher lookup before save", () => {
         expectDropped();
       });
 
+      it("shows the price message when the calendar check failed twice and the rows changed during the second", async () => {
+        const answer = deferred<RefreshForSaveResult>();
+        const refreshForSave = jest.fn<Promise<RefreshForSaveResult>, []>()
+          .mockResolvedValueOnce({ ok: false })
+          .mockReturnValueOnce(answer.promise);
+        calendarHook.mockReturnValue({ ...originalCalendar, refreshForSave });
+        const view = await voucherEdit(prices2026);
+        await editStart("2027-01-04");
+        await act(async () => { save(); });
+        expect(screen.getByText(LOAD_CALENDAR_FAILED)).toBeInTheDocument();
+
+        save();
+        await changeRows(view);
+        await act(async () => answer.resolve({ ok: false }));
+
+        expectDropped();
+      });
+
+      // The automatic end date is asked about, and the price rows reload with the same amounts under the question.
+      async function openAutoEndDateConfirmation() {
+        preview.mockResolvedValue(slide);
+        mockVoucherPricesByYear[2026] = [row2026, { ...row2026, id: 5, duration: "10" }];
+        const view = await voucherEdit(emptyAmounts);
+        goToStep(1);
+        await act(async () => { fireEvent.change(field("duration"), { target: { value: "10" } }); });
+        await act(async () => { fireEvent.change(field("duration"), { target: { value: "5" } }); });
+        goToStep(2);
+        save();
+        const modal = await screen.findByRole("dialog", { name: "서비스 기간 변경" });
+        await reloadOpeningRow(view);
+        expect(field("endDate")).toHaveValue("2027-01-04");
+        return { view, modal };
+      }
+
+      it("gives the calendar sentence when the confirmed end date moved under reloaded price rows", async () => {
+        const { view, modal } = await openAutoEndDateConfirmation();
+        const calendar = createKrBusinessDayCalendar([...KR_BUILTIN_HOLIDAYS, "2026-12-30", "2026-12-31"]);
+        answerRefreshWith(view, { ok: true, calendar, changed: true });
+        await confirmEndDate(modal);
+
+        expect(field("endDate")).toHaveValue("2027-01-06");
+        expect(screen.getByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE)).toBeInTheDocument();
+        expect(priceMessage()).not.toBeInTheDocument();
+        expect(mockUpdateClient).not.toHaveBeenCalled();
+
+        answerRefreshWith(view, { ok: true, calendar, changed: false });
+        save();
+        expect(await screen.findByRole("dialog", { name: "서비스 기간 변경" })).toBeInTheDocument();
+        expect(mockUpdateClient).not.toHaveBeenCalled();
+      });
+
+      it("gives the price sentence when the confirmed automatic end date did not move", async () => {
+        const { view, modal } = await openAutoEndDateConfirmation();
+        answerRefreshWith(view, { ok: true, calendar: originalCalendar.calendar, changed: true });
+        await confirmEndDate(modal);
+
+        expect(field("endDate")).toHaveValue("2027-01-04");
+        expectDropped();
+      });
+
       it("closes the start-date confirmation and says why when the prices changed under it", async () => {
         mockUpdateClient.mockRejectedValueOnce(startDateLock());
         const view = await voucherEdit(prices2026);
