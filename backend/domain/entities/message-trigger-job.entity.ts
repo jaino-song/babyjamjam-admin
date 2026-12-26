@@ -47,6 +47,8 @@ export interface RecordLinkGroupSnapshot {
     sourceHash: string;
     members: Array<{ caseId: string; tokenId: string }>;
     previewHash?: string;
+    /** IDs of staff presses this job serves, including IDs carried over from jobs it replaced. */
+    requestIds?: string[];
 }
 
 export interface MessageTriggerJobPayload {
