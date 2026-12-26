@@ -25,10 +25,6 @@ import { createBranch, createClient, createEmployee, createEmployeeSchedule, cre
 import { assertThrowawayTarget, closeIntegrityPrisma, createIntegrityPrisma, describeReal, type IntegrityPrisma } from "../helpers/real-db";
 import { RowTracker } from "../helpers/tracker";
 
-const at = (day: string) => new Date(`${day}T00:00:00Z`);
-const now = new Date("2026-12-10T04:00:00Z");
-const startDate = at("2026-12-07");
-const endDate = at("2026-12-11");
 const phone = "010-0000-2011";
 const failure = { ok: false, reason: "verification_failed" };
 const cutoffKey = "service_record_in_house_cutoff_at";
@@ -36,12 +32,21 @@ const cutoffKey = "service_record_in_house_cutoff_at";
 describeReal("service-record bundle access (PostgreSQL)", () => {
     let db: IntegrityPrisma;
     let tracker: RowTracker;
-    let branchIds: string[];
+    let now: Date;
+    let startDate: Date;
+    let endDate: Date;
     let bundles: ReturnType<typeof createServiceRecordLinkBundleService>;
     let tokens: ServiceRecordTokenService;
     let lifecycle: ServiceRecordLifecycleService;
     let entry: ServiceRecordEntryService;
     const calendar = createHolidayCalendarStub();
+
+    function scenarioDate(dayOffset: number, hour = 0): Date {
+        const date = new Date(startDate);
+        date.setUTCDate(date.getUTCDate() + dayOffset);
+        date.setUTCHours(hour);
+        return date;
+    }
 
     beforeAll(async () => {
         assertThrowawayTarget();
@@ -49,10 +54,20 @@ describeReal("service-record bundle access (PostgreSQL)", () => {
         await db.service.$disconnect();
         db.service = createExtendedPrismaService();
         await db.service.$connect();
+        // PostgreSQL sets assignment effective_from. Keep the simulated Thursday
+        // after the database clock while preserving the weekday and KST cutoff cases.
+        const [{ databaseNow }] = await db.raw.$queryRaw<[{ databaseNow: Date }]>`
+            SELECT clock_timestamp() AS "databaseNow"
+        `;
+        startDate = new Date(databaseNow);
+        startDate.setUTCHours(0, 0, 0, 0);
+        const daysUntilMonday = (8 - startDate.getUTCDay()) % 7 || 7;
+        startDate = scenarioDate(daysUntilMonday);
+        now = scenarioDate(3, 4);
+        endDate = scenarioDate(4);
     });
     beforeEach(() => {
         tracker = new RowTracker();
-        branchIds = [];
         jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "setTimeout", "clearTimeout", "hrtime", "performance"] });
         jest.setSystemTime(now);
         const events = new ServiceRecordSecurityEventService();
@@ -61,26 +76,16 @@ describeReal("service-record bundle access (PostgreSQL)", () => {
         lifecycle = new ServiceRecordLifecycleService(db.service, calendar);
         entry = new ServiceRecordEntryService(db.service, tokens, lifecycle, calendar);
     });
-    afterEach(async () => {
+    afterEach(() => {
         jest.useRealTimers();
         jest.restoreAllMocks();
-        const where = { branchId: { in: branchIds } };
-        await db.raw.service_record_link_bundle_member.deleteMany({ where });
-        await db.raw.service_record_link_bundle.deleteMany({ where });
-        await db.raw.service_record_token.deleteMany({ where });
-        await db.raw.service_record_baby_assignment.deleteMany({ where });
-        await db.raw.service_record_team_slot.deleteMany({ where });
-        // Immutable audit/revision rows are retained for disposal with the throwaway DB.
-        if (await db.raw.service_record_revision.count({ where })) return;
-        await db.raw.service_record_case.deleteMany({ where });
-        await db.raw.client_baby.deleteMany({ where });
-        await tracker.cleanup(db.raw);
     });
     afterAll(async () => { if (db) await closeIntegrityPrisma(db); });
 
     async function fixture(count = 2) {
-        const { id: branchId } = await createBranch(db.raw, tracker, { name: "QA-Bundle branch" });
-        branchIds.push(branchId);
+        // Each fixture gets a unique branch. The runner disposes of the throwaway
+        // database with its append-only assignment and revision history intact.
+        const { id: branchId } = await createBranch(db.raw, tracker);
         const primary = await createEmployee(db.raw, tracker, {
             branchId, name: "QA-Primary sentinel", phone, phoneNormalized: phone.replace(/\D/g, ""),
         });
@@ -109,7 +114,8 @@ describeReal("service-record bundle access (PostgreSQL)", () => {
                 data: {
                     ...scope, babyId: baby.id, startDate, endDate, requiredSessionCount: 5, status: "IN_PROGRESS",
                     momName: client.name, momBirth: "900101", babyName: `QA-Baby sentinel ${baby.ordinal}`,
-                    babyBirth: "261201", babyWeight: "3.2", deliveryType: "자연분만", createdAt: now,
+                    babyBirth: scenarioDate(-6).toISOString().slice(2, 10).replace(/-/g, ""),
+                    babyWeight: "3.2", deliveryType: "자연분만", createdAt: now,
                 },
             });
             await db.raw.service_record_assignment.create({
@@ -318,15 +324,15 @@ describeReal("service-record bundle access (PostgreSQL)", () => {
         const { bundleId, linkToken, access } = await open(f);
         const first = (await tokens.resolveAccess(access, linkToken, f.first.id))!;
         const cutoff = await db.raw.system_setting.findUnique({ where: { key: cutoffKey } });
+        const value = scenarioDate(-6).toISOString();
         await db.raw.system_setting.upsert({
-            where: { key: cutoffKey }, create: { key: cutoffKey, value: "2026-12-01T00:00:00Z" },
-            update: { value: "2026-12-01T00:00:00Z" },
+            where: { key: cutoffKey }, create: { key: cutoffKey, value }, update: { value },
         });
         try {
             await db.raw.service_record_case.update({
                 where: { id: f.first.id }, data: {
-                    requiredSessionCount: 1, endDate: at("2026-12-09"),
-                    completedAt: at("2026-12-09"), status: "READY_TO_FINALIZE",
+                    requiredSessionCount: 1, endDate: scenarioDate(2),
+                    completedAt: scenarioDate(2), status: "READY_TO_FINALIZE",
                 },
             });
             await f.submitFirstDay(f.first.id);
@@ -350,12 +356,12 @@ describeReal("service-record bundle access (PostgreSQL)", () => {
     it("caps both expiries on client completion, with the sibling usable until the KST cutoff", async () => {
         const f = await fixture();
         const { bundleId, linkToken, access } = await open(f);
-        const completedAt = new Date("2026-12-10T03:00:00Z");
+        const completedAt = scenarioDate(3, 3);
         for (const record of f.cases) {
             await db.raw.service_record_case.update({
                 where: { id: record.id }, data: { completedAt, requiredSessionCount: 1, status: "READY_TO_FINALIZE" },
             });
-            await f.submitFirstDay(record.id, at("2026-12-10"));
+            await f.submitFirstDay(record.id, scenarioDate(3));
         }
 
         await expect(f.inWrite(tx => applyClientServiceRecordCompletion(tx, f.scope, now))).resolves.toBe(true);
@@ -374,7 +380,7 @@ describeReal("service-record bundle access (PostgreSQL)", () => {
         const first = (await tokens.resolveAccess(access, linkToken, f.first.id))!;
         await bundles.revokeSubset({ ...f.input, members: f.input.members.slice(0, 1) });
         const retired = await storedMember(bundleId, f.first.id);
-        const raisedEnd = at("2026-12-18");
+        const raisedEnd = scenarioDate(11);
         await f.inWrite(async tx => {
             await refreshTokenExpiry(tx, f.scope.branchId, f.first.id, raisedEnd, { raiseOnly: true });
             await refreshTokenExpiry(tx, f.scope.branchId, f.second.id, raisedEnd, { raiseOnly: true });
@@ -394,7 +400,7 @@ describeReal("service-record bundle access (PostgreSQL)", () => {
         const prior = await assertLive(f, linkToken, access);
         jest.setSystemTime(getServiceRecordTokenExpiresAt(endDate));
         await expect(tokens.resolveAccessContexts(access, linkToken)).resolves.toEqual([]);
-        await f.inWrite(tx => refreshTokenExpiry(tx, f.scope.branchId, f.second.id, at("2026-12-25"), { raiseOnly: true }));
+        await f.inWrite(tx => refreshTokenExpiry(tx, f.scope.branchId, f.second.id, scenarioDate(18), { raiseOnly: true }));
         await expect(tokens.resolveAccessContexts(access, linkToken)).resolves.toEqual([]);
         await expect(writeAuthority(f, prior, f.second.id)).resolves.toBeNull();
         await assertLive(f, linkToken, await verify(linkToken));
@@ -415,13 +421,14 @@ describeReal("service-record bundle access (PostgreSQL)", () => {
             },
         });
         const editor = new AdminServiceRecordEditService(new ServiceRecordEditRepository(db.service), calendar);
+        const movedEnd = scenarioDate(7);
 
         const confirmed = await tenantContextStore.run({ origin: "http", branchId }, async () => {
             const started = await editor.startDraft(branchId, clientId, actor.id, {}, f.first.id);
             const draft = started.draft!;
             const saved = await editor.updateDraft(branchId, draft.id, actor.id, {
                 expectedDraftVersion: draft.draftVersion, changes: {},
-                dateMove: { sessionIndex: 5, toDate: "2026-12-14", shiftFollowing: false },
+                dateMove: { sessionIndex: 5, toDate: movedEnd.toISOString().slice(0, 10), shiftFollowing: false },
             });
             const version = { expectedDraftVersion: saved.draft!.draftVersion };
             const options = { householdDisplay: true };
@@ -433,7 +440,7 @@ describeReal("service-record bundle access (PostgreSQL)", () => {
         });
         expect(confirmed).toMatchObject({ status: "confirmed", caseId: f.first.id });
         for (const record of f.cases) {
-            expect((await storedMember(bundleId, record.id)).expiresAt).toEqual(getServiceRecordTokenExpiresAt(at("2026-12-14")));
+            expect((await storedMember(bundleId, record.id)).expiresAt).toEqual(getServiceRecordTokenExpiresAt(movedEnd));
         }
         jest.setSystemTime(getServiceRecordTokenExpiresAt(endDate));
         await assertLive(f, linkToken, access);
