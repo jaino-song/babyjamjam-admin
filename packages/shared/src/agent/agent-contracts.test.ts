@@ -15,13 +15,20 @@ import {
 
 describe("agent contracts", () => {
     it("should validate Release A message metadata", () => {
-        const metadata = AgentMessageMetadataSchema.parse({
-            sessionId: "session-1",
-            traceId: "trace-1",
-            createdAt: "2026-08-03T00:00:00.000Z",
-            model: "gemini-3.5-flash-lite",
-            agentVersion: "release-a",
-        });
+        const message = {
+            id: "message-1",
+            role: "assistant",
+            metadata: {
+                sessionId: "session-1",
+                traceId: "trace-1",
+                createdAt: "2026-08-03T00:00:00.000Z",
+                model: "gemini-3.5-flash-lite",
+                agentVersion: "release-a",
+            },
+            parts: [{ type: "text", text: "안녕하세요" }],
+        } satisfies BjjUIMessage;
+
+        const metadata = AgentMessageMetadataSchema.parse(message.metadata);
 
         expect(metadata.sessionId).toBe("session-1");
     });
@@ -101,23 +108,6 @@ describe("agent contracts", () => {
 
             expect(result.success).toBe(true);
         }
-    });
-
-    it("should remain compatible with the AI SDK UIMessage shape", () => {
-        const message = {
-            id: "message-1",
-            role: "assistant",
-            metadata: {
-                sessionId: "session-1",
-                traceId: "trace-1",
-                createdAt: "2026-08-03T00:00:00.000Z",
-                model: "gemini-3.5-flash-lite",
-                agentVersion: "release-a",
-            },
-            parts: [{ type: "text", text: "안녕하세요" }],
-        } satisfies BjjUIMessage;
-
-        expect(message.parts[0]?.type).toBe("text");
     });
 
     it("should keep navigation and action links internal", () => {

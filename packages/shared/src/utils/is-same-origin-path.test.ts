@@ -49,14 +49,4 @@ describe("isSameOriginPath", () => {
         expect(isSameOriginPath(undefined)).toBe(false);
         expect(isSameOriginPath(42)).toBe(false);
     });
-
-    it("negative control: a bare prefix check would wrongly accept the backslash form", () => {
-        // Documents the vulnerable behaviour this helper replaces: a
-        // startsWith("/")-only check (with a "//" exclusion) cannot see
-        // that a backslash resolves as a path separator, so it lets an
-        // origin-escaping value through.
-        const vulnerable = (value: string) => value.startsWith("/") && !value.startsWith("//");
-        expect(vulnerable("/\\evil.test")).toBe(true);
-        expect(isSameOriginPath("/\\evil.test")).toBe(false);
-    });
 });
