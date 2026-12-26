@@ -109,6 +109,7 @@ interface StoredSessionDraft {
     recoverable?: boolean;
     target?: SessionTarget;
     baseline?: Record<string, unknown>;
+    review?: DraftReview;
 }
 interface StoredFormState {
     header?: Record<string, string>;
@@ -127,6 +128,7 @@ function openSessionIndexes(lockedDays: ReadonlySet<number>, totalSessions: numb
 }
 
 type SessionForm = { day: number; marker: InsertionMarker; editing: boolean; target: SessionTarget; session?: TokenSession };
+type DraftReview = { target: SessionTarget; baseline: Record<string, unknown>; draft: Record<string, unknown> };
 type SessionEdit = {
     form: SessionForm;
     draftRevision: number;
@@ -134,7 +136,7 @@ type SessionEdit = {
     baseline: Record<string, unknown>;
     recovering: boolean;
     signedChanges?: Record<string, unknown>;
-    review?: { target: SessionTarget; baseline: Record<string, unknown>; draft: Record<string, unknown> };
+    review?: DraftReview;
 };
 type SubmitIntent = { form: SessionForm };
 type SessionWrite = {
@@ -155,6 +157,8 @@ type StoredSignedDraft = {
     revision: number;
     draft: Record<string, unknown>;
     baseline?: Record<string, unknown>;
+    target?: SessionTarget;
+    review?: DraftReview;
 };
 
 function signedRecordIdentity(session?: TokenSession): string | null {
@@ -487,10 +491,11 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (value) writeStoredFormState(key, value);
         else clearStoredFormState(key);
     }, []);
-    const readSignedDraft = useCallback((session?: TokenSession) => {
+    const readSignedDraft = useCallback((session: TokenSession | undefined, target: SessionTarget) => {
         const key = signedDraftKey(token, session);
         if (!key) return null;
-        return signedDrafts.current.has(key) ? signedDrafts.current.get(key) ?? null : readSignedDraftAtKey(key);
+        const saved = signedDrafts.current.has(key) ? signedDrafts.current.get(key) ?? null : readSignedDraftAtKey(key);
+        return saved?.target && !sameRow(saved.target, target) ? null : saved;
     }, [token]);
     const saveSignedDraft = useCallback((key: string, value: StoredSignedDraft | null) => {
         signedDrafts.current.set(key, value);
@@ -642,10 +647,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             const draft = initializeDraft(day, context, changes ? { draft: changes } : undefined);
             replaceEdit({
                 form, draftRevision: revision, baseline, draft,
-                review: needsReview ? {
+                review: saved?.review ?? (needsReview ? {
                     target: changedFence ? fence.target : bound ?? form.target,
                     draft: saved?.draft ?? draft, baseline: saved?.baseline ?? baseline,
-                } : undefined,
+                } : undefined),
                 recovering: Boolean(!editing && saved?.recoverable),
             });
         }
@@ -802,9 +807,12 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 : openSessionIndexes(locked, data.totalSessions).includes(currentForm.day);
             if (stillEnterable && sameRow(currentForm.target, fresh.target)) {
                 const next = rebaseSessionEdit(currentEdit, fresh, data);
-                if (currentForm.editing) signedHistoryEdits.current.set(currentForm.day, next);
+                if (currentForm.editing && signedHistoryEdits.current.has(currentForm.day)) {
+                    signedHistoryEdits.current.set(currentForm.day, next);
+                }
                 replaceContext(data);
                 replaceEdit(next);
+                setRecoveryForm((recovery) => recovery === currentForm ? fresh : null);
                 if (!sameVersion(currentForm.target, fresh.target)) setMomSignature(null);
                 setSubmitConfirmation(null);
                 setDeleteConfirmation(null);
@@ -828,7 +836,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const allSubmitted = data.totalSessions > 0 && locked.size === data.totalSessions;
         const hasRecoverableDraft = allSubmitted && !finalized && (
             Object.values(stored?.drafts ?? {}).some((draft) => draft.recoverable)
-            || data.sessions.some((session) => readSignedDraft(session) !== null)
+            || data.sessions.some((session) => readSignedDraft(session, sessionTarget(data, session.sessionIndex)) !== null)
         );
         if (allSubmitted && !hasRecoverableDraft) {
             navigateTo("done", { mode });
@@ -1100,7 +1108,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                     ? cached : undefined;
                 const origin = activateForm(targetDay, ctx, isLockedSession, isLockedSession ? undefined : stored, historyEdit);
                 if (isLockedSession && !historyEdit && !isSessionLocked(origin, pending)
-                    && (canRecoverSlotDraft(stored, targetForm.target) || readSignedDraft(session))) {
+                    && (canRecoverSlotDraft(stored, targetForm.target) || readSignedDraft(session, origin.target))) {
                     recovery = origin;
                 }
             }
@@ -1188,7 +1196,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         }
     }
     const persistSessionDraft = useCallback((edit: SessionEdit, pageIdx: number) => {
-        if (edit.review || isSessionLocked(edit.form, pendingSessionWrite.current)) return;
+        if (isSessionLocked(edit.form, pendingSessionWrite.current)) return;
         const { day, marker, target } = edit.form;
         const key = draftStorageKey(token, marker);
         const stored = readSlotDrafts(key);
@@ -1198,6 +1206,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         }
         const sessionDraft = {
             pageIdx, draft: edit.draft, revision: edit.draftRevision, baseline: edit.baseline, target,
+            review: edit.review,
             ...(edit.recovering || canRecoverSlotDraft(stored?.drafts?.[day], target) ? { recoverable: true } : {}),
         };
         saveSlotDrafts(key, { header, drafts: { ...stored?.drafts, [day]: sessionDraft } });
@@ -1262,16 +1271,19 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const origin = activateForm(d, ctx, shouldEdit, storedDraft);
         navigateTo("day", { mode: "push", day: d, pageIdx: initialPageIdx });
         if (shouldEdit && !isSessionLocked(origin, pendingSessionWrite.current)
-            && (canRecoverSlotDraft(stored, target) || readSignedDraft(session))) setRecoveryForm(origin);
+            && (canRecoverSlotDraft(stored, target) || readSignedDraft(session, target))) setRecoveryForm(origin);
         if (activeEdit.current?.review) setErrorNotificationMessage(ROW_REVIEW_NOTICE);
     }
 
     function persistSignedEdit(edit: SessionEdit) {
-        signedHistoryEdits.current.set(edit.form.day, edit);
-        const key = signedDraftKey(token, edit.form.session);
-        if (!key || !edit.signedChanges || edit.review) return false;
+        const { form, review, signedChanges } = edit;
+        signedHistoryEdits.current.set(form.day, edit);
+        const key = signedDraftKey(token, form.session);
+        if (!key || !signedChanges) return false;
+        const target = review?.target ?? readSignedDraft(form.session, form.target)?.target;
         return Boolean(saveSignedDraft(key, {
-            marker: edit.form.marker, revision: edit.draftRevision, draft: edit.signedChanges, baseline: edit.baseline,
+            marker: form.marker, revision: edit.draftRevision, draft: signedChanges, baseline: edit.baseline,
+            target, review,
         }));
     }
 
@@ -1287,21 +1299,21 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (!current || !canEditLocalForm(origin) || !ctx || isRecordFinalizedStatus(ctx.recordStatus)) return;
         const slotKey = draftStorageKey(token, origin.marker);
         const slotDraft = readSlotDrafts(slotKey)?.drafts?.[origin.day];
-        const signedDraft = readSignedDraft(origin.session);
+        const signedDraft = readSignedDraft(origin.session, origin.target);
         setRecoveryForm(null);
         const saved = signedDraft ?? (canRecoverSlotDraft(slotDraft, origin.target) ? slotDraft : undefined);
         if (!saved) return;
         const changes = signedDraft ? saved.draft : changedDraftFields(
             initializeDraft(origin.day, ctx, saved), current.baseline,
         );
-        const needsReview = Boolean(saved.baseline && hasDraftConflict(changes, saved.baseline, current.baseline));
+        const review = saved.review ?? (saved.baseline && hasDraftConflict(changes, saved.baseline, current.baseline) ? {
+            target: origin.target, baseline: saved.baseline, draft: { ...saved.baseline, ...changes },
+        } : undefined);
         nextRevision.current = Math.max(nextRevision.current, saved.revision ?? 0) + 1;
         const signed = Boolean(signedRecordIdentity(origin.session));
         const restored: SessionEdit = {
             ...current, draftRevision: nextRevision.current,
-            review: needsReview && saved.baseline ? {
-                target: origin.target, baseline: saved.baseline, draft: { ...saved.baseline, ...changes },
-            } : undefined,
+            review,
             recovering: !signed, signedChanges: signed ? changes : undefined,
             draft: initializeDraft(origin.day, ctx, { draft: changes }),
         };
@@ -1313,13 +1325,13 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             signedHistoryEdits.current.set(origin.day, restored);
         }
         replaceEdit(restored);
-        if (needsReview) setErrorNotificationMessage(ROW_REVIEW_NOTICE);
+        if (review) setErrorNotificationMessage(ROW_REVIEW_NOTICE);
     }
 
     function beginSessionWrite(edit: SessionEdit, deleting = false): SessionWrite {
-        const { day, marker } = edit.form;
+        const { day, marker, target } = edit.form;
         const storedDraft = readSlotDrafts(draftStorageKey(token, marker))?.drafts?.[day];
-        const signedDraft = readSignedDraft(edit.form.session);
+        const signedDraft = readSignedDraft(edit.form.session, target);
         const write: SessionWrite = { edit, deleting, storedDraft, signedDraft };
         pendingSessionWrite.current = write;
         // Also guard stale field and confirmation callbacks before React renders the disabled controls.
@@ -1357,7 +1369,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             eraseSlotDraft(slotKey, origin.day);
         }
         const signedKey = signedDraftKey(token, origin.session);
-        const latest = readSignedDraft(origin.session);
+        const latest = readSignedDraft(origin.session, origin.target);
         const covered = write.signedDraft;
         if (signedKey && latest && covered && latest.revision === covered.revision && latest.marker === covered.marker
             && (write.deleting || (signedChanges && latest.revision === draftRevision && latest.marker === origin.marker))) {
@@ -1482,11 +1494,20 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                     matchesSavedSubmission(requestTarget, row, fresh, attempt, origin.session));
                 if (saved) {
                     saveFence(requestTarget, { target: requestTarget, state: "committed" });
-                    const sameFields = sameValue(
-                        { ...saved, clientSignature: undefined }, { ...captured, clientSignature: undefined },
+                    const laterChanges = changedDraftFields(
+                        { ...captured.answers, _date: captured.serviceDate },
+                        { ...saved.answers, _date: saved.serviceDate },
                     );
-                    const notify = !sameFields && isWriteFormCurrent(write);
-                    await refreshCommittedWrite(write, generation, !sameFields, fresh);
+                    const recoveryKey = Object.keys(laterChanges).length > 0 ? signedDraftKey(token, row) : null;
+                    if (recoveryKey) {
+                        retireSubmittedDraft(write);
+                        saveSignedDraft(recoveryKey, {
+                            marker, revision: current.draftRevision, draft: laterChanges,
+                            baseline: initializeDraft(submittedDay, fresh), target: sessionTarget(fresh, submittedDay),
+                        });
+                    }
+                    const notify = recoveryKey !== null && isWriteFormCurrent(write);
+                    await refreshCommittedWrite(write, generation, recoveryKey !== null, fresh);
                     if (notify && matchesContext(marker)) {
                         setErrorNotificationMessage("앞선 제출이 저장됐어요. 이후 입력한 내용은 이 탭에 남아 있어요. 저장된 기록을 확인해 주세요.");
                     }
@@ -1626,6 +1647,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             ...current,
             draft: { ...current.draft, [key]: value },
             draftRevision: ++nextRevision.current,
+            review: current.review ? { ...current.review, draft: { ...current.review.draft, [key]: value } } : undefined,
         };
         if (form.editing) {
             next.signedChanges = changedDraftFields(next.draft, current.baseline);

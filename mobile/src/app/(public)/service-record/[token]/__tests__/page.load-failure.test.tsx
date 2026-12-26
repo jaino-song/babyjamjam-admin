@@ -1143,6 +1143,70 @@ describe("service-record page load failures", () => {
         }
     });
 
+    it.each(["available", "quota exceeded"])("offers signed recovery for only the edits made after an unknown result (%s)", async (storage) => {
+        const initial = decemberContext();
+        const saved = {
+            ...A_ROW, locked: true, rowVersion: FRESH_VERSION, clientSignature: SIGNATURE,
+            momApproval: "approved", paymentConfirmed: true, notes: "first", etcService: "walk",
+        };
+        const recheck = { ...initial, sessions: initial.sessions.map(row => row.id === "a" ? saved : row) };
+        const reads = jest.fn(() => json(recheck)).mockReturnValueOnce(json(initial));
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        const quota = storage === "quota exceeded" ? jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+            throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+        }) : undefined;
+        try {
+            serve({ "/context": reads, [A_PATH]: () => json({}, 503) });
+            let view = render(<ServiceRecordPage />);
+            await advance();
+            await user.click(screen.getByRole("button", { name: A_OPEN }));
+            showHistoryStep("?step=day&day=7&page=2");
+            const notes = () => screen.getByRole("textbox", { name: /특이사항/ });
+            fireEvent.change(notes(), { target: { value: "first" } });
+            fireEvent.change(screen.getByRole("textbox", { name: /기타 서비스/ }), { target: { value: "walk" } });
+            await user.click(screen.getByRole("button", { name: "결제 확인 완료" }));
+            await user.click(screen.getByRole("button", { name: "다음" }));
+            await user.click(screen.getByRole("button", { name: "서명 그리기" }));
+            await confirmDay(user);
+            await user.click(within(screen.getByRole("dialog", { name: ERROR_MODAL })).getByRole("button", { name: "확인" }));
+            showHistoryStep("?step=day&day=7&page=2");
+            fireEvent.change(notes(), { target: { value: "second" } });
+            await user.click(screen.getByRole("button", { name: "다음" }));
+            await user.click(screen.getByRole("button", { name: "서명 그리기" }));
+            await confirmDay(user);
+            expect(screen.getByText(/이후 입력한 내용은 이 탭에 남아 있어요/)).toBeInTheDocument();
+            await user.click(within(screen.getByRole("dialog", { name: ERROR_MODAL })).getByRole("button", { name: "확인" }));
+
+            if (!quota) {
+                view.unmount();
+                // Only the notes changed after the first attempt; a subsequent server edit remains visible.
+                reads.mockReturnValue(json({ ...recheck, sessions: recheck.sessions.map(row => row.id === "a"
+                    ? { ...saved, rowVersion: A_VERSION, etcService: "server walk" } : row) }));
+                view = render(<ServiceRecordPage />);
+                await advance();
+            }
+            await user.click(screen.getByRole("button", { name: A_SUBMITTED }));
+            const recovery = within(screen.getByRole("dialog", { name: "이어서 작성할까요?" }));
+            expect(screen.queryByText("second")).not.toBeInTheDocument();
+            await user.click(recovery.getByRole("button", { name: "이어서 작성" }));
+            expect(screen.getByText("second")).toBeInTheDocument();
+            expect(screen.getByText(quota ? "walk" : "server walk")).toBeInTheDocument();
+            expect(requestCount(A_PATH)).toBe(1);
+            expect(Object.values(window.sessionStorage)).not.toEqual(expect.arrayContaining([expect.stringContaining(SIGNATURE)]));
+            if (!quota) {
+                view.unmount();
+                reads.mockReturnValue(json({ ...recheck, insertionMarker: "2" }));
+                render(<ServiceRecordPage />);
+                await advance();
+                await user.click(screen.getByRole("button", { name: A_SUBMITTED }));
+                expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
+                expect(screen.getByText("first")).toBeInTheDocument();
+            }
+        } finally {
+            quota?.mockRestore();
+        }
+    });
+
     it.each([false, true])("rebases another row to July 6 and requires review for overlapping edits (%s)", async (overlap) => {
         const post = deferResponse();
         const read = deferResponse();
@@ -1192,6 +1256,87 @@ describe("service-record page load failures", () => {
                 body: expect.objectContaining({ serviceDate: "2026-07-06", notes: "B-only" }),
             })]);
         }
+    });
+
+    it.each(["available", "quota exceeded"])("retains later edits after leaving a row that needs review (%s)", async (storage) => {
+        const post = deferResponse();
+        const read = deferResponse();
+        const rowA = { ...A_ROW, sessionIndex: 1, serviceDate: "2026-07-03" };
+        const rowB = { ...A_ROW, id: "b", sessionIndex: 2, serviceDate: "2026-07-07", rowVersion: B_VERSION, paymentConfirmed: true };
+        const initial = {
+            ...TWO_DAY_CONTEXT, totalSessions: 3, startDate: "2026-07-03", insertionMarker: "1", sessionWriteVersion: 1,
+            sessions: [rowA, rowB, { ...SECOND_SESSION, sessionIndex: 3, serviceDate: "2026-07-08" }],
+        };
+        const fresh = { ...initial, sessions: [
+            { ...rowA, locked: true, rowVersion: FRESH_VERSION, clientSignature: SIGNATURE },
+            { ...rowB, serviceDate: "2026-07-06", rowVersion: FRESH_VERSION, notes: "server" },
+            initial.sessions[2],
+        ] };
+        const user = await submitFirstDay(() => read.promise, () => post.promise, initial);
+        const bOpen = /(?:^|\s)2\s*입력 가능$/;
+        const notes = () => screen.getByRole("textbox", { name: /특이사항/ });
+        showHistoryStep("?step=overview", false);
+        await user.click(screen.getByRole("button", { name: bOpen }));
+        showHistoryStep("?step=day&day=2&page=2");
+        fireEvent.change(notes(), { target: { value: "before refresh" } });
+        await act(async () => { post.resolve(json({}, 201)); });
+        await act(async () => { read.resolve(json(fresh)); });
+        await user.click(within(screen.getByRole("dialog", { name: ERROR_MODAL })).getByRole("button", { name: "확인" }));
+
+        const quota = storage === "quota exceeded" ? jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+            throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+        }) : undefined;
+        try {
+            fireEvent.change(notes(), { target: { value: "after refresh" } });
+            showHistoryStep("?step=overview", false);
+            await user.click(screen.getByRole("button", { name: bOpen }));
+            await user.click(within(screen.getByRole("dialog", { name: ERROR_MODAL })).getByRole("button", { name: "확인" }));
+            expect(notes()).toHaveValue("after refresh");
+            await user.click(screen.getByRole("button", { name: "다음" }));
+            await user.click(screen.getByRole("button", { name: "최신 기록 확인" }));
+            await user.click(within(screen.getByRole("dialog", { name: "최신 기록을 확인할까요?" })).getByRole("button", { name: "최신 값 확인" }));
+            expect(screen.getByText("server")).toBeInTheDocument();
+            expect(requestCount("/sessions/2/submit")).toBe(0);
+            if (!quota) expect(window.sessionStorage.getItem(`${QUOTA_KEY}:review:2:${B_VERSION}`)).toContain("after refresh");
+        } finally {
+            quota?.mockRestore();
+        }
+    });
+
+    it.each(["same row", "replacement", "new marker"])("refreshes an open signed recovery prompt only for the same row (%s)", async (outcome) => {
+        const post = deferResponse();
+        const read = deferResponse();
+        const rowA = { ...A_ROW, sessionIndex: 1, serviceDate: "2026-07-03" };
+        const rowB = { ...SECOND_SESSION, serviceDate: "2026-07-07", rowVersion: B_VERSION };
+        const initial = {
+            ...TWO_DAY_CONTEXT, totalSessions: 3, startDate: "2026-07-03", insertionMarker: "1", sessionWriteVersion: 1,
+            sessions: [rowA, rowB],
+        };
+        const fresh = { ...initial, insertionMarker: outcome === "new marker" ? "2" : "1", sessions: [
+            { ...rowA, locked: true, rowVersion: FRESH_VERSION, clientSignature: SIGNATURE },
+            outcome === "replacement" ? { ...rowB, id: "replacement", rowVersion: FRESH_VERSION } : rowB,
+        ] };
+        window.sessionStorage.setItem("daily-service-record-signed-draft:fake-load-test-token:case-one:record-two",
+            JSON.stringify({ marker: "1", revision: 1, draft: { notes: "recover me" } }));
+        const user = await submitFirstDay(() => read.promise, () => post.promise, initial);
+        await act(async () => { post.resolve(json({}, 201)); });
+        showHistoryStep("?step=overview", false);
+        await user.click(screen.getByRole("button", { name: SECOND_DAY }));
+        const recovery = () => within(screen.getByRole("dialog", { name: "이어서 작성할까요?" }));
+        expect(recovery().getByRole("button", { name: "이어서 작성" })).toBeEnabled();
+
+        await act(async () => { read.resolve(json(fresh)); });
+        if (outcome === "same row") {
+            await user.click(recovery().getByRole("button", { name: "이어서 작성" }));
+            expect(screen.getByText("recover me")).toBeInTheDocument();
+        } else if (outcome === "replacement") {
+            await user.click(within(screen.getByRole("dialog", { name: ERROR_MODAL })).getByRole("button", { name: "확인" }));
+            await user.click(screen.getByRole("button", { name: SECOND_DAY }));
+            expect(screen.getByText(SERVER_NOTES)).toBeInTheDocument();
+            expect(screen.queryByText("recover me")).not.toBeInTheDocument();
+        }
+        expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
+        expect(requestCount("/sessions/2/submit")).toBe(0);
     });
 
     it.each(["same draft", "saved", "replacement", "new marker", "archived empty"] as const)(
