@@ -317,6 +317,7 @@ test("required Mobile CI listens on dev PRs and runs the same mandatory Jest", a
     assert.match(jest.join("\n"), /^        run: pnpm --filter \.\/mobile test\n        env:\n          CI: true$/m);
 
     const verify = jobBlock(workflow, "verify", fileName);
+    assert.ok(verify.includes("    name: type-check · lint · test · build"));
     assert.ok(verify.includes("    needs: [impact, checks]"));
     assert.ok(verify.includes("    if: ${{ always() }}"));
     assert.ok(verify.includes("          CHECKS_RESULT: ${{ needs.checks.result }}"));
@@ -326,9 +327,9 @@ test("mobile impact selects every standalone unit trigger path family", async ()
     const fileName = "mobile-unit-ci.yml";
     const workflow = await readWorkflow(fileName);
     const pathFamilies = new Map([
-        ["mobile/src/**", ["mobile/src/app/page.tsx", "mobile/src/AGENTS.md"]],
-        ["mobile/tests/**", ["mobile/tests/example.spec.ts"]],
-        ["mobile/scripts/**", ["mobile/scripts/check.mjs"]],
+        ["mobile/src/**", ["mobile/src/app/page.tsx", "mobile/src/AGENTS.md", "mobile/src/README.md"]],
+        ["mobile/tests/**", ["mobile/tests/example.spec.ts", "mobile/tests/README.md"]],
+        ["mobile/scripts/**", ["mobile/scripts/check.mjs", "mobile/scripts/README.md"]],
         ["mobile/*.config.*", ["mobile/jest.config.js"]],
         ["mobile/*config*", ["mobile/tsconfig.json", "mobile/.editorconfig"]],
         ["mobile/*.json", ["mobile/app.json"]],
