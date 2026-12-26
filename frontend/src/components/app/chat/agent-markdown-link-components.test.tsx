@@ -95,17 +95,4 @@ describe("AGENT_SAFE_MARKDOWN_LINK_COMPONENTS", () => {
         const text = document.body.textContent ?? "";
         expect(text).toBe("www.example.com/y");
     });
-
-    it("negative control: the pre-fix behaviour would have appended a redundant host suffix to an autolink label", () => {
-        // Documents what the vulnerable/annoying display looked like before
-        // isLabelAlreadyExposingDestination handled the stripped-prefix case:
-        // any label not byte-for-byte equal to the href fell through to the
-        // "(host)" suffix branch, even when the label already showed the
-        // destination.
-        const label = "kim@example.com";
-        const href = "mailto:kim@example.com";
-        expect(label.trim() === href.trim()).toBe(false); // the old exact-match check misses this case
-        const host = new URL(href.replace(/^mailto:/, "http://")).host;
-        expect(`${label} (${host})`).toBe("kim@example.com (example.com)"); // the annoying duplicate this fix removes
-    });
 });

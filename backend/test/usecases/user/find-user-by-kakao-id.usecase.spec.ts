@@ -21,6 +21,9 @@ describe("FindUserByKakaoIdUsecase", () => {
                 id: "user_1",
                 kakaoId: "kakao_12345",
                 name: "테스트 유저",
+                email: "full@example.com",
+                profileImage: "https://example.com/img.jpg",
+                role: "admin",
             });
             mockRepository.setData([existingUser]);
 
@@ -28,9 +31,7 @@ describe("FindUserByKakaoIdUsecase", () => {
             const result = await usecase.execute("kakao_12345");
 
             // Assert
-            expect(result).not.toBeNull();
-            expect(result?.kakaoId).toBe("kakao_12345");
-            expect(result?.name).toBe("테스트 유저");
+            expect(result).toStrictEqual(existingUser);
         });
 
         it("should return null when kakaoId does not exist", async () => {
@@ -59,27 +60,6 @@ describe("FindUserByKakaoIdUsecase", () => {
             expect(result).not.toBeNull();
             expect(result?.id).toBe("user_2");
             expect(result?.name).toBe("User 2");
-        });
-
-        it("should return user with all fields", async () => {
-            // Arrange
-            const user = UserFactory.create({
-                id: "user_full",
-                kakaoId: "kakao_full",
-                name: "Full User",
-                email: "full@example.com",
-                profileImage: "https://example.com/img.jpg",
-                role: "admin",
-            });
-            mockRepository.setData([user]);
-
-            // Act
-            const result = await usecase.execute("kakao_full");
-
-            // Assert
-            expect(result?.email).toBe("full@example.com");
-            expect(result?.profileImage).toBe("https://example.com/img.jpg");
-            expect(result?.role).toBe("admin");
         });
     });
 });

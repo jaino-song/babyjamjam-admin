@@ -159,12 +159,17 @@ export class ReceiptLinkDeliveryEnricher implements SmsTriggerPayloadEnricher, O
         const preparedDocumentId = generation === "legacy"
             ? (await this.readActiveStagedToken(preparedJob, transaction))?.eformsignDocId
             : generation.documentId;
-        if (preparedDocumentId == null || (admittedDocumentId !== undefined && admittedDocumentId !== preparedDocumentId)) {
-            return { kind: "terminal" };
-        }
+        if (preparedDocumentId == null) return { kind: "terminal" };
         const readiness = await this.issueService.checkRecovery(branchId, clientId,
             { kind: "pinned", documentId: preparedDocumentId }, transaction, generation);
-        if (readiness.kind !== "ready") return readiness;
+        // A wait observes the contract this receipt was prepared from.
+        const waiting = { kind: "waiting" as const, preparedDocumentId };
+        // A child prepared from another contract than the admitted one waits for the next admission,
+        // unless the client itself can no longer get the receipt.
+        if (readiness.kind !== "terminal" && admittedDocumentId !== undefined && admittedDocumentId !== preparedDocumentId) {
+            return waiting;
+        }
+        if (readiness.kind !== "ready") return readiness.kind === "waiting" ? waiting : readiness;
         // Sample token validity again after waiting for document locks and reading the PDF.
         const token = await this.readActiveStagedToken(preparedJob, transaction);
         return token?.eformsignDocId === preparedDocumentId ? readiness : { kind: "terminal" };
@@ -201,11 +206,14 @@ export class ReceiptLinkDeliveryEnricher implements SmsTriggerPayloadEnricher, O
         if (!branchId || clientId === null) throw receiptLinkUnusableError();
 
         const automatic = this.isAutomaticReceipt(job);
+        // Set for an automatic receipt: the contract its staged link was prepared from.
+        let preparedDocumentId: number | undefined;
         let staged: { eformsignDocId?: number | null; storagePath: string } | null;
         if (automatic) {
             const token = await this.readActiveStagedToken(job);
             if (token?.eformsignDocId == null) throw receiptLinkUnusableError();
             staged = token;
+            preparedDocumentId = token.eformsignDocId;
         } else {
             const linkToken = this.readStagedLinkToken(job);
             if (!linkToken || !this.tokenService) throw receiptLinkUnusableError();
@@ -223,7 +231,7 @@ export class ReceiptLinkDeliveryEnricher implements SmsTriggerPayloadEnricher, O
             // was rendered from one specific contract; it is only deliverable
             // while that contract is still the current one (the readiness
             // result describes the current contract, never the link's own).
-            await assertDocumentSyncReady.call(this.issueService, {
+            const target = {
                 branchId,
                 clientId,
                 ...(typeof explicitDocId === "number" ? { eformsignDocId: explicitDocId } : {}),
@@ -231,7 +239,14 @@ export class ReceiptLinkDeliveryEnricher implements SmsTriggerPayloadEnricher, O
                     ? { expectedEformsignDocId: staged.eformsignDocId }
                     : {}),
                 ...(automatic ? { automatic: true } : {}),
-            });
+            };
+            if (preparedDocumentId === undefined) {
+                await assertDocumentSyncReady.call(this.issueService, target);
+            } else {
+                // A refused release can wait, as a refused due-time preparation does.
+                await assertDocumentSyncReady.call(this.issueService, target,
+                    { branchId, clientId, document: { id: preparedDocumentId } });
+            }
         }
         if (!staged || !this.storage) {
             throw receiptLinkUnusableError();

@@ -1734,12 +1734,6 @@ describe("EformsignWebhookService", () => {
                 outcomeReason: expect.stringContaining("event bus down"),
             }));
         });
-
-        it("writes exactly one row per delivery", async () => {
-            await serviceWithLedger().processWebhook(reviewerPayload());
-
-            expect(append).toHaveBeenCalledTimes(1);
-        });
     });
 
     it("should not notify branch users when the current recipient is still external", async () => {

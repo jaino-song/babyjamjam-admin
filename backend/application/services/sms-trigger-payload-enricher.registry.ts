@@ -47,7 +47,8 @@ export type ReceiptContractCheck =
 export type ReceiptDeliveryCheck = ReceiptContractCheck
     | { kind: "prepared"; job: MessageTriggerJobEntity; admittedDocumentId?: number };
 
-export type ReceiptReadiness = { kind: "ready"; documentId: number } | { kind: "waiting" | "terminal" };
+export type ReceiptReadiness = { kind: "ready"; documentId: number }
+    | { kind: "waiting"; preparedDocumentId?: number } | { kind: "terminal" };
 
 export class SmsTriggerDeliverySkipError extends Error {
     constructor(
