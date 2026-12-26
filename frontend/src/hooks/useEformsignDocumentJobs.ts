@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { focusManager, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
     eformsignApi,
@@ -78,12 +78,15 @@ export interface UseEformsignDocumentJobsOptions {
      * can see it, and it would otherwise poll every 3 s on every page.
      */
     fetchWhenActive?: boolean;
+    /** Poll the list in hidden tabs. Foreground-only polling refreshes on visibility or visible reconnect. */
+    refetchIntervalInBackground?: boolean;
 }
 
 export function useEformsignDocumentJobs({
     isAuthenticated = true,
     isPopoverOpen = false,
     fetchWhenActive = true,
+    refetchIntervalInBackground = true,
 }: UseEformsignDocumentJobsOptions = {}) {
     const activeBranchId = useActiveBranchId();
     const branchContextReady = isBranchContextAligned(activeBranchId);
@@ -102,8 +105,11 @@ export function useEformsignDocumentJobs({
         },
         enabled: shouldFetchList,
         refetchInterval: shouldFetchList ? JOB_LIST_REFETCH_INTERVAL_MS : false,
-        refetchIntervalInBackground: true,
-        refetchOnWindowFocus: false,
+        refetchIntervalInBackground,
+        refetchOnWindowFocus: refetchIntervalInBackground ? false : "always",
+        ...(!refetchIntervalInBackground && {
+            refetchOnReconnect: (): "always" | true => focusManager.isFocused() ? "always" : true,
+        }),
     });
 
     return {

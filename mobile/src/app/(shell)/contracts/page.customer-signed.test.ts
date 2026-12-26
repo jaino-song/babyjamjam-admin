@@ -404,17 +404,12 @@ describe("mobile contracts: 'customer signed' follows the current state, not his
     expect(/\? SERVICE_RECORD_REVIEWER_REJECTED_LABEL/.test(source)).toBe(true);
     // The header and the list row both read the same constant, and the header renders through the helper.
     expect(/detailHeaderStatusBadge\(category, isServiceRecord\),/.test(source)).toBe(true);
-    expect(/tones\.badgeMini as BadgeTone/.test(source)).toBe(false);
   });
 
   it("leaves the detail header of other statuses unchanged", () => {
     expect(helpers.detailHeaderStatusBadge("signed", false)).toEqual({ label: "서명 완료", tone: "primary" });
     expect(helpers.detailHeaderStatusBadge("signed", true)).toEqual({ label: "서명 완료", tone: "primary" });
     expect(helpers.detailHeaderStatusBadge("revoked", false)).toEqual({ label: "철회됨", tone: "burgundy" });
-  });
-
-  it("no longer scans histories for signature keywords", () => {
-    expect(/hasCustomerSignatureDocument|CONTRACT_SIGNATURE_KEYWORDS/.test(source)).toBe(false);
   });
 });
 

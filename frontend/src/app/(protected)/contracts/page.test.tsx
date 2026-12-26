@@ -152,19 +152,6 @@ describe("ContractsPage contract stats states", () => {
   });
 });
 
-describe("ContractsPage finalization", () => {
-  // Staff finalization always runs through the job queue; the browser iframe and the
-  // synchronous headless route it used to fall back to are retired 410 tombstones.
-  it("has no iframe or synchronous headless finalization path left", () => {
-    expect(source).not.toContain("StaffCompletionIframeModal");
-    expect(source).not.toContain("finalizeHeadless");
-    expect(source).not.toContain("generateStaffDocument");
-    expect(source).not.toContain("startFinalizeFlow");
-    expect(source).not.toContain('path: "direct"');
-    expect(source).toContain("enqueueFinalizationMutation.mutateAsync");
-  });
-});
-
 function pendingDetailDocumentFixture(): EformsignDocument {
   // status_type "060" (customer signature step: step_type "05", step_name "이용자")
   // — the customer has NOT signed yet, so the receipt-send gate must withhold

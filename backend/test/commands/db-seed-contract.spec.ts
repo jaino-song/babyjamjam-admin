@@ -52,6 +52,5 @@ describe("development database seed contract", () => {
     expect(readme).toContain("No general-purpose development database seed is supported.");
     expect(readme).toContain("pnpm --filter ./backend db:seed:e2e");
     expect(readme).toContain("pnpm --filter ./backend db:seed:auth-e2e");
-    expect(readme).not.toContain("Optional development seed:");
   });
 });

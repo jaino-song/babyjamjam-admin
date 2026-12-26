@@ -961,13 +961,16 @@ export class SmsTriggerDeliveryService {
                         const canceled = await transaction.message_trigger_job.findFirst({
                             where: { id: job.id, branchId: job.branchId, status: "canceled" }, select: { cancelReason: true },
                         });
-                        const draft = await transaction.message_log.updateMany({
-                            where: { id: persistedAttempt.id, branchId: job.branchId, triggerJobId: job.id,
-                                providerAcceptanceKey: persistedAttempt.providerAcceptanceKey,
-                                providerAcceptanceFingerprint: persistedAttempt.providerAcceptanceFingerprint,
-                                providerAcceptanceState: "prepared", providerCallStartedAt: null },
-                            data: { status: "failed", errorMessage: canceled?.cancelReason, nextRetryAt: null },
-                        });
+                        const where = { id: persistedAttempt.id, branchId: job.branchId, triggerJobId: job.id,
+                            providerAcceptanceKey: persistedAttempt.providerAcceptanceKey,
+                            providerAcceptanceFingerprint: persistedAttempt.providerAcceptanceFingerprint,
+                            providerAcceptanceState: "prepared", providerCallStartedAt: null };
+                        const unsent = await transaction.message_log.findFirst({ where, select: { variables: true } });
+                        const draft = await transaction.message_log.updateMany({ where, data: {
+                            status: "failed", errorMessage: canceled?.cancelReason, nextRetryAt: null,
+                            // A refused receipt's draft is outdated: with this marker retryById refuses to resend it.
+                            variables: { ...(unsent?.variables as Prisma.JsonObject), supersededTriggerJobId: job.id },
+                        } });
                         if (!canceled || draft.count !== 1) throw new AgentAutomationDispatchUncertainError();
                     }
                     if (result !== "allow") return { kind: "receipt-fenced", result };

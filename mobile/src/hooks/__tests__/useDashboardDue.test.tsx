@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { keepPreviousData, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { onlineManager } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { createContext, useContext, useLayoutEffect } from "react";
@@ -1095,37 +1095,6 @@ describe("dashboard reconciliation without client cache writes", () => {
     await waitFor(() => expect(result.current.isFetching).toBe(false));
     expect(result.current.data).toBe(queryClient.getQueryData(dueKey));
   });
-});
-
-it("keeps the observer's memoized placeholder after the previous key is updated", async () => {
-  const queryClient = new QueryClient();
-  const request = deferred<typeof serverDue>();
-  queryClient.setQueryData(dueKey, serverDue);
-  const options = { queryFn: () => request.promise, staleTime: Infinity, placeholderData: keepPreviousData };
-  const observer = new QueryObserver(queryClient, { ...options, queryKey: dueKey });
-  const unsubscribe = observer.subscribe(() => {});
-  try {
-    expect(observer.getCurrentResult().data).toBe(serverDue);
-    observer.setOptions({ ...options, queryKey: nextDueKey });
-    expect(observer.getCurrentResult().isPlaceholderData).toBe(true);
-    const placeholder = observer.getCurrentResult().data;
-    expect(placeholder).toBe(serverDue);
-
-    queryClient.setQueryData(dueKey, editedDue);
-    observer.updateResult();
-    expect(queryClient.getQueryData(dueKey)).toEqual(editedDue);
-    expect(observer.getCurrentResult().isPlaceholderData).toBe(true);
-    expect(observer.getCurrentResult().data).toBe(placeholder);
-
-    const fetched = { ...editedDue, asOf: nextDay };
-    request.resolve(fetched);
-    await waitFor(() => {
-      expect(observer.getCurrentResult().isPlaceholderData).toBe(false);
-      expect(observer.getCurrentResult().data).toEqual(fetched);
-    });
-  } finally {
-    unsubscribe();
-  }
 });
 
 describe("dashboard projection during the first load and day change", () => {

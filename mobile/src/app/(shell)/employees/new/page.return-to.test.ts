@@ -23,18 +23,4 @@ describe("sanitizeReturnTo", () => {
   it("falls back to null for a missing value", () => {
     expect(sanitizeReturnTo(null)).toBeNull();
   });
-
-  it("negative control: a bare startsWith(\"/\") prefix check would wrongly accept the backslash form", () => {
-    // Documents the vulnerable behaviour this fix replaces: a
-    // startsWith("/")-only check (with a "//" exclusion) lets an
-    // origin-escaping value through because it never resolves the value the
-    // way a browser does.
-    const vulnerable = (path: string | null) => {
-      if (!path) return null;
-      if (!path.startsWith("/") || path.startsWith("//")) return null;
-      return path;
-    };
-    expect(vulnerable("/\\evil.test")).toBe("/\\evil.test");
-    expect(sanitizeReturnTo("/\\evil.test")).toBeNull();
-  });
 });

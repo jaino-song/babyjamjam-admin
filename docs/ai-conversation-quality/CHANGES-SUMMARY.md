@@ -124,7 +124,7 @@ When user says generic "계약서" or "document":
 |------|---------|
 | `docs/ai-conversation-quality/terminology-dictionary.md` | Full terminology reference |
 | `docs/ai-conversation-quality/intent-mappings.md` | Intent patterns + code |
-| `docs/ai-conversation-quality/conversation-quality.spec.ts` | Test cases (76 total) |
+| `docs/ai-conversation-quality/conversation-quality.fixtures.ts` | Example conversations and scoring helper |
 | `docs/ai-conversation-quality/CHANGES-SUMMARY.md` | This file |
 
 ---
@@ -165,13 +165,9 @@ When user says generic "계약서" or "document":
 
 ---
 
-## How to Re-run Quality Check
+## Using the fixtures
 
-```bash
-# Run test suite
-cd backend
-pnpm test conversation-quality
-
-# Or use the skill again
-/ai-conversation-designer
-```
+[Conversation fixtures](conversation-quality.fixtures.ts) provide the example
+inputs in `TEST_DATA` and the `calculateScore` helper. The file does not call
+the chat service or evaluate responses. The historical scores above cannot be
+reproduced by running the backend unit suite.
