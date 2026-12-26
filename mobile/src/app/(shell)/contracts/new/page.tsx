@@ -1291,6 +1291,7 @@ export default function ContractCreationPage() {
     contractData: ContractDataDto,
     finalClientId: number,
     expiry: dayjs.Dayjs,
+    titleIfStaffLeft: string,
   ): Promise<boolean> => {
     if (!isEformsignLoaded) {
       showErrorToast("eformsign SDK를 아직 불러오는 중이에요. 잠시 후 다시 시도해 주세요");
@@ -1300,14 +1301,20 @@ export default function ContractCreationPage() {
       contractData,
       finalClientId,
     );
-    if (!isMountedRef.current) return false;
+    if (!isMountedRef.current) {
+      toastAfterLeaving(titleIfStaffLeft);
+      return false;
+    }
     if (!isRecord(documentOption) || !isRecord(documentOption.mode)) {
       throw new Error("The signing document response was invalid");
     }
     iframeOutcomeConfirmedRef.current = false;
     setIsEformsignModalOpen(true);
     setTimeout(() => {
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current) {
+        toastAfterLeaving(titleIfStaffLeft);
+        return;
+      }
       openDocument(documentOption, "eformsign_iframe", {
         onSuccess: async (response) => {
           if (!isValidIframeSuccessResponse(response)) {
@@ -1812,8 +1819,17 @@ export default function ContractCreationPage() {
         });
         if (safeFallback) {
           setIsProgressModalOpen(false);
+          // 서명 창은 발송 전 실패에만 열려요. 다만 발송 단계에서 실패했다고 온 답은 계약서가 만들어졌는지 알 수 없어요.
+          const titleIfStaffLeft = headlessFailureStep === "creating" || headlessFailureStep === "sent"
+            ? CONTRACT_OUTCOME_COPY.UNKNOWN.title
+            : CONTRACT_OUTCOME_COPY.NOT_APPLIED.title;
           try {
-            keepSubmittingUntilIframeCloses = await runIframeFallback(contractData, finalClientId, end);
+            keepSubmittingUntilIframeCloses = await runIframeFallback(
+              contractData,
+              finalClientId,
+              end,
+              titleIfStaffLeft,
+            );
           } catch (error) {
             showSubmissionFailure(error, "UNKNOWN");
           }

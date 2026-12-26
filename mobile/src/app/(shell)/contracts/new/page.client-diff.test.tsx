@@ -3697,6 +3697,100 @@ describe("mobile contract form - leaving before the first write keeps the draft"
     expect(mockToast).not.toHaveBeenCalled();
   });
 
+  describe("a signing window that can no longer open because staff left", () => {
+    const UNCONFIRMED = { variant: "destructive", title: CONTRACT_OUTCOME_COPY.UNKNOWN.title };
+    // Past the delay the page waits before it opens the window.
+    const pastWindowDelay = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 700)));
+    const refusedBeforeSend = { ok: false, reason: "template_navigation_failed", fallbackHint: "iframe" };
+
+    const leavingPoints: [string, (answer: object) => Promise<void>][] = [
+      [
+        "while the contract is being sent",
+        async (answer) => {
+          const send = failLater(mockDispatchHeadless, { resolve: answer });
+          mockGenerateDocument.mockResolvedValueOnce({ mode: { type: "01" } });
+          const view = await openDraft("a new client", typedAmounts);
+          submit();
+          await send.reached();
+          view.unmount();
+          await send.settle();
+        },
+      ],
+      [
+        "while the signing document is being prepared",
+        async (answer) => {
+          mockDispatchHeadless.mockResolvedValueOnce(answer);
+          const prepare = failLater(mockGenerateDocument, { resolve: { mode: { type: "01" } } });
+          const view = await openDraft("a new client", typedAmounts);
+          submit();
+          await prepare.reached();
+          view.unmount();
+          await prepare.settle();
+        },
+      ],
+      [
+        "just before the window opens",
+        async (answer) => {
+          mockDispatchHeadless.mockResolvedValueOnce(answer);
+          mockGenerateDocument.mockResolvedValueOnce({ mode: { type: "01" } });
+          const view = await openDraft("a new client", typedAmounts);
+          submit();
+          await waitFor(() => expect(mockGenerateDocument).toHaveBeenCalledTimes(1));
+          await act(async () => {});
+          expect(mockOpenDocument).not.toHaveBeenCalled();
+          view.unmount();
+        },
+      ],
+    ];
+
+    it.each(leavingPoints)("shows one toast after leaving %s", async (_case, leave) => {
+      await leave(refusedBeforeSend);
+      await pastWindowDelay();
+
+      expect(mockOpenDocument).not.toHaveBeenCalled();
+      expect(mockDispatchHeadless).toHaveBeenCalledTimes(1);
+      expect(mockToast.mock.calls).toEqual([[NOT_CREATED]]);
+    });
+
+    it.each(leavingPoints.flatMap(([point, leave]) => ["creating", "sent"].map(
+      (failedStep) => [point, failedStep, leave] as const,
+    )))(
+      "does not claim nothing was created after leaving %s when the send failed at %s",
+      async (_case, failedStep, leave) => {
+        await leave({ ...refusedBeforeSend, failedStep });
+        await pastWindowDelay();
+
+        expect(mockOpenDocument).not.toHaveBeenCalled();
+        expect(mockToast.mock.calls).toEqual([[UNCONFIRMED]]);
+      },
+    );
+
+    it("shows one toast when the signing document cannot be prepared after staff left", async () => {
+      mockDispatchHeadless.mockResolvedValueOnce(refusedBeforeSend);
+      const prepare = failLater(mockGenerateDocument, { reject: new Error("socket hang up") });
+      const view = await openDraft("a new client", typedAmounts);
+      submit();
+      await prepare.reached();
+
+      view.unmount();
+      await prepare.settle();
+      await pastWindowDelay();
+
+      expect(mockOpenDocument).not.toHaveBeenCalled();
+      expect(mockToast.mock.calls).toEqual([[UNCONFIRMED]]);
+    });
+
+    it("opens the window and shows no toast while staff stay", async () => {
+      mockDispatchHeadless.mockResolvedValueOnce(refusedBeforeSend);
+      mockGenerateDocument.mockResolvedValueOnce({ mode: { type: "01" } });
+      await openDraft("a new client", typedAmounts);
+      submit();
+
+      await waitFor(() => expect(mockOpenDocument).toHaveBeenCalledTimes(1), { timeout: 5000 });
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+  });
+
   describe("a draft that now describes someone else, and the feedback of a failed draft", () => {
     const KNOWN_FAILURE = { ok: false, reason: "template_workflow_config_invalid" };
     const OTHER_PHONE = "010-7777-8888";
