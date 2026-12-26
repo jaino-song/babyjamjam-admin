@@ -129,7 +129,7 @@ function openSessionIndexes(lockedDays: ReadonlySet<number>, totalSessions: numb
 
 type SessionForm = { day: number; marker: InsertionMarker; editing: boolean; target: SessionTarget; session?: TokenSession };
 type DraftReview = { target: SessionTarget; baseline: Record<string, unknown>; draft: Record<string, unknown> };
-type RecoveryPrompt = { form: SessionForm; target: SessionTarget; baseline: Record<string, unknown> };
+type RecoveryPrompt = { form: SessionForm };
 type SessionEdit = {
     form: SessionForm;
     draftRevision: number;
@@ -567,9 +567,23 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         activeRecovery.current = prompt;
         setRecoveryPrompt(prompt);
     }, []);
-    const openRecoveryPrompt = useCallback((form: SessionForm, context: TokenServiceRecordContext) => {
-        replaceRecoveryPrompt({ form, target: form.target, baseline: initializeDraft(form.day, context) });
-    }, [replaceRecoveryPrompt]);
+    const openRecoveryPrompt = useCallback((
+        form: SessionForm, context: TokenServiceRecordContext, slotDraft?: StoredSessionDraft,
+    ) => {
+        if (!form.editing || isSessionLocked(form, pendingSessionWrite.current)) return;
+        const saved = readSignedDraft(form.session, form.target);
+        if (!saved && !canRecoverSlotDraft(slotDraft, form.target)) return;
+        const key = signedDraftKey(token, form.session);
+        if (key && saved && (!saved.baseline || !saved.target)) {
+            // Pin the snapshot before navigation or a refresh can retire the prompt.
+            saveSignedDraft(key, {
+                ...saved,
+                baseline: saved.baseline ?? initializeDraft(form.day, context),
+                target: saved.target ?? form.target,
+            });
+        }
+        replaceRecoveryPrompt({ form });
+    }, [readSignedDraft, replaceRecoveryPrompt, saveSignedDraft, token]);
     const [serviceDateError, setServiceDateError] = useState<string | null>(null);
     const navigateTo = useCallback((
         nextScreen: Screen,
@@ -822,8 +836,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 replaceContext(data);
                 replaceEdit(next);
                 const prompt = activeRecovery.current;
-                // Rebind the dialog to the fresh form while retaining its original server snapshot.
-                replaceRecoveryPrompt(prompt?.form === currentForm ? { ...prompt, form: fresh } : null);
+                replaceRecoveryPrompt(prompt?.form === currentForm ? { form: fresh } : null);
                 if (!sameVersion(currentForm.target, fresh.target)) setMomSignature(null);
                 setSubmitConfirmation(null);
                 setDeleteConfirmation(null);
@@ -1105,8 +1118,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             }
             const current = activeEdit.current;
             const targetForm = makeSessionForm(targetDay, ctx, isLockedSession);
-            const pending = pendingSessionWrite.current;
-            let recovery: SessionForm | null = null;
+            let recovery: { form: SessionForm; stored?: StoredSessionDraft } | undefined;
             if (current && current.form.editing === isLockedSession && sameRow(current.form.target, targetForm.target)) {
                 replaceEdit({ ...current, form: { ...current.form } });
                 setMomSignature(null);
@@ -1118,22 +1130,19 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                     && (window.history.state?.serviceRecordSignedRow ?? null) === signedRecordIdentity(session)
                     ? cached : undefined;
                 const origin = activateForm(targetDay, ctx, isLockedSession, isLockedSession ? undefined : stored, historyEdit);
-                if (isLockedSession && !historyEdit && !isSessionLocked(origin, pending)
-                    && (canRecoverSlotDraft(stored, targetForm.target) || readSignedDraft(session, origin.target))) {
-                    recovery = origin;
-                }
+                if (!historyEdit) recovery = { form: origin, stored };
             }
             navigateTo("day", {
                 mode: "none",
                 day: targetDay,
                 pageIdx: targetPageIdx,
             });
-            if (recovery) openRecoveryPrompt(recovery, ctx);
+            if (recovery) openRecoveryPrompt(recovery.form, ctx, recovery.stored);
         };
 
         window.addEventListener("popstate", handlePopState);
         return () => window.removeEventListener("popstate", handlePopState);
-    }, [activateForm, canUseLocalContext, ctx, navigateTo, openRecoveryPrompt, readSignedDraft, readSlotDrafts, replaceEdit, token]);
+    }, [activateForm, canUseLocalContext, ctx, navigateTo, openRecoveryPrompt, readSlotDrafts, replaceEdit, token]);
 
     const lockedDays = useMemo(() => new Set((ctx?.sessions ?? []).filter((s) => s.locked).map((s) => s.sessionIndex)), [ctx]);
     const openDays = useCallback(() => openSessionIndexes(lockedDays, ctx?.totalSessions ?? 0), [lockedDays, ctx?.totalSessions]);
@@ -1281,8 +1290,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         signedHistoryEdits.current.delete(d);
         const origin = activateForm(d, ctx, shouldEdit, storedDraft);
         navigateTo("day", { mode: "push", day: d, pageIdx: initialPageIdx });
-        if (shouldEdit && !isSessionLocked(origin, pendingSessionWrite.current)
-            && (canRecoverSlotDraft(stored, target) || readSignedDraft(session, target))) openRecoveryPrompt(origin, ctx);
+        openRecoveryPrompt(origin, ctx, stored);
         if (activeEdit.current?.review) setErrorNotificationMessage(ROW_REVIEW_NOTICE);
     }
 
@@ -1319,9 +1327,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const changes = signedDraft ? saved.draft : changedDraftFields(
             initializeDraft(origin.day, ctx, saved), current.baseline,
         );
-        const baseline = saved.baseline ?? (signedDraft ? prompt.baseline : undefined);
+        const baseline = saved.baseline;
         const review = saved.review ?? (baseline && hasDraftConflict(changes, baseline, current.baseline) ? {
-            target: saved.target ?? prompt.target, baseline, draft: { ...baseline, ...changes },
+            target: saved.target ?? origin.target, baseline, draft: { ...baseline, ...changes },
         } : undefined);
         nextRevision.current = Math.max(nextRevision.current, saved.revision ?? 0) + 1;
         const signed = Boolean(signedRecordIdentity(origin.session));

@@ -1329,7 +1329,7 @@ describe("service-record page load failures", () => {
         if (outcome === "same row") {
             await user.click(recovery().getByRole("button", { name: "이어서 작성" }));
             expect(screen.getByText("recover me")).toBeInTheDocument();
-        } else if (outcome === "replacement") {
+        } else {
             await user.click(within(screen.getByRole("dialog", { name: ERROR_MODAL })).getByRole("button", { name: "확인" }));
             await user.click(screen.getByRole("button", { name: SECOND_DAY }));
             expect(screen.getByText(SERVER_NOTES)).toBeInTheDocument();
@@ -1339,7 +1339,16 @@ describe("service-record page load failures", () => {
         expect(requestCount("/sessions/2/submit")).toBe(0);
     });
 
-    it.each(["overlapping notes", "unrelated date", "cancel"])("checks a legacy signed recovery against the row before refresh (%s)", async (outcome) => {
+    it.each([
+        ["overlapping notes", "stay"],
+        ["overlapping notes", "Back and reopen"],
+        ["overlapping notes", "Back and Forward"],
+        ["overlapping notes", "reload twice"],
+        ["overlapping notes", "Back and reopen under quota"],
+        ["unrelated date", "stay"],
+        ["unrelated date", "Back and reopen"],
+        ["cancel", "stay"],
+    ] as const)("checks a legacy signed recovery against the row before refresh (%s, %s)", async (outcome, navigation) => {
         const post = deferResponse();
         const secondPost = deferResponse();
         const read = deferResponse();
@@ -1366,7 +1375,13 @@ describe("service-record page load failures", () => {
             await user.click(screen.getByRole("button", { name: SECOND_DAY }));
         };
         const recovery = () => within(screen.getByRole("dialog", { name: "이어서 작성할까요?" }));
-        await openSecondDay();
+        const quota = navigation === "Back and reopen under quota" ? jest.spyOn(Storage.prototype, "setItem")
+            .mockImplementation(() => { throw new DOMException("Storage quota exceeded", "QuotaExceededError"); }) : undefined;
+        try {
+            await openSecondDay();
+        } finally {
+            quota?.mockRestore();
+        }
         expect(recovery().getByRole("button", { name: "이어서 작성" })).toBeEnabled();
         await act(async () => { read.resolve(json(fresh)); });
         serve({ "/context": () => json(fresh), "/sessions/2/submit": () => secondPost.promise });
@@ -1375,11 +1390,36 @@ describe("service-record page load failures", () => {
             await user.click(recovery().getByRole("button", { name: "취소" }));
             expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
             expect(screen.getByText("new server note")).toBeInTheDocument();
-            expect(window.sessionStorage.getItem(recoveryKey)).toBe(legacyDraft);
+            const pinnedDraft = window.sessionStorage.getItem(recoveryKey);
+            expect(pinnedDraft).not.toContain(SECOND_SESSION.clientSignature);
+            expect(JSON.parse(pinnedDraft ?? "null")).toMatchObject({
+                ...JSON.parse(legacyDraft),
+                baseline: { notes: SERVER_NOTES, _date: "2026-07-07" },
+                target: { marker: "1", rowId: "case-one:record-two", rowVersion: B_VERSION },
+            });
             expect(requestCount("/sessions/2/submit")).toBe(0);
             return;
         }
 
+        if (navigation === "reload twice") {
+            for (let refresh = 0; refresh < 2; refresh++) {
+                cleanup();
+                render(<ServiceRecordPage />);
+                await advance();
+                await user.click(screen.getByRole("button", { name: SECOND_DAY }));
+                expect(recovery().getByRole("button", { name: "이어서 작성" })).toBeEnabled();
+            }
+        } else if (navigation !== "stay") {
+            await goBackTo("?step=overview");
+            if (navigation === "Back and Forward") {
+                window.history.forward();
+                await advance(10);
+            } else {
+                await user.click(screen.getByRole("button", { name: SECOND_DAY }));
+            }
+        }
+
+        if (quota) expect(window.sessionStorage.getItem(recoveryKey)).toBe(legacyDraft);
         await user.click(recovery().getByRole("button", { name: "이어서 작성" }));
         if (outcome === "unrelated date") {
             expect(screen.getByText("2026.07.06(월)")).toBeInTheDocument();
@@ -1403,10 +1443,12 @@ describe("service-record page load failures", () => {
             const submission = screen.queryByRole("dialog", { name: "제출하시겠어요?" });
             if (submission) await user.click(within(submission).getByRole("button", { name: "확인" }));
             expect(requestCount("/sessions/2/submit")).toBe(0);
+            expect(screen.getByRole("button", { name: "최신 기록 확인" })).toBeInTheDocument();
         };
         await dismissNotice();
         expect(screen.getByText("older unsent note")).toBeInTheDocument();
         await attemptOrdinarySubmit();
+        if (navigation !== "stay") return;
 
         await openSecondDay();
         await user.click(recovery().getByRole("button", { name: "이어서 작성" }));
@@ -1423,7 +1465,7 @@ describe("service-record page load failures", () => {
                 target: { rowVersion: B_VERSION }, baseline: { notes: SERVER_NOTES }, draft: { notes: "older unsent note" },
             } } });
         expect(requestCount("/sessions/2/submit")).toBe(0);
-    });
+    }, 90_000);
 
     it.each(["same draft", "saved", "replacement", "new marker", "archived empty"] as const)(
         "rechecks an ambiguous versioned submit before replay (%s)", async (outcome) => {
