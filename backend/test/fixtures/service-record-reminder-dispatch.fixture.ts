@@ -25,7 +25,11 @@ import {
  */
 export const REMINDER_DEFAULT_URL_BASE = "https://m.admin.babyjamjam.com/service-record";
 
-export function reminderDispatch(options: { templates?: Partial<Record<SystemTemplateKey, string>> } = {}) {
+export function reminderDispatch(options: {
+    templates?: Partial<Record<SystemTemplateKey, string>>;
+    /** The job authority the delivery gate asks; by default every job is a legacy (no agent) job. */
+    authority?: { checkAutomaticJob: (...args: never[]) => Promise<unknown> };
+} = {}) {
     const f = memoryQueue();
     const { tables, db } = f;
     for (const name of Object.keys(emptyReminderTables())) tables[name] ??= [];
@@ -71,7 +75,7 @@ export function reminderDispatch(options: { templates?: Partial<Record<SystemTem
     const enricher = new ServiceRecordReminderDeliveryEnricher(registry, reader, db as never, f.templates as never, config as never);
     enricher.onModuleInit();
 
-    const gate = new AgentAutomationDeliveryGateService(db as never, f.lock, { checkAutomaticJob: async () => ({ status: "legacy" }) } as never);
+    const gate = new AgentAutomationDeliveryGateService(db as never, f.lock, (options.authority ?? { checkAutomaticJob: async () => ({ status: "legacy" }) }) as never);
     const sms = new SmsTriggerDeliveryService(f.aligo as never, f.templates as never, f.logs, new SmsProviderAcceptanceService(f.logs), registry,
         gate, undefined, f.settings, undefined, f.quiet, f.jobs, f.sender as never, db as never, config as never);
     const safeguard = new SmsAutomationSafeguardService(db as never, f.activation);

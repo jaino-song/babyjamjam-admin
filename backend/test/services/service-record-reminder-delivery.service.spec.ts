@@ -1,9 +1,22 @@
 import { Logger } from "@nestjs/common";
+import { AgentAutomationAuthorityService } from "application/agent/agent-automation-authority.service";
+import { agentAutomationCoverageRecordDigest, agentAutomationCoverageScope } from "application/agent/agent-automation-coverage";
+import { agentAutomationScheduleIdentity } from "application/agent/agent-automation-consent";
+import { AgentAutomationJobAuthorityService } from "application/services/agent-automation-job-authority.service";
+import { AUTOMATION_CONSENT_CANCEL_REASON } from "domain/constants/message-automation-policy";
+import { SMS_DELIVERY_SNAPSHOT_VARIABLE } from "domain/constants/sms-delivery-snapshot";
+import type { AgentAutomationCoverage, AgentAutomationScope } from "domain/entities/agent-automation-consent";
+import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
 import * as sentry from "infrastructure/observability/service-record-sentry";
 import { SystemTemplateKey } from "domain/constants/system-template-registry";
-import { SERVICE_RECORD_REMINDER_SKIP_REASONS as REASONS } from "domain/constants/service-record-reminder-message";
 import {
-    addBaby, addCase, addEmployee, addOwner, addSubmittedDay, addToken, caseUuid, hashOf, utc, type Row,
+    SERVICE_RECORD_MISSED_DATES_RULE_ID,
+    SERVICE_RECORD_REMINDER_RULE_ID,
+    SERVICE_RECORD_REMINDER_SKIP_REASONS as REASONS,
+} from "domain/constants/service-record-reminder-message";
+import { OCCURRENCE_ALREADY_ACCEPTED } from "domain/entities/message-occurrence";
+import {
+    addBaby, addCase, addEmployee, addOwner, addSubmittedDay, addToken, caseUuid, hashOf, REMINDER_BRANCH_ID, utc, type Row,
 } from "../fixtures/service-record-reminder-db.fixture";
 import { reminderDispatch } from "../fixtures/service-record-reminder-dispatch.fixture";
 
@@ -22,6 +35,9 @@ const fakeClock = (now: Date) => jest.useFakeTimers({
 });
 
 type World = ReturnType<typeof reminderDispatch>;
+
+// A reminder whose rule is off by send time is cancelled at the safeguard's rule level: no retry, nothing sent.
+const RULE_OFF_OUTCOME = { status: "canceled", cancelReason: "sms_automation_safeguard:rule" };
 
 /** The world's first created job, enqueued as due. */
 async function createdAndQueued(world: World, index = 0): Promise<Row> {
@@ -315,24 +331,257 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
         });
     });
 
-    // BLOCKER (see the report): the SMS occurrence ledger (message-occurrence-ledger.ts, outside this unit's
-    // paths) keys an employee job by client, caregiver, template, event and a slot made of the schedule and
-    // the rule only. A first accepted reminder therefore makes every later reminder of the same caregiver,
-    // client and assignment end as OCCURRENCE_ALREADY_ACCEPTED, although the brief asks for one SMS per
-    // missed day. This test states the wanted behaviour; `it.failing` passes while the blocker stands and
-    // turns red when the ledger gives a reminder its date as part of the slot.
-    it.failing("sends the reminder of a second missed day to the same caregiver (blocked by the occurrence ledger)", async () => {
-        const world = reminderDispatch();
-        world.seedBasicWorld();
-        await createdAndQueued(world);
-        await world.dispatch();
-        expect(world.sent).toHaveBeenCalledTimes(1);
+    describe("one reminder per missed day (the SMS occurrence ledger)", () => {
+        it("sends the reminder of a second missed day to the same caregiver", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            const first = await createdAndQueued(world);
+            await world.dispatch();
+            expect(first["status"]).toBe("sent");
+            expect(world.sent).toHaveBeenCalledTimes(1);
 
-        jest.setSystemTime(new Date("2026-12-12T00:05:00.000Z"));
-        const second = await createdAndQueued(world, 1);
-        await world.dispatch();
+            // Saturday 09:05: yesterday, Friday 12/11, is the next missed service day.
+            jest.setSystemTime(new Date("2026-12-12T00:05:00.000Z"));
+            const second = await createdAndQueued(world, 1);
+            await world.dispatch();
 
-        expect(second["status"]).toBe("sent");
-        expect(world.sent).toHaveBeenCalledTimes(2);
+            expect(second["status"]).toBe("sent");
+            expect(second["cancelReason"]).toBeNull();
+            expect(world.sent).toHaveBeenCalledTimes(2);
+            expect(sentMessage(world, 0)).toContain("12월 10일(목)");
+            expect(sentMessage(world, 1)).toContain("12월 11일(금)");
+        });
+
+        it("does not send the same day's reminder twice: a new job for an already accepted date ends cancelled as already accepted", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            const first = await createdAndQueued(world);
+            await world.dispatch();
+            expect(first["status"]).toBe("sent");
+
+            // The first row is gone (the database's own dedupe key no longer stops a new row), the accepted
+            // occurrence stays in the ledger.
+            world.tables["message_trigger_job"]!.splice(world.tables["message_trigger_job"]!.indexOf(first), 1);
+            const again = world.enqueue(world.created[0]!);
+            await world.dispatch();
+
+            expect(world.sent).toHaveBeenCalledTimes(1);
+            expect(again["status"]).toBe("canceled");
+            expect(again["cancelReason"]).toBe(OCCURRENCE_ALREADY_ACCEPTED);
+        });
+
+        it("a copy of a sent reminder under another dedupe key is refused by the send-time check before it reaches the ledger", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            const first = await createdAndQueued(world);
+            await world.dispatch();
+            expect(first["status"]).toBe("sent");
+
+            const copy = world.enqueue({ ...world.created[0]!, dedupeKey: `${world.created[0]!.dedupeKey}:again` } as never);
+            await world.dispatch();
+
+            expect(world.sent).toHaveBeenCalledTimes(1);
+            expect(copy["status"]).toBe("canceled");
+            expect(copy["cancelReason"]).toBe(`${SKIPPED}${REASONS.INVALID_JOB}`);
+        });
+    });
+
+    describe("a reminder whose rule was switched off after the job was created", () => {
+        const switchOff = (world: World, ruleId: string) => {
+            world.tables["message_trigger_rule_branch_override"]!.push({ branchId: REMINDER_BRANCH_ID, ruleId, isActive: false });
+        };
+
+        it.each([
+            ["reminder A", SERVICE_RECORD_REMINDER_RULE_ID],
+            ["reminder B", SERVICE_RECORD_MISSED_DATES_RULE_ID],
+        ])("%s: the branch's switch-off keeps the job from being sent", async (_name, ruleId) => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            if (ruleId === SERVICE_RECORD_MISSED_DATES_RULE_ID) world.tables["client"]![0]!["endDate"] = utc("2026-12-11");
+            const row = await createdAndQueued(world);
+            expect(row["ruleId"]).toBe(ruleId);
+            switchOff(world, ruleId);
+
+            await world.dispatch();
+
+            expect(world.sent).not.toHaveBeenCalled();
+            expect({ status: row["status"], cancelReason: row["cancelReason"] }).toEqual(RULE_OFF_OUTCOME);
+        });
+
+        it("the secondary caregiver's reminder ends the same way", async () => {
+            const world = reminderDispatch();
+            twins(world, 12);
+            addToken(world.tables, "efl_babytwo0002", { serviceRecordCaseId: caseUuid(2), employeeId: 12, expectedPhoneHash: hashOf("01099998888") });
+            addSubmittedDay(world.tables, caseUuid(1), "2026-12-10");
+            const row = await createdAndQueued(world);
+            expect(row["recipientType"]).toBe("SECONDARY_EMPLOYEE");
+            switchOff(world, SERVICE_RECORD_REMINDER_RULE_ID);
+
+            await world.dispatch();
+
+            expect(world.sent).not.toHaveBeenCalled();
+            expect({ status: row["status"], cancelReason: row["cancelReason"] }).toEqual(RULE_OFF_OUTCOME);
+        });
+
+        it("a global rule switched off ends the same way", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            const row = await createdAndQueued(world);
+            world.tables["message_trigger_rule"]!.find((rule) => rule["id"] === SERVICE_RECORD_REMINDER_RULE_ID)!["isActive"] = false;
+
+            await world.dispatch();
+
+            expect(world.sent).not.toHaveBeenCalled();
+            expect({ status: row["status"], cancelReason: row["cancelReason"] }).toEqual(RULE_OFF_OUTCOME);
+        });
+    });
+
+    describe("resending a reminder that needs setup (the rebuild step)", () => {
+        it("sends the stored reminder as it is: the rebuild step neither rebuilds nor cancels it", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            const row = await createdAndQueued(world);
+            Object.assign(row, { status: "needs_setup", cancelReason: "필수 정보 누락 (test)" });
+            // The fake queue only claims pending rows; the resend claim is the one place it is stood in for.
+            const claim = jest.spyOn(world.f.jobs, "claimNeedsSetupWithRuleFence").mockImplementation(async () => {
+                Object.assign(row, { status: "processing", claimToken: "resend-claim-token", processingDeadlineAt: new Date(Date.now() + 600_000) });
+                return "resend-claim-token";
+            });
+            const rebuild = jest.spyOn(world.dispatcher as never, "rebuildClaimedJobFromRecipe" as never);
+
+            const result = await world.dispatcher.resendNeedsSetupJob(REMINDER_BRANCH_ID, row["id"] as string);
+
+            expect(claim).toHaveBeenCalledTimes(1);
+            expect(rebuild).not.toHaveBeenCalled();
+            expect(result).toMatchObject({ status: "sent" });
+            expect(row["status"]).toBe("sent");
+            expect(world.sent).toHaveBeenCalledTimes(1);
+            expect(sentMessage(world)).toContain(`${URL_BASE}/efl_testtoken0001`);
+        });
+    });
+
+    describe("an assignment covered by an AI-agent task (the existing authority gate, unchanged)", () => {
+        const id = (n: number) => `97000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+        const INCARNATION = id(10);
+        const CLIENT_CREATED_AT = new Date("2026-11-01T00:00:00.000Z");
+
+        /** A coverage record for the assignment's reminder scope, read through the real authority services. */
+        const coveredAuthority = () => {
+            const scope: AgentAutomationScope = {
+                branchId: REMINDER_BRANCH_ID, clientId: 10,
+                clientIdentity: agentBindingHash({ version: 1, resource: "client", id: 10, createdAt: CLIENT_CREATED_AT.toISOString() }),
+                kind: "employee-assignment", ruleId: SERVICE_RECORD_REMINDER_RULE_ID, scheduleId: 55,
+                scheduleIdentity: agentAutomationScheduleIdentity(INCARNATION), recipientType: "primary-employee",
+            };
+            const coverage: AgentAutomationCoverage = {
+                kind: "coverage", version: 1, id: id(100), scope: agentAutomationCoverageScope(scope), sequence: 1, previousId: null,
+                origin: { kind: "task", userId: id(11), actionId: id(6), taskId: id(7), taskRevision: 2, consentEventId: id(12) },
+                mutationDigest: "a".repeat(64), grandfatheredScopes: [], recordedAt: "2026-11-05T12:00:00.000Z", recordDigest: "",
+            };
+            coverage.recordDigest = agentAutomationCoverageRecordDigest(coverage);
+            const records = { readLineageEvidence: jest.fn(async () => ({ batch: { authorities: [], coverages: [coverage] }, creationSubjects: [] })) };
+            const sources = {
+                readClientAutomationSettings: jest.fn(async () => ({ status: "available", rules: [], defaultsPresent: true, dispatchEnabled: true,
+                    senderApproved: true, senderApprovedAt: null, pastTriggerEnabled: false, pastTriggerConfig: { sendIntervalMinutes: 1, ruleOrder: [] } })),
+                readClientAutomationSchedules: jest.fn(async () => []),
+            };
+            const sender = { read: () => ({ availability: "available", identityDigest: "a".repeat(64) }) };
+            return new AgentAutomationJobAuthorityService(new AgentAutomationAuthorityService(records as never), sources as never, sender as never);
+        };
+
+        it("the reminder is refused by the gate and ends cancelled with the gate's reason; nothing is sent", async () => {
+            const world = reminderDispatch({ authority: coveredAuthority() as never });
+            world.seedBasicWorld();
+            world.tables["client"]![0]!["createdAt"] = CLIENT_CREATED_AT;
+            world.tables["employee_schedule"]![0]!["incarnationId"] = INCARNATION;
+            const row = await createdAndQueued(world);
+
+            await world.dispatch();
+
+            expect(world.sent).not.toHaveBeenCalled();
+            expect(row["status"]).toBe("canceled");
+            expect(row["cancelReason"]).toBe(AUTOMATION_CONSENT_CANCEL_REASON);
+        });
+
+        it("the same world without agent coverage sends the reminder (so the refusal above is the coverage, not the setup)", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            world.tables["client"]![0]!["createdAt"] = CLIENT_CREATED_AT;
+            world.tables["employee_schedule"]![0]!["incarnationId"] = INCARNATION;
+            const row = await createdAndQueued(world);
+
+            await world.dispatch();
+
+            expect(row["status"]).toBe("sent");
+        });
+    });
+
+    describe("a reminder prepared and then held by quiet hours", () => {
+        // Quiet hours 09:00-09:30 Korea time: the reminder is prepared at 09:05, held, and released at 09:30 the same day.
+        const RELEASE = new Date("2026-12-11T00:30:00.000Z");
+
+        async function heldReminder() {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            world.f.configuration.quietHours = { ...world.f.configuration.quietHours, enabled: true, start: "09:00", end: "09:30" };
+            world.f.configure(world.f.configuration);
+            const enrich = jest.spyOn(world.enricher, "enrich");
+            const validate = jest.spyOn(world.enricher, "validateStagedSnapshot");
+            const row = await createdAndQueued(world);
+            await world.dispatch();
+            return { world, row, enrich, validate };
+        }
+        const stagedSnapshot = (row: Row) => (row["payload"] as { templateVariables: Record<string, string> }).templateVariables[SMS_DELIVERY_SNAPSHOT_VARIABLE];
+
+        it("is prepared with enrich, kept with its snapshot and not sent while held", async () => {
+            const { world, row, enrich, validate } = await heldReminder();
+
+            expect(world.sent).not.toHaveBeenCalled();
+            expect(row).toMatchObject({ status: "pending", cancelReason: null, nextAttemptAt: RELEASE });
+            expect(stagedSnapshot(row)).toEqual(expect.any(String));
+            expect(enrich).toHaveBeenCalledTimes(1);
+            expect(validate).not.toHaveBeenCalled();
+        });
+
+        it("after release, a staged reminder is checked with validateStagedSnapshot and not enriched again, then sent with its first text", async () => {
+            const { world, row, enrich, validate } = await heldReminder();
+            const firstSnapshot = stagedSnapshot(row);
+
+            jest.setSystemTime(RELEASE);
+            await world.dispatch();
+
+            expect(enrich).toHaveBeenCalledTimes(1);
+            expect(validate).toHaveBeenCalledTimes(1);
+            expect(row["status"]).toBe("sent");
+            expect(world.sent).toHaveBeenCalledTimes(1);
+            expect(sentMessage(world)).toContain("12월 10일(목) 제공기록지가 아직 제출되지 않았습니다.");
+            expect(sentMessage(world)).toContain(`${URL_BASE}/efl_testtoken0001`);
+            expect(stagedSnapshot(row)).toBe(firstSnapshot);
+        });
+
+        it("the day was submitted while it was held: validateStagedSnapshot cancels it with the skip reason, nothing is sent", async () => {
+            const { world, row, validate } = await heldReminder();
+            addSubmittedDay(world.tables, caseUuid(1), "2026-12-10");
+
+            jest.setSystemTime(RELEASE);
+            await world.dispatch();
+
+            expect(validate).toHaveBeenCalledTimes(1);
+            expect(world.sent).not.toHaveBeenCalled();
+            expect(row["status"]).toBe("canceled");
+            expect(row["cancelReason"]).toBe(`${SKIPPED}${REASONS.DAY_SUBMITTED}`);
+        });
+
+        it("the link was revoked while it was held: validateStagedSnapshot cancels it with the missing-link reason", async () => {
+            const { world, row } = await heldReminder();
+            world.tables["service_record_token"]![0]!["revokedAt"] = new Date("2026-12-11T00:10:00.000Z");
+
+            jest.setSystemTime(RELEASE);
+            await world.dispatch();
+
+            expect(world.sent).not.toHaveBeenCalled();
+            expect(row["status"]).toBe("canceled");
+            expect(row["cancelReason"]).toBe(`${SKIPPED}${REASONS.NO_LINK}`);
+        });
     });
 });
