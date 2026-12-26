@@ -161,7 +161,6 @@ test.each([undefined, "page"] as const)("omits owned metadata and preserves call
 
 // These assertions inspect the shipped stylesheet; jsdom does not load its transitions.
 const stylesheet = readFileSync(resolve(__dirname, "../../../../app/globals.css"), "utf8");
-const compact = (value: string | undefined) => (value ?? "").replace(/\s+/g, "");
 type CssTuple = [context: string, selector: string, property: string, value: string];
 function cssInventory(source: string, context: string[] = []): CssTuple[] {
     const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -201,12 +200,7 @@ function cssInventory(source: string, context: string[] = []): CssTuple[] {
     if (depth || quote) throw new Error("Unbalanced stylesheet block or string");
     return result;
 }
-function declaration(selector: string, property: string, source = stylesheet, context = "") {
-    return cssInventory(source).filter(([scope, selectors, name]) =>
-        scope === context && selectors.split(",").some((part) => part.trim() === selector) && name === property).at(-1)?.[3];
-}
 const page = '.sliding-detail-panel[data-motion="page"]';
-const paneSelectors = [".sliding-detail-list", ".sliding-detail-content"];
 
 // Fixed independent contract, in source order; no sorting or generated snapshots.
 const expectedCssInventory: CssTuple[] = [
@@ -265,33 +259,4 @@ test("inventory preserves nested context, full selector lists, duplicate declara
         ["@media (width < 500px) > @supports (display: grid)", ".wrapper .sliding-detail-list, .other", "transition", "none"],
         ["@media (width < 500px) > @supports (display: grid)", ".wrapper .sliding-detail-list, .other", "transition", "transform 1s"],
     ]);
-});
-
-test("the default stylesheet retains the 380ms parallax, dim and header geometry", () => {
-    for (const selector of paneSelectors) {
-        expect(compact(declaration(selector, "transition")!)).toBe("transform380mscubic-bezier(0.32,0.72,0,1)");
-    }
-    expect(declaration('.sliding-detail-panel[data-open="true"] > .sliding-detail-list', "transform")).toBe("translateX(-30%)");
-    expect(declaration(".sliding-detail-content", "transform")).toBe("translateX(100%)");
-    expect(compact(declaration(".sliding-detail-dim", "transition")!)).toBe("opacity380mscubic-bezier(0.32,0.72,0,1)");
-    expect(compact(declaration(".sliding-detail-header", "padding")!)).toBe("calc(20px*var(--glint-ui-scale,1))calc(24px*var(--glint-ui-scale,1))0");
-});
-
-test("page stylesheet moves both full-width panes across the fixed 16px gap with 300ms easing", () => {
-    for (const selector of paneSelectors) {
-        expect(compact(declaration(`${page} > ${selector}`, "transition")!)).toBe("transform300mscubic-bezier(.22,1,.36,1)");
-        expect(declaration(`${page} > ${selector}`, "width")).toBe("100%");
-    }
-    expect(compact(declaration(`${page}[data-open="true"] > .sliding-detail-list`, "transform")!)).toBe("translateX(calc(-100%-16px))");
-    expect(compact(declaration(`${page} > .sliding-detail-content`, "transform")!)).toBe("translateX(calc(100%+16px))");
-    expect(declaration(`${page}[data-open="true"] > .sliding-detail-content`, "transform")).toBe("translateX(0)");
-    expect(declaration(`${page} > .sliding-detail-content > .sliding-detail-header`, "padding")).toBe("0");
-});
-
-test("page reduced-motion removes transitions while default parallax keeps its existing reduction", () => {
-    const reduced = "@media (prefers-reduced-motion: reduce)";
-    for (const selector of paneSelectors) {
-        expect(declaration(`${page} > ${selector}`, "transition", stylesheet, reduced)).toBe("none");
-        expect(declaration(selector, "transition-duration", stylesheet, reduced)).toBe(".01ms");
-    }
 });

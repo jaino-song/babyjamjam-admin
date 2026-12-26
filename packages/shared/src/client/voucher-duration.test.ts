@@ -15,11 +15,23 @@ describe("inferVoucherDurationFromAmounts", () => {
   });
 
   it("ignores missing clues and accepts zero as a supplied amount", () => {
-    expect(inferVoucherDurationFromAmounts([
+    expect(inferVoucherDurationFromAmounts(priceInfos, {
+      fullPrice: "1,464,000",
+      actualPrice: "462,000",
+    })).toBe("10");
+
+    const zeroPriceInfos = [
       { duration: 5, fullPrice: 0, grant: 100, actualPrice: 0 },
       { duration: 10, fullPrice: 1_000, grant: 800, actualPrice: 200 },
-    ], { fullPrice: 0, actualPrice: 0 })).toBe("5");
+      { duration: 15, fullPrice: 2_000, grant: 2_000, actualPrice: 0 },
+    ];
+    expect(inferVoucherDurationFromAmounts(zeroPriceInfos, { fullPrice: 0, actualPrice: 0 })).toBe("5");
+    expect(inferVoucherDurationFromAmounts(zeroPriceInfos, { fullPrice: "0원", actualPrice: 0 })).toBe("5");
+  });
+
+  it("returns null when all clues are missing", () => {
     expect(inferVoucherDurationFromAmounts(priceInfos, { grant: null })).toBeNull();
+    expect(inferVoucherDurationFromAmounts([priceInfos[0]], { fullPrice: null, grant: "" })).toBeNull();
   });
 
   it("returns a shared duration for duplicate rows", () => {
@@ -45,9 +57,11 @@ describe("inferVoucherDurationFromAmounts", () => {
 
   it.each([
     "-1464000",
+    "-1,464,000",
     "1,46,4000",
     "1,464,000abc",
     "1464 000",
+    "1 464 000",
   ])("rejects malformed currency input: %s", (fullPrice) => {
     expect(inferVoucherDurationFromAmounts(priceInfos, { fullPrice })).toBeNull();
   });

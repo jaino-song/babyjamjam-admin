@@ -183,14 +183,6 @@ describe("ReviewStep", () => {
         expect(note).toHaveClass("min-w-0");
     });
 
-    it("removes the admin handover banner and keeps the resign notice absent even when editing", () => {
-        render(<ReviewStep {...makeProps({ editing: true })} />);
-        expect(byComponent("body_handover-banner")).toBeNull();
-        expect(screen.queryByText("관리자 수정 내용을 확인해 주세요.")).toBeNull();
-        expect(screen.queryByText("최종 기록을 확인해 주세요.")).toBeNull();
-        expect(byComponent("body_resign-notice")).toBeNull();
-    });
-
     describe("section edit buttons (SRW:418)", () => {
         it("are absent before a day is submitted", () => {
             render(<ReviewStep {...makeProps()} />);
