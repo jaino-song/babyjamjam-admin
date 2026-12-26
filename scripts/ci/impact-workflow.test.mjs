@@ -14,6 +14,54 @@ function parse(text) {
 }
 const read = name => readFileSync(resolve(root,'.github/workflows',name),'utf8');
 const old = name => execFileSync('git',['show',`${base}:.github/workflows/${name}`],{cwd:root,encoding:'utf8'});
+const backendNodeJobs = {
+  'backend-ci.yml': ['checks', 'unit', 'real-database', 'auth-e2e'],
+  'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'call-inbox'],
+  'playwright.yml': ['test'],
+  'mobile-ci.yml': ['e2e'],
+  'agent-evals.yml': ['release-a', 'jev-fixture', 'jev-live'],
+  'ai-capability-impact.yml': ['report'],
+  'database-patches.yml': ['apply-dev', 'apply-preview', 'apply-production'],
+};
+const isSetupNode = step => step.uses?.startsWith('actions/setup-node@');
+function assertNode24Setup(steps, label) {
+  const setup = steps.filter(isSetupNode);
+  assert.equal(setup.length, 1, `${label}: exactly one setup-node action`);
+  assert.equal(setup[0].with?.['node-version'], '24', `${label}: setup-node must explicitly pin Node 24`);
+}
+// Check the current pin before projecting only that input back to the historical version.
+function stepsWithHistoricalNodePin(steps, label) {
+  assertNode24Setup(steps, label);
+  return steps.map(step => isSetupNode(step) ? {
+    ...step,
+    with: {...step.with, 'node-version': '20'},
+  } : step);
+}
+test('backend development runtime targets Node 24', () => {
+  assert.equal(readFileSync(resolve(root, '.nvmrc'), 'utf8').trim(), '24');
+  const backend = JSON.parse(readFileSync(resolve(root, 'backend/package.json'), 'utf8'));
+  assert.equal(backend.engines?.node, '>=24');
+});
+test('both Lightsail stages use Node 24 Bookworm Slim', () => {
+  const dockerfile = readFileSync(resolve(root, 'backend/Dockerfile.lightsail'), 'utf8');
+  assert.deepEqual(dockerfile.match(/^FROM .+$/gm), [
+    'FROM node:24-bookworm-slim AS build',
+    'FROM node:24-bookworm-slim AS runtime',
+  ]);
+});
+for (const [file, jobIds] of Object.entries(backendNodeJobs)) {
+  test(`${file}: backend jobs pin Node 24 and reject a return to Node 20`, () => {
+    const {jobs} = parse(read(file));
+    for (const id of jobIds) {
+      const label = `${file} / ${id}`;
+      const steps = jobs[id].steps;
+      assertNode24Setup(steps, label);
+      const regressed = structuredClone(steps);
+      regressed.find(isSetupNode).with['node-version'] = '20';
+      assert.throws(() => stepsWithHistoricalNodePin(regressed, label), /setup-node must explicitly pin Node 24/);
+    }
+  });
+}
 function withStateIntegrityRealDatabaseStep(steps) {
   const name = 'Real-database specs (holiday calendar and review)';
   assert.equal(steps.filter(step => step.name === name).length, 1);
@@ -291,7 +339,7 @@ function backendStepsAtBase(jobs, previousSteps) {
   const shardCommand = `pnpm --filter ./backend test --runInBand${shardOption} test/prisma/ test/integrity/`;
   assert.equal(databaseStep.run.split(shardCommand).length, 2, 'exactly one sharded real-database Jest command');
   steps.push({...databaseStep, run: databaseStep.run.replace(shardCommand, shardCommand.replace(shardOption, '')), env: databaseEnv});
-  return steps;
+  return stepsWithHistoricalNodePin(steps, 'backend checks');
 }
 const reusable = parse(read('ci-impact.yml'));
 const loader = reusable.jobs.classify.steps.find(s=>s.id==='impact').run;
@@ -570,7 +618,8 @@ test('backend auth matrix/steps and every operational/deploy block remain byte-i
   }
   assert.deepEqual(needs(b['auth-e2e']),['impact']);
   assert.equal(b['auth-e2e']['timeout-minutes'],15);
-  assert.deepEqual({...b['auth-e2e'],needs:a['auth-e2e'].needs,if:undefined,'timeout-minutes':a['auth-e2e']['timeout-minutes']},{...a['auth-e2e'],if:undefined});
+  const authSteps = stepsWithHistoricalNodePin(b['auth-e2e'].steps, 'backend auth e2e');
+  assert.deepEqual({...b['auth-e2e'],steps:authSteps,needs:a['auth-e2e'].needs,if:undefined,'timeout-minutes':a['auth-e2e']['timeout-minutes']},{...a['auth-e2e'],if:undefined});
   assert.deepEqual(b['auth-e2e'].strategy.matrix.tenant_isolation_mode,['observe','enforce']);
   for(const id of ['build-lightsail-image','wait-database-patches','resolve-backend-deploy-target']) assert.deepEqual(b[id].needs,a[id].needs);
   assert.equal(needs(b.verify).includes('auth-e2e'),false);
@@ -632,7 +681,7 @@ test('mobile advisory waits only for impact and keeps every step/service and the
   assert.deepEqual({...bRest,needs:a.needs,if:a.if,'runs-on':a['runs-on']},aRest);
   const steps=stepsWithoutBackendBuild(b,'mobile e2e');
   const project=steps=>mobileE2EStepsAtBase(steps,aSteps);
-  assert.deepEqual(project(steps),aSteps,'every other step is unchanged');
+  assert.deepEqual(stepsWithHistoricalNodePin(project(steps), 'mobile e2e'),aSteps,'every other step is unchanged');
   const copilot=steps.findIndex(step=>step.name==='Run mobile operational copilot against the real backend');
   const upload=steps.findIndex(step=>step.name==='Upload operational copilot Playwright report');
   for(const mutate of [
@@ -721,7 +770,7 @@ test('Playwright conditions the full service job, preserves the full lane and ev
   assert.deepEqual({...heavyRest, 'runs-on': before.jobs.test['runs-on']}, beforeRest, 'services, fixtures, artifacts and timeout remain unchanged');
   const steps = stepsWithoutBackendBuild(heavy, 'frontend auth lifecycle');
   const project = steps => frontendPlaywrightStepsAtBase(steps, beforeSteps);
-  assert.deepEqual(project(steps), beforeSteps, 'every other step and command remains unchanged');
+  assert.deepEqual(stepsWithHistoricalNodePin(project(steps), 'frontend auth lifecycle'), beforeSteps, 'every other step and command remains unchanged');
   const run = steps.findIndex(step => step.name === 'Run Playwright');
   const upload = steps.findIndex(step => step.with?.name === 'frontend-playwright-report-release-a-legacy');
   const wrongCommand = structuredClone(steps);
