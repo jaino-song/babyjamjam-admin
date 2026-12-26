@@ -641,8 +641,8 @@ export default function ContractCreationPage() {
       // Keep the submitted amounts visible while the progress modal is open.
       const awaitingConfirmation = clientDiffResolverRef.current !== null || confirmationResolverRef.current !== null;
       // Leaving before the first write is leaving without submitting, so typed amounts stay.
-      const clearSubmittedPrices = submissionFinishedRef.current
-        || (submissionInFlightRef.current && submissionWriteStartedRef.current && !awaitingConfirmation);
+      const clearSubmittedPrices = submissionWriteStartedRef.current
+        && (submissionFinishedRef.current || (submissionInFlightRef.current && !awaitingConfirmation));
       if (clearSubmittedPrices || autoFilledFields.has("fullPrice")) setFullPrice("");
       if (clearSubmittedPrices || autoFilledFields.has("grant")) setGrant("");
       if (clearSubmittedPrices || autoFilledFields.has("actualPrice")) setActualPrice("");

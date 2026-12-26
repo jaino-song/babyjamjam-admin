@@ -2744,6 +2744,56 @@ describe("mobile contract form - leaving before the first write keeps the draft"
     expect(useFormStore.getState()).toMatchObject({ ...typedAmounts, pricesManuallyEdited: true });
   });
 
+  it("keeps the amounts after leaving a submission that was locked before anything was written", async () => {
+    mockedOpenStream.mockImplementationOnce(() => Promise.reject(new Error("stream unavailable")));
+    const view = await openDraft("an unchanged client", typedAmounts);
+    submit();
+    fireEvent.click(await screen.findByRole("button", { name: CONTRACT_ONLY }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "계약서 생성" })).toBeDisabled());
+    expect(screen.getByRole("button", { name: "계약 목록에서 상태 확인" })).toBeVisible();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+
+    view.unmount();
+    expect(useFormStore.getState()).toMatchObject({ ...typedAmounts, pricesManuallyEdited: true });
+
+    await renderPage();
+    fireEvent.change(areaSelect(), { target: { value: "Namdonggu" } });
+    next();
+    next();
+    next();
+    submit();
+    fireEvent.click(await screen.findByRole("button", { name: CONTRACT_ONLY }));
+    await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(1));
+    expect(mockDispatchHeadless.mock.calls[0][0]).toMatchObject(typedAmounts);
+  });
+
+  it("keeps the amounts after leaving a retry that has not written yet, although the first try did", async () => {
+    const refreshForSave = jest.fn<Promise<RefreshResult>, []>(async () => unchanged);
+    mockedCalendarHook.mockReturnValue(calendarResult(refreshForSave));
+    mockDispatchHeadless.mockResolvedValueOnce({ ok: false, reason: "template_workflow_config_invalid" });
+    const view = await openDraft("a new client", typedAmounts);
+    submit();
+    await waitFor(() => expect(screen.getByRole("button", { name: "계약서 생성" })).toBeEnabled());
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+    expect(mockDispatchHeadless).toHaveBeenCalledTimes(1);
+
+    let finishCheck!: (result: RefreshResult) => void;
+    refreshForSave.mockImplementationOnce(() => new Promise<RefreshResult>((resolve) => {
+      finishCheck = resolve;
+    }));
+    submit();
+    expect(refreshForSave).toHaveBeenCalledTimes(2);
+
+    view.unmount();
+    expect(useFormStore.getState()).toMatchObject({ ...typedAmounts, pricesManuallyEdited: true });
+
+    await act(async () => finishCheck(unchanged));
+    expect(mockDispatchHeadless).toHaveBeenCalledTimes(1);
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(useFormStore.getState()).toMatchObject({ ...typedAmounts, pricesManuallyEdited: true });
+  });
+
   it.each(["a new client", "a phone-matched client"] as const)(
     "still clears the amounts and sends after leaving while %s is being written",
     async (target) => {
