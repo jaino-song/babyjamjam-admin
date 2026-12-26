@@ -66,6 +66,7 @@ import {
   buildContractSubmissionAlert,
   buildHeadlessProviderFailureAlert,
   canUseContractIframeFallback,
+  CONTRACT_OUTCOME_COPY,
   focusContractValidationErrors,
   isHeadlessSuccessResponse,
   isRecord,
@@ -770,13 +771,21 @@ export default function ContractCreationPage() {
     toast({ variant: "destructive", description: message });
   };
 
+  // The toaster outlives this page: staff who have left still learn that the submission failed.
+  const toastAfterLeaving = (title: string) => {
+    toast({ variant: "destructive", title });
+  };
+
   const showSubmissionFailure = (
     error: unknown,
     fallbackOutcome: ProblemOutcome = "UNKNOWN",
     hint?: string,
   ): ContractSubmissionAlert => {
     const alert: PageSubmissionAlert = { ...buildContractSubmissionAlert(error, fallbackOutcome), hint };
-    if (!isMountedRef.current) return alert;
+    if (!isMountedRef.current) {
+      toastAfterLeaving(alert.title);
+      return alert;
+    }
     // The progress window covers the whole page and has no close button, so the alert needs it gone.
     setIsProgressModalOpen(false);
     setSubmissionAlert(alert);
@@ -1357,7 +1366,10 @@ export default function ContractCreationPage() {
     let keepSubmittingUntilIframeCloses = false;
     try {
       const fresh = await refreshForSave();
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current) {
+        toastAfterLeaving(CONTRACT_OUTCOME_COPY.NOT_APPLIED.title);
+        return;
+      }
       setCalendarSaveFailed(!fresh.ok);
       if (!fresh.ok) return;
       const kept = keptEndDateInputsRef.current;
@@ -1491,6 +1503,11 @@ export default function ContractCreationPage() {
             showSubmissionFailure(error, "NOT_APPLIED");
             return;
           }
+          // A page that is gone cannot ask, so the submission ends here.
+          if (!isMountedRef.current) {
+            toastAfterLeaving(CONTRACT_OUTCOME_COPY.NOT_APPLIED.title);
+            return;
+          }
           const shouldReuse = await requestConfirmation("이미 같은 전화번호의 고객이 있습니다. 기존 고객으로 계약을 진행할까요?");
           if (!shouldReuse) return;
           try {
@@ -1606,7 +1623,10 @@ export default function ContractCreationPage() {
           `/api/eformsign-docs/dispatch-headless/progress?progressId=${encodeURIComponent(progressId)}`,
         );
         // Nothing written yet and the page is gone: stop here. The finally block closes the stream.
-        if (!isMountedRef.current && !submissionWriteStartedRef.current) return;
+        if (!isMountedRef.current && !submissionWriteStartedRef.current) {
+          toastAfterLeaving(CONTRACT_OUTCOME_COPY.NOT_APPLIED.title);
+          return;
+        }
         progressSourceRef.current = progressSource;
         progressSource.addEventListener("progress", (event) => {
           let data: HeadlessProgressEvent;
@@ -1673,6 +1693,7 @@ export default function ContractCreationPage() {
             CONTRACT_CREATION_PROGRESS_STEPS,
           ));
           setSubmissionAlert(knownHeadlessFailure);
+          if (!isMountedRef.current) toastAfterLeaving(knownHeadlessFailure.title);
           setIsProgressModalOpen(false);
           retryWithPersistedClientRef.current = !registeredForAnotherDraft;
           return;

@@ -16,7 +16,11 @@ import {
   KR_BUILTIN_CALENDAR,
 } from "@/lib/date/business-days";
 import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
-import { buildContractSubmissionAlert, CONTRACT_OUTCOME_COPY } from "./page.helpers";
+import {
+  buildContractSubmissionAlert,
+  buildHeadlessProviderFailureAlert,
+  CONTRACT_OUTCOME_COPY,
+} from "./page.helpers";
 let useFormStore: typeof import("@/stores/form-store").useFormStore;
 const JANUARY_2027 = new Date("2027-01-12T12:00:00.000Z");
 
@@ -1294,6 +1298,7 @@ describe("mobile contract form - prices belong to the current contract and clien
     expect(mockDispatchHeadless).not.toHaveBeenCalled();
 
     view.unmount();
+    expect(mockToast).not.toHaveBeenCalled();
     await renderPage();
 
     expect(useFormStore.getState()).toMatchObject({ ...handEditedAmounts, pricesManuallyEdited: true });
@@ -1325,6 +1330,7 @@ describe("mobile contract form - prices belong to the current contract and clien
     expect(mockDispatchHeadless).not.toHaveBeenCalled();
 
     view.unmount();
+    expect(mockToast).not.toHaveBeenCalled();
     await renderPage();
 
     expect(useFormStore.getState()).toMatchObject({ ...handEditedAmounts, pricesManuallyEdited: true });
@@ -3091,6 +3097,8 @@ describe("mobile contract form - leaving before the first write keeps the draft"
   // The stored client's own amounts, typed by hand: nothing differs, so the client update is skipped.
   const retypedAmounts = { fullPrice: "100000", grant: "50000", actualPrice: "50000" };
   const noAmounts = { fullPrice: "", grant: "", actualPrice: "" };
+  // Title only: the whole call, so a description or a second toast would fail.
+  const NOT_CREATED = { variant: "destructive", title: "계약서를 생성하지 못했어요" };
 
   const priceInputs = () => [
     input("price-card_full-price-input"), input("price-card_grant-input"), input("price-card_actual-price-input"),
@@ -3168,6 +3176,7 @@ describe("mobile contract form - leaving before the first write keeps the draft"
       await check.resolve(unchanged);
       expectNothingWrittenOrSent();
       expect(useFormStore.getState()).toMatchObject({ ...amounts, pricesManuallyEdited: true });
+      expect(mockToast.mock.calls).toEqual([[NOT_CREATED]]);
     },
   );
 
@@ -3184,6 +3193,10 @@ describe("mobile contract form - leaving before the first write keeps the draft"
       else await check.resolve(ending === "check failed" ? { ok: false } : { ...unchanged, changed: true });
       expectNothingWrittenOrSent();
       expect(useFormStore.getState()).toMatchObject({ ...typedAmounts, pricesManuallyEdited: true });
+      // A rejected check is a failure the page would have shown in its alert, so its title is used.
+      expect(mockToast.mock.calls).toEqual([[ending === "check rejected"
+        ? { variant: "destructive", title: buildContractSubmissionAlert(new Error("calendar unavailable")).title }
+        : NOT_CREATED]]);
     },
   );
 
@@ -3223,6 +3236,7 @@ describe("mobile contract form - leaving before the first write keeps the draft"
       expect(useFormStore.getState()).toMatchObject({ ...noAmounts, pricesManuallyEdited: false });
       await check.resolve(unchanged);
       expectNothingWrittenOrSent();
+      expect(mockToast.mock.calls).toEqual(leave === "during the calendar check" ? [[NOT_CREATED]] : []);
 
       await renderPage();
       expect(useFormStore.getState()).toMatchObject({ ...retypedAmounts, pricesManuallyEdited: false });
@@ -3244,6 +3258,7 @@ describe("mobile contract form - leaving before the first write keeps the draft"
 
     await act(async () => openStream({ addEventListener: jest.fn(), close } as unknown as EventSource));
     expect(close).toHaveBeenCalled();
+    expect(mockToast.mock.calls).toEqual([[NOT_CREATED]]);
     expect(mockDispatchHeadless).not.toHaveBeenCalled();
     expect(mockCreateClient).not.toHaveBeenCalled();
     expect(mockUpdateClient).not.toHaveBeenCalled();
@@ -3265,6 +3280,7 @@ describe("mobile contract form - leaving before the first write keeps the draft"
     await check.resolve(unchanged);
     expectNothingWrittenOrSent();
     expect(useFormStore.getState()).toMatchObject(draft);
+    expect(mockToast.mock.calls).toEqual([[NOT_CREATED]]);
   });
 
   it("writes nothing when the client difference question is answered after the page is gone", async () => {
@@ -3279,6 +3295,7 @@ describe("mobile contract form - leaving before the first write keeps the draft"
     await act(async () => onClick({ preventDefault: jest.fn(), defaultPrevented: false }));
 
     expectNothingWrittenOrSent();
+    expect(mockToast).not.toHaveBeenCalled();
     expect(useFormStore.getState()).toMatchObject({ ...typedAmounts, pricesManuallyEdited: true });
   });
 
@@ -3329,6 +3346,7 @@ describe("mobile contract form - leaving before the first write keeps the draft"
     await act(async () => finishCheck(unchanged));
     expect(mockDispatchHeadless).toHaveBeenCalledTimes(1);
     expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(mockToast.mock.calls).toEqual([[NOT_CREATED]]);
     expect(useFormStore.getState()).toMatchObject({ ...typedAmounts, pricesManuallyEdited: true });
   });
 
@@ -3350,8 +3368,102 @@ describe("mobile contract form - leaving before the first write keeps the draft"
       await act(async () => finishWrite({ id: 8 }));
       expect(mockDispatchHeadless).toHaveBeenCalledTimes(1);
       expect(mockDispatchHeadless.mock.calls[0][0]).toMatchObject(typedAmounts);
+      expect(mockToast).not.toHaveBeenCalled();
     },
   );
+
+  const duplicatePhone = () => ({
+    isAxiosError: true,
+    response: { status: 409, data: { code: "CLIENT_PHONE_ALREADY_REGISTERED" } },
+  });
+
+  it("says so when staff leave before the duplicate-phone question could be asked", async () => {
+    let refuse!: (error: unknown) => void;
+    mockCreateClient.mockReturnValueOnce(new Promise((_resolve, reject) => {
+      refuse = reject;
+    }));
+    const view = await openDraft("a new client", typedAmounts);
+    submit();
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(1));
+
+    view.unmount();
+    await act(async () => refuse(duplicatePhone()));
+
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+    expect(mockToast.mock.calls).toEqual([[NOT_CREATED]]);
+  });
+
+  const nothingApplied = () => ({
+    isAxiosError: true,
+    response: {
+      status: 400,
+      data: createProblemDetails({
+        code: "VALIDATION_FAILED", outcome: "NOT_APPLIED", requestId: "req-not-applied", status: 400,
+      }),
+    },
+  });
+  type Gate = { settle: () => Promise<void>; reached: () => Promise<void> };
+  function failLater(mock: jest.Mock, outcome: { resolve: unknown } | { reject: unknown }): Gate {
+    let settle!: () => void;
+    mock.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => ("resolve" in outcome ? resolve(outcome.resolve) : reject(outcome.reject));
+    }));
+    return {
+      settle: () => act(async () => settle()),
+      reached: () => waitFor(() => expect(mock).toHaveBeenCalledTimes(1)),
+    };
+  }
+  const lateFailures: [string, () => Gate, () => string][] = [
+    [
+      "the send answers with a failure",
+      () => failLater(mockDispatchHeadless, { resolve: { ok: false, reason: "provider_timeout" } }),
+      () => CONTRACT_OUTCOME_COPY.UNKNOWN.title,
+    ],
+    [
+      "the send throws",
+      () => failLater(mockDispatchHeadless, { reject: new Error("socket hang up") }),
+      () => CONTRACT_OUTCOME_COPY.UNKNOWN.title,
+    ],
+    [
+      "the send reports a template failure",
+      () => failLater(mockDispatchHeadless, {
+        resolve: { ok: false, reason: "template_workflow_config_invalid" },
+      }),
+      () => buildHeadlessProviderFailureAlert("template_workflow_config_invalid")?.title ?? "",
+    ],
+    [
+      "the registration is refused",
+      () => failLater(mockCreateClient, { reject: nothingApplied() }),
+      () => buildContractSubmissionAlert(nothingApplied()).title,
+    ],
+  ];
+
+  it.each(lateFailures)("shows one toast when %s after staff left", async (_case, arrange, title) => {
+    const gate = arrange();
+    const view = await openDraft("a new client", typedAmounts);
+    submit();
+    await gate.reached();
+
+    view.unmount();
+    expect(mockToast).not.toHaveBeenCalled();
+    await gate.settle();
+
+    expect(title()).not.toBe("");
+    expect(mockToast.mock.calls).toEqual([[{ variant: "destructive", title: title() }]]);
+  });
+
+  it.each(lateFailures)("shows the alert and no toast when %s while staff stay", async (_case, arrange, title) => {
+    const gate = arrange();
+    await openDraft("a new client", typedAmounts);
+    submit();
+    await gate.reached();
+
+    await gate.settle();
+
+    expect(field("mobile_contracts-new_screen_root_submission-alert")).toHaveTextContent(title());
+    expect(mockToast).not.toHaveBeenCalled();
+  });
 
   describe("a draft that now describes someone else, and the feedback of a failed draft", () => {
     const KNOWN_FAILURE = { ok: false, reason: "template_workflow_config_invalid" };
