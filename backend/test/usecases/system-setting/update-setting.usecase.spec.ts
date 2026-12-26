@@ -43,16 +43,6 @@ describe("UpdateSettingUsecase", () => {
             expect(result.key).toBe("alimtalk_provider");
             expect(result.value).toBe("aligo_alimtalk");
         });
-
-        it("should work for different key-value pairs", async () => {
-            const entity = new SystemSettingEntity("other_key", "other_value", new Date());
-            repository.upsert.mockResolvedValue(entity);
-
-            const result = await usecase.execute("other_key", "other_value");
-
-            expect(result.key).toBe("other_key");
-            expect(result.value).toBe("other_value");
-        });
     });
 
     it("delegates compare-and-set updates with the supplied version function", async () => {

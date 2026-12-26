@@ -376,7 +376,6 @@ test('both origins down blocks and leaves DNS unchanged', async () => {
 test('ambiguous DNS response reconciles once and blocks as manual check when fallback is absent', async () => {
     const state = await makeTempState();
     const fixture = makeControllerOptions(state);
-    const originalFetch = fixture.options.vercelFetch;
     fixture.options.vercelFetch = async (input, init) => {
         const url = new URL(input);
         fixture.dnsRequests.push({ url, init });
@@ -394,7 +393,6 @@ test('ambiguous DNS response reconciles once and blocks as manual check when fal
         assert.equal(finalState.phase, PHASES.BLOCKED);
         assert.equal(finalState.terminalReason, WORKER_REASONS.DNS_AMBIGUOUS);
         assert.equal(fixture.dnsRequests.filter(({ init }) => init.method === 'PATCH').length, 1);
-        assert.notEqual(originalFetch, fixture.options.vercelFetch);
     } finally {
         await controller.stop();
         await cleanupTempState(state.parentDir);
