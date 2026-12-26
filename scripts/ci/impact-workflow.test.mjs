@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { classifyPaths, complete } from './impact.mjs';
@@ -283,7 +284,13 @@ function backendStepsAtBase(jobs, previousSteps) {
     assert.deepEqual(job.steps.slice(0, -1), setup, 'dedicated jobs use the same dependency setup');
   }
   assert.deepEqual(database.services, jobs.checks.services, 'both jobs keep a dedicated ephemeral PostgreSQL service');
-  steps.push(database.steps.at(-1));
+  const databaseStep = database.steps.at(-1);
+  const { SHARD, ...databaseEnv } = databaseStep.env;
+  assert.equal(SHARD, '${{ matrix.shard }}');
+  const shardOption = ' --shard="$SHARD/3"';
+  const shardCommand = `pnpm --filter ./backend test --runInBand${shardOption} test/prisma/ test/integrity/`;
+  assert.equal(databaseStep.run.split(shardCommand).length, 2, 'exactly one sharded real-database Jest command');
+  steps.push({...databaseStep, run: databaseStep.run.replace(shardCommand, shardCommand.replace(shardOption, '')), env: databaseEnv});
   return steps;
 }
 const reusable = parse(read('ci-impact.yml'));
@@ -353,8 +360,14 @@ test('backend full events select every suite and PR-only skips require a valid s
   for (const id of ['unit', 'real-database']) assert.equal(jobs[id]['timeout-minutes'], 15);
   assert.deepEqual(jobs.unit.strategy, {
     'fail-fast': false,
-    matrix: {shard: "${{ fromJSON(needs.test-scope.outputs.mode == 'related' && '[0]' || '[1,2,3]') }}"},
+    matrix: {shard: "${{ fromJSON(needs.test-scope.outputs.mode == 'related' && '[0]' || '[1,2,3,4,5]') }}"},
   });
+  assert.equal(jobs.unit.name, "backend unit tests · ${{ matrix.shard == 0 && 'related' || format('shard {0}/5', matrix.shard) }}");
+  assert.deepEqual(jobs['real-database'].strategy, {
+    'fail-fast': false,
+    matrix: {shard: [1, 2, 3]},
+  });
+  assert.equal(jobs['real-database'].name, 'backend real-database specs · shard ${{ matrix.shard }}/3');
   assert.equal(jobs['real-database'].if, "needs.test-scope.outputs.real-database == 'true'");
   assert.equal(jobs.verify['continue-on-error'], undefined);
 
@@ -384,13 +397,54 @@ test('backend full events select every suite and PR-only skips require a valid s
   for (const env of [
     {...full, CHECKS_RESULT:'skipped'}, {...full, SCOPE_RESULT:'skipped'},
     {...full, UNIT_RESULT:'failure'}, {...full, UNIT_RESULT:'cancelled'}, {...full, UNIT_RESULT:'skipped'},
-    {...full, DATABASE_RESULT:'skipped'}, {...full, SCOPE_DATABASE:'false', DATABASE_RESULT:'skipped'},
+    {...full, DATABASE_RESULT:'failure'}, {...full, DATABASE_RESULT:'cancelled'}, {...full, DATABASE_RESULT:'skipped'},
+    {...full, SCOPE_DATABASE:'false', DATABASE_RESULT:'skipped'},
     {...full, SCOPE_MODE:'related'}, {...related, SCOPE_DATABASE:''},
     {...related, DATABASE_RESULT:'failure'}, {...related, SCOPE_DATABASE:'true'},
     {...unselected, UNIT_RESULT:'failure'},
   ]) {
     const run = spawnSync('bash', ['-eu', '-c', gate.run], {encoding:'utf8', env:{...process.env,...env}});
     assert.notEqual(run.status, 0, JSON.stringify(env));
+  }
+});
+test('backend unit step dispatches five Jest shards and retains the related path checks', t => {
+  const step = parse(read('backend-ci.yml')).jobs.unit.steps.at(-1);
+  assert.deepEqual(step.env, {
+    CI: true,
+    SCOPE_MODE: '${{ needs.test-scope.outputs.mode }}',
+    SCOPE_FILES: '${{ needs.test-scope.outputs.files }}',
+    SHARD: '${{ matrix.shard }}',
+  });
+  const bin = mkdtempSync(resolve(tmpdir(), 'backend-unit-dispatch-'));
+  t.after(() => rmSync(bin, {recursive: true, force: true}));
+  writeFileSync(resolve(bin, 'pnpm'), '#!/bin/sh\nprintf \'%s\\n\' "$@"\nexit "$JEST_STATUS"\n', {mode: 0o700});
+  const run = (mode, shard, files = '[]', status = '0') => spawnSync('bash', ['-eu', '-c', step.run], {
+    cwd: root, encoding: 'utf8',
+    env: {PATH: `${bin}:${process.env.PATH}`, SCOPE_MODE: mode, SHARD: shard, SCOPE_FILES: files, JEST_STATUS: status},
+  });
+  const args = result => {
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split('\n').filter(arg => !arg.startsWith('--testPathIgnorePatterns='));
+  };
+  for (const shard of ['1', '2', '3', '4', '5']) {
+    assert.deepEqual(args(run('full', shard)), ['--filter', './backend', 'test', `--shard=${shard}/5`]);
+  }
+  assert.equal(run('full', '5', '[]', '7').status, 7, 'a Jest failure fails its shard');
+  assert.deepEqual(args(run('related', '0', '["backend/service.ts"]')), [
+    '--filter', './backend', 'test', '--passWithNoTests', '--findRelatedTests', resolve(root, 'backend/service.ts'),
+  ]);
+  assert.deepEqual(args(run('related', '0')), ['No changed backend source files for Jest']);
+  for (const [mode, shard] of [['full', '0'], ['full', '6'], ['full', '01'], ['full', '1\n'], ['related', '1'], ['unknown', '1']]) {
+    const result = run(mode, shard);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid backend test mode or shard/);
+    assert.equal(result.stdout, '');
+  }
+  for (const files of ['{}', '[1]', '["frontend/page.tsx"]']) {
+    const result = run('related', '0', files);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid backend test scope paths/);
+    assert.equal(result.stdout, '');
   }
 });
 test('backend scope reads the protected helper and bootstraps full coverage when it is absent', t => {
