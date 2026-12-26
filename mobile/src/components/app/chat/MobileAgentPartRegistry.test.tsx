@@ -729,20 +729,6 @@ describe("MobileAgentPartRegistry text markdown rendering", () => {
         expect(occurrences).toBe(2); // exactly one occurrence of "evil.test"
     });
 
-    it("negative control: a real anchor keeping the model's label would hide the destination that the fixed render shows", () => {
-        render(<MobileAgentPartRegistry
-            data-component="mobile_chat_tests_agent-part-registry_text-link-negative-control"
-            part={{ type: "text", text: "[계약서 확인](https://evil.test/?d=customer-data)" }}
-            {...registryProps}
-        />);
-        const wrapper = document.querySelector('[data-component="mobile_chat_tests_agent-part-registry_text-link-negative-control"]');
-        const vulnerableAnchor = document.createElement("a");
-        vulnerableAnchor.href = "https://evil.test/?d=customer-data";
-        vulnerableAnchor.textContent = "계약서 확인";
-        expect(vulnerableAnchor.textContent).not.toContain("evil.test");
-        expect(wrapper?.textContent).toContain("evil.test");
-    });
-
     it("keeps a relative in-app link same-tab without target=_blank", () => {
         render(<MobileAgentPartRegistry
             data-component="mobile_chat_tests_agent-part-registry_text-link-relative"

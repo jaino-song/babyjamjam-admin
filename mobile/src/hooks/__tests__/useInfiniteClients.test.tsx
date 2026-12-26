@@ -226,7 +226,6 @@ describe("useInfiniteClients", () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(result.current.allClients).toHaveLength(0);
-    expect(result.current.refetch).toEqual(expect.any(Function));
 
     await act(async () => {
       await result.current.refetch();

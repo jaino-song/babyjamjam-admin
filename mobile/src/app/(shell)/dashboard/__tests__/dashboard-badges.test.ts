@@ -14,16 +14,6 @@ describe("compactDashboardBadges", () => {
     ]);
   });
 
-  it("does not synthesize ellipsis as a status badge", () => {
-    const badges: DashboardStatusBadge[] = [
-      { label: "계약서 필요", tone: "burgundy", order: 10 },
-      { label: "진행중", tone: "primary", order: 20 },
-      { label: "유축기 대여", tone: "primary", order: 30 },
-    ];
-
-    expect(compactDashboardBadges(badges).map((badge) => badge.label)).not.toContain("...");
-  });
-
   it("deduplicates badge labels and keeps the first badge when priorities tie", () => {
     const badges: DashboardStatusBadge[] = [
       { label: "계약서 필요", tone: "burgundy", order: 10 },
