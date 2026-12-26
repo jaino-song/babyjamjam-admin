@@ -212,7 +212,6 @@ export class SbClientRepository implements IClientRepository {
                     select: {
                         id: true, branchId: true, clientId: true, startDate: true, endDate: true,
                         replaced: true, terminatedAt: true, primaryEmployeeId: true, secondaryEmployeeId: true,
-                        primaryEmployee: { select: { name: true } },
                     },
                 })),
                 this.prismaService.client_baby.findMany({
