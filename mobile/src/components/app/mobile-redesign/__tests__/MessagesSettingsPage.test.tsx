@@ -16,6 +16,8 @@ const mockBack = jest.fn();
 const mockToast = jest.fn();
 const mockUpdateBranchActivation = jest.fn();
 let mockSearchParams = new URLSearchParams();
+const DEFAULT_TRIGGER_RULES = [{ id: "system:service_record_link", isActive: true }];
+let mockTriggerRules: Array<{ id: string; isActive: boolean; templateKey?: string }> = DEFAULT_TRIGGER_RULES;
 
 const CONFIG: MessageAutomationPolicyConfigResponse = {
   version: "v1", permissions: { canRead: true, canWrite: true }, warnings: [],
@@ -171,7 +173,7 @@ jest.mock("@/hooks/use-toast", () => ({
 
 jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({
   useMessageTriggerRules: () => ({
-    data: [{ id: "system:service_record_link", isActive: true }],
+    data: mockTriggerRules,
   }),
   useUpdateMessageTriggerRuleBranchActivation: () => ({
     mutate: mockUpdateBranchActivation,
@@ -234,6 +236,7 @@ describe("MessagesSettingsPage", () => {
       }),
     );
     mockSearchParams = new URLSearchParams();
+    mockTriggerRules = DEFAULT_TRIGGER_RULES;
     mockPush.mockReset();
     mockReplace.mockReset();
     mockBack.mockReset();
@@ -436,6 +439,55 @@ describe("MessagesSettingsPage", () => {
     );
     expect(mockedSettingsApi.updateMessageSettingsPolicyActivation)
       .not.toHaveBeenCalledWith("service-feedback-link", expect.anything());
+  });
+
+  describe("caregiver missed-record reminder switches", () => {
+    const REMINDER_RULES = [
+      { id: "system:service_record_link", isActive: true, templateKey: "SERVICE_RECORD_LINK" },
+      { id: "rule-uuid-reminder", isActive: true, templateKey: "SERVICE_RECORD_REMINDER" },
+      { id: "rule-uuid-missed", isActive: false, templateKey: "SERVICE_RECORD_MISSED_DATES" },
+    ];
+
+    it("lists both next to the caregiver-link switch, found by template key", async () => {
+      mockTriggerRules = REMINDER_RULES;
+      renderPage();
+
+      const link = await screen.findByRole("switch", { name: "제공기록지 링크 자동 발송 활성화" });
+      const reminder = screen.getByRole("switch", { name: "제공기록지 미작성 알림 활성화" });
+      const missed = screen.getByRole("switch", { name: "제공기록지 미제출 날짜 안내 활성화" });
+      const switches = screen.getAllByRole("switch");
+      expect(switches.indexOf(reminder)).toBe(switches.indexOf(link) + 1);
+      expect(switches.indexOf(missed)).toBe(switches.indexOf(link) + 2);
+      expect(reminder).toBeChecked();
+      expect(missed).not.toBeChecked();
+      expect(screen.getByText(/기록이 없는 날의 다음 날 오전 9시 · 주 담당 제공인력 · SMS/)).toBeInTheDocument();
+      expect(screen.getByText(/서비스 종료일 오전 9시 · 주 담당 제공인력 · SMS/)).toBeInTheDocument();
+    });
+
+    it("toggles each with the branch-activation call for that rule id", async () => {
+      mockTriggerRules = REMINDER_RULES;
+      renderPage();
+
+      fireEvent.click(await screen.findByRole("switch", { name: "제공기록지 미작성 알림 활성화" }));
+      expect(mockUpdateBranchActivation).toHaveBeenLastCalledWith(
+        { id: "rule-uuid-reminder", dto: { isActive: false } },
+        expect.objectContaining({ onError: expect.any(Function) }),
+      );
+      fireEvent.click(screen.getByRole("switch", { name: "제공기록지 미제출 날짜 안내 활성화" }));
+      expect(mockUpdateBranchActivation).toHaveBeenLastCalledWith(
+        { id: "rule-uuid-missed", dto: { isActive: true } },
+        expect.objectContaining({ onError: expect.any(Function) }),
+      );
+      expect(mockedSettingsApi.updateMessageSettingsPolicyActivation).not.toHaveBeenCalled();
+    });
+
+    it("adds nothing when the rules are not in the branch's list", async () => {
+      renderPage();
+
+      await screen.findByRole("switch", { name: "제공기록지 링크 자동 발송 활성화" });
+      expect(screen.queryByRole("switch", { name: /제공기록지 미작성 알림/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("switch", { name: /제공기록지 미제출 날짜 안내/ })).not.toBeInTheDocument();
+    });
   });
 
   it("shows the sender approval form for the unapproved-only deep link", async () => {

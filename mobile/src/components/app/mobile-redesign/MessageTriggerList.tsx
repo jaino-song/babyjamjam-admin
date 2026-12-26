@@ -61,6 +61,16 @@ interface LiveTriggerDisplayRow extends BaseTriggerDisplayRow {
 
 type TriggerDisplayRow = LiveTriggerDisplayRow;
 
+const SERVICE_RECORD_REMINDER_TIMING: ReadonlyMap<string, string> = new Map([
+  ["SERVICE_RECORD_REMINDER", "기록이 없는 날의 다음 날 오전 9시"],
+  ["SERVICE_RECORD_MISSED_DATES", "서비스 종료일 오전 9시"],
+]);
+
+/** The two caregiver reminders are system rules: only the branch switch is theirs to change. */
+function isServiceRecordReminderRule(rule: MessageTriggerRule) {
+  return SERVICE_RECORD_REMINDER_TIMING.has(rule.templateKey);
+}
+
 const EVENT_SORT_ORDER: Record<TriggerEventType, number> = {
   CLIENT_CREATED: 0,
   SERVICE_START: 1,
@@ -77,6 +87,10 @@ function getRuleTimingLabel(rule: MessageTriggerRule) {
   if (rule.id === SERVICE_RECORD_LINK_RULE_ID) {
     return "서비스 시작 1일 전 12:00 (한국 시간) · 늦게 등록되면 즉시 발송";
   }
+  // The two missed-record reminders carry a nominal event and offset only; their real timing is
+  // fixed by their own scheduler, so the generic "서비스 시작일 당일" text would be wrong.
+  const reminderTiming = SERVICE_RECORD_REMINDER_TIMING.get(rule.templateKey);
+  if (reminderTiming) return reminderTiming;
   const eventLabel = MESSAGE_EVENT_LABELS[rule.eventType];
 
   if (rule.offsetType === "IMMEDIATE") {
@@ -222,7 +236,7 @@ export function MessageTriggerList({
     }
     const nextActive = !row.rule.isActive;
 
-    if (row.rule.branchId === null) {
+    if (row.rule.branchId === null || isServiceRecordReminderRule(row.rule)) {
       branchActivationMutation.mutate({
         id: row.rule.id,
         dto: { isActive: nextActive },
@@ -267,7 +281,7 @@ export function MessageTriggerList({
           // synthetic rule is one example — and must not be editable or toggleable here,
           // mirroring the desktop guard (frontend/src/components/app/messages/
           // TriggerRulesManager.tsx:525,564,712).
-          const isSystemRule = row.rule.branchId === null;
+          const isSystemRule = row.rule.branchId === null || isServiceRecordReminderRule(row.rule);
 
           const itemBase = sub(`item-${toDataComponentToken(rowKey)}`);
           const countLabel = isLogsLoading

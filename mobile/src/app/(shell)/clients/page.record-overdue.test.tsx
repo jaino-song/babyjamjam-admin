@@ -98,27 +98,67 @@ beforeEach(() => {
   } as ReturnType<typeof useServiceRecordMissingClients>);
 });
 
-it("shows only the overdue triangle when the contract info also mismatches and still selects the row when tapped", () => {
-  setClient({ ...clientWithMismatch, serviceRecordOverdue: true });
+const recordIncompleteClient: Client = {
+  ...client,
+  serviceStatus: "completed",
+  serviceRecordOverdue: true,
+  badges: [
+    { key: "service_status", status: "recordIncomplete", label: "기록 미완료", tone: "warning" },
+    { key: "breast_pump", status: "breastPump" },
+  ],
+};
+
+it("shows the 기록 미완료 badge in the warning tone with no overdue icon, and still selects the row when tapped", () => {
+  setClient({
+    ...recordIncompleteClient,
+    badges: [
+      ...(recordIncompleteClient.badges ?? []),
+      { key: "contract_info_mismatch", status: "review", label: "정보 불일치", tone: "warning" },
+    ],
+  });
   render(<ClientsPage />);
 
   const row = getRow();
-  const symbol = within(row).getByRole("img", { name: "제공기록지가 완료되지 않았습니다" });
-  expect(symbol).toHaveAttribute(
-    "data-component",
-    "mobile_clients_detail-sheet_stack_list-page_content_list-card_body_section_row_record-overdue-warning",
-  );
-  expect(symbol).toHaveAttribute("data-slot", "warning-triangle-icon");
-  expect(symbol).toHaveAttribute("title", "제공기록지가 완료되지 않았습니다");
-  expect(row.querySelector(badgeSelector)).not.toBeInTheDocument();
-  expect(row).not.toHaveTextContent("정보 불일치");
+  expect(row.querySelector(badgeSelector)).toHaveTextContent("기록 미완료+2");
+  expect(row.querySelector(".list-avatar")).toHaveClass("av-orange");
+  expect(within(row).queryByRole("img")).not.toBeInTheDocument();
+  expect(row.querySelector('[data-component$="_record-overdue-warning"]')).not.toBeInTheDocument();
   expect(row).not.toHaveTextContent("제공기록지가 완료되지 않았습니다");
 
   expect(mockController).toHaveBeenLastCalledWith(expect.objectContaining({ client: null }));
-  fireEvent.click(symbol);
+  fireEvent.click(row);
   expect(mockController).toHaveBeenLastCalledWith(expect.objectContaining({
     client: expect.objectContaining({ id: 1 }),
   }));
+});
+
+it("shows 기록 미완료 even when the server badge list still says 완료", () => {
+  setClient({
+    ...recordIncompleteClient,
+    badges: [{ key: "service_status", status: "completed", label: "완료" }],
+  });
+  render(<ClientsPage />);
+
+  const row = getRow();
+  expect(row.querySelector(badgeSelector)).toHaveTextContent("기록 미완료");
+  expect(row).not.toHaveTextContent("완료+");
+  expect(row.querySelector(".list-avatar")).toHaveClass("av-orange");
+});
+
+it("keeps a normal completed row as 완료 in the green tone", () => {
+  setClient({
+    ...client,
+    serviceStatus: "completed",
+    serviceRecordOverdue: false,
+    badges: [{ key: "service_status", status: "completed", label: "완료" }],
+  });
+  render(<ClientsPage />);
+
+  const row = getRow();
+  expect(row.querySelector(badgeSelector)).toHaveTextContent("완료");
+  expect(row.querySelector(badgeSelector)).not.toHaveTextContent("기록 미완료");
+  expect(row.querySelector(".list-avatar")).toHaveClass("av-green");
+  expect(within(row).queryByRole("img")).not.toBeInTheDocument();
 });
 
 it("gives the period mismatch indicator priority when all three signals apply", () => {

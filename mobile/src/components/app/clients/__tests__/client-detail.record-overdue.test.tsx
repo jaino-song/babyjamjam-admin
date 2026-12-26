@@ -96,3 +96,42 @@ it.each([
 ])("omits the notice when the overdue flag is $caseName", ({ client }) => {
   expect(renderHeader(client)?.querySelector(noticeSelector)).not.toBeInTheDocument();
 });
+
+const badgesSelector = '[data-component$="_title-group_badges"]';
+const completedClient: Client = {
+  ...baseClient,
+  serviceStatus: "completed",
+  badges: [{ key: "service_status", status: "completed", label: "완료" }],
+};
+
+it("shows 기록 미완료 in the orange header badge, not 완료, and keeps the notice", () => {
+  const header = renderHeader({
+    ...completedClient,
+    serviceRecordOverdue: true,
+    badges: [{ key: "service_status", status: "recordIncomplete", label: "기록 미완료", tone: "warning" }],
+  });
+
+  const badges = header?.querySelector(badgesSelector);
+  expect(badges).toHaveTextContent("기록 미완료");
+  expect(badges?.textContent).not.toMatch(/^완료/);
+  expect(badges?.querySelector(".badge-mini")).toHaveClass("orange");
+  expect(header?.querySelector(noticeSelector)?.textContent).toBe("제공기록지가 완료되지 않았습니다. 확인해 주세요");
+});
+
+it("shows 기록 미완료 in the header even when the badge list still says 완료", () => {
+  const header = renderHeader({ ...completedClient, serviceRecordOverdue: true });
+
+  const badges = header?.querySelector(badgesSelector);
+  expect(badges).toHaveTextContent("기록 미완료");
+  expect(badges?.querySelector(".badge-mini")).toHaveClass("orange");
+  expect(header?.querySelector(noticeSelector)).toBeInTheDocument();
+});
+
+it.each([false, undefined])("shows 완료 in the green header badge when the overdue flag is %s", (serviceRecordOverdue) => {
+  const header = renderHeader({ ...completedClient, serviceRecordOverdue });
+
+  const badges = header?.querySelector(badgesSelector);
+  expect(badges?.textContent).toBe("완료");
+  expect(badges?.querySelector(".badge-mini")).toHaveClass("green");
+  expect(header?.querySelector(noticeSelector)).not.toBeInTheDocument();
+});

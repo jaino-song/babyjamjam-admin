@@ -174,6 +174,16 @@ describe("MessagesTriggersPage", () => {
     expect(messageRuleGroupsApi.list).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["SERVICE_RECORD_REMINDER", "SERVICE_RECORD_MISSED_DATES"] as const)("never opens the editor for the system rule %s, even from a deep link", async (templateKey) => {
+    mockSearchParams = new URLSearchParams({ item: "rule-uuid-reminder" });
+    mockRules = [{ ...createRule("rule-uuid-reminder"), branchId: null, recipientType: "PRIMARY_EMPLOYEE", templateKey }];
+    const view = render(<MessagesTriggersPage />);
+
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/messages/automation", { scroll: false }));
+    expect(screen.queryByText("규칙 편집 화면")).not.toBeInTheDocument();
+    expectListVisible(view.container);
+  });
+
   it("uses the shared sliding card and list pane for mobile automation", () => {
     const { container } = render(<MessagesTriggersPage />);
 

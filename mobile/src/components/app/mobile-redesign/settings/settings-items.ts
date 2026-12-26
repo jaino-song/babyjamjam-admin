@@ -5,6 +5,7 @@ import type {
   MessageSettingsPolicyId,
   MessageSenderApprovalResponse,
 } from "@babyjamjam/shared/types/message";
+import { MESSAGE_RECIPIENT_LABELS } from "@babyjamjam/shared";
 import {
   Building2,
   CalendarClock,
@@ -22,6 +23,47 @@ export const CLIENT_REGISTRATION_POLICY_ITEM_ID = "client-registration-policy";
 export const TENANT_APPLICATION_ITEM_ID = "current-tenant";
 
 const SERVICE_RECORD_LINK_POLICY_ID = "service-feedback-link";
+
+/**
+ * The two caregiver missed-record reminders. They are global system rules found by template key
+ * (never by id); the branch switch is the same one the caregiver-link item uses.
+ */
+export const SERVICE_RECORD_REMINDER_ITEMS = [
+  {
+    id: "service-record-reminder",
+    templateKey: "SERVICE_RECORD_REMINDER",
+    title: "제공기록지 미작성 알림",
+    timing: "기록이 없는 날의 다음 날 오전 9시",
+    template: "제공기록지 미작성 알림",
+  },
+  {
+    id: "service-record-missed-dates",
+    templateKey: "SERVICE_RECORD_MISSED_DATES",
+    title: "제공기록지 미제출 날짜 안내",
+    timing: "서비스 종료일 오전 9시",
+    template: "제공기록지 미제출 날짜 안내",
+  },
+] as const;
+
+export type ServiceRecordReminderRuleState = { id: string; templateKey: string; isActive: boolean };
+
+/** The settings item whose switch a branch-activation call for this rule id belongs to. */
+export function getServiceRecordRuleItemId(
+  ruleId: string | undefined,
+  rules: readonly ServiceRecordReminderRuleState[] | undefined,
+): string {
+  const templateKey = rules?.find((rule) => rule.id === ruleId)?.templateKey;
+  return SERVICE_RECORD_REMINDER_ITEMS.find((item) => item.templateKey === templateKey)?.id ?? SERVICE_RECORD_LINK_POLICY_ID;
+}
+
+export function getServiceRecordReminderRuleId(
+  itemId: string,
+  rules: readonly ServiceRecordReminderRuleState[] | undefined,
+): string | null {
+  const item = SERVICE_RECORD_REMINDER_ITEMS.find((candidate) => candidate.id === itemId);
+  if (!item) return null;
+  return rules?.find((rule) => rule.templateKey === item.templateKey)?.id ?? null;
+}
 const PAST_TRIGGER_POLICY_ID = "past-trigger";
 const SMS_RETRY_POLICY_ID = "sms-retry";
 
@@ -109,7 +151,9 @@ export function buildSettingsListItems({
   policyActivations,
   configuration,
   canWriteConfiguration,
+  serviceRecordReminderRules,
 }: {
+  serviceRecordReminderRules?: readonly ServiceRecordReminderRuleState[];
   approval: MessageSenderApprovalResponse | undefined;
   policies: MessageAutomationPolicy[] | undefined;
   clientAutoRegistration?: boolean;
@@ -148,6 +192,30 @@ export function buildSettingsListItems({
       requiresApproval: policy.requiresApproval,
       rows: withCanonicalTimingRows(policy, configuration),
     });
+
+    if (policy.id === SERVICE_RECORD_LINK_POLICY_ID) {
+      for (const reminder of SERVICE_RECORD_REMINDER_ITEMS) {
+        const rule = serviceRecordReminderRules?.find((candidate) => candidate.templateKey === reminder.templateKey);
+        if (!rule) continue;
+        items.push({
+          id: reminder.id,
+          title: reminder.title,
+          subtitle: `${reminder.timing} · ${MESSAGE_RECIPIENT_LABELS.PRIMARY_EMPLOYEE} · SMS`,
+          statusLabel: getPolicyStatusLabel(rule.isActive),
+          icon: getAutomationPolicyIcon(policy.id),
+          kind: "automation-policy",
+          active: rule.isActive,
+          requiresApproval: true,
+          rows: [
+            { id: "timing", label: "시점", value: reminder.timing },
+            { id: "channel", label: "채널", value: "SMS" },
+            { id: "recipient", label: "수신자", value: MESSAGE_RECIPIENT_LABELS.PRIMARY_EMPLOYEE },
+            { id: "template", label: "템플릿", value: reminder.template },
+            { id: "status", label: "상태", value: getPolicyStatusLabel(rule.isActive) },
+          ],
+        });
+      }
+    }
   }
 
   items.push(

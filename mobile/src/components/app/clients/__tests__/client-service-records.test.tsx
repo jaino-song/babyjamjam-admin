@@ -357,6 +357,36 @@ describe("ClientServiceRecords", () => {
         expect(screen.getByText("링크 만료").closest("div")).toHaveTextContent("2026.08.07 00:00");
     });
 
+    describe("link validity row", () => {
+        function assignmentWithToken(validUntilRecordComplete: boolean | undefined) {
+            const assignment = createAssignment(1, "sent");
+            assignment.link.token = {
+                ...assignment.link.token!,
+                state: validUntilRecordComplete ? "active" : "expired",
+                ...(validUntilRecordComplete === undefined ? {} : { validUntilRecordComplete }),
+            };
+            return assignment;
+        }
+
+        it("says the link stays valid until the record is complete, with no expiry date or 만료됨 badge", () => {
+            renderComponent({ assignments: [assignmentWithToken(true)] });
+
+            const row = screen.getByText("링크 유효").closest("div");
+            expect(row).toHaveTextContent("기록지가 완성될 때까지 유효");
+            expect(screen.queryByText("링크 만료")).not.toBeInTheDocument();
+            expect(screen.queryByText("만료됨")).not.toBeInTheDocument();
+        });
+
+        it.each([false, undefined])("keeps the 링크 만료 date and 만료됨 badge when validUntilRecordComplete is %s", (value) => {
+            renderComponent({ assignments: [assignmentWithToken(value)] });
+
+            const row = screen.getByText("링크 만료").closest("div");
+            expect(row).toHaveTextContent("2026.07.30 20:00");
+            expect(row).toHaveTextContent("만료됨");
+            expect(screen.queryByText("링크 유효")).not.toBeInTheDocument();
+        });
+    });
+
     it("formats the newborn birth date instead of exposing raw YYMMDD", () => {
         const assignment = createAssignment(1, "sent");
         assignment.header = {
