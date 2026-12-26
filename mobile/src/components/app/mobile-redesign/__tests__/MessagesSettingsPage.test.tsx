@@ -460,8 +460,8 @@ describe("MessagesSettingsPage", () => {
       expect(switches.indexOf(missed)).toBe(switches.indexOf(link) + 2);
       expect(reminder).toBeChecked();
       expect(missed).not.toBeChecked();
-      expect(screen.getByText(/기록이 없는 날의 다음 날 오전 9시 · 주 담당 제공인력 · SMS/)).toBeInTheDocument();
-      expect(screen.getByText(/서비스 종료일 오전 9시 · 주 담당 제공인력 · SMS/)).toBeInTheDocument();
+      expect(screen.getByText(/기록이 없는 날의 다음 날 오전 9시 · 담당 제공인력 · SMS/)).toBeInTheDocument();
+      expect(screen.getByText(/서비스 종료일 오전 9시 · 담당 제공인력 · SMS/)).toBeInTheDocument();
     });
 
     it("toggles each with the branch-activation call for that rule id", async () => {

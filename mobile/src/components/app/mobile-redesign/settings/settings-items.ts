@@ -5,7 +5,6 @@ import type {
   MessageSettingsPolicyId,
   MessageSenderApprovalResponse,
 } from "@babyjamjam/shared/types/message";
-import { MESSAGE_RECIPIENT_LABELS } from "@babyjamjam/shared";
 import {
   Building2,
   CalendarClock,
@@ -28,6 +27,8 @@ const SERVICE_RECORD_LINK_POLICY_ID = "service-feedback-link";
  * The two caregiver missed-record reminders. They are global system rules found by template key
  * (never by id); the branch switch is the same one the caregiver-link item uses.
  */
+export const SERVICE_RECORD_REMINDER_RECIPIENT_LABEL = "담당 제공인력";
+
 export const SERVICE_RECORD_REMINDER_ITEMS = [
   {
     id: "service-record-reminder",
@@ -200,7 +201,7 @@ export function buildSettingsListItems({
         items.push({
           id: reminder.id,
           title: reminder.title,
-          subtitle: `${reminder.timing} · ${MESSAGE_RECIPIENT_LABELS.PRIMARY_EMPLOYEE} · SMS`,
+          subtitle: `${reminder.timing} · ${SERVICE_RECORD_REMINDER_RECIPIENT_LABEL} · SMS`,
           statusLabel: getPolicyStatusLabel(rule.isActive),
           icon: getAutomationPolicyIcon(policy.id),
           kind: "automation-policy",
@@ -209,7 +210,7 @@ export function buildSettingsListItems({
           rows: [
             { id: "timing", label: "시점", value: reminder.timing },
             { id: "channel", label: "채널", value: "SMS" },
-            { id: "recipient", label: "수신자", value: MESSAGE_RECIPIENT_LABELS.PRIMARY_EMPLOYEE },
+            { id: "recipient", label: "수신자", value: SERVICE_RECORD_REMINDER_RECIPIENT_LABEL },
             { id: "template", label: "템플릿", value: reminder.template },
             { id: "status", label: "상태", value: getPolicyStatusLabel(rule.isActive) },
           ],
