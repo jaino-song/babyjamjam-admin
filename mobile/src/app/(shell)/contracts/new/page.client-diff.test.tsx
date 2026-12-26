@@ -4294,3 +4294,96 @@ describe("mobile contract form - a type looked up from the client's own amounts 
     expect(endDateInput()).toHaveValue(expected);
   });
 });
+
+describe("mobile contract form - a failed price load is shown at the duration field", () => {
+  const NOTICE = "요금 정보를 불러오지 못했어요";
+  const durationField = () => field("mobile_contracts-new_voucher_duration-field");
+  const durationSelect = () => input("selection-card_duration-select");
+  const answered = { data: mockPriceInfos };
+  const failed = { isError: true };
+
+  async function openVoucherStep() {
+    const { default: ContractCreationPage } = await import("./page");
+    const view = render(<ContractCreationPage />);
+    selectStoredClient();
+    next();
+    next();
+    return { rerender: () => view.rerender(<ContractCreationPage />) };
+  }
+
+  function expectNotice() {
+    const notice = within(durationField()).getByText(NOTICE);
+    expect(notice).toHaveAttribute(
+      "data-component", "mobile_contracts-new_voucher_duration-field_field-error-message",
+    );
+    expect(durationSelect()).toHaveAttribute("aria-describedby", notice.id);
+  }
+
+  it("says at the duration field that the lookup failed", async () => {
+    mockUseVoucherPriceInfos.mockReturnValue(failed);
+    await openVoucherStep();
+
+    expectNotice();
+  });
+
+  it.each([
+    ["the lookup is pending", { isPending: true }],
+    ["the lookup answered with rows", answered],
+  ])("says nothing while %s", async (_case, lookup) => {
+    mockUseVoucherPriceInfos.mockReturnValue(lookup);
+    await openVoucherStep();
+
+    expect(durationField()).toBeVisible();
+    expect(screen.queryByText(NOTICE)).toBeNull();
+  });
+
+  it("says nothing once no voucher type is chosen", async () => {
+    mockUseVoucherPriceInfos.mockReturnValue(failed);
+    await openVoucherStep();
+    expectNotice();
+
+    act(() => useFormStore.getState().setVoucherType(""));
+
+    expect(useFormStore.getState().voucherType).toBe("");
+    expect(screen.queryByText(NOTICE)).toBeNull();
+  });
+
+  it("drops the notice once a retry answers", async () => {
+    mockUseVoucherPriceInfos.mockReturnValue(failed);
+    const view = await openVoucherStep();
+    expectNotice();
+
+    mockUseVoucherPriceInfos.mockReturnValue(answered);
+    view.rerender();
+
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    expect(durationSelect()).not.toHaveAttribute("aria-describedby");
+  });
+
+  it("drops the notice after the year is changed to one whose lookup answers", async () => {
+    mockUseVoucherYears.mockReturnValue({ data: [2027, 2026] });
+    mockUseVoucherPriceInfos.mockImplementation((_type: string, year: number) => (
+      year === 2026 ? answered : failed
+    ));
+    await openVoucherStep();
+    fireEvent.change(input("selection-card_year-select"), { target: { value: "2027" } });
+    expectNotice();
+
+    fireEvent.change(input("selection-card_year-select"), { target: { value: "2026" } });
+
+    expect(screen.queryByText(NOTICE)).toBeNull();
+  });
+
+  it("shows the notice before the differs-from-registered hint of the same field", async () => {
+    mockUseVoucherPriceInfos.mockReturnValue(failed);
+    const view = await openVoucherStep();
+    act(() => useFormStore.getState().setVoucherDuration("10"));
+    expectNotice();
+    expect(within(durationField()).queryByText(DIFF_HINT)).toBeNull();
+
+    mockUseVoucherPriceInfos.mockReturnValue(answered);
+    view.rerender();
+
+    expect(within(durationField()).getByText(DIFF_HINT)).toBeVisible();
+  });
+});

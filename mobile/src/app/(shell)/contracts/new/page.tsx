@@ -102,6 +102,7 @@ import {
   getContractDateProblem,
   getContractDateValues,
   getFieldMessageText,
+  PRICE_LOAD_FAILED_MESSAGE,
   getPhoneProblem,
   resolveBirthdayMessage,
   useFieldInteractions,
@@ -1193,6 +1194,10 @@ export default function ContractCreationPage() {
     fieldInteractions.getState("paymentDate", effectivePaymentDateInput),
     { required: true, submitted: isStepSubmitted(activeStep) },
   ));
+  // 고른 유형의 요금표를 불러오지 못한 동안에는 기간 칸에 그 이유를 보여줘요. 등록값 다름 힌트보다 먼저예요.
+  const durationMessage = getLabelMessage("duration", voucherType && isPriceError
+    ? { slot: "field-error-message", id: "contracts-new-duration-message", text: PRICE_LOAD_FAILED_MESSAGE }
+    : null);
   const primaryEmployeeMessage = getRegisteredHint("primaryEmployeeId");
   const secondaryEmployeeMessage = getRegisteredHint("secondaryEmployeeId");
   const startDateMessage = getLabelMessage("startDate", startDateFieldMessage);
@@ -2274,7 +2279,7 @@ export default function ContractCreationPage() {
                       dataComponent="mobile_contracts-new_voucher_duration-field"
                       label="기간"
                       required
-                      message={getLabelMessage("duration")}
+                      message={durationMessage}
                     >
                       <div className={cn(styles.selectWrap, isPriceLoading ? styles.loadingSelect : !voucherType && styles.disabledSelect)}>
                         <select
@@ -2283,7 +2288,7 @@ export default function ContractCreationPage() {
                           value={voucherDuration}
                           onChange={(e) => handleDurationChange(e.target.value)}
                           disabled={!voucherType || isPriceLoading}
-                          aria-describedby={getLabelMessage("duration")?.id}
+                          aria-describedby={durationMessage?.id}
                         >
                           <option value="">선택하세요</option>
                           {durationOptions.map((d) => (
