@@ -289,6 +289,43 @@ function backendStepsAtBase(jobs, previousSteps) {
 const reusable = parse(read('ci-impact.yml'));
 const loader = reusable.jobs.classify.steps.find(s=>s.id==='impact').run;
 const expectedNames={backend:'backend · type-check · lint · test',frontend:'frontend · type-check · lint · test · build',mobile:'type-check · lint · test · build'};
+function frontendStepsAtBase(checks, previousSteps) {
+  const {steps, strategy, ...job} = checks;
+  assert.deepEqual(strategy, {
+    'fail-fast': false,
+    matrix: {lane: ['static', 'build', 'jest-1', 'jest-2']},
+  }, 'frontend checks require the exact four-lane matrix');
+  assert.deepEqual(job, {
+    name: 'frontend application checks (${{ matrix.lane }})',
+    needs: 'impact',
+    if: "needs.impact.outputs.frontend == 'true'",
+    'timeout-minutes': 30,
+    'runs-on': 'ubuntu-latest',
+  }, 'frontend checks preserve the job condition, dependency, runner, and failure behavior');
+
+  const laneCondition = lane => `matrix.lane == '${lane}'`;
+  const unitTests = previousSteps.find(step => step.name === 'Unit tests');
+  const firstShard = steps.findIndex(step => step.name === 'Unit tests (1/2)');
+  assert.ok(firstShard >= 0, 'frontend checks require the first Jest shard');
+  for (const shard of [1, 2]) {
+    assert.deepEqual(steps[firstShard + shard - 1], {
+      ...unitTests,
+      name: `Unit tests (${shard}/2)`,
+      if: laneCondition(`jest-${shard}`),
+      run: `${unitTests.run} --shard=${shard}/2`,
+    }, `frontend checks require Jest shard ${shard}/2 with its exact command and condition`);
+  }
+
+  const staticSteps = ['Type check', 'Lint', 'data-component re-entry guard', 'UI architecture gate', 'e2e copy drift gate'];
+  // Project only the validated lane predicates and Jest split out of the pinned comparison.
+  return [...steps.slice(0, firstShard), unitTests, ...steps.slice(firstShard + 2)].map(step => {
+    const lane = step.name === 'Build' ? 'build' : staticSteps.includes(step.name) ? 'static' : undefined;
+    if (lane === undefined) return step;
+    const {if: condition, ...historicalStep} = step;
+    assert.equal(condition, laneCondition(lane), `frontend ${step.name} must run in the ${lane} lane`);
+    return historicalStep;
+  });
+}
 function enabled(job,selected,event='pull_request',operation='ci') {
   // Execute authored job predicates, including GitHub's implicit success(needs).
   let expression=(job.if ?? 'true').replace(/^\$\{\{\s*|\s*\}\}$/g,'');
@@ -310,7 +347,8 @@ for(const app of apps) test(`${app}: parsed executable graph and stable gate`,()
     if(id==='verify') assert.equal(checkout.with['fetch-depth'],0);
   }
   const previousSteps = parse(old(file)).jobs.verify.steps;
-  const appSteps = (app==='backend'?backendStepsAtBase(j,previousSteps):j.checks.steps.filter(step=>step.name!=='CI impact routing contracts')).map(step=> {
+  const appSteps = (app==='frontend'?frontendStepsAtBase(j.checks,previousSteps)
+    :app==='backend'?backendStepsAtBase(j,previousSteps):j.checks.steps.filter(step=>step.name!=='CI impact routing contracts')).map(step=> {
     if(app==='backend' && step.uses?.startsWith('actions/checkout@')) {const copy=structuredClone(step);delete copy.with['fetch-depth'];return copy;}
     return step;
   });
@@ -326,6 +364,39 @@ for(const app of apps) test(`${app}: parsed executable graph and stable gate`,()
     if(app==='mobile') assert.equal(enabled(j.e2e,r.selected),r.selected.mobile);
   }
   if(app==='backend') {assert.equal(enabled(j.impact,{backend:true},'workflow_dispatch','lightnode-status'),false);assert.equal(enabled(j.verify,{backend:true},'workflow_dispatch','lightnode-status'),false);}
+});
+test('frontend checks reject matrix, shard, setup and gate regressions', async t => {
+  const file = 'frontend-ci.yml';
+  const checks = parse(read(file)).jobs.checks;
+  const previousSteps = parse(old(file)).jobs.verify.steps;
+  const assertFrontendChecks = job => assert.deepEqual(frontendStepsAtBase(job, previousSteps), previousSteps,
+    'preserve all existing frontend application checks');
+  assertFrontendChecks(checks);
+  const cases = [
+    ['missing matrix lane', job => job.strategy.matrix.lane.pop(), /exact four-lane matrix/],
+    ['excluded matrix lane', job => { job.strategy.matrix.exclude = [{lane: 'jest-2'}]; }, /exact four-lane matrix/],
+    ['fail-fast enabled', job => { job.strategy['fail-fast'] = true; }, /exact four-lane matrix/],
+    ['job continue-on-error', job => { job['continue-on-error'] = true; }, /failure behavior/],
+    ['missing first Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (1/2)'); }, /first Jest shard/],
+    ['missing second Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (2/2)'); }, /require Jest shard 2\/2/],
+    ['duplicate shard command', (_, step) => { step('Unit tests (2/2)').run = step('Unit tests (1/2)').run; }, /require Jest shard 2\/2/],
+    ['misrouted Jest shard', (_, step) => { step('Unit tests (2/2)').if = step('Unit tests (1/2)').if; }, /require Jest shard 2\/2/],
+    ['shard continue-on-error', (_, step) => { step('Unit tests (1/2)')['continue-on-error'] = true; }, /require Jest shard 1\/2/],
+    ['conditional install', (_, step) => { step('Install dependencies').if = "matrix.lane == 'static'"; }, /preserve all existing frontend application checks/],
+    ['shallow checkout', job => { job.steps[0].with['fetch-depth'] = 1; }, /preserve all existing frontend application checks/],
+    ['missing DOM guard', job => { job.steps = job.steps.filter(step => step.name !== 'data-component re-entry guard'); }, /preserve all existing frontend application checks/],
+    ['changed copy drift gate', (_, step) => { step('e2e copy drift gate').run += ' || true'; }, /preserve all existing frontend application checks/],
+    ['skipped UI architecture gate', (_, step) => { step('UI architecture gate').if = false; }, /must run in the static lane/],
+    ['wrong build lane', (_, step) => { step('Build').if = "matrix.lane == 'static'"; }, /must run in the build lane/],
+    ['step continue-on-error', (_, step) => { step('Lint')['continue-on-error'] = true; }, /preserve all existing frontend application checks/],
+  ];
+  for (const [label, mutate, error] of cases) {
+    await t.test(label, () => {
+      const copy = structuredClone(checks);
+      mutate(copy, name => copy.steps.find(step => step.name === name));
+      assert.throws(() => assertFrontendChecks(copy), error);
+    });
+  }
 });
 test('backend checks runner pin rejects latest, 26.04, missing and array values',()=>{
   const text=read('backend-ci.yml'),block=jobText(text,'checks');
