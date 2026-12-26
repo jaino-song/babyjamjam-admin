@@ -60,37 +60,47 @@ async function waitForGateWaiters(
     contenders: ReadonlyArray<{ name: string; status: ContenderStatus }>,
     firstPid?: number,
 ): Promise<number> {
-    let waiterPids: number[] = [];
-    while (performance.now() < deadline) {
+    let waiters: Array<{ pid: number; blockers: number[] }> = [];
+    for (;;) {
         // pg_locks and pg_blocking_pids read live lock state in the gate's own
         // connection. Walk outward from its PID to include advisory lock waits
         // behind the first contender, and exclude independent lock queues.
-        const waiters = await transaction.$queryRaw<Array<{ pid: number }>>`
+        waiters = await transaction.$queryRaw<Array<{ pid: number; blockers: number[] }>>`
             WITH RECURSIVE lock_waiters AS MATERIALIZED (
                 SELECT pid, pg_blocking_pids(pid) AS blockers
                 FROM (SELECT DISTINCT pid FROM pg_locks WHERE NOT granted AND pid IS NOT NULL) AS waiting
-            ), gate_chain(pid) AS (
-                SELECT ${gatePid}::int
+            ), gate_chain(pid, blockers) AS (
+                SELECT ${gatePid}::int, ARRAY[]::int[]
                 UNION
-                SELECT waiter.pid FROM lock_waiters AS waiter
+                SELECT waiter.pid, waiter.blockers FROM lock_waiters AS waiter
                 JOIN gate_chain AS blocker ON blocker.pid = ANY(waiter.blockers)
             )
-            SELECT pid FROM gate_chain WHERE pid <> ${gatePid}::int ORDER BY pid
+            SELECT pid, blockers FROM gate_chain WHERE pid <> ${gatePid}::int ORDER BY pid
         `;
-        waiterPids = waiters.map(({ pid }) => pid);
+        // Check completion before the deadline so an operation that never
+        // contended is reported as such, not as a generic timeout.
         const settled = contenders.find(({ status }) => status !== "pending");
         if (settled) {
             throw new Error(`${settled.name} ${settled.status} before the required Postgres contention was observed`);
         }
-        const [waiterPid] = waiterPids;
-        if (waiterPid !== undefined && waiterPids.length === contenders.length
-            && (firstPid === undefined || waiterPids.includes(firstPid))) {
-            return waiterPid;
+        if (waiters.length === contenders.length) {
+            // The first contender must be blocked directly by the gate's row lock.
+            if (firstPid === undefined) {
+                if (waiters[0]!.blockers.includes(gatePid)) return waiters[0]!.pid;
+            } else {
+                // The second contender must wait behind the first one's branch
+                // lock, not merely exist as some waiter on the gate.
+                const second = waiters.find(({ pid }) => pid !== firstPid);
+                if (second && waiters.some(({ pid }) => pid === firstPid) && second.blockers.includes(firstPid)) {
+                    return second.pid;
+                }
+            }
         }
+        if (performance.now() >= deadline) break;
         await delay(10);
     }
     const statuses = contenders.map(({ name, status }) => `${name}=${status}`).join(", ");
-    throw new Error(`Timed out observing Postgres contention at gate ${gatePid} (${statuses}, first PID ${firstPid ?? "unknown"}, waiters [${waiterPids}])`);
+    throw new Error(`Timed out observing Postgres contention at gate ${gatePid} (${statuses}, first PID ${firstPid ?? "unknown"}, waiters [${waiters.map(({ pid }) => pid)}])`);
 }
 
 async function runInPostgresLockOrder<First, Second>(
