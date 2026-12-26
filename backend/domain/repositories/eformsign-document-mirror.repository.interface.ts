@@ -25,6 +25,11 @@ export interface EformsignStoredDocumentFile extends EformsignDocumentFileMetada
     content: Buffer;
 }
 
+export interface EformsignDocumentScope {
+    documentId: string;
+    branchId: string | null;
+}
+
 export interface EformsignDocumentMirrorState {
     documentId: string;
     branchId: string | null;
@@ -88,6 +93,7 @@ export interface MarkEformsignDocumentFileIntegrityFailureParams {
 
 export interface IEformsignDocumentMirrorRepository {
     findState(documentId: string): Promise<EformsignDocumentMirrorState | null>;
+    findDocumentScope(documentId: string): Promise<EformsignDocumentScope | null>;
     findFile(
         documentId: string,
         fileType: EformsignDocumentFileType,
