@@ -470,6 +470,24 @@ describe("ClientFormDialog says why a save was dropped when the prices changed",
     expect(screen.getByText(PRICE_CHANGED)).toBeInTheDocument();
   });
 
+  it("shows the message rather than the request error when only the price year changed during a failed preview", async () => {
+    // Both years list the same amounts, so the list of price years moves the key and nothing on screen.
+    mockLookups = { 2027: { data: rows2026, isLoading: false } };
+    mockVoucherYears = undefined;
+    let settle!: () => void;
+    mockApiPost.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      settle = () => reject(new Error("preview down"));
+    }));
+    const view = await saveEndDateOnly();
+    mockVoucherYears = [2027];
+    view.refresh();
+    expectPrices(storedPrices);
+    await act(async () => { settle(); });
+
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(screen.getByText(PRICE_CHANGED)).toBeInTheDocument();
+  });
+
   it.each(["answers", "fails"])("shows the message when the rows change during a read before the update that %s", async (outcome) => {
     const bookedClient = { ...unpricedClient, bookingConfirmedAt: "2026-12-10", allocationVersion: "v1" };
     const overviewUrl = `/admin/service-records/client/${bookedClient.id}`;
