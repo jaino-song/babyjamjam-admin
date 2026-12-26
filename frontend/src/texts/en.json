@@ -410,6 +410,7 @@
       "contract-status": "Contract Status",
       "start-date": "Start Date",
       "end-date": "End Date",
+      "copayment-received-date": "Co-payment received date",
       "customer-type": "Customer Type",
       "voucher-client": "Voucher Client",
       "self-pay-client": "Self-Pay Client",

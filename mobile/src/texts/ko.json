@@ -319,6 +319,7 @@
       "contract-status": "계약 상태",
       "start-date": "시작일",
       "end-date": "종료일",
+      "copayment-received-date": "본인부담금 수령일",
       "voucher-client": "바우처 고객",
       "self-pay-client": "자부담 고객",
       "customer-type": "고객 유형",

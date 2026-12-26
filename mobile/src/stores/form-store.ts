@@ -65,6 +65,7 @@ interface FormStore {
     fullPrice: string;
     grant: string;
     actualPrice: string;
+    pricesManuallyEdited: boolean;
     paymentDate: string;
     historicalPaymentDate: string;
     isContractReissue: boolean;
@@ -103,6 +104,7 @@ interface FormStore {
     setFullPrice: (fullPrice: string) => void;
     setGrant: (grant: string) => void;
     setActualPrice: (actualPrice: string) => void;
+    setPricesManuallyEdited: (pricesManuallyEdited: boolean) => void;
     setPaymentDate: (paymentDate: string) => void;
     setVoucherType: (voucherType: string) => void;
     setVoucherDuration: (voucherDuration: string) => void;
@@ -163,6 +165,7 @@ export const useFormStore = create<FormStore>((set) => {
         fullPrice: "",
         grant: "",
         actualPrice: "",
+        pricesManuallyEdited: false,
         paymentDate: todayIsoDate(),
         historicalPaymentDate: "",
         isContractReissue: false,
@@ -237,6 +240,7 @@ export const useFormStore = create<FormStore>((set) => {
         setFullPrice: (fullPrice: string) => set({ fullPrice }),
         setGrant: (grant: string) => set({ grant }),
         setActualPrice: (actualPrice: string) => set({ actualPrice }),
+        setPricesManuallyEdited: (pricesManuallyEdited: boolean) => set({ pricesManuallyEdited }),
         setPaymentDate: (paymentDate: string) => set({ paymentDate }),
         setVoucherType: (voucherType: string) => set({ voucherType }),
         setVoucherDuration: (voucherDuration: string) => set({ voucherDuration }),
@@ -259,6 +263,7 @@ export const useFormStore = create<FormStore>((set) => {
             fullPrice: client.fullPrice || "",
             grant: client.grant || "",
             actualPrice: client.actualPrice || "",
+            pricesManuallyEdited: false,
             startDate: client.startDate || "",
             endDate: client.endDate || "",
             paymentDate: client.copaymentReceivedDate || todayIsoDate(),
@@ -295,6 +300,7 @@ export const useFormStore = create<FormStore>((set) => {
             fullPrice: prefill.fullPrice ?? "",
             grant: prefill.grant ?? "",
             actualPrice: prefill.actualPrice ?? "",
+            pricesManuallyEdited: false,
             paymentDate: prefill.paymentDate || prefill.copaymentReceivedDate || (prefill.isContractReissue ? "" : todayIsoDate()),
             voucherType: prefill.voucherType ?? "",
             voucherDuration: prefill.voucherDuration ?? "",
@@ -327,6 +333,7 @@ export const useFormStore = create<FormStore>((set) => {
             fullPrice: "",
             grant: "",
             actualPrice: "",
+            pricesManuallyEdited: false,
             paymentDate: todayIsoDate(),
             voucherType: "",
             voucherDuration: "",
