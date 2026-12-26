@@ -53,12 +53,41 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20'
+
+      - name: Workflow contract tests
+        run: node --test scripts/ci/workflow-contract.test.mjs scripts/ci/aggregate-gate.test.mjs scripts/ci/migration-idempotency.test.mjs
+
+      - name: Resolve mobile Jest ownership
+        id: jest-owner
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+
+          // Compare exact refs because GitHub expression string comparisons ignore case.
+          const owner = process.env.GITHUB_EVENT_NAME === 'pull_request' && process.env.PR_BASE_REF === 'dev'
+            ? 'mobile-ci'
+            : 'standalone';
+          appendFileSync(process.env.GITHUB_OUTPUT, 'owner=' + owner + '\n');
+          NODE
+
+      - name: Report Jest coverage by required Mobile CI
+        if: ${{ steps.jest-owner.outputs.owner == 'mobile-ci' }}
+        run: echo 'The required Mobile CI runs mobile Jest for dev pull requests.' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Setup pnpm
+        if: ${{ steps.jest-owner.outputs.owner != 'mobile-ci' }}
         uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
         with:
           run_install: false
 
-      - name: Setup Node.js
+      - name: Set up pnpm cache
+        if: ${{ steps.jest-owner.outputs.owner != 'mobile-ci' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
@@ -66,12 +95,11 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install dependencies
+        if: ${{ steps.jest-owner.outputs.owner != 'mobile-ci' }}
         run: pnpm install --frozen-lockfile
 
-      - name: Workflow contract tests
-        run: node --test scripts/ci/workflow-contract.test.mjs scripts/ci/aggregate-gate.test.mjs scripts/ci/migration-idempotency.test.mjs
-
       - name: Unit tests
+        if: ${{ steps.jest-owner.outputs.owner != 'mobile-ci' }}
         run: pnpm --filter ./mobile test
         env:
           CI: true

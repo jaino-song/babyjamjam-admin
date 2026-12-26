@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { classifyPaths } from "./impact.mjs";
 
 const WORKSPACE_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
 const BABY_CASE_KEYS_MIGRATION_NAME = "20261126010000_baby_case_keys";
@@ -167,6 +170,188 @@ test("mobile unit gate selects source and configuration changes but not docs-onl
     assert.doesNotMatch(workflow, /- 'mobile\/docs\/\*\*'/, "docs-only mobile changes must stay out of the unit gate");
     assert.doesNotMatch(workflow, /continue-on-error:/, "a skipped or failing unit gate must not be hidden");
     assertUsesPinnedActions(workflow, "mobile-unit-ci.yml");
+});
+
+function mobileUnitJob(workflow) {
+    return jobBlock(workflow, "mobile-unit", "mobile-unit-ci.yml");
+}
+
+function assertUnconditionalStep(step, description) {
+    assert.ok(step, description);
+    assert.doesNotMatch(step.join("\n"), /^\s*(?:-\s+)?if:/m, description);
+}
+
+test("standalone mobile Jest delegates only an exact dev pull request", async (t) => {
+    const fileName = "mobile-unit-ci.yml";
+    const steps = stepBlocks(mobileUnitJob(await readWorkflow(fileName)), "mobile-unit", fileName);
+    const route = steps.find((step) => step.includes("        id: jest-owner"));
+    assertUnconditionalStep(route, "Jest ownership must be resolved on every event");
+    const routeText = route.join("\n");
+    assert.ok(route.includes("          PR_BASE_REF: ${{ github.base_ref }}"), "use the PR base ref");
+    assert.doesNotMatch(routeText, /github\.(?:head_ref|ref(?:_name)?)\b/);
+
+    const scriptStart = route.indexOf("          node --input-type=module <<'NODE'");
+    const scriptEnd = route.indexOf("          NODE");
+    assert.ok(scriptStart !== -1 && scriptEnd > scriptStart, "ownership must use the installed Node");
+    const script = route.slice(scriptStart + 1, scriptEnd).map((line) => line.slice(10)).join("\n");
+    assert.doesNotMatch(script, /\$\{\{/, "pass expressions through env, outside the script");
+    const directory = await mkdtemp(resolve(tmpdir(), "mobile-jest-owner-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+
+    for (const [label, event, base, head, owner] of [
+        ["dev PR", "pull_request", "dev", "feature/mobile", "mobile-ci"],
+        ["main PR from a dev head", "pull_request", "main", "dev", "standalone"],
+        ["preview PR", "pull_request", "preview", "feature/mobile", "standalone"],
+        ["feature PR", "pull_request", "feature/mobile", "dev", "standalone"],
+        ["fix PR", "pull_request", "fix/mobile", "dev", "standalone"],
+        ["CI PR", "pull_request", "ci/mobile", "dev", "standalone"],
+        ["case-variant base", "pull_request", "Dev", "dev", "standalone"],
+        ["prefixed dev ref", "pull_request", "refs/heads/dev", "dev", "standalone"],
+        ["empty base", "pull_request", "", "dev", "standalone"],
+        ["missing base", "pull_request", undefined, "dev", "standalone"],
+        ["push", "push", "dev", "dev", "standalone"],
+        ["merge group", "merge_group", "dev", "dev", "standalone"],
+        ["dispatch", "workflow_dispatch", "dev", "dev", "standalone"],
+        ["related PR event", "pull_request_target", "dev", "dev", "standalone"],
+        ["unknown event", "future_event", "dev", "dev", "standalone"],
+        ["missing event", undefined, "dev", "dev", "standalone"],
+    ]) {
+        const output = resolve(directory, "output");
+        await writeFile(output, "");
+        const env = { GITHUB_OUTPUT: output, GITHUB_HEAD_REF: head };
+        if (event !== undefined) env.GITHUB_EVENT_NAME = event;
+        if (base !== undefined) env.PR_BASE_REF = base;
+        execFileSync(process.execPath, ["--input-type=module", "-e", script], { env });
+        assert.equal(await readFile(output, "utf8"), "owner=" + owner + "\n", label);
+    }
+});
+
+test("standalone mobile contracts run with checkout and Node 20 before pnpm", async () => {
+    const fileName = "mobile-unit-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    const job = mobileUnitJob(workflow);
+    const steps = stepBlocks(job, "mobile-unit", fileName);
+    assert.match(workflow, /^permissions:\n  contents: read$/m);
+    assert.doesNotMatch(workflow, /^ {2,}[A-Za-z-]+: write$/m);
+    assert.match(workflow, /^  pull_request:\n    branches: \[ main, dev, preview, "feature\/\*\*", "fix\/\*\*", "ci\/\*\*" \]$/m);
+    assert.match(workflow, /^  workflow_dispatch:$/m);
+    assert.match(workflow, /^  merge_group:$/m);
+    assert.ok(job.includes("    name: mobile unit tests"));
+    assert.ok(job.includes("    timeout-minutes: 20"));
+    assert.doesNotMatch(job.join("\n"), /^    if:/m);
+
+    const [checkout, node, contracts] = steps;
+    assertUnconditionalStep(checkout, "checkout must run on every event");
+    assert.match(checkout.join("\n"), /^      - uses: actions\/checkout@[0-9a-f]{40}\b/m);
+    assert.ok(checkout.includes("          persist-credentials: false"));
+    assert.doesNotMatch(checkout.join("\n"), /^\s+ref:/m, "checkout the event revision");
+
+    assertUnconditionalStep(node, "Node setup must run on every event");
+    assert.match(node.join("\n"), /^        uses: actions\/setup-node@[0-9a-f]{40}\b/m);
+    assert.ok(node.includes("          node-version: '20'"));
+    assert.doesNotMatch(node.join("\n"), /pnpm|cache:/);
+
+    assertUnconditionalStep(contracts, "workflow contracts must run on every event");
+    assert.deepEqual(contracts.filter(Boolean), [
+        "      - name: Workflow contract tests",
+        "        run: node --test scripts/ci/workflow-contract.test.mjs scripts/ci/aggregate-gate.test.mjs scripts/ci/migration-idempotency.test.mjs",
+    ]);
+});
+
+test("standalone mobile fallback keeps frozen install, cache, and mandatory CI Jest", async () => {
+    const fileName = "mobile-unit-ci.yml";
+    const steps = stepBlocks(mobileUnitJob(await readWorkflow(fileName)), "mobile-unit", fileName);
+    const pnpm = steps.find((step) => stepName(step) === "Setup pnpm");
+    const cachedNode = steps.find((step) => step.includes("          cache: 'pnpm'"));
+    const install = steps.find((step) => stepName(step) === "Install dependencies");
+    const jest = steps.find((step) => stepName(step) === "Unit tests");
+    const fallback = "        if: ${{ steps.jest-owner.outputs.owner != 'mobile-ci' }}";
+    const route = steps.find((step) => step.includes("        id: jest-owner"));
+    let previousIndex = steps.indexOf(route);
+    assert.notEqual(previousIndex, -1);
+    for (const [name, step] of [["pnpm", pnpm], ["cache", cachedNode], ["install", install], ["Jest", jest]]) {
+        assert.ok(step?.includes(fallback), name + " must run unless Mobile CI owns Jest");
+        assert.ok(steps.indexOf(step) > previousIndex, name + " must run in order after ownership resolution");
+        previousIndex = steps.indexOf(step);
+    }
+    assert.match(pnpm.join("\n"), /^        uses: pnpm\/action-setup@[0-9a-f]{40}\b/m);
+    assert.ok(pnpm.includes("          run_install: false"));
+    assert.match(cachedNode.join("\n"), /^        uses: actions\/setup-node@[0-9a-f]{40}\b/m);
+    assert.ok(cachedNode.includes("          node-version: '20'"));
+    assert.ok(cachedNode.includes("          cache-dependency-path: pnpm-lock.yaml"));
+    assert.ok(install.includes("        run: pnpm install --frozen-lockfile"));
+    assert.match(jest.join("\n"), /^        run: pnpm --filter \.\/mobile test\n        env:\n          CI: true$/m);
+
+    const report = steps.find((step) => stepName(step) === "Report Jest coverage by required Mobile CI");
+    assert.ok(report?.includes("        if: ${{ steps.jest-owner.outputs.owner == 'mobile-ci' }}"));
+    assert.match(report.join("\n"), /required Mobile CI runs mobile Jest for dev pull requests/);
+    assert.match(report.join("\n"), /GITHUB_STEP_SUMMARY/);
+    assert.doesNotMatch(report.join("\n"), /\b(?:pass(?:ed)?|success(?:ful(?:ly)?)?)\b/i);
+});
+
+test("required Mobile CI listens on dev PRs and runs the same mandatory Jest", async () => {
+    const fileName = "mobile-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    const prTrigger = triggerBlock(workflow, "pull_request", fileName);
+    const branches = prTrigger.match(/^    branches: \[([^\n]+)\]$/m);
+    assert.ok(branches?.[1].split(",").map((branch) => branch.trim()).includes("dev"));
+    assert.doesNotMatch(prTrigger, /^    (?:paths(?:-ignore)?|branches-ignore|types):/m);
+
+    const impact = jobBlock(workflow, "impact", fileName).join("\n");
+    assert.match(impact, /^    uses: \.\/\.github\/workflows\/ci-impact\.yml$/m);
+    assert.match(impact, /^      component: mobile$/m);
+    const checks = jobBlock(workflow, "checks", fileName);
+    assert.ok(checks.includes("    needs: impact"));
+    assert.ok(checks.includes("    if: needs.impact.outputs.mobile == 'true'"));
+    assert.doesNotMatch(checks.join("\n"), /continue-on-error:/);
+
+    const steps = stepBlocks(checks, "checks", fileName);
+    const checkout = steps.find((step) => step.some((line) => line.includes("actions/checkout@")));
+    assertUnconditionalStep(checkout, "Mobile CI must checkout the event revision");
+    assert.doesNotMatch(checkout.join("\n"), /^\s+ref:/m);
+    const node = steps.find((step) => step.some((line) => line.includes("actions/setup-node@")));
+    assertUnconditionalStep(node, "Mobile CI must set up Node 20");
+    assert.ok(node.includes("          node-version: '20'"));
+    const jest = steps.find((step) => stepName(step) === "Unit tests");
+    assertUnconditionalStep(jest, "Mobile CI must run Jest whenever mobile impact is selected");
+    assert.match(jest.join("\n"), /^        run: pnpm --filter \.\/mobile test\n        env:\n          CI: true$/m);
+
+    const verify = jobBlock(workflow, "verify", fileName);
+    assert.ok(verify.includes("    needs: [impact, checks]"));
+    assert.ok(verify.includes("    if: ${{ always() }}"));
+    assert.ok(verify.includes("          CHECKS_RESULT: ${{ needs.checks.result }}"));
+});
+
+test("mobile impact selects every standalone unit trigger path family", async () => {
+    const fileName = "mobile-unit-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    const pathFamilies = new Map([
+        ["mobile/src/**", ["mobile/src/app/page.tsx", "mobile/src/AGENTS.md"]],
+        ["mobile/tests/**", ["mobile/tests/example.spec.ts"]],
+        ["mobile/scripts/**", ["mobile/scripts/check.mjs"]],
+        ["mobile/*.config.*", ["mobile/jest.config.js"]],
+        ["mobile/*config*", ["mobile/tsconfig.json", "mobile/.editorconfig"]],
+        ["mobile/*.json", ["mobile/app.json"]],
+        ["mobile/package.json", ["mobile/package.json"]],
+        ["mobile/next-env.d.ts", ["mobile/next-env.d.ts"]],
+        ["packages/shared/**", ["packages/shared/src/index.ts", "packages/shared/policies/test.md"]],
+        ["packages/service-record-ui/**", ["packages/service-record-ui/src/index.tsx"]],
+        ["package.json", ["package.json"]],
+        ["pnpm-lock.yaml", ["pnpm-lock.yaml"]],
+        ["pnpm-workspace.yaml", ["pnpm-workspace.yaml"]],
+        ["scripts/ci/**", ["scripts/ci/workflow-contract.test.mjs", "scripts/ci/policies/gates.md"]],
+        [".github/workflows/mobile-unit-ci.yml", [".github/workflows/mobile-unit-ci.yml"]],
+    ]);
+    for (const trigger of ["push", "pull_request"]) {
+        const block = triggerBlock(workflow, trigger, fileName);
+        const globs = [...block.matchAll(/^      - '([^']+)'$/gm)].map((match) => match[1]);
+        assert.deepEqual(globs.sort(), [...pathFamilies.keys()].sort(), trigger + " path families");
+    }
+    for (const paths of pathFamilies.values()) {
+        for (const path of paths) {
+            assert.equal(classifyPaths([path]).selected.mobile, true, path);
+        }
+    }
 });
 
 test("shared contract gate covers the package and all three consumers", async () => {
