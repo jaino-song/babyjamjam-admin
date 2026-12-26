@@ -157,6 +157,9 @@ function resolveStoredAreaId(
   return areaTemplates?.some((template) => template.areaId === trimmed) ? trimmed : "";
 }
 
+// `hint` is the specific reason behind a failure whose alert message does not already say it.
+type PageSubmissionAlert = ContractSubmissionAlert & { hint?: string };
+
 type ClientWithBirthdayAliases = Client & Partial<Record<
   "birthDate" | "birth_date" | "dateOfBirth" | "customerBirthDate" | "customerDOB",
   string | null
@@ -336,7 +339,7 @@ export default function ContractCreationPage() {
   const [isEformsignModalOpen, setIsEformsignModalOpen] = useState(false);
   const [isProgressModalOpen, setIsProgressModalOpen] = useState(false);
   const [isExistingContractConfirmOpen, setIsExistingContractConfirmOpen] = useState(false);
-  const [submissionAlert, setSubmissionAlert] = useState<ContractSubmissionAlert | null>(null);
+  const [submissionAlert, setSubmissionAlert] = useState<PageSubmissionAlert | null>(null);
   const [submissionLock, setSubmissionLock] = useState<ContractSubmissionAlert | null>(null);
   const isMountedRef = useRef(false);
   const submissionInFlightRef = useRef(false);
@@ -767,9 +770,12 @@ export default function ContractCreationPage() {
   const showSubmissionFailure = (
     error: unknown,
     fallbackOutcome: ProblemOutcome = "UNKNOWN",
+    hint?: string,
   ): ContractSubmissionAlert => {
-    const alert = buildContractSubmissionAlert(error, fallbackOutcome);
+    const alert: PageSubmissionAlert = { ...buildContractSubmissionAlert(error, fallbackOutcome), hint };
     if (!isMountedRef.current) return alert;
+    // The progress window covers the whole page and has no close button, so the alert needs it gone.
+    setIsProgressModalOpen(false);
     setSubmissionAlert(alert);
     focusContractValidationErrors(alert.errors, setActiveStep);
     if (alert.locked) {
@@ -1356,8 +1362,10 @@ export default function ContractCreationPage() {
         return;
       }
       setCalendarSaveMessage(null);
-      // 1. Manual-entry client creation. The confirmed id is retained in the
-      // form store so an uncertain dispatch never suggests deleting it.
+      // 1. Manual-entry client creation. A newly registered client's id is retained in the
+      // form store so an uncertain dispatch never suggests deleting it. A client reused through
+      // the duplicate-phone question was matched by phone, so its id is kept only in the
+      // persisted-client refs: a retry after the draft's phone changed must not write to it.
       const persistedIdentity = persistedClientIdentityRef.current;
       const reusePersistedClient = retryWithPersistedClientRef.current
         && (clientId !== null || (persistedIdentity?.name === name && persistedIdentity.phone === phone));
@@ -1448,6 +1456,7 @@ export default function ContractCreationPage() {
           source: "contract_auto_registration" as const,
         };
         let newClient: unknown;
+        let reusedByPhone = false;
         submissionWriteStartedRef.current = true;
         try {
           newClient = await createClientMutation.mutateAsync(autoRegistrationPayload);
@@ -1468,6 +1477,7 @@ export default function ContractCreationPage() {
           if (!shouldReuse) return;
           try {
             newClient = await createClientMutation.mutateAsync({ ...autoRegistrationPayload, reuseExistingClient: true });
+            reusedByPhone = true;
           } catch (reuseError) {
             showSubmissionFailure(reuseError, "UNKNOWN");
             return;
@@ -1481,7 +1491,7 @@ export default function ContractCreationPage() {
         const draft = useFormStore.getState();
         registeredForAnotherDraft = draft.name !== autoRegistrationPayload.name
           || draft.phone !== autoRegistrationPayload.phone;
-        if (isMountedRef.current && !registeredForAnotherDraft) setClientId(finalClientId);
+        if (isMountedRef.current && !registeredForAnotherDraft && !reusedByPhone) setClientId(finalClientId);
       }
       if (!finalClientId) {
         showErrorToast("고객 정보를 먼저 선택하거나 등록해 주세요.");
@@ -1690,8 +1700,9 @@ export default function ContractCreationPage() {
                 completed: false,
                 failed: true,
               }));
-              setProgressErrorHint("전자문서와 PDF 동기화가 완료되지 않았습니다. 계약 목록에서 상태를 확인해 주세요.");
-              showSubmissionFailure(adopted, "UNKNOWN");
+              const hint = "전자문서와 PDF 동기화가 완료되지 않았습니다. 계약 목록에서 상태를 확인해 주세요.";
+              setProgressErrorHint(hint);
+              showSubmissionFailure(adopted, "UNKNOWN", hint);
               return;
             }
             if (typeof adopted.documentId !== "string" || adopted.documentId.trim().length === 0) {
@@ -1707,9 +1718,12 @@ export default function ContractCreationPage() {
             });
             setCreationProgress({ step: "sent", completed: true, failed: false });
             queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
-          } catch (error) {
-            setProgressErrorHint("전자문서 등록 상태를 확인할 수 없어 계약 목록에서 확인해 주세요.");
-            showSubmissionFailure(error, "UNKNOWN");
+          } catch {
+            const hint = "전자문서 등록 상태를 확인할 수 없어 계약 목록에서 확인해 주세요.";
+            setProgressErrorHint(hint);
+            // The document already exists at the provider, so this stays unknown and locked
+            // whatever the adopt call threw.
+            showSubmissionFailure(new Error("The document could not be adopted"), "UNKNOWN", hint);
           }
           return;
         }
@@ -1732,8 +1746,9 @@ export default function ContractCreationPage() {
           return;
         }
         if (headless.reason === "duplicate_pending_document") {
-          setProgressErrorHint("최근 생성된 진행 중 문서가 있어 계약 목록에서 상태를 확인해 주세요.");
-          showSubmissionFailure(headless, "UNKNOWN");
+          const hint = "최근 생성된 진행 중 문서가 있어 계약 목록에서 상태를 확인해 주세요.";
+          setProgressErrorHint(hint);
+          showSubmissionFailure(headless, "UNKNOWN", hint);
           return;
         }
 
@@ -1755,10 +1770,11 @@ export default function ContractCreationPage() {
           return;
         }
 
-        setProgressErrorHint(getSafeHeadlessFailureMessage(
+        const hint = getSafeHeadlessFailureMessage(
           typeof headlessFailureReason === "string" ? headlessFailureReason : undefined,
-        ));
-        showSubmissionFailure(headless, "UNKNOWN");
+        );
+        setProgressErrorHint(hint);
+        showSubmissionFailure(headless, "UNKNOWN", hint);
       } catch (headlessError) {
         // A thrown dispatch has no server guarantee that the provider was not
         // reached. Do not open the iframe or permit a blind replay.
@@ -1869,6 +1885,11 @@ export default function ContractCreationPage() {
                 </AlertTitle>
                 <AlertDescription data-component="mobile_contracts-new_screen_root_submission-alert_description">
                   <p>{submissionAlert.message}</p>
+                  {submissionAlert.hint ? (
+                    <p data-component="mobile_contracts-new_screen_root_submission-alert_hint">
+                      {submissionAlert.hint}
+                    </p>
+                  ) : null}
                   {submissionAlert.errors?.length ? (
                     <ul>
                       {submissionAlert.errors.map((error, index) => (

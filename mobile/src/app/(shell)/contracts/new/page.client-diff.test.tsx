@@ -16,6 +16,7 @@ import {
   KR_BUILTIN_CALENDAR,
 } from "@/lib/date/business-days";
 import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
+import { buildContractSubmissionAlert, CONTRACT_OUTCOME_COPY } from "./page.helpers";
 let useFormStore: typeof import("@/stores/form-store").useFormStore;
 const JANUARY_2027 = new Date("2027-01-12T12:00:00.000Z");
 
@@ -925,6 +926,9 @@ describe("mobile contract form - prices belong to the current contract and clien
       expect(document.querySelector('[data-component="mobile_contracts-new_progress_modal"]')).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "닫기" }));
       expect(screen.getByRole("button", { name: "계약서 생성" })).toBeDisabled();
+    } else if (exit === "unknown-unmount") {
+      await waitFor(() => expect(field("mobile_contracts-new_screen_root_submission-alert")).toBeVisible());
+      expect(document.querySelector('[data-component="mobile_contracts-new_progress_modal"]')).toBeNull();
     } else {
       expect(field("mobile_contracts-new_progress_modal")).toBeVisible();
     }
@@ -1106,6 +1110,158 @@ describe("mobile contract form - prices belong to the current contract and clien
       expect(mockCreateClient).not.toHaveBeenCalled();
     },
   );
+
+  describe("a failed submission and the progress window", () => {
+    const STATUS_BUTTON = "계약 목록에서 상태 확인";
+    const UNKNOWN = CONTRACT_OUTCOME_COPY.UNKNOWN;
+    const PARTIAL = CONTRACT_OUTCOME_COPY.PARTIALLY_APPLIED;
+    const progressWindow = () => document.querySelector('[data-component="mobile_contracts-new_progress_modal"]');
+    const submissionAlert = () => field("mobile_contracts-new_screen_root_submission-alert");
+    const alertHint = () => document.querySelector(
+      '[data-component="mobile_contracts-new_screen_root_submission-alert_hint"]',
+    );
+    const primaryButton = () => screen.getByRole("button", { name: "계약서 생성" });
+    const nothingApplied = () => ({
+      isAxiosError: true,
+      response: {
+        status: 400,
+        data: createProblemDetails({
+          code: "VALIDATION_FAILED", outcome: "NOT_APPLIED", requestId: "req-not-applied", status: 400,
+        }),
+      },
+    });
+    const answer = (result: Record<string, unknown>) => () => {
+      mockDispatchHeadless.mockResolvedValueOnce({ ok: false, ...result });
+    };
+    const adoption = (arrange: () => void) => () => {
+      answer({ reason: "local_persist_failed", remoteDocumentId: "doc-remote" })();
+      arrange();
+    };
+
+    beforeEach(() => {
+      mockDispatchHeadless.mockReset().mockResolvedValue({ ok: true, documentId: "doc-1", durationMs: 1 });
+      mockAdoptDocument.mockReset();
+    });
+
+    async function failSubmission() {
+      submit();
+      await waitFor(() => expect(submissionAlert()).toBeVisible());
+      await waitFor(() => expect(screen.getByRole("button", { name: "이전" })).toBeEnabled());
+    }
+
+    it.each([
+      ["an UNKNOWN answer", answer({ outcome: "UNKNOWN" }), UNKNOWN, null],
+      ["a thrown dispatch", () => {
+        mockDispatchHeadless.mockRejectedValueOnce(new Error("socket hang up"));
+      }, UNKNOWN, null],
+      [
+        "a duplicate pending document",
+        answer({ reason: "duplicate_pending_document" }),
+        UNKNOWN,
+        "최근 생성된 진행 중 문서가 있어 계약 목록에서 상태를 확인해 주세요.",
+      ],
+      [
+        "the final fallback",
+        answer({ reason: "CLIENT_ASSIGNMENT_REQUIRED" }),
+        UNKNOWN,
+        "고객의 제공인력 배정을 먼저 저장한 뒤 다시 시도해 주세요.",
+      ],
+      [
+        "an incomplete mirror",
+        adoption(() => mockAdoptDocument.mockResolvedValueOnce({
+          documentId: "doc-adopted", warnings: ["mirror_sync_failed"],
+        })),
+        UNKNOWN,
+        "전자문서와 PDF 동기화가 완료되지 않았습니다. 계약 목록에서 상태를 확인해 주세요.",
+      ],
+      [
+        "an adopt call that throws a plain error",
+        adoption(() => mockAdoptDocument.mockRejectedValueOnce(new Error("socket hang up"))),
+        UNKNOWN,
+        "전자문서 등록 상태를 확인할 수 없어 계약 목록에서 확인해 주세요.",
+      ],
+      [
+        "an adopt call refused as nothing applied",
+        adoption(() => mockAdoptDocument.mockRejectedValueOnce(nothingApplied())),
+        UNKNOWN,
+        "전자문서 등록 상태를 확인할 수 없어 계약 목록에서 확인해 주세요.",
+      ],
+      [
+        "a partly applied outcome without a remote id",
+        answer({ outcome: "PARTIALLY_APPLIED" }),
+        PARTIAL,
+        null,
+      ],
+    ])("closes the window and leaves the locked alert reachable after %s", async (_case, arrange, copy, hint) => {
+      arrange();
+      await openStoredContract(false);
+      await failSubmission();
+
+      expect(progressWindow()).toBeNull();
+      const alert = within(submissionAlert());
+      expect(alert.getByText(copy.title)).toBeVisible();
+      const message = alert.getByText(copy.message, { selector: "p" });
+      if (hint === null) {
+        expect(alertHint()).toBeNull();
+      } else {
+        expect(alertHint()).toHaveTextContent(hint);
+        expect(message.nextElementSibling).toBe(alertHint());
+      }
+      expect(primaryButton()).toBeDisabled();
+      invokeReactClick(primaryButton());
+      expect(mockDispatchHeadless).toHaveBeenCalledTimes(1);
+      fireEvent.click(alert.getByRole("button", { name: STATUS_BUTTON }));
+      expect(mockPush).toHaveBeenCalledWith("/contracts");
+    });
+
+    it("closes the window and allows a retry after a thrown problem that says nothing was applied", async () => {
+      const problem = nothingApplied();
+      const expected = buildContractSubmissionAlert(problem);
+      expect(expected).toMatchObject({ verified: true, locked: false });
+      mockDispatchHeadless.mockRejectedValueOnce(problem);
+      await openStoredContract(false);
+      await failSubmission();
+
+      expect(progressWindow()).toBeNull();
+      expect(within(submissionAlert()).getByText(expected.title)).toBeVisible();
+      expect(within(submissionAlert()).getByText(expected.message, { selector: "p" })).toBeVisible();
+      expect(alertHint()).toBeNull();
+      expect(primaryButton()).toBeEnabled();
+    });
+
+    it("keeps the window until the redirect after a success", async () => {
+      await openStoredContract(false);
+      submit();
+      await waitFor(() => expect(mockStartNavigation).toHaveBeenCalledTimes(1));
+      expect(progressWindow()).toBeVisible();
+      act(() => jest.advanceTimersByTime(3000));
+      expect(progressWindow()).toBeNull();
+      expect(mockPush).toHaveBeenCalledWith("/contracts");
+    });
+
+    it("shows no hint in the alert after a known template failure", async () => {
+      answer({ reason: "template_workflow_config_invalid" })();
+      await openStoredContract(false);
+      await failSubmission();
+
+      expect(progressWindow()).toBeNull();
+      expect(alertHint()).toBeNull();
+    });
+
+    it("shows no hint in the alert after the iframe fallback reports an error", async () => {
+      mockIframeFallback();
+      await openStoredContract(false);
+      submit();
+      await waitFor(() => expect(mockGenerateDocument).toHaveBeenCalledTimes(1));
+      await act(async () => { jest.advanceTimersByTime(500); });
+      expect(mockOpenDocument).toHaveBeenCalledTimes(1);
+      act(() => mockOpenDocument.mock.calls[0][2].onError({}));
+
+      expect(submissionAlert()).toBeVisible();
+      expect(progressWindow()).toBeNull();
+      expect(alertHint()).toBeNull();
+    });
+  });
 
   it("keeps the manual draft when leaving with the client difference question open", async () => {
     const view = await openStoredContract(true);
@@ -3096,6 +3252,156 @@ describe("mobile contract form - leaving before the first write keeps the draft"
       expect(mockCreateClient).toHaveBeenCalledTimes(1);
       expect(mockUpdateClient).toHaveBeenCalledTimes(1);
       expect(mockUpdateClient.mock.calls[0][0]).toMatchObject({ id: 8, dto: { address: "인천시 서구" } });
+    });
+
+    it.each([
+      [
+        "a duplicate pending document",
+        { reason: "duplicate_pending_document" },
+        "최근 생성된 진행 중 문서가 있어 계약 목록에서 상태를 확인해 주세요.",
+      ],
+      [
+        "the final fallback",
+        { reason: "CLIENT_ASSIGNMENT_REQUIRED" },
+        "고객의 제공인력 배정을 먼저 저장한 뒤 다시 시도해 주세요.",
+      ],
+      [
+        "an incomplete mirror",
+        { reason: "local_persist_failed", remoteDocumentId: "doc-remote", adopted: true },
+        "전자문서와 PDF 동기화가 완료되지 않았습니다. 계약 목록에서 상태를 확인해 주세요.",
+      ],
+      [
+        "an adopt call that throws",
+        { reason: "local_persist_failed", remoteDocumentId: "doc-remote", adopted: false },
+        "전자문서 등록 상태를 확인할 수 없어 계약 목록에서 확인해 주세요.",
+      ],
+    ])("keeps the hint with the locked alert after another pick following %s", async (_case, result, hint) => {
+      const { adopted, ...dispatch } = result as { adopted?: boolean };
+      mockAdoptDocument.mockReset();
+      if (adopted === true) mockAdoptDocument.mockResolvedValueOnce({ warnings: ["mirror_sync_failed"] });
+      if (adopted === false) mockAdoptDocument.mockRejectedValueOnce(new Error("socket hang up"));
+      mockDispatchHeadless.mockResolvedValueOnce({ ok: false, ...dispatch });
+      await openDraft("an unchanged client", null);
+      await submitAndFail();
+      backToFirstStep();
+
+      mockClients = [otherClient()];
+      selectStoredClient();
+
+      expect(document.querySelector(
+        '[data-component="mobile_contracts-new_screen_root_submission-alert_hint"]',
+      )).toHaveTextContent(hint);
+    });
+
+    describe("a customer reused through the duplicate-phone question", () => {
+      const REUSE_DIALOG = "계약서 생성 확인";
+      const TYPED_NAME = "새로운 고객";
+      const OTHER_STORED_NAME = "저장된 고객";
+      const otherStoredClient = () => makeClient({ id: 3, name: "다른 저장 고객", phone: "01000000003" });
+      // Stores a contract type and a payment date that differ from the draft's.
+      const reusedClient = (name: string) => makeClient({
+        id: 7, name, phone: "01012341234", areaId: "Seogu", copaymentReceivedDate: "2027-01-05",
+      });
+      const sentContract = (call: number) => mockDispatchHeadless.mock.calls[call]?.[0] as Record<string, unknown>;
+
+      async function failWithReusedClient(storedName: string) {
+        mockClients = [otherStoredClient()];
+        mockCreateClient
+          .mockRejectedValueOnce({
+            isAxiosError: true,
+            response: { status: 409, data: { code: "CLIENT_PHONE_ALREADY_REGISTERED" } },
+          })
+          .mockImplementationOnce(async () => {
+            mockClients = [otherStoredClient(), reusedClient(storedName)];
+            return { id: 7 };
+          });
+        mockDispatchHeadless.mockResolvedValueOnce(KNOWN_FAILURE);
+        await openDraft("a new client", null);
+        submit();
+        const question = await screen.findByRole("dialog", { name: REUSE_DIALOG });
+        fireEvent.click(within(question).getByRole("button", { name: "확인" }));
+        await waitFor(() => expect(submissionAlert()).not.toBeNull());
+        await waitForSubmissionToEnd();
+        expect(mockCreateClient).toHaveBeenLastCalledWith(expect.objectContaining({ reuseExistingClient: true }));
+        expect(dispatchedClientId(0)).toBe(7);
+        expect(sentContract(0).area).toBe("Namdonggu");
+      }
+
+      function changeOnFirstStep(change: () => void) {
+        backToFirstStep();
+        change();
+        forwardToLastStep();
+      }
+
+      async function retry() {
+        submit();
+        await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(2));
+      }
+
+      it("contracts the reused customer without writing its id to the form store", async () => {
+        await failWithReusedClient(OTHER_STORED_NAME);
+
+        expect(useFormStore.getState().clientId).toBeNull();
+      });
+
+      it("neither updates nor contracts the reused customer after only the phone was changed", async () => {
+        await failWithReusedClient(OTHER_STORED_NAME);
+        changeOnFirstStep(() => fireEvent.change(phoneInput(), { target: { value: "01099990000" } }));
+        mockCreateClient.mockResolvedValueOnce({ id: 12 });
+        await retry();
+
+        expect(mockUpdateClient).not.toHaveBeenCalled();
+        expect(dispatchedClientId(1)).toBe(12);
+        expect(mockCreateClient).toHaveBeenCalledTimes(3);
+        const registration = mockCreateClient.mock.calls[2][0] as Record<string, unknown>;
+        expect(registration).toMatchObject({ name: TYPED_NAME, phone: "010-9999-0000" });
+        expect(registration).not.toHaveProperty("reuseExistingClient");
+      });
+
+      it.each([
+        ["another name", OTHER_STORED_NAME],
+        ["the typed name", TYPED_NAME],
+      ])("sends the same contract again on an unchanged retry (stored under %s)", async (_case, storedName) => {
+        await failWithReusedClient(storedName);
+        await retry();
+
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(mockCreateClient).toHaveBeenCalledTimes(2);
+        expect(mockUpdateClient).not.toHaveBeenCalled();
+        expect(dispatchedClientId(1)).toBe(7);
+        expect(sentContract(1).area).toBe(sentContract(0).area);
+        expect(sentContract(1).copaymentReceivedDate).toBe(sentContract(0).copaymentReceivedDate);
+      });
+
+      it("updates the reused customer without a question when its stored name differs", async () => {
+        await failWithReusedClient(OTHER_STORED_NAME);
+        changeOnFirstStep(() => fireEvent.change(addressInput(), { target: { value: "인천시 서구" } }));
+        await retry();
+
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+        expect(mockUpdateClient.mock.calls[0][0]).toMatchObject({
+          id: 7, dto: { address: "인천시 서구", areaId: "Namdonggu" },
+        });
+        expect(mockCreateClient).toHaveBeenCalledTimes(2);
+        expect(dispatchedClientId(1)).toBe(7);
+      });
+
+      it.each([
+        [UPDATE_CLIENT, 1],
+        [CONTRACT_ONLY, 0],
+      ])("asks about the matching customer's differences and follows %s", async (choice, updates) => {
+        await failWithReusedClient(TYPED_NAME);
+        changeOnFirstStep(() => fireEvent.change(addressInput(), { target: { value: "인천시 서구" } }));
+        submit();
+        const question = await screen.findByRole("dialog", { name: DIFF_TITLE });
+        fireEvent.click(within(question).getByRole("button", { name: choice }));
+        await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(2));
+
+        expect(mockUpdateClient).toHaveBeenCalledTimes(updates);
+        expect(mockCreateClient).toHaveBeenCalledTimes(2);
+        expect(dispatchedClientId(1)).toBe(7);
+      });
     });
   });
 });
