@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { QueryClient, QueryClientProvider, useQueries, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver, useQueries, useQuery } from "@tanstack/react-query";
 import { useEformsignDocsLiveStream } from "../useEformsignDocsLiveStream";
 
 const mockRefreshAppAuthSession = jest.fn<Promise<void>, []>();
@@ -530,6 +530,125 @@ describe("useEformsignDocsLiveStream", () => {
         data: queryClient.getQueryData(queryKey),
         invalidated: queryClient.getQueryState(queryKey)?.isInvalidated,
       }).toEqual({ reads: readCount, data: finalValue, invalidated: false });
+    });
+
+    describe("settling an active read during deferred catch-up", () => {
+      const queryKey = QUERY_KEYS[0];
+      let unsubscribeRead: (() => void) | undefined;
+
+      afterEach(() => {
+        unsubscribeRead?.();
+        unsubscribeRead = undefined;
+      });
+
+      async function reopenWithPendingRead() {
+        invalidateSpy.mockRestore();
+        queryClient.setQueryData(queryKey, "stale", { updatedAt: Date.now() - QUERY_OPTIONS.staleTime });
+        let resolveRead!: (value: string) => void;
+        let rejectRead!: (error: Error) => void;
+        const pendingRead = new Promise<string>((resolve, reject) => {
+          resolveRead = resolve;
+          rejectRead = reject;
+        });
+        const onAbort = jest.fn();
+        const queryFn = jest.fn<Promise<string>, [{ signal: AbortSignal }]>()
+          .mockImplementationOnce(({ signal }) => {
+            signal.addEventListener("abort", onAbort);
+            return pendingRead;
+          })
+          .mockResolvedValue("current");
+        mountStream();
+        // Keep the query active without a React render rebuilding the cleared cache.
+        const observer = new QueryObserver(queryClient, { ...QUERY_OPTIONS, queryKey, queryFn });
+        unsubscribeRead = observer.subscribe(() => undefined);
+        const first = MockEventSource.instances[0];
+        act(() => {
+          first.fireOpen();
+          setVisibility("hidden");
+          first.emit("error");
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+        act(() => setVisibility("visible"));
+        await advance(1);
+        expect(MockEventSource.instances).toHaveLength(2);
+        act(() => MockEventSource.instances[1].fireOpen());
+        expect(queryFn).toHaveBeenCalledTimes(1);
+        expect(onAbort).not.toHaveBeenCalled();
+        expect(queryClient.getQueryCache().find({ queryKey })?.isActive()).toBe(true);
+        expect(queryClient.getQueryState(queryKey)).toMatchObject({
+          data: "stale", error: null, fetchStatus: "fetching", isInvalidated: true,
+        });
+        return { queryFn, onAbort, resolveRead, rejectRead };
+      }
+
+      function readState(queryFn: jest.Mock) {
+        const state = queryClient.getQueryState(queryKey);
+        return {
+          reads: queryFn.mock.calls.length,
+          data: state?.data,
+          error: state?.error,
+          fetchStatus: state?.fetchStatus,
+          invalidated: state?.isInvalidated,
+        };
+      }
+
+      test("preserves cached data when the active read is deliberately cancelled", async () => {
+        const { queryFn, onAbort, resolveRead } = await reopenWithPendingRead();
+        await act(() => queryClient.cancelQueries({ queryKey, exact: true }));
+        resolveRead("late");
+        await advance(1);
+
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        expect(queryClient.getQueryCache().find({ queryKey })?.isActive()).toBe(true);
+        expect(readState(queryFn)).toEqual({
+          reads: 1, data: "stale", error: null, fetchStatus: "idle", invalidated: false,
+        });
+      });
+
+      test.each([
+        ["a terminal error", new Error("Synthetic read failure")],
+        ["a simulated 401", Object.assign(new Error("Synthetic read 401"), { response: { status: 401 } })],
+      ] as const)("preserves %s with retry disabled", async (_scenario, error) => {
+        const { queryFn, onAbort, rejectRead } = await reopenWithPendingRead();
+        rejectRead(error);
+        await advance(1);
+
+        expect(onAbort).not.toHaveBeenCalled();
+        expect(readState(queryFn)).toEqual({
+          reads: 1, data: "stale", error, fetchStatus: "idle", invalidated: true,
+        });
+        expect(queryClient.getQueryState(queryKey)?.error).toBe(error);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(mockRefreshAppAuthSession).not.toHaveBeenCalled();
+        expect(mockRedirectToLoginOnce).not.toHaveBeenCalled();
+      });
+
+      test("leaves catch-up to a newer read that replaces the pending read", async () => {
+        const { queryFn, onAbort, resolveRead } = await reopenWithPendingRead();
+        await act(() => queryClient.refetchQueries({ queryKey, exact: true }));
+        resolveRead("late");
+        await advance(1);
+
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        expect(readState(queryFn)).toEqual({
+          reads: 2, data: "current", error: null, fetchStatus: "idle", invalidated: false,
+        });
+      });
+
+      test("does not recreate the query after cancel and clear", async () => {
+        const { queryFn, onAbort, resolveRead } = await reopenWithPendingRead();
+        await act(async () => {
+          const cancellation = queryClient.cancelQueries({ queryKey, exact: true });
+          queryClient.clear();
+          await cancellation;
+        });
+        resolveRead("late");
+        await advance(1);
+
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        expect(queryFn).toHaveBeenCalledTimes(1);
+        expect(queryClient.getQueryState(queryKey)).toBeUndefined();
+      });
     });
   });
 
