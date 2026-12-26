@@ -48,6 +48,9 @@ import { SbMessageTriggerRuleBranchOverrideRepository } from "infrastructure/dat
 import { SbMessageTriggerRuleRepository } from "infrastructure/database/repositories/sb.message-trigger-rule.repository";
 import { SbReceiptLinkTokenRepository } from "infrastructure/database/repositories/sb.receipt-link-token.repository";
 import { SbSystemSettingRepository } from "infrastructure/database/repositories/sb.system-setting.repository";
+import { SERVICE_RECORD_CASE_STATUS } from "application/services/service-record-lifecycle.service";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
+import { appendClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { mirrorDetail } from "../contracts/contracts-fixture";
 import { createBranch, createClient, createEformsignDoc, createMessageTriggerRule } from "../helpers/factories";
 import { closeIntegrityPrisma, createIntegrityPrisma, describeReal, type IntegrityPrisma } from "../helpers/real-db";
@@ -55,12 +58,10 @@ import { RowTracker } from "../helpers/tracker";
 
 const pdf = Buffer.from("%PDF-1.7 synthetic private fixture");
 const pdfDigest = createHash("sha256").update(pdf).digest("hex");
-const COMPLETION_ACTION = "client.service_record_completion";
 const dateChanged = "Service record dates changed";
 const endDate = new Date("2026-12-10T00:00:00.000Z");
 const dueAt = new Date("2026-12-10T01:00:00.000Z");
 const completedAt = new Date("2026-12-14T03:00:00.000Z");
-const openCaseStatus = "IN_PROGRESS";
 
 describeReal("automatic end notice held for an open service record on PostgreSQL", () => {
     let db: IntegrityPrisma;
@@ -94,7 +95,8 @@ describeReal("automatic end notice held for an open service record on PostgreSQL
         await db.raw.message_trigger_job.deleteMany({ where: { branchId } });
         await db.raw.message_trigger_rule_branch_override.deleteMany({ where: { branchId } });
         await db.raw.system_setting.deleteMany({ where: { key: { startsWith: `branch:${branchId}:` } } });
-        await db.raw.admin_audit_event.deleteMany({ where: { branchId, action: COMPLETION_ACTION } });
+        // admin_audit_event is append-only (trigger admin_audit_event_append_only raises on DELETE) and has no FK:
+        // the latch row stays behind, keyed by this run's unique branch and client ids, until the throwaway database is dropped.
         await tracker.cleanup(db.raw);
     });
 
@@ -205,19 +207,25 @@ describeReal("automatic end notice held for an open service record on PostgreSQL
     }
 
     const openCase = (clientId: number) => db.raw.service_record_case.create({
-        data: { branchId, clientId, status: openCaseStatus, startDate: new Date("2026-12-01"), endDate },
+        data: { branchId, clientId, status: SERVICE_RECORD_CASE_STATUS.IN_PROGRESS, startDate: new Date("2026-12-01"), endDate },
     });
 
     const jobsOf = (ruleId: string) => db.raw.message_trigger_job.findMany({ where: { branchId, ruleId }, orderBy: { createdAt: "asc" } });
 
-    /** The completion latch plus the reconcile `dispatchCompletionMessages` runs, as the completion path does. */
+    /**
+     * What a completed record leaves behind, then the reconcile `dispatchCompletionMessages` runs. The case row carries the status
+     * `recomputeInTransaction` writes for a complete case (READY_TO_FINALIZE with completedAt), the latch row is written by the real
+     * `appendClientRecordCompletionLatch`, and the client row gets the COMPLETED status `applyClientServiceRecordCompletion` stores
+     * (its end date is already the last service date here, so it stays).
+     */
     async function complete(f: Awaited<ReturnType<typeof fixture>>) {
         jest.setSystemTime(completedAt);
-        await db.raw.service_record_case.updateMany({ where: { branchId, clientId: f.client.id }, data: { status: "SUBMITTED", completedAt } });
-        await db.raw.admin_audit_event.create({
-            data: { tenantId: branchId, branchId, action: COMPLETION_ACTION, targetType: "client", targetId: String(f.client.id),
-                outcome: "success", source: "service-record", createdAt: completedAt,
-                beforePayload: { endDate: endDate.toISOString() }, afterPayload: { endDate: endDate.toISOString(), completedAt: completedAt.toISOString() } },
+        await db.raw.service_record_case.updateMany({ where: { branchId, clientId: f.client.id },
+            data: { status: SERVICE_RECORD_CASE_STATUS.READY_TO_FINALIZE, completedAt } });
+        await db.raw.$transaction(async tx => {
+            await appendClientRecordCompletionLatch(tx, { branchId, clientId: f.client.id }, endDate, endDate, completedAt, completedAt);
+            expect((await tx.client.updateMany({ where: { id: f.client.id, branchId, deletedAt: null, endDate },
+                data: { serviceStatus: SERVICE_STATUS.COMPLETED } })).count).toBe(1);
         });
         await f.trigger.reconcileServiceRecordDateRules(branchId, f.client.id, {
             startDate: false, endDate: true, scheduleIds: [], recordCompletion: true,
