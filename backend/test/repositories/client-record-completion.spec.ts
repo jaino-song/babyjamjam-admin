@@ -4,12 +4,14 @@ import {
 } from "application/services/service-record-lifecycle.service";
 import {
     clientRecordCompletionTabWhere,
+    clientRecordIncompleteWhere,
     completionOfCountableCases,
     countableServiceRecordCaseWhere,
     FINALIZED_SERVICE_RECORD_CASE_STATUSES,
     openServiceRecordCaseWhere,
     REVIEW_SERVICE_RECORD_CASE_STATUSES,
 } from "domain/repositories/client-record-completion";
+import { clientListTabWhere } from "domain/repositories/client.repository.interface";
 import { SERVICE_RECORD_COMPLETION_RULE_START_DATE } from "domain/value-objects/service-status.vo";
 
 describe("client record completion", () => {
@@ -84,7 +86,7 @@ describe("clientRecordCompletionTabWhere", () => {
     const todayStart = new Date("2026-12-09T00:00:00.000Z");
     const ruleStartDate = "2026-12-01";
 
-    it.each([null, ruleStartDate] as const)("combines date and record completion for rule start %s", (startDate) => {
+    function recordFacts(startDate: string | null) {
         const countable = countableServiceRecordCaseWhere();
         const completedByRecords = {
             ...(startDate === null ? {} : { endDate: { gte: new Date(`${startDate}T00:00:00.000Z`) } }),
@@ -93,12 +95,44 @@ describe("clientRecordCompletionTabWhere", () => {
                 { serviceRecordCases: { none: { branchId, AND: [countable, openServiceRecordCaseWhere()] } } },
             ],
         };
+        // Past end (on or after the rule start, when there is one) with a countable case still open.
+        const recordIncomplete = {
+            endDate: { lt: todayStart, ...(startDate === null ? {} : { gte: new Date(`${startDate}T00:00:00.000Z`) }) },
+            serviceRecordCases: { some: { branchId, AND: [countable, openServiceRecordCaseWhere()] } },
+        };
+        return { completedByRecords, recordIncomplete };
+    }
+
+    it.each([null, ruleStartDate] as const)("combines date and record completion for rule start %s", (startDate) => {
+        const { completedByRecords, recordIncomplete } = recordFacts(startDate);
         expect(clientRecordCompletionTabWhere("active", branchId, todayStart, startDate)).toEqual({
             endDate: { gte: todayStart }, NOT: completedByRecords,
         });
+        // The completed tab leaves out a past-end client whose countable record is still open.
         expect(clientRecordCompletionTabWhere("completed", branchId, todayStart, startDate)).toEqual({
             OR: [{ endDate: { lt: todayStart } }, completedByRecords],
+            NOT: recordIncomplete,
         });
+    });
+
+    it.each([null, ruleStartDate] as const)("pins the record_incomplete where clause for rule start %s", (startDate) => {
+        const { recordIncomplete } = recordFacts(startDate);
+        expect(clientRecordIncompleteWhere(branchId, todayStart, startDate)).toEqual(recordIncomplete);
+        expect(clientListTabWhere("record_incomplete", branchId, todayStart, startDate)).toEqual({
+            AND: [
+                expect.anything(),
+                { bookingConfirmedAt: { not: null } },
+                { startDate: { lte: todayStart } },
+                recordIncomplete,
+            ],
+        });
+    });
+
+    it.each([null, ruleStartDate] as const)("makes completed and record_incomplete complements for rule start %s", (startDate) => {
+        const incomplete = clientRecordIncompleteWhere(branchId, todayStart, startDate);
+        // The same condition is negated in the completed clause and positive in the record_incomplete tab.
+        expect(clientRecordCompletionTabWhere("completed", branchId, todayStart, startDate).NOT).toEqual(incomplete);
+        expect(clientListTabWhere("record_incomplete", branchId, todayStart, startDate).AND).toContainEqual(incomplete);
     });
 
     it.each(["active", "completed"] as const)("defaults to the exported rule-start date for the %s tab", (tab) => {
