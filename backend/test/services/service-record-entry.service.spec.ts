@@ -437,6 +437,32 @@ describe("ServiceRecordEntryService insertion marker", () => {
         expect(draft.updateMany).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { action: "saving", lock: false },
+        { action: "submitting", lock: true },
+    ])("aligns the schedule key when $action a signed legacy draft after insertion", async ({ lock }) => {
+        const clientSignedAt = new Date("2026-12-24T01:00:00.000Z");
+        const existing = {
+            ...shiftedDraft,
+            caseSessionIndex: 14,
+            scheduleId: 11,
+            sessionIndex: 15,
+            serviceDate: new Date("2026-12-24"),
+            clientSignature: SIGNATURE,
+            clientSignedAt,
+        };
+        const h = createHarness({ existing, days: submittedRows(true), transactionRecord: record });
+        h.transactionClient.admin_audit_event.count.mockResolvedValue(1);
+        const dto = createDto({ serviceDate: "2026-12-24", clientSignature: "data:image/png;base64,d29ybGQ=" });
+
+        const saved = await h.service.upsertSession(context, 14, dto, lock, "1", await versionFor(existing));
+
+        expect(h.upsert).toHaveBeenCalledWith(expect.objectContaining({
+            update: expect.objectContaining({ scheduleId: context.scheduleId, sessionIndex: 14 }),
+        }));
+        expect(saved).toMatchObject({ id: existing.id, locked: lock, clientSignature: SIGNATURE, clientSignedAt });
+    });
+
     it("re-reads an archive change before exposing an empty slot, and fails closed during churn", async () => {
         const days = submittedRows(true);
         const { prisma, service } = readContext(days, 1);
@@ -1428,14 +1454,14 @@ describe("ServiceRecordEntryService.upsertSession", () => {
             updateSignature: async () => ({ count: 0 }),
         });
 
-        await service.upsertSession(context, 1, createDto({
+        const saved = await service.upsertSession(context, 1, createDto({
             clientSignature: "data:image/png;base64,d29ybGQ=",
         }), true);
 
         const updateData = upsert.mock.calls[0][0].update;
         expect(updateData).toMatchObject({
-            scheduleId: existing.scheduleId, sessionIndex: existing.sessionIndex, employeeId: existing.employeeId,
-            employeeNameSnapshot: existing.employeeNameSnapshot, formVersion: existing.formVersion,
+            scheduleId: context.scheduleId, sessionIndex: 1, employeeId: context.employeeId,
+            employeeNameSnapshot: "제공자", formVersion: 1,
         });
         expect(updateData).not.toHaveProperty("clientSignature");
         expect(updateData).not.toHaveProperty("clientSignedAt");
@@ -1452,8 +1478,7 @@ describe("ServiceRecordEntryService.upsertSession", () => {
                 updatedAt: expect.any(Date),
             },
         });
-        expect(existing.clientSignature).toBe(SIGNATURE);
-        expect(existing.clientSignedAt).toBe(signedAt);
+        expect(saved).toMatchObject({ clientSignature: SIGNATURE, clientSignedAt: signedAt });
     });
 
     it("uses a null-signature conditional write so only one concurrent first signature wins", async () => {

@@ -927,18 +927,16 @@ export class ServiceRecordEntryService {
             }
 
             const submittedAt = lock ? new Date() : existing?.submittedAt ?? null;
-            // Unsigned writes use the validated caregiver schedule and free any
-            // stale key left by insertion. A legacy unlocked row may already be signed.
-            const signedDay = existing?.clientSignature ? existing : null;
+            // Every unlocked write releases any stale schedule key left by insertion.
             const data = {
                 branchId: ctx.branchId,
-                scheduleId: signedDay ? signedDay.scheduleId : ctx.scheduleId,
+                scheduleId: ctx.scheduleId,
                 serviceRecordCaseId: record.id,
                 caseSessionIndex: sessionIndex,
-                employeeId: signedDay ? signedDay.employeeId : ctx.employeeId,
-                employeeNameSnapshot: signedDay ? signedDay.employeeNameSnapshot : employeeName,
-                formVersion: signedDay?.formVersion ?? record.formVersion,
-                sessionIndex: signedDay?.sessionIndex ?? sessionIndex,
+                employeeId: ctx.employeeId,
+                employeeNameSnapshot: employeeName,
+                formVersion: record.formVersion,
+                sessionIndex,
                 serviceDate,
                 ...(dateChanged ? { periodMismatchKeptAt: null } : {}),
                 answers: answers as Prisma.InputJsonValue,
