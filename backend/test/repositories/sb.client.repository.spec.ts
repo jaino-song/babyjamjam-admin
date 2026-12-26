@@ -653,6 +653,7 @@ describe("SbClientRepository", () => {
                     replacement_requested: 2,
                     active: 2,
                     completed: 2,
+                    record_incomplete: 2,
                     terminated: 2,
                 },
                 dueDate: { thisMonth: 2, nextMonth: 2 },
@@ -660,7 +661,7 @@ describe("SbClientRepository", () => {
             });
 
             const countArgs = clientModel.count.mock.calls.map(([args]) => args as { where: Record<string, unknown> });
-            expect(countArgs).toHaveLength(11);
+            expect(countArgs).toHaveLength(12);
             expect(countArgs.every(({ where }) => where["branchId"] === branchId)).toBe(true);
             expect(countArgs.some(({ where }) => {
                 const predicates = [where, ...(Array.isArray(where["AND"]) ? where["AND"] : [])] as Array<Record<string, unknown>>;
@@ -730,16 +731,26 @@ describe("SbClientRepository", () => {
             pageClientModel.findMany.mockImplementation(findMany);
             pageClientModel.count.mockImplementation(count);
 
-            const [summary, active, completed, ending] = await Promise.all([
+            const [summary, active, completed, recordIncomplete, ending] = await Promise.all([
                 repository.getListSummary(branchId),
                 repository.findAllPaginated(branchId, 1, 10, undefined, "active", now),
                 repository.findAllPaginated(branchId, 1, 10, undefined, "completed", now),
+                repository.findAllPaginated(branchId, 1, 10, undefined, "record_incomplete", now),
                 repository.findEndingWithinDays(branchId, 3, now),
             ]);
 
             expect(active.data.map(({ id }) => id)).toEqual([3]);
-            expect(completed.data.map(({ id }) => id)).toEqual([1, 2, 4]);
-            expect(summary.byTab).toMatchObject({ active: active.total, completed: completed.total });
+            // Row 1 ended with an open record: 기록 미완료, not 완료. Row 4 is latched, so it stays 완료.
+            expect(recordIncomplete.data.map(({ id }) => id)).toEqual([1]);
+            expect(completed.data.map(({ id }) => id)).toEqual([2, 4]);
+            expect(summary.byTab).toMatchObject({
+                active: active.total,
+                completed: completed.total,
+                record_incomplete: recordIncomplete.total,
+            });
+            // The two past-end tabs partition the rows the old completed tab held (1, 2, 4).
+            expect(summary.byTab.completed + summary.byTab.record_incomplete).toBe(3);
+            expect(summary.byTab.all).toBe(4);
             expect(ending.map(({ id }) => id)).toEqual([3]);
             expect(summary.serviceEnd.count).toBe(1);
         });
@@ -809,8 +820,8 @@ describe("SbClientRepository", () => {
             const countArgs = clientModel.count.mock.calls.map(([args]) => args as { where: Record<string, unknown> });
             expect(countArgs.some(({ where }) => where["branchId"] === "branch-a")).toBe(true);
             expect(countArgs.some(({ where }) => where["branchId"] === "branch-b")).toBe(true);
-            expect(countArgs.filter(({ where }) => where["branchId"] === "branch-a")).toHaveLength(11);
-            expect(countArgs.filter(({ where }) => where["branchId"] === "branch-b")).toHaveLength(11);
+            expect(countArgs.filter(({ where }) => where["branchId"] === "branch-a")).toHaveLength(12);
+            expect(countArgs.filter(({ where }) => where["branchId"] === "branch-b")).toHaveLength(12);
         });
     });
 

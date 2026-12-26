@@ -537,6 +537,29 @@ describe("ClientController (Integration)", () => {
                 );
             });
 
+            it("should accept the record_incomplete tab and pass it to the paginated method", async () => {
+                clientService.findAllPaginated.mockResolvedValue({
+                    data: [],
+                    total: 0,
+                    page: 1,
+                    limit: 10,
+                    totalPages: 0,
+                });
+
+                const response = await request(app.getHttpServer())
+                    .get("/clients")
+                    .query({ page: "1", limit: "10", tab: "record_incomplete" });
+
+                expect(response.status).toBe(200);
+                expect(clientService.findAllPaginated).toHaveBeenCalledWith(
+                    expect.any(String),
+                    1,
+                    10,
+                    undefined,
+                    "record_incomplete",
+                );
+            });
+
             it("should reject an unknown status tab before calling service", async () => {
                 const response = await request(app.getHttpServer())
                     .get("/clients")
@@ -566,6 +589,7 @@ describe("ClientController (Integration)", () => {
                     replacement_requested: 0,
                     active: 1,
                     completed: 1,
+                    record_incomplete: 0,
                     terminated: 0,
                 },
                 dueDate: { thisMonth: 1, nextMonth: 0 },

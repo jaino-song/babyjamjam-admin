@@ -180,6 +180,8 @@ export class MockClientRepository implements IClientRepository {
             [SERVICE_STATUS.REPLACEMENT_REQUESTED]: data.filter(client => effectiveStatus(client) === SERVICE_STATUS.REPLACEMENT_REQUESTED).length,
             [SERVICE_STATUS.ACTIVE]: data.filter(client => effectiveStatus(client) === SERVICE_STATUS.ACTIVE).length,
             [SERVICE_STATUS.COMPLETED]: data.filter(client => effectiveStatus(client) === SERVICE_STATUS.COMPLETED).length,
+            // The in-memory fixtures carry no service-record cases, so no client is 기록 미완료 here.
+            record_incomplete: 0,
             [SERVICE_STATUS.TERMINATED]: data.filter(client => effectiveStatus(client) === SERVICE_STATUS.TERMINATED).length,
         };
 

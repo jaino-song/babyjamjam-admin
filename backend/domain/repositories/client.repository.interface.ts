@@ -1,5 +1,5 @@
 import type { ServiceRecordEditSource, ServiceRecordEditSourceDay } from "./service-record-edit.repository.interface";
-import { clientRecordCompletionTabWhere } from "./client-record-completion";
+import { clientRecordCompletionTabWhere, clientRecordIncompleteWhere } from "./client-record-completion";
 import { ClientEntity } from "domain/entities/client.entity";
 import {
     SERVICE_STATUS,
@@ -33,6 +33,8 @@ export const CLIENT_LIST_TAB_VALUES = [
     SERVICE_STATUS.REPLACEMENT_REQUESTED,
     SERVICE_STATUS.ACTIVE,
     SERVICE_STATUS.COMPLETED,
+    // A display tab, not a stored status: service ended but the service record is incomplete.
+    "record_incomplete",
     SERVICE_STATUS.TERMINATED,
 ] as const;
 
@@ -243,6 +245,13 @@ export function clientListTabWhere(
                 { startDate: { lte: todayStart } },
                 { endDate: { not: null } },
                 clientRecordCompletionTabWhere("completed", branchId, todayStart, ruleStartDate),
+            ]);
+        case "record_incomplete":
+            return withNonManualStatus([
+                { bookingConfirmedAt: { not: null } },
+                { startDate: { lte: todayStart } },
+                clientRecordIncompleteWhere(branchId, todayStart, ruleStartDate),
+                ...excludeLatch,
             ]);
         case SERVICE_STATUS.TERMINATED:
         case SERVICE_STATUS.REPLACEMENT_REQUESTED:
