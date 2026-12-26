@@ -709,6 +709,15 @@ export default function ContractCreationPage() {
     }
   }, [calendarReady, clientSelectionCount, startDate, voucherDuration, setEndDate, setKeptEndDateInputs]);
 
+  // A send that finishes after staff left ends the kept end date in the store only, so the page
+  // opened since then drops its own mark and calculates.
+  useEffect(() => {
+    if (keptEndDateInputs !== null || keptEndDateInputsRef.current === null) return;
+    keptEndDateInputsRef.current = null;
+    endDateCalcInputsRef.current = null;
+    setClientSelectionCount((count) => count + 1);
+  }, [keptEndDateInputs]);
+
   // Declared after the end-date effect, which has to see the current inputs before the kept duration advances.
   useEffect(() => {
     if (hasSelectableVoucherType || !fullPrice || !grant || !actualPrice) return;
