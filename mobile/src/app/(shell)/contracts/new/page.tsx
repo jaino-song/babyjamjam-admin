@@ -247,14 +247,14 @@ export default function ContractCreationPage() {
     showEmployee2, employee2Id, employee2Name, employee2Phone,
     voucherType, voucherDuration, voucherYear,
     fullPrice, grant, actualPrice, pricesManuallyEdited,
-    startDate, endDate, paymentDate, historicalPaymentDate, isContractReissue,
+    startDate, endDate, keptEndDateInputs, paymentDate, historicalPaymentDate, isContractReissue,
     preservePrefilledPrices,
     setClientId, setIsManualEntry, setName, setPhone, setBirthday, setAddress, setDueDate, setArea,
     setIsEmployeeManualEntry, setEmployeeSelection,
     setShowEmployee2, setIsEmployee2ManualEntry, setEmployee2Selection,
     setVoucherType, setVoucherDuration, setVoucherYear,
     setFullPrice, setGrant, setActualPrice, setPricesManuallyEdited,
-    setStartDate, setEndDate, setPaymentDate,
+    setStartDate, setEndDate, setKeptEndDateInputs, setPaymentDate,
     resetAll,
     setPreservePrefilledPrices,
     supersede, clearSupersede,
@@ -304,11 +304,9 @@ export default function ContractCreationPage() {
   // cleared (never left stale), a notice is shown and submitting is blocked until it is resolved.
   const [endDateUnsupported, setEndDateUnsupported] = useState(false);
   const endDateCalcInputsRef = useRef<{ startDate: string; voucherDuration: string } | null>(null);
-  // The (startDate, duration) a picked client's stored end date was filled with; no recalculation while they stay the same.
-  // A client prefilled from another screen arrives with its stored end date, which is kept too.
-  const keptEndDateInputsRef = useRef<{ startDate: string; voucherDuration: string } | null>(
-    clientId !== null && endDate && startDate ? { startDate, voucherDuration } : null,
-  );
+  // The (startDate, duration) the present end date was kept for; no recalculation while they stay the same.
+  // The store remembers it across visits. A copy, because the duration effects below change it in place.
+  const keptEndDateInputsRef = useRef(keptEndDateInputs ? { ...keptEndDateInputs } : null);
 
   const pickedVoucherYearRef = useRef(false);
   // An authority reset clears the contract draft even if this page is still mounted.
@@ -676,6 +674,8 @@ export default function ContractCreationPage() {
       }
       keptEndDateInputsRef.current = null;
     }
+    // From here the present end date no longer counts as kept, whether or not a new one can be calculated yet.
+    setKeptEndDateInputs(null);
     if (!startDate || !voucherDuration) {
       endDateCalcSkippedRef.current = false;
       setEndDateUnsupported(false);
@@ -705,7 +705,7 @@ export default function ContractCreationPage() {
       setEndDate("");
       setEndDateUnsupported(true);
     }
-  }, [calendarReady, clientSelectionCount, startDate, voucherDuration, setEndDate]);
+  }, [calendarReady, clientSelectionCount, startDate, voucherDuration, setEndDate, setKeptEndDateInputs]);
 
   // Declared after the end-date effect, which has to see the current inputs before the kept duration advances.
   useEffect(() => {
@@ -732,6 +732,7 @@ export default function ContractCreationPage() {
     const kept = keptEndDateInputsRef.current;
     if (kept?.startDate === startDate && kept.voucherDuration === voucherDuration) {
       kept.voucherDuration = String(matchedPrice.duration);
+      setKeptEndDateInputs({ ...kept });
     }
     setVoucherType(matchedType);
     setVoucherDuration(String(matchedPrice.duration));
@@ -741,6 +742,7 @@ export default function ContractCreationPage() {
     allVoucherPrices,
     fullPrice,
     grant,
+    setKeptEndDateInputs,
     setPricesManuallyEdited,
     setVoucherDuration,
     setVoucherType,
@@ -757,9 +759,10 @@ export default function ContractCreationPage() {
     const kept = keptEndDateInputsRef.current;
     if (kept?.startDate === startDate && kept.voucherDuration === voucherDuration) {
       kept.voucherDuration = onlyDuration;
+      setKeptEndDateInputs({ ...kept });
     }
     setVoucherDuration(onlyDuration);
-  }, [setVoucherDuration, startDate, voucherDuration, voucherPriceInfos, voucherType]);
+  }, [setKeptEndDateInputs, setVoucherDuration, startDate, voucherDuration, voucherPriceInfos, voucherType]);
 
   const showErrorToast = (message: string) => {
     // Locally authored validation copy renders verbatim — the legacy
@@ -882,6 +885,7 @@ export default function ContractCreationPage() {
           startDate: clientStartDate,
           voucherDuration: clientDuration,
         };
+        setKeptEndDateInputs({ ...keptEndDateInputsRef.current });
         endDateCalcSkippedRef.current = false;
       } else {
         endDateCalcInputsRef.current = null;
@@ -2380,6 +2384,12 @@ export default function ContractCreationPage() {
                           setEndDateUnsupported(false);
                           fieldInteractions.onChange("endDate", endDateInput, formatIsoDateInput(e.target.value));
                           handleDateInputChange(setEndDateInput, setEndDate, e.target.value);
+                          // What staff typed or emptied is kept when the page is opened again. After the
+                          // write, which clears the mark.
+                          const typedEndDate = formatIsoDateInput(e.target.value);
+                          if (isRealIsoDate(typedEndDate) || typedEndDate.length === 0) {
+                            setKeptEndDateInputs({ startDate, voucherDuration });
+                          }
                         }}
                         onFocus={() => fieldInteractions.onFocus("endDate")}
                         onBlur={(e) => fieldInteractions.onBlur("endDate", e.currentTarget.value)}
