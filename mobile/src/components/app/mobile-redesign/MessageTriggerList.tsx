@@ -7,7 +7,9 @@ import {
   MESSAGE_EVENT_LABELS,
   MESSAGE_RECIPIENT_LABELS,
   SERVICE_RECORD_LINK_RULE_ID,
+  SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS,
   getMessageTemplateLabel,
+  type ServiceRecordReminderTriggerTemplateKey,
 } from "@babyjamjam/shared";
 
 import {
@@ -61,14 +63,20 @@ interface LiveTriggerDisplayRow extends BaseTriggerDisplayRow {
 
 type TriggerDisplayRow = LiveTriggerDisplayRow;
 
-const SERVICE_RECORD_REMINDER_TIMING: ReadonlyMap<string, string> = new Map([
-  ["SERVICE_RECORD_REMINDER", "기록이 없는 날의 다음 날 오전 9시"],
-  ["SERVICE_RECORD_MISSED_DATES", "서비스 종료일 오전 9시"],
-]);
+const SERVICE_RECORD_REMINDER_TIMING: Readonly<Record<ServiceRecordReminderTriggerTemplateKey, string>> = {
+  SERVICE_RECORD_REMINDER: "기록이 없는 날의 다음 날 오전 9시",
+  SERVICE_RECORD_MISSED_DATES: "서비스 종료일 오전 9시",
+};
+
+function isServiceRecordReminderTemplateKey(
+  templateKey: string,
+): templateKey is ServiceRecordReminderTriggerTemplateKey {
+  return (SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS as readonly string[]).includes(templateKey);
+}
 
 /** The two caregiver reminders are system rules: only the branch switch is theirs to change. */
 function isServiceRecordReminderRule(rule: MessageTriggerRule) {
-  return SERVICE_RECORD_REMINDER_TIMING.has(rule.templateKey);
+  return isServiceRecordReminderTemplateKey(rule.templateKey);
 }
 
 const EVENT_SORT_ORDER: Record<TriggerEventType, number> = {
@@ -89,8 +97,9 @@ function getRuleTimingLabel(rule: MessageTriggerRule) {
   }
   // The two missed-record reminders carry a nominal event and offset only; their real timing is
   // fixed by their own scheduler, so the generic "서비스 시작일 당일" text would be wrong.
-  const reminderTiming = SERVICE_RECORD_REMINDER_TIMING.get(rule.templateKey);
-  if (reminderTiming) return reminderTiming;
+  if (isServiceRecordReminderTemplateKey(rule.templateKey)) {
+    return SERVICE_RECORD_REMINDER_TIMING[rule.templateKey];
+  }
   const eventLabel = MESSAGE_EVENT_LABELS[rule.eventType];
 
   if (rule.offsetType === "IMMEDIATE") {

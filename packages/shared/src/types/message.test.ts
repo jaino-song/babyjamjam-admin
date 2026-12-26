@@ -8,6 +8,8 @@ import {
   MESSAGE_TRIGGER_TARGET_CLIENT_STATUSES,
   MESSAGE_TRIGGER_TARGET_CLIENT_STATUS_LABELS,
   MESSAGE_TRIGGER_TEMPLATE_KEYS,
+  SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS,
+  SMS_TRIGGER_TEMPLATE_KEYS,
   createMessageTriggerRuleSchema,
   updateMessageTriggerRuleSchema,
 } from "./message";
@@ -35,6 +37,19 @@ describe("message trigger shared contract", () => {
     ]);
     expect(MESSAGE_TRIGGER_TEMPLATE_KEYS).toContain("SERVICE_END_NOTICE");
     expect(CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS).toContain("SERVICE_END_NOTICE");
+  });
+
+  it("lists exactly the two caregiver missed-record reminders and keeps them out of the configurable list", () => {
+    expect(SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS).toEqual([
+      "SERVICE_RECORD_REMINDER",
+      "SERVICE_RECORD_MISSED_DATES",
+    ]);
+    for (const key of SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS) {
+      expect(MESSAGE_TRIGGER_TEMPLATE_KEYS).toContain(key);
+      expect(SMS_TRIGGER_TEMPLATE_KEYS).toContain(key);
+      expect(CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS).not.toContain(key);
+    }
+    expect(CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS).not.toContain("SERVICE_RECORD_LINK");
   });
 
   it("accepts SERVICE_END_NOTICE and preserves backend-owned fields", () => {

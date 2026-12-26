@@ -230,6 +230,17 @@ export const SMS_TRIGGER_TEMPLATE_KEYS: MessageTriggerTemplateKey[] = [
   "SERVICE_END_NOTICE",
 ];
 
+// The two caregiver missed-record reminders. They are global system rules that the
+// service-record reminder scheduler creates itself, so clients recognise them by template key
+// (never by id) and show fixed timing words instead of the stored event and offset.
+export const SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS = [
+  "SERVICE_RECORD_REMINDER",
+  "SERVICE_RECORD_MISSED_DATES",
+] as const satisfies readonly MessageTriggerTemplateKey[];
+
+export type ServiceRecordReminderTriggerTemplateKey =
+  (typeof SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS)[number];
+
 // SERVICE_RECORD_LINK is scheduled by the dedicated service-record lifecycle
 // (it needs a signed URL and an assigned employee). Exposing it in the generic
 // rule builder would create a rule that cannot supply those values safely.
@@ -237,8 +248,7 @@ export const SMS_TRIGGER_TEMPLATE_KEYS: MessageTriggerTemplateKey[] = [
 // same reason (a link and the list of missed days).
 const DEDICATED_SMS_TRIGGER_TEMPLATE_KEYS: readonly MessageTriggerTemplateKey[] = [
   "SERVICE_RECORD_LINK",
-  "SERVICE_RECORD_REMINDER",
-  "SERVICE_RECORD_MISSED_DATES",
+  ...SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS,
 ];
 export const CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS: MessageTriggerTemplateKey[] =
   SMS_TRIGGER_TEMPLATE_KEYS.filter((key) => !DEDICATED_SMS_TRIGGER_TEMPLATE_KEYS.includes(key));

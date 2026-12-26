@@ -86,6 +86,8 @@ export declare const messageTriggerTargetClientStatusSchema: z.ZodEnum<{
 export declare const MESSAGE_TRIGGER_AUTOMATIC_VARIABLE_KEYS: Readonly<Record<MessageTriggerTemplateKey, readonly string[]>>;
 export declare const SMS_TRIGGER_TO_SYSTEM_TEMPLATE: Partial<Record<MessageTriggerTemplateKey, SystemTemplateKey>>;
 export declare const SMS_TRIGGER_TEMPLATE_KEYS: MessageTriggerTemplateKey[];
+export declare const SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS: readonly ["SERVICE_RECORD_REMINDER", "SERVICE_RECORD_MISSED_DATES"];
+export type ServiceRecordReminderTriggerTemplateKey = (typeof SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS)[number];
 export declare const CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS: MessageTriggerTemplateKey[];
 export declare function getTriggerTemplateChannel(key: MessageTriggerTemplateKey): "sms" | "unsupported";
 export type SupportedTriggerProvider = "sms";
