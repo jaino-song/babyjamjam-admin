@@ -1253,6 +1253,9 @@ export const ContractCreationForm = ({
     }
     isSubmittingRef.current = true;
     onSubmissionStateChange?.(true);
+    // 이 실행이 보낸 고객과 초안의 고객이 달라졌는지. store의 draftToken은 다시 연 폼의 제출도 함께 쓰므로 여기서만 기억해요.
+    let customerChanged = false;
+    const isReplaced = (): boolean => customerChanged || isDraftReplaced(draftToken);
     try {
       if (employeeId === null || (showEmployee2 && employee2Id === null)) {
         // 문제는 제공인력 선택 필드의 라벨 줄 메시지로 보여줘요.
@@ -1319,7 +1322,7 @@ export const ContractCreationForm = ({
               showPeriodLockedNote: omitPeriodFields && diffRows.some((row) => CLIENT_PERIOD_DIFF_KEYS.has(row.key)),
             });
             // 아직 아무것도 저장하지 않았어요. 초안이 바뀌었으면 여기서 그만둬요.
-            if (isDraftReplaced(draftToken)) {
+            if (isReplaced()) {
               if (decision !== "cancel") reportDroppedSubmission(draftToken);
               return;
             }
@@ -1361,12 +1364,12 @@ export const ContractCreationForm = ({
             areaId: area || null,
             source: "contract_auto_registration" as const,
           };
-          // 등록 요청이 끝났을 때(실패 포함) 초안의 고객이 달라졌으면 새 초안으로 봐요. 이후 결과는 지금 폼에 반영하지 않아요.
+          // 등록 요청이 끝났을 때(실패 포함) 초안의 고객이 달라졌으면 이 실행에는 바뀐 초안이에요. 이후 결과는 지금 폼에 반영하지 않아요.
           const registerClient = async (payload: typeof autoRegistrationPayload & { reuseExistingClient?: boolean }) => {
             try {
               return await createClientMutation.mutateAsync(payload);
             } finally {
-              if (!isDraftReplaced(draftToken) && !draftStillNamesCustomer(payload)) startNewDraft();
+              if (!draftStillNamesCustomer(payload)) customerChanged = true;
             }
           };
           let newClient;
@@ -1380,14 +1383,14 @@ export const ContractCreationForm = ({
             // clientId 페이로드도 받아든다.
             const isDuplicatePhone = conflict.code === "CLIENT_PHONE_ALREADY_REGISTERED" || Boolean(conflict.clientId);
             // 초안이 바뀌었으면 기존 고객으로 진행할지 물을 수 없어서 등록 실패로 끝내요.
-            if (!isDuplicatePhone || isDraftReplaced(draftToken)) {
+            if (!isDuplicatePhone || isReplaced()) {
               // Locally authored copy — the upstream conflict body is never
               // stringified into the error.
               throw new AuthoredSubmissionError("고객 자동 등록에 실패했어요.");
             }
             const shouldReuse = await requestConfirmation("이미 같은 전화번호의 고객이 있습니다. 기존 고객으로 계약을 진행할까요?");
             if (!shouldReuse) return;
-            if (isDraftReplaced(draftToken)) {
+            if (isReplaced()) {
               reportDroppedSubmission(draftToken);
               return;
             }
@@ -1396,7 +1399,7 @@ export const ContractCreationForm = ({
           }
           finalClientId = newClient.id;
           if (!reusedExistingClient) autoRegisteredClientId = newClient.id;
-          if (!isDraftReplaced(draftToken)) {
+          if (!isReplaced()) {
             setClientId(newClient.id);
             // 다시 쓴 고객은 이미 저장된 고객이라, 다음 제출부터는 고른 고객처럼 저장값과 비교해요.
             if (reusedExistingClient) {
@@ -1451,7 +1454,7 @@ export const ContractCreationForm = ({
               },
           });
           // 저장된 값이 바뀌었으니 다음 비교는 방금 저장한 값을 기준으로 해요.
-          if (loadedBaseline && formDiffSnapshot && !isDraftReplaced(draftToken)) {
+          if (loadedBaseline && formDiffSnapshot && !isReplaced()) {
             const persistedSnapshot: ClientDiffSnapshot = { ...loadedBaseline.snapshot };
             for (const key of CLIENT_DIFF_KEYS) {
               const isAssignmentKey = key === "primaryEmployeeId" || key === "secondaryEmployeeId";
@@ -1521,7 +1524,7 @@ export const ContractCreationForm = ({
           const status = isAxiosError(error) ? error.response?.status : undefined;
           const wasRejected = status !== undefined && ((status >= 400 && status < 500) || status === 503);
           // 바뀐 초안의 불확실한 전송은 지금 초안의 다음 실패 안내로 이어지지 않아요.
-          if (!wasRejected && !isDraftReplaced(draftToken)) hadUncertainEnqueueRef.current = true;
+          if (!wasRejected && !isReplaced()) hadUncertainEnqueueRef.current = true;
           if (!wasRejected || hadUncertainEnqueueRef.current) {
             throw new AuthoredSubmissionError("전송 여부를 확인하지 못했어요. 처리중 목록에서 이 고객의 작업을 확인해 주세요.");
           }
@@ -1536,7 +1539,7 @@ export const ContractCreationForm = ({
         }
         creationRequestRef.current = null;
         toast({ description: supersedeDocumentId ? "계약서 재발행을 시작했어요" : "전자문서 생성을 시작했어요" });
-        if (isDraftReplaced(draftToken)) return;
+        if (isReplaced()) return;
         handleVoucherTypeChange("");
         if (onSuccess) onSuccess();
         else onClose?.();
@@ -1551,7 +1554,7 @@ export const ContractCreationForm = ({
         const remainingClientCopy = `${creationFailureCopy} 방금 자동 등록된 고객이 남아 있어요.`;
         console.error("Error creating contract:", summarizeErrorForLog(error));
         // 초안이 바뀐 뒤의 실패는 지금 폼에 표시하지 않고 토스트로만 알려요.
-        if (isDraftReplaced(draftToken)) {
+        if (isReplaced()) {
           toast({
             variant: "destructive",
             description: autoRegisteredClientId ? remainingClientCopy : creationFailureCopy,
@@ -1563,17 +1566,17 @@ export const ContractCreationForm = ({
           if (await requestConfirmation("방금 자동 등록된 고객이 남아 있습니다. 고객을 삭제할까요?")) {
             try {
               await deleteClientMutation.mutateAsync(autoRegisteredClientId);
-              if (!isDraftReplaced(draftToken)) setClientId(null);
+              if (!isReplaced()) setClientId(null);
             } catch (deleteError) {
               if (isAxiosError(deleteError)) {
                 const normalizedDelete = normalizeApiError(deleteError, { locale: "ko-KR", operation: "mutation" });
                 const deleteFailureCopy = normalizedDelete.verified ? normalizedDelete.message : "고객 삭제에 실패했어요.";
-                if (isDraftReplaced(draftToken)) toast({ variant: "destructive", description: deleteFailureCopy });
+                if (isReplaced()) toast({ variant: "destructive", description: deleteFailureCopy });
                 else setSubmitError(deleteFailureCopy);
               }
             }
           }
-          if (isDraftReplaced(draftToken)) return;
+          if (isReplaced()) return;
         }
         setActiveStep(CONTRACT_INFO_STEP_INDEX);
         markCreationProgressFailed();

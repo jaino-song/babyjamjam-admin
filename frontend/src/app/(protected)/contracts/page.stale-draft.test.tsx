@@ -895,6 +895,15 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
       await expectRunFinishedOnTheDraft();
     });
 
+    it("counts a name that only gained a trailing space as the same customer", async () => {
+      renderPage();
+      const registration = await submitPendingRegistration();
+      retypeCustomer({ name: "정다라 " });
+      await settle(() => registration.resolve({ id: 999 }));
+
+      await expectRunFinishedOnTheDraft();
+    });
+
     it.each([
       { failure: "a failed registration", copy: GENERIC_FAILURE, sent: 0, answer: (r: ReturnType<typeof deferred>) => r.reject(httpError(500)) },
       {
@@ -936,6 +945,20 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
       expect(mockDeleteClient).not.toHaveBeenCalled();
     });
 
+    it("does not carry the earlier customer's unknown outcome into the retyped draft's wording", async () => {
+      renderPage();
+      const registration = await submitPendingRegistration();
+      retypeCustomer(CUSTOMER_B);
+      mockEnqueue.mockRejectedValueOnce(new Error("network"));
+      await settle(() => registration.resolve({ id: 999 }));
+
+      mockCreateClient.mockResolvedValueOnce({ id: 1000 });
+      mockEnqueue.mockRejectedValueOnce(httpError(503));
+      await pressSubmit();
+      await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(2));
+      await expectAlert(GENERIC_FAILURE);
+    });
+
     it("sends nothing when staff retype the customer during the calendar check", async () => {
       renderPage();
       openNewClientDraft();
@@ -967,6 +990,66 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
 
       await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1));
       expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ clientId: CLIENT_A.id }));
+    });
+  });
+
+  describe("a second submission from a form mounted again", () => {
+    /** Staff leave while 정다라's registration is pending, come back and type 박하늘 over the draft. */
+    async function leaveAndTypeSecondCustomer() {
+      const page = renderPage();
+      const first = await submitPendingRegistration();
+      page.unmount();
+      renderPage();
+      openNewClientDraft();
+      act(() => {
+        draft().setName(CUSTOMER_B.name);
+        draft().setPhone(CUSTOMER_B.phone);
+      });
+      const heldIds: Array<number | null> = [];
+      const stopRecording = useFormStore.subscribe((state) => heldIds.push(state.clientId));
+      return { first, heldIds, stopRecording };
+    }
+
+    async function expectSecondContractSent(heldIds: Array<number | null>) {
+      await waitFor(() => expect(form()).not.toBeInTheDocument());
+      expect(mockEnqueue).toHaveBeenCalledTimes(2);
+      expect(mockEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+        clientId: 1000,
+        contractData: expect.objectContaining({ customerName: CUSTOMER_B.name }),
+      }));
+      expect(heldIds).not.toContain(999);
+      expect(draft().clientId).toBe(1000);
+      expect(mockToast.mock.calls).toEqual([[{ description: STARTED }], [{ description: STARTED }]]);
+    }
+
+    it("sends the second customer and closes the form when the first answer arrives during its registration", async () => {
+      const { first, heldIds, stopRecording } = await leaveAndTypeSecondCustomer();
+      const second = deferred();
+      mockCreateClient.mockImplementationOnce(() => second.promise);
+      await pressSubmit();
+      await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(2));
+
+      await settle(() => first.resolve({ id: 999 }));
+      await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1));
+      await settle(() => second.resolve({ id: 1000 }));
+
+      await expectSecondContractSent(heldIds);
+      stopRecording();
+    });
+
+    it("sends the second customer and closes the form when the first answer arrives during its calendar check", async () => {
+      const { first, heldIds, stopRecording } = await leaveAndTypeSecondCustomer();
+      const check = deferred();
+      mockRefreshForSave.mockImplementationOnce(() => check.promise);
+      await pressSubmit();
+
+      await settle(() => first.resolve({ id: 999 }));
+      await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1));
+      mockCreateClient.mockResolvedValueOnce({ id: 1000 });
+      await settle(() => check.resolve(calendarFresh));
+
+      await expectSecondContractSent(heldIds);
+      stopRecording();
     });
   });
 
@@ -1076,6 +1159,28 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
       expect(dto).not.toHaveProperty("startDate");
       expect(dto).not.toHaveProperty("endDate");
     });
+  });
+
+  it("keeps the reused customer's id off a draft retyped while the reuse request is pending", async () => {
+    renderPage();
+    openNewClientDraft();
+    const reuse = deferred();
+    mockCreateClient
+      .mockRejectedValueOnce(httpError(409, DUPLICATE_PHONE))
+      .mockImplementationOnce(() => reuse.promise);
+    await pressSubmit();
+    await answerDialog("확인");
+    expect(mockCreateClient).toHaveBeenCalledTimes(2);
+    expect(mockCreateClient).toHaveBeenLastCalledWith(expect.objectContaining({ reuseExistingClient: true }));
+
+    retypeCustomer(CUSTOMER_B);
+    const snapshot = draft();
+    await settle(() => reuse.resolve(reusedClientAnswer()));
+
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1));
+    expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ clientId: 73 }));
+    expectDraftUntouched(snapshot, 0);
+    expect(draft().clientId).toBeNull();
   });
 
   describe("the feedback of a failed draft", () => {
