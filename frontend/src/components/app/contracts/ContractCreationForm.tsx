@@ -526,6 +526,13 @@ function isDraftDiscarded(draftToken: number): boolean {
   return useFormStore.getState().discardedDraftTokens.includes(draftToken);
 }
 
+// 지금 초안의 고객 이름·연락처가 그때 보낸 것과 같은지. 비교 방식은 buildClientDiffSnapshotFromForm과 같아요.
+function draftStillNamesCustomer(sent: { name: string; phone: string }): boolean {
+  const draft = useFormStore.getState();
+  return diffText(draft.name) === diffText(sent.name)
+    && draft.phone.replace(/\D/g, "") === sent.phone.replace(/\D/g, "");
+}
+
 // 영업일 달력에 미리 받아 둘 연도예요. 시작일·종료일이 속한 해와, 시작일 다음 해(종료일이 해를 넘길 수 있어요)를 포함해요.
 function getContractCalendarYears(startDate: string, endDate: string): number[] {
   const years = new Set<number>();
@@ -1025,8 +1032,14 @@ export const ContractCreationForm = ({
     loadedClientBaselineRef.current = nextBaseline;
     keptEndDateInputsRef.current = null;
     setRegisteredBaseline(nextBaseline);
-    // 다른 고객을 고르거나 선택을 해제하면 새 초안이에요.
-    if (useFormStore.getState().clientId !== selectedClientId) startNewDraft();
+    // 다른 고객을 고르거나 선택을 해제하면 새 초안이에요. 이전 초안의 실패 안내는 남기지 않아요.
+    if (useFormStore.getState().clientId !== selectedClientId) {
+      startNewDraft();
+      setSubmitError(null);
+      setCalendarRefreshFailed(false);
+      hadUncertainEnqueueRef.current = false;
+      pendingFocusRef.current = null;
+    }
     setClientId(selectedClientId);
     if (selectedClientId !== clientId || !paymentDateTouchedRef.current) {
       paymentDateTouchedRef.current = false;
@@ -1110,6 +1123,13 @@ export const ContractCreationForm = ({
       resetEmployeeFields();
       resetEmployee2Fields();
     }
+  };
+
+  // 고객 id가 있는 초안에서 이름을 바꾸면 직접 입력한 고객이에요. 그 고객이 불러온 목록에 없어도 id를 남기지 않아요.
+  const handleClientNameInput = (nextName: string) => {
+    const draft = useFormStore.getState();
+    if (draft.clientId !== null && nextName !== draft.name) handleClientSelect(null, null);
+    setName(nextName);
   };
 
   const initialClientAppliedRef = useRef<number | null>(null);
@@ -1341,10 +1361,18 @@ export const ContractCreationForm = ({
             areaId: area || null,
             source: "contract_auto_registration" as const,
           };
+          // 등록 요청이 끝났을 때(실패 포함) 초안의 고객이 달라졌으면 새 초안으로 봐요. 이후 결과는 지금 폼에 반영하지 않아요.
+          const registerClient = async (payload: typeof autoRegistrationPayload & { reuseExistingClient?: boolean }) => {
+            try {
+              return await createClientMutation.mutateAsync(payload);
+            } finally {
+              if (!isDraftReplaced(draftToken) && !draftStillNamesCustomer(payload)) startNewDraft();
+            }
+          };
           let newClient;
           let reusedExistingClient = false;
           try {
-            newClient = await createClientMutation.mutateAsync(autoRegistrationPayload);
+            newClient = await registerClient(autoRegistrationPayload);
           } catch (error) {
             if (!isAxiosError<{ message?: string; error?: string; clientId?: number; code?: string }>(error) || error.response?.status !== 409) throw error;
             const conflict = error.response.data;
@@ -1364,11 +1392,30 @@ export const ContractCreationForm = ({
               return;
             }
             reusedExistingClient = true;
-            newClient = await createClientMutation.mutateAsync({ ...autoRegistrationPayload, reuseExistingClient: true });
+            newClient = await registerClient({ ...autoRegistrationPayload, reuseExistingClient: true });
           }
           finalClientId = newClient.id;
           if (!reusedExistingClient) autoRegisteredClientId = newClient.id;
-          if (!isDraftReplaced(draftToken)) setClientId(newClient.id);
+          if (!isDraftReplaced(draftToken)) {
+            setClientId(newClient.id);
+            // 다시 쓴 고객은 이미 저장된 고객이라, 다음 제출부터는 고른 고객처럼 저장값과 비교해요.
+            if (reusedExistingClient) {
+              const reusedBaseline: LoadedClientBaseline = {
+                id: newClient.id,
+                // 응답에는 담당 인력이 없어서 방금 보낸 배정을 써요.
+                snapshot: buildClientDiffSnapshotFromClient({
+                  ...newClient,
+                  primaryEmployee: { id: employeeId, name: employeeName, phone: employeePhone },
+                  secondaryEmployee: assignment.secondaryEmployeeId === null
+                    ? null
+                    : { id: assignment.secondaryEmployeeId, name: employee2Name, phone: employee2Phone },
+                }),
+                periodLocked: clients?.find((client) => client.id === newClient.id)?.serviceRecordPeriodLocked === true,
+              };
+              loadedClientBaselineRef.current = reusedBaseline;
+              setRegisteredBaseline(reusedBaseline);
+            }
+          }
         }
         const shouldUpdatePersistedClient = clientUpdateMode !== "skip" && clientId !== null;
         if (shouldUpdatePersistedClient) {
@@ -1838,7 +1885,8 @@ export const ContractCreationForm = ({
     try {
       const fresh = await refreshForSave();
       // 달력을 확인하는 동안 초안이 바뀌었으면 아무것도 저장하거나 보내지 않아요.
-      if (isDraftReplaced(draftToken)) {
+      // 새 고객 초안은 이름·연락처가 달라진 것도 다른 초안이에요.
+      if (isDraftReplaced(draftToken) || (clientId === null && !draftStillNamesCustomer({ name, phone }))) {
         reportDroppedSubmission(draftToken);
         return;
       }
@@ -1885,7 +1933,7 @@ export const ContractCreationForm = ({
             label="산모님 성함"
             placeholder="새로 입력 또는 기존 고객 선택"
             manualValue={name}
-            onManualValueChange={setName}
+            onManualValueChange={handleClientNameInput}
             disabled={Boolean(initialClient)}
             required
             labelMessage={clientNameMessage}
