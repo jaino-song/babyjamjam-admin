@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 
 import { expect, test, type Page, type Route, type TestInfo } from "@playwright/test";
+import type { ServiceRecordScheduleProjection } from "@babyjamjam/shared/types/service-record";
 import { moveServiceRecordSessionDate } from "@babyjamjam/shared/utils/service-record-schedule";
 
 import { KR_BUILTIN_CALENDAR, KR_BUILTIN_HOLIDAYS } from "../src/lib/date/business-days";
@@ -724,6 +725,7 @@ async function installDecemberInsertionMocks(page: Page) {
             ...makeSession(index + 1, serviceDate),
             id: `december-session-${index + 1}`,
             sessionIndex: index + 1,
+            serviceDate,
             locked: true,
             submittedAt: `${serviceDate}T06:15:00.000Z`,
             updatedAt: `${serviceDate}T06:15:00.000Z`,
@@ -736,6 +738,7 @@ async function installDecemberInsertionMocks(page: Page) {
     const inserted = {
         ...makeSession(MISSING_SESSION_INDEX, MISSING_DATE),
         id: "december-inserted-session",
+        serviceDate: MISSING_DATE,
         updatedAt: "2026-12-24T00:00:00.000Z",
         answers: {},
         paymentConfirmed: false,
@@ -746,6 +749,7 @@ async function installDecemberInsertionMocks(page: Page) {
         caseId: DECEMBER_CASE_ID, serviceDate: MISSING_DATE, sessionIndex: MISSING_SESSION_INDEX,
         fingerprint: DECEMBER_PREVIEW_FINGERPRINT, moves: DECEMBER_MOVES,
     };
+    const lastSubmittedDate = submitted[submitted.length - 1].serviceDate;
     let confirmed = false;
 
     await page.route((url) => url.origin === LOCAL_ORIGIN && url.pathname === "/monitoring", (route) => route.abort());
@@ -763,22 +767,39 @@ async function installDecemberInsertionMocks(page: Page) {
                     sourceFingerprint: confirmed ? "december-inserted" : "december-original",
                 });
             }
+            const sessions = confirmed ? [
+                ...submitted.slice(0, MISSING_SESSION_INDEX - 1),
+                inserted,
+                ...submitted.slice(MISSING_SESSION_INDEX - 1).map((session) => ({
+                    ...session, sessionIndex: session.sessionIndex + 1,
+                })),
+            ] : submitted;
+            const scheduleProjection: ServiceRecordScheduleProjection = {
+                entries: Array.from({ length: DECEMBER_TOTAL_SESSIONS }, (_, index) => {
+                    const serviceDate = sessions[index]?.serviceDate
+                        ?? KR_BUILTIN_CALENDAR.addBusinessDays(lastSubmittedDate, index + 1 - sessions.length);
+                    return {
+                        sessionIndex: index + 1,
+                        serviceDate,
+                        originalDate: serviceDate,
+                        assignmentId: "assignment-december",
+                        scheduleId: 601,
+                        employeeId: 501,
+                        provenanceVersion: "projection-december-1",
+                    };
+                }),
+                blockingReasons: [],
+            };
             return json(route, 200, {
                 ...base,
-                scheduleProjection: undefined,
+                scheduleProjection,
                 record: {
                     ...(base.record as object),
                     id: DECEMBER_CASE_ID,
                     startDate: "2026-12-07",
                     endDate: "2027-02-03",
                     totalSessions: DECEMBER_TOTAL_SESSIONS,
-                    sessions: confirmed ? [
-                        ...submitted.slice(0, MISSING_SESSION_INDEX - 1),
-                        inserted,
-                        ...submitted.slice(MISSING_SESSION_INDEX - 1).map((session) => ({
-                            ...session, sessionIndex: session.sessionIndex + 1,
-                        })),
-                    ] : submitted,
+                    sessions,
                 },
             });
         },
@@ -865,6 +886,8 @@ test("missing-session insertion shows six December moves before explicit confirm
     await expect(page.getByText("제공 기록 16일", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "이전", exact: true }).click();
     await openDay(page, 14);
+    await expect(page.getByRole("group", { name: "서비스 제공일", exact: true })
+        .getByText("2026.12.24(목)", { exact: true })).toBeVisible();
     evidence.assertSafe();
 });
 
