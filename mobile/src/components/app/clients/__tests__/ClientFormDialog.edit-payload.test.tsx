@@ -56,6 +56,23 @@ type DialogClient = NonNullable<ComponentProps<typeof ClientFormDialog>["client"
 const END_DATE_CHANGED_MESSAGE =
     "그동안 서비스 종료일이 바뀌어 저장하지 않았어요. 창을 닫고 다시 열어 최신 정보로 수정해 주세요.";
 
+type PriceLookup = Partial<Pick<ReturnType<typeof useVoucherPriceInfos>, "data" | "isLoading" | "isPaused" | "isError">>;
+
+// A lookup without a year returns every mocked year's rows, and is not ready while one of them is not.
+function allYearsLookup(byYear: Record<number, PriceLookup>): PriceLookup {
+    const lookups = Object.entries(byYear);
+    const isLoading = lookups.some(([, lookup]) => lookup.isLoading);
+    const isPaused = lookups.some(([, lookup]) => lookup.isPaused);
+    return {
+        data: isLoading || isPaused
+            ? undefined
+            : lookups.flatMap(([year, lookup]) => (lookup.data ?? []).map((row) => ({ ...row, year: Number(year) }))),
+        isLoading,
+        isPaused,
+        isError: lookups.some(([, lookup]) => lookup.isError),
+    };
+}
+
 const updateMutateAsync = jest.fn();
 const createMutateAsync = jest.fn();
 
@@ -249,7 +266,8 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             decemberLookup = { data: [row2026] };
             januaryLookup = { isLoading: true };
             priceLookup.mockImplementation((_type, year) => (
-                year === 2027 ? januaryLookup : decemberLookup
+                year === undefined ? allYearsLookup({ 2027: januaryLookup, 2026: decemberLookup })
+                    : year === 2027 ? januaryLookup : decemberLookup
             ) as ReturnType<typeof useVoucherPriceInfos>);
         });
 
@@ -475,6 +493,124 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             expect(screen.queryByText("자동 반영")).not.toBeInTheDocument();
             await submitEdit();
             expectNoPrices();
+          });
+
+          describe("across price years", () => {
+            const tenDays2025 = { fullPrice: "1,800,000", grant: "1,000,000", actualPrice: "800,000" };
+            const tenDays2026 = { fullPrice: "2000000", grant: "1100000", actualPrice: "900000" };
+            const tenDays2027 = { fullPrice: "2200000", grant: "1200000", actualPrice: "1000000" };
+            const table = (year: number, amounts: typeof tenDays2026) => (
+              { data: [{ id: year, type, duration: "10", ...amounts }] }
+            );
+            // The old rule filled amounts by the END date's year: a 2025 start holding the 2026 amounts.
+            const lateStart = { duration: 10, startDate: "2025-12-20", endDate: "2026-01-06" };
+            let byYear: Record<number, PriceLookup>;
+
+            beforeEach(() => {
+              (useVoucherYears as jest.Mock).mockReturnValue({ data: [2027, 2026, 2025] });
+              byYear = {
+                2025: table(2025, tenDays2025), 2026: table(2026, tenDays2026), 2027: table(2027, tenDays2027),
+              };
+              priceLookup.mockImplementation((_type, year) => (
+                year === undefined ? allYearsLookup(byYear) : byYear[year] ?? { data: [] }
+              ) as ReturnType<typeof useVoucherPriceInfos>);
+            });
+
+            it("re-prices next year's table amounts when the start date moves to another year", async () => {
+              await openVoucherEdit({ ...lateStart, ...tenDays2026 });
+              await editStart("2027-01-04");
+              checkAmounts(tenDays2027);
+              await submitEdit();
+              expect(calledDto()).toMatchObject({ startDate: "2027-01-04", ...tenDays2027 });
+            });
+
+            it("keeps all three amounts that match no year's row", async () => {
+              const custom = { ...tenDays2026, grant: "42000" };
+              await openVoucherEdit({ ...lateStart, ...custom });
+              await editStart("2027-01-04");
+              checkAmounts(custom);
+              await submitEdit();
+              expect(calledDto()).toMatchObject({ startDate: "2027-01-04" });
+              expectNoPrices();
+            });
+
+            it("keeps another year's table amounts when the start date moves within its year", async () => {
+              await openVoucherEdit({ ...lateStart, ...tenDays2026 });
+              await editStart("2025-12-27");
+              checkAmounts(tenDays2026);
+              await submitEdit();
+              expect(calledDto()).toMatchObject({ startDate: "2025-12-27" });
+              expectNoPrices();
+            });
+
+            it("restores the other year's table amounts when the start date moves back", async () => {
+              await openVoucherEdit({ ...lateStart, ...tenDays2026 });
+              await editStart("2027-01-04");
+              checkAmounts(tenDays2027);
+              await editStart("2025-12-20");
+              checkAmounts(tenDays2026);
+              await submitEdit();
+              expectNoPrices();
+            });
+
+            const savedByEndYear = { duration: 10, startDate: "2026-12-24", endDate: "2027-01-08", ...tenDays2027 };
+
+            it("keeps a later year's table amounts when the start date moves within its year", async () => {
+              await openVoucherEdit(savedByEndYear);
+              await editStart("2026-12-28");
+              checkAmounts(tenDays2027);
+              await submitEdit();
+              expect(calledDto()).toMatchObject({ startDate: "2026-12-28" });
+              expectNoPrices();
+            });
+
+            it("shows and sends the new year's row for a client already holding it under the old year", async () => {
+              await openVoucherEdit(savedByEndYear);
+              await editStart("2027-01-04");
+              checkAmounts(tenDays2027);
+              await submitEdit();
+              expect(calledDto()).toMatchObject({ startDate: "2027-01-04", ...tenDays2027 });
+            });
+
+            it("locks the amounts and holds the save while the comparison rows load", async () => {
+              byYear[2026] = { isLoading: true };
+              const rerender = await openVoucherEdit({ ...lateStart, ...tenDays2026 });
+              await editStart("2027-01-04");
+              for (const key of keys) {
+                expect(input(key)).toHaveValue("");
+                expect(input(key)).toBeDisabled();
+              }
+              expect(button()).toBeDisabled();
+              save();
+              expect(updateMutateAsync).not.toHaveBeenCalled();
+
+              byYear[2026] = table(2026, tenDays2026);
+              await act(async () => { rerender(); });
+              checkAmounts(tenDays2027);
+              await submitEdit();
+              expect(calledDto()).toMatchObject({ startDate: "2027-01-04", ...tenDays2027 });
+            });
+
+            const noDates = { duration: 10, startDate: null, endDate: null, ...tenDays2026 };
+
+            it("re-prices a client without stored dates when the new start year's row differs", async () => {
+              jest.setSystemTime(new Date("2027-01-05T12:00:00.000Z"));
+              await openVoucherEdit(noDates);
+              await editStart("2027-01-11");
+              checkAmounts(tenDays2027);
+              await submitEdit();
+              expect(calledDto()).toMatchObject({ startDate: "2027-01-11", ...tenDays2027 });
+            });
+
+            it("keeps the amounts of a client without stored dates that are the new start year's own", async () => {
+              jest.setSystemTime(new Date("2027-01-05T12:00:00.000Z"));
+              await openVoucherEdit(noDates);
+              await editStart("2026-12-28");
+              checkAmounts(tenDays2026);
+              await submitEdit();
+              expect(calledDto()).toMatchObject({ startDate: "2026-12-28" });
+              expectNoPrices();
+            });
           });
 
           it.each(["fullPrice", "actualPrice"] as const)("keeps all stored amounts when only %s differs", async (key) => {

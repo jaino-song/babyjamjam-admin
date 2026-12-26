@@ -794,9 +794,9 @@ export default function NewClientPage() {
   const openingPricing = getVoucherRepricingOpening(
     canRepriceStoredAmounts ? openingEditBaseline : null, store.startDate, resolvedVoucherYear, yearOptions,
   );
-  const openingLookup = useVoucherPriceInfos(openingPricing?.type ?? "", openingPricing?.year ?? resolvedVoucherYear);
+  const allYearsLookup = useVoucherPriceInfos(openingPricing?.type ?? "", openingPricing ? undefined : resolvedVoucherYear); // no year = all years
   const voucherLookup = useVoucherPriceInfos(store.type || "", resolvedVoucherYear);
-  const repricing = resolveVoucherRepricing(openingPricing, openingLookup, voucherLookup);
+  const repricing = resolveVoucherRepricing(openingPricing, allYearsLookup, voucherLookup);
   const {
     data: voucherPriceInfos,
     isLoading: isPriceLoading,

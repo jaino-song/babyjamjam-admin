@@ -456,9 +456,10 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const openingPricing = getVoucherRepricingOpening(
         canRepriceStoredAmounts ? formDataBaselineRef.current : null, formData.startDate, voucherYear, yearOptions,
     );
-    const openingLookup = useVoucherPriceInfos(openingPricing?.type ?? "", openingPricing?.year ?? voucherYear);
+    // No year asks for every year's rows; they are needed only while a re-pricing is in play.
+    const allYearsLookup = useVoucherPriceInfos(openingPricing?.type ?? "", openingPricing ? undefined : voucherYear);
     const voucherLookup = useVoucherPriceInfos(formData.type || "", voucherYear);
-    const repricing = resolveVoucherRepricing(openingPricing, openingLookup, voucherLookup);
+    const repricing = resolveVoucherRepricing(openingPricing, allYearsLookup, voucherLookup);
     const { data: voucherPriceInfos, isLoading: isPriceLoading, isPaused: isPricePaused } = voucherLookup;
     const repricedPrices = repricing?.prices ?? null;
     const displayedPrices = repricedPrices ?? { fullPrice, grant, actualPrice };
