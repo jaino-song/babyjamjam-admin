@@ -74,7 +74,11 @@ export function useEformsignDocsLiveStream(enabled: boolean): void {
         async function refetchAfterPendingRead(query: Query) {
             const pending = query.promise;
             if (!pending) return;
-            await pending.catch(() => undefined);
+            try {
+                await pending;
+            } catch {
+                return;
+            }
             if (disposed || stopped) return;
 
             await queryClient.refetchQueries({
