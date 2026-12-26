@@ -241,14 +241,40 @@ describe("staff INITIAL recovery", () => {
                     context: { ...f.job.payload.context, formVersion: 0 } } },
             ]);
         const repo = new SbEformsignDocumentJobRepository({ ...f.prisma, $queryRaw: query } as never);
-        expect(await repo.getSummary(branchId)).toMatchObject({ requiresAttentionCount: 4, unresolvedCount: 2, unresolvedJobIds: [jobId, "contract"],
-            // Ordinals are exposed only for the final capped ids; a report-only row never leaks its own.
-            failureHistory: { head: "12", liveJobOrdinals: { [jobId]: "12", contract: "11" } } });
+        const summary = await repo.getSummary(branchId);
+        expect(summary).toMatchObject({ requiresAttentionCount: 4, unresolvedCount: 2, unresolvedJobIds: [jobId, "contract"] });
+        expect(summary.failureHistory).toEqual({ head: "12", liveJobOrdinals: { [jobId]: "12", contract: "11" } });
         const selection = query.mock.calls[1]![0] as Prisma.Sql;
         expect(selection.text).toContain(initialFinalizationCancellableSql().text);
         expect(selection.values).toContain(branchId);
         expect(selection.text.split("UNION ALL")[1]).not.toContain("LIMIT");
         expect(f.prisma.$transaction).not.toHaveBeenCalled();
+    });
+    it("exposes ordinals only for the first 50 of 51 actionable INITIAL rows", async () => {
+        const f = setup({ progressStep: "sent" });
+        const date = new Date("2026-01-01");
+        const initial = Array.from({ length: 51 }, (_, index) => ({
+            ...f.raw(),
+            id: `00000000-0000-4000-8000-${String(index + 100).padStart(12, "0")}`,
+            completed_at: date,
+            created_at: date,
+            initial: true,
+            head: "51",
+            latest_ordinal: String(index + 1),
+        }));
+        const query = jest.fn().mockResolvedValue([])
+            .mockResolvedValueOnce([{ unresolved_count: 0 }])
+            .mockResolvedValueOnce(initial);
+        const repo = new SbEformsignDocumentJobRepository({ ...f.prisma, $queryRaw: query } as never);
+
+        const summary = await repo.getSummary(branchId);
+        const expected = initial.slice(0, 50);
+        expect(summary.unresolvedCount).toBe(51);
+        expect(summary.unresolvedJobIds).toEqual(expected.map(row => row.id));
+        expect(summary.failureHistory).toEqual({
+            head: "51",
+            liveJobOrdinals: Object.fromEntries(expected.map(row => [row.id, row.latest_ordinal])),
+        });
     });
     it.each(["malformed JSON", "validator exception"])("keeps an older INITIAL row report-only for %s while returning valid list and summary rows", async failure => {
         const f = setup({ progressStep: "sent" });

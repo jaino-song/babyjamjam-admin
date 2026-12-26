@@ -580,8 +580,8 @@ describe("terminal retention query contract (no database)", () => {
             { ordinal: "3", job_id: recovered.id, status: "failed" },
             { ordinal: "4", job_id: rolledBack.id, status: "failed" },
         ]);
-        expect(await repo.getSummary(branchA)).toMatchObject({
-            failureHistory: { head: "4", liveJobOrdinals: { [recovered.id]: "3", [rolledBack.id]: "4" } },
+        expect((await repo.getSummary(branchA)).failureHistory).toEqual({
+            head: "4", liveJobOrdinals: { [recovered.id]: "3", [rolledBack.id]: "4" },
         });
 
         await prisma.$executeRaw`INSERT INTO eformsign_document_job
@@ -590,11 +590,11 @@ describe("terminal retention query contract (no database)", () => {
             FROM generate_series(1,51) AS i`;
         const capped = await repo.getSummary(branchA);
         expect(capped.unresolvedJobIds).toHaveLength(50);
-        expect(capped).toMatchObject({ failureHistory: { head: "4", liveJobOrdinals: {} } });
+        expect(capped.failureHistory).toEqual({ head: "4", liveJobOrdinals: {} });
         await prisma.eformsign_document_job.delete({ where: { id: separate.id } });
-        expect(await repo.getSummary(branchB)).toMatchObject({
-            unresolvedJobIds: [], failureHistory: { head: "1", liveJobOrdinals: {} },
-        });
+        const empty = await repo.getSummary(branchB);
+        expect(empty.unresolvedJobIds).toEqual([]);
+        expect(empty.failureHistory).toEqual({ head: "1", liveJobOrdinals: {} });
 
         await expect(prisma.$executeRaw`UPDATE eformsign_document_job_failure_events SET ordinal=ordinal
             WHERE branch_id=${branchA}::uuid`).rejects.toThrow("append-only");
