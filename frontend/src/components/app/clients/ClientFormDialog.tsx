@@ -912,23 +912,25 @@ function ClientFormContent({
         && openingFormData.voucherClient && openingFormData.type && openingFormData.duration
         && VOUCHER_PRICE_FIELDS.every((field) => openingFormData[field]?.trim()),
     );
-    const openingVoucherYear = canRepriceStoredVoucherPrices ? resolveVoucherLookupYear({
-        ...voucherYearOptionsForDates,
-        startDate: openingFormData.startDate,
-        endDate: openingFormData.endDate,
-    }) : null;
+    // A start date that is empty or in a year without a price table gives no year to stay in.
+    const openingStartDate = openingFormData.startDate ?? "";
+    const openingStartYear = isRealIsoDate(openingStartDate) ? Number(openingStartDate.slice(0, 4)) : null;
+    const openingVoucherYear = openingStartYear !== null
+        && (voucherYears.length === 0 || voucherYears.includes(openingStartYear))
+        ? openingStartYear : null;
     const currentStartDate = formData.startDate ?? "";
-    const needsOpeningVoucherPrices = openingVoucherYear !== null
+    const needsOpeningVoucherPrices = canRepriceStoredVoucherPrices
         && openingVoucherYear !== voucherYearFromDates
         && isRealIsoDate(currentStartDate)
         && Number(currentStartDate.slice(0, 4)) === voucherYearFromDates;
     const resolvedVoucherYear = needsOpeningVoucherPrices ? voucherYearFromDates : voucherYear ?? voucherYearFromDates;
+    // Every year's rows: the stored amounts may be another year's table amounts than the start year's.
     const {
         data: openingVoucherPriceInfos,
         isLoading: isOpeningPriceLoading,
         isPaused: isOpeningPricePaused = false,
         isError: isOpeningPriceError = false,
-    } = useVoucherPriceInfos(needsOpeningVoucherPrices ? openingFormData.type || "" : "", openingVoucherYear ?? undefined);
+    } = useVoucherPriceInfos(needsOpeningVoucherPrices ? openingFormData.type || "" : "");
 
     // Fetch voucher price info based on selected type and year
     const {
@@ -1024,24 +1026,26 @@ function ClientFormContent({
     const selectedPriceInfo = formData.voucherClient
         ? voucherPriceRow
         : findOutOfPocketPriceInfo(outOfPocketPriceInfos, formData.duration);
-    const openingVoucherPriceRow = needsOpeningVoucherPrices && !isOpeningPriceError
-        ? openingVoucherPriceInfos?.find((info) => Number(info.duration) === openingFormData.duration)
-        : undefined;
-    const storedPricesMatchOpeningTable = Boolean(openingVoucherPriceRow && VOUCHER_PRICE_FIELDS.every((field) => {
-        const tablePrice = parsePrice(openingVoucherPriceRow[field]).trim();
+    const matchesStoredPrices = (row: NonNullable<typeof voucherPriceRow>) => VOUCHER_PRICE_FIELDS.every((field) => {
+        const tablePrice = parsePrice(row[field]).trim();
         const storedPrice = parsePrice(openingFormData[field]).trim();
         const amount = Number(storedPrice);
         return tablePrice !== "" && storedPrice !== "" && Number.isFinite(amount) && Number(tablePrice) === amount;
-    }));
+    });
+    const storedPricesMatchTable = Boolean(needsOpeningVoucherPrices && !isOpeningPriceError
+        && openingVoucherPriceInfos?.some((info) => Number(info.duration) === openingFormData.duration
+            && matchesStoredPrices(info)));
     const isOpeningPricePending = needsOpeningVoucherPrices
         && (isOpeningPriceLoading || (isOpeningPricePaused && openingVoucherPriceInfos === undefined));
-    const canUseNewYearPrices = storedPricesMatchOpeningTable && !isPriceError && voucherPriceRow !== undefined
-        && VOUCHER_PRICE_FIELDS.every((field) => parsePrice(voucherPriceRow[field]).trim() !== "");
+    // With no year to stay in, amounts that are already the new year's own are left as they are.
+    const canUseNewYearPrices = storedPricesMatchTable && !isPriceError && voucherPriceRow !== undefined
+        && VOUCHER_PRICE_FIELDS.every((field) => parsePrice(voucherPriceRow[field]).trim() !== "")
+        && (openingVoucherYear !== null || !matchesStoredPrices(voucherPriceRow));
     const usesVoucherTablePrices = Boolean(!isCut && formData.voucherClient && formData.type
         && formData.duration && !pricesManuallyEdited && (!isEditMode || priceBaselineTouchRef.current !== "opening"));
     const isVoucherPricePending = isPriceLoading || (isPricePaused && voucherPriceInfos === undefined);
     const isVoucherPriceBlockingSave = isOpeningPricePending
-        || ((usesVoucherTablePrices || storedPricesMatchOpeningTable) && isVoucherPricePending);
+        || ((usesVoucherTablePrices || storedPricesMatchTable) && isVoucherPricePending);
     const arePriceInputsLocked = formData.voucherClient
         ? isVoucherPriceBlockingSave || !formData.type || !formData.duration || isPriceLoading
         : !formData.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;

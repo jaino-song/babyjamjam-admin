@@ -123,6 +123,25 @@ describe("useVoucherPriceInfos", () => {
     expect(result.data).toStrictEqual(validRows);
   });
 
+  it("asks for every year when no year is given and returns their rows", async () => {
+    const response = [validRow, { ...validRow, id: 2, year: 2027 }];
+
+    const result = await settle(() => useVoucherPriceInfos("A가1형"), copyRows(response));
+
+    expect(mockedGet).toHaveBeenCalledWith("/voucher-price-infos/type", { params: { type: "A가1형", year: undefined } });
+    expect(result.data).toStrictEqual(response);
+  });
+
+  it("fails on one bad row of any year when no year is given", async () => {
+    const result = await settle(
+      () => useVoucherPriceInfos("A가1형"),
+      [validRow, { ...validRow, id: 2, year: 2027, grant: 1 }],
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.data).toBeUndefined();
+  });
+
   it("accepts a row without id", async () => {
     const result = await settle(() => useVoucherPriceInfos("A가1형", 2026), copyRows([rowWithoutId]));
 
