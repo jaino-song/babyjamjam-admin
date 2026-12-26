@@ -156,7 +156,7 @@ export class EformsignDocumentMirrorService {
     ) {}
 
     async getStoredDetail(documentId: string): Promise<EformsignApiDocumentResponse | null> {
-        const state = await this.mirrorRepository.findState(documentId);
+        const state = await this.mirrorRepository.findStoredDetailState(documentId);
         return state?.permanentPurgeRequestedAt
             ? null
             : state?.detailPayload ?? null;

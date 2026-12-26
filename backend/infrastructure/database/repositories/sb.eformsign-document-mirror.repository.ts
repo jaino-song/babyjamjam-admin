@@ -15,6 +15,7 @@ import {
     EformsignDocumentScope,
     EformsignDocumentSyncStatus,
     EformsignPermanentPurgeRequest,
+    EformsignStoredDetailState,
     EformsignStoredDocumentFile,
     IEformsignDocumentMirrorRepository,
     MarkEformsignDocumentFileIntegrityFailureParams,
@@ -82,6 +83,26 @@ implements IEformsignDocumentMirrorRepository {
             syncError: row.syncError,
             permanentPurgeRequestedAt: row.permanentPurgeRequestedAt,
             files: row.files.map(toFileMetadata),
+        };
+    }
+
+    async findStoredDetailState(documentId: string): Promise<EformsignStoredDetailState | null> {
+        const row = await this.prisma.eformsign_doc.findUnique({
+            where: { documentId },
+            select: {
+                documentId: true,
+                branchId: true,
+                detailPayload: true,
+                permanentPurgeRequestedAt: true,
+            },
+        });
+        if (!row) {
+            return null;
+        }
+
+        return {
+            ...row,
+            detailPayload: row.detailPayload as EformsignApiDocumentResponse | null,
         };
     }
 
