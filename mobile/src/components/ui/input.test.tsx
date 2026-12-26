@@ -8,7 +8,6 @@ describe("Input Component", () => {
     const input = container.querySelector("input");
     expect(input).toHaveClass("h-[44px]", "rounded-[12px]", "text-base");
     expect(input).toHaveClass("border-input");
-    expect(input).toHaveClass("border-input");
   });
 
   it("renders v3 variant correctly", () => {

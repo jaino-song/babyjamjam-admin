@@ -2,6 +2,10 @@ import { render, screen } from "@testing-library/react";
 
 import { MobileTwoButtonModal } from "./MobileTwoButtonModal";
 
+type ConfirmVariant<Variant extends React.ComponentProps<typeof MobileTwoButtonModal>["confirmVariant"]> = Variant;
+// @ts-expect-error The confirm button only supports default and destructive variants.
+export type OutlineConfirmVariant = ConfirmVariant<"outline">;
+
 const questionClasses = [
   "break-keep", "[overflow-wrap:anywhere]", "py-5", "text-center", "text-balance",
   "text-sm", "font-semibold", "leading-5", "text-v3-dark",
@@ -244,12 +248,5 @@ describe("MobileTwoButtonModal", () => {
     const destructive = screen.getByRole("button", { name: choiceProps.confirmLabel });
     expect(destructive).toHaveClass("bg-destructive");
     expect(destructive).not.toHaveClass("text-v3-text-secondary");
-  });
-
-  it("rejects outline as a right-button variant at type-check time", () => {
-    expect(() => {
-      // @ts-expect-error the right button only takes default or destructive
-      render(<MobileTwoButtonModal {...choiceProps} {...createActions()} confirmVariant="outline" />);
-    }).not.toThrow();
   });
 });

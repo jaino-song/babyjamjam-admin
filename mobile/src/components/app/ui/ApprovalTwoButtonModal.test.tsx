@@ -2,6 +2,9 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { ApprovalTwoButtonModal } from "./ApprovalTwoButtonModal";
 
+// @ts-expect-error ApprovalTwoButtonModal must not expose a buttonRatio override.
+export type ApprovalButtonRatio = React.ComponentProps<typeof ApprovalTwoButtonModal>["buttonRatio"];
+
 const props = {
   "data-component": "mobile_tests_approval-modal_default",
   open: true,
@@ -113,12 +116,6 @@ describe("ApprovalTwoButtonModal", () => {
     expect(within(dialog).getByText("본문").parentElement).not.toHaveClass("overflow-y-auto");
     expect(within(dialog).getByRole("button", { name: "취소" })).toBeEnabled();
     expect(within(dialog).getByRole("button", { name: props.approvalLabel })).toBeDisabled();
-  });
-
-  it("does not expose a button ratio override", () => {
-    type HasButtonRatio = "buttonRatio" extends keyof React.ComponentProps<typeof ApprovalTwoButtonModal> ? true : false;
-    const hasButtonRatio: HasButtonRatio = false;
-    expect(hasButtonRatio).toBe(false);
   });
 
   it("the left button uses the secondary text colour and keeps the neutral look", () => {
