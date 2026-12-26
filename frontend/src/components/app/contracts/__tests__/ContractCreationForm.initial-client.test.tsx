@@ -1588,6 +1588,46 @@ describe("ContractCreationForm voucher year", () => {
     expect(screen.getByTestId("contract-creation-submit")).toBeEnabled();
   });
 
+  it("submits a draft without a client while the client list loads", async () => {
+    seedValidContract({
+      clientId: null,
+      voucherType: "A가1형",
+      voucherYear: 2026,
+      startDate: "2026-12-14",
+      endDate: "2027-01-05",
+      paymentDate: "2026-12-14",
+      ...previousAmounts,
+    });
+    mockClientsLoading = true;
+    renderVoucherForm(3);
+
+    const submit = screen.getByTestId("contract-creation-submit");
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(mockEnqueueDocumentCreation).toHaveBeenCalledWith(expect.objectContaining({
+      contractData: expect.objectContaining({ startDate: "2026-12-14", ...previousAmounts }),
+    })));
+  });
+
+  it("submits a year picked by staff for a selected client while the client list loads", async () => {
+    const showStep = mountDraftWhileClientListLoads();
+    showStep(2);
+    const yearSelect = screen.getByRole("option", { name: "2025년" }).closest("select")!;
+    fireEvent.change(yearSelect, { target: { value: "2025" } });
+    chooseOption("A가-1형", "A가1형");
+    chooseOption("15일", "15");
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2025, ...pickedYearAmounts });
+
+    showStep(3);
+    const submit = screen.getByTestId("contract-creation-submit");
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(mockEnqueueDocumentCreation).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: spanningClient.id,
+      contractData: expect.objectContaining(pickedYearAmounts),
+    })));
+  });
+
   const undatedClient = makeClient({ ...spanningClient, startDate: null, endDate: null });
 
   it("re-prices amounts staff reselected after loading a client when the year list gains a year", () => {
