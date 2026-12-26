@@ -210,7 +210,8 @@ describe("dispatch through a prepared occurrence hold", () => {
             expect(f.aligo.sendSms).toHaveBeenCalledWith(expect.objectContaining({ receiver: client.phone,
                 message: `${client.name} 산모님 영수증 ${url}` }));
             expect(checkRecovery).toHaveBeenCalledTimes(2);
-            expect(checkRecovery).toHaveBeenLastCalledWith(f.branchId, client.id, generation.documentId, f.db, generation);
+            expect(checkRecovery).toHaveBeenLastCalledWith(f.branchId, client.id,
+                { kind: "pinned", documentId: generation.documentId }, f.db, generation);
             expect(activeToken).toHaveBeenCalledTimes(2);
             expect(f.tables["message_log"]![0]).toMatchObject({ id: held["id"], status: "sent", triggerJobId: job.id,
                 receiver: client.phone, providerAcceptanceState: "accepted", providerAcceptanceKey: key });
