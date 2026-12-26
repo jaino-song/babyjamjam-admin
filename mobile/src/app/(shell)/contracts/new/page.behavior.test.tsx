@@ -18,6 +18,7 @@ const mockCreateClient = jest.fn();
 const mockUpdateClient = jest.fn();
 const mockToast = jest.fn();
 const mockUseFormStore = jest.fn();
+const mockGetFormState = jest.fn();
 const mockSelectClient = jest.fn();
 // The stored record of the client already selected in the form store (id 7). It matches the
 // default form state below, so a submit without edits has nothing to ask about; the page builds
@@ -55,7 +56,7 @@ jest.mock("@tanstack/react-query", () => ({
 }));
 
 jest.mock("@/stores/form-store", () => ({
-  useFormStore: Object.assign(() => mockUseFormStore(), { getState: () => mockUseFormStore() }),
+  useFormStore: Object.assign(() => mockUseFormStore(), { getState: () => mockGetFormState() }),
 }));
 
 jest.mock("@/hooks", () => ({
@@ -213,6 +214,12 @@ function installEventSourceStub() {
   });
 }
 
+// Puts the real store behind the mock. getState() must not go through the hook: it is read outside a render.
+function installRealFormStore(store: typeof import("@/stores/form-store").useFormStore) {
+  mockUseFormStore.mockImplementation(store);
+  mockGetFormState.mockImplementation(store.getState);
+}
+
 function installFormState(overrides: Record<string, unknown> = {}) {
   const setter = () => jest.fn();
   const state = {
@@ -305,6 +312,7 @@ beforeEach(() => {
   jest.useRealTimers();
   jest.clearAllMocks();
   mockUseFormStore.mockReset();
+  mockGetFormState.mockReset().mockImplementation(() => mockUseFormStore());
   mockClients = defaultClients;
   mockAreaTemplates = [];
   mockVoucherPrices = [];
@@ -325,7 +333,7 @@ describe("stored voucher duration", () => {
   ])("selects the stored $duration days and renders each duration once", async ({ duration, options }) => {
     const { useFormStore } = jest.requireActual<typeof import("@/stores/form-store")>("@/stores/form-store");
     useFormStore.getState().resetAll();
-    mockUseFormStore.mockImplementation(useFormStore);
+    installRealFormStore(useFormStore);
     const client = { ...defaultClients[0], voucherClient: true, duration };
     mockClients = [client];
     mockAreaTemplates = [{ areaId: "Namdonggu", templateName: "남동구 산모 계약서" }];
@@ -688,7 +696,7 @@ describe("contract date validation", () => {
       paymentDate: reissueDate,
       isContractReissue: true,
     });
-    mockUseFormStore.mockImplementation(useFormStore);
+    installRealFormStore(useFormStore);
     mockDispatchHeadless.mockResolvedValue({ ok: true, documentId: "doc-reissue", durationMs: 1 });
 
     const submit = await renderReadyPage();
@@ -737,7 +745,7 @@ describe("contract date validation", () => {
   it("copies the next client's date, recomputes the fallback on another switch, and discards the draft on close", async () => {
     const { useFormStore } = jest.requireActual<typeof import("@/stores/form-store")>("@/stores/form-store");
     useFormStore.getState().prefillFromContract({ clientId: 7, name: "테스트 고객", paymentDate: "2026-11-21", isContractReissue: true });
-    mockUseFormStore.mockImplementation(useFormStore);
+    installRealFormStore(useFormStore);
     const { default: ContractCreationPage } = await import("./page");
     render(<ContractCreationPage />);
     const next = { ...defaultClients[0], id: 8, copaymentReceivedDate: "2026-11-20", startDate: null };
@@ -768,7 +776,7 @@ describe("contract date validation", () => {
       isContractReissue: true,
       supersedeDocumentId,
     });
-    mockUseFormStore.mockImplementation(useFormStore);
+    installRealFormStore(useFormStore);
     const { default: ContractCreationPage } = await import("./page");
     render(<ContractCreationPage />);
 
@@ -777,6 +785,38 @@ describe("contract date validation", () => {
     expect(useFormStore.getState().paymentDate).toBe(todayIsoDate());
     expect(useFormStore.getState().isContractReissue).toBe(false);
     expectNoContractSideEffects();
+  });
+
+  it("registers a hand-typed customer with the real form store and redirects", async () => {
+    const { useFormStore } = jest.requireActual<typeof import("@/stores/form-store")>("@/stores/form-store");
+    useFormStore.getState().resetAll();
+    useFormStore.getState().prefillFromContract({
+      name: "새로운 고객",
+      phone: "010-0000-6621",
+      employeeId: 11,
+      employeeName: "테스트 제공인력",
+      employeePhone: "010-9999-8888",
+      startDate: "2026-09-10",
+      endDate: "2026-09-16",
+      fullPrice: "100000",
+      grant: "50000",
+      actualPrice: "50000",
+      voucherType: "A가1형",
+      voucherDuration: "5",
+      paymentDate: "2026-09-10",
+    });
+    installRealFormStore(useFormStore);
+    mockDispatchHeadless.mockResolvedValue({ ok: true, documentId: "doc-new", durationMs: 1 });
+    const { default: ContractCreationPage } = await import("./page");
+    render(<ContractCreationPage />);
+    act(() => useFormStore.getState().setArea("Namdonggu"));
+    for (let step = 0; step < 3; step += 1) fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    fireEvent.click(screen.getByRole("button", { name: "계약서 생성" }));
+
+    await waitFor(() => expect(mockStartNavigation).toHaveBeenCalledTimes(1));
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+    expect(mockDispatchHeadless).toHaveBeenCalledWith(expect.anything(), 8, expect.any(String));
+    expect(useFormStore.getState().clientId).toBe(8);
   });
 
   it("re-enables creation after correcting a reversed end date and uses the corrected identity", async () => {
