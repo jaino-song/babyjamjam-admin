@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createProblemDetails } from "@babyjamjam/shared";
+import { createKrBusinessDayCalendar, KR_BUILTIN_HOLIDAYS } from "@babyjamjam/shared/utils/business-days";
 
 import { clientsApi } from "@/features/clients/api/clients.api";
 import { useBusinessDayCalendar, type RefreshForSaveResult } from "@/hooks/useBusinessDayCalendar";
@@ -938,6 +939,90 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
               expectDropped();
             });
 
+            const LOAD_CALENDAR_FAILED = "공휴일 정보를 불러오지 못했어요.";
+            const newAmounts = { fullPrice: "130000", grant: "60000", actualPrice: "60000" };
+
+            it("moves the end date only on the press after the price one when both changed", async () => {
+              const holiday = createKrBusinessDayCalendar([...KR_BUILTIN_HOLIDAYS, "2027-01-06"]);
+              const answer = deferred<RefreshForSaveResult>();
+              const refreshForSave = jest.fn<Promise<RefreshForSaveResult>, []>()
+                .mockReturnValueOnce(answer.promise)
+                .mockResolvedValue({ ok: true, calendar: holiday, changed: false });
+              calendarHook.mockReturnValue({ ...originalCalendar, refreshForSave });
+              const rerender = await openVoucherEdit(prices2026);
+              await editStart("2027-01-04");
+              const endDate = input("endDate").value;
+
+              save();
+              await changeRows(rerender);
+              await act(async () => answer.resolve({ ok: true, calendar: holiday, changed: true }));
+
+              expect(input("endDate")).toHaveValue(endDate);
+              expect(screen.queryByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE)).not.toBeInTheDocument();
+              expectDropped();
+
+              await act(async () => { save(); });
+              const movedEndDate = input("endDate").value;
+              expect(movedEndDate > endDate).toBe(true);
+              expect(screen.getByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE)).toBeInTheDocument();
+              expect(priceMessage()).not.toBeInTheDocument();
+              expect(updateMutateAsync).not.toHaveBeenCalled();
+
+              await submitEdit();
+              expect(calledDto()).toMatchObject({ startDate: "2027-01-04", endDate: movedEndDate, ...newAmounts });
+            });
+
+            it("shows the price message when the calendar check failed and the rows changed during it", async () => {
+              const answer = deferred<RefreshForSaveResult>();
+              const refreshForSave = jest.fn<Promise<RefreshForSaveResult>, []>()
+                .mockReturnValueOnce(answer.promise)
+                .mockResolvedValue({ ok: true, calendar: originalCalendar.calendar, changed: false });
+              calendarHook.mockReturnValue({ ...originalCalendar, refreshForSave });
+              const rerender = await openVoucherEdit(prices2026);
+              await editStart("2027-01-04");
+
+              save();
+              await changeRows(rerender);
+              await act(async () => answer.resolve({ ok: false }));
+
+              expect(screen.getByText(PRICE_CHANGED)).toBeVisible();
+              expect(screen.queryByText(LOAD_CALENDAR_FAILED)).not.toBeInTheDocument();
+              checkAmounts(newAmounts);
+              expect(updateMutateAsync).not.toHaveBeenCalled();
+
+              // Staff have seen the sentence over the new amounts, so this press saves them.
+              await submitEdit();
+              expect(priceMessage()).not.toBeInTheDocument();
+              expect(calledDto()).toMatchObject({ startDate: "2027-01-04", ...newAmounts });
+            });
+
+            // The real hook also reports the failed fetch itself: its notice comes first and saving is closed.
+            it("keeps the price message until the failed calendar loads again, before anything can be saved", async () => {
+              const answer = deferred<RefreshForSaveResult>();
+              const refreshForSave = jest.fn<Promise<RefreshForSaveResult>, []>()
+                .mockReturnValueOnce(answer.promise)
+                .mockResolvedValue({ ok: true, calendar: originalCalendar.calendar, changed: false });
+              const loaded = { ...originalCalendar, refreshForSave };
+              calendarHook.mockReturnValue(loaded);
+              const rerender = await openVoucherEdit(prices2026);
+              await editStart("2027-01-04");
+
+              save();
+              await changeRows(rerender);
+              calendarHook.mockReturnValue({ ...loaded, ready: false, error: "load-failed" });
+              await rerenderWith(rerender, () => {});
+              await act(async () => answer.resolve({ ok: false }));
+              expect(screen.getByText(LOAD_CALENDAR_FAILED)).toBeVisible();
+              await act(async () => { save(); });
+              expect(refreshForSave).toHaveBeenCalledTimes(1);
+              expect(updateMutateAsync).not.toHaveBeenCalled();
+
+              calendarHook.mockReturnValue(loaded);
+              await rerenderWith(rerender, () => {});
+              expect(screen.getByText(PRICE_CHANGED)).toBeVisible();
+              expect(updateMutateAsync).not.toHaveBeenCalled();
+            });
+
             it("says why when staff move the start date to another year during the calendar check", async () => {
               const calendar = deferCalendarRefresh();
               await openVoucherEdit(prices2026);
@@ -1012,6 +1097,111 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
               expect(updateMutateAsync).not.toHaveBeenCalled();
               expect(screen.queryByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE) !== null).toBe(!both);
               expect(priceMessage() !== null).toBe(both);
+            });
+
+            // The end-date question stays open while the price rows reload: only a row id moves, so the draft is the same.
+            const tenDayRow = { ...row2026, id: 5, duration: "10" };
+            const reloadOpeningRow = (rerender: () => void) => rerenderWith(rerender, () => {
+                decemberLookup = { data: [{ ...row2026, id: 3 }, tenDayRow] };
+            });
+            const deferConfirmedRefresh = (rerender: () => void) => {
+                const answer = deferred<RefreshForSaveResult>();
+                calendarHook.mockReturnValue({ ...originalCalendar, refreshForSave: () => answer.promise });
+                rerender();
+                return (result: RefreshForSaveResult) => act(async () => answer.resolve(result));
+            };
+
+            it("says why after the end-date confirmation when the calendar check fails and the rows were reloaded under it", async () => {
+                const { rerender, modal } = await openEndDateConfirmation();
+                await reloadOpeningRow(rerender);
+                const answer = deferConfirmedRefresh(rerender);
+                await confirmEndDate(modal);
+                await answer({ ok: false });
+                expect(screen.getByText(LOAD_CALENDAR_FAILED)).toBeInTheDocument();
+                await act(async () => { fireEvent.click(screen.getByRole("button", { name: "다시 시도" })); });
+
+                expectDropped();
+            });
+
+            it("says why after the end-date confirmation when the calendar changed and the rows were reloaded under it", async () => {
+                const { rerender, modal } = await openEndDateConfirmation();
+                await reloadOpeningRow(rerender);
+                const answer = deferConfirmedRefresh(rerender);
+                await confirmEndDate(modal);
+                await answer({ ok: true, calendar: originalCalendar.calendar, changed: true });
+
+                expectDropped();
+            });
+
+            it("says why when staff edit after the end-date confirmation and the rows were reloaded under it", async () => {
+                const { rerender, modal } = await openEndDateConfirmation();
+                await reloadOpeningRow(rerender);
+                const answer = deferConfirmedRefresh(rerender);
+                await confirmEndDate(modal);
+                await act(async () => { change("address", "인천시 연수구"); });
+                await answer({ ok: true, calendar: originalCalendar.calendar, changed: false });
+
+                expectDropped();
+            });
+
+            it("says why when the automatic end date is asked for again after the end-date confirmation", async () => {
+                preview.mockResolvedValue(answerFor("SLIDE"));
+                decemberLookup = { data: [row2026, tenDayRow] };
+                const rerender = await openVoucherEdit(emptyAmounts);
+                await waitFor(() => expect(input("fullPrice")).toHaveValue("100,000"));
+                // Changing the duration and back makes the end date the automatic one.
+                await choose("duration", "10일");
+                await choose("duration", "5일");
+                save();
+                const modal = await screen.findByRole("dialog", { name: "서비스 기간 변경" });
+                await reloadOpeningRow(rerender);
+                const answer = deferConfirmedRefresh(rerender);
+                await confirmEndDate(modal);
+                await editStart("2026-12-29");
+                await answer({ ok: true, calendar: originalCalendar.calendar, changed: false });
+
+                expectDropped();
+            });
+
+            it("says why when the rows are reloaded between the end-date preview answer and the save", async () => {
+                const answer = deferred<Awaited<ReturnType<typeof clientsApi.previewEndDateChange>>>();
+                preview.mockReturnValueOnce(answer.promise);
+                const rerender = await openVoucherEdit(emptyAmounts);
+                await waitFor(() => expect(input("fullPrice")).toHaveValue("100,000"));
+                await editEndDate("2027-01-06");
+                save();
+                await waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+                await act(async () => {
+                    answer.resolve(answerFor("NONE"));
+                    // Commit the new lookup between the preview hook's check and save's continuation.
+                    await Promise.resolve();
+                    decemberLookup = { data: [{ ...row2026, id: 3 }] };
+                    flushSync(rerender);
+                });
+
+                expectDropped();
+            });
+
+            it("shows no price message on the client opened while the end-date preview was out", async () => {
+                const answer = deferred<Awaited<ReturnType<typeof clientsApi.previewEndDateChange>>>();
+                preview.mockReturnValueOnce(answer.promise);
+                const client = storedClient({
+                    voucherClient: true, type, duration: 5, startDate: "2026-12-28", endDate: "2027-01-05", ...emptyAmounts,
+                });
+                const view = render(<ClientFormDialog {...props} client={client} />);
+                await waitFor(() => expect(input("fullPrice")).toHaveValue("100,000"));
+                await editEndDate("2027-01-06");
+                save();
+                await waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+                decemberLookup = { data: [{ ...row2026, id: 3 }] };
+                await act(async () => {
+                    view.rerender(<ClientFormDialog {...props} client={{ ...client, id: 78, name: "이산모" }} />);
+                });
+                await waitFor(() => expect(input("name")).toHaveValue("이산모"));
+                await act(async () => answer.resolve(answerFor("NONE")));
+
+                expect(updateMutateAsync).not.toHaveBeenCalled();
+                expect(priceMessage()).not.toBeInTheDocument();
             });
 
             it("closes the start-date confirmation and says why when the prices changed under it", async () => {
@@ -1209,6 +1399,29 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
               await choose("type", "A가-1형");
 
               expect(startDate()).toHaveAccessibleDescription(LOAD_FAILED);
+            });
+
+            it("shows the notice when only some of the stored amounts are gone", async () => {
+                decemberLookup = { isError: true };
+                await openVoucherEdit({ ...emptyAmounts, fullPrice: "100000" });
+                const [voucherTab, selfPayTab] = within(input("voucherClient")).getAllByRole("tab");
+                await act(async () => { fireEvent.click(selfPayTab); });
+                await act(async () => { fireEvent.click(voucherTab); });
+                await choose("type", "A가-1형");
+
+                // The empty grant and co-payment still match what is stored; the full price no longer does.
+                expect(startDate()).toHaveAccessibleDescription(LOAD_FAILED);
+            });
+
+            it("forgets hand-typed amounts when staff change the duration", async () => {
+                decemberLookup = { data: [row2026, { ...row2026, id: 5, duration: "10" }] };
+                lookupByType["A통합1형"] = { isError: true };
+                await openVoucherEdit(emptyAmounts);
+                change("fullPrice", "130000");
+                await choose("duration", "10일");
+                await choose("type", "A통합-1형");
+
+                expect(startDate()).toHaveAccessibleDescription(LOAD_FAILED);
             });
 
             it("forgets hand-typed amounts when the dialog opens another client", async () => {

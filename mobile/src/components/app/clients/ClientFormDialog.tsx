@@ -1096,6 +1096,15 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             const fresh = await refreshForSave();
             if (!session.open || session !== formSessionRef.current) return;
             setIsRefreshingCalendar(false);
+            // Changed prices stop this press before the calendar answer is used: the end date stays and no
+            // calendar sentence takes the place of the price one.
+            if (latestVoucherPriceSaveKey.current !== voucherPriceSaveKey) {
+                if (fresh.ok) setCalendarSaveFailed(false);
+                setPendingDurationConfirmation(null);
+                setPendingDocumentConfirmation(null);
+                explainDroppedSave();
+                return;
+            }
             setCalendarSaveFailed(!fresh.ok);
             if (!fresh.ok) {
                 setPendingDurationConfirmation(null);

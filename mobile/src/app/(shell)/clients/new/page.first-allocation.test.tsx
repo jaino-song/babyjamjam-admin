@@ -1118,3 +1118,106 @@ it.each([
   go(2);
   expect(screen.getByText("요금 정보가 바뀌었어요. 금액을 확인한 뒤 다시 저장해 주세요.")).toBeInTheDocument();
 });
+
+describe("says the prices changed when a first-allocation save is stopped", () => {
+  const priceMessage = () => screen.queryByText("요금 정보가 바뀌었어요. 금액을 확인한 뒤 다시 저장해 주세요.");
+  const otherUser: AuthUser = { ...manager, id: "user-2" };
+
+  beforeEach(() => {
+    // The started question is shown only while the saved service is running.
+    jest.useFakeTimers({
+      now: new Date("2026-11-05T12:00:00+09:00"),
+      doNotFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "queueMicrotask", "setImmediate", "clearImmediate", "nextTick"],
+    });
+  });
+  afterEach(() => jest.useRealTimers());
+
+  // Moving the start date away and back makes the filled table amounts part of the save.
+  async function openRepricedBound() {
+    const wizard = await open({ fullPrice: null, grant: null, actualPrice: null });
+    go(2);
+    choose(screen.getByRole("textbox", { name: /^시작일/ }), "2026-11-03");
+    choose(screen.getByRole("textbox", { name: /^시작일/ }), "2026-11-02");
+    go(1);
+    choose(await findSelect(), "1");
+    next();
+    return wizard;
+  }
+
+  // A refreshed row has its own id, so the save key changes.
+  async function changePriceRows(wizard: { refresh: () => void }) {
+    mockPriceRows = [{ ...mockPrices[0], id: 2 }];
+    await act(async () => { wizard.refresh(); });
+  }
+
+  function holdRecordReads() {
+    const read = deferred<void>();
+    const answer = get.getMockImplementation()!;
+    get.mockImplementation(async (url, config) => { await read.promise; return answer(url, config); });
+    return () => act(async () => read.resolve());
+  }
+
+  it.each(["changed", "stale"])("when the recheck before the update answers %s", async (outcome) => {
+    const wizard = await openRepricedBound();
+    const release = holdRecordReads();
+    save();
+    await waitFor(() => expect(mockRecheck).toHaveBeenCalled());
+
+    await changePriceRows(wizard);
+    if (outcome === "changed") {
+      record = recordFixture(12);
+    } else {
+      mockAuth = { ...mockAuth, data: otherUser };
+      await act(async () => { wizard.refresh(); });
+    }
+    await release();
+
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    if (outcome === "changed") expect(summary()).toHaveTextContent(changedMessage);
+    go(2);
+    expect(priceMessage()).toBeInTheDocument();
+  });
+
+  it.each(["ok", "changed", "stale"])("when the recheck before a start-date retry answers %s", async (outcome) => {
+    rejectStartDateLock(true);
+    const wizard = await openRepricedBound();
+    save();
+    const modal = await screen.findByRole("dialog", { name: startedTitle });
+    await changePriceRows(wizard);
+    const release = holdRecordReads();
+    if (outcome === "changed") record = recordFixture(12);
+    fireEvent.click(within(modal).getByRole("button", { name: "진행" }));
+    await waitFor(() => expect(mockRecheck).toHaveBeenCalledTimes(2));
+    if (outcome === "stale") {
+      mockAuth = { ...mockAuth, data: otherUser };
+      await act(async () => { wizard.refresh(); });
+    }
+    await release();
+
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(modal).not.toBeInTheDocument();
+    go(2);
+    expect(priceMessage()).toBeInTheDocument();
+  });
+
+  it("stays silent on the client opened while the recheck was out", async () => {
+    const wizard = await openRepricedBound();
+    const release = holdRecordReads();
+    save();
+    await waitFor(() => expect(mockRecheck).toHaveBeenCalled());
+    await changePriceRows(wizard);
+    mockEditingClient = client({ id: 8, name: "새 고객", bookingConfirmedAt: null, serviceStatus: "pre_booking" });
+    mockSearchParams.set("clientId", "8");
+    try {
+      await act(async () => { wizard.refresh(); });
+      await waitFor(() => expect(screen.getByRole("textbox", { name: /^이름/ })).toHaveValue("새 고객"));
+      await release();
+
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+      go(2);
+      expect(priceMessage()).not.toBeInTheDocument();
+    } finally {
+      mockSearchParams.set("clientId", String(clientId));
+    }
+  });
+});
