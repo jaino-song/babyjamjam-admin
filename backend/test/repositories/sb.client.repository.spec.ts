@@ -302,7 +302,7 @@ describe("SbClientRepository", () => {
             });
         });
 
-        it("reads page, count and branch-scoped completion from one repeatable-read transaction", async () => {
+        it("reads page, count and completion in one repeatable-read transaction when there are no latches", async () => {
             const now = new Date("2026-12-09T14:59:59.000Z");
             pageClientModel.findMany.mockResolvedValue([createClientRow({ id: 7 }), createClientRow({ id: 3 })]);
             pageClientModel.count.mockResolvedValue(4);
@@ -323,8 +323,121 @@ describe("SbClientRepository", () => {
             expect(clientModel.count).not.toHaveBeenCalled();
             expect(result.data.map(({ id }) => id)).toEqual([7, 3]);
             expect(result.total).toBe(4);
-            expect(result.recordCompletion.get(7)).toBe("incomplete");
-            expect(result.recordCompletion.get(3) ?? "none").toBe("none");
+            expect(result.recordCompletion).toEqual(new Map([[7, "incomplete"]]));
+            expect(auditEventModel.findMany).toHaveBeenCalledTimes(1);
+            expect(auditEventModel.findMany).toHaveBeenCalledWith({
+                where: { branchId, action: "client.service_record_completion", targetType: "client" },
+                select: { targetId: true },
+            });
+        });
+
+        describe("completion latch reads", () => {
+            const branchLatchQuery = {
+                where: { branchId, action: "client.service_record_completion", targetType: "client" },
+                select: { targetId: true },
+            };
+            const now = new Date("2026-12-09T03:00:00.000Z");
+
+            beforeEach(() => {
+                Object.assign(prisma, { admin_audit_event: { findMany: jest.fn().mockResolvedValue([]) } });
+            });
+
+            afterEach(() => {
+                expect(prisma.admin_audit_event.findMany).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                {
+                    label: "noncanonical targets",
+                    targets: ["007", "7.0", "001", "83", "malformed", null],
+                    whereIds: [7, 7, 1, 83, NaN],
+                    expected: new Map([[9, "complete"], [7, "incomplete"]]),
+                },
+                {
+                    label: "a canonical target alongside noncanonical targets",
+                    targets: ["007", "7.0", "7", "001", "83", "malformed", null],
+                    whereIds: [7, 7, 7, 1, 83, NaN],
+                    expected: new Map([[9, "complete"], [7, "latched"]]),
+                },
+            ])("reads once and preserves the completion map for $label on a nonempty filtered page", async ({
+                targets, whereIds, expected,
+            }) => {
+                const rows = targets.map((targetId) => ({ targetId }));
+                auditEventModel.findMany.mockImplementation(async ({ where }: Prisma.admin_audit_eventFindManyArgs) => {
+                    const targetId = where?.targetId;
+                    const targetIds = typeof targetId === "object" ? targetId?.in : undefined;
+                    return Array.isArray(targetIds)
+                        ? rows.filter((row) => row.targetId !== null && targetIds.includes(row.targetId))
+                        : rows;
+                });
+                pageClientModel.findMany.mockResolvedValue([
+                    createClientRow({ id: 9 }), createClientRow({ id: 7 }), createClientRow({ id: 1 }),
+                ]);
+                pageClientModel.count.mockResolvedValue(3);
+                transactionCaseModel.findMany.mockResolvedValue([
+                    { clientId: 9, completedAt: now, status: "READY_TO_FINALIZE" },
+                    { clientId: 7, completedAt: null, status: "IN_PROGRESS" },
+                ]);
+
+                const result = await repository.findAllPaginated(branchId, 1, 10, undefined, "completed", now);
+
+                expect(result.data.map(({ id }) => id)).toEqual([9, 7, 1]);
+                expect(result.recordCompletion).toEqual(expected);
+                const where = {
+                    branchId,
+                    deletedAt: null,
+                    AND: [clientListTabWhere("completed", branchId, new Date("2026-12-09T00:00:00.000Z"), undefined, whereIds)],
+                };
+                expect(pageClientModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                    where, skip: 0, take: 10, orderBy: { id: "desc" },
+                }));
+                expect(pageClientModel.count).toHaveBeenCalledWith({ where });
+                expect(auditEventModel.findMany).toHaveBeenCalledTimes(1);
+                expect(auditEventModel.findMany).toHaveBeenCalledWith(branchLatchQuery);
+            });
+
+            it("reads page-scoped latches once for a nonempty all tab", async () => {
+                auditEventModel.findMany.mockResolvedValue([{ targetId: "7" }]);
+                pageClientModel.findMany.mockResolvedValue([createClientRow({ id: 7 }), createClientRow({ id: 1 })]);
+                pageClientModel.count.mockResolvedValue(2);
+                transactionCaseModel.findMany.mockResolvedValue([{ clientId: 7, completedAt: null, status: "IN_PROGRESS" }]);
+
+                const result = await repository.findAllPaginated(branchId, 1, 10, undefined, "all", now);
+
+                expect(result.recordCompletion).toEqual(new Map([[7, "latched"]]));
+                expect(auditEventModel.findMany).toHaveBeenCalledTimes(1);
+                expect(auditEventModel.findMany).toHaveBeenCalledWith({
+                    where: {
+                        branchId, action: "client.service_record_completion", targetType: "client",
+                        targetId: { in: ["7", "1"] },
+                    },
+                    select: { targetId: true },
+                });
+            });
+
+            it("reads branch-scoped latches once for an empty filtered page", async () => {
+                auditEventModel.findMany.mockResolvedValue([{ targetId: "7" }]);
+                pageClientModel.findMany.mockResolvedValue([]);
+                pageClientModel.count.mockResolvedValue(1);
+
+                const result = await repository.findAllPaginated(branchId, 2, 10, undefined, "completed", now);
+
+                expect(result.recordCompletion).toEqual(new Map());
+                expect(transactionCaseModel.findMany).not.toHaveBeenCalled();
+                expect(auditEventModel.findMany).toHaveBeenCalledTimes(1);
+                expect(auditEventModel.findMany).toHaveBeenCalledWith(branchLatchQuery);
+            });
+
+            it("skips latch reads for an empty all page", async () => {
+                pageClientModel.findMany.mockResolvedValue([]);
+                pageClientModel.count.mockResolvedValue(0);
+
+                const result = await repository.findAllPaginated(branchId, 1, 10, undefined, "all", now);
+
+                expect(result.recordCompletion).toEqual(new Map());
+                expect(transactionCaseModel.findMany).not.toHaveBeenCalled();
+                expect(auditEventModel.findMany).toHaveBeenCalledTimes(0);
+            });
         });
 
         it.each([

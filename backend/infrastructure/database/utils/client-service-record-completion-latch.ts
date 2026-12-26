@@ -15,6 +15,10 @@ export async function readClientRecordCompletionLatch(db: LatchDb, { branchId, c
 }
 
 export async function loadLatchedClientIds(db: LatchDb, branchId: string, clientIds?: readonly number[]): Promise<number[]> {
+    return (await loadLatchedClientTargets(db, branchId, clientIds)).map(Number);
+}
+
+export async function loadLatchedClientTargets(db: LatchDb, branchId: string, clientIds?: readonly number[]): Promise<string[]> {
     if (clientIds?.length === 0 || !db.admin_audit_event?.findMany) return [];
     const rows = await db.admin_audit_event.findMany({
         where: {
@@ -23,7 +27,7 @@ export async function loadLatchedClientIds(db: LatchDb, branchId: string, client
         },
         select: { targetId: true },
     });
-    return rows.flatMap(({ targetId }) => targetId === null ? [] : [Number(targetId)]);
+    return rows.flatMap(({ targetId }) => targetId === null ? [] : [targetId]);
 }
 
 /** The client row lock makes the lookup and append one operation with the period and token writes. */

@@ -34,7 +34,7 @@ import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-
 import { getPrismaErrorCode, markPrismaTransactionBudgetExceeded } from "infrastructure/database/prisma-error.utils";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
-import { loadLatchedClientIds } from "../utils/client-service-record-completion-latch";
+import { loadLatchedClientIds, loadLatchedClientTargets } from "../utils/client-service-record-completion-latch";
 import { loadClientRecordCompletion } from "../utils/client-record-completion.loader";
 import {
     hasColumn,
@@ -499,7 +499,8 @@ export class SbClientRepository implements IClientRepository {
         try {
             const select = await this.getClientSelect();
             const { clients, total, recordCompletion } = await this.prismaService.$transaction(async (transaction) => {
-                const latchIds = tab === "all" ? [] : await loadLatchedClientIds(transaction, branchid);
+                const latchTargets = tab === "all" ? undefined : await loadLatchedClientTargets(transaction, branchid);
+                const latchIds = latchTargets?.map(Number) ?? [];
                 const baseWhere = buildClientListWhere(branchid, specialSearch ? undefined : search, tab, ranges.todayStart, latchIds);
                 const where = matchingIds === undefined ? baseWhere : this.withClientIds(baseWhere, matchingIds);
                 const [clients, total] = await Promise.all([
@@ -512,7 +513,12 @@ export class SbClientRepository implements IClientRepository {
                     }),
                     transaction.client.count({ where }),
                 ]);
-                const recordCompletion = await loadClientRecordCompletion(transaction, branchid, clients.map(({ id }) => id));
+                const recordCompletion = await loadClientRecordCompletion(
+                    transaction,
+                    branchid,
+                    clients.map(({ id }) => id),
+                    latchTargets === undefined ? undefined : new Set(latchTargets),
+                );
                 return { clients, total, recordCompletion };
             }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 

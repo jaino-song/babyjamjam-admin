@@ -19,6 +19,7 @@ export async function loadClientRecordCompletion(
     db: ClientRecordCompletionDb,
     branchId: string,
     clientIds: readonly number[],
+    preloadedLatchTargets?: ReadonlySet<string>,
 ): Promise<Map<number, ClientRecordCompletion>> {
     const uniqueClientIds = [...new Set(clientIds)];
     const completionByClientId = new Map<number, ClientRecordCompletion>();
@@ -44,7 +45,11 @@ export async function loadClientRecordCompletion(
     for (const [clientId, cases] of casesByClientId) {
         completionByClientId.set(clientId, completionOfCountableCases(cases));
     }
-    for (const clientId of await loadLatchedClientIds(db, branchId, uniqueClientIds)) {
+    // A supplied set, including an empty one, represents the transaction's branch-wide latch read.
+    const latchedClientIds = preloadedLatchTargets === undefined
+        ? await loadLatchedClientIds(db, branchId, uniqueClientIds)
+        : uniqueClientIds.filter((clientId) => preloadedLatchTargets.has(String(clientId)));
+    for (const clientId of latchedClientIds) {
         completionByClientId.set(clientId, "latched");
     }
     return completionByClientId;
