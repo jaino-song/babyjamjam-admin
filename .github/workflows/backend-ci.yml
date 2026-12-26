@@ -233,14 +233,14 @@ jobs:
           --exit-code
 
   unit:
-    name: backend unit tests · ${{ matrix.shard == 0 && 'related' || format('shard {0}/3', matrix.shard) }}
+    name: backend unit tests · ${{ matrix.shard == 0 && 'related' || format('shard {0}/5', matrix.shard) }}
     needs: test-scope
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.test-scope.outputs.mode == 'related' && '[0]' || '[1,2,3]') }}
+        shard: ${{ fromJSON(needs.test-scope.outputs.mode == 'related' && '[0]' || '[1,2,3,4,5]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -282,8 +282,8 @@ jobs:
             String.raw`--testPathIgnorePatterns=<rootDir>/test/services/receipt-pdf-verifier\.service\.spec\.ts`,
           ];
           const { SCOPE_MODE, SCOPE_FILES, SHARD } = process.env;
-          if (SCOPE_MODE === 'full' && /^[1-3]$/.test(SHARD)) {
-            args.push(`--shard=${SHARD}/3`);
+          if (SCOPE_MODE === 'full' && /^[1-5]$/.test(SHARD)) {
+            args.push(`--shard=${SHARD}/5`);
           } else if (SCOPE_MODE === 'related' && SHARD === '0') {
             const files = JSON.parse(SCOPE_FILES);
             if (!Array.isArray(files) || files.some(file => typeof file !== 'string' || !file.startsWith('backend/'))) {
@@ -303,11 +303,15 @@ jobs:
           NODE
 
   real-database:
-    name: backend real-database specs
+    name: backend real-database specs · shard ${{ matrix.shard }}/3
     needs: test-scope
     if: needs.test-scope.outputs.real-database == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     services:
       postgres:
         image: postgres@sha256:c1b3783309b6499c795eed7c20135a1a4d25cae1b575c3d52c6f536129a1b109 # postgres:16
@@ -350,9 +354,10 @@ jobs:
         run: |
           psql -h localhost -U postgres -c 'CREATE DATABASE throwaway_ci'
           pnpm --filter ./backend exec prisma migrate deploy
-          pnpm --filter ./backend test --runInBand test/prisma/ test/integrity/
+          pnpm --filter ./backend test --runInBand --shard="$SHARD/3" test/prisma/ test/integrity/
         env:
           CI: true
+          SHARD: ${{ matrix.shard }}
           DATABASE_URL: postgresql://postgres@localhost:5432/throwaway_ci
           DIRECT_URL: postgresql://postgres@localhost:5432/throwaway_ci
           HOLIDAY_REVIEW_REAL_DB: '1'
