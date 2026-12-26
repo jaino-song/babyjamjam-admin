@@ -24,6 +24,7 @@ const mockPush = jest.fn();
 const mockEmptyPrices: never[] = [];
 let mockOutOfPocketPrices: Array<{ id: number; duration: number; fullPrice: string }> = [];
 let mockOutOfPocketPriceError = false;
+let mockOutOfPocketPricePending: { data?: undefined; isLoading?: boolean; isPaused?: boolean } | undefined;
 let mockVoucherYears: number[] = [];
 let mockVoucherPricesByYear: Record<number, VoucherPriceInfo[]> = {};
 let mockVoucherLookupByYear: Record<number, { data?: VoucherPriceInfo[]; isLoading?: boolean; isPaused?: boolean; isError?: boolean }> = {};
@@ -89,7 +90,9 @@ jest.mock("@/hooks/useEmployees", () => ({
 
 jest.mock("@/hooks/useVoucherData", () => ({
   useAllVoucherPrices: () => ({ data: mockEmptyPrices, isLoading: false, isFetching: false }),
-  useOutOfPocketPriceInfos: () => ({ data: mockOutOfPocketPrices, isLoading: false, isError: mockOutOfPocketPriceError }),
+  useOutOfPocketPriceInfos: () => ({
+    data: mockOutOfPocketPrices, isLoading: false, isError: mockOutOfPocketPriceError, ...mockOutOfPocketPricePending,
+  }),
   useVoucherPriceInfos: (type: string, year?: number) => {
     mockVoucherPriceRequest(type, year);
     if (mockLookupByType[type]) return mockLookupByType[type];
@@ -192,6 +195,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   mockOutOfPocketPriceError = false;
+  mockOutOfPocketPricePending = undefined;
   mockVoucherYears = [];
   mockVoucherPricesByYear = {};
   mockVoucherLookupByYear = {};
@@ -1321,6 +1325,66 @@ describe("mobile client wizard voucher lookup before save", () => {
         expectDropped();
       });
 
+      it("shows the price message when the calendar check failed twice and the rows changed during the second", async () => {
+        const answer = deferred<RefreshForSaveResult>();
+        const refreshForSave = jest.fn<Promise<RefreshForSaveResult>, []>()
+          .mockResolvedValueOnce({ ok: false })
+          .mockReturnValueOnce(answer.promise);
+        calendarHook.mockReturnValue({ ...originalCalendar, refreshForSave });
+        const view = await voucherEdit(prices2026);
+        await editStart("2027-01-04");
+        await act(async () => { save(); });
+        expect(screen.getByText(LOAD_CALENDAR_FAILED)).toBeInTheDocument();
+
+        save();
+        await changeRows(view);
+        await act(async () => answer.resolve({ ok: false }));
+
+        expectDropped();
+      });
+
+      // The automatic end date is asked about, and the price rows reload with the same amounts under the question.
+      async function openAutoEndDateConfirmation() {
+        preview.mockResolvedValue(slide);
+        mockVoucherPricesByYear[2026] = [row2026, { ...row2026, id: 5, duration: "10" }];
+        const view = await voucherEdit(emptyAmounts);
+        goToStep(1);
+        await act(async () => { fireEvent.change(field("duration"), { target: { value: "10" } }); });
+        await act(async () => { fireEvent.change(field("duration"), { target: { value: "5" } }); });
+        goToStep(2);
+        save();
+        const modal = await screen.findByRole("dialog", { name: "서비스 기간 변경" });
+        await reloadOpeningRow(view);
+        expect(field("endDate")).toHaveValue("2027-01-04");
+        return { view, modal };
+      }
+
+      it("gives the calendar sentence when the confirmed end date moved under reloaded price rows", async () => {
+        const { view, modal } = await openAutoEndDateConfirmation();
+        const calendar = createKrBusinessDayCalendar([...KR_BUILTIN_HOLIDAYS, "2026-12-30", "2026-12-31"]);
+        answerRefreshWith(view, { ok: true, calendar, changed: true });
+        await confirmEndDate(modal);
+
+        expect(field("endDate")).toHaveValue("2027-01-06");
+        expect(screen.getByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE)).toBeInTheDocument();
+        expect(priceMessage()).not.toBeInTheDocument();
+        expect(mockUpdateClient).not.toHaveBeenCalled();
+
+        answerRefreshWith(view, { ok: true, calendar, changed: false });
+        save();
+        expect(await screen.findByRole("dialog", { name: "서비스 기간 변경" })).toBeInTheDocument();
+        expect(mockUpdateClient).not.toHaveBeenCalled();
+      });
+
+      it("gives the price sentence when the confirmed automatic end date did not move", async () => {
+        const { view, modal } = await openAutoEndDateConfirmation();
+        answerRefreshWith(view, { ok: true, calendar: originalCalendar.calendar, changed: true });
+        await confirmEndDate(modal);
+
+        expect(field("endDate")).toHaveValue("2027-01-04");
+        expectDropped();
+      });
+
       it("closes the start-date confirmation and says why when the prices changed under it", async () => {
         mockUpdateClient.mockRejectedValueOnce(startDateLock());
         const view = await voucherEdit(prices2026);
@@ -1583,6 +1647,227 @@ describe("mobile client wizard voucher lookup before save", () => {
         startDateNotice().toHaveAccessibleDescription("");
         expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
       });
+    });
+  });
+
+  describe("an emptied duration and the amounts shown without one", () => {
+    const keys = ["fullPrice", "grant", "actualPrice"] as const;
+    const noAmounts = { fullPrice: null, grant: null, actualPrice: null };
+    // Amounts no row of any table holds, so no duration can be inferred from them.
+    const offTable = { fullPrice: "111000", grant: "51000", actualPrice: "60000" };
+    const tenDays = { fullPrice: "200000", grant: "90000", actualPrice: "110000" };
+    const selfPayPrice = { id: 1, duration: 10, fullPrice: "900000" };
+    const selfPayClient = (duration: number | null) => makeClient({
+      voucherClient: false, type: null, duration, fullPrice: "900000", grant: "0", actualPrice: "900000",
+    });
+    const expectShown = (fullPrice: string, grant: string, actualPrice: string) => {
+      goToStep(1);
+      expect(field("fullPrice")).toHaveValue(fullPrice);
+      expect(field("grant")).toHaveValue(grant);
+      expect(field("actualPrice")).toHaveValue(actualPrice);
+    };
+    const pickDuration = async (value: string) => {
+      goToStep(1);
+      await act(async () => { fireEvent.change(field("duration"), { target: { value } }); });
+    };
+    const register = async () => {
+      goToStep(2);
+      await act(async () => { fireEvent.click(registerButton()); });
+      await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(1));
+      return mockCreateClient.mock.calls[0][0];
+    };
+    const submit = async () => {
+      goToStep(2);
+      await act(async () => { save(); });
+      await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(1));
+      return calledDto();
+    };
+    const changeAddress = () => {
+      goToStep(0);
+      fireEvent.change(field("address"), { target: { value: "인천시 연수구" } });
+    };
+    async function openSelfPayCreate() {
+      mockOutOfPocketPrices = [selfPayPrice];
+      const view = render(<NewClientPage />);
+      await act(async () => {
+        useClientWizardStore.setState({ ...draft, voucherClient: false, type: "", duration: null });
+      });
+      await pickDuration("10");
+      expect(field("fullPrice")).toHaveValue("900,000");
+      return view;
+    }
+
+    afterEach(() => {
+      mockOutOfPocketPrices = [];
+    });
+
+    it("empties all three amounts when staff empty the duration of a new voucher client", async () => {
+      await openCreate();
+      await pickDuration("");
+
+      expect(field("duration")).toHaveValue("");
+      expectShown("", "", "");
+      expect(await register()).toMatchObject({ duration: null, ...noAmounts });
+    });
+
+    it("empties a hand-typed amount with the others when staff empty the duration", async () => {
+      await openCreate();
+      goToStep(1);
+      fireEvent.change(field("grant"), { target: { value: "40000" } });
+      await pickDuration("");
+
+      expect(field("duration")).toHaveValue("");
+      expectShown("", "", "");
+      expect(await register()).toMatchObject({ duration: null, ...noAmounts });
+    });
+
+    it("keeps the duration of a stored client empty and saves no amounts", async () => {
+      await voucherEdit({ ...prices2026, startDate: null, endDate: null });
+      await pickDuration("");
+
+      expect(field("duration")).toHaveValue("");
+      expectShown("", "", "");
+      // The period builder sends the empty dates of this client along with the emptied duration.
+      expect(await submit()).toEqual({
+        duration: null, ...noAmounts, startDate: null, endDate: null, expectedEndDate: null,
+      });
+    });
+
+    it("sends the emptied duration and amounts with the dates of the period", async () => {
+      await voucherEdit(prices2026);
+      await pickDuration("");
+
+      expectShown("", "", "");
+      expect(await submit()).toEqual({
+        duration: null, ...noAmounts, startDate: "2026-12-28", endDate: "2027-01-05", expectedEndDate: "2027-01-05",
+      });
+    });
+
+    it("fills the table amounts of the duration staff choose after emptying it", async () => {
+      mockVoucherPricesByYear[2026] = [row2026, { ...row2026, id: 5, duration: "10", ...tenDays }];
+      await openCreate();
+      await pickDuration("");
+      expectShown("", "", "");
+      await pickDuration("10");
+
+      expectShown("200,000", "90,000", "110,000");
+      expect(await register()).toMatchObject({ duration: 10, ...tenDays });
+    });
+
+    it("empties the full price when staff empty a self-pay client's duration", async () => {
+      await openSelfPayCreate();
+      await pickDuration("");
+
+      expect(field("fullPrice")).toHaveValue("");
+      expect(await register()).toMatchObject({ duration: null, fullPrice: null, actualPrice: null, grant: "0" });
+    });
+
+    it("saves no amounts when staff empty the duration of a re-priced client", async () => {
+      jest.setSystemTime(new Date("2026-12-23T12:00:00.000Z"));
+      delete mockVoucherLookupByYear[2027];
+      await voucherEdit(prices2026);
+      goToStep(2);
+      await act(async () => { fireEvent.change(field("startDate"), { target: { value: "2027-01-04" } }); });
+      expectShown("120,000", "60,000", "60,000");
+      await pickDuration("");
+
+      expectShown("", "", "");
+      const dto = await submit();
+      expect(dto).toMatchObject({ startDate: "2027-01-04", duration: null, ...noAmounts });
+    });
+
+    it("shows the stored amounts of a client opened without a duration", async () => {
+      await voucherEdit({ duration: null, ...offTable });
+
+      expectShown("111,000", "51,000", "60,000");
+      changeAddress();
+      expect(await submit()).toEqual({ address: "인천시 연수구" });
+    });
+
+    it("shows prefilled amounts that came without a duration and registers them", async () => {
+      useClientDialogStore.getState().setPrefillClient({ ...draft, duration: undefined, ...offTable });
+      await act(async () => { render(<NewClientPage />); });
+
+      expectShown("111,000", "51,000", "60,000");
+      expect(await register()).toMatchObject({ duration: null, ...offTable });
+    });
+
+    it("shows the full price of a prefill that has a duration and no type, and registers it", async () => {
+      // A contract whose document has no voucher type prefills like this.
+      useClientDialogStore.getState().setPrefillClient({ ...draft, type: "", endDate: "2027-01-04", ...offTable });
+      await act(async () => { render(<NewClientPage />); });
+
+      expectShown("111,000", "51,000", "60,000");
+      expect(field("fullPrice")).toBeDisabled();
+      expect(await register()).toMatchObject({ duration: 5, ...offTable });
+    });
+
+    it("shows the amounts a type change kept while no duration is chosen", async () => {
+      mockLookupByType["A통합1형"] = { data: [{ ...row2026, id: 9, type: "A통합1형", ...offTable }] };
+      await voucherEdit(prices2026);
+      goToStep(1);
+      await act(async () => { fireEvent.change(field("type"), { target: { value: "A통합1형" } }); });
+
+      expect(field("duration")).toHaveValue("");
+      expectShown("100,000", "50,000", "50,000");
+      const dto = await submit();
+      expect(dto).toMatchObject({ type: "A통합1형", duration: null });
+      for (const key of keys) expect(dto).not.toHaveProperty(key);
+    });
+
+    it("shows the held full price when the self-pay lookup failed", async () => {
+      mockOutOfPocketPriceError = true;
+      await openEdit(selfPayClient(10));
+      goToStep(1);
+
+      expect(field("fullPrice")).toBeDisabled();
+      expect(field("fullPrice")).toHaveValue("900,000");
+      changeAddress();
+      expect(await submit()).toEqual({ address: "인천시 연수구" });
+    });
+
+    it("registers the full price it shows after the self-pay lookup failed", async () => {
+      const view = await openSelfPayCreate();
+      mockOutOfPocketPriceError = true;
+      await act(async () => { view.rerender(<NewClientPage />); });
+
+      expect(field("fullPrice")).toHaveValue("900,000");
+      expect(await register()).toMatchObject({ duration: 10, fullPrice: "900000", actualPrice: "900000", grant: "0" });
+    });
+
+    it.each([
+      ["loading", 10, { isLoading: true }, ""],
+      ["loading", null, { isLoading: true }, ""],
+      ["paused", null, { data: undefined, isPaused: true }, ""],
+      ["paused", 10, { data: undefined, isPaused: true }, "900,000"],
+    ])("leaves the self-pay full price as it was while the lookup is %s (duration %s)", async (_state, duration, lookup, shown) => {
+      mockOutOfPocketPricePending = lookup;
+      await openEdit(selfPayClient(duration));
+      goToStep(1);
+
+      expect(field("fullPrice")).toHaveValue(shown);
+    });
+
+    it.each([
+      ["loading", { isLoading: true }],
+      ["paused", { isPaused: true }],
+    ])("leaves the voucher full price blank while the lookup is %s without a duration", async (_state, lookup) => {
+      mockVoucherLookupByYear[2026] = lookup;
+      await voucherEdit({ duration: null, ...offTable });
+
+      expectShown("", "51,000", "60,000");
+    });
+
+    it("still says the prices did not load after an emptied hand-typed amount", async () => {
+      await openCreate();
+      goToStep(1);
+      fireEvent.change(field("fullPrice"), { target: { value: "130000" } });
+      await pickDuration("");
+      mockVoucherLookupByYear[2027] = { isError: true };
+      goToStep(2);
+      await act(async () => { moveStart(); });
+
+      expect(field("startDate")).toHaveAccessibleDescription("요금 정보를 불러오지 못했어요");
     });
   });
 

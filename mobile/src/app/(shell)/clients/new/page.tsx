@@ -955,6 +955,7 @@ export default function NewClientPage() {
   const {
     data: outOfPocketPriceInfos,
     isLoading: isOutOfPocketPriceLoading,
+    isPaused: isOutOfPocketPricePaused,
     isError: isOutOfPocketPriceError,
   } = useOutOfPocketPriceInfos();
 
@@ -1065,6 +1066,11 @@ export default function NewClientPage() {
   const arePriceInputsLocked = store.voucherClient
     ? isAutoFillPending || !store.type || !chosenDuration || isPriceLoading
     : !chosenDuration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+  // A locked full price still shows what a save will send; it is blank only while its price lookup is pending.
+  const isFullPriceLookupPending = store.voucherClient
+    ? isAutoFillPending || isPriceLookupPending
+    : isOutOfPocketPriceLoading || (isOutOfPocketPricePaused && !outOfPocketPriceInfos);
+  const isFullPriceBlank = !isCut && arePriceInputsLocked && isFullPriceLookupPending;
 
   const shouldClearVoucherPrices = canAutoFillVoucherPrices && !isPriceLookupPending && !selectedPriceInfo;
   const voucherPriceSaveKey = repricing
@@ -1806,7 +1812,7 @@ export default function NewClientPage() {
       if (!isFormCurrent()) return;
       if (latestVoucherPriceSaveKey.current !== voucherPriceSaveKey) {
         // An earlier failed calendar check must not stay in the place of the price message.
-        if (fresh.ok) setCalendarSaveFailed(false);
+        setCalendarSaveFailed(false);
         explainDroppedSave();
         return;
       }
@@ -1852,7 +1858,8 @@ export default function NewClientPage() {
         setCalendarSaveMessage(CALENDAR_CHANGED_FOR_SAVE_MESSAGE);
         setPendingDurationConfirmation(null);
         setPendingDocumentConfirmation(null);
-        explainDroppedSave();
+        // A moved end date keeps the calendar sentence: nothing else would tell staff why it moved.
+        if (recalculatedEnd === store.endDate) explainDroppedSave();
         return;
       }
       setCalendarSaveMessage(null);
@@ -2603,6 +2610,12 @@ export default function NewClientPage() {
                           hasTouchedVoucherPricingRef.current = true;
                           hasUserEditedServicePeriodRef.current = true;
                           setField("duration", value ? Number(value) : null);
+                          if (!value) {
+                            // No duration, no price: held amounts would be saved and would infer the duration back.
+                            setField("fullPrice", "");
+                            setField("grant", "");
+                            setField("actualPrice", "");
+                          }
                           setPricesManuallyEdited(false);
                           setHasTypedAmounts(false);
                         }}
@@ -2734,7 +2747,7 @@ export default function NewClientPage() {
                         <Input
                           id="fullPrice"
                           data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_full-price-field_input-wrap_input"
-                          value={arePriceInputsLocked && !isCut ? "" : formatPrice(displayedPrices.fullPrice)}
+                          value={isFullPriceBlank ? "" : formatPrice(displayedPrices.fullPrice)}
                           onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                           inputMode="numeric"
                           placeholder="0"

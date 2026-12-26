@@ -843,6 +843,103 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             expectNoPrices();
           });
 
+          describe("shows the amounts a save will send", () => {
+            const offTable = { fullPrice: "111000", grant: "51000", actualPrice: "60000" };
+            const selfPayPrice = { id: 1, duration: 10, fullPrice: "900000" };
+            const selfPayClient = (duration: number | null) => storedClient({
+              voucherClient: false, type: null, duration, fullPrice: "900000", grant: "0", actualPrice: "900000",
+            });
+            const outOfPocket = (lookup: object) => (useOutOfPocketPriceInfos as jest.Mock).mockReturnValue({
+              data: [selfPayPrice], isLoading: false, isError: false, ...lookup,
+            });
+            const changeAddress = () => act(async () => { change("address", "인천시 연수구"); });
+
+            it("shows the stored amounts of a client opened without a duration", async () => {
+              await openVoucherEdit({ duration: null, ...offTable });
+
+              checkAmounts(offTable);
+              await changeAddress();
+              await submitEdit();
+              expect(calledDto()).toEqual({ address: "인천시 연수구" });
+            });
+
+            it("shows the full price of a client stored with a duration and no type", async () => {
+              await openVoucherEdit({ type: null, ...offTable });
+
+              expect(input("fullPrice")).toBeDisabled();
+              checkAmounts(offTable);
+              await changeAddress();
+              await submitEdit();
+              expect(calledDto()).toEqual({ address: "인천시 연수구" });
+            });
+
+            it("shows the amounts a type change kept while no duration is chosen", async () => {
+              await openVoucherEdit(prices2026);
+              await choose("type", "A통합-1형");
+
+              checkAmounts(prices2026);
+              await submitEdit();
+              expect(calledDto()).toMatchObject({ type: "A통합1형", duration: null });
+              expectNoPrices();
+            });
+
+            it("shows the held full price when the self-pay lookup failed", async () => {
+              outOfPocket({ data: undefined, isError: true });
+              await renderDialog(selfPayClient(10));
+
+              expect(input("fullPrice")).toBeDisabled();
+              expect(input("fullPrice")).toHaveValue("900,000");
+              await changeAddress();
+              await submitEdit();
+              expect(calledDto()).toEqual({ address: "인천시 연수구" });
+            });
+
+            it("registers the full price it shows after the self-pay lookup failed", async () => {
+              outOfPocket({});
+              let view!: ReturnType<typeof render>;
+              await act(async () => { view = render(<ClientFormDialog {...props} />); });
+              const [, selfPayTab] = within(input("voucherClient")).getAllByRole("tab");
+              await act(async () => { fireEvent.click(selfPayTab); });
+              await choose("duration", "2주 (10일)");
+              await waitFor(() => expect(input("fullPrice")).toHaveValue("900,000"));
+              fireEvent.change(screen.getByLabelText(/이름/), { target: { value: "홍길동" } });
+              fireEvent.change(screen.getByLabelText(/생년월일/), { target: { value: "19900101" } });
+              fireEvent.change(screen.getByLabelText(/연락처/), { target: { value: "01012345678" } });
+              fireEvent.change(screen.getByLabelText(/주소/), { target: { value: "인천시 남동구" } });
+              outOfPocket({ isError: true });
+              await act(async () => { view.rerender(<ClientFormDialog {...props} />); });
+
+              expect(input("fullPrice")).toHaveValue("900,000");
+              await act(async () => { fireEvent.click(register()); });
+              await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(1));
+              expect(createMutateAsync.mock.calls[0][0]).toMatchObject({
+                duration: 10, fullPrice: "900000", actualPrice: "900000", grant: "0",
+              });
+            });
+
+            it.each([
+              ["loading", 10, { isLoading: true }, ""],
+              ["loading", null, { isLoading: true }, ""],
+              ["paused", null, { data: undefined, isPaused: true }, ""],
+              ["paused", 10, { data: undefined, isPaused: true }, "900,000"],
+            ])("leaves the self-pay full price as it was while the lookup is %s (duration %s)", async (_state, duration, lookup, shown) => {
+              outOfPocket(lookup);
+              await renderDialog(selfPayClient(duration));
+
+              expect(input("fullPrice")).toHaveValue(shown);
+            });
+
+            it.each([
+              ["loading", { isLoading: true }],
+              ["paused", { isPaused: true }],
+            ])("leaves the voucher full price blank while the lookup is %s without a duration", async (_state, lookup) => {
+              decemberLookup = lookup;
+              await openVoucherEdit({ duration: null, ...offTable });
+
+              checkAmounts({ ...offTable, fullPrice: "" });
+            });
+          });
+
           describe("says why a save did not go through and when prices could not be loaded", () => {
             const PRICE_CHANGED = "요금 정보가 바뀌었어요. 금액을 확인한 뒤 다시 저장해 주세요.";
             const LOAD_FAILED = "요금 정보를 불러오지 못했어요";
@@ -1204,6 +1301,86 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
                 expect(priceMessage()).not.toBeInTheDocument();
             });
 
+            it.each([
+                ["does not leave an earlier calendar failure in the place of the price message", true],
+                ["shows the price message when the calendar check failed twice and the rows changed during the second", false],
+            ])("%s", async (_title, refreshed) => {
+                const answer = deferred<RefreshForSaveResult>();
+                const refreshForSave = jest.fn<Promise<RefreshForSaveResult>, []>()
+                    .mockResolvedValueOnce({ ok: false })
+                    .mockReturnValueOnce(answer.promise);
+                calendarHook.mockReturnValue({ ...originalCalendar, refreshForSave });
+                const rerender = await openVoucherEdit(prices2026);
+                await editStart("2027-01-04");
+                await act(async () => { save(); });
+                expect(screen.getByText(LOAD_CALENDAR_FAILED)).toBeInTheDocument();
+
+                save();
+                await changeRows(rerender);
+                await act(async () => answer.resolve(refreshed
+                    ? { ok: true, calendar: originalCalendar.calendar, changed: false }
+                    : { ok: false }));
+
+                expectDropped();
+            });
+
+            // The automatic end date is asked about, and the price rows reload with the same amounts under the question.
+            async function openAutoEndDateConfirmation() {
+                preview.mockResolvedValue(answerFor("SLIDE"));
+                decemberLookup = { data: [row2026, tenDayRow] };
+                const rerender = await openVoucherEdit(emptyAmounts);
+                await waitFor(() => expect(input("fullPrice")).toHaveValue("100,000"));
+                await choose("duration", "10일");
+                await choose("duration", "5일");
+                save();
+                const modal = await screen.findByRole("dialog", { name: "서비스 기간 변경" });
+                await reloadOpeningRow(rerender);
+                expect(input("endDate")).toHaveValue("2027-01-04");
+                return { rerender, modal };
+            }
+            const answerRefreshWith = (rerender: () => void, result: RefreshForSaveResult) => {
+                calendarHook.mockReturnValue({ ...originalCalendar, refreshForSave: async () => result });
+                rerender();
+            };
+
+            it("gives the calendar sentence when the confirmed end date moved under reloaded price rows", async () => {
+                const { rerender, modal } = await openAutoEndDateConfirmation();
+                const calendar = createKrBusinessDayCalendar([...KR_BUILTIN_HOLIDAYS, "2026-12-30", "2026-12-31"]);
+                answerRefreshWith(rerender, { ok: true, calendar, changed: true });
+                await confirmEndDate(modal);
+
+                expect(input("endDate")).toHaveValue("2027-01-06");
+                expect(screen.getByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE)).toBeInTheDocument();
+                expect(priceMessage()).not.toBeInTheDocument();
+                expect(updateMutateAsync).not.toHaveBeenCalled();
+
+                answerRefreshWith(rerender, { ok: true, calendar, changed: false });
+                save();
+                expect(await screen.findByRole("dialog", { name: "서비스 기간 변경" })).toBeInTheDocument();
+                expect(updateMutateAsync).not.toHaveBeenCalled();
+            });
+
+            it("keeps the price sentence when the fresh calendar cannot reach the confirmed period", async () => {
+                const { rerender, modal } = await openAutoEndDateConfirmation();
+                const calendar = createKrBusinessDayCalendar([], { supportedYears: [2025] });
+                answerRefreshWith(rerender, { ok: true, calendar, changed: false });
+                await confirmEndDate(modal);
+                expect(updateMutateAsync).not.toHaveBeenCalled();
+                // The unsupported-year notice takes the same place; an end date typed by hand lifts it.
+                await editEndDate("2027-01-06");
+
+                expectDropped();
+            });
+
+            it("gives the price sentence when the confirmed automatic end date did not move", async () => {
+                const { rerender, modal } = await openAutoEndDateConfirmation();
+                answerRefreshWith(rerender, { ok: true, calendar: originalCalendar.calendar, changed: true });
+                await confirmEndDate(modal);
+
+                expect(input("endDate")).toHaveValue("2027-01-04");
+                expectDropped();
+            });
+
             it("closes the start-date confirmation and says why when the prices changed under it", async () => {
               updateMutateAsync.mockRejectedValueOnce(startDateLock());
               const rerender = await openVoucherEdit(prices2026);
@@ -1361,7 +1538,7 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
               expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
               await choose("type", "A통합-1형");
 
-              // Without a duration the full price box is locked and blank; the stored amounts are still in the form.
+              // Without a duration the full price box is locked and shows the stored amount, like the other two.
               expect(input("grant")).toHaveValue("50,000");
               expect(startDate()).toHaveAccessibleDescription(LOAD_FAILED);
             });
@@ -1372,7 +1549,7 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
               expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
               await editStart("2027-01-04");
 
-              // Without a duration the full price box is locked and blank; the stored amounts are still in the form.
+              // Without a duration the full price box is locked and shows the stored amount, like the other two.
               expect(input("grant")).toHaveValue("50,000");
               expect(startDate()).toHaveAccessibleDescription(LOAD_FAILED);
             });
