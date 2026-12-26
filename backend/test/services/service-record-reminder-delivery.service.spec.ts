@@ -217,15 +217,32 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
             expectSkipped(world, row, REASONS.CLIENT_UNAVAILABLE);
         });
 
-        it("the assignment was replaced meanwhile: the authority gate, which runs first, cancels it with its own reason", async () => {
+        it("the assignment was replaced meanwhile", async () => {
             const world = reminderDispatch();
             world.seedBasicWorld();
             const row = await createdAndQueued(world);
             world.tables["employee_schedule"]![0]!["replaced"] = true;
             await world.dispatch();
+            expectSkipped(world, row, REASONS.ASSIGNMENT_CHANGED);
+        });
+
+        it("the assignment was terminated meanwhile", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            const row = await createdAndQueued(world);
+            world.tables["employee_schedule"]![0]!["terminatedAt"] = new Date("2026-12-11T00:01:00.000Z");
+            await world.dispatch();
+            expectSkipped(world, row, REASONS.ASSIGNMENT_CHANGED);
+        });
+
+        it("the assignment no longer exists: the SMS safeguard's recipient check, which runs at the claim before any reminder check, cancels it", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            const row = await createdAndQueued(world);
+            world.tables["employee_schedule"]!.length = 0;
+            await world.dispatch();
             expect(world.sent).not.toHaveBeenCalled();
-            expect(row["status"]).toBe("canceled");
-            expect(row["cancelReason"]).toBe(AUTOMATION_CONSENT_CANCEL_REASON);
+            expect(row).toMatchObject({ status: "canceled", cancelReason: "sms_automation_safeguard:recipient", attempts: 0 });
         });
 
         it("the caregiver of the assignment changed meanwhile", async () => {
@@ -536,6 +553,22 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
                 templateKey: "SERVICE_RECORD_REMINDER", eventType: "SERVICE_START", groupId: null, targetClientStatus: "all", retryOnFailure: false });
             await world.reminders.run(new Date());
             const row = world.enqueue({ ...world.created[0]!, ruleId: "system:review-other" } as never);
+
+            await world.dispatch();
+
+            expect(world.sent).not.toHaveBeenCalled();
+            expect(row["status"]).toBe("canceled");
+            expect(row["cancelReason"]).toBe(AUTOMATION_CONSENT_CANCEL_REASON);
+        });
+
+        it("the other-rule job of a replaced assignment still ends with the gate's reason (the reminder check is only for the two reminder rules)", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            world.tables["message_trigger_rule"]!.push({ id: "system:review-other", branchId: null, isActive: true, deletedAt: null,
+                templateKey: "SERVICE_RECORD_REMINDER", eventType: "SERVICE_START", groupId: null, targetClientStatus: "all", retryOnFailure: false });
+            await world.reminders.run(new Date());
+            const row = world.enqueue({ ...world.created[0]!, ruleId: "system:review-other" } as never);
+            world.tables["employee_schedule"]![0]!["replaced"] = true;
 
             await world.dispatch();
 

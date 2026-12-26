@@ -114,7 +114,12 @@ import {
 } from "domain/repositories/message-trigger-rule-branch-override.repository.interface";
 import { isManualMessageTriggerJob, isManualMessageTriggerRule } from "domain/constants/message-trigger-job-ownership";
 import { AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY, isReservedAutomationJob } from "domain/constants/agent-automation-storage";
-import { SERVICE_RECORD_MISSED_DATES_RULE_ID, SERVICE_RECORD_REMINDER_RULE_ID } from "domain/constants/service-record-reminder-message";
+import {
+    SERVICE_RECORD_MISSED_DATES_RULE_ID,
+    SERVICE_RECORD_REMINDER_RULE_ID,
+    SERVICE_RECORD_REMINDER_SKIP_REASONS,
+    isServiceRecordReminderRuleId,
+} from "domain/constants/service-record-reminder-message";
 import { SERVICE_RECORD_LINK_ENDED_REASON, SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RULE_ID, getServiceRecordServiceEndedAt } from "domain/constants/service-record-link-message";
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
 import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
@@ -4825,6 +4830,22 @@ export class MessageTriggerService {
         }
 
         if (!isManualMessageTriggerJob(job) && await this.cancelTerminatedClientServiceDateJob(job)) return true;
+
+        // A caregiver reminder whose assignment is gone says so in its own words. The authority gate refuses the same
+        // schedule states below, but with the consent reason; this check only decides the recorded reason.
+        if (isServiceRecordReminderRuleId(job.ruleId)) {
+            const schedule = job.employeeScheduleId && job.branchId && job.clientId !== null
+                ? await this.prisma.employee_schedule.findFirst({
+                    where: { id: job.employeeScheduleId, clientId: job.clientId, branchId: job.branchId },
+                    select: { replaced: true, terminatedAt: true },
+                })
+                : null;
+            if (!schedule || schedule.replaced || schedule.terminatedAt) {
+                job.cancel(`메시지 발송 건너뜀: ${SERVICE_RECORD_REMINDER_SKIP_REASONS.ASSIGNMENT_CHANGED}`);
+                await this.persistTriggerJobStatus(job, "persist ended service record reminder job");
+                return true;
+            }
+        }
 
         let linkClient: { serviceStatus: string | null; startDate: Date | null; endDate: Date | null; bookingConfirmedAt: Date | null } | null = null;
         if (automaticRecordLink && !usesRecordLinkFence) {
