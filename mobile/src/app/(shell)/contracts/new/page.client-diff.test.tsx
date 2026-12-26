@@ -2876,6 +2876,55 @@ describe("mobile contract form - a picked client keeps its stored end date", () 
         },
       );
 
+      it.each([
+        ["a customer matched by phone", sendPhoneMatchedCustomer],
+        ["a picked customer", sendTypedDatesOfPickedCustomer],
+      ])(
+        "ends the sent dates although another customer was typed over %s before the late success",
+        async (_case, sendFirst) => {
+          const finishSend = holdDispatch();
+          const view = await sendFirst();
+          view.unmount();
+          await openPage();
+          typeCustomer("고객 Y", "01099990000");
+
+          await finishSend();
+
+          expect(draft()).toMatchObject({ endDate: CALCULATED, paymentDate: todayIsoDate() });
+          await sendTypedCustomerThenNext();
+        },
+      );
+
+      it.each([
+        [
+          "end date",
+          () => typeEndDate("2026-11-20"),
+          () => ({ endDate: "2026-11-20", paymentDate: todayIsoDate() }),
+        ],
+        [
+          "payment date",
+          () => typeInto(paymentInput(), "2026-09-02"),
+          () => ({ endDate: CALCULATED, paymentDate: "2026-09-02" }),
+        ],
+      ])(
+        "keeps the %s that staff changed while the send was still running",
+        async (_field, change, expected) => {
+          const finishSend = holdDispatch();
+          const view = await openWithTypedDates();
+          await sendTypedDates();
+          view.unmount();
+          await openPage();
+          goToPeriodStep();
+          change();
+
+          await finishSend();
+
+          expect(draft()).toMatchObject(expected());
+          expectEndDate(expected().endDate);
+          expect(paymentInput()).toHaveValue(expected().paymentDate);
+        },
+      );
+
       it("keeps them after a failed send, and the retry sends them", async () => {
         mockDispatchHeadless.mockResolvedValueOnce({ ok: false, reason: "template_workflow_config_invalid" });
         await openWithTypedDates();

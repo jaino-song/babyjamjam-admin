@@ -973,11 +973,14 @@ export default function ContractCreationPage() {
   // A sent contract ends what the draft kept for it, so that the next customer typed into the
   // draft gets neither its end date nor its payment date.
   const endKeptDatesOfSentContract = () => {
-    // A send can finish after staff left and typed another customer into the draft.
+    // A send can finish after staff left and changed the draft, so only a date that is still the sent one ends.
+    // With nothing to end, nothing is written.
     const draft = useFormStore.getState();
-    if (draft.name !== name || draft.phone !== phone) return;
-    stopKeepingEndDate();
-    resetPaymentDate(todayIsoDate());
+    const today = todayIsoDate();
+    if (draft.keptEndDateInputs && toIsoDate(draft.endDate) === effectiveEndDate) stopKeepingEndDate();
+    if (effectivePaymentDate !== today && toIsoDate(draft.paymentDate) === effectivePaymentDate) {
+      resetPaymentDate(today);
+    }
   };
 
   // The dropped customer's stored end date goes with them. One that staff typed or emptied
