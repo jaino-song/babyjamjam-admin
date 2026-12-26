@@ -234,8 +234,8 @@ export class SmsRetryService {
         if (sourceLog.providerAcceptanceState === "reconciled_delivered") {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         }
-        // A draft retired before anything was sent: the system sends the current version itself,
-        // and a resend of the unlinked draft would not count as a manual send.
+        // A retired unsent draft is outdated: the job may still send a current version, and
+        // a resend of this unlinked draft would not count as a manual send.
         if (sourceLog.providerAcceptanceState === "prepared" && sourceLog.variables["supersededTriggerJobId"] !== undefined) {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         }

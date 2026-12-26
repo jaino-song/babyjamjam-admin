@@ -2621,6 +2621,61 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
                 .toMatchObject({ documentId: document.id, sourceUpdatedDate: detailSourceUpdatedDate!.toISOString() });
         });
 
+        it.each(["birthday", "file"] as const)("waits again for a missing %s and sends once after it is restored", async missing => {
+            const { f, original, child, document } = await admittedChild();
+            const file = await db.raw.eformsign_doc_file.findFirstOrThrow({
+                where: { eformsignDocId: document.id, fileType: "document" },
+            });
+            const setBirthday = (birthday: string | null) => db.raw.client.update({ where: { id: f.client.id }, data: { birthday } });
+            if (missing === "birthday") await setBirthday(null);
+            else await db.raw.eformsign_doc_file.delete({ where: { id: file.id } });
+            await sendNow(f, child.id);
+            await expectReopened(f, original, document);
+            if (missing === "birthday") await setBirthday("19940510");
+            else await db.raw.eformsign_doc_file.create({ data: file });
+            nextMinute();
+            await wakeAndExpectOneReceipt(f, original, document);
+        });
+
+        /** The child stays admitted for `document` but is prepared from the contract that replaces it. */
+        function reissueBeforePreparing(f: Fixture, document: Contract, afterPreparing?: () => Promise<unknown>) {
+            const replacement: { contract?: Contract } = {};
+            const prepare = f.delivery.prepareJob.bind(f.delivery);
+            jest.spyOn(f.delivery, "prepareJob").mockImplementationOnce(async job => {
+                await voidContract(document);
+                replacement.contract = await reissue(f);
+                const preparation = await prepare(job);
+                await afterPreparing?.();
+                return preparation;
+            });
+            return replacement;
+        }
+
+        it("waits again for a child prepared from another contract than the admitted one and sends that one", async () => {
+            const { f, original, child, document } = await admittedChild();
+            const replacement = reissueBeforePreparing(f, document);
+            await sendNow(f, child.id);
+            await expectReopened(f, original, document);
+            nextMinute();
+            await f.trigger.dispatchDueJobs();
+            await expectOneReceipt(f, original, replacement.contract!);
+        });
+
+        it("stays final for a child prepared from another contract once the client is self-pay", async () => {
+            const { f, original, child, document } = await admittedChild();
+            const replacement = reissueBeforePreparing(f, document,
+                () => db.raw.client.update({ where: { id: f.client.id }, data: { voucherClient: false } }));
+            await sendNow(f, child.id);
+            expect(replacement.contract).toBeDefined();
+            expect(await childOf(original)).toMatchObject({
+                id: child.id, status: "canceled", cancelReason: "receipt_recovery_not_proven",
+            });
+            expect(await getOriginal(f.rule.id)).toMatchObject({ recoveryState: "admitted", nextCheckAt: null });
+            nextMinute();
+            await f.trigger.dispatchDueJobs();
+            await outcomes(original, { children: 1, accepted: 0, calls: 0 });
+        });
+
         it.each(["revoked token", "self-pay client", "started draft", "uncertain draft", "expired child", "staff cancel"] as const)(
             "stays final for a %s", async guard => {
                 const { f, original, child, document } = await admittedChild();
