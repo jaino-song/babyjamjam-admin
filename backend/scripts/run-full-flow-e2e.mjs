@@ -32,6 +32,8 @@ try {
     run("pnpm", [
         "exec",
         "jest",
+        "--config",
+        "jest.full-flow.config.ts",
         "test/e2e/full-flow.e2e.spec.ts",
         "test/e2e/service-record-link-safeguard.e2e.spec.ts",
         "test/e2e/sms-safeguard-tombstone.e2e.spec.ts",

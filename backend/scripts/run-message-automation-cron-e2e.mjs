@@ -38,6 +38,8 @@ try {
     run("pnpm", [
         "exec",
         "jest",
+        "--config",
+        "jest.full-flow.config.ts",
         "test/e2e/message-automation-cron",
         "--testPathIgnorePatterns=/node_modules/",
         "--runInBand",
