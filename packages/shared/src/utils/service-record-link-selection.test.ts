@@ -1,9 +1,11 @@
 import type {
     AdminServiceRecordCaseSummary,
+    PrepareServiceRecordLinkResponse,
     ResetServiceRecordLinkResponse,
     ServiceRecordAssignment,
 } from "../types/service-record";
 import {
+    preparedServiceRecordMembers,
     resetServiceRecordHousehold,
     serviceRecordHouseholdResetDisplay,
     serviceRecordHouseholdResetLinks,
@@ -243,6 +245,71 @@ it("returns each validated URL with its active rank", () => {
         { activeRank: 1, url: "https://mobile.test/first" },
         { activeRank: 2, url: "https://mobile.test/second" },
     ]);
+});
+
+const preparedLinkToken = `efl_bundle__${"c".repeat(35)}`;
+const serviceRecordUrl = `https://mobile.test/service-record/${preparedLinkToken}`;
+const bundleId = "20000000-0000-4000-8000-000000000001";
+const bundle = {
+    kind: "group",
+    version: 2,
+    employeeId: 31,
+    bundleId,
+    serviceRecordUrl,
+    members: [...members].sort((left, right) => left.activeRank - right.activeRank).map((member, index) => ({
+        ...member,
+        caseId: `10000000-0000-4000-8000-00000000000${index + 1}`,
+        serviceRecordUrl,
+        preparedLinkToken,
+    })),
+    householdBabyCount: 2,
+    buttonUrl: serviceRecordUrl,
+    previewContent: `제공기록지 링크\n${serviceRecordUrl}`,
+} satisfies PrepareServiceRecordLinkResponse;
+const targets = bundle.members.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion }));
+const bundleRequest = { employeeId: 31, members: targets };
+
+it("keeps the ordered bundle targets for send and reset while displaying and copying the URL once", () => {
+    expect(preparedServiceRecordMembers(bundle, 31, [...targets].reverse()))
+        .toEqual(targets.map((target) => ({ ...target, preparedLinkToken })));
+    const links = serviceRecordHouseholdResetLinks(bundle, bundleRequest);
+    expect(links).toEqual([
+        { activeRank: 1, url: serviceRecordUrl, bundleId },
+        { activeRank: 2, url: serviceRecordUrl, bundleId },
+    ]);
+    expect(serviceRecordHouseholdResetDisplay({ babyCount: 2, skippedRanks: [], links: links ?? [] })).toEqual({
+        fields: [{ activeRank: 1, url: serviceRecordUrl, label: "첫째, 둘째" }],
+        copyText: `첫째, 둘째: ${serviceRecordUrl}`,
+        skippedLabels: "",
+    });
+});
+
+it("rejects bundle scope, link, token and preview mismatches", () => {
+    expect(preparedServiceRecordMembers({ ...bundle, version: 1 as const }, 31, targets)).toBeUndefined();
+    expect(preparedServiceRecordMembers({ ...bundle, buttonUrl: null }, 31, targets)).toBeUndefined();
+    expect(preparedServiceRecordMembers({
+        ...bundle, previewContent: `${bundle.previewContent}\n${serviceRecordUrl}`,
+    }, 31, targets)).toBeUndefined();
+    expect(preparedServiceRecordMembers({
+        ...bundle, previewContent: `링크${serviceRecordUrl}`,
+    }, 31, targets)).toBeUndefined();
+    expect(preparedServiceRecordMembers({
+        ...bundle,
+        members: [bundle.members[0], { ...bundle.members[1], preparedLinkToken: `${preparedLinkToken.slice(0, -1)}d` }],
+    }, 31, targets)).toBeUndefined();
+    expect(serviceRecordHouseholdResetLinks(bundle, {
+        ...bundleRequest, members: [targets[0], { ...targets[1], assignmentVersion: 8 }],
+    })).toBeUndefined();
+    expect(serviceRecordHouseholdResetLinks({ ...bundle, bundleId: "invalid" }, bundleRequest)).toBeUndefined();
+    expect(serviceRecordHouseholdResetLinks({
+        ...bundle, members: [bundle.members[0], { ...bundle.members[1], serviceRecordUrl: "https://mobile.test/other" }],
+    }, bundleRequest)).toBeUndefined();
+    expect(serviceRecordHouseholdResetLinks({
+        ...bundle, members: [...bundle.members].reverse(),
+    }, bundleRequest)).toBeUndefined();
+    expect(serviceRecordHouseholdResetLinks({ ...bundle, members: [bundle.members[0]] }, {
+        ...bundleRequest, members: [targets[0]],
+    })).toBeUndefined();
 });
 
 it.each<ResetServiceRecordLinkResponse>([

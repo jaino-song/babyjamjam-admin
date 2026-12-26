@@ -9,7 +9,9 @@ import {
 } from "domain/constants/message-automation-policy";
 import type { MessageQuietHold } from "domain/message-policy-evaluator";
 import type { AgentAutomationJobSeal, AgentAutomationTaskCommitReference } from "./agent-automation-consent";
-import type { ServiceRecordRevisionDispatchContext } from "@babyjamjam/shared/types/service-record";
+import type { RecordLinkGroupSnapshot, ServiceRecordRevisionDispatchContext } from "@babyjamjam/shared/types/service-record";
+
+export type { RecordLinkGroupSnapshot } from "@babyjamjam/shared/types/service-record";
 
 export type MessageTriggerJobStatus =
     | "pending"
@@ -40,15 +42,6 @@ export interface CaregiverSourceSnapshot {
         startDate: string | null; endDate: string | null; bookingConfirmedAt: string | null };
     branchName: string;
     variables: Record<string, string>;
-}
-
-export interface RecordLinkGroupSnapshot {
-    version: 1;
-    sourceHash: string;
-    members: Array<{ caseId: string; tokenId: string }>;
-    previewHash?: string;
-    /** IDs of staff presses this job serves, including IDs carried over from jobs it replaced. */
-    requestIds?: string[];
 }
 
 export interface MessageTriggerJobPayload {
