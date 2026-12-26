@@ -9,6 +9,8 @@ export const RECEIPT_RECOVERY_REASONS = [
 export type ReceiptRecoveryReason = typeof RECEIPT_RECOVERY_REASONS[number];
 export const RECEIPT_RECOVERY_REFUSED = "receipt_recovery_not_proven";
 export const RECEIPT_RECOVERY_RECHECK_MS = 60_000;
+/** A waiting original ends this long after its due time; from then on the receipt is sent by hand. */
+export const RECEIPT_RECOVERY_WAIT_LIMIT_MS = 90 * 24 * 60 * 60_000;
 
 export interface ReceiptRecoveryProof {
     reason: ReceiptRecoveryReason;

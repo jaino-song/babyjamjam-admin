@@ -664,13 +664,13 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
             });
 
         /** The contract reads that follow the first one while a due receipt is prepared. */
-        const laterReads = ["after the PDF is loaded", "on the first pending-PDF read", "between the pending-PDF reads",
+        const laterReads = ["after the PDF is loaded", "on the first pending-PDF read",
             "in the check after preflight"] as const;
         type LaterRead = typeof laterReads[number];
 
         /** Prepares a signed contract at its due time and applies the change just before the named read. */
         async function changeBeforeRead(f: ReceiptFixture, document: Contract, moment: LaterRead, change: () => Promise<void>) {
-            const pending = moment === "on the first pending-PDF read" || moment === "between the pending-PDF reads";
+            const pending = moment === "on the first pending-PDF read";
             await syncGeneration(document, "signed", !pending);
             const read = f.mirror.findFile.bind(f.mirror);
             const changeAfterRead = async (...args: Parameters<typeof read>) => {
@@ -687,8 +687,6 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
                     await change();
                     throw new Error("synthetic vendor read failure");
                 });
-            } else if (moment === "between the pending-PDF reads") {
-                jest.spyOn(f.mirror, "findFile").mockImplementationOnce(read).mockImplementationOnce(changeAfterRead);
             } else {
                 syncReady.mockImplementationOnce(async (target, recoveryTarget) => {
                     await change();
@@ -705,7 +703,7 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
             "replaced by a contract with no mirror detail", "replaced by a signed contract"] as const;
 
         it.each([
-            ["voided", "between the pending-PDF reads"] as const,
+            ["voided", "on the first pending-PDF read"] as const,
             ...laterChanges.flatMap(change => laterReads.map(moment => [change, moment] as const)),
         ])("starts waiting when the contract is %s %s", async (change, moment) => {
             const f = await fixture();
@@ -801,6 +799,127 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
             await db.raw.client.update({ where: { id: f.client.id }, data: { voucherClient: true } });
             advance(originalDue, 2);
             await expectSentFor(f, original, replacement);
+        });
+
+        describe("wait limit of 90 days after the due time", () => {
+            const ninetyDays = 90 * 24 * 60 * 60_000;
+            const originalLimit = new Date(originalDue.getTime() + ninetyDays);
+            const movedLimit = new Date(new Date("2026-12-04T01:00:00.000Z").getTime() + ninetyDays);
+
+            const moveEndDate = (f: ReceiptFixture) =>
+                f.clients.update(branchId, f.client.id, { endDate: "2026-12-04", allowBusinessDayMismatch: true });
+
+            async function sweepAt(f: ReceiptFixture, at: Date, minutes: number) {
+                advance(at, minutes);
+                await f.trigger.dispatchDueJobs();
+            }
+
+            async function expectEnded(f: ReceiptFixture, original: message_trigger_job) {
+                expect(await getOriginal(f.rule.id)).toMatchObject({ recoveryState: "ineligible_terminal", nextCheckAt: null });
+                await outcomes(original, noDelivery);
+            }
+
+            async function signAndWake(f: ReceiptFixture, document: Contract) {
+                await syncGeneration(document, "signed", true);
+                await f.trigger.wakeReceiptRecoveryForDocument(branchId, document.documentId);
+                await f.trigger.dispatchDueJobs();
+            }
+
+            it("still waits just before the limit and sends one receipt after the signature", async () => {
+                const f = await fixture();
+                const { original, document } = await eligibleUnsignedReceipt(f);
+                await sweepAt(f, originalLimit, -2);
+                await expectWaiting(f, original);
+                advance(originalLimit, -1);
+                await syncGeneration(document, "signed", true);
+                await expectSentFor(f, original, document);
+            });
+
+            it.each(["at the next sweep", "at the signature's own wake"] as const)(
+                "ends the wait just after the limit %s", async moment => {
+                    const f = await fixture();
+                    const { original, document } = await eligibleUnsignedReceipt(f);
+                    if (moment === "at the next sweep") {
+                        await sweepAt(f, originalLimit, 1);
+                        await expectEnded(f, original);
+                    }
+                    advance(originalLimit, 2);
+                    await signAndWake(f, document);
+                    await expectEnded(f, original);
+                    // A later end date after the limit does not start a new automatic receipt.
+                    await f.clients.update(branchId, f.client.id, { endDate: "2027-03-02", allowBusinessDayMismatch: true });
+                    await sweepAt(f, new Date("2027-03-02T01:00:00.000Z"), 1);
+                    await expectEnded(f, original);
+                });
+
+            it("moves the limit with an end date moved later during the wait", async () => {
+                const f = await fixture();
+                const { original, document } = await eligibleUnsignedReceipt(f);
+                advance(originalDue, 1);
+                await moveEndDate(f);
+                await sweepAt(f, originalLimit, 1);
+                await expectWaiting(f, original);
+                await sweepAt(f, movedLimit, -1);
+                await expectWaiting(f, original);
+                await sweepAt(f, movedLimit, 1);
+                await expectEnded(f, original);
+                advance(movedLimit, 2);
+                await signAndWake(f, document);
+                await expectEnded(f, original);
+            });
+
+            it("counts from the original due time while the end date is cleared", async () => {
+                const f = await fixture();
+                const { original } = await eligibleUnsignedReceipt(f);
+                advance(originalDue, 1);
+                await f.clients.update(branchId, f.client.id, { endDate: null });
+                await sweepAt(f, originalLimit, -1);
+                await expectWaiting(f, original);
+                await sweepAt(f, originalLimit, 1);
+                await expectEnded(f, original);
+            });
+
+            it("keeps the moved limit while the phone is cleared and sends once after it is restored", async () => {
+                const f = await fixture();
+                const { original, document } = await eligibleUnsignedReceipt(f);
+                advance(originalDue, 1);
+                await moveEndDate(f);
+                await f.clients.update(branchId, f.client.id, { phone: null });
+                await sweepAt(f, originalLimit, 1);
+                await expectWaiting(f, original);
+                advance(originalLimit, 2);
+                await f.clients.update(branchId, f.client.id, { phone: f.client.phone });
+                // Restoring the phone rechecks the original; its next timed recheck is a minute later.
+                advance(originalLimit, 3);
+                await syncGeneration(document, "signed", true);
+                await expectSentFor(f, original, document);
+            });
+
+            it("ends the wait at the moved limit while the phone is still missing", async () => {
+                const f = await fixture();
+                const { original } = await eligibleUnsignedReceipt(f);
+                advance(originalDue, 1);
+                await moveEndDate(f);
+                await f.clients.update(branchId, f.client.id, { phone: null });
+                await sweepAt(f, movedLimit, -1);
+                await expectWaiting(f, original);
+                await sweepAt(f, movedLimit, 1);
+                await expectEnded(f, original);
+            });
+
+            it("ends the wait at the limit for a client outside the rule's target status", async () => {
+                const f = await fixture();
+                const { original, document } = await eligibleUnsignedReceipt(f);
+                await db.raw.message_trigger_rule.update({ where: { id: f.rule.id }, data: { targetClientStatus: "pre_booking" } });
+                await sweepAt(f, originalLimit, -1);
+                await expectWaiting(f, original);
+                await sweepAt(f, originalLimit, 1);
+                await expectEnded(f, original);
+                await db.raw.message_trigger_rule.update({ where: { id: f.rule.id }, data: { targetClientStatus: "all" } });
+                advance(originalLimit, 2);
+                await signAndWake(f, document);
+                await expectEnded(f, original);
+            });
         });
 
         it("cancels a child pinned to the voided replacement before dispatch", async () => {
@@ -1332,18 +1451,20 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
         expect(sendSms).not.toHaveBeenCalled();
     });
 
-    it.each(paired(["boundary error", "partial", "failed", "pending", "unidentified", "proof error"] as const))(
+    it.each(paired(["boundary error", "proof error"] as const))(
         "toggle %s protects a %s PDF refusal without enrolling it", async (enabled, site) => {
             const f = await fixture();
             const document = await makeContract(f.client.id);
             const readable = site === "boundary error";
-            const syncStatus = site === "unidentified" || site === "proof error" ? "syncing" : site;
-            await syncGeneration(document, "signed", readable, readable ? "ready" : syncStatus);
-            if (site === "partial") await db.raw.eformsign_doc.update({ where: { id: document.id }, data: { syncError: "Files not ready: document" } });
-            if (site === "unidentified") await db.raw.eformsign_doc.update({ where: { id: document.id }, data: { detailSyncedAt: null } });
-            if (readable || site === "proof error") {
+            await syncGeneration(document, "signed", readable);
+            if (readable) {
                 const actualRead = f.mirror.findFile.bind(f.mirror);
                 jest.spyOn(f.mirror, "findFile").mockImplementationOnce(actualRead)
+                    .mockRejectedValueOnce(new Error("local read failed"));
+            } else {
+                // The second contract read is the one that decides whether a missing PDF may be waited for.
+                const actualRead = f.docRepo.findContractCandidatesByClientId.bind(f.docRepo);
+                jest.spyOn(f.docRepo, "findContractCandidatesByClientId").mockImplementationOnce(actualRead)
                     .mockRejectedValueOnce(new Error("local read failed"));
             }
             await f.retry.update(branchId, f.rule.id, enabled);
@@ -1355,6 +1476,63 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
             await f.trigger.wakeReceiptRecovery(branchId, f.client.id);
             await f.trigger.dispatchDueJobs();
             await outcomes(original, noDelivery);
+        },
+    );
+
+    it.each(paired(["partial", "failed", "pending", "unidentified"] as const))(
+        "toggle %s records a pending PDF for a %s mirror and sends it once only when the wait was on", async (enabled, site) => {
+            const f = await fixture();
+            const document = await makeContract(f.client.id);
+            await syncGeneration(document, "signed", false, site === "unidentified" ? "syncing" : site);
+            if (site === "partial") await db.raw.eformsign_doc.update({ where: { id: document.id }, data: { syncError: "Files not ready: document" } });
+            if (site === "unidentified") await db.raw.eformsign_doc.update({ where: { id: document.id }, data: { detailSyncedAt: null } });
+            await f.retry.update(branchId, f.rule.id, enabled);
+            const original = await firstAttempt(f);
+            expect(original).toMatchObject({ status: "canceled", attempts: 0, canceledAt: originalDue,
+                cancelReason: skip("pdf_unavailable"), recoveryReason: "current_contract_pdf_pending",
+                recoveryState: enabled ? "eligible" : "ineligible_terminal",
+                payload: { receiptRecovery: { documentId: document.id } } });
+            await outcomes(original, noDelivery);
+            advance(originalDue, 1);
+            await f.trigger.dispatchDueJobs();
+            expect(await getOriginal(f.rule.id)).toMatchObject({ recoveryState: enabled ? "eligible" : "ineligible_terminal" });
+            await outcomes(original, noDelivery);
+            if (!enabled) await f.retry.update(branchId, f.rule.id, true);
+            advance(originalDue, 2);
+            await syncGeneration(document, "signed", true);
+            await f.trigger.wakeReceiptRecovery(branchId, f.client.id);
+            await f.trigger.dispatchDueJobs();
+            await f.trigger.dispatchDueJobs();
+            await outcomes(original, enabled ? { children: 1, accepted: 1, calls: 1 } : noDelivery);
+        },
+    );
+
+    it.each(["the vendor sync stores the PDF and then fails", "the check after preflight misses the stored PDF once"] as const)(
+        "waits and sends once at the next sweep when %s", async fault => {
+            const f = await fixture();
+            const document = await makeContract(f.client.id);
+            const missedOnce = fault === "the check after preflight misses the stored PDF once";
+            await syncGeneration(document, "signed", missedOnce);
+            const actualRead = f.mirror.findFile.bind(f.mirror);
+            const read = jest.spyOn(f.mirror, "findFile");
+            if (missedOnce) read.mockImplementationOnce(actualRead).mockResolvedValueOnce(null);
+            else f.vendor.syncDocument.mockImplementationOnce(async () => {
+                await syncGeneration(document, "signed", true);
+                throw new Error("synthetic vendor failure after storing the PDF");
+            });
+            const syncReady = jest.spyOn(f.issue, "assertDocumentSyncReady");
+            await f.retry.update(branchId, f.rule.id, true);
+            const original = await firstAttempt(f);
+            expect(syncReady).toHaveBeenCalledTimes(missedOnce ? 1 : 0);
+            expect(await f.mirror.findState(document.documentId)).toMatchObject({ syncStatus: "ready" });
+            expect(await actualRead(document.documentId, "document")).toMatchObject({ content: pdf });
+            expect(original).toMatchObject({ cancelReason: skip("pdf_unavailable"), recoveryState: "eligible",
+                recoveryReason: "current_contract_pdf_pending", payload: { receiptRecovery: { documentId: document.id } } });
+            await outcomes(original, noDelivery);
+            advance(originalDue, 1);
+            await f.trigger.dispatchDueJobs();
+            expect(await outcomes(original, { children: 1, accepted: 1, calls: 1 }))
+                .toMatchObject({ status: "sent" });
         },
     );
 

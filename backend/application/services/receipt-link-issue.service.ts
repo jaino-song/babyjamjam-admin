@@ -275,22 +275,18 @@ export class ReceiptLinkIssueService {
         return { kind: "bound" as const, doc, state };
     }
 
+    /**
+     * The due receipt's PDF could not be loaded. One contract read decides what the original waits
+     * for: a current, signed contract with known live statuses waits for its PDF, whatever the
+     * mirror sync says and whether or not the file has appeared meanwhile.
+     */
     private async observePendingPdf(clientId: number, branchId: string, expected: ContractDocumentRef): Promise<ReceiptRecoveryProof | undefined> {
         const facts = await this.readBoundContract(clientId, branchId);
         const refusal = contractReadProof(facts, expected);
         if (refusal) return refusal;
-        if (facts.kind !== "bound" || !sameContract(facts.doc, expected) || !hasKnownLiveStatuses(facts)
-            || !hasReceiptSignature(facts.state) || !isSyncingGeneration(facts.state)) return;
-        if (await this.mirrorRepository.findFile(facts.doc.documentId, "document")) return;
-        // A successful local read of the absence must still describe the same signed generation.
-        const current = await this.readBoundContract(clientId, branchId);
-        const currentRefusal = contractReadProof(current, facts.doc);
-        if (currentRefusal) return currentRefusal;
-        if (current.kind !== "bound" || !sameContract(current.doc, facts.doc) || !hasKnownLiveStatuses(current)
-            || !hasReceiptSignature(current.state) || !isSyncingGeneration(current.state)
-            || current.state.detailSourceUpdatedDate!.getTime() !== facts.state.detailSourceUpdatedDate!.getTime()
-            || current.state.detailSyncedAt!.getTime() !== facts.state.detailSyncedAt!.getTime()) return;
-        return { reason: "current_contract_pdf_pending", documentId: facts.doc.id };
+        return facts.kind === "bound" && sameContract(facts.doc, expected) && hasKnownLiveStatuses(facts)
+            && hasReceiptSignature(facts.state)
+            ? { reason: "current_contract_pdf_pending", documentId: facts.doc.id } : undefined;
     }
 
     /** Read only committed local evidence. The caller holds the branch and client locks. */
