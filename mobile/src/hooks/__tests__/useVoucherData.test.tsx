@@ -76,6 +76,25 @@ describe("useVoucherData contract price reads", () => {
     expect(mockedApiGet).toHaveBeenCalledWith("/voucher-price-infos/type", { params: { type: "A통합1형", year: 2026 } });
   });
 
+  it("reads every year's rows of a type without sending a year, and checks each row", async () => {
+    const rows = [
+      { ...PRICE_ROW, id: 1, year: 2025, fullPrice: "1,464,000", grant: "1,000,000", actualPrice: "464,000" },
+      { ...PRICE_ROW, id: 2, year: 2026 },
+    ];
+    mockedApiGet.mockResolvedValueOnce({ data: rows.map((row) => ({ ...row })) });
+    const { result } = renderHook(() => useVoucherPriceInfos("A통합1형"), { wrapper: createWrapper(queryClient) });
+
+    await waitFor(() => expect(result.current.data).toEqual(rows));
+    expect(mockedApiGet).toHaveBeenCalledWith("/voucher-price-infos/type", { params: { type: "A통합1형", year: undefined } });
+
+    queryClient.clear();
+    mockedApiGet.mockResolvedValueOnce({ data: [rows[1], { ...rows[0], grant: "1,00" }] });
+    const bad = renderHook(() => useVoucherPriceInfos("A통합1형"), { wrapper: createWrapper(queryClient) });
+
+    await waitFor(() => expect(bad.result.current.isError).toBe(true));
+    expect(bad.result.current.data).toBeUndefined();
+  });
+
   it.each([
     ["an empty object", {}],
     ["a numeric fullPrice", { ...PRICE_ROW, fullPrice: 1464000 }],
