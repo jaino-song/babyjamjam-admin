@@ -124,6 +124,15 @@ describe("voucher repricing across price years", () => {
       .toMatchObject({ pending: true, prices: null });
   });
 
+  it("waits for the new year's own rows, and keeps the amounts when they fail", () => {
+    const opening = getVoucherRepricingOpening(
+      stored("2025-12-20", amounts2026), "2027-01-04", 2027, { availableYears: [2027, 2026, 2025] },
+    );
+    expect(resolveVoucherRepricing(opening, ready(table), loading)).toMatchObject({ pending: true, prices: null });
+    expect(resolveVoucherRepricing(opening, ready(table), { ...ready([row(2027, amounts2027)]), isError: true }))
+      .toMatchObject({ pending: false, prices: null });
+  });
+
   it("does not re-price a date moved within the opening year", () => {
     expect(reprice("2025-12-20", amounts2026, "2025-12-27")).toBeNull();
   });
