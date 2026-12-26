@@ -8,12 +8,17 @@ import { createHash } from "node:crypto";
  */
 export type Row = Record<string, unknown>;
 
-export const REMINDER_BRANCH_ID = "11111111-1111-4111-8111-111111111111";
+// The same branch as the in-memory message queue fixture, so the two can be combined.
+export const REMINDER_BRANCH_ID = "88000000-0000-4000-8000-000000000001";
 
 /** model -> relation name -> [target model, local key, target key] */
 const RELATIONS: Record<string, Record<string, [string, string, string]>> = {
     service_record_assignment: { serviceRecordCase: ["service_record_case", "serviceRecordCaseId", "id"] },
     service_record_case: { baby: ["client_baby", "babyId", "id"], client: ["client", "clientId", "id"] },
+    employee_schedule: {
+        primaryEmployee: ["employee", "primaryEmployeeId", "id"],
+        secondaryEmployee: ["employee", "secondaryEmployeeId", "id"],
+    },
 };
 
 const isDate = (value: unknown): value is Date => Object.prototype.toString.call(value) === "[object Date]";
@@ -41,6 +46,10 @@ export function createReminderDb(tables: ReminderTables) {
             const related = tables[target]!.find((candidate) => candidate[targetKey] === row[localKey]) ?? null;
             const predicate = condition as { is?: Row } | null;
             if (predicate && "is" in predicate) return related !== null && matches(target, related, predicate.is as Row);
+            // A to-one relation may also be filtered by its fields directly.
+            if (predicate && !("some" in predicate) && !("every" in predicate) && !("none" in predicate)) {
+                return related !== null && matches(target, related, predicate as Row);
+            }
             throw new Error(`Unsupported relation filter on ${model}.${key}`);
         }
         const actual = row[key];
