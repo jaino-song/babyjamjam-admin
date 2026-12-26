@@ -599,9 +599,20 @@ function missingContractProof(documentId: number | null): ReceiptRecoveryProof {
 
 /**
  * The one classification of a contract read while a due receipt is prepared: the proof that lets
- * the original wait, or none. `expected` is the contract being prepared, once there is one.
+ * the original wait, or none. `expected` is the contract being prepared, once there is one. The
+ * wait then observes that contract whatever was read: recording another one, or none, could let a
+ * contract older than the prepared one be sent.
  */
 function contractReadProof(
+    facts: Awaited<ReturnType<ReceiptLinkIssueService["readBoundContract"]>>,
+    expected?: ExpectedContract,
+): ReceiptRecoveryProof | undefined {
+    const proof = currentContractProof(facts, expected);
+    return proof && expected ? { ...proof, documentId: expected.id } : proof;
+}
+
+/** What the current contract, as read, leaves to wait for. */
+function currentContractProof(
     facts: Awaited<ReturnType<ReceiptLinkIssueService["readBoundContract"]>>,
     expected?: ExpectedContract,
 ): ReceiptRecoveryProof | undefined {

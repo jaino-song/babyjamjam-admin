@@ -723,11 +723,10 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
                 if (change === "replaced by an unsigned contract") await syncGeneration(replacement, "unsigned", false);
                 if (change === "replaced by a signed contract") await syncGeneration(replacement, "signed", true);
             });
+            // Every later read observes the contract being prepared, whatever it found.
             expect(original).toMatchObject({ recoveryState: "eligible",
                 recoveryReason: change === "replaced by an unsigned contract" ? "live_unsigned_contract" : "missing_current_contract",
-                payload: { receiptRecovery: { documentId: change === "detached from the client" ? null
-                    : change === "replaced by an unsigned contract" || change === "replaced by a contract with no mirror detail"
-                        ? replacement!.id : document.id } } });
+                payload: { receiptRecovery: { documentId: document.id } } });
             advance(originalDue, 1);
             if (change !== "replaced by a signed contract") {
                 await f.trigger.dispatchDueJobs();
@@ -753,6 +752,45 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
             await f.trigger.wakeReceiptRecoveryForDocument(branchId, older.documentId);
             await f.trigger.dispatchDueJobs();
             await expectWaiting(f, original);
+        });
+
+        const detachContract = (document: Contract) =>
+            db.raw.eformsign_doc.update({ where: { id: document.id }, data: { clientId: null } });
+
+        it.each(laterReads)("keeps waiting when the older unsigned contract left by a detach %s is then signed", async moment => {
+            const f = await fixture();
+            const older = await makeContract(f.client.id);
+            await syncGeneration(older, "unsigned", false);
+            const document = await makeContract(f.client.id);
+            const original = await changeBeforeRead(f, document, moment, async () => { await detachContract(document); });
+            expect(original).toMatchObject({ recoveryState: "eligible", recoveryReason: "live_unsigned_contract",
+                payload: { receiptRecovery: { documentId: document.id } } });
+            advance(originalDue, 1);
+            await syncGeneration(older, "signed", true);
+            await f.trigger.wakeReceiptRecoveryForDocument(branchId, older.documentId);
+            await f.trigger.dispatchDueJobs();
+            await expectWaiting(f, original);
+        });
+
+        it.each(laterReads)("sends only a newer contract after the prepared one is detached with none left %s", async moment => {
+            const f = await fixture();
+            const older = await makeContract(f.client.id);
+            await detachContract(older);
+            const document = await makeContract(f.client.id);
+            const original = await changeBeforeRead(f, document, moment, async () => { await detachContract(document); });
+            expect(original).toMatchObject({ recoveryState: "eligible", recoveryReason: "missing_current_contract",
+                payload: { receiptRecovery: { documentId: document.id } } });
+            advance(originalDue, 1);
+            await db.raw.eformsign_doc.update({ where: { id: older.id }, data: { clientId: f.client.id } });
+            await syncGeneration(older, "signed", true);
+            await f.trigger.wakeReceiptRecoveryForDocument(branchId, older.documentId);
+            await f.trigger.dispatchDueJobs();
+            await expectWaiting(f, original);
+            advance(originalDue, 2);
+            const newer = await makeContract(f.client.id);
+            await syncGeneration(newer, "signed", true);
+            await f.trigger.wakeReceiptRecoveryForDocument(branchId, newer.documentId);
+            await expectSentFor(f, original, newer);
         });
 
         it("keeps an unknown row status without mirror detail terminal", async () => {

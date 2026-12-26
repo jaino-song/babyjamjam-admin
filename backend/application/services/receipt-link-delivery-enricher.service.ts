@@ -26,7 +26,6 @@ import {
     SmsTriggerPayloadEnricher,
     type ReceiptDeliveryCheck,
     type ReceiptReadiness,
-    SmsTriggerDeliverySkipError,
     SmsTriggerPayloadEnricherRegistry,
 } from "./sms-trigger-payload-enricher.registry";
 
@@ -245,15 +244,8 @@ export class ReceiptLinkDeliveryEnricher implements SmsTriggerPayloadEnricher, O
                 await assertDocumentSyncReady.call(this.issueService, target);
             } else {
                 // A refused release can wait, as a refused due-time preparation does.
-                try {
-                    await assertDocumentSyncReady.call(this.issueService, target,
-                        { branchId, clientId, document: { id: preparedDocumentId } });
-                } catch (error) {
-                    if (!(error instanceof SmsTriggerDeliverySkipError) || !error.receiptRecoveryProof) throw error;
-                    // The wait observes the prepared contract: recording another one could let an older one be sent.
-                    throw new SmsTriggerDeliverySkipError(error.reason, error.message,
-                        { ...error.receiptRecoveryProof, documentId: preparedDocumentId });
-                }
+                await assertDocumentSyncReady.call(this.issueService, target,
+                    { branchId, clientId, document: { id: preparedDocumentId } });
             }
         }
         if (!staged || !this.storage) {
