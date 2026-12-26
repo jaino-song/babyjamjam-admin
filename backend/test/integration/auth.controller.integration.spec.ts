@@ -575,6 +575,39 @@ describe("AuthController (Integration)", () => {
             });
         });
 
+        it.each([
+            ["contains a NUL character", "email=a%00@b.com"],
+            ["is repeated", "email=a@b.com&email=c@d.com"],
+        ])("should refuse check-email when the address %s, before any user lookup", async (_case, query) => {
+            const response = await request(app.getHttpServer()).get(`/auth/check-email?${query}`);
+
+            expect(response.status).toBe(400);
+            expect(response.body).toEqual(expect.objectContaining({
+                code: "VALIDATION_FAILED",
+                params: {},
+                outcome: "NOT_APPLIED",
+                recovery: { action: "NONE", retry: { mode: "NEVER" } },
+                errors: [expect.objectContaining({ pointer: "/email", code: "INVALID_FORMAT" })],
+            }));
+            expect(prismaService.user.findUnique).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["an existing", { id: mockUser.id }, true],
+            ["a missing", null, false],
+        ])("should answer check-email for %s address as before", async (_case, user, exists) => {
+            (prismaService.user.findUnique as jest.Mock).mockResolvedValue(user);
+
+            const response = await request(app.getHttpServer()).get("/auth/check-email?email=a@b.com");
+
+            expect(response.status).toBe(200);
+            expect(response.body).toEqual({ exists });
+            expect(prismaService.user.findUnique).toHaveBeenCalledWith({
+                where: { email: "a@b.com" },
+                select: { id: true },
+            });
+        });
+
         it("should find an existing phone using normalized digits", async () => {
             (prismaService.user.findFirst as jest.Mock).mockResolvedValue({ id: mockUser.id });
 
