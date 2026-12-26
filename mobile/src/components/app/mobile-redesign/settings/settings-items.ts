@@ -6,6 +6,10 @@ import type {
   MessageSenderApprovalResponse,
 } from "@babyjamjam/shared/types/message";
 import {
+  SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS,
+  type ServiceRecordReminderTriggerTemplateKey,
+} from "@babyjamjam/shared";
+import {
   Building2,
   CalendarClock,
   History,
@@ -23,28 +27,37 @@ export const TENANT_APPLICATION_ITEM_ID = "current-tenant";
 
 const SERVICE_RECORD_LINK_POLICY_ID = "service-feedback-link";
 
-/**
- * The two caregiver missed-record reminders. They are global system rules found by template key
- * (never by id); the branch switch is the same one the caregiver-link item uses.
- */
+/** Who receives the two reminders: the assigned caregivers, not only the primary one (twin households). */
 export const SERVICE_RECORD_REMINDER_RECIPIENT_LABEL = "담당 제공인력";
 
-export const SERVICE_RECORD_REMINDER_ITEMS = [
-  {
+const SERVICE_RECORD_REMINDER_ITEM_TEXTS: Readonly<
+  Record<ServiceRecordReminderTriggerTemplateKey, { id: string; title: string; timing: string; template: string }>
+> = {
+  SERVICE_RECORD_REMINDER: {
     id: "service-record-reminder",
-    templateKey: "SERVICE_RECORD_REMINDER",
     title: "제공기록지 미작성 알림",
     timing: "기록이 없는 날의 다음 날 오전 9시",
     template: "제공기록지 미작성 알림",
   },
-  {
+  SERVICE_RECORD_MISSED_DATES: {
     id: "service-record-missed-dates",
-    templateKey: "SERVICE_RECORD_MISSED_DATES",
     title: "제공기록지 미제출 날짜 안내",
     timing: "서비스 종료일 오전 9시",
     template: "제공기록지 미제출 날짜 안내",
   },
-] as const;
+};
+
+/**
+ * The two caregiver missed-record reminders. They are global system rules found by template key
+ * (never by id); the branch switch is the same one the caregiver-link item uses.
+ *
+ * Built from the shared key list over a Record keyed by the shared key type: a renamed or added
+ * shared key, or a key here that the shared list lacks, fails the type-check instead of silently
+ * dropping the reminder switches from the settings list.
+ */
+export const SERVICE_RECORD_REMINDER_ITEMS = SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS.map(
+  (templateKey) => ({ templateKey, ...SERVICE_RECORD_REMINDER_ITEM_TEXTS[templateKey] }),
+);
 
 export type ServiceRecordReminderRuleState = { id: string; templateKey: string; isActive: boolean };
 
