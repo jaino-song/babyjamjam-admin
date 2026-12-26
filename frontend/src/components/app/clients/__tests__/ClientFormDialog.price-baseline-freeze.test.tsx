@@ -1058,6 +1058,8 @@ describe("ClientFormDialog repricing stored voucher amounts after a start-year c
       const dto = await clickSave();
       expect(dto).toMatchObject({ startDate: "2025-12-27" });
       expectNoPrices(dto);
+      // No re-pricing is in play, so the all-years rows are never asked for.
+      expect(mockVoucherPriceLookup).not.toHaveBeenCalledWith("A가1형", undefined);
     });
 
     it("restores another year's table amounts when the date returns to the opening year", async () => {
@@ -1093,6 +1095,22 @@ describe("ClientFormDialog repricing stored voucher amounts after a start-year c
       await moveStart();
       expectPrices(newPrices);
       expect(await clickSave()).toMatchObject(repricedDto);
+    });
+
+    it("keeps stored amounts that equal only another duration's table row", async () => {
+      mockVoucherQuery2026 = {
+        isLoading: false,
+        data: [
+          ...mockVoucherPriceInfosByYear[2026],
+          { id: 5, type: "A가1형", duration: "15", fullPrice: "2200000", grant: "1500000", actualPrice: "700000" },
+        ],
+      };
+      await openForm({ ...client, fullPrice: "2200000", grant: "1500000", actualPrice: "700000" });
+      await moveStart();
+      expectPrices(["2,200,000", "1,500,000", "700,000"]);
+      const dto = await clickSave();
+      expect(dto).toMatchObject({ startDate: repricedDto.startDate });
+      expectNoPrices(dto);
     });
 
     it.each([
