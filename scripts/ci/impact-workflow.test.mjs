@@ -480,9 +480,29 @@ test('staging patch routing projection rejects duplicate and unrecognized edits'
     assert.throws(() => project(before + after), /old .* text is gone/);
   }
 });
-test('mobile advisory keeps every step/service and full suite; only relevance and direct dependency change',()=>{
+function assertMobileE2ERouting(job) {
+  assert.deepEqual(needs(job), ['impact'], 'mobile E2E waits only for impact');
+  // With no status check function, GitHub applies success() to the sole dependency.
+  assert.doesNotMatch(job.if, /\b(?:always|cancelled|failure|success)\s*\(/i, 'mobile E2E requires implicit success of impact');
+  for (const [event, ref, runsWhenSelected] of [
+    ['pull_request', 'refs/pull/1/merge', true],
+    ['merge_group', 'refs/heads/gh-readonly-queue/dev/pr-1', true],
+    ['workflow_dispatch', 'refs/heads/preview', true],
+    ['push', 'refs/heads/dev', true],
+    ['push', 'refs/heads/main', false],
+    ['push', 'refs/heads/preview', false],
+    ['schedule', 'refs/heads/dev', false],
+  ]) {
+    const jobAtRef = {...job, if: job.if.replaceAll('github.ref', JSON.stringify(ref))};
+    const label = `${event} ${ref}`;
+    assert.equal(enabled(jobAtRef, {mobile:true}, event), runsWhenSelected, `selected mobile on ${label}`);
+    assert.equal(enabled(jobAtRef, {backend:true,frontend:true,mobile:false}, event), false, `unselected mobile on ${label}`);
+    assert.equal(enabled(jobAtRef, {}, event), false, `missing mobile output on ${label}`);
+  }
+}
+test('mobile advisory waits only for impact and keeps every step/service and the full suite',()=>{
   const a=parse(old('mobile-ci.yml')).jobs.e2e,b=parse(read('mobile-ci.yml')).jobs.e2e;
-  assert.deepEqual(needs(b),['verify','impact']);
+  assertMobileE2ERouting(b);
   const {steps:_bSteps,...bRest}=b,{steps:aSteps,...aRest}=a;
   assert.deepEqual({...bRest,needs:a.needs,if:a.if,'runs-on':a['runs-on']},aRest);
   const steps=stepsWithoutBackendBuild(b,'mobile e2e');
@@ -500,6 +520,18 @@ test('mobile advisory keeps every step/service and full suite; only relevance an
   }
   assert.equal(b['runs-on'],'ubuntu-24.04','mobile advisory e2e is pinned to ubuntu-24.04');
   assert.equal(b['continue-on-error'],undefined);assert.ok(b.steps.some(s=>s.run==='pnpm --filter ./mobile run test:e2e'));
+});
+test('mobile advisory routing rejects dependency, status, event and selection regressions', () => {
+  const job = parse(read('mobile-ci.yml')).jobs.e2e;
+  for (const [override, error] of [
+    [{needs:['verify','impact']}, /waits only for impact/],
+    [{if:`always() && (${job.if})`}, /requires implicit success of impact/],
+    [{if:job.if.replace("github.event_name == 'merge_group'", 'false')}, /selected mobile on merge_group/],
+    [{if:job.if.replace(" && github.ref == 'refs/heads/dev'", '')}, /selected mobile on push refs\/heads\/main/],
+    [{if:job.if.replace("needs.impact.outputs.mobile == 'true'", 'true')}, /unselected mobile on pull_request/],
+  ]) {
+    assert.throws(() => assertMobileE2ERouting({...job, ...override}), error);
+  }
 });
 test('reusable classification and completion are self-contained protected-base authority with full bootstrap',()=>{
   assert.deepEqual(reusable.permissions,{contents:'read'});assert.equal(reusable.on.workflow_call.secrets,undefined);
