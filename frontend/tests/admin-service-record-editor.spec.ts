@@ -697,6 +697,193 @@ test.beforeEach(async ({ page }) => {
     await enableLocalAdminAuth(page);
 });
 
+const DECEMBER_CASE_ID = "eae25b1f-5f44-4aa2-95d8-827847ee95df";
+const DECEMBER_TOTAL_SESSIONS = 40;
+const MISSING_DATE = "2026-12-15";
+const MISSING_SESSION_INDEX = 7;
+const DECEMBER_SOURCE_VERSION = 5;
+const DECEMBER_PREVIEW_FINGERPRINT = "december-insertion-preview";
+const DECEMBER_SIGNATURE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lTkAAAAASUVORK5CYII=";
+// The isolated Next server compiles the editor on its first navigation.
+const DECEMBER_BROWSER_TIMEOUT = 120_000;
+const DECEMBER_EDITOR = `/service-record-admin/${CLIENT_ID}?caseId=${DECEMBER_CASE_ID}`;
+const DECEMBER_API = `/api/admin/service-records/client/${CLIENT_ID}`;
+const INSERTION_API = `${DECEMBER_API}/cases/${DECEMBER_CASE_ID}/missing-session`;
+const PREVIEW_INSERTION = { serviceDate: MISSING_DATE, expectedVersion: DECEMBER_SOURCE_VERSION, confirm: false };
+const CONFIRM_INSERTION = { ...PREVIEW_INSERTION, confirm: true, fingerprint: DECEMBER_PREVIEW_FINGERPRINT };
+const DECEMBER_MOVES = [16, 17, 18, 21, 22, 23].map((day, index) => ({
+    serviceDate: `2026-12-${day}`, from: 7 + index, to: 8 + index,
+}));
+
+async function installDecemberInsertionMocks(page: Page) {
+    const evidence = await installMocks(page);
+    const base = makeOverview();
+    const submitted = [7, 8, 9, 10, 11, 14, 16, 17, 18, 21, 22, 23].map((day, index) => {
+        const serviceDate = `2026-12-${String(day).padStart(2, "0")}`;
+        return {
+            ...makeSession(index + 1, serviceDate),
+            id: `december-session-${index + 1}`,
+            sessionIndex: index + 1,
+            locked: true,
+            submittedAt: `${serviceDate}T06:15:00.000Z`,
+            updatedAt: `${serviceDate}T06:15:00.000Z`,
+            clientSignature: DECEMBER_SIGNATURE,
+            clientSignedAt: `${serviceDate}T06:10:00.000Z`,
+            hasMomApproval: true,
+            notes: `제공 기록 ${day}일`,
+        };
+    });
+    const inserted = {
+        ...makeSession(MISSING_SESSION_INDEX, MISSING_DATE),
+        id: "december-inserted-session",
+        updatedAt: "2026-12-24T00:00:00.000Z",
+        answers: {},
+        paymentConfirmed: false,
+        clientSignature: null,
+        clientSignedAt: null,
+    };
+    const preview = {
+        caseId: DECEMBER_CASE_ID, serviceDate: MISSING_DATE, sessionIndex: MISSING_SESSION_INDEX,
+        fingerprint: DECEMBER_PREVIEW_FINGERPRINT, moves: DECEMBER_MOVES,
+    };
+    let confirmed = false;
+
+    await page.route((url) => url.origin === LOCAL_ORIGIN && url.pathname === "/monitoring", (route) => route.abort());
+    await page.route(
+        (url) => url.origin === LOCAL_ORIGIN && [`${DECEMBER_API}/editor`, `${DECEMBER_API}/draft`].includes(url.pathname),
+        async (route) => {
+            const request = route.request();
+            if (request.method() !== "GET") return route.fallback();
+            const url = new URL(request.url());
+            expect(url.searchParams.getAll("caseId")).toEqual([DECEMBER_CASE_ID]);
+            if (url.pathname.endsWith("/draft")) {
+                return json(route, 200, {
+                    ...evidence.state,
+                    sourceCaseVersion: confirmed ? DECEMBER_SOURCE_VERSION + 1 : DECEMBER_SOURCE_VERSION,
+                    sourceFingerprint: confirmed ? "december-inserted" : "december-original",
+                });
+            }
+            return json(route, 200, {
+                ...base,
+                scheduleProjection: undefined,
+                record: {
+                    ...(base.record as object),
+                    id: DECEMBER_CASE_ID,
+                    startDate: "2026-12-07",
+                    endDate: "2027-02-03",
+                    totalSessions: DECEMBER_TOTAL_SESSIONS,
+                    sessions: confirmed ? [
+                        ...submitted.slice(0, MISSING_SESSION_INDEX - 1),
+                        inserted,
+                        ...submitted.slice(MISSING_SESSION_INDEX - 1).map((session) => ({
+                            ...session, sessionIndex: session.sessionIndex + 1,
+                        })),
+                    ] : submitted,
+                },
+            });
+        },
+    );
+    await page.route(`${LOCAL_ORIGIN}${INSERTION_API}`, async (route) => {
+        const request = route.request();
+        const method = request.method();
+        const body: unknown = request.postDataJSON();
+        evidence.requests.push({ method, pathname: INSERTION_API, body });
+        if (method === "GET") {
+            return json(route, 200, {
+                caseId: DECEMBER_CASE_ID, expectedVersion: DECEMBER_SOURCE_VERSION,
+                eligibleDates: [MISSING_DATE], totalSessions: DECEMBER_TOTAL_SESSIONS,
+                sessions: submitted.map(({ serviceDate, sessionIndex, locked }) => ({ serviceDate, sessionIndex, locked })),
+                history: [],
+            });
+        }
+        expect(method).toBe("POST");
+        if (stableValue(body) === stableValue(PREVIEW_INSERTION)) return json(route, 200, preview);
+        expect(body).toEqual(CONFIRM_INSERTION);
+        confirmed = true;
+        return json(route, 200, preview);
+    });
+    return evidence;
+}
+
+async function openDecemberInsertionPreview(page: Page, requests: MockEvidence["requests"]) {
+    await page.goto(DECEMBER_EDITOR, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "누락 회차 삽입", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "누락 회차 삽입", exact: true });
+    const review = picker.getByRole("button", { name: "변경 내용 확인", exact: true });
+    await expect(review).toBeDisabled();
+    await expect(picker.getByRole("button", { name: /^12\/16.*#7 제출완료$/ })).toBeDisabled();
+    await picker.getByRole("button", { name: /^12\/15.*삽입 가능$/ }).click();
+    expect(requests.filter(({ method }) => method !== "GET")).toEqual([]);
+    await review.click();
+    const preview = page.getByRole("dialog", { name: "누락된 회차를 삽입할까요?", exact: true });
+    await expect(preview.getByRole("table", { name: "회차 번호 변경" })).toBeVisible();
+    return preview;
+}
+
+test("missing-session insertion shows six December moves before explicit confirmation", async ({ page }) => {
+    test.setTimeout(DECEMBER_BROWSER_TIMEOUT);
+    const evidence = await installDecemberInsertionMocks(page);
+    const preview = await openDecemberInsertionPreview(page, evidence.requests);
+    const rows = preview.getByRole("table", { name: "회차 번호 변경" }).getByRole("row");
+    await expect(rows).toHaveCount(8);
+    await expect(rows.nth(1).getByRole("cell")).toHaveText(["12월 15일(화)", "—", "", /^7회차\s*미제출$/]);
+    for (const [index, { serviceDate, from, to }] of DECEMBER_MOVES.entries()) {
+        const row = rows.nth(index + 2);
+        await expect(row).toBeVisible();
+        await expect(row.getByRole("cell")).toHaveText([
+            new RegExp(`^12월 ${serviceDate.slice(-2)}일`), `${from}회차`, "", `${to}회차`,
+        ]);
+    }
+    await expect(preview.getByText(/계약 회차는 총 40회로 동일합니다/)).toBeVisible();
+    const mutations = () => evidence.requests.filter(({ method }) => method !== "GET");
+    expect(mutations()).toEqual([{ method: "POST", pathname: INSERTION_API, body: PREVIEW_INSERTION }]);
+    await preview.getByRole("button", { name: "삽입하기", exact: true }).click();
+    await expect(preview).toBeHidden();
+    await expect(page.getByRole("status").filter({ hasText: /12월 15일.*7회차를 삽입했어요/ })).toBeVisible();
+    expect(mutations()).toEqual([
+        { method: "POST", pathname: INSERTION_API, body: PREVIEW_INSERTION },
+        { method: "POST", pathname: INSERTION_API, body: CONFIRM_INSERTION },
+    ]);
+    await expect(page).toHaveURL(`${LOCAL_ORIGIN}${DECEMBER_EDITOR}`);
+
+    const cards = page.locator('[data-slot="day"]');
+    await expect(cards).toHaveCount(DECEMBER_TOTAL_SESSIONS);
+    await expect(cards.nth(5)).toContainText(/2026\.12\.14.*제출완료/);
+    await expect(cards.nth(6)).toContainText(/2026\.12\.15.*미제출/);
+    for (const { serviceDate, to } of DECEMBER_MOVES) {
+        const moved = cards.nth(to - 1);
+        await expect(moved.getByText(String(to), { exact: true })).toBeVisible();
+        await expect(moved).toContainText(serviceDate.replaceAll("-", "."));
+        await expect(moved.getByText("제출완료", { exact: true })).toBeVisible();
+    }
+    await expect(cards.nth(13)).toContainText("편집 가능");
+    await openDay(page, 7);
+    await expect(page.getByText("저장된 서명이 없어요", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "이전", exact: true }).click();
+    await openDay(page, 8);
+    await expect(page.getByRole("img", { name: "산모 서명" })).toHaveAttribute("src", DECEMBER_SIGNATURE);
+    await expect(page.getByText("제공 기록 16일", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "이전", exact: true }).click();
+    await openDay(page, 14);
+    evidence.assertSafe();
+});
+
+test("missing-session insertion can be canceled from preview without writing", async ({ page }) => {
+    test.setTimeout(DECEMBER_BROWSER_TIMEOUT);
+    const evidence = await installDecemberInsertionMocks(page);
+    const preview = await openDecemberInsertionPreview(page, evidence.requests);
+    await preview.getByRole("button", { name: "이전", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "누락 회차 삽입", exact: true });
+    await picker.getByRole("button", { name: "취소", exact: true }).click();
+    await expect(picker).toBeHidden();
+    await expect(page.getByRole("button", { name: "누락 회차 삽입", exact: true })).toBeFocused();
+    await expect(page.locator('[data-slot="day"]').nth(6)).toContainText(/2026\.12\.16.*제출완료/);
+    expect(evidence.requests.filter(({ method }) => method !== "GET")).toEqual([
+        { method: "POST", pathname: INSERTION_API, body: PREVIEW_INSERTION },
+    ]);
+    evidence.assertSafe();
+});
+
 test("mock draft fold uses effective dates and shifts following sessions by default", () => {
     const batch = foldDraftUpdate({}, {
         dateMoves: [
