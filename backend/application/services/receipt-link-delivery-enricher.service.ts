@@ -159,11 +159,14 @@ export class ReceiptLinkDeliveryEnricher implements SmsTriggerPayloadEnricher, O
         const preparedDocumentId = generation === "legacy"
             ? (await this.readActiveStagedToken(preparedJob, transaction))?.eformsignDocId
             : generation.documentId;
-        if (preparedDocumentId == null || (admittedDocumentId !== undefined && admittedDocumentId !== preparedDocumentId)) {
-            return { kind: "terminal" };
-        }
+        if (preparedDocumentId == null) return { kind: "terminal" };
         const readiness = await this.issueService.checkRecovery(branchId, clientId,
             { kind: "pinned", documentId: preparedDocumentId }, transaction, generation);
+        // A child prepared from another contract than the admitted one waits for the next admission,
+        // unless the client itself can no longer get the receipt.
+        if (readiness.kind !== "terminal" && admittedDocumentId !== undefined && admittedDocumentId !== preparedDocumentId) {
+            return { kind: "waiting" };
+        }
         if (readiness.kind !== "ready") return readiness;
         // Sample token validity again after waiting for document locks and reading the PDF.
         const token = await this.readActiveStagedToken(preparedJob, transaction);
