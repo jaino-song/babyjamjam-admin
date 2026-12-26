@@ -24,15 +24,35 @@ describe("GeminiApiClient price table answer parsing", () => {
     };
 
     it("reads a duration written with its unit or surrounding spaces", () => {
-        const parsed = parseAnswer(["10일", "10 일", " 15 ", 20]);
+        const parsed = parseAnswer(["10일", "10 일", " 15 ", 20, " 10일 "]);
 
-        expect(parsed.map((item) => item.duration)).toEqual([10, 10, 15, 20]);
+        expect(parsed.map((item) => item.duration)).toEqual([10, 10, 15, 20, 10]);
     });
 
     it("passes an unreadable duration on as before without guessing a number", () => {
-        const parsed = parseAnswer(["열흘", "10~15", "", null, "1.5", "일"]);
+        const parsed = parseAnswer([
+            "열흘",
+            "10~15",
+            "",
+            null,
+            "1.5",
+            "일",
+            "1 0일",
+            "1일0",
+            "10일간",
+        ]);
 
-        expect(parsed.map((item) => item.duration)).toEqual([NaN, NaN, 0, 0, 1.5, NaN]);
+        expect(parsed.map((item) => item.duration)).toEqual([
+            NaN,
+            NaN,
+            0,
+            0,
+            1.5,
+            NaN,
+            NaN,
+            NaN,
+            NaN,
+        ]);
     });
 
     it("parses amounts and types of the same answer as before", () => {
