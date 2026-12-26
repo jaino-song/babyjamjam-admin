@@ -942,6 +942,19 @@ export default function ContractCreationPage() {
     setClientSelectionCount((count) => count + 1);
   };
 
+  // The dropped customer's stored end date goes with them: it stops being kept, and the effect
+  // above calculates one as it does for a selection without a stored end date. One that staff
+  // typed or emptied differs from the stored one and stays.
+  const releaseStoredEndDate = () => {
+    const baseline = loadedClientBaselineRef.current;
+    if (clientId === null || baseline?.id !== clientId) return;
+    if (endDate !== baseline.snapshot.endDate.value) return;
+
+    keptEndDateInputsRef.current = null;
+    endDateCalcInputsRef.current = null;
+    setClientSelectionCount((count) => count + 1);
+  };
+
   const handleClientNameInputChange = (nextName: string) => {
     const isNameChanging = nextName !== name;
     if (isNameChanging) {
@@ -958,6 +971,7 @@ export default function ContractCreationPage() {
       pickedVoucherYearRef.current = false;
       resetPaymentDate(todayIsoDate());
       clearRegisteredPrices();
+      releaseStoredEndDate();
       setClientId(null);
       setLoadedClientBaseline(null);
       selectedClientRef.current = null;
@@ -977,6 +991,7 @@ export default function ContractCreationPage() {
     contractOnlyChoiceRef.current = null;
     if (clientId !== null) resetPaymentDate(todayIsoDate());
     clearRegisteredPrices();
+    releaseStoredEndDate();
     setClientId(null);
     setLoadedClientBaseline(null);
     selectedClientRef.current = null;
