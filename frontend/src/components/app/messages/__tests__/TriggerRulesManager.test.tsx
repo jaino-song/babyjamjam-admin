@@ -1333,6 +1333,133 @@ describe("TriggerRulesManager", () => {
     expect(screen.queryByRole("button", { name: "저장" })).not.toBeInTheDocument();
   });
 
+  describe("missed-record reminder system rules", () => {
+    const reminderCatalog = [
+      {
+        key: "SERVICE_RECORD_REMINDER",
+        name: "제공기록지 미작성 알림",
+        description: "기록이 제출되지 않은 날의 다음 날 오전 9시에 제공인력에게 발송",
+        allowedEventTypes: ["SERVICE_START"],
+        allowedRecipientTypes: ["PRIMARY_EMPLOYEE"],
+        requiredVariables: [{ key: "missedDate", label: "미제출 날짜" }],
+        providers: { sms: { templateKey: "SERVICE_RECORD_REMINDER" } },
+      },
+      {
+        key: "SERVICE_RECORD_MISSED_DATES",
+        name: "제공기록지 미제출 날짜 안내",
+        description: "서비스 종료일 오전 9시에, 제출되지 않은 날짜가 있는 제공인력에게 발송",
+        allowedEventTypes: ["SERVICE_END"],
+        allowedRecipientTypes: ["PRIMARY_EMPLOYEE"],
+        requiredVariables: [{ key: "missedDates", label: "미제출 날짜 목록" }],
+        providers: { sms: { templateKey: "SERVICE_RECORD_MISSED_DATES" } },
+      },
+    ];
+    // Ids are not the identity: the rules are told apart by their template key.
+    const reminderRules = [
+      {
+        id: "11111111-aaaa-4aaa-8aaa-111111111111", branchId: null, name: "제공기록지 미작성 알림", isActive: true,
+        eventType: "SERVICE_START", offsetType: "SAME_DAY", offsetDays: 0, sendTime: "09:00",
+        recipientType: "PRIMARY_EMPLOYEE", templateKey: "SERVICE_RECORD_REMINDER",
+        targetClientStatus: "all", retryOnFailure: true,
+        createdAt: "2026-12-26T00:00:00.000Z", updatedAt: "2026-12-26T00:00:00.000Z",
+      },
+      {
+        id: "22222222-bbbb-4bbb-8bbb-222222222222", branchId: null, name: "제공기록지 미제출 날짜 안내", isActive: true,
+        eventType: "SERVICE_END", offsetType: "SAME_DAY", offsetDays: 0, sendTime: "09:00",
+        recipientType: "PRIMARY_EMPLOYEE", templateKey: "SERVICE_RECORD_MISSED_DATES",
+        targetClientStatus: "all", retryOnFailure: true,
+        createdAt: "2026-12-26T00:00:00.000Z", updatedAt: "2026-12-26T00:00:00.000Z",
+      },
+    ];
+    const root = "desktop_messages_sections_section-content_triggers-section_trigger-rules";
+
+    function renderReminderRules() {
+      mockSettingsQueries({ providerEnabled: true, senderApproved: true });
+      mockedUseMessageTriggerRules.mockReturnValue({
+        data: reminderRules, isLoading: false, refetch: jest.fn(),
+      } as unknown as ReturnType<typeof useMessageTriggerRules>);
+      mockedUseMessageTriggerTemplates.mockReturnValue({
+        data: [...allSmsTriggerTemplates, ...reminderCatalog],
+      } as unknown as ReturnType<typeof useMessageTriggerTemplates>);
+      const branchActivation = jest.fn().mockResolvedValue(undefined);
+      const contentUpdate = jest.fn();
+      const remove = jest.fn();
+      mockedUseUpdateMessageTriggerRuleBranchActivation.mockReturnValue({
+        isPending: false, mutateAsync: branchActivation,
+      } as unknown as ReturnType<typeof useUpdateMessageTriggerRuleBranchActivation>);
+      mockedUseUpdateMessageTriggerRule.mockReturnValue({
+        isPending: false, mutateAsync: contentUpdate,
+      } as unknown as ReturnType<typeof useUpdateMessageTriggerRule>);
+      mockedUseDeleteMessageTriggerRule.mockReturnValue({
+        isPending: false, mutateAsync: remove,
+      } as unknown as ReturnType<typeof useDeleteMessageTriggerRule>);
+      render(<TriggerRulesManager dataComponent={root} />);
+      return { branchActivation, contentUpdate, remove };
+    }
+
+    it("lists both rules as system rules with their own timing and recipient words, never the nominal event", () => {
+      renderReminderRules();
+
+      expect(screen.getByText("시스템 자동화 · 기록이 없는 날의 다음 날 오전 9시 · 담당 제공인력")).toBeInTheDocument();
+      expect(screen.getByText("시스템 자동화 · 서비스 종료일 오전 9시 · 담당 제공인력")).toBeInTheDocument();
+      expect(screen.queryByText(/시작 당일/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/종료 당일/)).not.toBeInTheDocument();
+      expect(screen.getByRole("switch", { name: "제공기록지 미작성 알림 활성화" })).toBeChecked();
+      expect(screen.getByRole("switch", { name: "제공기록지 미제출 날짜 안내 활성화" })).toBeChecked();
+    });
+
+    it.each([
+      ["제공기록지 미작성 알림", "11111111-aaaa-4aaa-8aaa-111111111111"],
+      ["제공기록지 미제출 날짜 안내", "22222222-bbbb-4bbb-8bbb-222222222222"],
+    ])("switching %s calls the branch-activation API with that rule's id and nothing else", async (name, id) => {
+      const { branchActivation, contentUpdate, remove } = renderReminderRules();
+
+      fireEvent.click(screen.getByRole("switch", { name: `${name} 활성화` }));
+
+      await waitFor(() => expect(branchActivation).toHaveBeenCalledTimes(1));
+      expect(branchActivation).toHaveBeenCalledWith({ id, dto: { isActive: false } });
+      expect(contentUpdate).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["제공기록지 미작성 알림", "기록이 없는 날의 다음 날 오전 9시"],
+      ["제공기록지 미제출 날짜 안내", "서비스 종료일 오전 9시"],
+    ])("opens %s read-only: timing and recipient in words, no event, time picker, edit or delete", async (name, timing) => {
+      renderReminderRules();
+
+      fireEvent.click(screen.getByText(name));
+
+      expect(await screen.findByLabelText("규칙 이름")).toBeDisabled();
+      const timingSelect = screen.getByLabelText("발송 시점");
+      expect(timingSelect).toBeDisabled();
+      expect(timingSelect).toHaveTextContent(timing);
+      const recipientSelect = screen.getByLabelText("수신 대상");
+      expect(recipientSelect).toBeDisabled();
+      expect(recipientSelect).toHaveTextContent("담당 제공인력");
+      expect(screen.getByLabelText("발송 템플릿")).toBeDisabled();
+      expect(screen.getByLabelText("발송 템플릿")).toHaveTextContent(name);
+      expect(screen.queryByLabelText("이벤트 기준")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("발송 시각 (한국 시간)")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("기준 일수")).not.toBeInTheDocument();
+      expect(screen.queryByText(/시작 당일/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "삭제" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "저장" })).not.toBeInTheDocument();
+    });
+
+    it("never offers either reminder template when staff create a rule", () => {
+      renderReminderRules();
+
+      fireEvent.click(screen.getByRole("button", { name: "새 규칙" }));
+      fireEvent.click(screen.getByLabelText("발송 템플릿"));
+
+      const optionNames = screen.getAllByRole("option").map((option) => option.textContent ?? "");
+      expect(optionNames).not.toContain("제공기록지 미작성 알림");
+      expect(optionNames).not.toContain("제공기록지 미제출 날짜 안내");
+      expect(optionNames.filter((text) => text.includes("제공기록지 미"))).toEqual([]);
+    });
+  });
+
   it("disables a global rule toggle when globally locked", () => {
     mockSettingsQueries({ providerEnabled: true, senderApproved: true });
     mockedUseMessageTriggerRules.mockReturnValue({

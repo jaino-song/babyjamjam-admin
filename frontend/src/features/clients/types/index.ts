@@ -254,6 +254,7 @@ export const CLIENT_LIST_TAB_VALUES = [
     "waiting",
     "replacement_requested",
     "active",
+    "record_incomplete",
     "completed",
     "terminated",
 ] as const;
