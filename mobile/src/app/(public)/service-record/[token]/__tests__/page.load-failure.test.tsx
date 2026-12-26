@@ -1211,6 +1211,167 @@ describe("service-record page load failures", () => {
         }
     });
 
+    async function acknowledgeWriteNotice(user: ReturnType<typeof userEvent.setup>) {
+        await user.click(within(screen.getByRole("dialog", { name: ERROR_MODAL })).getByRole("button", { name: "확인" }));
+    }
+
+    async function acceptLatestRecord(user: ReturnType<typeof userEvent.setup>) {
+        await user.click(screen.getByRole("button", { name: "최신 기록 확인" }));
+        const review = within(screen.getByRole("dialog", { name: "최신 기록을 확인할까요?" }));
+        expect(requestCount(A_PATH)).toBe(1);
+        await user.click(review.getByRole("button", { name: "최신 값 확인" }));
+    }
+
+    it("keeps a signed draft's required review after reloading a row-version conflict", async () => {
+        const initial = decemberContext();
+        const signed = { ...A_ROW, locked: true, clientSignature: SIGNATURE, paymentConfirmed: true, etcService: "original walk" };
+        const fresh = { ...signed, rowVersion: FRESH_VERSION, etcService: "server walk" };
+        const notes = "unsent signed notes";
+        const saved = { ...fresh, rowVersion: B_VERSION, notes };
+        const withRow = (row: typeof signed) => ({ ...initial, sessions: initial.sessions.map(item => item.id === "a" ? row : item) });
+        const reads = jest.fn(() => json(withRow(saved)))
+            .mockReturnValueOnce(json(withRow(signed))).mockReturnValueOnce(json(withRow(fresh)));
+        const submit = jest.fn(() => json({}, 201)).mockReturnValueOnce(json({
+            code: "REQUEST_CONFLICT", errors: [{ pointer: "/rowVersion" }],
+        }, 409));
+        serve({ "/context": reads, [A_PATH]: submit });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        const mounted = render(<ServiceRecordPage />);
+        await advance();
+        await user.click(screen.getByRole("button", { name: A_SUBMITTED }));
+        await user.click(screen.getByRole("button", { name: "서비스 기록 수정" }));
+        fireEvent.change(screen.getByRole("textbox", { name: /특이사항/ }), { target: { value: notes } });
+        await user.click(screen.getByRole("button", { name: "저장" }));
+        await confirmDay(user);
+        expect(requestCount(A_PATH)).toBe(1);
+        expect(screen.getByText(/페이지를 새로고침해 주세요/)).toBeInTheDocument();
+
+        mounted.unmount();
+        render(<ServiceRecordPage />);
+        await advance();
+        await user.click(screen.getByRole("button", { name: A_SUBMITTED }));
+        await acknowledgeWriteNotice(user);
+        const recovery = within(screen.getByRole("dialog", { name: "이어서 작성할까요?" }));
+        expect(screen.queryByText(notes)).not.toBeInTheDocument();
+        await user.click(recovery.getByRole("button", { name: "이어서 작성" }));
+        expect(screen.getByText(notes)).toBeInTheDocument();
+        await acknowledgeWriteNotice(user);
+        await acceptLatestRecord(user);
+        expect(screen.getByText(notes)).toBeInTheDocument();
+        expect(screen.getByText("server walk")).toBeInTheDocument();
+        await confirmDay(user);
+
+        const requests = submissionRequests(A_PATH);
+        expect(requests).toHaveLength(2);
+        expect(requests[0]).toMatchObject({ headers: { "x-service-record-row-version": A_VERSION }, body: { notes, etcService: "original walk" } });
+        expect(requests[1]).toMatchObject({
+            headers: { "x-service-record-insertion": "1", "x-service-record-row-version": FRESH_VERSION },
+            body: { notes, etcService: "server walk", serviceDate: A_DATE, paymentConfirmed: true },
+        });
+        expect(requests[1].body).not.toHaveProperty("clientSignature");
+        expect(screen.getByRole("button", { name: A_SUBMITTED })).toBeInTheDocument();
+    });
+
+    it.each(["same row", "overlapping notes", "replacement", "unknown id", "different case", "different baby", "new marker"])(
+        "recovers a first submit's later edits after remount only for the same signed slot (%s)", async (outcome) => {
+            const initial = { ...decemberContext(), babyId: 1 };
+            const notes = "added after the first submit";
+            const overlap = outcome === "overlapping notes";
+            const sameSlot = outcome === "same row" || overlap;
+            const fresh = {
+                ...A_ROW, locked: true, rowVersion: FRESH_VERSION, clientSignature: SIGNATURE,
+                momApproval: "approved", paymentConfirmed: true, notes: overlap ? "changed server notes" : "first notes",
+                etcService: "new server walk",
+            };
+            const refreshed = {
+                ...initial, babyId: outcome === "different baby" ? 2 : 1, insertionMarker: outcome === "new marker" ? "2" : "1",
+                sessions: initial.sessions.map(row => row.id !== "a" ? row : {
+                    ...fresh,
+                    id: outcome === "replacement" ? "replacement" : outcome === "unknown id" ? undefined : fresh.id,
+                    serviceRecordCaseId: outcome === "different case" ? "other-case" : fresh.serviceRecordCaseId,
+                }),
+            };
+            const saved = { ...refreshed, sessions: refreshed.sessions.map(row => row.id === "a" ? { ...row, notes, rowVersion: B_VERSION } : row) };
+            const reads = jest.fn(() => json(saved)).mockReturnValueOnce(json(initial)).mockReturnValueOnce(json(refreshed));
+            const submit = jest.fn(() => json({}, 201)).mockReturnValueOnce(json({}, 503));
+            serve({ "/context": reads, [A_PATH]: submit });
+            const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+            const mounted = render(<ServiceRecordPage />);
+            await advance();
+            await user.click(screen.getByRole("button", { name: A_OPEN }));
+            showHistoryStep("?step=day&day=7&page=2");
+            const notesInput = () => screen.getByRole("textbox", { name: /특이사항/ });
+            fireEvent.change(notesInput(), { target: { value: "first notes" } });
+            fireEvent.change(screen.getByRole("textbox", { name: /기타 서비스/ }), { target: { value: "first walk" } });
+            await user.click(screen.getByRole("button", { name: "결제 확인 완료" }));
+            await user.click(screen.getByRole("button", { name: "다음" }));
+            await user.click(screen.getByRole("button", { name: "서명 그리기" }));
+            await confirmDay(user);
+            await user.click(within(screen.getByRole("dialog", { name: ERROR_MODAL })).getByRole("button", { name: "확인" }));
+            showHistoryStep("?step=day&day=7&page=2");
+            fireEvent.change(notesInput(), { target: { value: notes } });
+            expect(window.sessionStorage.getItem(QUOTA_KEY)).toContain(notes);
+            expect(Object.values(window.sessionStorage).join(" ")).not.toContain(SIGNATURE);
+            expect(requestCount(A_PATH)).toBe(1);
+
+            mounted.unmount();
+            render(<ServiceRecordPage />);
+            await advance();
+            await user.click(screen.getByRole("button", { name: A_SUBMITTED }));
+            if (sameSlot) await acknowledgeWriteNotice(user);
+            expect(screen.getByText(fresh.notes)).toBeInTheDocument();
+            expect(screen.queryByText(notes)).not.toBeInTheDocument();
+            if (!sameSlot) {
+                expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
+                expect(window.sessionStorage.getItem(QUOTA_KEY)).toContain(notes);
+                expect(requestCount(A_PATH)).toBe(1);
+                return;
+            }
+            const recovery = () => within(screen.getByRole("dialog", { name: "이어서 작성할까요?" }));
+            await user.click(recovery().getByRole("button", { name: "취소" }));
+            expect(screen.queryByText(notes)).not.toBeInTheDocument();
+            expect(window.sessionStorage.getItem(QUOTA_KEY)).toContain(notes);
+            expect(requestCount(A_PATH)).toBe(1);
+            if (!overlap) await acceptLatestRecord(user);
+            showHistoryStep("?step=overview", false);
+            await user.click(screen.getByRole("button", { name: A_SUBMITTED }));
+            if (overlap) await acknowledgeWriteNotice(user);
+            await user.click(recovery().getByRole("button", { name: "이어서 작성" }));
+            expect(screen.getByText(notes)).toBeInTheDocument();
+            expect(screen.getByText("first walk")).toBeInTheDocument();
+            await acknowledgeWriteNotice(user);
+            await acceptLatestRecord(user);
+            if (overlap) {
+                expect(screen.getByText(fresh.notes)).toBeInTheDocument();
+                expect(screen.queryByText(notes)).not.toBeInTheDocument();
+                const archive = JSON.parse(window.sessionStorage.getItem(`${QUOTA_KEY}:review:7:${A_VERSION}`) ?? "null");
+                expect(archive).toMatchObject({ drafts: { 7: {
+                    target: { day: 7, marker: "1", rowVersion: A_VERSION }, baseline: { notes: "first notes" }, draft: { notes },
+                } } });
+                await user.click(screen.getByRole("button", { name: "서비스 기록 수정" }));
+                fireEvent.change(notesInput(), { target: { value: notes } });
+                await user.click(screen.getByRole("button", { name: "저장" }));
+            }
+            expect(screen.getByText(notes)).toBeInTheDocument();
+            expect(screen.getByText("new server walk")).toBeInTheDocument();
+            await confirmDay(user);
+
+            const requests = submissionRequests(A_PATH);
+            expect(requests).toHaveLength(2);
+            expect(requests[0]).toMatchObject({
+                headers: { "x-service-record-row-version": A_VERSION },
+                body: { notes: "first notes", etcService: "first walk", clientSignature: SIGNATURE },
+            });
+            expect(requests[1]).toMatchObject({
+                headers: { "x-service-record-insertion": "1", "x-service-record-row-version": FRESH_VERSION },
+                body: { notes, etcService: "new server walk", serviceDate: A_DATE, paymentConfirmed: true },
+            });
+            expect(requests[1].body).not.toHaveProperty("clientSignature");
+            expect(Object.values(window.sessionStorage).join(" ")).not.toContain(SIGNATURE);
+            expect(screen.getByRole("button", { name: A_SUBMITTED })).toBeInTheDocument();
+        },
+    );
+
     it.each([false, true])("rebases another row to July 6 and requires review for overlapping edits (%s)", async (overlap) => {
         const post = deferResponse();
         const read = deferResponse();

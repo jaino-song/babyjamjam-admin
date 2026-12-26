@@ -149,6 +149,7 @@ type SessionWrite = {
 type SubmissionFence = {
     target: SessionTarget;
     state: "unknown" | "committed" | "conflict";
+    firstSubmitBaseline?: Record<string, unknown>;
     bodies?: SubmissionBody[];
 };
 
@@ -528,9 +529,25 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             clearStoredFormState(key);
             return;
         }
-        // The captured request (including the fresh signature) exists only in memory.
-        writeStoredFormState(key, { target: fence.target, state: fence.state });
+        // Full requests, including signatures, exist only in memory.
+        writeStoredFormState(key, { target: fence.target, state: fence.state, firstSubmitBaseline: fence.firstSubmitBaseline });
     }, [fenceKey]);
+
+    const findUncertainSlotRecovery = useCallback((
+        session: TokenSession | undefined, target: SessionTarget, slotDraft?: StoredSessionDraft,
+    ): StoredSessionDraft | undefined => {
+        if (!slotDraft?.target || !signedDraftKey(token, session) || !target.rowVersion) return;
+        const fence = readFence(target);
+        if (fence?.state !== "unknown" || !fence.target.rowVersion
+            || !sameSignedDraftRecord(fence.target, target) || !sameSlot(fence.target, target)
+            || !sameVersion(slotDraft.target, fence.target) || sameVersion(fence.target, target)) return;
+        return {
+            ...slotDraft, recoverable: true,
+            review: slotDraft.review ?? {
+                target: fence.target, baseline: fence.firstSubmitBaseline ?? slotDraft.baseline, draft: slotDraft.draft,
+            },
+        };
+    }, [readFence, token]);
 
     const replaceContext = useCallback((context: TokenServiceRecordContext | null) => {
         if (!context) signedHistoryEdits.current.clear();
@@ -574,7 +591,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     ) => {
         if (!form.editing || isSessionLocked(form, pendingSessionWrite.current)) return;
         const saved = readSignedDraft(form.session, form.target);
-        if (!saved && !canRecoverSlotDraft(slotDraft, form.target)) return;
+        if (!saved && !canRecoverSlotDraft(slotDraft, form.target)) {
+            const recoverable = findUncertainSlotRecovery(form.session, form.target, slotDraft);
+            if (!recoverable) return;
+            // Keep the slot draft available even if the caregiver reviews the fresh row first.
+            const slotKey = draftStorageKey(token, form.marker);
+            const stored = readSlotDrafts(slotKey);
+            saveSlotDrafts(slotKey, { ...stored, drafts: { ...stored?.drafts, [form.day]: recoverable } });
+        }
         const key = signedDraftKey(token, form.session);
         if (key && saved && !saved.review && (!saved.baseline || !saved.target)) {
             // A fresh row cannot supply the legacy draft's baseline after insertion or a target change.
@@ -583,7 +607,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             if (baseline) saveSignedDraft(key, { ...saved, baseline, target: saved.target ?? form.target });
         }
         replaceRecoveryPrompt({ form });
-    }, [readSignedDraft, replaceRecoveryPrompt, saveSignedDraft, token]);
+    }, [findUncertainSlotRecovery, readSignedDraft, readSlotDrafts, replaceRecoveryPrompt, saveSignedDraft, saveSlotDrafts, token]);
     const [serviceDateError, setServiceDateError] = useState<string | null>(null);
     const navigateTo = useCallback((
         nextScreen: Screen,
@@ -860,7 +884,11 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const allSubmitted = data.totalSessions > 0 && locked.size === data.totalSessions;
         const hasRecoverableDraft = allSubmitted && !finalized && (
             Object.values(stored?.drafts ?? {}).some((draft) => draft.recoverable)
-            || data.sessions.some((session) => readSignedDraft(session, sessionTarget(data, session.sessionIndex)) !== null)
+            || data.sessions.some((session) => {
+                const target = sessionTarget(data, session.sessionIndex);
+                return readSignedDraft(session, target) !== null
+                    || findUncertainSlotRecovery(session, target, stored?.drafts?.[target.day]) !== undefined;
+            })
         );
         if (allSubmitted && !hasRecoverableDraft) {
             navigateTo("done", { mode });
@@ -872,7 +900,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         } else if (sessionWrite && currentForm && !isSessionLocked(currentForm, sessionWrite) && !finalized) {
             setErrorNotificationMessage(ROW_REVIEW_NOTICE);
         }
-    }, [navigateTo, readSignedDraft, readSlotDrafts, replaceContext, replaceEdit, replaceRecoveryPrompt, token]);
+    }, [findUncertainSlotRecovery, navigateTo, readSignedDraft, readSlotDrafts, replaceContext, replaceEdit, replaceRecoveryPrompt, token]);
 
     const isVerifiedScreen = screen === "service" || screen === "overview" || screen === "day" || screen === "done";
     const shouldRefreshContext = isVerifiedScreen && ctx !== null && !ctx.termination;
@@ -1328,9 +1356,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             initializeDraft(origin.day, ctx, saved), current.baseline,
         );
         const baseline = saved.baseline;
-        const needsReview = baseline ? hasDraftConflict(changes, baseline, current.baseline) : Boolean(signedDraft);
+        const needsReview = Boolean(current.review)
+            || (baseline ? hasDraftConflict(changes, baseline, current.baseline) : signedDraft !== null);
         const review = saved.review ?? (needsReview ? {
-            target: saved.target ?? origin.target, baseline, draft: { ...baseline, ...changes },
+            target: saved.target ?? current.review?.target ?? origin.target, baseline, draft: { ...baseline, ...changes },
         } : undefined);
         nextRevision.current = Math.max(nextRevision.current, saved.revision ?? 0) + 1;
         const signed = Boolean(signedDraftKey(token, origin.session));
@@ -1562,8 +1591,15 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                     return;
                 }
             }
+            const firstSubmitBaseline = !origin.editing && requestTarget.rowId ? {
+                ...captured.answers, _date: captured.serviceDate,
+                notes: captured.notes?.trim() ?? "", etcService: captured.etcService?.trim() ?? "",
+            } : undefined;
             const unknown: SubmissionFence = {
                 target: requestTarget, state: "unknown", bodies: [...(previous?.bodies ?? []), captured],
+                // Differing attempts do not establish which payload the server used.
+                firstSubmitBaseline: !previous || sameValue(previous.firstSubmitBaseline, firstSubmitBaseline)
+                    ? firstSubmitBaseline : undefined,
             };
             saveFence(requestTarget, unknown);
             const result = await requestSessionWrite(`/sessions/${submittedDay}/submit`, request);
@@ -1717,27 +1753,28 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const fresh = initializeDraft(origin.day, ctx);
         const fence = readFence(origin.target);
         const fencedTarget = fence && sameRow(fence.target, origin.target) ? fence.target : undefined;
-        const originalTarget = fencedTarget ?? target;
-        const reviewKey = isolatedDraftKey(draftStorageKey(token, origin.marker), originalTarget);
-        saveSlotDrafts(reviewKey, {
-            drafts: { [origin.day]: { pageIdx, draft, target: originalTarget, baseline } },
-        });
+        if (!origin.editing || current.signedChanges) {
+            const reviewKey = isolatedDraftKey(draftStorageKey(token, target.marker), target);
+            saveSlotDrafts(reviewKey, { drafts: { [target.day]: { pageIdx, draft, target, baseline } } });
+        }
         const changedFence = fencedTarget?.versioned && origin.target.rowVersion && !sameVersion(fencedTarget, origin.target);
-        const epochChanged = !originalTarget.occupied && !sameVersion(originalTarget, origin.target);
-        const changes = !baseline || epochChanged || changedFence ? {} : Object.fromEntries(
+        const epochChanged = !target.occupied && !sameVersion(target, origin.target);
+        const sameSignedTarget = origin.editing && sameSignedDraftRecord(target, origin.target);
+        const canKeepChanges = !epochChanged && (!changedFence || sameSignedTarget);
+        const changes = !baseline || !canKeepChanges ? {} : Object.fromEntries(
             Object.entries(changedDraftFields(current.draft, fresh)).filter(
                 ([key]) => sameValue(baseline[key], fresh[key]),
             ),
         );
         const next = {
             ...current, form: { ...origin }, baseline: fresh, review: undefined,
-            draft: { ...fresh, ...changes }, signedChanges: origin.editing ? changes : undefined,
+            draft: { ...fresh, ...changes }, signedChanges: current.signedChanges ? changes : undefined,
             draftRevision: ++nextRevision.current,
         };
         if (changedFence) saveFence(origin.target, null);
         replaceEdit(next);
-        if (origin.editing) persistSignedEdit(next);
-        else persistSessionDraft(next, pageIdx);
+        if (!origin.editing) persistSessionDraft(next, pageIdx);
+        else if (next.signedChanges) persistSignedEdit(next);
         setMomSignature(null);
         setReviewForm(null);
     }
