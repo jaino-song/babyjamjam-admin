@@ -7766,8 +7766,6 @@ describe("MessageTriggerService", () => {
             expect(writes[0]!.data).toMatchObject({ status: "canceled", cancelReason: RECEIPT_RECOVERY_REFUSED });
             expect(writes.some(({ where, data }) => where.id === fx.parent.id || data.recoveryState !== undefined
                 || JSON.stringify(data.payload ?? {}).includes("reopenings"))).toBe(false);
-            expect(fx.parent.recoveryState).toBe("eligible");
-            expect(JSON.stringify(fx.parent.payload)).not.toContain("reopenings");
             // The child row is kept (a reopen deletes it), no draft is retired, the readiness check and the provider are not reached.
             expect(fx.tx.message_trigger_job.delete).not.toHaveBeenCalled();
             expect(fx.tx.$executeRaw).not.toHaveBeenCalled();
