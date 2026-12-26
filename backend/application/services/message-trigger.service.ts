@@ -2447,10 +2447,10 @@ export class MessageTriggerService {
                 && observation?.epoch?.getTime() === epoch.getTime()
                 && observation.event === rule.eventType && observation.slot === receiptRuleSlot(rule));
             const blockedAt = job.canceledAt ?? new Date();
-            await tx.message_trigger_job.updateMany({
+            const cancelReason = senderApproved ? job.cancelReason : MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON;
+            const updated = await tx.message_trigger_job.updateMany({
                 where: { id: job.id, branchId, status: "processing", claimToken: job.claimToken, recoveryReason: null },
-                data: { status: "canceled", canceledAt: blockedAt, firstBlockedAt: blockedAt,
-                    cancelReason: senderApproved ? job.cancelReason : MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON,
+                data: { status: "canceled", canceledAt: blockedAt, firstBlockedAt: blockedAt, cancelReason,
                     claimToken: null, processingDeadlineAt: null, nextAttemptAt: null,
                     recoveryReason: proof?.reason ?? RECEIPT_RECOVERY_REFUSED, recoveryEpoch: eligible ? epoch : null,
                     recoveryState: eligible ? "eligible" : "ineligible_terminal",
@@ -2459,7 +2459,24 @@ export class MessageTriggerService {
                         event: observation.event, slot: observation.slot, documentId: proof?.documentId ?? null,
                     } } } : {}) },
             });
+            // A held receipt leaves no draft pending on its canceled original.
+            if (updated.count === 1) await this.failHeldReceiptDrafts(tx, branchId!, job.id, cancelReason);
         });
+    }
+
+    /**
+     * Ends the unsent drafts of a refused receipt job. They stay attached to it, and their marker
+     * makes retryById refuse to resend their outdated content.
+     */
+    private async failHeldReceiptDrafts(tx: Prisma.TransactionClient, branchId: string, jobId: string,
+        reason: string | null): Promise<void> {
+        await tx.$executeRaw(Prisma.sql`
+            UPDATE message_log SET status = 'failed', next_retry_at = NULL, error_message = ${reason},
+                updated_at = clock_timestamp(),
+                variables = variables || jsonb_build_object('supersededTriggerJobId', ${jobId}::text)
+            WHERE branch_id = ${branchId}::uuid AND trigger_job_id = ${jobId} AND provider = 'aligo_sms'
+              AND provider_acceptance_state = 'prepared' AND provider_call_started_at IS NULL
+        `);
     }
 
     /** The existing transport retry owns its branch, source, rule and job locks. */

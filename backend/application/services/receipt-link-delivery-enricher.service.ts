@@ -26,6 +26,7 @@ import {
     SmsTriggerPayloadEnricher,
     type ReceiptDeliveryCheck,
     type ReceiptReadiness,
+    SmsTriggerDeliverySkipError,
     SmsTriggerPayloadEnricherRegistry,
 } from "./sms-trigger-payload-enricher.registry";
 
@@ -206,11 +207,14 @@ export class ReceiptLinkDeliveryEnricher implements SmsTriggerPayloadEnricher, O
         if (!branchId || clientId === null) throw receiptLinkUnusableError();
 
         const automatic = this.isAutomaticReceipt(job);
+        // Set for an automatic receipt: the contract its staged link was prepared from.
+        let preparedDocumentId: number | undefined;
         let staged: { eformsignDocId?: number | null; storagePath: string } | null;
         if (automatic) {
             const token = await this.readActiveStagedToken(job);
             if (token?.eformsignDocId == null) throw receiptLinkUnusableError();
             staged = token;
+            preparedDocumentId = token.eformsignDocId;
         } else {
             const linkToken = this.readStagedLinkToken(job);
             if (!linkToken || !this.tokenService) throw receiptLinkUnusableError();
@@ -228,7 +232,7 @@ export class ReceiptLinkDeliveryEnricher implements SmsTriggerPayloadEnricher, O
             // was rendered from one specific contract; it is only deliverable
             // while that contract is still the current one (the readiness
             // result describes the current contract, never the link's own).
-            await assertDocumentSyncReady.call(this.issueService, {
+            const target = {
                 branchId,
                 clientId,
                 ...(typeof explicitDocId === "number" ? { eformsignDocId: explicitDocId } : {}),
@@ -236,7 +240,21 @@ export class ReceiptLinkDeliveryEnricher implements SmsTriggerPayloadEnricher, O
                     ? { expectedEformsignDocId: staged.eformsignDocId }
                     : {}),
                 ...(automatic ? { automatic: true } : {}),
-            });
+            };
+            if (preparedDocumentId === undefined) {
+                await assertDocumentSyncReady.call(this.issueService, target);
+            } else {
+                // A refused release can wait, as a refused due-time preparation does.
+                try {
+                    await assertDocumentSyncReady.call(this.issueService, target,
+                        { branchId, clientId, document: { id: preparedDocumentId } });
+                } catch (error) {
+                    if (!(error instanceof SmsTriggerDeliverySkipError) || !error.receiptRecoveryProof) throw error;
+                    // The wait observes the prepared contract: recording another one could let an older one be sent.
+                    throw new SmsTriggerDeliverySkipError(error.reason, error.message,
+                        { ...error.receiptRecoveryProof, documentId: preparedDocumentId });
+                }
+            }
         }
         if (!staged || !this.storage) {
             throw receiptLinkUnusableError();
