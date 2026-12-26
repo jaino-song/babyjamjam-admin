@@ -7678,7 +7678,10 @@ describe("MessageTriggerService", () => {
                         where.id === child.id ? child : where.id === parent.id ? { ...parent, recoveryState: "admitted" } : null),
                     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
                     create: jest.fn(),
+                    delete: jest.fn(),
                 },
+                message_log: { findFirst: jest.fn().mockResolvedValue(null) },
+                $executeRaw: jest.fn().mockResolvedValue(0),
                 client: { findFirst: jest.fn() },
             };
             const internals = fx.service as unknown as {
@@ -7748,6 +7751,51 @@ describe("MessageTriggerService", () => {
 
             expect(fx.tx.message_trigger_job.updateMany).toHaveBeenCalledWith(expect.objectContaining({
                 data: expect.objectContaining({ status: "canceled", cancelReason: RECEIPT_RECOVERY_REFUSED }) }));
+        });
+
+        it("does not send a held client's refused child back to waiting: parent stays admitted, child row stays canceled, nothing retired or sent", async () => {
+            const fx = fixture();
+
+            await expect(fx.internals.fenceReceiptChild(fx.tx, fx.child, "pending", undefined, true)).resolves.toBe("canceled");
+
+            // The only write is the child's own cancel; the parent (recovery state, reopenings) is never updated.
+            const writes = fx.tx.message_trigger_job.updateMany.mock.calls.map(([arg]) => arg as
+                { where: { id: string }; data: { status?: string; cancelReason?: string; recoveryState?: string; payload?: unknown } });
+            expect(writes).toHaveLength(1);
+            expect(writes[0]!.where.id).toBe(fx.child.id);
+            expect(writes[0]!.data).toMatchObject({ status: "canceled", cancelReason: RECEIPT_RECOVERY_REFUSED });
+            expect(writes.some(({ where, data }) => where.id === fx.parent.id || data.recoveryState !== undefined
+                || JSON.stringify(data.payload ?? {}).includes("reopenings"))).toBe(false);
+            expect(fx.parent.recoveryState).toBe("eligible");
+            expect(JSON.stringify(fx.parent.payload)).not.toContain("reopenings");
+            // The child row is kept (a reopen deletes it), no draft is retired, the readiness check and the provider are not reached.
+            expect(fx.tx.message_trigger_job.delete).not.toHaveBeenCalled();
+            expect(fx.tx.$executeRaw).not.toHaveBeenCalled();
+            expect(fx.checkReceiptRecovery).not.toHaveBeenCalled();
+            expect(fx.deliveryService.sendJob).not.toHaveBeenCalled();
+            expect(fx.deliveryService.sendPreparedJob).not.toHaveBeenCalled();
+            expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
+        });
+
+        it("control: the same child of a client that is not held is reopened when readiness answers waiting", async () => {
+            const fx = fixture({ serviceRecordIncomplete: false });
+            fx.checkReceiptRecovery.mockResolvedValue({ kind: "waiting" });
+            // Make the child identical to what the recipe would send, so the fence reaches the readiness check.
+            const proof = { event: fx.rule.eventType, slot: receiptRuleSlot(fx.rule), documentId: 5, admittedDocumentId: 5 };
+            const recipe = await (fx.service as unknown as { readReceiptRecipe: (...args: unknown[]) => Promise<{ job: MessageTriggerJobEntity }> })
+                .readReceiptRecipe(fx.tx, fx.parent, proof, "live_unsigned_contract");
+            Object.assign(fx.child, { payload: recipe.job.payload, recipientPhone: recipe.job.recipientPhone, scheduledFor: recipe.job.scheduledFor,
+                createdAt: recipe.job.scheduledFor });
+
+            await expect(fx.internals.fenceReceiptChild(fx.tx, fx.child, "pending")).resolves.toBe("reopened");
+
+            expect(fx.checkReceiptRecovery).toHaveBeenCalledTimes(1);
+            const writes = fx.tx.message_trigger_job.updateMany.mock.calls.map(([arg]) => arg as
+                { where: { id: string }; data: { recoveryState?: string; payload?: { receiptRecovery?: { reopenings?: number } } } });
+            expect(writes.find(({ where }) => where.id === fx.parent.id)?.data).toMatchObject({
+                recoveryState: "eligible", payload: { receiptRecovery: { reopenings: 1 } } });
+            expect(fx.tx.message_trigger_job.delete).toHaveBeenCalledWith({ where: { id: fx.child.id, branchId } });
+            expect(fx.deliveryService.sendJob).not.toHaveBeenCalled();
         });
     });
 
