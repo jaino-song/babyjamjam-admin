@@ -280,7 +280,7 @@ export class ReceiptLinkIssueService {
      * for: a current, signed contract with known live statuses waits for its PDF, whatever the
      * mirror sync says and whether or not the file has appeared meanwhile.
      */
-    private async observePendingPdf(clientId: number, branchId: string, expected: ContractDocumentRef): Promise<ReceiptRecoveryProof | undefined> {
+    private async observePendingPdf(clientId: number, branchId: string, expected: ExpectedContract): Promise<ReceiptRecoveryProof | undefined> {
         const facts = await this.readBoundContract(clientId, branchId);
         const refusal = contractReadProof(facts, expected);
         if (refusal) return refusal;
@@ -352,14 +352,14 @@ export class ReceiptLinkIssueService {
                   expectedEformsignDocId?: number;
                   automatic?: boolean;
               },
-        recoveryTarget?: { branchId: string; clientId: number; document: ContractDocumentRef },
+        recoveryTarget?: { branchId: string; clientId: number; document: ExpectedContract },
     ): Promise<void> {
-        // Only the due-time preparation passes a recovery target. A held, already prepared
-        // receipt is validated without one and must not start a wait.
+        // The automatic receipt passes a recovery target: at its due-time preparation, and again when
+        // an already prepared one is validated. Without one a refusal carries no proof to wait on.
         const attachRecoveryProof = recoveryTarget !== undefined;
         try {
             let documentId: string | null = typeof target === "string" ? target : null;
-            // Set only for the due-time preparation; attached where this contract read is refused.
+            // Set only with a recovery target; attached where this contract read is refused.
             let refusal: ReceiptRecoveryProof | undefined;
             if (typeof target === "string") {
                 const local = await this.eformsignDocRepository.findByDocumentIdUnscoped(target);
@@ -599,11 +599,22 @@ function missingContractProof(documentId: number | null): ReceiptRecoveryProof {
 
 /**
  * The one classification of a contract read while a due receipt is prepared: the proof that lets
- * the original wait, or none. `expected` is the contract being prepared, once there is one.
+ * the original wait, or none. `expected` is the contract being prepared, once there is one. The
+ * wait then observes that contract whatever was read: recording another one, or none, could let a
+ * contract older than the prepared one be sent.
  */
 function contractReadProof(
     facts: Awaited<ReturnType<ReceiptLinkIssueService["readBoundContract"]>>,
-    expected?: ContractDocumentRef,
+    expected?: ExpectedContract,
+): ReceiptRecoveryProof | undefined {
+    const proof = currentContractProof(facts, expected);
+    return proof && expected ? { ...proof, documentId: expected.id } : proof;
+}
+
+/** What the current contract, as read, leaves to wait for. */
+function currentContractProof(
+    facts: Awaited<ReturnType<ReceiptLinkIssueService["readBoundContract"]>>,
+    expected?: ExpectedContract,
 ): ReceiptRecoveryProof | undefined {
     if (facts.kind === "invalid") return facts.recoveryProof;
     if (facts.kind === "absent") return missingContractProof(null);
@@ -633,8 +644,11 @@ function matchesReceiptBranch(branch: string | null, expected: string): boolean 
     return branch === null || branch === expected;
 }
 
-function sameContract(actual: ContractDocumentRef, expected: ContractDocumentRef): boolean {
-    return actual.id === expected.id && actual.documentId === expected.documentId;
+/** A staged receipt link names its contract by id only. */
+type ExpectedContract = { id: number; documentId?: string };
+
+function sameContract(actual: ContractDocumentRef, expected: ExpectedContract): boolean {
+    return actual.id === expected.id && (expected.documentId === undefined || actual.documentId === expected.documentId);
 }
 
 function hasKnownLiveStatuses(facts: { doc: { statusType: string }; state: EformsignDocumentMirrorState }): boolean {

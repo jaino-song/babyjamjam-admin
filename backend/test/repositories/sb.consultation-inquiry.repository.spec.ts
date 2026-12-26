@@ -137,20 +137,14 @@ describe("SbConsultationInquiryRepository.findNotificationRecipientUserIds", () 
 
     it("includes the branch admin plus approved members, excluding a rejected member the DB filter dropped", async () => {
         const { prisma, repository } = setup();
-        // Simulates Prisma's `where` on the userBranches relation already having
-        // dropped a rejected non-owner member (e.g. "rejected-user") before this
-        // method ever sees it.
         prisma.branch.findUnique.mockResolvedValue({
             adminId: "admin-1",
             userBranches: [{ userId: "approved-user" }, { userId: "owner-as-member" }],
         });
 
-        await expect(repository.findNotificationRecipientUserIds("branch-1")).resolves.toEqual(
-            expect.arrayContaining(["admin-1", "approved-user", "owner-as-member"]),
-        );
         const ids = await repository.findNotificationRecipientUserIds("branch-1");
-        expect(ids).not.toContain("rejected-user");
         expect(ids).toHaveLength(3);
+        expect(ids).toEqual(expect.arrayContaining(["admin-1", "approved-user", "owner-as-member"]));
     });
 
     it("returns an empty array when the branch does not exist", async () => {

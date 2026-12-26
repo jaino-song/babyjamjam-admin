@@ -640,7 +640,7 @@ describe("origin-only request header privacy", () => {
 
 
 describe("credential-bearing path segment privacy", () => {
-  it("sanitizes a 200,000-separator path segment in under 50 ms", () => {
+  it("sanitizes a 200,000-separator path segment in under 50 ms of CPU time", () => {
     const options = getSentryRuntimeOptions();
     const url = `https://h/proxy/${":".repeat(200_000)}/x`;
     const event = { type: undefined, request: { url } };
@@ -649,12 +649,14 @@ describe("credential-bearing path segment privacy", () => {
       .mockImplementation((value, base) => new NativeURL(value, base));
 
     try {
-      const start = performance.now();
+      // CPU time isolates the synchronous sanitizer cost from scheduler pauses.
+      const start = process.cpuUsage();
       const sent = options.beforeSend(event);
-      const elapsed = performance.now() - start;
+      const { user, system } = process.cpuUsage(start);
+      const elapsedCpuMs = (user + system) / 1_000;
 
       expect(sent.request?.url).toBe(url);
-      expect(elapsed).toBeLessThan(50);
+      expect(elapsedCpuMs).toBeLessThan(50);
     } finally {
       urlSpy.mockRestore();
     }
