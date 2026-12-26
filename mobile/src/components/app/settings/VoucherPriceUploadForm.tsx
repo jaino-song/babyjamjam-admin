@@ -7,6 +7,7 @@ import { ContentPaper } from "@/components/app/root/content-paper";
 import { Upload, CheckCircle, RotateCcw } from "lucide-react";
 import { ImageDropzone } from "./ImageDropzone";
 import { ParsedDataPreview } from "./ParsedDataPreview";
+import { isBlockedRow, isWarningOfRow } from "./voucher-price-row";
 import {
   useParseVoucherImage,
   useBulkUpdateVoucherPrices,
@@ -90,22 +91,24 @@ export function VoucherPriceUploadForm({ initialYear }: { initialYear?: number }
     [parseImageMutation],
   );
 
-  const handleDataChange = useCallback((updatedData: ParsedVoucherPriceItem[]) => {
+  const handleDataChange = useCallback((updatedData: ParsedVoucherPriceItem[], editedIndex: number) => {
     setParsedData(updatedData);
-    // 변경 후 경고 메시지 재계산
-    const newWarnings: string[] = [];
-    updatedData.forEach((item, index) => {
-      const fullPrice = parseInt(item.fullPrice.replace(/[,원\s]/g, ""), 10) || 0;
-      const grant = parseInt(item.grant.replace(/[,원\s]/g, ""), 10) || 0;
-      const actualPrice = parseInt(item.actualPrice.replace(/[,원\s]/g, ""), 10) || 0;
+    const item = updatedData[editedIndex];
+    const fullPrice = parseInt(item.fullPrice.replace(/[,원\s]/g, ""), 10) || 0;
+    const grant = parseInt(item.grant.replace(/[,원\s]/g, ""), 10) || 0;
+    const actualPrice = parseInt(item.actualPrice.replace(/[,원\s]/g, ""), 10) || 0;
 
+    // 수정한 행의 금액 경고만 다시 계산하고, 나머지 경고는 그대로 둔다
+    setWarnings((current) => {
+      const kept = current.filter(
+        (warning) =>
+          !(isWarningOfRow(warning, editedIndex) && /가격 계산 불일치|0 이하입니다|음수입니다/.test(warning)),
+      );
       if (fullPrice !== grant + actualPrice) {
-        newWarnings.push(
-          `행 ${index + 1} (${item.type}, ${item.duration}일): 가격 계산 불일치`,
-        );
+        kept.push(`행 ${editedIndex + 1} (${item.type}, ${item.duration}일): 가격 계산 불일치`);
       }
+      return kept;
     });
-    setWarnings(newWarnings);
   }, []);
 
   const handleConfirmUpdate = useCallback(async () => {
@@ -136,7 +139,11 @@ export function VoucherPriceUploadForm({ initialYear }: { initialYear?: number }
     setParsedData([]);
     setWarnings([]);
     parseImageMutation.reset();
-  }, [parseImageMutation]);
+    // 실패한 업데이트만 지운다. 진행 중인 업데이트를 지우면 한 번 더 보낼 수 있게 된다
+    if (bulkUpdateMutation.isError) bulkUpdateMutation.reset();
+  }, [parseImageMutation, bulkUpdateMutation]);
+
+  const hasBlockedRow = parsedData.some(isBlockedRow);
 
   return (
     <ContentPaper variant="v3" data-component={VOUCHER_UPLOAD_BASE}>
@@ -246,10 +253,12 @@ export function VoucherPriceUploadForm({ initialYear }: { initialYear?: number }
             </Button>
 
             <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
-              {warnings.length > 0 && (
+              {(hasBlockedRow || warnings.length > 0) && (
                 <Alert className="py-2 bg-warning/10 border-warning/30 text-warning rounded-2xl">
                   <AlertDescription className="text-sm">
-                    경고가 있지만 업데이트를 진행할 수 있습니다
+                    {hasBlockedRow
+                      ? "읽지 못했거나 올바르지 않은 값이 있는 행이 있어요. 해당 행을 수정하거나 이미지를 다시 올려 주세요"
+                      : "경고가 있지만 업데이트를 진행할 수 있습니다"}
                   </AlertDescription>
                 </Alert>
               )}
@@ -257,7 +266,7 @@ export function VoucherPriceUploadForm({ initialYear }: { initialYear?: number }
                 onClick={handleConfirmUpdate}
                 loading={bulkUpdateMutation.isPending}
                 loadingLabel="업데이트 중"
-                disabled={bulkUpdateMutation.isPending || parsedData.length === 0}
+                disabled={bulkUpdateMutation.isPending || parsedData.length === 0 || hasBlockedRow}
                 className="gap-2 rounded-full"
               >
                 <Upload className="h-4 w-4" />
