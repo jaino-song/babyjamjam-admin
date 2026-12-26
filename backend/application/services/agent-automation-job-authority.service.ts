@@ -10,6 +10,7 @@ import { AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY, isReservedAutomationJob } from "
 import { MessageTriggerEventType, MessageTriggerOffsetType, MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
 import { SERVICE_RECORD_LINK_RULE_ID } from "domain/constants/service-record-link-message";
+import { isServiceRecordReminderRuleId } from "domain/constants/service-record-reminder-message";
 import type { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
 import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
 import { AligoDefaultSenderPolicyService } from "./aligo-default-sender-policy.service";
@@ -75,6 +76,7 @@ export class AgentAutomationJobAuthorityService {
                     : job.recipientType === MessageTriggerRecipientType.SECONDARY_EMPLOYEE ? "secondary-employee" : null;
             if (!recipientType) return refuse();
             const kind = job.ruleId === SERVICE_RECORD_LINK_RULE_ID ? "service-record-link"
+                : isServiceRecordReminderRuleId(job.ruleId) ? "service-record-reminder"
                 : isCaregiverTriggerTemplate(job.templateKey) ? "caregiver-service" : job.employeeScheduleId === null ? "client-rule" : "employee-assignment";
             const payload = job.payload as unknown as Record<string, unknown>;
             const seal = Object.prototype.hasOwnProperty.call(payload, AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY)
