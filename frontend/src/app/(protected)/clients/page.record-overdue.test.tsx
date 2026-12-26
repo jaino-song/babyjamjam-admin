@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import type { Client } from "@/lib/client/types";
+import { STATUS_SURFACE } from "@/components/app/ui/status-surface";
 import ClientsPage from "./page";
 
 let mockClients: Client[];
@@ -73,24 +74,71 @@ function clientRow() {
   return screen.getByRole("button", { name: /고객 김하늘/ });
 }
 
-it("shows only the overdue triangle when the contract info also mismatches and still selects the row", () => {
-  renderPage({ ...clientWithMismatch, serviceRecordOverdue: true });
+const recordIncompleteBadge = {
+  key: "service_status", label: "기록 미완료", status: "recordIncomplete", tone: "warning", priority: 1,
+} as const;
+const recordIncompleteClient: Client = {
+  ...client,
+  serviceStatus: "completed",
+  serviceRecordOverdue: true,
+  badges: [recordIncompleteBadge, { key: "breast_pump", label: "유축기", status: "breastPump", tone: "neutral", priority: 2 }],
+};
+
+it("shows the 기록 미완료 badge in the warning tone and no warning triangle, and still selects the row", () => {
+  renderPage(recordIncompleteClient);
 
   const row = clientRow();
-  const symbol = within(row).getByRole("img", { name: overdueLabel });
-  expect(symbol).toHaveAttribute("data-component", `${statusPath}_record-overdue-warning`);
-  expect(symbol).toHaveAttribute("data-slot", "warning-triangle-icon");
-  expect(symbol).toHaveAttribute("title", overdueLabel);
-  expect(symbol).toHaveTextContent(/^$/);
-  expect(symbol.parentElement).toHaveAttribute("data-component", statusPath);
-  expect(symbol.parentElement?.children).toHaveLength(1);
-  expect(within(row).queryByRole("img", { name: mismatchLabel })).not.toBeInTheDocument();
-  expect(row.querySelector('[data-slot="status-badge"]')).not.toBeInTheDocument();
-  expect(within(row).queryByText(/^\+\d+$/)).not.toBeInTheDocument();
+  const badge = within(row).getByText("기록 미완료");
+  expect(badge).toHaveAttribute("data-slot", "status-badge");
+  expect(badge).toHaveClass(...STATUS_SURFACE.warning.split(" "));
+  expect(badge.closest('[data-source-component="ClientListStatus"]')).toHaveAttribute("data-component", `${statusPath}_badges`);
+  expect(within(row).queryByRole("img", { name: overdueLabel })).not.toBeInTheDocument();
+  expect(row.querySelector('[data-slot="warning-triangle-icon"]')).not.toBeInTheDocument();
+  expect(within(row).getByText("+1")).toBeInTheDocument();
+  // The avatar follows the badge tone.
+  expect(row.querySelector('[data-component$="_content_item_icon"]')).toHaveClass(...STATUS_SURFACE.warning.split(" "));
 
   expect(row).toHaveAttribute("aria-pressed", "false");
-  fireEvent.click(symbol);
+  fireEvent.click(badge);
   expect(row).toHaveAttribute("aria-pressed", "true");
+});
+
+it("keeps the period-mismatch warning ahead of the 기록 미완료 badge", () => {
+  renderPage({ ...recordIncompleteClient, servicePeriodMismatch: true });
+
+  const row = within(clientRow());
+  expect(row.getByRole("img", { name: "서비스 기간 밖에 기록된 회차가 있어요" })).toBeInTheDocument();
+  expect(row.queryByText("기록 미완료")).not.toBeInTheDocument();
+});
+
+it("shows a normal completed row as 완료 with the success tone and no 기록 미완료", () => {
+  renderPage({
+    ...client,
+    serviceStatus: "completed",
+    badges: [{ key: "service_status", label: "완료", status: "completed", tone: "success", priority: 1 }],
+  });
+
+  const row = clientRow();
+  const badge = within(row).getByText("완료");
+  expect(badge).toHaveAttribute("data-slot", "status-badge");
+  expect(badge).toHaveClass(...STATUS_SURFACE.success.split(" "));
+  expect(within(row).queryByText("기록 미완료")).not.toBeInTheDocument();
+  expect(within(row).queryByRole("img", { name: overdueLabel })).not.toBeInTheDocument();
+});
+
+it("leads with the mismatch icon and counts the 기록 미완료 badge in the overflow when the contract info also mismatches", () => {
+  renderPage({
+    ...recordIncompleteClient,
+    badges: [
+      ...(recordIncompleteClient.badges ?? []),
+      { key: "contract_info_mismatch", status: "review", label: "정보 불일치", tone: "warning", priority: 5 },
+    ],
+  });
+
+  const row = within(clientRow());
+  expect(row.getByRole("img", { name: mismatchLabel })).toBeInTheDocument();
+  expect(row.getByText("+2")).toBeInTheDocument();
+  expect(row.queryByRole("img", { name: overdueLabel })).not.toBeInTheDocument();
 });
 
 it("shows the ClientListStatus mismatch icon and badge overflow when only the contract info mismatches", () => {

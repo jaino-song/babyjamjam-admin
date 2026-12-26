@@ -2365,4 +2365,57 @@ describe("ClientServiceRecordsTab", () => {
             ),
         ).not.toBeInTheDocument();
     });
+
+    describe("link validity until the record is complete", () => {
+        function assignmentWithToken(validUntilRecordComplete?: boolean) {
+            const assignment = createAssignment(1, "sent");
+            assignment.link.token = {
+                ...assignment.link.token!,
+                // The link's date has passed, but the server keeps it active until the record is complete.
+                expiresAt: "2026-06-01T20:00:00+09:00",
+                ...(validUntilRecordComplete === undefined ? {} : { validUntilRecordComplete }),
+            };
+            return assignment;
+        }
+        function renderCard(layout: "desktop" | "mobile", assignment: ServiceRecordAssignment) {
+            return render(<ClientServiceRecordsTab data-component={TEST_COMPONENT}
+                layout={layout} clientId={100} isLoading={false} isError={false}
+                overview={{ assignments: [assignment] }} />);
+        }
+        const linkRowSelector = `[data-component="${TEST_COMPONENT}_overview-grid_link-card_row"]`;
+
+        it("adds the 링크 유효 row to the desktop link card only when validUntilRecordComplete is true", () => {
+            const { container } = renderCard("desktop", assignmentWithToken(true));
+
+            const rows = container.querySelectorAll(linkRowSelector);
+            expect(rows).toHaveLength(5);
+            const validRow = screen.getByText("링크 유효").closest(linkRowSelector);
+            expect(validRow).toHaveTextContent("기록지가 완성될 때까지 유효");
+            expect(rows[4]).toBe(validRow);
+            // The buttons stay.
+            expect(screen.getByRole("button", { name: "메시지 재전송" })).toBeInTheDocument();
+        });
+
+        it.each([
+            ["false", false],
+            ["absent", undefined],
+        ])("keeps the desktop link card unchanged when the value is %s", (_name, value) => {
+            const { container } = renderCard("desktop", assignmentWithToken(value));
+
+            expect(container.querySelectorAll(linkRowSelector)).toHaveLength(4);
+            expect(screen.queryByText("링크 유효")).not.toBeInTheDocument();
+            expect(screen.queryByText("기록지가 완성될 때까지 유효")).not.toBeInTheDocument();
+        });
+
+        it("replaces the past expiry date with 링크 유효 in the mobile layout and keeps 링크 만료 otherwise", () => {
+            const { unmount } = renderCard("mobile", assignmentWithToken(true));
+            expect(screen.getByText("링크 유효").closest("div")).toHaveTextContent("기록지가 완성될 때까지 유효");
+            expect(screen.queryByText("링크 만료")).not.toBeInTheDocument();
+            unmount();
+
+            renderCard("mobile", assignmentWithToken(false));
+            expect(screen.getByText("링크 만료").closest("div")).toHaveTextContent("2026.06.01 20:00");
+            expect(screen.queryByText("링크 유효")).not.toBeInTheDocument();
+        });
+    });
 });

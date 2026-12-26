@@ -37,6 +37,7 @@ import { Switch } from "@/components/ui/switch";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { CanceledAutomationRetrySettings } from "./CanceledAutomationRetrySettings";
 import { isTriggerRuleInChannel } from "@/features/message-triggers/channel";
+import { getServiceRecordReminderRuleSummary } from "@/features/message-triggers/service-record-reminder-rules";
 import { useMessageTriggerRules } from "@/features/message-triggers/hooks/use-message-triggers";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import type {
@@ -195,6 +196,10 @@ function formatTriggerOffset(rule: MessageTriggerRule) {
 }
 
 function getTriggerRuleSummary(rule: MessageTriggerRule) {
+  // The two missed-record reminders store a nominal event and offset; show their real timing in words.
+  const reminderSummary = getServiceRecordReminderRuleSummary(rule);
+  if (reminderSummary) return reminderSummary;
+
   const eventLabel = TRIGGER_EVENT_LABELS[rule.eventType] ?? rule.eventType;
   const recipientLabel = TRIGGER_RECIPIENT_LABELS[rule.recipientType] ?? rule.recipientType;
 
