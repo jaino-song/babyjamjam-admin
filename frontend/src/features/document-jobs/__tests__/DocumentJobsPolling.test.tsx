@@ -6,6 +6,7 @@ import { DocumentJobsStatMini } from "@/components/app/contracts/DocumentJobsSta
 import {
   eformsignDocumentJobsQueryKeys,
   type EformsignDocumentJobList,
+  type EformsignDocumentJobSummary,
   useEformsignDocumentJobs,
 } from "@/hooks/useEformsignDocumentJobs";
 import { useRealtimeInvalidation } from "@/hooks/useRealtimeInvalidation";
@@ -164,7 +165,7 @@ describe("desktop document job polling", () => {
     expect(getJobs.mock.calls.length - beforeDetails).toBe(2);
   });
 
-  it("recovers the hidden summary after an offline gap with no forced fresh list fetch", async () => {
+  it("does not refetch the fresh summary on hidden reconnect before its first poll", async () => {
     await openProviderList();
     act(() => {
       changeVisibility("hidden");
@@ -194,6 +195,146 @@ describe("desktop document job polling", () => {
     expect(getSummary).toHaveBeenCalledTimes(4);
     expect(getJobs).toHaveBeenCalledTimes(3);
     expect(failurePopups().getAllByText("전자문서 작업 실패")).toHaveLength(1);
+  });
+
+  it("restarts a warm paused summary on hidden reconnect and retains a transient failure popup", async () => {
+    const jobs = await openProviderList();
+    const snapshot = () => ({
+      summaryCalls: getSummary.mock.calls.length,
+      listCalls: getJobs.mock.calls.length,
+      unresolvedIds: jobs.current.summary?.unresolvedJobIds,
+      popups: screen.queryAllByRole("alert").length,
+    });
+
+    act(() => {
+      changeVisibility("hidden");
+      goOffline();
+    });
+    await advance(SUMMARY_INTERVAL + 1_000);
+    expect(client.getQueryState(SUMMARY_KEY)).toMatchObject({
+      fetchStatus: "paused",
+      data: makeSummary(),
+      fetchFailureCount: 0,
+    });
+    expect(snapshot()).toEqual({ summaryCalls: 1, listCalls: 1, unresolvedIds: [], popups: 0 });
+
+    getSummary.mockResolvedValue(makeSummary({ unresolvedJobIds: [TRANSIENT_JOB.jobId] }));
+    act(reconnect);
+    await advance(1);
+    const afterReconnect = snapshot();
+
+    getSummary.mockResolvedValue(makeSummary());
+    await advance(SUMMARY_INTERVAL - 2);
+    const beforeNextPoll = snapshot();
+    await advance(2);
+    const afterNextPoll = snapshot();
+    await advance(2 * SUMMARY_INTERVAL);
+
+    expect({ afterReconnect, beforeNextPoll, afterNextPoll, afterTwoMorePolls: snapshot() }).toEqual({
+      afterReconnect: { summaryCalls: 2, listCalls: 1, unresolvedIds: [TRANSIENT_JOB.jobId], popups: 1 },
+      beforeNextPoll: { summaryCalls: 2, listCalls: 3, unresolvedIds: [TRANSIENT_JOB.jobId], popups: 1 },
+      afterNextPoll: { summaryCalls: 3, listCalls: 3, unresolvedIds: [], popups: 1 },
+      afterTwoMorePolls: { summaryCalls: 5, listCalls: 3, unresolvedIds: [], popups: 1 },
+    });
+    expect(document.visibilityState).toBe("hidden");
+  });
+
+  it("keeps a warm summary request already in flight across repeated hidden reconnects", async () => {
+    const { result } = renderHook(useDocumentJobs, { wrapper: jobsWrapper });
+    await advance(1);
+    let resolveSummary: (value: EformsignDocumentJobSummary) => void = () => {};
+    getSummary.mockImplementationOnce(() => new Promise<EformsignDocumentJobSummary>((resolve) => {
+      resolveSummary = resolve;
+    }));
+    act(() => changeVisibility("hidden"));
+    await advance(SUMMARY_INTERVAL);
+    expect(getSummary).toHaveBeenCalledTimes(2);
+    expect(client.getQueryState(SUMMARY_KEY)?.fetchStatus).toBe("fetching");
+
+    act(() => {
+      goOffline();
+      reconnect();
+      reconnect();
+      goOffline();
+      reconnect();
+    });
+    await advance(1);
+    expect(getSummary).toHaveBeenCalledTimes(2);
+
+    await act(async () => resolveSummary(makeSummary({ activeCount: 1 })));
+    await advance(1);
+    expect(result.current.summary?.activeCount).toBe(1);
+    expect(getSummary).toHaveBeenCalledTimes(2);
+    expect(getJobs).toHaveBeenCalledTimes(0);
+  });
+
+  it("leaves a paused summary retry with a prior failure to resume when visible", async () => {
+    renderHook(useDocumentJobs, { wrapper: jobsWrapper });
+    await advance(1);
+    act(() => changeVisibility("hidden"));
+    getSummary.mockRejectedValueOnce(new Error("Test summary network failure"));
+    await advance(SUMMARY_INTERVAL + 1_000);
+    expect(getSummary).toHaveBeenCalledTimes(2);
+    expect(client.getQueryState(SUMMARY_KEY)).toMatchObject({ fetchStatus: "paused", fetchFailureCount: 1 });
+
+    act(() => {
+      goOffline();
+      reconnect();
+    });
+    await advance(1);
+    expect(getSummary).toHaveBeenCalledTimes(2);
+    expect(client.getQueryState(SUMMARY_KEY)).toMatchObject({ fetchStatus: "paused", fetchFailureCount: 1 });
+
+    act(() => changeVisibility("visible"));
+    await advance(1);
+    expect(getSummary).toHaveBeenCalledTimes(3);
+    expect(client.getQueryState(SUMMARY_KEY)).toMatchObject({ fetchStatus: "idle", fetchFailureCount: 0 });
+  });
+
+  it("does not restart the summary for a misaligned branch or after provider unmount", async () => {
+    const refetchQueries = jest.spyOn(client, "refetchQueries");
+    const { unmount } = renderHook(useDocumentJobs, { wrapper: jobsWrapper });
+    await advance(1);
+    act(() => {
+      changeVisibility("hidden");
+      goOffline();
+    });
+    await advance(SUMMARY_INTERVAL);
+    expect(client.getQueryState(SUMMARY_KEY)?.fetchStatus).toBe("paused");
+    expect(getSummary).toHaveBeenCalledTimes(1);
+
+    // The cookie can change before the provider receives a branch-context event.
+    setBranchCookie("next-test-branch");
+    act(reconnect);
+    await advance(1);
+    expect(refetchQueries).not.toHaveBeenCalled();
+    expect(getSummary).toHaveBeenCalledTimes(1);
+    expect(client.getQueryState(SUMMARY_KEY)?.fetchStatus).toBe("paused");
+
+    act(goOffline);
+    unmount();
+    setBranchCookie(BRANCH);
+    act(reconnect);
+    await advance(1);
+    expect(refetchQueries).not.toHaveBeenCalled();
+    expect(getSummary).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the original paused summary resume when reconnecting with focus", async () => {
+    renderHook(useDocumentJobs, { wrapper: jobsWrapper });
+    await advance(1);
+    act(goOffline);
+    await advance(SUMMARY_INTERVAL);
+    const query = client.getQueryCache().find({ queryKey: SUMMARY_KEY });
+    expect(query?.state.fetchStatus).toBe("paused");
+    const pausedRequest = query?.promise;
+    expect(getSummary).toHaveBeenCalledTimes(1);
+
+    act(reconnect);
+    await advance(1);
+    expect(getSummary).toHaveBeenCalledTimes(2);
+    expect(query?.state.fetchStatus).toBe("idle");
+    expect(query?.promise).toBe(pausedRequest);
   });
 
   it("refreshes a fresh list on visible reconnect and keeps its in-flight response across visibility events", async () => {
