@@ -66,6 +66,7 @@ export const SERVICE_RECORD_REMINDER_SKIP_REASONS = {
     DAY_SUBMITTED: "해당 날짜는 더 이상 미제출 상태가 아니어서 알림을 보내지 않았습니다",
     RECORD_COMPLETE: "제공기록지가 모두 작성되어 알림을 보내지 않았습니다",
     NO_MISSED_DATES: "제출되지 않은 날짜가 없어 알림을 보내지 않았습니다",
+    END_DATE_CHANGED: "서비스 종료일이 바뀌어 알림을 보내지 않았습니다",
     TEMPLATE_BLANK: "알림 문구가 비어 있어 알림을 보내지 않았습니다",
     INVALID_JOB: "알림 정보를 확인할 수 없어 알림을 보내지 않았습니다",
 } as const;

@@ -42,7 +42,7 @@ import {
     SmsTriggerPayloadEnricherRegistry,
 } from "./sms-trigger-payload-enricher.registry";
 
-const { INVALID_JOB, NOT_TODAY, CLIENT_UNAVAILABLE, ASSIGNMENT_CHANGED, DAY_SUBMITTED, RECORD_COMPLETE, NO_MISSED_DATES, NO_LINK, TEMPLATE_BLANK } =
+const { INVALID_JOB, NOT_TODAY, CLIENT_UNAVAILABLE, ASSIGNMENT_CHANGED, DAY_SUBMITTED, RECORD_COMPLETE, NO_MISSED_DATES, END_DATE_CHANGED, NO_LINK, TEMPLATE_BLANK } =
     SERVICE_RECORD_REMINDER_SKIP_REASONS;
 
 /** Only values with this prefix are raw link tokens that the SMS URL can be rebuilt from. */
@@ -192,6 +192,8 @@ export class ServiceRecordReminderDeliveryEnricher implements SmsTriggerPayloadE
             if (!isMissedDay(unit.input, date)) skip(DAY_SUBMITTED);
             return { kind, unit, today, missedDates: [] };
         }
+        // B is the end-date reminder: the end date it was made for must still be the client's end date.
+        if (unit.clientEndDate !== date) skip(END_DATE_CHANGED);
         const missedDates = missedDaysBefore(unit.input, today);
         if (missedDates.length === 0) skip(NO_MISSED_DATES);
         return { kind, unit, today, missedDates };

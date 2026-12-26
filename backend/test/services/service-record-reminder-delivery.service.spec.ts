@@ -143,6 +143,21 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
         });
     });
 
+    describe("reminder A and the client's end date", () => {
+        it("an end date that moved to a later day than the missed day does not stop the reminder of a missed day inside the period", async () => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            const row = await createdAndQueued(world);
+            expect(row["ruleId"]).toBe(SERVICE_RECORD_REMINDER_RULE_ID);
+            world.tables["client"]![0]!["endDate"] = utc("2026-12-20");
+
+            await world.dispatch();
+
+            expect(row["status"]).toBe("sent");
+            expect(world.sent).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe("a reminder with no usable link is skipped", () => {
         it.each([
             ["no link row", (tables: Record<string, Row[]>) => { tables["service_record_token"]!.length = 0; }],
@@ -313,6 +328,25 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
             expect(message).toContain("오늘은 김산모 산모님의 서비스 종료일입니다.");
         });
 
+        it.each([
+            ["later", "2026-12-14"],
+            ["earlier", "2026-12-10"],
+        ])("the client's end date moved %s after the job was made: skipped with the end-date reason, the provider is not called", async (_name, movedTo) => {
+            const world = reminderDispatch();
+            world.seedBasicWorld();
+            endsToday(world, allButTwo);
+            const row = await createdAndQueued(world);
+            expect(row["ruleId"]).toBe(SERVICE_RECORD_MISSED_DATES_RULE_ID);
+            world.tables["client"]![0]!["endDate"] = utc(movedTo);
+
+            await world.dispatch();
+
+            expect(world.sent).not.toHaveBeenCalled();
+            expect(row["status"]).toBe("canceled");
+            expect(row["cancelReason"]).toBe(`${SKIPPED}${REASONS.END_DATE_CHANGED}`);
+            expect(row).toMatchObject({ attempts: 0, nextAttemptAt: null });
+        });
+
         it("an empty list is skipped", async () => {
             const world = reminderDispatch();
             world.seedBasicWorld();
@@ -478,10 +512,15 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
     });
 
     describe("resending a reminder that needs setup (the rebuild step)", () => {
-        it("sends the stored reminder as it is: the rebuild step neither rebuilds nor cancels it", async () => {
+        it.each([
+            ["reminder A", SERVICE_RECORD_REMINDER_RULE_ID],
+            ["reminder B", SERVICE_RECORD_MISSED_DATES_RULE_ID],
+        ])("%s: sends the stored reminder as it is: the rebuild step neither rebuilds nor cancels it", async (_name, ruleId) => {
             const world = reminderDispatch();
             world.seedBasicWorld();
+            if (ruleId === SERVICE_RECORD_MISSED_DATES_RULE_ID) world.tables["client"]![0]!["endDate"] = utc("2026-12-11");
             const row = await createdAndQueued(world);
+            expect(row["ruleId"]).toBe(ruleId);
             Object.assign(row, { status: "needs_setup", cancelReason: "필수 정보 누락 (test)" });
             // The fake queue only claims pending rows; the resend claim is the one place it is stood in for.
             const claim = jest.spyOn(world.f.jobs, "claimNeedsSetupWithRuleFence").mockImplementation(async () => {
