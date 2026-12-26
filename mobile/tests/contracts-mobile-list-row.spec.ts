@@ -900,6 +900,76 @@ test.describe("Mobile contracts list rows", () => {
     expect(withRouteClass).toEqual(withoutRouteClass);
   });
 
+  test("drops the route body class before the next screen paints", async ({ page }) => {
+    await page.route("**/api/access-token", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ success: true }),
+      });
+    });
+
+    await routeContractsList(page, STAGE_DOCUMENTS);
+    await routeDocumentClientSummaries(page);
+    await routeNotificationLogs(page);
+
+    // A slow device paints between the screen change and anything that runs after it.
+    const devtools = await page.context().newCDPSession(page);
+    const destinations = [
+      { href: "/all", firstBlock: '[data-slot="all-page"]' },
+      { href: "/messages", firstBlock: '[data-component="mobile_messages-compose_page_screen_content_section-nav"]' },
+    ];
+
+    for (const { href, firstBlock } of destinations) {
+      await page.goto("/contracts");
+      await expect(page.locator('[data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_row"]').first()).toBeVisible({ timeout: 15000 });
+      await page.waitForFunction(() =>
+        document.body.classList.contains("mobile-contracts-route"),
+      );
+
+      await devtools.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+      await page.evaluate((selector) => {
+        const frames: { classWithoutList: boolean; blockTop: number | null }[] = [];
+        (window as unknown as { __frames: typeof frames }).__frames = frames;
+        const sample = () => {
+          const block = document.querySelector<HTMLElement>(selector);
+          let blockTop: number | null = null;
+          // Layout position, so that entrance animations do not count.
+          if (block && block.offsetHeight > 0) {
+            blockTop = 0;
+            for (let element: HTMLElement | null = block; element; element = element.offsetParent as HTMLElement | null) {
+              blockTop += element.offsetTop;
+            }
+          }
+          frames.push({
+            classWithoutList:
+              document.body.classList.contains("mobile-contracts-route")
+              && !document.querySelector('[data-slot="list-content"]'),
+            blockTop,
+          });
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      }, firstBlock);
+
+      await page.locator(`[data-slot="mobile-bottom-nav"] a[href="${href}"]`).click();
+      await expect(page.locator(firstBlock)).toBeVisible({ timeout: 15000 });
+      await page.waitForTimeout(1_000);
+
+      const frames = await page.evaluate(
+        () => (window as unknown as { __frames: { classWithoutList: boolean; blockTop: number | null }[] }).__frames,
+      );
+      await devtools.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+
+      const blockTops = frames.flatMap((frame) => (frame.blockTop === null ? [] : [frame.blockTop]));
+      expect.soft({
+        href,
+        framesWithClassButNoList: frames.filter((frame) => frame.classWithoutList).length,
+        blockTops: [...new Set(blockTops)],
+      }).toEqual({ href, framesWithClassButNoList: 0, blockTops: [blockTops.at(-1)] });
+    }
+  });
+
   test("shows the sign action only when review is needed", async ({ page }) => {
     await page.route("**/api/access-token", async (route) => {
       await route.fulfill({
