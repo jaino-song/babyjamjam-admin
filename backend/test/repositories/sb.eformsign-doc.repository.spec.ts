@@ -7,6 +7,8 @@ jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
     assertNoUnresolvedAuthorityForDocuments: jest.fn().mockResolvedValue(undefined),
 }));
 
+import type { eformsign_doc } from "@prisma/client";
+import { EformsignDocMapper } from "infrastructure/database/mapper/eformsign-doc.mapper";
 import { SbEformsignDocRepository } from "infrastructure/database/repositories/sb.eformsign-doc.repository";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import {
@@ -18,6 +20,7 @@ import {
 } from "domain/constants/eformsign-doc-status.constants";
 import { EformsignDocEntity } from "domain/entities/eformsign-doc.entity";
 import {
+    EformsignDocMappingError,
     EformsignDocOwnershipConflictError,
     EformsignDocStaleUpdateError,
 } from "domain/repositories/eformsign-doc.repository.interface";
@@ -822,31 +825,132 @@ describe("SbEformsignDocRepository", () => {
         expect(result?.documentKind).toBe("service_record_snapshot");
     });
 
-    it("finds a document without adding branchId to the unique where clause", async () => {
-        eformsignDocModel.findUnique.mockResolvedValue({
+    describe("findByDocumentIdUnscoped", () => {
+        const fullRow: eformsign_doc = {
             ...legacyRow,
-            branchId: null,
-            clientId: null,
-            documentKind: null,
-            employeeScheduleId: null,
+            branchId: "branch-1",
+            documentKind: "contract",
+            employeeScheduleId: 7,
             templateId: "template-1",
-            documentName: "외부 문서",
+            documentName: "테스트 문서",
             documentNumber: "DOC-001",
-            templateName: "표준 계약서",
-            customerName: "김고객",
-            creatorName: "생성자",
-            lastEditorName: "편집자",
+            templateName: "테스트 템플릿",
+            customerName: "테스트 고객",
+            customerPhone: null,
+            creatorName: "테스트 생성자",
+            lastEditorName: "테스트 편집자",
             stepRecipientTypes: "05,06",
+            autoRegisteredClient: false,
+            serviceRecordCaseId: null,
+            revisionId: null,
+            snapshotVersion: null,
+            snapshotChunkIndex: null,
+            detailPayload: { content: "synthetic detail" },
+            detailSourceUpdatedDate: null,
+            detailSyncedAt: null,
+            syncStatus: "pending",
+            syncError: null,
+            syncErrorAt: null,
+            permanentPurgeRequestedAt: null,
+            voidedAt: new Date("2026-07-02T00:00:00.000Z"),
+            voidedBy: "actor-1",
+            autoFinalizeAttempts: 0,
+            autoFinalizeLastAttemptAt: null,
+            autoFinalizeLastError: null,
+        };
+        const projectRow = (row: eformsign_doc) => async ({ select }: { select?: Record<string, boolean> }) =>
+            select
+                ? Object.fromEntries(Object.entries(row).filter(([field]) => select[field] === true))
+                : row;
+
+        it.each([
+            { label: "assigned", branchId: fullRow.branchId, clientId: fullRow.clientId },
+            { label: "unassigned", branchId: null, clientId: null },
+        ])("maps an $label row from only the domain and ownership fields", async ({ branchId, clientId }) => {
+            const row = { ...fullRow, branchId, clientId };
+            eformsignDocModel.findUnique.mockImplementation(projectRow(row));
+
+            const result = await repository.findByDocumentIdUnscoped(row.documentId);
+
+            expect(eformsignDocModel.findUnique).toHaveBeenCalledTimes(1);
+            const { where, select } = eformsignDocModel.findUnique.mock.calls[0][0];
+            expect(where).toEqual({ documentId: row.documentId });
+            // List mapper inputs independently of the repository's select constant.
+            expect(select).toEqual({
+                id: true,
+                documentId: true,
+                documentName: true,
+                documentNumber: true,
+                templateName: true,
+                customerName: true,
+                creatorName: true,
+                lastEditorName: true,
+                stepRecipientTypes: true,
+                createdDate: true,
+                updatedDate: true,
+                statusType: true,
+                statusDetail: true,
+                stepType: true,
+                stepIndex: true,
+                stepName: true,
+                stepRecipientType: true,
+                stepRecipientName: true,
+                stepRecipientSms: true,
+                expiredDate: true,
+                expired: true,
+                clientId: true,
+                documentKind: true,
+                employeeScheduleId: true,
+                templateId: true,
+                voidedAt: true,
+                voidedBy: true,
+                branchId: true,
+            });
+            expect(result).toStrictEqual({ document: EformsignDocMapper.toDomain(row), branchId });
         });
 
-        const result = await repository.findByDocumentIdUnscoped("doc-1");
+        it("returns null when the document does not exist", async () => {
+            eformsignDocModel.findUnique.mockResolvedValue(null);
 
-        expect(eformsignDocModel.findUnique).toHaveBeenCalledWith({
-            where: { documentId: "doc-1" },
+            await expect(repository.findByDocumentIdUnscoped(fullRow.documentId)).resolves.toBeNull();
+
+            expect(eformsignDocModel.findUnique).toHaveBeenCalledTimes(1);
         });
-        expect(eformsignDocModel.findUnique.mock.calls[0][0].where).not.toHaveProperty("branchId");
-        expect(result?.branchId).toBeNull();
-        expect(result?.document.documentName).toBe("외부 문서");
+
+        it.each([
+            {
+                label: "named missing void column",
+                error: Object.assign(new Error("column voided_at does not exist"), {
+                    code: "P2022",
+                    meta: { column: "eformsign_doc.voided_at" },
+                }),
+                templateId: fullRow.templateId,
+            },
+            { label: "missing column without metadata", error: pendingColumnWithoutFieldError, templateId: null },
+        ])("preserves ownership on a compatibility retry for a $label", async ({ error, templateId }) => {
+            eformsignDocModel.findUnique.mockRejectedValueOnce(error).mockImplementation(projectRow(fullRow));
+
+            const result = await repository.findByDocumentIdUnscoped(fullRow.documentId);
+
+            expect(eformsignDocModel.findUnique).toHaveBeenCalledTimes(2);
+            const { where, select } = eformsignDocModel.findUnique.mock.calls[1][0];
+            expect(where).toEqual({ documentId: fullRow.documentId });
+            expect(select.branchId).toBe(true);
+            expect(select).not.toHaveProperty("detailPayload");
+            expect(result?.branchId).toBe(fullRow.branchId);
+            expect(result?.document.templateId).toBe(templateId);
+            expect(result?.document.voidedAt).toBeNull();
+            expect(result?.document.voidedBy).toBeNull();
+        });
+
+        it("wraps a mapping failure without retrying the read", async () => {
+            eformsignDocModel.findUnique.mockImplementation(projectRow({ ...fullRow, statusType: "" }));
+
+            await expect(repository.findByDocumentIdUnscoped(fullRow.documentId))
+                .rejects.toBeInstanceOf(EformsignDocMappingError);
+
+            expect(eformsignDocModel.findUnique).toHaveBeenCalledTimes(1);
+        });
     });
 
     describe("findCompletionHealMetadata", () => {
