@@ -105,7 +105,8 @@ export function VoucherPriceUploadForm({ initialYear }: { initialYear?: number }
           !(isWarningOfRow(warning, editedIndex) && /가격 계산 불일치|0 이하입니다|음수입니다/.test(warning)),
       );
       if (fullPrice !== grant + actualPrice) {
-        kept.push(`행 ${editedIndex + 1} (${item.type}, ${item.duration}일): 가격 계산 불일치`);
+        const duration = Number.isFinite(item.duration) ? `, ${item.duration}일` : "";
+        kept.push(`행 ${editedIndex + 1} (${item.type}${duration}): 가격 계산 불일치`);
       }
       return kept;
     });

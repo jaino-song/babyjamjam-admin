@@ -308,6 +308,44 @@ describe("VoucherPriceUploadForm rows that cannot be sent", () => {
     expect(listedWarnings()).toEqual([...rowOneKept, ...rowTen]);
   });
 
+  it.each([null, undefined, Number.NaN])(
+    "leaves the duration out of the mismatch line it builds when the row's duration is %s",
+    async (duration) => {
+      const durationLine = "행 1 (A가1형): 서비스 기간이 유효하지 않습니다";
+      await openPreview({
+        parsedData: [row({ duration: duration as unknown as number, actualPrice: "300000" })],
+        warnings: [
+          "행 1 (A가1형): 가격 계산 불일치 - 서비스가격(1,500,000) ≠ 정부지원금(1,000,000) + 본인부담금(300,000) = 1,300,000",
+          durationLine,
+        ],
+      });
+
+      await openEditor(1);
+      await waitFor(() => expect(input("actualPrice")).toHaveValue("300000"));
+      type("actualPrice", "400000");
+      await save();
+
+      expect(listedWarnings()).toEqual([durationLine, "행 1 (A가1형): 가격 계산 불일치"]);
+      expectBlocked(1);
+    },
+  );
+
+  it("keeps the duration in the mismatch line it builds when the row's duration is readable", async () => {
+    await openPreview({
+      parsedData: [row({ actualPrice: "300000" })],
+      warnings: [
+        "행 1 (A가1형, 10일): 가격 계산 불일치 - 서비스가격(1,500,000) ≠ 정부지원금(1,000,000) + 본인부담금(300,000) = 1,300,000",
+      ],
+    });
+
+    await openEditor(1);
+    await waitFor(() => expect(input("actualPrice")).toHaveValue("300000"));
+    type("actualPrice", "400000");
+    await save();
+
+    expect(listedWarnings()).toEqual(["행 1 (A가1형, 10일): 가격 계산 불일치"]);
+  });
+
   it("still allows an update when a row only has a sum mismatch", async () => {
     await openPreview({
       parsedData: [row({ actualPrice: "400000" })],
