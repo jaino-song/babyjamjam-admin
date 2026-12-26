@@ -12612,98 +12612,134 @@ describe("service-record date reconciliation", () => {
     });
 
     describe("end notice held until the service record is complete", () => {
-        const endNoticeFixture = () => {
-            const f = fixture();
+        const dueAt = new Date("2026-12-10T01:30:00.000Z"); // 10:30 KST on the end date
+        const completedAt = new Date("2026-12-14T03:01:02.000Z");
+        const completionScope = { ...scope, recordCompletion: true } as const;
+
+        /**
+         * The reconciliation dispatch fixture (fake job store, the real repository claim, the real delivery gate) plus the whole
+         * ordinary dispatch path of an automatic receipt job. Stubbed: the provider send, the delivery snapshot, the receipt settings
+         * and the housekeeping that precedes a dispatch tick. Real: `dispatchDueJobs`, `reconcileServiceRecordDateRules`,
+         * `dispatchPendingJobNow`, `attemptDispatchClaimedJob` with its claim closure, and the repository's `fenceOrdinaryReceiptPending`.
+         */
+        function chainFixture() {
+            const f = dispatchFixture();
             Object.assign(f.endRule, { templateKey: MessageTriggerTemplateKey.SERVICE_END_NOTICE });
             f.client.startDate = new Date("2026-12-01Z"); f.client.endDate = new Date("2026-12-10Z");
             f.schedule.startDate = new Date(f.client.startDate); f.schedule.endDate = new Date(f.client.endDate);
-            const dispatch = jest.spyOn(f.service, "dispatchPendingJobNow").mockImplementation(async (id) => {
-                const job = f.rows.find((row) => row.id === id)!; job.status = "sent"; return job;
-            });
-            // The real repository fence over a transaction that answers the predecessor query from the rows themselves.
-            const fence = async (job: MessageTriggerJobEntity) => {
-                const tx = {
-                    message_trigger_job: {
-                        findFirst: jest.fn(async () => ({ updatedAt: new Date(), scheduledFor: job.scheduledFor })),
-                        updateMany: jest.fn(async () => ({ count: 1 })),
-                    },
-                    $queryRaw: jest.fn(async (sql: Prisma.Sql) => {
-                        const reasons = new Set(sql.values.filter((value): value is string => typeof value === "string"));
-                        const protectedRow = f.rows.find((row) => {
-                            const stored = row as unknown as Record<string, unknown>;
-                            return row.id !== job.id && row.status === "canceled" && row.ruleId === job.ruleId && row.clientId === job.clientId
-                                && row.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE && !row.dedupeKey.includes(":manual:")
-                                && (row.canceledByUser || row.cancelReason === MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON
-                                    || (stored["firstBlockedAt"] ?? null) !== null
-                                    || ((stored["recoveryReason"] ?? null) === null && (row.cancelReason === null || !reasons.has(row.cancelReason))));
-                        });
-                        return protectedRow ? [{ id: protectedRow.id }] : [];
-                    }),
-                };
-                const repository = new SbMessageTriggerJobRepository(tx as never);
-                jest.spyOn(repository, "findByIdInBranch").mockImplementation(async (_branch, id) => f.rows.find((row) => row.id === id) ?? null);
-                const allowed = await repository.fenceOrdinaryReceiptPending(tx as never, job, new Date());
-                return { allowed, writes: tx.message_trigger_job.updateMany.mock.calls };
+            const record = { open: false, latched: false };
+            const setRecord = (state: "none" | "open" | "latched") => {
+                Object.assign(record, { open: state === "open", latched: state === "latched" });
+                Object.assign(f.client, { serviceRecordIncomplete: state === "open",
+                    ...(state === "latched" ? { serviceRecordCompletedForDispatchAt: completedAt } : {}) });
             };
-            return { ...f, dispatch, fence };
-        };
-        const endNoticeRows = (f: ReturnType<typeof endNoticeFixture>) => f.rows.filter((row) => row.ruleId === f.endRule.id);
+            // The record the send-time check and the client source both read.
+            Object.assign(f.db, {
+                service_record_case: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => record.open
+                    ? [{ clientId: 7, completedAt: null, status: "IN_PROGRESS" }]
+                    : record.latched ? [{ clientId: 7, completedAt, status: "READY_TO_FINALIZE" }] : []) },
+                admin_audit_event: { findMany: jest.fn(async () => record.latched ? [{ targetId: "7" }] : []),
+                    findFirst: jest.fn(async () => record.latched ? { createdAt: completedAt, afterPayload: {} } : null) },
+            });
+            Object.assign(f.sources, { getMessagePolicyEnabled: jest.fn(async (_branch: string, policy: string) => policy === "trigger-dispatch") });
+            Object.assign(f.service, {
+                receiptRetrySettings: { readMemberEpoch: async () => null },
+                smsDelivery: { setReceiptProviderFence: jest.fn(), receiptRefusal: () => undefined },
+                messageSenderApprovalService: { isApproved: async () => true, getApprovedBranchIds: async () => new Set([branchId]) },
+            });
+            for (const housekeeping of ["reclaimStaleProcessingJobs", "recoverApprovedBranches", "processStaleRuleRebuilds", "sweepReceiptRecovery",
+                "refreshReceiptChildren", "wakeReceiptRecovery"]) {
+                jest.spyOn(f.service as unknown as Record<string, () => Promise<void>>, housekeeping).mockResolvedValue(undefined);
+            }
+            // The due-job query of the repository, answered from the fake store.
+            Object.assign(f.jobs, {
+                cancelOrphanedPending: jest.fn(async () => 0),
+                findDueDispatchBranchIds: jest.fn(async () => [branchId]),
+                // Copies, as the repository returns: the stored row changes only through the writes the service makes.
+                consumeDispatchSlotsAndFindDueJobs: jest.fn(async (_eligibility: unknown, at: Date) =>
+                    f.rows.filter((row) => row.status === "pending" && row.scheduledFor <= at)
+                        .map((row) => Object.assign(Object.create(MessageTriggerJobEntity.prototype) as MessageTriggerJobEntity, structuredClone(row)))),
+            });
+            // The real repository fence. Its predecessor query is answered from the rows of the fake store: a row is protected exactly
+            // when the SQL's own conditions say so, with the "ordinary rematerialisation" reason list read from the query's parameters.
+            // The SQL text itself is proven against PostgreSQL by test/integrity/sms/end-notice-record-hold.real-db.spec.ts.
+            const repository = new SbMessageTriggerJobRepository(f.db as never);
+            jest.spyOn(repository, "findByIdInBranch").mockImplementation(async (_branch, id) => f.rows.find((row) => row.id === id) ?? null);
+            const fence = jest.fn((tx: Prisma.TransactionClient, job: MessageTriggerJobEntity, at: Date) => repository.fenceOrdinaryReceiptPending(tx, job, at));
+            Object.assign(f.jobs, { fenceOrdinaryReceiptPending: fence });
+            const predecessorQueries: Prisma.Sql[] = [];
+            const answered = f.db.$queryRaw;
+            Object.assign(f.db, { $queryRaw: jest.fn(async (sql: Prisma.Sql) => {
+                if (sql.sql.includes("sms_sender_approval_status")) return [{ approved: true }];
+                if (!sql.sql.includes("predecessor.id")) return answered(sql);
+                predecessorQueries.push(sql);
+                const reasons = new Set(sql.values.filter((value): value is string => typeof value === "string"));
+                const protectedRow = f.rows.find((row) => {
+                    const stored = row as unknown as Record<string, unknown>;
+                    return row.status === "canceled" && row.branchId === branchId && sql.values.includes(row.ruleId)
+                        && row.clientId === 7 && row.recipientType === MessageTriggerRecipientType.CLIENT
+                        && row.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
+                        && (row as unknown as { originalJobId?: string | null }).originalJobId == null && !row.dedupeKey.includes(":manual:")
+                        && (row.canceledByUser || row.cancelReason === MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON
+                            || (stored["firstBlockedAt"] ?? null) !== null
+                            || ((stored["recoveryReason"] ?? null) === null && (row.cancelReason === null || !reasons.has(row.cancelReason))));
+                });
+                return protectedRow ? [{ id: protectedRow.id }] : [];
+            }) });
+            const sentJobs = () => f.rows.filter((row) => row.ruleId === f.endRule.id);
+            return { ...f, setRecord, fence, predecessorQueries, sentJobs };
+        }
 
-        it("sends nothing while the record is open, cancels the waiting job, and sends exactly one at completion that the receipt fence accepts", async () => {
-            const f = endNoticeFixture();
-            const original = f.seed(f.endRule);
-            expect(original.status).toBe("pending");
+        it("holds the end notice while the record is open, cancels the due job at send time, and sends exactly one at completion", async () => {
+            const f = chainFixture();
+            const old = f.seed(f.endRule);
+            expect(old).toMatchObject({ status: "pending", scheduledFor: dueAt });
 
-            // The record is open and the end date is edited: the waiting job is cancelled by the date reconciler, nothing replaces it.
-            f.client.serviceRecordIncomplete = true;
-            f.client.endDate = new Date("2026-12-12Z"); f.schedule.endDate = new Date(f.client.endDate);
-            jest.setSystemTime(new Date("2026-12-11T00:00:00Z"));
+            // The record is open when the end date arrives: the tick cancels the job; nothing is sent, built or fenced.
+            f.setRecord("open");
+            jest.setSystemTime(dueAt);
+            await f.service.dispatchDueJobs();
+            expect(old).toMatchObject({ status: "canceled", cancelReason: CLIENT_DATE_AUTOMATION_CHANGED_REASON });
+            expect(f.provider).not.toHaveBeenCalled();
+            expect(f.fence).not.toHaveBeenCalled();
             await f.service.reconcileServiceRecordDateRules(branchId, 7, scope);
-            expect(original).toMatchObject({ status: "canceled", cancelReason: CLIENT_DATE_AUTOMATION_CHANGED_REASON });
-            expect(endNoticeRows(f)).toEqual([original]);
-            expect(f.jobs.upsertPendingForRuleGeneration).not.toHaveBeenCalled();
+            expect(f.sentJobs()).toEqual([old]);
 
-            // The end date arrives: still nothing is built or sent.
-            jest.setSystemTime(new Date("2026-12-12T09:00:00Z"));
-            await f.service.reconcileServiceRecordDateRules(branchId, 7, scope);
-            expect(endNoticeRows(f)).toEqual([original]);
-            expect(f.dispatch).not.toHaveBeenCalled();
-
-            // Completion latches the client and runs the completion reconcile: exactly one new job, at latch time.
-            const completedAt = new Date("2026-12-14T03:01:02Z");
+            // Completion latches the client and runs the completion reconcile, which dispatches what it built.
             jest.setSystemTime(completedAt);
-            f.client.serviceRecordIncomplete = false;
-            Object.assign(f.client, { serviceRecordCompletedForDispatchAt: completedAt });
-            const completionScope = { ...scope, recordCompletion: true } as const;
-            await f.service.reconcileServiceRecordDateRules(branchId, 7, completionScope);
+            f.setRecord("latched");
             await f.service.reconcileServiceRecordDateRules(branchId, 7, completionScope);
 
-            const created = endNoticeRows(f).filter((row) => row !== original);
+            const created = f.sentJobs().filter((row) => row !== old);
             expect(created).toHaveLength(1);
             expect(created[0]).toMatchObject({ status: "sent", scheduledFor: completedAt });
-            expect(f.dispatch).toHaveBeenCalledTimes(1);
-            expect(f.dispatch).toHaveBeenCalledWith(created[0]!.id, { expectedBranchId: branchId });
+            expect(f.fence).toHaveBeenCalledTimes(1);
+            expect(f.fence).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: created[0]!.id }), expect.any(Date));
+            await expect(f.fence.mock.results[0]!.value).resolves.toBe(true);
+            expect(f.predecessorQueries).toHaveLength(1);
+            expect(f.provider).toHaveBeenCalledTimes(1);
+            expect(old).toMatchObject({ status: "canceled", cancelReason: CLIENT_DATE_AUTOMATION_CHANGED_REASON });
 
-            // The cancelled predecessor is an ordinary rematerialisation, not a protected one: the receipt fence accepts the new job.
-            created[0]!.status = "pending";
-            const accepted = await f.fence(created[0]!);
-            expect(accepted).toEqual({ allowed: true, writes: [] });
+            // A later tick finds nothing left to send.
+            await f.service.dispatchDueJobs();
+            expect(f.provider).toHaveBeenCalledTimes(1);
+            expect(f.sentJobs()).toHaveLength(2);
         });
 
-        it("would have been refused by the receipt fence had the held job been cancelled with a protected reason", async () => {
-            const f = endNoticeFixture();
-            const original = f.seed(f.endRule, { status: "canceled", cancelReason: "Some other reason" });
-            const completedAt = new Date("2026-12-14T03:01:02Z");
+        it("refuses the completion job when the old row was cancelled with a protected reason", async () => {
+            const f = chainFixture();
+            const old = f.seed(f.endRule, { status: "canceled", cancelReason: "Some other reason" });
             jest.setSystemTime(completedAt);
-            Object.assign(f.client, { serviceRecordCompletedForDispatchAt: completedAt });
-            await f.service.reconcileServiceRecordDateRules(branchId, 7, { ...scope, recordCompletion: true });
-            const created = endNoticeRows(f).find((row) => row !== original)!;
-            created.status = "pending";
+            f.setRecord("latched");
 
-            const refused = await f.fence(created);
+            await f.service.reconcileServiceRecordDateRules(branchId, 7, completionScope);
 
-            expect(refused.allowed).toBe(false);
-            expect(refused.writes).toHaveLength(1);
+            const created = f.sentJobs().filter((row) => row !== old);
+            expect(created).toHaveLength(1);
+            expect(created[0]).toMatchObject({ status: "canceled", cancelReason: RECEIPT_RECOVERY_REFUSED });
+            expect(f.fence).toHaveBeenCalledTimes(1);
+            await expect(f.fence.mock.results[0]!.value).resolves.toBe(false);
+            expect(f.provider).not.toHaveBeenCalled();
         });
     });
 
