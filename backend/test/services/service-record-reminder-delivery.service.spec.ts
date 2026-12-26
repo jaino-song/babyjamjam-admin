@@ -512,10 +512,15 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
     });
 
     describe("resending a reminder that needs setup (the rebuild step)", () => {
-        it("sends the stored reminder as it is: the rebuild step neither rebuilds nor cancels it", async () => {
+        it.each([
+            ["reminder A", SERVICE_RECORD_REMINDER_RULE_ID],
+            ["reminder B", SERVICE_RECORD_MISSED_DATES_RULE_ID],
+        ])("%s: sends the stored reminder as it is: the rebuild step neither rebuilds nor cancels it", async (_name, ruleId) => {
             const world = reminderDispatch();
             world.seedBasicWorld();
+            if (ruleId === SERVICE_RECORD_MISSED_DATES_RULE_ID) world.tables["client"]![0]!["endDate"] = utc("2026-12-11");
             const row = await createdAndQueued(world);
+            expect(row["ruleId"]).toBe(ruleId);
             Object.assign(row, { status: "needs_setup", cancelReason: "필수 정보 누락 (test)" });
             // The fake queue only claims pending rows; the resend claim is the one place it is stood in for.
             const claim = jest.spyOn(world.f.jobs, "claimNeedsSetupWithRuleFence").mockImplementation(async () => {
