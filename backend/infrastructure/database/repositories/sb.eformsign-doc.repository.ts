@@ -186,6 +186,7 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
         try {
             const doc = await this.prismaService.eformsign_doc.findUnique({
                 where: { documentId },
+                select: { ...EFORMSIGN_DOC_DOMAIN_READ_SELECT, branchId: true },
             });
             return doc ? toUnscopedResult(documentId, doc) : null;
         } catch (error) {
