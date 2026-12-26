@@ -371,6 +371,37 @@ describe("reexposeHuman", () => {
     });
 });
 
+it("appends only the exhausted worker CAS and rolls the failure back if the append rejects", async () => {
+    const retry = runtimeFixture();
+    await expect(retry.repository.recoverBeforeCreation(worker, new Date(), "offline")).resolves.toBe("retry");
+    expect(retry.sql.some(query => query.text.includes("document_job_failure_events"))).toBe(false);
+    expect(retry.state.failureEvents).toEqual([]);
+
+    const stale = runtimeFixture();
+    stale.state.jobs[0].attempts = 4;
+    stale.flags.jobZero = true;
+    await expect(stale.repository.recoverBeforeCreation(worker, null, "offline")).rejects.toMatchObject({ code: "RECOVERY_STALE" });
+    expect(stale.sql.some(query => query.text.includes("document_job_failure_events"))).toBe(false);
+
+    const exhausted = runtimeFixture();
+    exhausted.state.jobs[0].attempts = 4;
+    await expect(exhausted.repository.recoverBeforeCreation(worker, null, "offline")).resolves.toBe("failed");
+    expect(exhausted.state.failureEvents).toEqual([{ branchId: B, jobId: J, ordinal: 1, status: "failed" }]);
+    expect(exhausted.events.slice(-3)).toEqual(["jobs.updateMany", "failure.lock", "failure.event"]);
+
+    const rejected = runtimeFixture();
+    rejected.state.jobs[0].attempts = 4;
+    const error = new Error("failure history write rejected");
+    const write = rejected.tx.$executeRaw.getMockImplementation()!;
+    rejected.tx.$executeRaw.mockImplementation(async (query: { text: string }) => {
+        if (query.text.includes("INSERT INTO \"eformsign_document_job_failure_events\"")) throw error;
+        return write(query);
+    });
+    const before = structuredClone(rejected.state);
+    await expect(rejected.repository.recoverBeforeCreation(worker, null, "offline")).rejects.toBe(error);
+    expect(rejected.state).toEqual(before);
+});
+
 describe("contract recovery preserves the last attempt's display detail", () => {
     const assertWrites = (f: ReturnType<typeof runtimeFixture>) => {
         expect(f.tx.eformsign_document_job.updateMany).toHaveBeenCalled();

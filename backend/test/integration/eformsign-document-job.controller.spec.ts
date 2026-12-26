@@ -616,6 +616,19 @@ describe("EformsignDocumentJobController (Integration)", () => {
         expect(Date.now() - terminalSince.getTime()).toBeGreaterThanOrEqual(24 * 60 * 60 * 1000 - 1000);
         expect(Date.now() - terminalSince.getTime()).toBeLessThan(24 * 60 * 60 * 1000 + 1000);
     });
+    it("serializes branch history ordinals as strings and exposes only the summary projection", async () => {
+        const failureHistory = { head: "9007199254740993", liveJobOrdinals: { "job-a": "9007199254740992" } };
+        documentJobService.getSummary.mockResolvedValue({
+            activeCount: 0, requiresAttentionCount: 0, failedCount: 1, unresolvedCount: 1,
+            unresolvedJobIds: ["job-a"], failureHistory,
+        } as Awaited<ReturnType<EformsignDocumentJobService["getSummary"]>>);
+        const response = await request(app.getHttpServer()).get("/eformsign-docs/jobs/summary");
+
+        expect(response.status).toBe(200);
+        expect(response.body.failureHistory).toEqual(failureHistory);
+        expect(documentJobService.getSummary).toHaveBeenCalledWith("branch-a");
+    });
+
     describe("creation reissue (supersedeDocumentId)", () => {
         const post = (extra: Record<string, unknown> = {}) =>
             request(app.getHttpServer())

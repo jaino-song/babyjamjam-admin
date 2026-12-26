@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync, lstatSync, writeFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { Prisma, PrismaClient } from "@prisma/client";
 import type { PrismaService } from "infrastructure/database/prisma.service";
+import { SbEformsignContractRecoveryRepository } from "./sb.eformsign-contract-recovery.repository";
 import { SbEformsignDocumentJobRepository } from "./sb.eformsign-document-job.repository";
 
 const cutoff = new Date("2026-09-01T00:00:00.000Z");
@@ -468,5 +470,142 @@ describe("terminal retention query contract (no database)", () => {
             } finally { rmSync(path, { force: true }); }
         });
     });
+
+    it("records only eligible leased transitions, orders concurrent commits, and retains immutable history", async () => {
+        assertClusterOwnership();
+        const branchA = randomUUID();
+        const branchB = randomUUID();
+        await prisma.$executeRaw`INSERT INTO branch(id,name,slug) VALUES
+            (${branchA}::uuid,'Failure history A',${branchA}),(${branchB}::uuid,'Failure history B',${branchB})`;
+        const repo = new SbEformsignDocumentJobRepository(prisma as unknown as PrismaService);
+        const recovery = new SbEformsignContractRecoveryRepository(prisma as unknown as PrismaService, {} as never);
+        async function leasedJob(branchId: string, {
+            source = "staff", prefix = "history-", step = "preparing", payload = null,
+        }: { source?: string; prefix?: string; step?: string; payload?: string | null } = {}) {
+            const id = randomUUID();
+            const lease = randomUUID();
+            await prisma.$executeRaw`INSERT INTO eformsign_document_job
+                (id,branch_id,job_type,source,request_key,status,progress_step,lease_token,payload)
+                VALUES (${id}::uuid,${branchId}::uuid,'create_document',${source},${prefix + id},
+                    'processing',${step},${lease}::uuid,${payload}::jsonb)`;
+            return { id, lease };
+        }
+        const events = (branchId: string) => prisma.$queryRaw<Array<{ ordinal: string; job_id: string; status: string }>>`
+            SELECT ordinal::text, job_id, status FROM eformsign_document_job_failure_events
+            WHERE branch_id = ${branchId}::uuid ORDER BY ordinal`;
+
+        const rolledBack = await leasedJob(branchA);
+        const rollback = new Error("roll back the terminal transition");
+        await expect(prisma.$transaction(async (tx) => {
+            const inTx = new SbEformsignDocumentJobRepository({
+                $transaction: (run: (client: Prisma.TransactionClient) => unknown) => run(tx),
+            } as unknown as PrismaService);
+            await inTx.markFailed(rolledBack.id, rolledBack.lease, "PRE_SEND_RETRY_EXHAUSTED");
+            expect(await tx.$queryRaw`SELECT ordinal::text FROM eformsign_document_job_failure_events
+                WHERE branch_id = ${branchA}::uuid`).toEqual([{ ordinal: "1" }]);
+            throw rollback;
+        })).rejects.toBe(rollback);
+        expect(await events(branchA)).toEqual([]);
+        expect(await prisma.eformsign_document_job.findUnique({ where: { id: rolledBack.id } })).toMatchObject({
+            status: "processing", leaseToken: rolledBack.lease,
+        });
+
+        for (const options of [
+            { source: "auto_finalize" },
+            { prefix: "service-record-", payload: '{"kind":"service_record_revision"}' },
+            { step: "cancelled" },
+            { step: "superseded" },
+        ]) {
+            const job = await leasedJob(branchA, options);
+            await repo.markRequiresAttention(job.id, job.lease, "AMBIGUOUS_PROVIDER_STATE");
+        }
+        expect(await repo.markFailed(rolledBack.id, randomUUID(), "PRE_SEND_RETRY_EXHAUSTED")).toBeNull();
+        expect(await events(branchA)).toEqual([]);
+
+        const second = await leasedJob(branchA);
+        const separate = await leasedJob(branchB);
+        let announceFirstAppend!: () => void;
+        const firstAppend = new Promise<void>((resolve) => { announceFirstAppend = resolve; });
+        let releaseFirst!: () => void;
+        const holdFirst = new Promise<void>((resolve) => { releaseFirst = resolve; });
+        const first = prisma.$transaction(async (tx) => {
+            const inTx = new SbEformsignDocumentJobRepository({
+                $transaction: (run: (client: Prisma.TransactionClient) => unknown) => run(tx),
+            } as unknown as PrismaService);
+            try {
+                await inTx.markFailed(rolledBack.id, rolledBack.lease, "PRE_SEND_RETRY_EXHAUSTED");
+            } finally {
+                announceFirstAppend();
+            }
+            await holdFirst;
+        }, { timeout: 15000 });
+        const next = firstAppend.then(() => repo.markRequiresAttention(second.id, second.lease, "AMBIGUOUS_PROVIDER_STATE"));
+        try {
+            await firstAppend;
+            await repo.markFailed(separate.id, separate.lease, "PRE_SEND_RETRY_EXHAUSTED");
+            expect(await events(branchA)).toEqual([]);
+            expect(await events(branchB)).toEqual([{ ordinal: "1", job_id: separate.id, status: "failed" }]);
+        } finally {
+            releaseFirst();
+            await Promise.all([first, next]);
+        }
+
+        const recovered = await leasedJob(branchA);
+        const generation = randomUUID();
+        const fingerprint = "a".repeat(64);
+        const [client] = await prisma.$queryRaw<Array<{ id: number }>>`INSERT INTO client(name,voucher_client,branch_id)
+            VALUES ('Failure history fixture',false,${branchA}::uuid) RETURNING id`;
+        await prisma.$executeRaw`UPDATE eformsign_document_job SET client_id=${client!.id},
+            contract_generation=${generation}::uuid,payload_fingerprint=${fingerprint},attempts=1
+            WHERE id=${recovered.id}::uuid`;
+        await prisma.$executeRaw`INSERT INTO eformsign_contract_authority
+            (branch_id,client_id,generation,creation_job_id,fingerprint,phase)
+            VALUES (${branchA}::uuid,${client!.id},${generation}::uuid,${recovered.id}::uuid,${fingerprint},'reserved')`;
+        const worker = { jobId: recovered.id, leaseToken: recovered.lease, contractGeneration: generation };
+        await expect(recovery.recoverBeforeCreation(worker, new Date(), "FIXTURE")).resolves.toBe("retry");
+        expect(await events(branchA)).toHaveLength(2);
+        worker.leaseToken = randomUUID();
+        await prisma.$executeRaw`UPDATE eformsign_document_job SET status='processing',
+            attempts=4,lease_token=${worker.leaseToken}::uuid WHERE id=${recovered.id}::uuid`;
+        await expect(recovery.recoverBeforeCreation(worker, null, "FIXTURE")).resolves.toBe("failed");
+
+        const repeatLease = randomUUID();
+        await prisma.$executeRaw`UPDATE eformsign_document_job SET status='processing',lease_token=${repeatLease}::uuid
+            WHERE id=${rolledBack.id}::uuid`;
+        await repo.markFailed(rolledBack.id, repeatLease, "PRE_SEND_RETRY_EXHAUSTED");
+        await prisma.eformsign_document_job.delete({ where: { id: second.id } });
+        expect(await events(branchA)).toEqual([
+            { ordinal: "1", job_id: rolledBack.id, status: "failed" },
+            { ordinal: "2", job_id: second.id, status: "requires_attention" },
+            { ordinal: "3", job_id: recovered.id, status: "failed" },
+            { ordinal: "4", job_id: rolledBack.id, status: "failed" },
+        ]);
+        expect((await repo.getSummary(branchA)).failureHistory).toEqual({
+            head: "4", liveJobOrdinals: { [recovered.id]: "3", [rolledBack.id]: "4" },
+        });
+
+        await prisma.$executeRaw`INSERT INTO eformsign_document_job
+            (branch_id,job_type,source,request_key,status,completed_at)
+            SELECT ${branchA}::uuid,'create_document','staff',${branchA} || '-' || i,'failed',now()+interval '1 minute'
+            FROM generate_series(1,51) AS i`;
+        const capped = await repo.getSummary(branchA);
+        expect(capped.unresolvedJobIds).toHaveLength(50);
+        expect(capped.failureHistory).toEqual({ head: "4", liveJobOrdinals: {} });
+        await prisma.eformsign_document_job.delete({ where: { id: separate.id } });
+        const empty = await repo.getSummary(branchB);
+        expect(empty.unresolvedJobIds).toEqual([]);
+        expect(empty.failureHistory).toEqual({ head: "1", liveJobOrdinals: {} });
+
+        await expect(prisma.$executeRaw`UPDATE eformsign_document_job_failure_events SET ordinal=ordinal
+            WHERE branch_id=${branchA}::uuid`).rejects.toThrow("append-only");
+        await expect(prisma.$executeRaw`DELETE FROM eformsign_document_job_failure_events
+            WHERE branch_id=${branchA}::uuid`).rejects.toThrow("append-only");
+        await expect(prisma.$executeRaw`TRUNCATE eformsign_document_job_failure_events`).rejects.toThrow("append-only");
+        await expect(prisma.$executeRaw`INSERT INTO eformsign_document_job_failure_events
+            (branch_id,job_id,ordinal,status) VALUES (${branchB}::uuid,${separate.id}::uuid,0,'failed')`).rejects.toThrow("check constraint");
+        await expect(prisma.$executeRaw`INSERT INTO eformsign_document_job_failure_events
+            (branch_id,job_id,ordinal,status) VALUES (${branchB}::uuid,${separate.id}::uuid,2,'queued')`).rejects.toThrow("check constraint");
+        expect(await events(branchA)).toHaveLength(4);
+    }, 40000);
 
 });
