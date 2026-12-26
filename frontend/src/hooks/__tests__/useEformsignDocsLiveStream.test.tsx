@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver, useQueries, useQuery } from "@tanstack/react-query";
 import { useEformsignDocsLiveStream } from "../useEformsignDocsLiveStream";
 
 const mockRefreshAppAuthSession = jest.fn<Promise<void>, []>();
@@ -59,15 +59,31 @@ class MockEventSource {
   }
 }
 
-function setVisibility(state: "visible" | "hidden") {
+function setVisibility(state: "visible" | "hidden", notify = true) {
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
     get: () => state,
   });
-  document.dispatchEvent(new Event("visibilitychange"));
+  if (notify) document.dispatchEvent(new Event("visibilitychange"));
 }
 
 const ENDPOINT = "/api/eformsign-docs/events";
+const WAKE_EVENTS = ["pageshow", "focus", "online"] as const;
+const QUERY_KEYS = [
+  ["eformsign-documents", "list", "qa-branch"],
+  ["eformsign-client-names", "qa-branch"],
+  ["eformsign-status-counts", "qa-branch"],
+] as const;
+const QUERY_OPTIONS = {
+  staleTime: 600_000,
+  retry: false,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const;
+
+function dispatchWakeEvents() {
+  for (const event of WAKE_EVENTS) window.dispatchEvent(new Event(event));
+}
 
 // A reconnect goes through fetch + a session refresh before it constructs the
 // EventSource; let those promise chains settle (timers stay fake).
@@ -239,6 +255,401 @@ describe("useEformsignDocsLiveStream", () => {
       jest.advanceTimersByTime(100_000);
     });
     expect(MockEventSource.instances).toHaveLength(1);
+  });
+
+  describe("hidden tab reconnect", () => {
+    test("keeps the initial connect and healthy live updates running in a hidden tab", async () => {
+      act(() => setVisibility("hidden"));
+      mountStream();
+      const first = MockEventSource.instances[0];
+      act(() => first.fireOpen());
+      await advance(30_000);
+      act(() => first.emit("ping"));
+      await advance(30_000);
+      act(() => first.emit("docs-changed", { ignored: true }));
+      await advance(60_000);
+
+      expect(first.closed).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(invalidateSpy.mock.calls).toEqual(
+        QUERY_KEYS.map(([family]) => [{ queryKey: [family] }]),
+      );
+    });
+
+    test("three 50s proxy expiries plus 3s retry windows spend no hidden requests and refresh all three fresh queries on wake", async () => {
+      invalidateSpy.mockRestore();
+      const initial = [["old-doc"], { client: "old-name" }, { completed: 1 }];
+      const current = [["new-doc"], { client: "new-name" }, { completed: 2 }];
+      let serverValues = initial;
+      const reads = QUERY_KEYS.map((queryKey, index) => {
+        queryClient.setQueryData(queryKey, initial[index]);
+        return jest.fn(async () => serverValues[index]);
+      });
+      renderHook(() => useQueries({
+        queries: QUERY_KEYS.map((queryKey, index) => ({ ...QUERY_OPTIONS, queryKey, queryFn: reads[index] })),
+      }), { wrapper });
+      mountStream();
+      const first = MockEventSource.instances[0];
+      act(() => first.fireOpen());
+      const count = () => ({
+        reconnects: MockEventSource.instances.length - 1,
+        probes: fetchMock.mock.calls.length,
+        sessionRefreshes: mockRefreshAppAuthSession.mock.calls.length,
+        queryReads: reads.map((read) => read.mock.calls.length),
+      });
+      expect(count()).toEqual({ reconnects: 0, probes: 0, sessionRefreshes: 0, queryReads: [0, 0, 0] });
+
+      act(() => setVisibility("hidden"));
+      const hiddenCycles = [];
+      for (let cycle = 0; cycle < 3; cycle += 1) {
+        await advance(50_000);
+        const last = MockEventSource.instances[MockEventSource.instances.length - 1];
+        if (!last.closed) act(() => last.emit("error"));
+        await advance(3_000);
+        const next = MockEventSource.instances[MockEventSource.instances.length - 1];
+        if (next !== last) act(() => next.fireOpen());
+        await flush();
+        hiddenCycles.push(count());
+      }
+      expect(first.closed).toBe(true);
+      serverValues = current;
+      const beforeWake = count();
+      act(() => {
+        setVisibility("visible");
+        dispatchWakeEvents();
+      });
+      await advance(1);
+      const afterWake = count();
+      const resumed = MockEventSource.instances[MockEventSource.instances.length - 1];
+      act(() => dispatchWakeEvents()); // CONNECTING (or already OPEN on the original hook)
+      await advance(1);
+      const afterDuplicateWake = count();
+      if (resumed !== first && resumed.readyState === MockEventSource.CONNECTING) act(() => resumed.fireOpen());
+      await flush();
+      act(() => dispatchWakeEvents());
+      await advance(1);
+      const afterOpen = count();
+      const cachedValues = QUERY_KEYS.map((key) => queryClient.getQueryData(key));
+      expect({ hiddenCycles, beforeWake, afterWake, afterDuplicateWake, afterOpen, cachedValues }).toEqual({
+        hiddenCycles: Array.from({ length: 3 }, () => ({
+          reconnects: 0, probes: 0, sessionRefreshes: 0, queryReads: [0, 0, 0],
+        })),
+        beforeWake: { reconnects: 0, probes: 0, sessionRefreshes: 0, queryReads: [0, 0, 0] },
+        afterWake: { reconnects: 1, probes: 1, sessionRefreshes: 0, queryReads: [0, 0, 0] },
+        afterDuplicateWake: { reconnects: 1, probes: 1, sessionRefreshes: 0, queryReads: [0, 0, 0] },
+        afterOpen: { reconnects: 1, probes: 1, sessionRefreshes: 0, queryReads: [1, 1, 1] },
+        cachedValues: current,
+      });
+    });
+
+    test.each(WAKE_EVENTS)("%s wakes an expired hidden backoff if visibilitychange was missed", async (wakeEvent) => {
+      mountStream();
+      const first = MockEventSource.instances[0];
+      act(() => {
+        dispatchWakeEvents(); // Initial source is still connecting.
+        first.fireOpen();
+        first.emit("error");
+        dispatchWakeEvents(); // Visible retry still owes its 3s backoff.
+      });
+      await advance(2_999);
+      expect(fetchMock).not.toHaveBeenCalled();
+      act(() => {
+        setVisibility("hidden");
+        dispatchWakeEvents();
+      });
+      await advance(1);
+      expect(first.closed).toBe(true);
+      expect(fetchMock).not.toHaveBeenCalled();
+      act(() => {
+        setVisibility("visible", false);
+        window.dispatchEvent(new Event(wakeEvent));
+      });
+      await advance(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(MockEventSource.instances).toHaveLength(2);
+    });
+
+    test("defers a missed heartbeat while hidden and ignores callbacks from the closed source", async () => {
+      mountStream();
+      const first = MockEventSource.instances[0];
+      act(() => {
+        first.fireOpen();
+        setVisibility("hidden");
+      });
+      await advance(69_999);
+      expect(first.closed).toBe(false);
+      await advance(1);
+      expect(first.closed).toBe(true);
+      act(() => {
+        first.emit("open");
+        first.emit("ping");
+        first.emit("docs-changed");
+        first.emit("error");
+      });
+      await advance(100_000);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(invalidateSpy).not.toHaveBeenCalled();
+      act(() => setVisibility("visible"));
+      await advance(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      act(() => MockEventSource.instances[1].fireOpen());
+      expect(invalidateSpy).toHaveBeenCalledTimes(3);
+    });
+
+    test("preserves a running probe across visibility changes and catches up after a drop before open", async () => {
+      let resolveProbe!: (value: { status: number }) => void;
+      fetchMock.mockReturnValueOnce(new Promise((resolve) => { resolveProbe = resolve; }));
+      mountStream();
+      const first = MockEventSource.instances[0];
+      act(() => {
+        first.fireOpen();
+        first.emit("error");
+      });
+      await advance(3_000);
+      const signal = fetchMock.mock.calls[0][1].signal as AbortSignal;
+      act(() => {
+        setVisibility("hidden");
+        setVisibility("visible");
+        dispatchWakeEvents();
+        setVisibility("hidden");
+      });
+      await advance(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(signal.aborted).toBe(false);
+
+      resolveProbe({ status: 200 });
+      await flush();
+      const second = MockEventSource.instances[1];
+      expect(second.closed).toBe(false);
+      expect(invalidateSpy).not.toHaveBeenCalled();
+      act(() => second.emit("error"));
+      await advance(6_000); // The failed source never opened, so backoff has doubled.
+      expect(second.closed).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      act(() => setVisibility("visible"));
+      await advance(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(MockEventSource.instances).toHaveLength(3);
+      act(() => second.emit("open"));
+      expect(invalidateSpy).not.toHaveBeenCalled();
+      act(() => MockEventSource.instances[2].fireOpen());
+      expect(invalidateSpy).toHaveBeenCalledTimes(3);
+    });
+
+    test("a terminal probe still redirects once if the tab hides while it is running", async () => {
+      let resolveProbe!: (value: { status: number }) => void;
+      fetchMock.mockReturnValueOnce(new Promise((resolve) => { resolveProbe = resolve; }));
+      mockRefreshAppAuthSession.mockRejectedValue(unauthorizedRefresh());
+      mountStream();
+      const first = MockEventSource.instances[0];
+      act(() => {
+        first.fireOpen();
+        setVisibility("hidden");
+        first.emit("error");
+      });
+      act(() => setVisibility("visible"));
+      await advance(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      act(() => setVisibility("hidden"));
+      resolveProbe({ status: 401 });
+      await flush();
+      expect(mockRedirectToLoginOnce).toHaveBeenCalledTimes(1);
+      act(() => {
+        setVisibility("visible");
+        dispatchWakeEvents();
+      });
+      await advance(120_000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(MockEventSource.instances).toHaveLength(1);
+      expect(mockRedirectToLoginOnce).toHaveBeenCalledTimes(1);
+    });
+
+    test("unmounting a deferred reconnect leaves all wake events inert", async () => {
+      const { unmount } = mountStream();
+      const first = MockEventSource.instances[0];
+      act(() => {
+        first.fireOpen();
+        setVisibility("hidden");
+        first.emit("error");
+      });
+      unmount();
+      act(() => {
+        setVisibility("visible");
+        dispatchWakeEvents();
+        first.emit("open");
+      });
+      await advance(120_000);
+      expect(first.closed).toBe(true);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      { scenario: "deferred", hidden: true, dispose: false, finalValue: "current", readCount: 2 },
+      { scenario: "disposed", hidden: true, dispose: true, finalValue: "old", readCount: 1 },
+      { scenario: "visible-only", hidden: false, dispose: false, finalValue: "old", readCount: 1 },
+      { scenario: "deferred with cached data", hidden: true, dispose: false, finalValue: "current", readCount: 2, cached: "seed" },
+    ])("handles an already pending read after a $scenario reconnect", async ({ hidden, dispose, finalValue, readCount, cached }) => {
+      invalidateSpy.mockRestore();
+      const queryKey = QUERY_KEYS[0];
+      if (cached) queryClient.setQueryData(queryKey, cached);
+      let resolveOld!: (value: string) => void;
+      const oldRead = new Promise<string>((resolve) => { resolveOld = resolve; });
+      const onAbort = jest.fn();
+      const queryFn = jest.fn<Promise<string>, [{ signal: AbortSignal }]>()
+        .mockImplementationOnce(({ signal }) => {
+          signal.addEventListener("abort", onAbort);
+          return oldRead;
+        })
+        .mockResolvedValue("current");
+      renderHook(() => useQuery({ ...QUERY_OPTIONS, queryKey, queryFn, refetchOnMount: "always" }), { wrapper });
+      const { unmount } = mountStream();
+      const first = MockEventSource.instances[0];
+      act(() => {
+        first.fireOpen();
+        if (hidden) setVisibility("hidden");
+        first.emit("error");
+      });
+      if (hidden) {
+        await advance(2_000);
+        act(() => setVisibility("visible"));
+      }
+      await advance(hidden ? 1 : 3_000);
+      act(() => MockEventSource.instances[1].fireOpen());
+      expect({ reads: queryFn.mock.calls.length, aborts: onAbort.mock.calls.length }).toEqual({ reads: 1, aborts: 0 });
+      expect(queryClient.getQueryState(queryKey)).toMatchObject({
+        data: cached, fetchStatus: "fetching", isInvalidated: true,
+      });
+
+      if (dispose) unmount(); // Query observer remains mounted and owns the request.
+      resolveOld("old");
+      await flush();
+      expect(onAbort).not.toHaveBeenCalled();
+      expect({
+        reads: queryFn.mock.calls.length,
+        data: queryClient.getQueryData(queryKey),
+        invalidated: queryClient.getQueryState(queryKey)?.isInvalidated,
+      }).toEqual({ reads: readCount, data: finalValue, invalidated: false });
+    });
+
+    describe("settling an active read during deferred catch-up", () => {
+      const queryKey = QUERY_KEYS[0];
+      let unsubscribeRead: (() => void) | undefined;
+
+      afterEach(() => {
+        unsubscribeRead?.();
+        unsubscribeRead = undefined;
+      });
+
+      async function reopenWithPendingRead() {
+        invalidateSpy.mockRestore();
+        queryClient.setQueryData(queryKey, "stale", { updatedAt: Date.now() - QUERY_OPTIONS.staleTime });
+        let resolveRead!: (value: string) => void;
+        let rejectRead!: (error: Error) => void;
+        const pendingRead = new Promise<string>((resolve, reject) => {
+          resolveRead = resolve;
+          rejectRead = reject;
+        });
+        const onAbort = jest.fn();
+        const queryFn = jest.fn<Promise<string>, [{ signal: AbortSignal }]>()
+          .mockImplementationOnce(({ signal }) => {
+            signal.addEventListener("abort", onAbort);
+            return pendingRead;
+          })
+          .mockResolvedValue("current");
+        mountStream();
+        // Keep the query active without a React render rebuilding the cleared cache.
+        const observer = new QueryObserver(queryClient, { ...QUERY_OPTIONS, queryKey, queryFn });
+        unsubscribeRead = observer.subscribe(() => undefined);
+        const first = MockEventSource.instances[0];
+        act(() => {
+          first.fireOpen();
+          setVisibility("hidden");
+          first.emit("error");
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+        act(() => setVisibility("visible"));
+        await advance(1);
+        expect(MockEventSource.instances).toHaveLength(2);
+        act(() => MockEventSource.instances[1].fireOpen());
+        expect(queryFn).toHaveBeenCalledTimes(1);
+        expect(onAbort).not.toHaveBeenCalled();
+        expect(queryClient.getQueryCache().find({ queryKey })?.isActive()).toBe(true);
+        expect(queryClient.getQueryState(queryKey)).toMatchObject({
+          data: "stale", error: null, fetchStatus: "fetching", isInvalidated: true,
+        });
+        return { queryFn, onAbort, resolveRead, rejectRead };
+      }
+
+      function readState(queryFn: jest.Mock) {
+        const state = queryClient.getQueryState(queryKey);
+        return {
+          reads: queryFn.mock.calls.length,
+          data: state?.data,
+          error: state?.error,
+          fetchStatus: state?.fetchStatus,
+          invalidated: state?.isInvalidated,
+        };
+      }
+
+      test("preserves cached data when the active read is deliberately cancelled", async () => {
+        const { queryFn, onAbort, resolveRead } = await reopenWithPendingRead();
+        await act(() => queryClient.cancelQueries({ queryKey, exact: true }));
+        resolveRead("late");
+        await advance(1);
+
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        expect(queryClient.getQueryCache().find({ queryKey })?.isActive()).toBe(true);
+        expect(readState(queryFn)).toEqual({
+          reads: 1, data: "stale", error: null, fetchStatus: "idle", invalidated: false,
+        });
+      });
+
+      test.each([
+        ["a terminal error", new Error("Synthetic read failure")],
+        ["a simulated 401", Object.assign(new Error("Synthetic read 401"), { response: { status: 401 } })],
+      ] as const)("preserves %s with retry disabled", async (_scenario, error) => {
+        const { queryFn, onAbort, rejectRead } = await reopenWithPendingRead();
+        rejectRead(error);
+        await advance(1);
+
+        expect(onAbort).not.toHaveBeenCalled();
+        expect(readState(queryFn)).toEqual({
+          reads: 1, data: "stale", error, fetchStatus: "idle", invalidated: true,
+        });
+        expect(queryClient.getQueryState(queryKey)?.error).toBe(error);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(mockRefreshAppAuthSession).not.toHaveBeenCalled();
+        expect(mockRedirectToLoginOnce).not.toHaveBeenCalled();
+      });
+
+      test("leaves catch-up to a newer read that replaces the pending read", async () => {
+        const { queryFn, onAbort, resolveRead } = await reopenWithPendingRead();
+        await act(() => queryClient.refetchQueries({ queryKey, exact: true }));
+        resolveRead("late");
+        await advance(1);
+
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        expect(readState(queryFn)).toEqual({
+          reads: 2, data: "current", error: null, fetchStatus: "idle", invalidated: false,
+        });
+      });
+
+      test("does not recreate the query after cancel and clear", async () => {
+        const { queryFn, onAbort, resolveRead } = await reopenWithPendingRead();
+        await act(async () => {
+          const cancellation = queryClient.cancelQueries({ queryKey, exact: true });
+          queryClient.clear();
+          await cancellation;
+        });
+        resolveRead("late");
+        await advance(1);
+
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        expect(queryFn).toHaveBeenCalledTimes(1);
+        expect(queryClient.getQueryState(queryKey)).toBeUndefined();
+      });
+    });
   });
 
   describe("authenticated reconnect", () => {
