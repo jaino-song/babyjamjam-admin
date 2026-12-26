@@ -955,6 +955,7 @@ export default function NewClientPage() {
   const {
     data: outOfPocketPriceInfos,
     isLoading: isOutOfPocketPriceLoading,
+    isPaused: isOutOfPocketPricePaused,
     isError: isOutOfPocketPriceError,
   } = useOutOfPocketPriceInfos();
 
@@ -1065,6 +1066,13 @@ export default function NewClientPage() {
   const arePriceInputsLocked = store.voucherClient
     ? isAutoFillPending || !store.type || !chosenDuration || isPriceLoading
     : !chosenDuration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+  // A locked full price still shows what a save will send: with no duration chosen, or after a failed lookup.
+  const isFullPriceLookupPending = store.voucherClient
+    ? isAutoFillPending || isPriceLookupPending
+    : isOutOfPocketPriceLoading || (isOutOfPocketPricePaused && !outOfPocketPriceInfos);
+  const hasFullPriceLookupFailed = store.voucherClient ? isVoucherPriceUnavailable : isOutOfPocketPriceError;
+  const isFullPriceBlank = !isCut && arePriceInputsLocked
+    && (isFullPriceLookupPending || (Boolean(chosenDuration) && !hasFullPriceLookupFailed));
 
   const shouldClearVoucherPrices = canAutoFillVoucherPrices && !isPriceLookupPending && !selectedPriceInfo;
   const voucherPriceSaveKey = repricing
@@ -2603,6 +2611,12 @@ export default function NewClientPage() {
                           hasTouchedVoucherPricingRef.current = true;
                           hasUserEditedServicePeriodRef.current = true;
                           setField("duration", value ? Number(value) : null);
+                          if (!value) {
+                            // No duration, no price: held amounts would be saved and would infer the duration back.
+                            setField("fullPrice", "");
+                            setField("grant", "");
+                            setField("actualPrice", "");
+                          }
                           setPricesManuallyEdited(false);
                           setHasTypedAmounts(false);
                         }}
@@ -2734,7 +2748,7 @@ export default function NewClientPage() {
                         <Input
                           id="fullPrice"
                           data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_full-price-field_input-wrap_input"
-                          value={arePriceInputsLocked && !isCut ? "" : formatPrice(displayedPrices.fullPrice)}
+                          value={isFullPriceBlank ? "" : formatPrice(displayedPrices.fullPrice)}
                           onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                           inputMode="numeric"
                           placeholder="0"

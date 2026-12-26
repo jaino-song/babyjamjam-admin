@@ -485,6 +485,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const {
         data: outOfPocketPriceInfos,
         isLoading: isOutOfPocketPriceLoading,
+        isPaused: isOutOfPocketPricePaused,
         isError: isOutOfPocketPriceError,
     } = useOutOfPocketPriceInfos();
 
@@ -528,6 +529,15 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const arePriceInputsLocked = formData.voucherClient
         ? isAutoFillPending || !formData.type || !formData.duration || isPriceLoading
         : !formData.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+    // A locked full price still shows what a save will send: with no duration chosen, or after a failed lookup.
+    const isFullPriceLookupPending = formData.voucherClient
+        ? isAutoFillPending || isPriceLookupPending
+        : isOutOfPocketPriceLoading || (isOutOfPocketPricePaused && !outOfPocketPriceInfos);
+    const hasFullPriceLookupFailed = formData.voucherClient
+        ? Boolean(formData.type) && isVoucherPriceError
+        : isOutOfPocketPriceError;
+    const isFullPriceBlank = !isCut && arePriceInputsLocked
+        && (isFullPriceLookupPending || (Boolean(formData.duration) && !hasFullPriceLookupFailed));
 
     const shouldClearVoucherPrices = canAutoFillVoucherPrices && !isPriceLookupPending && !selectedPriceInfo;
     const voucherPriceSaveKey = repricing
@@ -1751,7 +1761,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         id="fullPrice"
                                         aria-describedby={messageIdFor("fullPrice")}
                                         placeholder="0"
-                                        value={arePriceInputsLocked && !isCut ? "" : formatPrice(displayedPrices.fullPrice || "")}
+                                        value={isFullPriceBlank ? "" : formatPrice(displayedPrices.fullPrice || "")}
                                         onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                                         disabled={arePriceInputsLocked || isCut}
                                         className="pr-8"
