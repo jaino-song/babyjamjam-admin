@@ -12703,6 +12703,8 @@ describe("service-record date reconciliation", () => {
             expect(f.provider).not.toHaveBeenCalled();
             expect(f.fence).not.toHaveBeenCalled();
             await f.service.reconcileServiceRecordDateRules(branchId, 7, scope);
+            // Nothing was built while held: a reconcile that ignored the hold would revive the old row in place or add one.
+            expect(f.jobs.upsertPendingForRuleGeneration).not.toHaveBeenCalled();
             expect(f.sentJobs()).toEqual([old]);
 
             // Completion latches the client and runs the completion reconcile, which dispatches what it built.
@@ -12724,6 +12726,24 @@ describe("service-record date reconciliation", () => {
             await f.service.dispatchDueJobs();
             expect(f.provider).toHaveBeenCalledTimes(1);
             expect(f.sentJobs()).toHaveLength(2);
+        });
+
+        it("cancels the pending end-date job of a held client on a date reconcile and builds no new one", async () => {
+            const f = chainFixture();
+            const old = f.seed(f.endRule);
+            expect(old).toMatchObject({ status: "pending", scheduledFor: dueAt });
+            f.setRecord("open");
+
+            // The end date moves while the record is open: the date-reconcile path, not the completion path.
+            jest.setSystemTime(new Date("2026-12-05T00:00:00.000Z"));
+            f.client.endDate = new Date("2026-12-12Z"); f.schedule.endDate = new Date(f.client.endDate);
+            await f.service.reconcileServiceRecordDateRules(branchId, 7, scope);
+
+            expect(old).toMatchObject({ status: "canceled", cancelReason: CLIENT_DATE_AUTOMATION_CHANGED_REASON });
+            expect(f.jobs.upsertPendingForRuleGeneration).not.toHaveBeenCalled();
+            expect(f.sentJobs()).toEqual([old]);
+            expect(f.sentJobs().filter((row) => row.status === "pending")).toEqual([]);
+            expect(f.provider).not.toHaveBeenCalled();
         });
 
         it("refuses the completion job when the old row was cancelled with a protected reason", async () => {
