@@ -128,7 +128,7 @@ function openSessionIndexes(lockedDays: ReadonlySet<number>, totalSessions: numb
 }
 
 type SessionForm = { day: number; marker: InsertionMarker; editing: boolean; target: SessionTarget; session?: TokenSession };
-type DraftReview = { target: SessionTarget; baseline: Record<string, unknown>; draft: Record<string, unknown> };
+type DraftReview = { target: SessionTarget; baseline?: Record<string, unknown>; draft: Record<string, unknown> };
 type RecoveryPrompt = { form: SessionForm };
 type SessionEdit = {
     form: SessionForm;
@@ -576,13 +576,11 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const saved = readSignedDraft(form.session, form.target);
         if (!saved && !canRecoverSlotDraft(slotDraft, form.target)) return;
         const key = signedDraftKey(token, form.session);
-        if (key && saved && (!saved.baseline || !saved.target)) {
-            // Pin the snapshot before navigation or a refresh can retire the prompt.
-            saveSignedDraft(key, {
-                ...saved,
-                baseline: saved.baseline ?? saved.review?.baseline ?? initializeDraft(form.day, context),
-                target: saved.target ?? saved.review?.target ?? form.target,
-            });
+        if (key && saved && !saved.review && (!saved.baseline || !saved.target)) {
+            // A fresh row cannot supply the legacy draft's baseline after insertion or a target change.
+            const matchesSnapshot = saved.marker === form.marker && (!saved.target || sameVersion(saved.target, form.target));
+            const baseline = saved.baseline ?? (matchesSnapshot ? initializeDraft(form.day, context) : undefined);
+            if (baseline) saveSignedDraft(key, { ...saved, baseline, target: saved.target ?? form.target });
         }
         replaceRecoveryPrompt({ form });
     }, [readSignedDraft, replaceRecoveryPrompt, saveSignedDraft, token]);
@@ -1303,7 +1301,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (!key || !signedChanges) return false;
         return Boolean(saveSignedDraft(key, {
             marker: form.marker, revision: edit.draftRevision, draft: signedChanges, review,
-            baseline: review?.baseline ?? recovered?.baseline ?? edit.baseline,
+            baseline: review ? review.baseline : recovered?.baseline ?? edit.baseline,
             target: review?.target ?? recovered?.target ?? form.target,
         }));
     }
@@ -1330,7 +1328,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             initializeDraft(origin.day, ctx, saved), current.baseline,
         );
         const baseline = saved.baseline;
-        const review = saved.review ?? (baseline && hasDraftConflict(changes, baseline, current.baseline) ? {
+        const needsReview = baseline ? hasDraftConflict(changes, baseline, current.baseline) : Boolean(signedDraft);
+        const review = saved.review ?? (needsReview ? {
             target: saved.target ?? origin.target, baseline, draft: { ...baseline, ...changes },
         } : undefined);
         nextRevision.current = Math.max(nextRevision.current, saved.revision ?? 0) + 1;
@@ -1714,20 +1713,20 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     function reviewLatest(origin: SessionForm | null) {
         const current = activeEdit.current;
         if (!ctx || !current?.review || !canEditLocalForm(origin)) return;
-        const { review } = current;
+        const { baseline, draft, target } = current.review;
         const fresh = initializeDraft(origin.day, ctx);
         const fence = readFence(origin.target);
         const fencedTarget = fence && sameRow(fence.target, origin.target) ? fence.target : undefined;
-        const originalTarget = fencedTarget ?? review.target;
+        const originalTarget = fencedTarget ?? target;
         const reviewKey = isolatedDraftKey(draftStorageKey(token, origin.marker), originalTarget);
         saveSlotDrafts(reviewKey, {
-            drafts: { [origin.day]: { pageIdx, draft: review.draft, target: originalTarget, baseline: review.baseline } },
+            drafts: { [origin.day]: { pageIdx, draft, target: originalTarget, baseline } },
         });
         const changedFence = fencedTarget?.versioned && origin.target.rowVersion && !sameVersion(fencedTarget, origin.target);
         const epochChanged = !originalTarget.occupied && !sameVersion(originalTarget, origin.target);
-        const changes = epochChanged || changedFence ? {} : Object.fromEntries(
+        const changes = !baseline || epochChanged || changedFence ? {} : Object.fromEntries(
             Object.entries(changedDraftFields(current.draft, fresh)).filter(
-                ([key]) => sameValue(review.baseline[key], fresh[key]),
+                ([key]) => sameValue(baseline[key], fresh[key]),
             ),
         );
         const next = {

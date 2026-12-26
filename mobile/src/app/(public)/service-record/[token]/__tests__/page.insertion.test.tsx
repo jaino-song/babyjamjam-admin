@@ -567,6 +567,74 @@ it.each([false, true])("retains overlapping moved-draft review across reopening 
     }
 });
 
+it.each(["first opened after insertion", "pin failed before insertion"])(
+    "requires review for a moved legacy signed draft with no baseline (%s)",
+    async (scenario) => {
+        const { setContext, mutate } = installFetch(null);
+        const legacy = JSON.stringify({ marker: null, revision: 1, draft: { notes: "unsent note" } });
+        window.sessionStorage.setItem(SIGNED_DRAFT_KEY, legacy);
+        const quota = scenario === "pin failed before insertion" ? jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+            throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+        }) : undefined;
+        try {
+            if (quota) {
+                setContext(versionedContext(null, "original note"));
+                const originalView = await openPage();
+                fireEvent.click(dayCard(7, "제출완료"));
+                expect(recoveryDialog().getByRole("button", { name: "이어서 작성" })).toBeEnabled();
+                expect(quota).toHaveBeenCalledWith(SIGNED_DRAFT_KEY, expect.stringContaining("original note"));
+                expect(window.sessionStorage.getItem(SIGNED_DRAFT_KEY)).toBe(legacy);
+                originalView.unmount();
+            }
+            setContext(versionedContext("1", "overlapping server note"));
+            const movedView = await openPage();
+            fireEvent.click(dayCard(8, "제출완료"));
+            expect(screen.getByLabelText("notes")).toHaveValue("overlapping server note");
+            fireEvent.click(recoveryDialog().getByRole("button", { name: "취소" }));
+            expect(screen.getByLabelText("notes")).toHaveValue("overlapping server note");
+            backToOverview();
+
+            const recoverAndTrySubmit = async () => {
+                fireEvent.click(dayCard(8, "제출완료"));
+                expect(screen.getByLabelText("notes")).toHaveValue("overlapping server note");
+                fireEvent.click(recoveryDialog().getByRole("button", { name: "이어서 작성" }));
+                const notice = screen.queryByText(REVIEW_NOTICE);
+                if (notice) fireEvent.click(screen.getByRole("button", { name: "확인" }));
+                expect(screen.getByLabelText("notes")).toHaveValue("unsent note");
+                expect(screen.getByLabelText("other services")).toHaveValue("fresh server service");
+                expect(mockWizardProps.clientSignature).toBeNull();
+                fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+                const submit = screen.queryByRole("dialog", { name: "제출하시겠어요?" });
+                if (submit) {
+                    await act(async () => { fireEvent.click(within(submit).getByRole("button", { name: "확인" })); });
+                }
+                expect(mutate).not.toHaveBeenCalled();
+                expect(notice).not.toBeNull();
+                expect(screen.getByTestId("needs-review")).toHaveTextContent("true");
+                const review = screen.getByRole("dialog", { name: "최신 기록을 확인할까요?" });
+                fireEvent.click(within(review).getByRole("button", { name: "내 입력 보기" }));
+                expect(screen.getByLabelText("notes")).toHaveValue("unsent note");
+            };
+
+            await recoverAndTrySubmit();
+            backToOverview();
+            await recoverAndTrySubmit();
+            movedView.unmount();
+            await openPage();
+            await recoverAndTrySubmit();
+
+            fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+            const review = screen.getByRole("dialog", { name: "최신 기록을 확인할까요?" });
+            fireEvent.click(within(review).getByRole("button", { name: "최신 값 확인" }));
+            expect(screen.getByLabelText("notes")).toHaveValue("overlapping server note");
+            expect(screen.getByTestId("needs-review")).toHaveTextContent("false");
+            expect(mutate).not.toHaveBeenCalled();
+        } finally {
+            quota?.mockRestore();
+        }
+    },
+);
+
 it.each(["token", "case", "record", "client", "baby", "signature", "locked status"])("keeps signed drafts isolated when the %s changes", async (identity) => {
     const { setContext } = installFetch(null);
     const view = await openPage();
