@@ -481,84 +481,6 @@ test('staging patch routing projection rejects duplicate and unrecognized edits'
     assert.throws(() => project(before + after), /old .* text is gone/);
   }
 });
-function mobileChecksStepsAtBase(job, baseSteps) {
-  const {steps, ...controls} = job;
-  assert.deepEqual(controls, {
-    name: 'mobile checks (${{ matrix.lane }})',
-    needs: 'impact',
-    if: "needs.impact.outputs.mobile == 'true'",
-    'timeout-minutes': 30,
-    'runs-on': 'ubuntu-latest',
-    strategy: {'fail-fast': false, matrix: {lane: ['static', 'build', 'jest-1', 'jest-2']}},
-  }, 'mobile checks: exact matrix and job controls');
-
-  const unitIndex = baseSteps.findIndex(step => step.name === 'Unit tests');
-  assert.ok(unitIndex >= 0, 'mobile checks: unit tests exist in the base');
-  const unitStep = baseSteps[unitIndex];
-  assert.deepEqual(steps.slice(unitIndex, unitIndex + 2), [1, 2].map(shard => ({
-    ...unitStep,
-    name: `Unit tests (${shard}/2)`,
-    if: `matrix.lane == 'jest-${shard}'`,
-    run: `pnpm --filter ./mobile test --shard=${shard}/2`,
-  })), 'mobile checks: both Jest shards have exact predicates, commands, and env');
-
-  const lanes = new Map([
-    ['Type check', 'static'],
-    ['Type check shared package', 'static'],
-    ['Lint', 'static'],
-    ['data-component re-entry guard', 'static'],
-    ['UI architecture gate', 'static'],
-    ['e2e copy drift gate', 'static'],
-    ['Build', 'build'],
-  ]);
-  const projected = [...steps.slice(0, unitIndex), unitStep, ...steps.slice(unitIndex + 2)].map(step => {
-    const lane = lanes.get(step.name);
-    if (!lane) return step;
-    const {if: predicate, ...baseStep} = step;
-    assert.equal(predicate, `matrix.lane == '${lane}'`, `mobile checks: exact predicate for ${step.name}`);
-    return baseStep;
-  });
-  assert.deepEqual(projected, baseSteps, 'mobile checks: preserve all setup and application step commands and env');
-  return projected;
-}
-
-test('mobile checks project to the historical steps and reject changes outside the matrix contract', async t => {
-  const job = parse(read('mobile-ci.yml')).jobs.checks;
-  const baseSteps = parse(old('mobile-ci.yml')).jobs.verify.steps;
-  assert.deepEqual(mobileChecksStepsAtBase(job, baseSteps), baseSteps);
-
-  const step = (job, name) => job.steps.find(step => step.name === name);
-  const removeStep = (job, name) => job.steps.splice(job.steps.findIndex(step => step.name === name), 1);
-  for (const [label, mutate] of [
-    ['missing matrix lane', job => job.strategy.matrix.lane.pop()],
-    ['excluded matrix lane', job => {job.strategy.matrix.exclude = [{lane: 'jest-2'}];}],
-    ['enabled fail-fast', job => {job.strategy['fail-fast'] = true;}],
-    ['job continue-on-error', job => {job['continue-on-error'] = true;}],
-    ['job env added', job => {job.env = {CI: false};}],
-    ['shallow checkout', job => {job.steps[0].with['fetch-depth'] = 1;}],
-    ['conditional setup', job => {step(job, 'Install dependencies').if = "matrix.lane == 'static'";}],
-    ['missing shared type check', job => removeStep(job, 'Type check shared package')],
-    ['static lane predicate changed', job => {step(job, 'Lint').if = "matrix.lane == 'build'";}],
-    ['copy drift command changed', job => {step(job, 'e2e copy drift gate').run = 'true';}],
-    ['static gate env added', job => {step(job, 'Lint').env = {CI: false};}],
-    ['build predicate changed', job => {step(job, 'Build').if = "matrix.lane == 'static'";}],
-    ['build command changed', job => {step(job, 'Build').run = 'true';}],
-    ['build env removed', job => {delete step(job, 'Build').env;}],
-    ['missing first Jest step', job => removeStep(job, 'Unit tests (1/2)')],
-    ['missing second Jest step', job => removeStep(job, 'Unit tests (2/2)')],
-    ['Jest step predicate changed', job => {step(job, 'Unit tests (2/2)').if = "matrix.lane == 'jest-1'";}],
-    ['Jest shard command duplicated', job => {step(job, 'Unit tests (2/2)').run = step(job, 'Unit tests (1/2)').run;}],
-    ['Jest env removed', job => {delete step(job, 'Unit tests (1/2)').env;}],
-    ['step continue-on-error', job => {step(job, 'Unit tests (2/2)')['continue-on-error'] = true;}],
-  ]) {
-    await t.test(label, () => {
-      const copy = structuredClone(job);
-      mutate(copy);
-      assert.throws(() => mobileChecksStepsAtBase(copy, baseSteps), {code: 'ERR_ASSERTION'});
-    });
-  }
-});
-
 test('mobile advisory keeps every step/service and full suite; only relevance and direct dependency change',()=>{
   const a=parse(old('mobile-ci.yml')).jobs.e2e,b=parse(read('mobile-ci.yml')).jobs.e2e;
   assert.deepEqual(needs(b),['verify','impact']);
@@ -751,4 +673,82 @@ test('authority PostgreSQL gate adapter rejects missing, duplicated, changed or 
   const early=structuredClone(steps),index=early.findIndex(step=>step.name===authorityPgSteps[1].name);
   early.unshift(early.splice(index,1)[0]);
   assert.throws(()=>stepsWithoutAuthorityPgGates(early,'negative control'),'real PostgreSQL must follow install');
+});
+
+function mobileChecksStepsAtBase(job, baseSteps) {
+  const {steps, ...controls} = job;
+  assert.deepEqual(controls, {
+    name: 'mobile checks (${{ matrix.lane }})',
+    needs: 'impact',
+    if: "needs.impact.outputs.mobile == 'true'",
+    'timeout-minutes': 30,
+    'runs-on': 'ubuntu-latest',
+    strategy: {'fail-fast': false, matrix: {lane: ['static', 'build', 'jest-1', 'jest-2']}},
+  }, 'mobile checks: exact matrix and job controls');
+
+  const unitIndex = baseSteps.findIndex(step => step.name === 'Unit tests');
+  assert.ok(unitIndex >= 0, 'mobile checks: unit tests exist in the base');
+  const unitStep = baseSteps[unitIndex];
+  assert.deepEqual(steps.slice(unitIndex, unitIndex + 2), [1, 2].map(shard => ({
+    ...unitStep,
+    name: `Unit tests (${shard}/2)`,
+    if: `matrix.lane == 'jest-${shard}'`,
+    run: `pnpm --filter ./mobile test --shard=${shard}/2`,
+  })), 'mobile checks: both Jest shards have exact predicates, commands, and env');
+
+  const lanes = new Map([
+    ['Type check', 'static'],
+    ['Type check shared package', 'static'],
+    ['Lint', 'static'],
+    ['data-component re-entry guard', 'static'],
+    ['UI architecture gate', 'static'],
+    ['e2e copy drift gate', 'static'],
+    ['Build', 'build'],
+  ]);
+  const projected = [...steps.slice(0, unitIndex), unitStep, ...steps.slice(unitIndex + 2)].map(step => {
+    const lane = lanes.get(step.name);
+    if (!lane) return step;
+    const {if: predicate, ...baseStep} = step;
+    assert.equal(predicate, `matrix.lane == '${lane}'`, `mobile checks: exact predicate for ${step.name}`);
+    return baseStep;
+  });
+  assert.deepEqual(projected, baseSteps, 'mobile checks: preserve all setup and application step commands and env');
+  return projected;
+}
+
+test('mobile checks project to the historical steps and reject changes outside the matrix contract', async t => {
+  const job = parse(read('mobile-ci.yml')).jobs.checks;
+  const baseSteps = parse(old('mobile-ci.yml')).jobs.verify.steps;
+  assert.deepEqual(mobileChecksStepsAtBase(job, baseSteps), baseSteps);
+
+  const step = (job, name) => job.steps.find(step => step.name === name);
+  const removeStep = (job, name) => job.steps.splice(job.steps.findIndex(step => step.name === name), 1);
+  for (const [label, mutate] of [
+    ['missing matrix lane', job => job.strategy.matrix.lane.pop()],
+    ['excluded matrix lane', job => {job.strategy.matrix.exclude = [{lane: 'jest-2'}];}],
+    ['enabled fail-fast', job => {job.strategy['fail-fast'] = true;}],
+    ['job continue-on-error', job => {job['continue-on-error'] = true;}],
+    ['job env added', job => {job.env = {CI: false};}],
+    ['shallow checkout', job => {job.steps[0].with['fetch-depth'] = 1;}],
+    ['conditional setup', job => {step(job, 'Install dependencies').if = "matrix.lane == 'static'";}],
+    ['missing shared type check', job => removeStep(job, 'Type check shared package')],
+    ['static lane predicate changed', job => {step(job, 'Lint').if = "matrix.lane == 'build'";}],
+    ['copy drift command changed', job => {step(job, 'e2e copy drift gate').run = 'true';}],
+    ['static gate env added', job => {step(job, 'Lint').env = {CI: false};}],
+    ['build predicate changed', job => {step(job, 'Build').if = "matrix.lane == 'static'";}],
+    ['build command changed', job => {step(job, 'Build').run = 'true';}],
+    ['build env removed', job => {delete step(job, 'Build').env;}],
+    ['missing first Jest step', job => removeStep(job, 'Unit tests (1/2)')],
+    ['missing second Jest step', job => removeStep(job, 'Unit tests (2/2)')],
+    ['Jest step predicate changed', job => {step(job, 'Unit tests (2/2)').if = "matrix.lane == 'jest-1'";}],
+    ['Jest shard command duplicated', job => {step(job, 'Unit tests (2/2)').run = step(job, 'Unit tests (1/2)').run;}],
+    ['Jest env removed', job => {delete step(job, 'Unit tests (1/2)').env;}],
+    ['step continue-on-error', job => {step(job, 'Unit tests (2/2)')['continue-on-error'] = true;}],
+  ]) {
+    await t.test(label, () => {
+      const copy = structuredClone(job);
+      mutate(copy);
+      assert.throws(() => mobileChecksStepsAtBase(copy, baseSteps), {code: 'ERR_ASSERTION'});
+    });
+  }
 });
