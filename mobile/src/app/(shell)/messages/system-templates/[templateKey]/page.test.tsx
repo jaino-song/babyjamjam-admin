@@ -2,11 +2,12 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { AxiosError } from "axios";
 import type { ReactNode } from "react";
 
-import EditSystemTemplatePage from "./page";
+import EditSystemTemplatePage, { buildSystemTemplateSendHref } from "./page";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
 
 jest.mock("react", () => ({ ...jest.requireActual("react"), use: () => ({ templateKey: "SERVICE_INFO" }) }));
-jest.mock("next/navigation", () => ({ useRouter: () => ({ back: jest.fn(), push: jest.fn() }) }));
+const mockPush = jest.fn();
+jest.mock("next/navigation", () => ({ useRouter: () => ({ back: jest.fn(), push: mockPush }) }));
 jest.mock("@/features/system-templates/hooks", () => ({ useSystemTemplate: jest.fn() }));
 jest.mock("@/components/app/mobile-redesign/mobile-detail-slideup", () => ({
   MobileDetailSlideUp: ({ children, primaryAction }: { children: ReactNode; primaryAction?: { disabled?: boolean; onClick: () => void } }) => <>{children}{primaryAction ? <button disabled={primaryAction.disabled} onClick={primaryAction.onClick}>이 템플릿으로 보내기</button> : null}</>,
@@ -104,5 +105,59 @@ describe("system template failed loads", () => {
     expect(screen.getByText("저장된 메시지 내용")).toBeInTheDocument();
     expect(container.querySelector('[data-component$="_loading"]')).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("caregiver missed-record reminder templates", () => {
+  const reminders = [
+    {
+      templateKey: "SERVICE_RECORD_REMINDER",
+      name: "제공기록지 미작성 알림",
+      description: "기록이 제출되지 않은 날의 다음 날 오전 9시에 제공인력에게 발송",
+      content: "{{employeeName}} 관리사님, {{clientName}} 산모님의 {{missedDate}} 제공기록지가 아직 제출되지 않았습니다.",
+      requiredVariables: [
+        { key: "employeeName", label: "관리사님 성함" },
+        { key: "clientName", label: "산모님 성함" },
+        { key: "missedDate", label: "미제출 날짜" },
+      ],
+    },
+    {
+      templateKey: "SERVICE_RECORD_MISSED_DATES",
+      name: "제공기록지 미제출 날짜 안내",
+      description: "서비스 종료일 오전 9시에, 제출되지 않은 날짜가 있는 제공인력에게 발송",
+      content: "{{employeeName}} 관리사님, 오늘은 {{clientName}} 산모님의 서비스 종료일입니다.\n{{missedDates}}",
+      requiredVariables: [
+        { key: "employeeName", label: "관리사님 성함" },
+        { key: "clientName", label: "산모님 성함" },
+        { key: "missedDates", label: "미제출 날짜 목록" },
+      ],
+    },
+  ];
+
+  beforeEach(() => mockPush.mockClear());
+
+  it.each(reminders)("shows the description, body and variables of $templateKey", (reminder) => {
+    mockUseSystemTemplate.mockReturnValue({ data: reminder, branchId: "branch-1", isLoading: false, isError: false, isFetching: false, refetch: jest.fn() });
+    const { container } = render(<EditSystemTemplatePage params={params} />);
+
+    expect(screen.getByText(reminder.description)).toBeInTheDocument();
+    expect(container.querySelector('[data-component$="_info-card_content"]')?.textContent).toBe(reminder.content);
+    const variables = container.querySelector('[data-component$="_info-card-2_variables"]');
+    for (const variable of reminder.requiredVariables) {
+      expect(variables).toHaveTextContent(`#{${variable.key}}`);
+      expect(variables).toHaveTextContent(variable.label);
+    }
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it.each(reminders)("keeps the send button as for other templates: it opens the send form for $templateKey", (reminder) => {
+    mockUseSystemTemplate.mockReturnValue({ data: reminder, branchId: "branch-1", isLoading: false, isError: false, isFetching: false, refetch: jest.fn() });
+    render(<EditSystemTemplatePage params={params} />);
+
+    const send = screen.getByRole("button", { name: "이 템플릿으로 보내기" });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+    expect(mockPush).toHaveBeenCalledWith(buildSystemTemplateSendHref(reminder.templateKey, reminder.content));
+    expect(mockPush.mock.calls[0][0]).toMatch(new RegExp(`^/messages/new\\?template=${reminder.templateKey}&body=`));
   });
 });

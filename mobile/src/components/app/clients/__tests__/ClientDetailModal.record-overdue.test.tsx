@@ -71,3 +71,25 @@ it.each([
 ])("omits the notice when the overdue flag is $caseName", ({ client }) => {
   expect(renderModal(client).querySelector(noticeSelector)).not.toBeInTheDocument();
 });
+
+describe("header status for a completed client", () => {
+  const completed: Client = { ...baseClient, serviceStatus: "completed" };
+
+  it("shows 기록 미완료 instead of 완료 when the record is overdue, with the notice", () => {
+    const modal = renderModal({ ...completed, serviceRecordOverdue: true });
+    const header = modal.querySelector('[data-component="mobile_clients_detail-modal_header"]');
+
+    expect(within(header as HTMLElement).getByText("기록 미완료")).toBeInTheDocument();
+    expect(within(header as HTMLElement).queryByText("완료")).not.toBeInTheDocument();
+    expect(modal.querySelector(noticeSelector)).toBeInTheDocument();
+  });
+
+  it.each([false, undefined])("shows 완료 when the overdue flag is %s", (serviceRecordOverdue) => {
+    const modal = renderModal({ ...completed, serviceRecordOverdue });
+    const header = modal.querySelector('[data-component="mobile_clients_detail-modal_header"]');
+
+    expect(within(header as HTMLElement).getByText("완료")).toBeInTheDocument();
+    expect(within(header as HTMLElement).queryByText("기록 미완료")).not.toBeInTheDocument();
+    expect(modal.querySelector(noticeSelector)).not.toBeInTheDocument();
+  });
+});

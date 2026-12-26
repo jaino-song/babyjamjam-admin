@@ -471,12 +471,23 @@ export const GROUPS: ClientGroup[] = [
     counter: "명",
   },
   {
+    // 기록 미완료: ended, but the service record is not complete. It is a display state of a
+    // `completed` client (serviceRecordOverdue), so 완료 excludes it and each client sits in one chip.
+    key: "record_incomplete",
+    title: "기록 미완료",
+    badge: "기록 미완료",
+    badgeTone: "orange",
+    badgeMini: "orange",
+    match: (c) => c.serviceStatus === "completed" && c.serviceRecordOverdue === true,
+    counter: "명",
+  },
+  {
     key: "completed",
     title: "완료",
     badge: "완료",
     badgeTone: "green",
     badgeMini: "green",
-    match: (c) => c.serviceStatus === "completed",
+    match: (c) => c.serviceStatus === "completed" && c.serviceRecordOverdue !== true,
     counter: "명",
   },
 ];
@@ -944,7 +955,7 @@ export function ClientDetailContent({
     && client.serviceStatus !== "terminated"
     && client.serviceStatus !== "replacement_requested";
   const isBookingDateMissing = !client.startDate || !client.endDate;
-  const group = GROUPS.find((g) => g.match(client)) ?? GROUPS[1];
+  const group = GROUPS.find((g) => g.match(client)) ?? GROUPS.find((g) => g.key === "active") ?? GROUPS[0];
   const clientBadges = getMobileClientBadges(client);
   const detailAvatarTone = clientBadges[0]?.tone ?? group.badgeTone;
   const contractCard = contractCardStatus(client, contractDocument);

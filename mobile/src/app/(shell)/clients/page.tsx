@@ -4,9 +4,7 @@ import { User, Users, Workflow } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { useClientDetailController } from "@/components/app/clients/client-detail-controller";
-import { SERVICE_RECORD_OVERDUE_LABEL } from "@/components/app/clients/service-record-overdue";
 import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
-import { WarningTriangleIcon } from "@/components/app/ui/warning-triangle-icon";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
 import { useServiceRecordMissingClients } from "@/features/clients/hooks/use-clients";
@@ -429,11 +427,6 @@ export default function ClientsPage() {
                         meta={clientMeta(c)}
                         right={c.servicePeriodMismatch === true ? (
                           <PeriodMismatchIndicator data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_body_section_row_period-mismatch-warning" />
-                        ) : c.serviceRecordOverdue === true ? (
-                          <WarningTriangleIcon
-                            data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_body_section_row_record-overdue-warning"
-                            label={SERVICE_RECORD_OVERDUE_LABEL}
-                          />
                         ) : (
                           <ListRowBadges
                             data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_body_section_row_badges"
