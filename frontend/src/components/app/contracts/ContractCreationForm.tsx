@@ -1264,7 +1264,10 @@ export const ContractCreationForm = ({
     onSubmissionStateChange?.(true);
     // 이 실행이 보낸 고객과 초안의 고객이 달라졌는지. store의 draftToken은 다시 연 폼의 제출도 함께 쓰므로 여기서만 기억해요.
     let customerChanged = false;
-    const isReplaced = (): boolean => customerChanged || isDraftReplaced(draftToken);
+    // 이 실행이 맡은 고객 id. 이 실행이 고객을 붙이거나 떼면 따라 바뀌어요. 메시지 화면은 draftToken을 바꾸지 않고 다른 고객을 써요.
+    let runClientId = clientId;
+    const isReplaced = (): boolean =>
+      customerChanged || isDraftReplaced(draftToken) || useFormStore.getState().clientId !== runClientId;
     try {
       if (employeeId === null || (showEmployee2 && employee2Id === null)) {
         // 문제는 제공인력 선택 필드의 라벨 줄 메시지로 보여줘요.
@@ -1417,6 +1420,7 @@ export const ContractCreationForm = ({
           if (!reusedExistingClient) autoRegisteredClientId = newClient.id;
           if (!isReplaced()) {
             setClientId(newClient.id);
+            runClientId = newClient.id;
             if (!reusedExistingClient) setRegisteredClientId(newClient.id);
             // 다시 쓴 고객은 이미 저장된 고객이라, 다음 제출부터는 고른 고객처럼 저장값과 비교해요.
             if (reusedExistingClient) {
@@ -1583,7 +1587,10 @@ export const ContractCreationForm = ({
           if (await requestConfirmation("방금 자동 등록된 고객이 남아 있습니다. 고객을 삭제할까요?")) {
             try {
               await deleteClientMutation.mutateAsync(autoRegisteredClientId);
-              if (!isReplaced()) setClientId(null);
+              if (!isReplaced()) {
+                setClientId(null);
+                runClientId = null;
+              }
             } catch (deleteError) {
               if (isAxiosError(deleteError)) {
                 const normalizedDelete = normalizeApiError(deleteError, { locale: "ko-KR", operation: "mutation" });
@@ -1905,8 +1912,12 @@ export const ContractCreationForm = ({
     try {
       const fresh = await refreshForSave();
       // 달력을 확인하는 동안 초안이 바뀌었으면 아무것도 저장하거나 보내지 않아요.
-      // 새 고객 초안은 이름·연락처가 달라진 것도 다른 초안이에요.
-      if (isDraftReplaced(draftToken) || (clientId === null && !draftStillNamesCustomer({ name, phone }))) {
+      // 메시지 화면이 다른 고객을 쓴 초안과, 이름·연락처가 달라진 새 고객 초안도 다른 초안이에요.
+      if (
+        isDraftReplaced(draftToken)
+        || useFormStore.getState().clientId !== clientId
+        || (clientId === null && !draftStillNamesCustomer({ name, phone }))
+      ) {
         reportDroppedSubmission(draftToken);
         return;
       }

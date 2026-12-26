@@ -1462,4 +1462,101 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
       await expectEndDateOnScreen("2026-09-25");
     });
   });
+
+  // A message screen writes another customer into the shared draft without starting a new draft.
+  describe("a customer written by a message screen while a submission runs", () => {
+    // What the message form writes when staff pick a registered recipient.
+    function pickOnMessageScreen(client: Client) {
+      const store = draft();
+      store.setClientId(client.id);
+      store.setName(client.name);
+      store.setPhone(client.phone ?? "");
+      store.setBirthday(client.birthday ?? "");
+      store.setDueDate(client.dueDate ?? "");
+      store.setAddress(client.address ?? "");
+      store.setStartDate(client.startDate ?? "");
+      store.setEndDate(client.endDate ?? "");
+      store.setFullPrice(client.fullPrice ?? "");
+      store.setGrant(client.grant ?? "");
+      store.setActualPrice(client.actualPrice ?? "");
+      store.setVoucherType(client.type ?? "");
+      store.setVoucherDuration(String(client.duration));
+      store.setArea(client.areaId ?? "");
+    }
+
+    function leaveWriteAndReturn(page: Page) {
+      page.unmount();
+      pickOnMessageScreen(CLIENT_B);
+      renderPage();
+      fireEvent.click(headerSendButton());
+      return draft();
+    }
+
+    it.each([
+      {
+        answer: "success",
+        settleWith: (enqueue: ReturnType<typeof deferred>) => enqueue.resolve(accepted),
+        toasts: [[{ description: STARTED }]],
+      },
+      {
+        answer: "failure",
+        settleWith: (enqueue: ReturnType<typeof deferred>) => enqueue.reject(httpError(503)),
+        toasts: [[{ variant: "destructive", description: GENERIC_FAILURE }]],
+      },
+    ])("leaves that customer's draft alone when the earlier send answers with a late $answer", async ({ settleWith, toasts }) => {
+      const page = renderPage();
+      openDraftFor(CLIENT_A);
+      const enqueue = await submitPendingEnqueue();
+      const snapshot = leaveWriteAndReturn(page);
+
+      await settle(() => settleWith(enqueue));
+
+      expectDraftUntouched(snapshot, 0);
+      expect(draft()).toMatchObject({
+        clientId: CLIENT_B.id,
+        voucherType: "A가2형", voucherDuration: "10", fullPrice: "700000", grant: "500000", actualPrice: "200000",
+      });
+      expect(mockToast.mock.calls).toEqual(toasts);
+    });
+
+    it("sends nothing when that customer is written during the calendar check", async () => {
+      const page = renderPage();
+      openDraftFor(CLIENT_A);
+      const check = deferred();
+      mockRefreshForSave.mockImplementationOnce(() => check.promise);
+      await pressSubmit();
+      const snapshot = leaveWriteAndReturn(page);
+
+      await settle(() => check.resolve(calendarFresh));
+
+      expect(mockEnqueue).not.toHaveBeenCalled();
+      expectDraftUntouched(snapshot, 0);
+      expect(mockToast.mock.calls).toEqual(DROPPED_TOASTS);
+    });
+
+    it("does not count attaching the customer the run registered as another customer", async () => {
+      renderPage();
+      openNewClientDraft();
+      await pressSubmit();
+
+      await waitFor(() => expect(form()).not.toBeInTheDocument());
+      expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ clientId: 999 }));
+      expect(draft()).toMatchObject({ clientId: 999, voucherType: "", voucherDuration: "", fullPrice: "" });
+      expect(mockToast.mock.calls).toEqual([[{ description: STARTED }]]);
+    });
+
+    it("does not count removing the customer the run registered as another customer", async () => {
+      renderPage();
+      openNewClientDraft();
+      mockIssuerPhoneError = new Error("issuer");
+      await pressSubmit();
+      await answerDialog("확인");
+
+      await waitFor(() => expect(draft().clientId).toBeNull());
+      expect(mockDeleteClient).toHaveBeenCalledWith(999);
+      await expectAlert(REMAINING_CLIENT_FAILURE);
+      expect(currentStep()).toBe(3);
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+  });
 });
