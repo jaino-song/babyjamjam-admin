@@ -15,6 +15,19 @@ frontend/mobile의 UI를 만들거나 고치기 전에 **반드시** 다음 두 
 - page의 className에는 layout 클래스만 — 시각 스타일(`bg-*`, `text-*`, `border-*`, `rounded-*`, `shadow-*`)은 컴포넌트 내부로.
 - 필요한 컴포넌트가 없으면 page에 만들지 말고, 디자인 시스템에 추가를 먼저 제안한다.
 
+## 로컬 패키지 lint를 반복할 때
+
+같은 작업 트리에서 패키지 전체를 여러 번 검사할 때는 ESLint의 파일 내용 기반 캐시를 쓴다.
+저장소 루트에서 아래 `./backend`를 검사 대상(`./frontend`, `./mobile` 포함)으로 바꾼다.
+
+```sh
+pnpm --filter ./backend run lint --cache --cache-strategy content --cache-location node_modules/.cache/agent-lint.eslintcache
+```
+
+첫 실행이 캐시를 만든다. 패키지별 로컬 캐시를 다른 작업 트리와 공유하지 않는다.
+의존성·설정·플러그인·공유 규칙이나 파일 간 참조 관계가 바뀌면 해당 캐시를 폐기하고 기존 lint 명령을 쓴다.
+최종 검증과 CI는 기존 캐시 없는 명령으로 실행하고 `lint:ui-architecture` 등 별도 검사도 그대로 수행한다.
+
 ## Repo-local: 인증이 필요한 로컬 QA
 
 - 작업 worktree를 만든 직후 `env-bootstrap`을 실행한다.
