@@ -16,6 +16,7 @@ import {
   KR_BUILTIN_CALENDAR,
 } from "@/lib/date/business-days";
 import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
+import { todayIsoDate } from "@/lib/contracts/date-input";
 import {
   buildContractSubmissionAlert,
   buildHeadlessProviderFailureAlert,
@@ -2645,6 +2646,237 @@ describe("mobile contract form - a picked client keeps its stored end date", () 
       await openAgain(view, () => useCalendar({ calendar: OTHER_CALENDAR }));
 
       expectEndDate(shown);
+    });
+
+    describe("after a contract was sent", () => {
+      const SENT_PAYMENT = "2026-09-01";
+      const CALCULATED = "2026-09-11";
+      const paymentInput = () => input("payment-card_payment-date-input");
+      const typeInto = (element: HTMLInputElement, value: string) => fireEvent.change(element, { target: { value } });
+      const typeCustomer = (name: string, phone: string) => {
+        typeInto(document.getElementById("contract-create-client-name") as HTMLInputElement, name);
+        typeInto(phoneInput(), phone);
+      };
+      const typeDates = (endDate: string, paymentDate: string) => {
+        typeEndDate(endDate);
+        typeInto(paymentInput(), paymentDate);
+      };
+      const toFirstStep = () => {
+        for (let i = 0; i < 3; i += 1) fireEvent.click(screen.getByRole("button", { name: "이전" }));
+      };
+      const sent = (call: number) => mockDispatchHeadless.mock.calls[call]?.[0] as Record<string, unknown>;
+      const draft = () => useFormStore.getState();
+
+      async function send(times: number) {
+        await waitFor(() => expect(screen.getByRole("button", { name: "계약서 생성" })).toBeEnabled());
+        submit();
+        await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(times));
+      }
+
+      // The picked customer's draft, turned into the hand-typed customer X.
+      async function openCustomerX(stored: Client[] = []) {
+        mockClients = [keepClient({ duration: 5 }), ...stored];
+        const view = await openPage();
+        selectStoredClient();
+        typeCustomer("고객 X", "01012341234");
+        goToPeriodStep();
+        typeDates(TYPED_END, SENT_PAYMENT);
+        return view;
+      }
+
+      async function sendReusedCustomer() {
+        mockCreateClient
+          .mockRejectedValueOnce({
+            isAxiosError: true,
+            response: { status: 409, data: { code: "CLIENT_PHONE_ALREADY_REGISTERED" } },
+          })
+          .mockResolvedValueOnce({ id: 7 });
+        const view = await openCustomerX();
+        submit();
+        const question = await screen.findByRole("dialog", { name: "계약서 생성 확인" });
+        fireEvent.click(within(question).getByRole("button", { name: "확인" }));
+        await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(1));
+        return view;
+      }
+
+      async function sendPhoneMatchedCustomer() {
+        const view = await openCustomerX([
+          makeClient({ id: 21, name: "저장된 다른 이름", phone: "01012341234" }),
+        ]);
+        await send(1);
+        expect(mockCreateClient).not.toHaveBeenCalled();
+        return view;
+      }
+
+      describe.each([
+        ["a customer reused through the question", sendReusedCustomer],
+        ["a customer matched by phone", sendPhoneMatchedCustomer],
+      ])("to %s", (_case, sendFirst) => {
+        it.each(["on the same page", "on the next visit"])(
+          "gives the next hand-typed customer today's payment date and a calculated end date %s",
+          async (where) => {
+            const view = await sendFirst();
+            expect(sent(0)).toMatchObject({ endDate: TYPED_END, copaymentReceivedDate: SENT_PAYMENT });
+            mockCreateClient.mockReset().mockResolvedValue({ id: 9 });
+            if (where === "on the next visit") {
+              view.unmount();
+              await openPage();
+            } else {
+              toFirstStep();
+            }
+
+            typeCustomer("고객 Y", "01099990000");
+            goToPeriodStep();
+            await send(2);
+
+            expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+              name: "고객 Y", endDate: CALCULATED,
+            }));
+            expect(sent(1)).toMatchObject({ endDate: CALCULATED, copaymentReceivedDate: todayIsoDate() });
+          },
+        );
+      });
+
+      async function openWithTypedDates() {
+        const view = await openPickedClient({ duration: 5 });
+        typeDates(TYPED_END, SENT_PAYMENT);
+        return view;
+      }
+
+      async function sendTypedDates() {
+        submit();
+        fireEvent.click(await screen.findByRole("button", { name: CONTRACT_ONLY }));
+        await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(1));
+      }
+
+      function expectDatesEnded() {
+        expect(draft()).toMatchObject({
+          endDate: CALCULATED, keptEndDateInputs: null, paymentDate: todayIsoDate(),
+        });
+      }
+
+      function expectDatesKept() {
+        expect(draft()).toMatchObject({ endDate: TYPED_END, paymentDate: SENT_PAYMENT });
+        expect(draft().keptEndDateInputs).not.toBeNull();
+      }
+
+      it.each([
+        ["the dispatch succeeds", () => {}, async () => {}],
+        [
+          "the document is adopted",
+          () => {
+            mockDispatchHeadless.mockResolvedValueOnce({
+              ok: false, reason: "local_persist_failed", remoteDocumentId: "doc-remote",
+            });
+            mockAdoptDocument.mockReset().mockResolvedValueOnce({ documentId: "doc-adopted" });
+          },
+          async () => { await waitFor(() => expect(mockStartNavigation).toHaveBeenCalledTimes(1)); },
+        ],
+        [
+          "the signing window reports success",
+          () => {
+            mockDispatchHeadless.mockResolvedValueOnce({
+              ok: false, reason: "template_navigation_failed", fallbackHint: "iframe",
+            });
+            mockGenerateDocument.mockReset().mockResolvedValueOnce({ mode: { type: "01" } });
+            mockOpenDocument.mockReset();
+          },
+          async () => {
+            await waitFor(() => expect(mockOpenDocument).toHaveBeenCalledTimes(1), { timeout: 5000 });
+            expectDatesKept();
+            const { onSuccess } = mockOpenDocument.mock.calls[0][2];
+            await act(async () => onSuccess({ code: "-1", document_id: "doc-iframe" }));
+          },
+        ],
+      ])("ends the typed dates once %s", async (_case, arrange, finish) => {
+        arrange();
+        await openWithTypedDates();
+
+        await sendTypedDates();
+        await finish();
+
+        await waitFor(expectDatesEnded);
+      });
+
+      function holdDispatch() {
+        let settle!: (result: unknown) => void;
+        mockDispatchHeadless.mockReturnValueOnce(new Promise((resolve) => {
+          settle = resolve;
+        }));
+        return () => act(async () => settle({ ok: true, documentId: "doc-late", durationMs: 1 }));
+      }
+
+      it("ends them too when the send succeeds after staff left", async () => {
+        const finishSend = holdDispatch();
+        const view = await openWithTypedDates();
+        await sendTypedDates();
+        view.unmount();
+
+        await finishSend();
+
+        expect(draft()).toMatchObject({ keptEndDateInputs: null, paymentDate: todayIsoDate() });
+        await openPage();
+        goToPeriodStep();
+        expectEndDate(CALCULATED);
+        expect(paymentInput()).toHaveValue(todayIsoDate());
+      });
+
+      it("leaves another draft's typed dates alone when an earlier send succeeds late", async () => {
+        const finishSend = holdDispatch();
+        const view = await openWithTypedDates();
+        await sendTypedDates();
+        view.unmount();
+        await openPage();
+        typeCustomer("고객 Y", "01099990000");
+        goToPeriodStep();
+        typeDates("2026-11-20", "2026-09-02");
+
+        await finishSend();
+
+        expect(draft()).toMatchObject({ endDate: "2026-11-20", paymentDate: "2026-09-02" });
+        expect(draft().keptEndDateInputs).not.toBeNull();
+      });
+
+      it("keeps them after a failed send, and the retry sends them", async () => {
+        mockDispatchHeadless.mockResolvedValueOnce({ ok: false, reason: "template_workflow_config_invalid" });
+        await openWithTypedDates();
+        await sendTypedDates();
+
+        expectDatesKept();
+        await send(2);
+        expect(sent(1)).toMatchObject({ endDate: TYPED_END, copaymentReceivedDate: SENT_PAYMENT });
+      });
+
+      it("keeps them after a send that ends uncertain", async () => {
+        mockDispatchHeadless.mockResolvedValueOnce({ ok: false, outcome: "UNKNOWN" });
+        const view = await openWithTypedDates();
+        await sendTypedDates();
+        await waitFor(() => expect(screen.getByRole("button", { name: "계약서 생성" })).toBeDisabled());
+
+        expectDatesKept();
+        view.unmount();
+        expectDatesKept();
+      });
+
+      it("keeps them after a submission that was stopped by leaving", async () => {
+        let finishCheck!: () => void;
+        const unchanged = { ok: true, calendar: BRANCH_CALENDAR, changed: false } as const;
+        const view = await openWithTypedDates();
+        useCalendar({
+          refreshForSave: () => new Promise((resolve) => {
+            finishCheck = () => resolve(unchanged);
+          }),
+        });
+        typeInto(paymentInput(), SENT_PAYMENT.replace("-01", "-03"));
+        typeInto(paymentInput(), SENT_PAYMENT);
+        submit();
+        view.unmount();
+
+        await act(async () => finishCheck());
+
+        expect(mockDispatchHeadless).not.toHaveBeenCalled();
+        expectDatesKept();
+      });
     });
 
     // Five days from 2026-09-07 end on 2026-09-11, so this stored end date is the customer's own.

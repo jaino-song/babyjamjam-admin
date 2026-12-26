@@ -951,17 +951,33 @@ export default function ContractCreationPage() {
     setClientSelectionCount((count) => count + 1);
   };
 
-  // The dropped customer's stored end date goes with them: it stops being kept, and the effect
-  // above calculates one as it does for a selection without a stored end date. One that staff
-  // typed or emptied differs from the stored one and stays.
+  // The end date stops being kept, and the effect above calculates one as it does for a
+  // selection without a stored end date.
+  const stopKeepingEndDate = () => {
+    keptEndDateInputsRef.current = null;
+    setKeptEndDateInputs(null);
+    endDateCalcInputsRef.current = null;
+    setClientSelectionCount((count) => count + 1);
+  };
+
+  // A sent contract ends what the draft kept for it, so that the next customer typed into the
+  // draft gets neither its end date nor its payment date.
+  const endKeptDatesOfSentContract = () => {
+    // A send can finish after staff left and typed another customer into the draft.
+    const draft = useFormStore.getState();
+    if (draft.name !== name || draft.phone !== phone) return;
+    stopKeepingEndDate();
+    resetPaymentDate(todayIsoDate());
+  };
+
+  // The dropped customer's stored end date goes with them. One that staff typed or emptied
+  // differs from the stored one and stays.
   const releaseStoredEndDate = () => {
     const baseline = loadedClientBaselineRef.current;
     if (clientId === null || baseline?.id !== clientId) return;
     if (endDate !== baseline.snapshot.endDate.value) return;
 
-    keptEndDateInputsRef.current = null;
-    endDateCalcInputsRef.current = null;
-    setClientSelectionCount((count) => count + 1);
+    stopKeepingEndDate();
   };
 
   const handleClientNameInputChange = (nextName: string) => {
@@ -1310,6 +1326,7 @@ export default function ContractCreationPage() {
           }
           iframeOutcomeConfirmedRef.current = true;
           submissionFinishedRef.current = true;
+          endKeptDatesOfSentContract();
           queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
           supersedePreviousContract(finalClientId);
           redirectAfterSuccess(() => {
@@ -1665,6 +1682,7 @@ export default function ContractCreationPage() {
 
         if (isHeadlessSuccessResponse(headless)) {
           submissionFinishedRef.current = true;
+          endKeptDatesOfSentContract();
           supersedePreviousContract(finalClientId);
           redirectAfterSuccess(() => {
             setIsProgressModalOpen(false);
@@ -1744,6 +1762,7 @@ export default function ContractCreationPage() {
               return;
             }
             submissionFinishedRef.current = true;
+            endKeptDatesOfSentContract();
             supersedePreviousContract(finalClientId);
             redirectAfterSuccess(() => {
               setIsProgressModalOpen(false);
