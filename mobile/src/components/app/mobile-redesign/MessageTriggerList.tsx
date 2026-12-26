@@ -17,6 +17,7 @@ import {
   SettingsListItem,
   SettingsListRowsSkeleton,
 } from "@/components/app/mobile-redesign/settings/SettingsListCard";
+import { SERVICE_RECORD_REMINDER_RECIPIENT_LABEL } from "@/components/app/mobile-redesign/settings/settings-items";
 import { Switch } from "@/components/ui/switch";
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
@@ -224,7 +225,7 @@ export function MessageTriggerList({
   const displayRows = useMemo<TriggerDisplayRow[]>(() => {
     const standalone: TriggerDisplayRow[] = [...rules].sort(compareTriggerRules).map((rule) => {
       const matchingLogs = logs.filter((log) => isCurrentMonthLog(log) && matchesTriggerLog(log, rule));
-      return { kind: "live", rule, title: getRuleTitle(rule), timingLabel: `${getRuleTimingLabel(rule)} · ${MESSAGE_RECIPIENT_LABELS[rule.recipientType]}`, channelLabel: "SMS", icon: MessageSquareText, tone: "primary", monthlyCount: isLogsLoading || isLogsError ? null : matchingLogs.length, failedCount: isLogsLoading || isLogsError ? null : matchingLogs.filter((log) => log.status === "failed").length };
+      return { kind: "live", rule, title: getRuleTitle(rule), timingLabel: `${getRuleTimingLabel(rule)} · ${isServiceRecordReminderRule(rule) ? SERVICE_RECORD_REMINDER_RECIPIENT_LABEL : MESSAGE_RECIPIENT_LABELS[rule.recipientType]}`, channelLabel: "SMS", icon: MessageSquareText, tone: "primary", monthlyCount: isLogsLoading || isLogsError ? null : matchingLogs.length, failedCount: isLogsLoading || isLogsError ? null : matchingLogs.filter((log) => log.status === "failed").length };
     });
     const groups: TriggerDisplayRow[] = (rulesResponse?.groups ?? []).flatMap((group) => {
       const first = group.rules[0];

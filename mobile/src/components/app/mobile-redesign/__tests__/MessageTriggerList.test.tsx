@@ -211,9 +211,9 @@ describe("MessageTriggerList", () => {
       renderPage(jest.fn());
 
       const reminder = await screen.findByText("제공기록지 미작성 알림");
-      expect(reminder.closest("[data-trigger-key]")).toHaveTextContent("기록이 없는 날의 다음 날 오전 9시 · 주 담당 제공인력 · SMS");
+      expect(reminder.closest("[data-trigger-key]")).toHaveTextContent("기록이 없는 날의 다음 날 오전 9시 · 담당 제공인력 · SMS");
       const missed = screen.getByText("제공기록지 미제출 날짜 안내");
-      expect(missed.closest("[data-trigger-key]")).toHaveTextContent("서비스 종료일 오전 9시 · 주 담당 제공인력 · SMS");
+      expect(missed.closest("[data-trigger-key]")).toHaveTextContent("서비스 종료일 오전 9시 · 담당 제공인력 · SMS");
       expect(document.body).not.toHaveTextContent("서비스 시작 당일");
       expect(document.body).not.toHaveTextContent("서비스 종료 당일");
     });
