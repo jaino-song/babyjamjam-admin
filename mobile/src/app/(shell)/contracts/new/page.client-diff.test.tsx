@@ -3114,8 +3114,10 @@ describe("mobile contract form - a picked client keeps its stored end date", () 
         expectEndDate(TYPED_END);
       }
 
+      // Another customer comes first, with a different end date: only the draft's own row may count.
       const refreshClientList = () => {
-        mockClients = [keepClient({ duration: 5, endDate: TYPED_END })];
+        const other = keepClient({ id: 8, name: "다른 고객", phone: "01077778888", duration: 5 });
+        mockClients = [other, keepClient({ duration: 5, endDate: TYPED_END })];
       };
 
       async function sendSecondTime(storedBeforeSave: string) {
