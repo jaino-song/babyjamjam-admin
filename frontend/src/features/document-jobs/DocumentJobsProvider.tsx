@@ -114,6 +114,7 @@ export function DocumentJobsProvider({ children }: { children: ReactNode }) {
     isAuthenticated,
     isPopoverOpen: isPopoverOpen || detailsWanted,
     fetchWhenActive: false,
+    refetchIntervalInBackground: detailsWanted,
   });
   const jobs = jobsQuery.data;
   const pendingDetailIds = failureStack.jobIds.filter(
