@@ -1527,20 +1527,32 @@ describe("mobile client wizard voucher lookup before save", () => {
       it.each([
         ["hand-changed", { fullPrice: "1234000", grant: "900000", actualPrice: "334000" }, ""],
         ["table-equal", prices2026, LOAD_FAILED],
-      ])("waits for the comparison lookup before any notice for %s stored amounts", async (_kind, stored, notice) => {
+      ])("shows the notice while the comparison lookup is pending, then by its answer, for %s stored amounts", async (_kind, stored, answeredNotice) => {
         mockAllYearsOverride = { isLoading: true };
         mockVoucherLookupByYear[2027] = { isError: true };
         const view = await voucherEdit(stored);
         await editStart("2027-01-04");
 
-        startDateNotice().toHaveAccessibleDescription("");
+        startDateNotice().toHaveAccessibleDescription(LOAD_FAILED);
         checkAmounts(stored);
 
         await rerenderWith(view, () => {
           mockAllYearsOverride = { data: [{ ...row2026, year: 2026 }, { ...row2027, year: 2027 }] };
         });
-        startDateNotice().toHaveAccessibleDescription(notice);
+        startDateNotice().toHaveAccessibleDescription(answeredNotice);
         checkAmounts(stored);
+      });
+
+      it("sends no prices for a save pressed while the comparison lookup is pending, with the notice shown", async () => {
+        mockAllYearsOverride = { isLoading: true };
+        mockVoucherLookupByYear[2027] = { isError: true };
+        await voucherEdit(prices2026);
+        await editStart("2027-01-04");
+
+        startDateNotice().toHaveAccessibleDescription(LOAD_FAILED);
+        await submitEdit();
+        expect(calledDto()).toMatchObject({ startDate: "2027-01-04", endDate: "2027-01-11", duration: 5 });
+        expectNoPrices();
       });
 
       it.each([5, null])("shows at the start date that the chosen type did not load (duration %s)", async (duration) => {

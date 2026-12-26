@@ -1531,20 +1531,32 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             it.each([
               ["hand-changed", { fullPrice: "1234000", grant: "900000", actualPrice: "334000" }, false],
               ["table-equal", prices2026, true],
-            ])("waits for the comparison lookup before any notice for %s stored amounts", async (_kind, stored, noticed) => {
+            ])("shows the notice while the comparison lookup is pending, then by its answer, for %s stored amounts", async (_kind, stored, keptByAnswer) => {
               allYearsOverride = { isLoading: true };
               januaryLookup = { isError: true };
               const rerender = await openVoucherEdit(stored);
               await editStart("2027-01-04");
 
               checkAmounts(stored);
-              expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
+              expect(startDate()).toHaveAccessibleDescription(LOAD_FAILED);
 
               await rerenderWith(rerender, () => {
                 allYearsOverride = { data: [{ ...row2026, year: 2026 }, { ...row2027, year: 2027 }] };
               });
               checkAmounts(stored);
-              expect(screen.queryByText(LOAD_FAILED) !== null).toBe(noticed);
+              expect(screen.queryByText(LOAD_FAILED) !== null).toBe(keptByAnswer);
+            });
+
+            it("sends no prices for a save pressed while the comparison lookup is pending, with the notice shown", async () => {
+              allYearsOverride = { isLoading: true };
+              januaryLookup = { isError: true };
+              await openVoucherEdit(prices2026);
+              await editStart("2027-01-04");
+
+              expect(startDate()).toHaveAccessibleDescription(LOAD_FAILED);
+              await submitEdit();
+              expect(calledDto()).toMatchObject({ startDate: "2027-01-04", endDate: "2027-01-11", duration: 5 });
+              expectNoPrices();
             });
 
             it.each([5, null])("shows at the start date that the chosen type did not load (duration %s)", async (duration) => {
