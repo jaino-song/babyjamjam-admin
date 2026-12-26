@@ -2925,6 +2925,93 @@ describe("mobile contract form - a picked client keeps its stored end date", () 
         },
       );
 
+      // Five days from 2026-09-07 end on 2026-09-11, so this stored end date is the customer's own.
+      const STORED_END = "2026-09-10";
+
+      function expectStoredEndKept() {
+        expectEndDate(STORED_END);
+        expect(draft().keptEndDateInputs).not.toBeNull();
+      }
+
+      async function openPickedClientWithStoredEnd() {
+        const view = await openPickedClient({ duration: 5, endDate: STORED_END });
+        typeInto(paymentInput(), SENT_PAYMENT);
+        return view;
+      }
+
+      it("sends a picked customer's own stored end date again after a success", async () => {
+        await openPickedClientWithStoredEnd();
+        await send(1);
+        expect(sent(0)).toMatchObject({ endDate: STORED_END });
+
+        await waitFor(expectStoredEndKept);
+        await send(2);
+
+        expect(screen.queryByRole("button", { name: CONTRACT_ONLY })).not.toBeInTheDocument();
+        expect(sent(1)).toMatchObject({ endDate: STORED_END });
+
+        toFirstStep();
+        typeCustomer("고객 Y", "01099990000");
+        expect(draft()).toMatchObject({ endDate: CALCULATED, keptEndDateInputs: null });
+      });
+
+      it("resets the payment date although the picked customer's stored end date stays", async () => {
+        await openPickedClientWithStoredEnd();
+        await send(1);
+
+        await waitFor(() => expect(draft().paymentDate).toBe(todayIsoDate()));
+        expect(paymentInput()).toHaveValue(todayIsoDate());
+        expectStoredEndKept();
+      });
+
+      it("keeps a picked customer's own stored end date after a late success", async () => {
+        const finishSend = holdDispatch();
+        const view = await openPickedClientWithStoredEnd();
+        await send(1);
+        view.unmount();
+        await openPage();
+        goToPeriodStep();
+
+        await finishSend();
+
+        expectStoredEndKept();
+        toFirstStep();
+        typeCustomer("고객 Y", "01099990000");
+        expect(draft()).toMatchObject({ endDate: CALCULATED, keptEndDateInputs: null });
+      });
+
+      it("keeps a typed end date that staff saved to the picked customer's record", async () => {
+        await openWithTypedDates();
+        submit();
+        fireEvent.click(await screen.findByRole("button", { name: UPDATE_CLIENT }));
+        await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(1));
+
+        await waitFor(() => expect(draft().paymentDate).toBe(todayIsoDate()));
+        expect(mockUpdateClient).toHaveBeenCalledWith(expect.objectContaining({
+          id: 7, dto: expect.objectContaining({ endDate: TYPED_END }),
+        }));
+        expectEndDate(TYPED_END);
+        expect(draft().keptEndDateInputs).not.toBeNull();
+      });
+
+      it("writes nothing on a late success when the draft has no date to end", async () => {
+        const finishSend = holdDispatch();
+        const view = await openPickedClient({ duration: 5, endDate: "" });
+        await sendTypedDates();
+        view.unmount();
+        await openPage();
+        goToPeriodStep();
+        expectEndDate(CALCULATED);
+        expect(draft()).toMatchObject({ keptEndDateInputs: null, paymentDate: todayIsoDate() });
+        const onDraftChange = jest.fn();
+        const unsubscribe = useFormStore.subscribe(onDraftChange);
+
+        await finishSend();
+
+        unsubscribe();
+        expect(onDraftChange).not.toHaveBeenCalled();
+      });
+
       it("keeps them after a failed send, and the retry sends them", async () => {
         mockDispatchHeadless.mockResolvedValueOnce({ ok: false, reason: "template_workflow_config_invalid" });
         await openWithTypedDates();

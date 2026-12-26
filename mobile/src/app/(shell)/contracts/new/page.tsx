@@ -961,6 +961,13 @@ export default function ContractCreationPage() {
     setClientSelectionCount((count) => count + 1);
   };
 
+  // The end date is the one stored for the customer the draft holds.
+  const holdsStoredEndDate = (draftClientId: number | null, draftEndDate: string) => {
+    const baseline = loadedClientBaselineRef.current;
+    return draftClientId !== null && baseline?.id === draftClientId
+      && draftEndDate === baseline.snapshot.endDate.value;
+  };
+
   // The end date stops being kept, and the effect above calculates one as it does for a
   // selection without a stored end date.
   const stopKeepingEndDate = () => {
@@ -974,10 +981,11 @@ export default function ContractCreationPage() {
   // draft gets neither its end date nor its payment date.
   const endKeptDatesOfSentContract = () => {
     // A send can finish after staff left and changed the draft, so only a date that is still the sent one ends.
-    // With nothing to end, nothing is written.
+    // The stored end date of a customer the draft still holds stays theirs. With nothing to end, nothing is written.
     const draft = useFormStore.getState();
     const today = todayIsoDate();
-    if (draft.keptEndDateInputs && toIsoDate(draft.endDate) === effectiveEndDate) stopKeepingEndDate();
+    if (draft.keptEndDateInputs && toIsoDate(draft.endDate) === effectiveEndDate
+      && !holdsStoredEndDate(draft.clientId, draft.endDate)) stopKeepingEndDate();
     if (effectivePaymentDate !== today && toIsoDate(draft.paymentDate) === effectivePaymentDate) {
       resetPaymentDate(today);
     }
@@ -986,11 +994,7 @@ export default function ContractCreationPage() {
   // The dropped customer's stored end date goes with them. One that staff typed or emptied
   // differs from the stored one and stays.
   const releaseStoredEndDate = () => {
-    const baseline = loadedClientBaselineRef.current;
-    if (clientId === null || baseline?.id !== clientId) return;
-    if (endDate !== baseline.snapshot.endDate.value) return;
-
-    stopKeepingEndDate();
+    if (holdsStoredEndDate(clientId, endDate)) stopKeepingEndDate();
   };
 
   const handleClientNameInputChange = (nextName: string) => {
