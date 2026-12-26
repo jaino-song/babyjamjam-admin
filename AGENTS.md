@@ -48,6 +48,19 @@ pnpm --filter ./backend run lint --cache --cache-strategy content --cache-locati
 - 두 명령은 `frontend/.env.local`의 서버 전용 `LOCAL_AUTO_LOGIN_*` 값만 로컬 개발 프로세스에 전달한다. 값이 없거나 로컬 백엔드가 아닌 경우 서버 시작 전에 실패해야 한다.
 - 자동 로그인 QA에 `next start`, 터널, reverse proxy, 비루프백 호스트를 사용하지 않는다. 배포와 production-mode 검증은 수동 로그인 경계를 유지한다.
 
+## 로컬에서 타입 검사를 반복할 때
+
+모바일 소스를 여러 번 수정할 때는 출력을 계속 읽고 종료할 수 있는 터미널에서 아래 명령을 저장소 루트 기준으로 한 번 실행한다. 프런트엔드는 `./mobile`을 `./frontend`로 바꾼다.
+
+```sh
+pnpm --filter ./mobile run type-check --watch --preserveWatchOutput --pretty false
+```
+
+- 최초 검사가 끝난 뒤 편집한다. 저장할 때마다 해당 변경의 새 검사 시작과 완료 메시지, 오류 수를 확인한다. 이전 출력으로 통과를 판단하지 않는다.
+- 설정·의존성·생성 파일이 바뀌거나 변경 감지가 누락되면 종료하고 기존 단발 명령으로 다시 검사한다.
+- 작업을 마치면 Ctrl+C로 종료하고 프로세스가 끝났는지 확인한다. 감시가 어렵거나 메모리가 부족하면 처음부터 단발 명령을 쓴다.
+- 최종 검증은 감시를 종료한 뒤 후보 커밋에서 기존 타입 검사와 필수 검사를 새로 실행한다.
+
 ## Repo-local: QA DB와 테스트 계정
 
 **머지 전 QA는 로컬 서버 + dev DB에서 한다.** 후보 worktree 루트에서 백엔드를 `pnpm dev:be`(포트 3001)로 먼저 띄우고, 이어서 위의 `pnpm qa:fe`(웹) 또는 `pnpm qa:mobile -- --port <port>`(모바일)를 띄운다. 두 QA 명령은 Next.js만 띄우고 백엔드는 띄우지 않는다. 백엔드는 `env-bootstrap`이 복사한 `backend/.env`의 dev Supabase(`ebiughoiebblasxwgxbe`)를 쓴다. Docker·Valkey·새 DB를 설치하거나 만들지 않는다. `docker-compose.auth-e2e.yml`은 auth e2e 테스트 전용이고 QA 환경이 아니다. dev DB에 마이그레이션·초기화·seed를 돌리지 않는다.
