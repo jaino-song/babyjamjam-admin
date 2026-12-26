@@ -521,6 +521,88 @@ test('service-record-ui reaches all downstream path-filtered required and adviso
   }
 });
 
+const stalePrWorkflows = [
+  'frontend-ci.yml',
+  'mobile-ci.yml',
+  'playwright.yml',
+  'shared-contracts-ci.yml',
+  'backend-full-flow-ci.yml',
+  'windows-compatibility.yml',
+];
+const firstPrAttempt = "github.event_name == 'pull_request' && github.run_attempt == '1'";
+const prGroup = 'ci-pr-{0}-{1}';
+const runGroup = 'ci-run-{0}-{1}-{2}';
+const stalePrConcurrency = {
+  group: `\${{ ${firstPrAttempt} && format('${prGroup}', github.workflow, github.event.pull_request.number) || format('${runGroup}', github.workflow, github.run_id, github.run_attempt) }}`,
+  'cancel-in-progress': `\${{ ${firstPrAttempt} }}`,
+};
+
+function concurrencyFor(workflow) {
+  assert.deepEqual(workflow.concurrency, stalePrConcurrency, 'expected top-level PR concurrency policy');
+  // Model only the validated expression shape. Workflow text stays data.
+  return ({eventName, prNumber, runId, runAttempt}) => {
+    const cancel = eventName === 'pull_request' && runAttempt === '1';
+    const template = cancel ? prGroup : runGroup;
+    const args = cancel ? [workflow.name, prNumber] : [workflow.name, runId, runAttempt];
+    return {group: template.replace(/\{([0-2])\}/g, (_, index) => args[index]), cancel};
+  };
+}
+
+const firstPrRun = {eventName: 'pull_request', prNumber: 42, runId: '831', runAttempt: '1'};
+
+for (const file of stalePrWorkflows) test(`${file}: only first PR attempts can supersede an earlier run`, () => {
+  const workflow = parse(read(file));
+  const concurrency = concurrencyFor(workflow);
+  const first = concurrency(firstPrRun);
+  assert.deepEqual(first, {group: `ci-pr-${workflow.name}-42`, cancel: true});
+  assert.deepEqual(concurrency({...firstPrRun, runId: '832'}), first, 'new commit on the same PR supersedes it');
+  assert.deepEqual(concurrency({...firstPrRun, prNumber: 43, runId: '833'}),
+    {group: `ci-pr-${workflow.name}-43`, cancel: true});
+
+  const independentRuns = [
+    {...firstPrRun, runAttempt: '2'},
+    {...firstPrRun, runAttempt: '3'},
+    {eventName: 'merge_group', runId: '834', runAttempt: '1'},
+    {eventName: 'push', runId: '835', runAttempt: '1'},
+    {eventName: 'workflow_dispatch', runId: '836', runAttempt: '1'},
+    {eventName: 'workflow_dispatch', runId: '837', runAttempt: '1'},
+    {eventName: 'workflow_dispatch', runId: '837', runAttempt: '2'},
+  ];
+  const groups = new Set([first.group]);
+  for (const run of independentRuns) {
+    const actual = concurrency(run);
+    assert.deepEqual(actual, {group: `ci-run-${workflow.name}-${run.runId}-${run.runAttempt}`, cancel: false},
+      `${run.eventName} run ${run.runId}, attempt ${run.runAttempt}`);
+    assert.equal(groups.has(actual.group), false, 'each independent run needs a distinct group');
+    groups.add(actual.group);
+  }
+});
+
+test('the same PR uses a separate concurrency group in each workflow', () => {
+  const groups = stalePrWorkflows.map(file => concurrencyFor(parse(read(file)))(firstPrRun).group.toLowerCase());
+  assert.equal(new Set(groups).size, stalePrWorkflows.length);
+});
+
+test('PR concurrency rejects definitions that can cancel or queue unrelated runs', () => {
+  const {group} = stalePrConcurrency;
+  const invalidPolicies = [
+    undefined,
+    {...stalePrConcurrency, 'cancel-in-progress': true},
+    {...stalePrConcurrency, 'cancel-in-progress': "${{ github.event_name == 'pull_request' }}"},
+    {...stalePrConcurrency, group: group.replace(firstPrAttempt, "github.event_name == 'pull_request'")},
+    {...stalePrConcurrency, group: group.replace('github.workflow', "'common'")},
+    {...stalePrConcurrency, group: group.replace('github.event.pull_request.number', 'github.ref')},
+    {...stalePrConcurrency, group: group.replace("format('ci-run-{0}-{1}-{2}', github.workflow, github.run_id, github.run_attempt)",
+      "format('ci-run-{0}-{1}', github.workflow, github.run_attempt)")},
+    {...stalePrConcurrency, group: group.replace("format('ci-run-{0}-{1}-{2}', github.workflow, github.run_id, github.run_attempt)",
+      "format('ci-run-{0}-{1}', github.workflow, github.run_id)")},
+    {...stalePrConcurrency, group: group.replace("'ci-run-{0}-{1}-{2}'", "'ci-pr-{0}-{1}'")},
+  ];
+  for (const concurrency of invalidPolicies) {
+    assert.throws(() => concurrencyFor({name: 'Frontend CI', concurrency}), /expected top-level PR concurrency policy/);
+  }
+});
+
 const correctionBase = 'a05682829ef59dd072d07401b6cdcf058c309085';
 const correctionOld = name => execFileSync('git', ['show', `${correctionBase}:.github/workflows/${name}`], {cwd:root,encoding:'utf8'});
 test('backend installs declared compiler before executing CI impact contracts; operational blocks are unchanged', () => {
