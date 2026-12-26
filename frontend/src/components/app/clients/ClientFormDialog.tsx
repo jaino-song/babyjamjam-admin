@@ -2841,7 +2841,10 @@ function ClientFormContent({
         firstAllocationKey: string | null,
         expectedVoucherPriceSaveKey: string | null,
     ) => {
-        if (!canWriteInSession(session)) return;
+        if (!canWriteInSession(session)) {
+            explainDroppedPriceSave(expectedVoucherPriceSaveKey, session);
+            return;
+        }
         if (firstAllocationKey !== null &&
             (!(await recheckFirstAllocation(firstAllocationKey, session)) ||
                 !isFirstAllocationSaveCurrent(firstAllocationKey, session))) {

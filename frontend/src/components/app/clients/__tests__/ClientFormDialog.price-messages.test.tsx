@@ -1,11 +1,15 @@
 import { createProblemDetails } from "@babyjamjam/shared";
 import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useEffect } from "react";
 import { render } from "@/test-utils/render-client-form";
 
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { api } from "@/lib/api/client";
+import { AUTH_USER_QUERY_KEY } from "@/lib/auth/query-keys";
 import type { Client } from "@/lib/client/types";
+import { createKrBusinessDayCalendar, KR_BUILTIN_HOLIDAYS } from "@/lib/date/business-days";
 
 import { CLIENT_FORM_STEPPER_STEPS, ClientFormDialog, ClientFormPanel } from "../ClientFormDialog";
 
@@ -161,9 +165,24 @@ async function moveStartDate(startDate: string, endDate: string) {
   await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue(endDate));
 }
 
+let formQueryClient: QueryClient | undefined;
+function QueryClientProbe() {
+  const queryClient = useQueryClient();
+  useEffect(() => { formQueryClient = queryClient; }, [queryClient]);
+  return null;
+}
+
+// The signed-in user is being read again: still the same user, but not settled.
+function refetchAuth() {
+  void formQueryClient!.fetchQuery({ queryKey: AUTH_USER_QUERY_KEY, queryFn: () => new Promise(() => {}) });
+}
+
 async function openEdit(client: Client) {
   const form = (record: Client = client, open = true) => (
-    <ClientFormDialog open={open} client={record} onClose={onClose} />
+    <>
+      <ClientFormDialog open={open} client={record} onClose={onClose} />
+      <QueryClientProbe />
+    </>
   );
   const view = render(form());
   await act(async () => { await Promise.resolve(); });
@@ -659,5 +678,296 @@ describe("ClientFormDialog says at the start date field that prices could not be
 
     expectPrices(["1,600,000", "1,100,000", "500,000"]);
     expectNoLoadFailed();
+  });
+});
+
+const failedRead: MockLookup = { data: undefined, isLoading: false, isError: true };
+const startDateLockError = (serviceStarted: boolean) => ({
+  response: {
+    status: 409,
+    data: {
+      ...createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: "req-price-rows" }),
+      startDateLock: { serviceStarted, recordedSessionCount: 0 },
+    },
+  },
+});
+const RECORD_CHANGED = "기존 제공기록지나 배정이 바뀌었어요. 연결할 아기를 다시 확인해 주세요.";
+const rows2026ForTwins = [{ ...rows2026[0], type: "B가2형" }];
+
+// A booked client whose first baby record is allocated on save once staff choose twins.
+const twinsClient: Client = {
+  ...unpricedClient, serviceStatus: "active", bookingConfirmedAt: "2026-12-10", allocationVersion: "v1",
+  fetalConfirmation: "UNCONFIRMED", babies: [], babyAssignments: [], historicalMaxOrdinal: 0,
+  primaryEmployee: { id: 11, name: "김봄" } as Client["primaryEmployee"],
+};
+
+/** `record` answers every read of the service record after the first one the form makes. */
+function mockRecordReads(record: (read: number) => Promise<unknown>) {
+  const url = `/admin/service-records/client/${twinsClient.id}`;
+  const reads = { count: 0 };
+  mockApiGet.mockImplementation((requested) => {
+    if (requested === "/employees") return Promise.resolve({ data: [] });
+    if (requested !== url) return Promise.resolve({ data: { exists: false } });
+    reads.count += 1;
+    return record(reads.count) as ReturnType<typeof api.get>;
+  });
+  return reads;
+}
+const emptyRecord = () => Promise.resolve({ data: { cases: [], assignments: [], record: null } });
+
+/** The calendar answers the first save at once and holds the second one. */
+function calendarThatHoldsTheSecondSave() {
+  const calendar = delayedCalendar();
+  const held = defaultCalendar();
+  let finish!: () => void;
+  calendar.refreshForSave.mockReset()
+    .mockImplementationOnce(held.refreshForSave)
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ ok: true, calendar: held.calendar, changed: false });
+    }));
+  return { ...calendar, finish: () => act(async () => { finish(); }) };
+}
+
+describe("ClientFormDialog stops of a dropped save that show the price message", () => {
+  it.each([
+    ["shows the message", "changed", true],
+    ["stays silent", "did not change", false],
+  ] as const)("%s when auth is refetching at a start-date retry and the rows %s", async (_result, _rows, rowsChanged) => {
+    let refuse!: () => void;
+    mockUpdateClient.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      // Nothing to ask: no session is recorded and the service has not started.
+      refuse = () => reject(startDateLockError(false));
+    }));
+    const view = await openEdit(unpricedClient);
+    await waitFor(() => expectPrices(storedPrices));
+    await moveStartDate("2027-01-04", "2027-01-15");
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(1));
+    if (rowsChanged) {
+      mockLookups = { 2027: { data: uploaded2027, isLoading: false } };
+      view.refresh();
+    }
+    await act(async () => { refetchAuth(); refuse(); });
+
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(screen.queryAllByText(PRICE_CHANGED)).toHaveLength(rowsChanged ? 1 : 0);
+  });
+
+  it("shows the message when the rows changed and the first-allocation recheck of a start-date retry fails", async () => {
+    mockLookups = { "B가2형:2026": { data: rows2026ForTwins, isLoading: false } };
+    let recordDown = false;
+    mockRecordReads(() => recordDown ? Promise.reject(new Error("record down")) : emptyRecord());
+    let refuse!: () => void;
+    mockUpdateClient.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      refuse = () => { recordDown = true; reject(startDateLockError(false)); };
+    }));
+    const view = await openEdit(twinsClient);
+    fireEvent.change(byId("clients-form-voucher-type"), { target: { value: "B가2형" } });
+    fireEvent.change(screen.getByLabelText("서비스 기간"), { target: { value: "10" } });
+    await waitFor(() => expectPrices(storedPrices));
+    fireEvent.change(screen.getByLabelText("태아 유형"), { target: { value: "TWINS" } });
+    await act(async () => { await jest.advanceTimersByTimeAsync(0); });
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(1));
+    mockLookups = { "B가2형:2026": { data: [{ ...uploaded2026[0], type: "B가2형" }], isLoading: false } };
+    view.refresh();
+    await act(async () => { refuse(); });
+
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(PRICE_CHANGED)).toBeInTheDocument();
+    expect(screen.queryByText(RECORD_CHANGED)).not.toBeInTheDocument();
+  });
+
+  it("shows the message when a type chosen during the calendar check also changed the first allocation", async () => {
+    mockLookups = {
+      "B가2형:2026": { data: rows2026ForTwins, isLoading: false },
+      "B통합2형:2026": { data: [{ ...rows2026[0]!, type: "B통합2형" }], isLoading: false },
+    };
+    mockRecordReads(emptyRecord);
+    const calendar = delayedCalendar();
+    calendar.install();
+    // Opened on a twin type, so no price driver is touched and the save starts without a price key.
+    await openEdit({ ...twinsClient, type: "B가2형" });
+    fireEvent.change(screen.getByLabelText("태아 유형"), { target: { value: "TWINS" } });
+    await act(async () => { await jest.advanceTimersByTimeAsync(0); });
+    fireEvent.click(saveButton());
+    expect(calendar.refreshForSave).toHaveBeenCalledTimes(1);
+    fireEvent.change(byId("clients-form-voucher-type"), { target: { value: "B통합2형" } });
+    fireEvent.change(screen.getByLabelText("서비스 기간"), { target: { value: "10" } });
+    expect(byId("clients-form-voucher-type")).toHaveValue("B통합2형");
+    await calendar.finish();
+
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(screen.getByText(PRICE_CHANGED)).toBeInTheDocument();
+  });
+
+  it("shows the message when the fresh calendar cannot calculate the end date of a save whose type was chosen during the check", async () => {
+    const calendar = delayedCalendar();
+    // The fresh calendar no longer covers the year of the start date.
+    const uncovered = createKrBusinessDayCalendar(KR_BUILTIN_HOLIDAYS, { version: "no-2026", supportedYears: [2024, 2025] });
+    calendar.refreshForSave.mockReset().mockImplementationOnce(() => new Promise((resolve) => {
+      calendar.finishWith(() => resolve({ ok: true, calendar: uncovered, changed: true }));
+    }));
+    calendar.install();
+    await openCreate({ ...createPrefill, type: undefined });
+    await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-12-28"));
+    fireEvent.click(createButton());
+    expect(calendar.refreshForSave).toHaveBeenCalledTimes(1);
+    fireEvent.change(byId("clients-form-voucher-type"), { target: { value: "A가1형" } });
+    fireEvent.change(screen.getByLabelText("서비스 기간"), { target: { value: "10" } });
+    await calendar.finish();
+
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(screen.getByText(PRICE_CHANGED)).toBeInTheDocument();
+  });
+
+  it("shows the message when auth is refetching as the read before the update returns", async () => {
+    const bookedClient = { ...unpricedClient, bookingConfirmedAt: "2026-12-10", allocationVersion: "v1" };
+    let answer!: () => void;
+    mockApiGet.mockImplementation((url) => url === `/admin/service-records/client/${bookedClient.id}`
+      ? new Promise((resolve) => { answer = () => resolve({ data: { record: null } }); })
+      : Promise.resolve({ data: { exists: false } }));
+    const view = await openEdit(bookedClient);
+    fireEvent.change(screen.getByLabelText("태아 유형"), { target: { value: "SINGLETON" } });
+    await moveStartDate("2026-12-15", "2026-12-29");
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(mockApiGet).toHaveBeenCalledWith(`/admin/service-records/client/${bookedClient.id}`));
+    mockLookups = { 2026: { data: uploaded2026, isLoading: false } };
+    view.refresh();
+    await act(async () => { refetchAuth(); answer(); });
+
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(screen.getByText(PRICE_CHANGED)).toBeInTheDocument();
+  });
+
+  async function saveAndConfirmWhileRowsChange(client: Client, question: string) {
+    const calendar = calendarThatHoldsTheSecondSave();
+    calendar.install();
+    const view = await openEdit(client);
+    await waitFor(() => expectPrices(storedPrices));
+    await moveStartDate("2026-12-15", "2026-12-29");
+    fireEvent.click(saveButton());
+    const confirmation = (await screen.findByText(question)).closest('[role="dialog"]') as HTMLElement;
+    fireEvent.click(within(confirmation).getByRole("button", { name: "수정" }));
+    expect(calendar.refreshForSave).toHaveBeenCalledTimes(2);
+    expect(confirmation).toBeInTheDocument();
+    mockLookups = { 2026: { data: uploaded2026, isLoading: false } };
+    view.refresh();
+    await calendar.finish();
+    return confirmation;
+  }
+
+  it.each([
+    ["contract-information", { ...unpricedClient, documentStatus: "completed" },
+      "계약서 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?"],
+    ["record-document", { ...unpricedClient, serviceRecordCompleted: true },
+      "제공기록지 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?"],
+  ] as const)("closes the %s confirmation and shows the message when the rows change after it", async (_label, client, question) => {
+    const confirmation = await saveAndConfirmWhileRowsChange(client, question);
+
+    await waitFor(() => expect(confirmation).not.toBeInTheDocument());
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(screen.getByText(PRICE_CHANGED)).toBeInTheDocument();
+  });
+
+  it("closes the end-date change confirmation when another save is dropped behind it", async () => {
+    mockApiPost.mockResolvedValue({ data: {
+      kind: "SLIDE", decisionKey: "slide-1", sessionCount: 10, refusal: null, preview: null,
+      period: {
+        before: { startDate: "2026-12-14", endDate: "2026-12-28" },
+        after: { startDate: "2026-12-15", endDate: "2026-12-29" },
+      },
+    } });
+    const calendar = calendarThatHoldsTheSecondSave();
+    calendar.install();
+    const view = await openEdit(unpricedClient);
+    await waitFor(() => expectPrices(storedPrices));
+    fireEvent.change(screen.getByLabelText("종료일"), { target: { value: "2026-12-29" } });
+    fireEvent.click(saveButton());
+    const confirmation = await screen.findByRole("dialog", { name: "서비스 기간 변경" });
+    // The modal covers the form, so only a programmatic press reaches the save button behind it.
+    fireEvent.click(screen.getByRole("button", { name: "저장", hidden: true }));
+    expect(calendar.refreshForSave).toHaveBeenCalledTimes(2);
+    mockLookups = { 2026: { data: uploaded2026, isLoading: false } };
+    view.refresh();
+    await calendar.finish();
+
+    await waitFor(() => expect(confirmation).not.toBeInTheDocument());
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(screen.getByText(PRICE_CHANGED)).toBeInTheDocument();
+  });
+});
+
+describe("ClientFormDialog conditions of the start date notice", () => {
+  it("shows it on an edit of a client without stored amounts", async () => {
+    mockLookups = { 2026: failedRead };
+    await openEdit(unpricedClient);
+
+    expectPrices(["", "", ""]);
+    expectLoadFailedAtStartDate();
+  });
+
+  it("shows nothing for hand-changed stored amounts when the new year's lookup failed", async () => {
+    mockLookups = { 2027: failedRead };
+    await openEdit({ ...unpricedClient, fullPrice: "1234000", grant: "900000", actualPrice: "334000" });
+    await moveStartDate("2027-01-04", "2027-01-15");
+
+    expectPrices(["1,234,000", "900,000", "334,000"]);
+    expectNoLoadFailed();
+  });
+
+  it("shows it for partly stored amounts once the amounts were cleared", async () => {
+    mockLookups = { 2026: failedRead };
+    await openEdit({ ...unpricedClient, fullPrice: "1500000" });
+    expectNoLoadFailed();
+    fireEvent.click(screen.getByRole("tab", { name: "자부담 고객" }));
+    fireEvent.click(screen.getByRole("tab", { name: "바우처 고객" }));
+    fireEvent.change(byId("clients-form-voucher-type"), { target: { value: "A가1형" } });
+
+    expectPrices(["", "", ""]);
+    expectLoadFailedAtStartDate();
+  });
+
+  async function typeAnAmountOverAFailedLookup() {
+    mockLookups = { 2026: failedRead };
+    const view = await openCreate();
+    fireEvent.change(priceInputs()[0], { target: { value: "1700000" } });
+    expectNoLoadFailed();
+    return view;
+  }
+
+  it("shows it again after the form is opened again", async () => {
+    const view = await typeAnAmountOverAFailedLookup();
+    view.rerender(view.form(false));
+    await act(async () => { await Promise.resolve(); });
+    view.rerender(view.form(true));
+    await waitFor(() => expectPrices(["", "", ""]));
+
+    await waitFor(() => expectLoadFailedAtStartDate());
+  });
+
+  it("shows it again after self-pay is switched on and off", async () => {
+    await typeAnAmountOverAFailedLookup();
+    fireEvent.click(screen.getByRole("tab", { name: "자부담 고객" }));
+    fireEvent.click(screen.getByRole("tab", { name: "바우처 고객" }));
+    fireEvent.change(byId("clients-form-voucher-type"), { target: { value: "A가1형" } });
+
+    expectLoadFailedAtStartDate();
+  });
+
+  const twoDurations: MockLookup = { data: [rows2026[0]!, { ...rows2026[0]!, id: 9, duration: "15" }], isLoading: false };
+
+  it.each([
+    ["shows it again after a duration is chosen", "15", true],
+    ["keeps it hidden when the duration is only cleared", "", false],
+  ] as const)("%s", async (_label, duration, shown) => {
+    mockLookups = { 2026: twoDurations };
+    const view = await openCreate();
+    fireEvent.change(priceInputs()[0], { target: { value: "1700000" } });
+    fireEvent.change(screen.getByLabelText("서비스 기간"), { target: { value: duration } });
+    mockLookups = { 2026: failedRead };
+    view.refresh();
+
+    expect(screen.queryAllByText(LOAD_FAILED)).toHaveLength(shown ? 1 : 0);
   });
 });
