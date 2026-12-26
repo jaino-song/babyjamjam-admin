@@ -537,6 +537,35 @@ describe("useRealtimeInvalidation", () => {
       ]);
     });
 
+    test("refreshes only missing alerts immediately on a service-record event after a client event", async () => {
+      const missing = observe(missingKey, cached);
+      const list = observe(listKey, cached);
+      const source = openStream();
+      expect([missing.fetches(), list.fetches()]).toEqual([0, 0]);
+
+      emitEntityChanged(source, ["client"]);
+      await flush();
+      expect([missing.fetches(), list.fetches()]).toEqual([1, 1]);
+      expect([missing.data(), list.data()]).toEqual(["first response", "first response"]);
+
+      await advance(1000);
+      revision = "service-record response";
+      emitEntityChanged(source, ["service-record"]);
+      await flush();
+      expect([missing.fetches(), list.fetches()]).toEqual([2, 1]);
+      expect([missing.data(), list.data()]).toEqual(["service-record response", "first response"]);
+
+      revision = "trailing union response";
+      await advance(499);
+      expect([missing.fetches(), list.fetches()]).toEqual([2, 1]);
+      await advance(1);
+      expect([missing.fetches(), list.fetches()]).toEqual([3, 2]);
+      expect([missing.data(), list.data()]).toEqual(["trailing union response", "trailing union response"]);
+      await advance(1500);
+      expect([missing.fetches(), list.fetches()]).toEqual([3, 2]);
+      expect(MockEventSource.instances).toEqual([source]);
+    });
+
     test("ignores the previous identity's late mixed hint and clears its pending refresh", async () => {
       const missing = observe(missingKey, cached);
       const list = observe(listKey, cached);
