@@ -1,0 +1,253 @@
+import { Inject, Injectable, OnModuleInit } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { isMissedDay, missedDaysBefore } from "application/policies/service-record-missed-day.policy";
+import { MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
+import {
+    SERVICE_RECORD_MISSED_DATES_RULE_ID,
+    SERVICE_RECORD_REMINDER_DATE_VARIABLE,
+    SERVICE_RECORD_REMINDER_KIND,
+    SERVICE_RECORD_REMINDER_KIND_VARIABLE,
+    SERVICE_RECORD_REMINDER_LINKS_VARIABLE,
+    SERVICE_RECORD_REMINDER_RULE_ID,
+    SERVICE_RECORD_REMINDER_SKIP_REASONS,
+    serviceRecordMissedDatesDedupeKey,
+    serviceRecordReminderDatesText,
+    serviceRecordReminderDedupeKey,
+    type ServiceRecordReminderKind,
+} from "domain/constants/service-record-reminder-message";
+import { SMS_TEMPLATE_DELIVERY } from "domain/constants/sms-template-delivery";
+import type { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
+import {
+    MESSAGE_AUTOMATION_DATABASE,
+    type MessageAutomationDatabase,
+} from "domain/repositories/message-automation-database.repository.interface";
+import { isoDateInKorea } from "domain/utils/business-days";
+import { SystemTemplateService } from "./system-template.service";
+import { resolveServiceRecordCaseTarget } from "./service-record-case-target";
+import { serviceRecordGroupUrl } from "./service-record-link-group.service";
+import { recordLinkHash, recordLinkPhone } from "./service-record-link-group-source";
+import {
+    addIsoDays,
+    ServiceRecordReminderUnitReader,
+    type ServiceRecordReminderUnit,
+} from "./service-record-reminder.service";
+import {
+    isServiceRecordTokenPastLife,
+    SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS,
+    serviceRecordTokenLifeFacts,
+} from "./service-record-token.service";
+import {
+    SmsTriggerDeliverySkipError,
+    type SmsTriggerPayloadEnricher,
+    SmsTriggerPayloadEnricherRegistry,
+} from "./sms-trigger-payload-enricher.registry";
+
+const { INVALID_JOB, NOT_TODAY, CLIENT_UNAVAILABLE, ASSIGNMENT_CHANGED, DAY_SUBMITTED, RECORD_COMPLETE, NO_MISSED_DATES, NO_LINK, TEMPLATE_BLANK } =
+    SERVICE_RECORD_REMINDER_SKIP_REASONS;
+
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+/** Only values with this prefix are raw link tokens that the SMS URL can be rebuilt from. */
+const RAW_LINK_PREFIX = "efl_";
+
+interface ReminderLinkMember {
+    activeRank: number | null;
+    url: string;
+}
+
+interface ReminderCheck {
+    kind: ServiceRecordReminderKind;
+    unit: ServiceRecordReminderUnit;
+    today: string;
+    /** B only: the missed days before today, as they are now. */
+    missedDates: string[];
+}
+
+function skip(reason: string): never {
+    throw new SmsTriggerDeliverySkipError(reason);
+}
+
+/**
+ * The send-time recheck of the two caregiver reminders, run by the delivery's preparation step.
+ *
+ * `enrich` cancels a reminder whose reason is gone, and otherwise writes into the job's payload the
+ * values that are only known now: B's list of missed days and the caregiver's existing link(s). It
+ * never issues, reissues, resets or extends a link. The delivery persists the payload it changes
+ * (every automatic job is bound to a digest of its payload), so nothing here may change a job
+ * after preparation.
+ */
+@Injectable()
+export class ServiceRecordReminderDeliveryEnricher implements SmsTriggerPayloadEnricher, OnModuleInit {
+    constructor(
+        private readonly registry: SmsTriggerPayloadEnricherRegistry,
+        private readonly reader: ServiceRecordReminderUnitReader,
+        @Inject(MESSAGE_AUTOMATION_DATABASE) private readonly prisma: MessageAutomationDatabase,
+        private readonly systemTemplates: SystemTemplateService,
+        private readonly config: ConfigService,
+    ) {}
+
+    onModuleInit(): void {
+        this.registry.register(MessageTriggerTemplateKey.SERVICE_RECORD_REMINDER, this);
+        this.registry.register(MessageTriggerTemplateKey.SERVICE_RECORD_MISSED_DATES, this);
+    }
+
+    async enrich(job: MessageTriggerJobEntity): Promise<void> {
+        const now = new Date();
+        const check = await this.recheck(job, now);
+        await this.assertTemplateNotBlank(job);
+        const links = await this.findLinks(check.unit, now);
+        if (!links) skip(NO_LINK);
+
+        const variables = job.payload.templateVariables;
+        if (check.kind === SERVICE_RECORD_REMINDER_KIND.MISSED_DATES) {
+            variables["missedDates"] = serviceRecordReminderDatesText(check.missedDates);
+        }
+        if (links.length === 1) {
+            const [{ url }] = links as [ReminderLinkMember];
+            delete variables[SERVICE_RECORD_REMINDER_LINKS_VARIABLE];
+            variables["serviceRecordUrl"] = url;
+            job.payload.buttonUrl = url;
+        } else {
+            delete variables["serviceRecordUrl"];
+            job.payload.buttonUrl = null;
+            variables[SERVICE_RECORD_REMINDER_LINKS_VARIABLE] = JSON.stringify({
+                householdBabyCount: check.unit.householdBabyCount,
+                members: links,
+            });
+        }
+    }
+
+    /** Same cancel checks as `enrich`, without rebuilding the list or the links and without changing the job. */
+    async validateStagedSnapshot(job: MessageTriggerJobEntity): Promise<void> {
+        const now = new Date();
+        const { unit } = await this.recheck(job, now);
+        if (!await this.findLinks(unit, now)) skip(NO_LINK);
+    }
+
+    private async recheck(job: MessageTriggerJobEntity, now: Date): Promise<ReminderCheck> {
+        const { kind, date, branchId, clientId, scheduleId, employeeId } = this.parse(job);
+        const today = isoDateInKorea(now);
+        // A reminder belongs to the morning it was made for; there are no late reminders.
+        if (isoDateInKorea(job.scheduledFor) !== today) skip(NOT_TODAY);
+
+        const client = await this.prisma.client.findFirst({
+            where: { id: clientId, branchId },
+            select: { deletedAt: true, serviceStatus: true },
+        });
+        if (!client || client.deletedAt !== null || client.serviceStatus === "terminated") skip(CLIENT_UNAVAILABLE);
+        const schedule = await this.prisma.employee_schedule.findFirst({
+            where: { id: scheduleId, branchId, clientId },
+            select: { replaced: true, terminatedAt: true },
+        });
+        if (!schedule || schedule.replaced || schedule.terminatedAt !== null) skip(ASSIGNMENT_CHANGED);
+
+        const read = await this.reader.read(branchId, now, { scheduleIds: [scheduleId] });
+        const unit = read.units.find((candidate) => candidate.scheduleId === scheduleId && candidate.client.id === clientId
+            && candidate.employee.id === employeeId && candidate.recipientType === job.recipientType);
+        if (!unit) skip(read.scheduleIdsWithOpenCases.has(scheduleId) ? ASSIGNMENT_CHANGED : RECORD_COMPLETE);
+        // The SMS goes to the number on the job: it must still be the caregiver's number.
+        const phone = recordLinkPhone(unit.employee.phone);
+        if (!phone || phone !== recordLinkPhone(job.recipientPhone) || phone !== recordLinkPhone(job.payload.recipientPhone)) {
+            skip(ASSIGNMENT_CHANGED);
+        }
+
+        if (kind === SERVICE_RECORD_REMINDER_KIND.MISSED_DAY) {
+            if (!isMissedDay(unit.input, date)) skip(DAY_SUBMITTED);
+            return { kind, unit, today, missedDates: [] };
+        }
+        const missedDates = missedDaysBefore(unit.input, today);
+        if (missedDates.length === 0) skip(NO_MISSED_DATES);
+        return { kind, unit, today, missedDates };
+    }
+
+    /** The job must be one this code made: its rule, template, key, day and caregiver agree with each other. */
+    private parse(job: MessageTriggerJobEntity): {
+        kind: ServiceRecordReminderKind; date: string; branchId: string; clientId: number; scheduleId: number; employeeId: number;
+    } {
+        const variables = job.payload?.templateVariables ?? {};
+        const kind = variables[SERVICE_RECORD_REMINDER_KIND_VARIABLE];
+        const date = variables[SERVICE_RECORD_REMINDER_DATE_VARIABLE];
+        const employeeId = job.payload?.employeeId;
+        const missedDay = job.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_REMINDER
+            && job.ruleId === SERVICE_RECORD_REMINDER_RULE_ID && kind === SERVICE_RECORD_REMINDER_KIND.MISSED_DAY;
+        const missedDates = job.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_MISSED_DATES
+            && job.ruleId === SERVICE_RECORD_MISSED_DATES_RULE_ID && kind === SERVICE_RECORD_REMINDER_KIND.MISSED_DATES;
+        if (!(missedDay || missedDates) || !job.branchId || job.clientId === null || job.employeeScheduleId === null
+            || typeof employeeId !== "number" || typeof date !== "string" || !YMD.test(date)
+            || (job.recipientType !== MessageTriggerRecipientType.PRIMARY_EMPLOYEE
+                && job.recipientType !== MessageTriggerRecipientType.SECONDARY_EMPLOYEE)) skip(INVALID_JOB);
+
+        const identity = { clientId: job.clientId, scheduleId: job.employeeScheduleId, employeeId };
+        try {
+            const expectedKey = missedDay
+                ? serviceRecordReminderDedupeKey({ ...identity, date })
+                : serviceRecordMissedDatesDedupeKey({ ...identity, endDate: date });
+            // A reminder is for the morning of the day it names (A: the day after the missed day, B: the end date).
+            const jobDay = isoDateInKorea(job.scheduledFor);
+            if (job.dedupeKey !== expectedKey || jobDay !== (missedDay ? addIsoDays(date, 1) : date)) skip(INVALID_JOB);
+        } catch (error) {
+            if (error instanceof SmsTriggerDeliverySkipError) throw error;
+            skip(INVALID_JOB);
+        }
+        return {
+            kind: missedDay ? SERVICE_RECORD_REMINDER_KIND.MISSED_DAY : SERVICE_RECORD_REMINDER_KIND.MISSED_DATES,
+            date, branchId: job.branchId!, clientId: job.clientId!, scheduleId: job.employeeScheduleId!, employeeId,
+        };
+    }
+
+    private async assertTemplateNotBlank(job: MessageTriggerJobEntity): Promise<void> {
+        const key = SMS_TEMPLATE_DELIVERY[job.templateKey as MessageTriggerTemplateKey]?.systemTemplateKey;
+        if (!key || !job.branchId) skip(INVALID_JOB);
+        const template = await this.systemTemplates.getByKeyForBranch(job.branchId, key);
+        if (!template.content?.trim()) skip(TEMPLATE_BLANK);
+    }
+
+    /**
+     * The caregiver's existing link of every case of the unit, or null when one case has none. A link
+     * row counts when its value is a raw token (`efl_`), it is active, not revoked, not locked, has
+     * attempts left, expects the caregiver's current phone and is not past its life.
+     */
+    private async findLinks(unit: ServiceRecordReminderUnit, now: Date): Promise<ReminderLinkMember[] | null> {
+        const phone = recordLinkPhone(unit.employee.phone);
+        if (!phone || unit.cases.length === 0) return null;
+        const { branchId, scheduleId } = unit;
+        const rows = await this.prisma.service_record_token.findMany({
+            where: {
+                branchId, scheduleId, employeeId: unit.employee.id,
+                active: true, revokedAt: null, lockedAt: null,
+                linkTokenHash: { startsWith: RAW_LINK_PREFIX },
+                OR: [{ serviceRecordCaseId: { in: unit.cases.map(({ caseId }) => caseId) } }, { serviceRecordCaseId: null }],
+            },
+            orderBy: [{ createdAt: "desc" }],
+            select: { serviceRecordCaseId: true, linkTokenHash: true, expectedPhoneHash: true, failedAttempts: true, expiresAt: true },
+        });
+        const expectedPhoneHash = recordLinkHash(phone);
+        const usable = rows.filter((row) => row.expectedPhoneHash === expectedPhoneHash
+            && row.failedAttempts < SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS);
+        // An older single-baby link has no case id: it belongs to the client's single case.
+        const singleCaseId = usable.some((row) => row.serviceRecordCaseId === null)
+            ? await this.singleCaseId(unit)
+            : null;
+
+        const members: ReminderLinkMember[] = [];
+        for (const record of unit.cases) {
+            const facts = serviceRecordTokenLifeFacts(
+                { status: record.status, completedAt: record.completedAt, finalizedAt: record.finalizedAt,
+                    babyId: record.babyId, baby: { active: record.babyActive } },
+                unit.client,
+            );
+            const link = usable.find((row) => (row.serviceRecordCaseId === record.caseId
+                || (row.serviceRecordCaseId === null && singleCaseId === record.caseId))
+                && !isServiceRecordTokenPastLife(row, facts, now.getTime()));
+            if (!link) return null;
+            members.push({ activeRank: record.activeRank, url: serviceRecordGroupUrl(this.config, link.linkTokenHash) });
+        }
+        // Several links are told apart by the baby's rank; without one the list cannot be labelled.
+        if (members.length > 1 && members.some(({ activeRank }) => activeRank === null)) return null;
+        return members.sort((left: ReminderLinkMember, right: ReminderLinkMember) => (left.activeRank ?? 0) - (right.activeRank ?? 0));
+    }
+
+    private async singleCaseId(unit: ServiceRecordReminderUnit): Promise<string | null> {
+        const target = await resolveServiceRecordCaseTarget(this.prisma, { branchId: unit.branchId, clientId: unit.client.id });
+        return target.kind === "resolved" ? target.caseId : null;
+    }
+}

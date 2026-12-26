@@ -114,6 +114,7 @@ import {
 } from "domain/repositories/message-trigger-rule-branch-override.repository.interface";
 import { isManualMessageTriggerJob, isManualMessageTriggerRule } from "domain/constants/message-trigger-job-ownership";
 import { AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY, isReservedAutomationJob } from "domain/constants/agent-automation-storage";
+import { SERVICE_RECORD_MISSED_DATES_RULE_ID, SERVICE_RECORD_REMINDER_RULE_ID } from "domain/constants/service-record-reminder-message";
 import { SERVICE_RECORD_LINK_ENDED_REASON, SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RULE_ID, getServiceRecordServiceEndedAt } from "domain/constants/service-record-link-message";
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
 import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
@@ -4916,7 +4917,10 @@ export class MessageTriggerService {
         }
 
         job.markProcessing(claimToken);
+        // A caregiver reminder has no recipe to rebuild from: its send-time recheck (the payload enricher)
+        // is what decides whether it still goes out.
         if (resend && automaticJob && job.ruleId !== SERVICE_RECORD_LINK_RULE_ID
+            && job.ruleId !== SERVICE_RECORD_REMINDER_RULE_ID && job.ruleId !== SERVICE_RECORD_MISSED_DATES_RULE_ID
             && !job.payload.agentAutomationSeal) {
             if (!(await this.rebuildClaimedJobFromRecipe(job, true))) return true;
         }

@@ -1805,6 +1805,38 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         return this.upsertPendingWithClient(this.prisma, job);
     }
 
+    async insertPendingIfAbsent(job: MessageTriggerJobEntity): Promise<{ created: boolean; job: MessageTriggerJobEntity }> {
+        this.assertOrdinaryJob(job);
+        // The same two predecessor checks upsertPending makes before it writes.
+        const protectedReceipt = await this.findProtectedReceiptPredecessor(this.prisma, job);
+        if (protectedReceipt) return { created: false, job: protectedReceipt };
+        const previous = await this.findPermissionDeniedPredecessor(this.prisma, job);
+        if (previous) return { created: false, job: this.toDomain(previous) };
+
+        const rows = await this.prisma.$queryRaw<MessageTriggerJobRawRow[]>(Prisma.sql`
+            INSERT INTO "message_trigger_job" (
+                branch_id, rule_id, status, scheduled_for, sent_at, canceled_at, cancel_reason, client_id,
+                employee_schedule_id, recipient_type, recipient_phone, template_key, dedupe_key, payload,
+                attempts, next_attempt_at, claim_token, updated_at
+            )
+            VALUES (
+                ${job.branchId}::uuid, ${job.ruleId}, 'pending', ${job.scheduledFor}, NULL, NULL, NULL, ${job.clientId},
+                ${job.employeeScheduleId}, ${job.recipientType}, ${job.recipientPhone}, ${job.templateKey}, ${job.dedupeKey},
+                ${JSON.stringify(job.payload)}::jsonb, 0, NULL, NULL, date_trunc('milliseconds', clock_timestamp())
+            )
+            ON CONFLICT ("dedupe_key") DO NOTHING
+            RETURNING *;
+        `);
+        const [row] = rows;
+        if (row) return { created: true, job: this.rawRowToDomain(row) };
+
+        const existing = await this.prisma.message_trigger_job.findUnique({
+            where: { dedupeKey: job.dedupeKey, ...ordinaryAutomationJobWhere() },
+        });
+        if (!existing) throw new Error(`Message trigger job insert returned no row: ${job.dedupeKey}`);
+        return { created: false, job: this.toDomain(existing) };
+    }
+
     async replacePendingJobsUnlessInFlight(
         replacement: MessageTriggerJobEntity,
         reason: string,
