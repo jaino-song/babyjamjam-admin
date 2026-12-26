@@ -7,6 +7,7 @@ jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
     assertNoUnresolvedAuthorityForDocuments: jest.fn().mockResolvedValue(undefined),
 }));
 
+import { isDeepStrictEqual } from "node:util";
 import { type ArgumentsHost, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { isContractSendRequired } from "application/utils/current-contract-document";
@@ -20,6 +21,7 @@ import { clearSchemaCapabilityCache } from "infrastructure/database/schema-capab
 import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 import { clientAgentTargetVersion } from "application/usecases/client/client-agent-target";
 import {
+    buildClientListWhere,
     clientListTabWhere,
     getClientListDateRanges,
 } from "domain/repositories/client.repository.interface";
@@ -634,8 +636,47 @@ describe("SbClientRepository", () => {
     });
 
     describe("getListSummary", () => {
+        const countCallsFor = (where: Prisma.clientWhereInput) =>
+            clientModel.count.mock.calls.filter(([args]) => isDeepStrictEqual(args.where, where)).length;
+
         afterEach(() => {
             jest.useRealTimers();
+        });
+
+        it.each([
+            { scenario: "ordinary search", search: "Kim", usesFallback: false },
+            { scenario: "Korean initial search", search: "ㄱㅎ", usesFallback: true },
+            { scenario: "phone search", search: "+82 10 1234 5678", usesFallback: true },
+        ])("uses one base count for the total and all tab with $scenario", async ({ search, usesFallback }) => {
+            const candidateScope = { branchId, deletedAt: null };
+            const matchingClient = createClientRow({ id: 7, name: "김현아", phone: "010-1234-5678" });
+            clientModel.findMany.mockResolvedValue([matchingClient, createClientRow({ id: 8 })]);
+            // Distinct results model a change between two reads of the same predicate.
+            clientModel.count.mockImplementation(async () => clientModel.count.mock.calls.length);
+
+            const result = await repository.getListSummary(branchId, search);
+
+            const baseWhere = usesFallback
+                ? { ...candidateScope, AND: [{ id: { in: [matchingClient.id] } }] }
+                : buildClientListWhere(branchId, search);
+            expect({
+                total: result.total,
+                baseCountCalls: countCallsFor(baseWhere),
+                countCalls: clientModel.count.mock.calls.length,
+                selectCalls: clientModel.count.mock.calls.length
+                    + auditEventModel.findMany.mock.calls.length
+                    + clientModel.findMany.mock.calls.length,
+            }).toEqual({
+                total: result.byTab.all,
+                baseCountCalls: 1,
+                countCalls: 10,
+                selectCalls: usesFallback ? 12 : 11,
+            });
+            expect(auditEventModel.findMany).toHaveBeenCalledTimes(1);
+            expect(clientModel.findMany).toHaveBeenCalledTimes(usesFallback ? 1 : 0);
+            if (usesFallback) {
+                expect(clientModel.findMany.mock.calls[0]?.[0]?.where).toEqual(candidateScope);
+            }
         });
 
         it("uses Korea date boundaries for due months and inclusive active service ends", async () => {
@@ -660,7 +701,7 @@ describe("SbClientRepository", () => {
             });
 
             const countArgs = clientModel.count.mock.calls.map(([args]) => args as { where: Record<string, unknown> });
-            expect(countArgs).toHaveLength(11);
+            expect(countArgs).toHaveLength(10);
             expect(countArgs.every(({ where }) => where["branchId"] === branchId)).toBe(true);
             expect(countArgs.some(({ where }) => {
                 const predicates = [where, ...(Array.isArray(where["AND"]) ? where["AND"] : [])] as Array<Record<string, unknown>>;
@@ -801,16 +842,22 @@ describe("SbClientRepository", () => {
         });
 
         it("does not reuse a summary count across branches", async () => {
-            clientModel.count.mockResolvedValue(1);
+            const search = "same search";
+            clientModel.count.mockImplementation(async ({ where }: { where: Prisma.clientWhereInput }) =>
+                Number(where.branchId === "branch-a"));
 
-            await repository.getListSummary("branch-a", "same search");
-            await repository.getListSummary("branch-b", "same search");
+            const first = await repository.getListSummary("branch-a", search);
+            const empty = await repository.getListSummary("branch-b", search);
 
+            expect(first).toMatchObject({ total: 1, byTab: { all: 1 } });
+            expect(empty).toMatchObject({ total: 0, byTab: { all: 0 } });
             const countArgs = clientModel.count.mock.calls.map(([args]) => args as { where: Record<string, unknown> });
             expect(countArgs.some(({ where }) => where["branchId"] === "branch-a")).toBe(true);
             expect(countArgs.some(({ where }) => where["branchId"] === "branch-b")).toBe(true);
-            expect(countArgs.filter(({ where }) => where["branchId"] === "branch-a")).toHaveLength(11);
-            expect(countArgs.filter(({ where }) => where["branchId"] === "branch-b")).toHaveLength(11);
+            expect(countArgs.filter(({ where }) => where["branchId"] === "branch-a")).toHaveLength(10);
+            expect(countArgs.filter(({ where }) => where["branchId"] === "branch-b")).toHaveLength(10);
+            expect(countCallsFor(buildClientListWhere("branch-a", search))).toBe(1);
+            expect(countCallsFor(buildClientListWhere("branch-b", search))).toBe(1);
         });
     });
 

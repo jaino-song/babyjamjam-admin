@@ -606,8 +606,7 @@ export class SbClientRepository implements IClientRepository {
             };
         };
 
-        const [total, tabCounts, thisMonth, nextMonth, serviceEnd] = await Promise.all([
-            this.prismaService.client.count({ where: baseWhere }),
+        const [tabCounts, thisMonth, nextMonth, serviceEnd] = await Promise.all([
             Promise.all(
                 CLIENT_LIST_TAB_VALUES.map(async (tab) => [
                     tab,
@@ -649,7 +648,7 @@ export class SbClientRepository implements IClientRepository {
 
         const byTab = Object.fromEntries(tabCounts) as Record<ClientListTab, number>;
         return {
-            total,
+            total: byTab.all,
             byTab,
             dueDate: {
                 thisMonth,
