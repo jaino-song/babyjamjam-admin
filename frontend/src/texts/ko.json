@@ -194,6 +194,7 @@
     "weeks-label": "서비스 주수",
     "duration-label": "서비스 기간",
     "duration-placeholder": "일 수",
+    "load-failed": "요금 정보를 불러오지 못했어요",
     "full-price-label": "총 서비스 금액",
     "grant-price-label": "정부지원금",
     "actual-price-label": "본인부담금"

@@ -120,6 +120,7 @@ const EMPLOYEE_REQUIRED_MESSAGE = "제공인력을 선택해 주세요";
 const VOUCHER_TYPE_REQUIRED_MESSAGE = "바우처 유형을 선택해 주세요";
 const VOUCHER_DURATION_REQUIRED_MESSAGE = "기간을 선택해 주세요";
 const PRICE_REQUIRED_MESSAGE = "금액을 입력해 주세요";
+const PRICE_LOAD_FAILED_MESSAGE_KEY = "price-info-msg.load-failed";
 
 function getAreaTemplateDisplayLabel(areaId: string, templateName?: string | null): string {
   const mappedLabel = AREA_TEMPLATE_DISPLAY_LABELS[areaId];
@@ -602,6 +603,8 @@ export const ContractCreationForm = ({
   const [endDateInput, setEndDateInput] = useState("");
   const voucherYearPickedRef = useRef(false);
   const voucherAmountsEditedRef = useRef(false);
+  // 이 화면에서 고객을 골라 불러온 금액인지. 이런 금액은 날짜를 직접 입력한 때에만 다시 계산해요.
+  const voucherAmountsFromClientRef = useRef(false);
   const editedServiceDateRef = useRef<{ field: "startDate" | "endDate"; value: string } | null>(null);
   const [voucherRepriceFromYear, updateVoucherRepriceFromYear] = useState<number | null>(null);
   const voucherRepriceFromYearRef = useRef<number | null>(null);
@@ -680,7 +683,7 @@ export const ContractCreationForm = ({
     setArea,
     resetAll,
   } = useFormStore();
-  const { data: clients } = useAllClients();
+  const { data: clients, isLoading: isClientsLoading } = useAllClients();
   const selectedClient = clients?.find((client) => client.id === clientId);
   const initialClientSelected = Boolean(initialClient && initialClient.id === clientId);
   const historicalPaymentDate = initialClientSelected ? initialPaymentDate : undefined;
@@ -840,46 +843,67 @@ export const ContractCreationForm = ({
     endDate,
     availableYears: voucherYears,
   });
+  // 고른 고객의 저장 연도는 고객 목록을 받아야 알 수 있어요. initialClient로 연 고객은 이미 알고 있어요.
+  const isStoredVoucherYearLoading = clientId !== null && !initialClientSelected && isClientsLoading;
 
   useEffect(() => {
     const editedDate = editedServiceDateRef.current;
     const serviceDateEdited = editedDate !== null && editedDate.value === (
       editedDate.field === "startDate" ? startDate : endDate
     );
-    if (serviceDateEdited) editedServiceDateRef.current = null;
-    if (voucherYearPickedRef.current) return;
-
-    if (automaticVoucherYear !== voucherYear) {
-      if (voucherRepriceFromYear === automaticVoucherYear) {
-        // 계약 기간이 원래 가격 연도로 돌아왔어요. 화면의 금액도 그 연도 값이에요.
-        setVoucherRepriceFromYear(null);
-      } else if (voucherRepriceFromYear === null && serviceDateEdited && !voucherAmountsEditedRef.current) {
-        const previousRow = voucherPriceInfos.find((row) => row.duration === voucherDuration);
-        if (previousRow
-          && pricesMatch(fullPrice, previousRow.fullPrice)
-          && pricesMatch(grant, previousRow.grant)
-          && pricesMatch(actualPrice, previousRow.actualPrice)) {
-          setVoucherRepriceFromYear(voucherYear);
-        }
-      }
-      setVoucherYear(automaticVoucherYear);
+    if (voucherYearPickedRef.current) {
+      if (serviceDateEdited) editedServiceDateRef.current = null;
       return;
+    }
+
+    // 연도 목록이나 고객 목록을 불러오는 중에 계산한 자동 연도로는 아무것도 정하지 않고, 입력한 날짜도 기억해 둬요.
+    if (!isVoucherYearsLoading && !isStoredVoucherYearLoading) {
+      if (automaticVoucherYear !== voucherYear) {
+        if (voucherRepriceFromYear === automaticVoucherYear) {
+          // 계약 기간이 원래 가격 연도로 돌아왔어요. 화면의 금액도 그 연도 값이에요.
+          setVoucherRepriceFromYear(null);
+        } else if (
+          voucherRepriceFromYear === null
+          && !voucherAmountsEditedRef.current
+          && (!voucherAmountsFromClientRef.current || serviceDateEdited)
+          && voucherType && voucherDuration && fullPrice && grant && actualPrice
+        ) {
+          // 화면 연도의 요금표를 받아야 비교할 수 있어요. 그때까지 연도를 바꾸지 않아요.
+          if (isVoucherPriceInfosLoading || isVoucherPriceInfosPending) return;
+          const previousRow = voucherPriceInfos.find((row) => row.duration === voucherDuration);
+          if (previousRow
+            && pricesMatch(fullPrice, previousRow.fullPrice)
+            && pricesMatch(grant, previousRow.grant)
+            && pricesMatch(actualPrice, previousRow.actualPrice)) {
+            setVoucherRepriceFromYear(voucherYear);
+          }
+        }
+        if (serviceDateEdited) editedServiceDateRef.current = null;
+        setVoucherYear(automaticVoucherYear);
+        return;
+      }
+      if (serviceDateEdited) editedServiceDateRef.current = null;
     }
 
     if (voucherRepriceFromYear === null || isVoucherPriceInfosLoading || isVoucherPriceInfosPending) return;
     const row = isVoucherPriceInfosError
       ? undefined
       : voucherPriceInfos.find((price) => price.duration === voucherDuration);
+    voucherAmountsFromClientRef.current = false;
     setFullPrice(row?.fullPrice?.toString() ?? "");
     setGrant(row?.grant?.toString() ?? "");
     setActualPrice(row?.actualPrice?.toString() ?? "");
     setVoucherRepriceFromYear(null);
   }, [
-    startDate, endDate, automaticVoucherYear, voucherYear, voucherRepriceFromYear,
+    startDate, endDate, automaticVoucherYear, voucherYear, voucherRepriceFromYear, isVoucherYearsLoading,
+    isStoredVoucherYearLoading,
     voucherPriceInfos, isVoucherPriceInfosLoading, isVoucherPriceInfosPending, isVoucherPriceInfosError,
-    voucherDuration, fullPrice, grant, actualPrice,
+    voucherType, voucherDuration, fullPrice, grant, actualPrice,
     setVoucherYear, setFullPrice, setGrant, setActualPrice, setVoucherRepriceFromYear,
   ]);
+  // 고객 목록을 기다리거나 자동 연도가 화면 연도와 다른 동안은 연도와 금액이 정해지지 않아 제출하지 않아요.
+  const isVoucherYearUndecided = !voucherYearPickedRef.current
+    && (isStoredVoucherYearLoading || automaticVoucherYear !== voucherYear);
 
   const { data: employees } = useEmployees();
   const createClientMutation = useCreateClient();
@@ -891,6 +915,7 @@ export const ContractCreationForm = ({
   const handleVoucherYearChange = (value: number) => {
     voucherYearPickedRef.current = true;
     voucherAmountsEditedRef.current = false;
+    voucherAmountsFromClientRef.current = false;
     setVoucherRepriceFromYear(null);
     setVoucherYear(value);
     setVoucherType("");
@@ -902,6 +927,7 @@ export const ContractCreationForm = ({
 
   const handleVoucherTypeChange = (value: string) => {
     voucherAmountsEditedRef.current = false;
+    voucherAmountsFromClientRef.current = false;
     setVoucherRepriceFromYear(null);
     setVoucherType(value);
     setVoucherDuration("");
@@ -914,6 +940,7 @@ export const ContractCreationForm = ({
     const selectedVoucher = voucherPriceInfos.find((v) => v.duration === duration);
     if (selectedVoucher) {
       voucherAmountsEditedRef.current = false;
+      voucherAmountsFromClientRef.current = false;
       setVoucherRepriceFromYear(null);
       setVoucherDuration(duration);
       setFullPrice(selectedVoucher.fullPrice?.toString() ?? "");
@@ -931,6 +958,7 @@ export const ContractCreationForm = ({
   const resetVoucherYearSelection = () => {
     voucherYearPickedRef.current = false;
     voucherAmountsEditedRef.current = false;
+    voucherAmountsFromClientRef.current = false;
     editedServiceDateRef.current = null;
     setVoucherRepriceFromYear(null);
   };
@@ -998,6 +1026,7 @@ export const ContractCreationForm = ({
     resetEmployee2Fields();
 
     if (client) {
+      voucherAmountsFromClientRef.current = true;
       setName(client.name);
       setPhone(client.phone || "");
       setBirthday(normalizeBirthdayIsoDate(client.birthday) ?? client.birthday ?? "");
@@ -1607,7 +1636,13 @@ export const ContractCreationForm = ({
   const employeeMessage = getRequiredMessage(1, employeeId === null, EMPLOYEE_REQUIRED_MESSAGE);
   const employee2Message = getRequiredMessage(1, showEmployee2 && employee2Id === null, EMPLOYEE_REQUIRED_MESSAGE);
   const voucherTypeMessage = getRequiredMessage(2, !voucherType, VOUCHER_TYPE_REQUIRED_MESSAGE);
-  const voucherDurationMessage = getRequiredMessage(2, !voucherDuration, VOUCHER_DURATION_REQUIRED_MESSAGE);
+  // 고른 유형의 요금표를 받지 못하면 누를 수 없는 버튼만 남으므로, 누르지 않아도 이유를 보여줘요.
+  const priceLoadFailedMessage: FieldMessageView | null =
+    voucherType && isVoucherPriceInfosError && voucherPriceInfos.length === 0
+      ? { tone: "error", text: t(locale, PRICE_LOAD_FAILED_MESSAGE_KEY) }
+      : null;
+  const voucherDurationMessage = priceLoadFailedMessage
+    ?? getRequiredMessage(2, !voucherDuration, VOUCHER_DURATION_REQUIRED_MESSAGE);
   const fullPriceMessage = getRequiredMessage(2, hasVoucherPricingSelection && !fullPrice, PRICE_REQUIRED_MESSAGE);
   const grantMessage = getRequiredMessage(2, hasVoucherPricingSelection && !grant, PRICE_REQUIRED_MESSAGE);
   const actualPriceMessage = getRequiredMessage(2, hasVoucherPricingSelection && !actualPrice, PRICE_REQUIRED_MESSAGE);
@@ -1647,8 +1682,15 @@ export const ContractCreationForm = ({
   ) as Record<ContractInputField, FieldMessageView | null>;
   const getContractFieldMessageId = (field: ContractInputField) => `${CONTRACT_INPUT_FIELD_CONFIG[field].inputId}-message`;
   // 라벨 줄 오른쪽 자리에는 검증 메시지(빨강/회색) > 등록값 다름 힌트(초록) 중 하나만 보여줘요.
-  const getContractFieldSlotProps = (field: ContractInputField, diffKey: ClientDiffKey | null, dataComponent: string) => {
-    const message = contractFieldMessages[field];
+  // formNotice는 이 입력값의 문제가 아니어서 입력칸을 오류로 표시하지 않고, 필드 메시지가 없을 때만 자리를 써요.
+  const getContractFieldSlotProps = (
+    field: ContractInputField,
+    diffKey: ClientDiffKey | null,
+    dataComponent: string,
+    formNotice: FieldMessageView | null = null,
+  ) => {
+    const fieldMessage = contractFieldMessages[field];
+    const message = fieldMessage ?? formNotice;
     return {
       slot: message ? (
         <FieldMessageText
@@ -1661,8 +1703,8 @@ export const ContractCreationForm = ({
       ) : diffKey ? registeredDiffHint(diffKey) : null,
       inputProps: {
         id: CONTRACT_INPUT_FIELD_CONFIG[field].inputId,
-        error: message?.tone === "error",
-        "aria-invalid": message?.tone === "error" ? true : undefined,
+        error: fieldMessage?.tone === "error",
+        "aria-invalid": fieldMessage?.tone === "error" ? true : undefined,
         "aria-describedby": message
           ? getContractFieldMessageId(field)
           : diffKey ? registeredDiffDescribedBy(diffKey) : undefined,
@@ -1673,7 +1715,13 @@ export const ContractCreationForm = ({
   const birthdaySlot = getContractFieldSlotProps("birthday", "birthday", "desktop_contracts_creation_client-birthday-input");
   const dueDateSlot = getContractFieldSlotProps("dueDate", "dueDate", "desktop_contracts_creation_client-due-date-input");
   const birthDateSlot = getContractFieldSlotProps("birthDate", "birthDate", "desktop_contracts_creation_client-birth-date-input");
-  const startDateSlot = getContractFieldSlotProps("startDate", "startDate", "desktop_contracts_creation_form_start-date-input");
+  // 단계가 하나씩만 보이므로, 요금표를 받지 못해 금액이 빈 경우는 계약 정보 단계의 시작일 자리에도 알려줘요.
+  const startDateSlot = getContractFieldSlotProps(
+    "startDate",
+    "startDate",
+    "desktop_contracts_creation_form_start-date-input",
+    !fullPrice || !grant || !actualPrice ? priceLoadFailedMessage : null,
+  );
   const endDateSlot = getContractFieldSlotProps("endDate", "endDate", "desktop_contracts_creation_form_end-date-input");
   const paymentDateSlot = getContractFieldSlotProps("paymentDate", null, "desktop_contracts_creation_form_payment-date-input");
 
@@ -1733,7 +1781,7 @@ export const ContractCreationForm = ({
     || (step === 2 && !isStep3Valid);
 
   const handleWizardComplete = async () => {
-    if (isSubmittingRef.current || !isCalendarReady || isEndDateUnsupported || voucherRepriceFromYear !== null) return;
+    if (isSubmittingRef.current || !isCalendarReady || isEndDateUnsupported || voucherRepriceFromYear !== null || isVoucherYearUndecided) return;
     const problemTarget = getFirstProblemTarget(CONTRACT_INFO_STEP_INDEX);
     if (problemTarget) {
       requestFieldFocus(problemTarget, CONTRACT_INFO_STEP_INDEX);
@@ -2370,7 +2418,7 @@ export const ContractCreationForm = ({
               size="sm"
               data-testid="contract-creation-submit"
               onClick={handleWizardComplete}
-              disabled={!isStep1Valid || !isStep2Valid || !isStep3Valid || isSubmitting || !isCalendarReady || isEndDateUnsupported || voucherRepriceFromYear !== null}
+              disabled={!isStep1Valid || !isStep2Valid || !isStep3Valid || isSubmitting || !isCalendarReady || isEndDateUnsupported || voucherRepriceFromYear !== null || isVoucherYearUndecided}
               className="min-w-[calc(132px*var(--glint-ui-scale,1))]"
             >
               {t(locale, "contract-msg.contract-creation")}
