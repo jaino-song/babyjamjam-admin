@@ -938,6 +938,14 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
 
               checkAmounts({ ...offTable, fullPrice: "" });
             });
+
+            it("shows a cut client's stored full price while the voucher lookup is loading", async () => {
+              decemberLookup = { isLoading: true };
+              await openVoucherEdit({ originalDuration: 10, ...offTable });
+
+              expect(input("fullPrice")).toBeDisabled();
+              checkAmounts(offTable);
+            });
           });
 
           describe("says why a save did not go through and when prices could not be loaded", () => {

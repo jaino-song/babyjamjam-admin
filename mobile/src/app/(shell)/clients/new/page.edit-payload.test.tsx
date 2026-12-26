@@ -1858,6 +1858,15 @@ describe("mobile client wizard voucher lookup before save", () => {
       expectShown("", "51,000", "60,000");
     });
 
+    it("shows a cut client's stored full price while the voucher lookup is loading", async () => {
+      mockVoucherLookupByYear[2026] = { isLoading: true };
+      await voucherEdit({ ...offTable, originalDuration: 10 });
+      goToStep(1);
+
+      expect(field("fullPrice")).toBeDisabled();
+      expectShown("111,000", "51,000", "60,000");
+    });
+
     it("still says the prices did not load after an emptied hand-typed amount", async () => {
       await openCreate();
       goToStep(1);
