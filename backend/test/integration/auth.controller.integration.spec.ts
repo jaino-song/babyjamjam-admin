@@ -633,6 +633,7 @@ describe("AuthController (Integration)", () => {
             "refreshToken",
             "resetPassword",
             "getAllActiveBranches",
+            "checkEmail",
             "checkPhone",
         ] as const)("should apply RateLimitGuard to %s", (methodName) => {
             const guards = Reflect.getMetadata(
