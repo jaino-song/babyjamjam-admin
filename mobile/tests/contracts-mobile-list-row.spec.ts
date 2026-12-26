@@ -650,6 +650,15 @@ test.describe("Mobile contracts list rows", () => {
     await expect(page.locator('[data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_load-more_placeholder"]')).toBeVisible();
     await expect(page.locator('[data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_empty"]')).toHaveCount(0);
     await expect(page.locator('[data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_header"]')).not.toContainText("0건");
+    // Measure only the settled loading layout. The server HTML already shows the
+    // loading rows, but the contracts shell offsets land with the route body class
+    // (a client effect), and the card itself plays an entrance animation.
+    await page.waitForFunction(() =>
+      document.body.classList.contains("mobile-contracts-route"),
+    );
+    await listCard.evaluate(async (card) => {
+      await Promise.all(card.getAnimations().map((animation) => animation.finished));
+    });
     const beforeBox = await listCard.boundingBox();
     expect(beforeBox).not.toBeNull();
 
@@ -776,6 +785,12 @@ test.describe("Mobile contracts list rows", () => {
     await page.evaluate(() => {
       document.body.classList.remove("mobile-contracts-route");
     });
+    // The card plays an entrance animation; compare it only once that has ended.
+    await page
+      .locator('[data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card"]')
+      .evaluate(async (card) => {
+        await Promise.all(card.getAnimations().map((animation) => animation.finished));
+      });
 
     const contractsTab = page.locator('[data-slot="mobile-bottom-nav-contracts"]');
     const indicator = page.locator('[data-slot="mobile-bottom-indicator"]');
@@ -818,20 +833,10 @@ test.describe("Mobile contracts list rows", () => {
     expect(Math.abs(beforeHydrationClass.header.y - afterHydrationClass.header.y)).toBeLessThanOrEqual(1);
     expect(Math.abs(beforeHydrationClass.header.width - afterHydrationClass.header.width)).toBeLessThanOrEqual(1);
 
-    // NOTE: full first-paint layout parity for the list card is deliberately NOT
-    // asserted here. The contracts shell still keys its offsets and sizing to the
-    // `mobile-contracts-route` body class, which a client effect adds only after
-    // hydration. The route-independent fallback was keyed on
-    // [data-component="contracts"] — an anchor that stopped being rendered when
-    // ContractsRedesign.tsx became dead code, leaving ~15 dead `:has()` selectors
-    // behind. The first frame therefore sits ~16px lower than the hydrated layout
-    // (main-content `pt-20` 80px + `.shell-content` 12px = 92px, versus
-    // `padding: 0` + 76px once the class lands) and differs in card height by
-    // ~61px. That is a real but PRE-EXISTING product gap, older than
-    // the pagination work, and untangling it means rewriting the contracts slice of
-    // redesign.css — scheduled for the app-shell CSS cleanup slice of the
-    // DATA-COMPONENT-CONVENTION migration. This test stays scoped to its title:
-    // the bottom nav must read as active without the route body class.
+    // The list card keeps the hydrated geometry without the class too: redesign.css
+    // gives the first paint the same shell offsets through
+    // `body:has([data-slot="list-content"])`.
+    expect(afterHydrationClass.card).toEqual(beforeHydrationClass.card);
   });
 
   test("shows the sign action only when review is needed", async ({ page }) => {

@@ -4371,6 +4371,7 @@ body.mobile-contracts-route .mobile-detail-sheet {
   margin: 0 !important;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-track"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-track"] {
   position: absolute;
   inset: 0;
@@ -4378,6 +4379,8 @@ body.mobile-contracts-route [data-slot="mobile-detail-stack-track"] {
   height: 100%;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-list-page"],
+body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-detail-page"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-list-page"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-detail-page"] {
   position: absolute;
@@ -5687,6 +5690,7 @@ body:has([data-slot="dashboard-page"]) [data-slot="main-content"],
 body:has([data-slot="employees-content"]) [data-slot="main-content"],
 body:has([data-slot="messages-page"]) [data-slot="main-content"],
 body:has([data-slot="prices-page"]) [data-slot="main-content"],
+body:has([data-slot="list-content"]) [data-slot="main-content"],
 body.mobile-contracts-route [data-slot="main-content"],
 body.mobile-dashboard-route [data-slot="main-content"],
 body.mobile-prices-route [data-slot="main-content"] {
@@ -5707,6 +5711,7 @@ body:has([data-slot="dashboard-page"]) .mobile-detail-sheet,
 body:has([data-slot="employees-content"]) .mobile-detail-sheet,
 body:has([data-slot="messages-page"]) .mobile-detail-sheet,
 body:has([data-slot="prices-page"]) .mobile-detail-sheet,
+body:has([data-slot="list-content"]) .mobile-detail-sheet,
 body.mobile-contracts-route .mobile-detail-sheet,
 body.mobile-dashboard-route .mobile-detail-sheet,
 body.mobile-prices-route .mobile-detail-sheet {
@@ -5825,6 +5830,7 @@ nav[data-slot="mobile-bottom-nav"] a[aria-current="page"][data-slot^="mobile-bot
   background: transparent !important;
 }
 
+body:has([data-slot="list-content"]) [data-slot="list-content"],
 body.mobile-contracts-route [data-slot="list-content"] {
   padding: 76px 14px 76px !important;
   overflow-y: auto;
