@@ -200,7 +200,7 @@ jobs:
       github.event_name == 'pull_request' ||
       github.event_name == 'merge_group' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/dev'))
-    needs: [verify, impact]
+    needs: impact
     # 90: the full 266-test suite against the real stack needs headroom —
     # two 60-minute runs were cancelled mid-suite before any report upload.
     timeout-minutes: 90
