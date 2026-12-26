@@ -30,7 +30,7 @@ let mockVoucherPricesByYear: Record<number, VoucherPriceInfo[]> = {};
 let mockVoucherLookupByYear: Record<number, { data?: VoucherPriceInfo[]; isLoading?: boolean; isPaused?: boolean; isError?: boolean }> = {};
 const mockVoucherPriceRequest = jest.fn();
 // A failed lookup, with no rows or with older ones: the lookup without a year or one type can be set on its own.
-type MockLookup = { data?: VoucherPriceInfo[]; isError?: boolean };
+type MockLookup = { data?: VoucherPriceInfo[]; isError?: boolean; isLoading?: boolean };
 let mockAllYearsOverride: MockLookup | undefined;
 let mockLookupByType: Record<string, MockLookup> = {};
 // A lookup without a year returns every mocked year's rows, and is not ready while one of them is not.
@@ -1522,6 +1522,25 @@ describe("mobile client wizard voucher lookup before save", () => {
         await submitEdit();
         expect(calledDto()).toMatchObject({ startDate: "2027-01-04" });
         expectNoPrices();
+      });
+
+      it.each([
+        ["hand-changed", { fullPrice: "1234000", grant: "900000", actualPrice: "334000" }, ""],
+        ["table-equal", prices2026, LOAD_FAILED],
+      ])("waits for the comparison lookup before any notice for %s stored amounts", async (_kind, stored, notice) => {
+        mockAllYearsOverride = { isLoading: true };
+        mockVoucherLookupByYear[2027] = { isError: true };
+        const view = await voucherEdit(stored);
+        await editStart("2027-01-04");
+
+        startDateNotice().toHaveAccessibleDescription("");
+        checkAmounts(stored);
+
+        await rerenderWith(view, () => {
+          mockAllYearsOverride = { data: [{ ...row2026, year: 2026 }, { ...row2027, year: 2027 }] };
+        });
+        startDateNotice().toHaveAccessibleDescription(notice);
+        checkAmounts(stored);
       });
 
       it.each([5, null])("shows at the start date that the chosen type did not load (duration %s)", async (duration) => {

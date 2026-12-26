@@ -74,7 +74,7 @@ import {
 } from "@/lib/validations/field-message";
 import { getErrorMessage } from "@/lib/errors/api-error-mapper";
 import { isStrictIsoDate, normalizeIsoDate } from "@/lib/contracts/date-input";
-import { getVoucherRepricingOpening, keepsHandChangedAmounts, resolveVoucherLookupYear, resolveVoucherRepricing } from "@/lib/voucher-year";
+import { getVoucherRepricingOpening, resolveVoucherLookupYear, resolveVoucherRepricing, storedAmountsMatchTable } from "@/lib/voucher-year";
 import type { KrBusinessDayCalendar } from "@/lib/date/business-days";
 import voucherOptions from "../messages/templates/json/voucher.json";
 
@@ -1348,7 +1348,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         });
     // A start-year change the lookups could not re-price, or a chosen type that never loaded.
     const isStartDatePriceUnloaded = repricing
-        ? allYearsLookup.isError || (isVoucherPriceError && !keepsHandChangedAmounts(openingPricing, allYearsLookup))
+        ? allYearsLookup.isError || (isVoucherPriceError && storedAmountsMatchTable(openingPricing, allYearsLookup))
         : !isCut && formData.voucherClient && Boolean(formData.type) && isVoucherPriceError
             && !voucherPriceInfos?.length && !hasTypedAmounts && !keepsStoredAmounts;
     // Not part of the field's validation: the date itself is fine and saving stays open.

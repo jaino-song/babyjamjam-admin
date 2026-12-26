@@ -137,7 +137,7 @@ import {
   type SlotMessage,
   type SlotTone,
 } from "@/lib/validations/field-message";
-import { getVoucherRepricingOpening, keepsHandChangedAmounts, resolveVoucherLookupYear, resolveVoucherRepricing } from "@/lib/voucher-year";
+import { getVoucherRepricingOpening, resolveVoucherLookupYear, resolveVoucherRepricing, storedAmountsMatchTable } from "@/lib/voucher-year";
 import { calendarYearsForDates, getServiceDateDurationCheck } from "@/components/app/clients/duration-mismatch";
 import { holdServicePeriod, matchesStoredServiceDayCount, slideServicePeriodEnd, type HeldServicePeriod } from "@/components/app/clients/service-period-slide";
 import {
@@ -2180,7 +2180,7 @@ export default function NewClientPage() {
     });
   // A start-year change the lookups could not re-price, or a chosen type that never loaded.
   const isStartDatePriceUnloaded = repricing
-    ? allYearsLookup.isError || (isVoucherPriceError && !keepsHandChangedAmounts(openingPricing, allYearsLookup))
+    ? allYearsLookup.isError || (isVoucherPriceError && storedAmountsMatchTable(openingPricing, allYearsLookup))
     : !isCut && isVoucherPriceUnavailable && !voucherPriceInfos?.length && !hasTypedAmounts && !keepsStoredAmounts;
   // Not part of the field's validation: the date itself is fine and saving stays open.
   const startDatePriceMessage: SlotMessage | null = isStartDatePriceUnloaded

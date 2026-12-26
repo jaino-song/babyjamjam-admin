@@ -1528,6 +1528,25 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
               expectNoPrices();
             });
 
+            it.each([
+              ["hand-changed", { fullPrice: "1234000", grant: "900000", actualPrice: "334000" }, false],
+              ["table-equal", prices2026, true],
+            ])("waits for the comparison lookup before any notice for %s stored amounts", async (_kind, stored, noticed) => {
+              allYearsOverride = { isLoading: true };
+              januaryLookup = { isError: true };
+              const rerender = await openVoucherEdit(stored);
+              await editStart("2027-01-04");
+
+              checkAmounts(stored);
+              expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
+
+              await rerenderWith(rerender, () => {
+                allYearsOverride = { data: [{ ...row2026, year: 2026 }, { ...row2027, year: 2027 }] };
+              });
+              checkAmounts(stored);
+              expect(screen.queryByText(LOAD_FAILED) !== null).toBe(noticed);
+            });
+
             it.each([5, null])("shows at the start date that the chosen type did not load (duration %s)", async (duration) => {
               decemberLookup = { isError: true };
               await openVoucherEdit({ ...emptyAmounts, duration });
