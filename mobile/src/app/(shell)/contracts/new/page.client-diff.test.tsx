@@ -2640,6 +2640,137 @@ describe("mobile contract form - a picked client keeps its stored end date", () 
 
       expectEndDate(shown);
     });
+
+    // Five days from 2026-09-07 end on 2026-09-11, so this stored end date is the customer's own.
+    const OWN_END = "2026-09-10";
+    const NEW_NAME = "새로운 고객";
+    const ownEnd = { duration: 5, endDate: OWN_END };
+    const typeName = () => fireEvent.change(
+      document.getElementById("contract-create-client-name") as HTMLInputElement,
+      { target: { value: NEW_NAME } },
+    );
+    const replacements: [string, () => void][] = [
+      ["another name is typed over the picked customer's", typeName],
+      ['"직접 입력" replaces the picked customer', () => {
+        fireEvent.click(screen.getByRole("button", { name: "직접 입력" }));
+        typeName();
+      }],
+    ];
+
+    describe.each(replacements)("once %s", (_case, replace) => {
+      const calculatedEnd = () => calculated(KEEP_START, 5) ?? "";
+      const back = (steps = 3) => {
+        for (let i = 0; i < steps; i += 1) fireEvent.click(screen.getByRole("button", { name: "이전" }));
+      };
+
+      // The picked customer's phone stays in the draft, and submit would match them by it.
+      const typeNewPhone = () => fireEvent.change(phoneInput(), { target: { value: "01012341234" } });
+
+      async function submitNewCustomer() {
+        submit();
+        await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(1));
+        const endDate = calculatedEnd();
+        expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({ name: NEW_NAME, endDate }));
+        expect(mockDispatchHeadless.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ endDate }));
+      }
+
+      it("calculates the end date at once and sends it", async () => {
+        expect(calculatedEnd()).toBe("2026-09-11");
+        await openPickedClient(ownEnd);
+        expectEndDate(OWN_END);
+        back();
+
+        replace();
+
+        expect(useFormStore.getState()).toMatchObject({
+          clientId: null, endDate: calculatedEnd(), keptEndDateInputs: null,
+        });
+        typeNewPhone();
+        goToPeriodStep();
+        expectEndDate(calculatedEnd());
+        await submitNewCustomer();
+      });
+
+      it("calculates it when staff had changed one of that customer's amounts", async () => {
+        await openPickedClient(ownEnd);
+        back(1);
+        fireEvent.change(input("price-card_full-price-input"), { target: { value: "120000" } });
+        back(2);
+
+        replace();
+
+        expect(useFormStore.getState()).toMatchObject({ endDate: calculatedEnd(), fullPrice: "120000" });
+      });
+
+      it("sends the calculated end date after the page is left and opened again", async () => {
+        const view = await openPickedClient(ownEnd);
+        back();
+        replace();
+        typeNewPhone();
+
+        await openAgain(view);
+
+        expectEndDate(calculatedEnd());
+        await submitNewCustomer();
+      });
+
+      it("calculates the end date when it happens on the next visit", async () => {
+        const view = await openPickedClient(ownEnd);
+        view.unmount();
+        await openPage();
+
+        replace();
+        typeNewPhone();
+
+        goToPeriodStep();
+        expectEndDate(calculatedEnd());
+        await submitNewCustomer();
+      });
+
+      it.each([
+        ["typed", TYPED_END],
+        ["emptied", ""],
+      ])("keeps an end date that staff %s", async (_how, staffEnd) => {
+        const view = await openPickedClient(ownEnd);
+        typeEndDate(staffEnd);
+        back();
+
+        replace();
+
+        goToPeriodStep();
+        expectEndDate(staffEnd);
+        await openAgain(view);
+        expectEndDate(staffEnd);
+      });
+
+      it("calculates once a loading calendar is ready", async () => {
+        const view = await openPickedClient(ownEnd);
+        back();
+        useCalendar({ ready: false });
+
+        replace();
+
+        expect(useFormStore.getState().endDate).toBe(OWN_END);
+        useCalendar();
+        const { default: ContractCreationPage } = await import("./page");
+        view.rerender(<ContractCreationPage />);
+        expect(useFormStore.getState().endDate).toBe(calculatedEnd());
+      });
+
+      it("changes nothing about the end date without the customer's stored values", async () => {
+        mockClients = [];
+        prefill({ endDate: OWN_END, voucherDuration: "5" });
+        await openPage();
+
+        replace();
+
+        expect(useFormStore.getState()).toMatchObject({
+          clientId: null,
+          endDate: OWN_END,
+          keptEndDateInputs: { startDate: KEEP_START, voucherDuration: "5" },
+        });
+      });
+    });
   });
 });
 
