@@ -579,12 +579,24 @@ interface GroupServiceRecordLinkResponse<Member> {
     employeeId: number;
     members: Member[];
 }
-export type PrepareServiceRecordLinkResponse = LegacyPrepareServiceRecordLinkResponse | (GroupServiceRecordLinkResponse<PreparedServiceRecordLinkMember> & {
+type IndividualServiceRecordLinkGroupResponse<Member> = GroupServiceRecordLinkResponse<Member> & {
+    version?: 1;
+};
+/** Issued for at least two targets. Members are in ascending active-rank order. */
+export type BundleServiceRecordLinkResponse<Member extends ResetServiceRecordLinkMember> = GroupServiceRecordLinkResponse<Member> & {
+    version: 2;
+    /** UUID of the bundle issuance. */
+    bundleId: string;
+    /** The same URL appears in every member for consumers that render the target list. */
+    serviceRecordUrl: string;
+};
+export type PrepareServiceRecordLinkResponse = LegacyPrepareServiceRecordLinkResponse | ((IndividualServiceRecordLinkGroupResponse<PreparedServiceRecordLinkMember> | BundleServiceRecordLinkResponse<PreparedServiceRecordLinkMember>) & {
     householdBabyCount: number;
     previewContent: string;
+    /** In v2 the button targets the same URL as the message body. */
     buttonUrl: string | null;
 });
-export type ResetServiceRecordLinkResponse = LegacyResetServiceRecordLinkResponse | GroupServiceRecordLinkResponse<ResetServiceRecordLinkMember>;
+export type ResetServiceRecordLinkResponse = LegacyResetServiceRecordLinkResponse | IndividualServiceRecordLinkGroupResponse<ResetServiceRecordLinkMember> | BundleServiceRecordLinkResponse<ResetServiceRecordLinkMember>;
 export type PrepareServiceRecordLinkRequest = {
     caseId?: string;
     recipientPhone?: string;
@@ -597,15 +609,48 @@ export interface ServiceRecordLinkTarget {
     caseId: string;
     assignmentVersion: number;
 }
+/** UUID bundle and case IDs, with the assignment version captured when issued. */
+export interface ServiceRecordLinkBundleMemberKey extends ServiceRecordLinkTarget {
+    bundleId: string;
+}
+export interface RecordLinkGroupSnapshotV1 {
+    version: 1;
+    sourceHash: string;
+    members: Array<{
+        caseId: string;
+        tokenId: string;
+    }>;
+    previewHash?: string;
+    /** IDs of staff presses this job serves, including IDs carried over from jobs it replaced. */
+    requestIds?: string[];
+}
+/** Private dispatch snapshot. Resolve against current server state before sending. */
+export interface RecordLinkGroupSnapshotV2 {
+    version: 2;
+    bundleId: ServiceRecordLinkBundleMemberKey["bundleId"];
+    /** Digest binding the current source to both the access scope and occurrence. */
+    sourceHash: string;
+    /** Full issued access scope, keyed by the parent bundleId and each caseId. */
+    accessMembers: ServiceRecordLinkTarget[];
+    /** Occurrence members only. A nonempty subset of accessMembers, possibly just one newly due case. */
+    members: ServiceRecordLinkTarget[];
+    /** For manual delivery, bind the confirmed target scope and rendered preview. */
+    previewHash?: string;
+    requestIds?: string[];
+}
+export type RecordLinkGroupSnapshot = RecordLinkGroupSnapshotV1 | RecordLinkGroupSnapshotV2;
+type PreparedServiceRecordLinkTarget = ServiceRecordLinkTarget & {
+    preparedLinkToken: string;
+};
 export type SendServiceRecordLinkRequest = {
     caseId?: string;
     preparedLinkToken?: string;
     recipientPhone?: string;
 } | {
+    /** Omitted for existing callers. Version 2 submits the same bundle token for every target. */
+    version?: 1 | 2;
     employeeId: number;
-    members: (ServiceRecordLinkTarget & {
-        preparedLinkToken: string;
-    })[];
+    members: PreparedServiceRecordLinkTarget[];
     recipientPhone?: string;
     requestId?: string;
 };
@@ -615,6 +660,37 @@ export type ResetServiceRecordLinkRequest = {
     employeeId: number;
     members: ServiceRecordLinkTarget[];
 };
+/** Carries the issued path token for the bundle cases list, detail and mutations. Bound to the verified session. */
+export declare const SERVICE_RECORD_LINK_HEADER = "X-Service-Record-Link";
+/** Required for bundle detail and mutations. The server verifies membership for each request. */
+export declare const SERVICE_RECORD_CASE_ID_HEADER = "X-Service-Record-Case-Id";
+export interface ServiceRecordLinkCaseSummary extends ServiceRecordLinkTarget {
+    /** One-based active-baby ordinal within the household. */
+    rank: number;
+    displayName: string;
+    progress: {
+        submittedSessions: number;
+        totalSessions: number;
+    };
+    status: "writable" | "read_only" | "completed";
+    /** Only dates with one unambiguous writable session. Korea calendar date (YYYY-MM-DD). */
+    sameDateContinuations: Array<{
+        serviceDate: string;
+        next: {
+            kind: "header";
+        } | {
+            kind: "session";
+            sessionIndex: number;
+        };
+    }>;
+}
+/** GET /service-record/cases, after session and link binding have been verified. */
+export interface ServiceRecordLinkCasesResponse {
+    /** Stable per issuance, non-secret local draft namespace. Never use a link or session credential. */
+    draftScopeId: string;
+    /** Currently authorized cases, ordered by rank. */
+    cases: ServiceRecordLinkCaseSummary[];
+}
 export declare const CLIENT_END_DATE_CHANGE_KINDS: readonly ["NONE", "SLIDE", "TRIM", "EXTEND", "REFUSED"];
 export type ClientEndDateChangeKind = (typeof CLIENT_END_DATE_CHANGE_KINDS)[number];
 export declare const CLIENT_END_DATE_CHANGE_DECISION_KINDS: readonly ["SLIDE", "TRIM", "EXTEND"];
