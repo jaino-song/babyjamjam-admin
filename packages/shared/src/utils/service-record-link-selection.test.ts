@@ -11,6 +11,7 @@ import {
     serviceRecordHouseholdResetLinks,
     serviceRecordHouseholdResetPlan,
     serviceRecordResetResultBabyLabel,
+    serviceRecordResetUrl,
 } from "./service-record-link-selection";
 
 const first: AdminServiceRecordCaseSummary = {
@@ -282,6 +283,41 @@ it("keeps the ordered bundle targets for send and reset while displaying and cop
         copyText: `첫째, 둘째: ${serviceRecordUrl}`,
         skippedLabels: "",
     });
+});
+
+it("rejects a prepared bundle whose highest active rank exceeds the household baby count", () => {
+    expect(preparedServiceRecordMembers({ ...bundle, householdBabyCount: 1 }, 31, targets)).toBeUndefined();
+});
+
+const singleMemberBundle = { ...bundle, members: [bundle.members[1]] };
+
+it("rejects a bundle response when resolving an individual reset URL", () => {
+    const request = { ...bundleRequest, members: [targets[1]] };
+    expect(serviceRecordResetUrl(singleMemberBundle, request)).toBeUndefined();
+});
+
+it("omits the individual reset label for a bundle response", () => {
+    const record = { ...second, caseId: singleMemberBundle.members[0].caseId, babyName: "이애기" };
+    expect(serviceRecordResetResultBabyLabel(singleMemberBundle, record)).toBeNull();
+});
+
+it("rejects a household reset response with an unsupported group version", () => {
+    const unsupportedResponse = { ...response, version: 3 as const };
+    // @ts-expect-error An API response can contain a version outside the declared union.
+    expect(serviceRecordHouseholdResetLinks(unsupportedResponse, group)).toBeUndefined();
+});
+
+it("rejects a prepared response with an unsupported group version", () => {
+    const unsupportedResponse = {
+        ...response,
+        version: 3 as const,
+        householdBabyCount: 2,
+        buttonUrl: null,
+        previewContent: members.map((member) => member.serviceRecordUrl).join("\n"),
+        members: members.map((member) => ({ ...member, preparedLinkToken: `prepared-${member.caseId}` })),
+    };
+    // @ts-expect-error An API response can contain a version outside the declared union.
+    expect(preparedServiceRecordMembers(unsupportedResponse, group.employeeId, group.members)).toBeUndefined();
 });
 
 it("rejects bundle scope, link, token and preview mismatches", () => {
