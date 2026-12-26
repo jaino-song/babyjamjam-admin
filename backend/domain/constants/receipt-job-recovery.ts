@@ -11,6 +11,8 @@ export const RECEIPT_RECOVERY_REFUSED = "receipt_recovery_not_proven";
 export const RECEIPT_RECOVERY_RECHECK_MS = 60_000;
 /** A waiting original ends this long after its due time; from then on the receipt is sent by hand. */
 export const RECEIPT_RECOVERY_WAIT_LIMIT_MS = 90 * 24 * 60 * 60_000;
+/** How often a recovery child refused before the provider call may send its original back to waiting. */
+export const RECEIPT_RECOVERY_REOPEN_LIMIT = 5;
 
 export interface ReceiptRecoveryProof {
     reason: ReceiptRecoveryReason;
@@ -26,13 +28,15 @@ export interface ReceiptObservation {
     slot: string;
     documentId: number | null;
     admittedDocumentId?: number;
+    reopenings?: number;
 }
 
 export function readReceiptObservation(payload: unknown): ReceiptObservation | null {
     const value = (payload as Record<string, unknown> | null)?.["receiptRecovery"] as Partial<ReceiptObservation> | undefined;
     if (!value || typeof value.event !== "string" || typeof value.slot !== "string"
         || (value.documentId !== null && !Number.isSafeInteger(value.documentId))
-        || (value.admittedDocumentId !== undefined && !Number.isSafeInteger(value.admittedDocumentId))) return null;
+        || (value.admittedDocumentId !== undefined && !Number.isSafeInteger(value.admittedDocumentId))
+        || (value.reopenings !== undefined && !(Number.isSafeInteger(value.reopenings) && value.reopenings >= 0))) return null;
     return value as ReceiptObservation;
 }
 

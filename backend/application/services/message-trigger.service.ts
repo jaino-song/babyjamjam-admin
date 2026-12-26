@@ -11,6 +11,7 @@ import {
     RECEIPT_RECOVERY_PREFIX, RECEIPT_RECOVERY_REASONS, RECEIPT_RECOVERY_RECHECK_MS, RECEIPT_RECOVERY_REFUSED,
     RECEIPT_RECOVERY_WAIT_LIMIT_MS,
     isReceiptRecoveryReason, readReceiptObservation, receiptRuleSlot, type ReceiptObservation,
+    RECEIPT_RECOVERY_REOPEN_LIMIT,
     type ReceiptRecoveryProof, type ReceiptRecoveryReason,
 } from "domain/constants/receipt-job-recovery";
 import { CanceledAutomationRetrySettingsService } from "./canceled-automation-retry-settings.service";
@@ -2529,7 +2530,7 @@ export class MessageTriggerService {
         tx: Prisma.TransactionClient, selected: Pick<message_trigger_job, "id" | "branchId" | "claimToken">,
         stage: "pending" | "processing" | "dispatching", prepared?: MessageTriggerJobEntity,
         expire = false,
-    ): Promise<"allow" | "canceled" | "released" | "lost"> {
+    ): Promise<"allow" | "canceled" | "released" | "reopened" | "lost"> {
         const child = await tx.message_trigger_job.findFirst({ where: { id: selected.id, branchId: selected.branchId, status: stage,
             ...(stage === "pending" ? {} : { claimToken: selected.claimToken }) } });
         if (!child || !child.branchId || !child.originalJobId || child.canceledByUser || !isReceiptRecoveryReason(child.recoveryReason)
@@ -2561,22 +2562,12 @@ export class MessageTriggerService {
         // A previously prepared draft may exist for a quiet/occurrence hold. Only
         // an unstarted draft can be retired when a refreshed snapshot is needed.
         if (changed) {
-            const started = await tx.message_log.findFirst({ where: { branchId, triggerJobId: child.id,
-                OR: [{ providerCallStartedAt: { not: null } }, { providerAcceptanceState: { not: "prepared" } }] },
-                select: { id: true } });
-            if (started) return cancel(RECEIPT_RECOVERY_REFUSED);
+            if (await this.hasStartedReceiptAttempt(tx, branchId, child.id)) return cancel(RECEIPT_RECOVERY_REFUSED);
             const updated = await tx.message_trigger_job.updateMany({ where, data: { status: "pending",
                 scheduledFor: due, recipientPhone: recipe.job.recipientPhone, payload: recipe.job.payload as unknown as Prisma.InputJsonObject,
                 claimToken: null, processingDeadlineAt: null, cancelReason: null } });
             if (updated.count !== 1) return "lost";
-            await tx.$executeRaw(Prisma.sql`
-                UPDATE message_log SET trigger_job_id = NULL, provider_acceptance_key = NULL,
-                    provider_acceptance_fingerprint = NULL, status = 'failed', next_retry_at = NULL,
-                    error_message = ${CLIENT_DATE_AUTOMATION_CHANGED_REASON}, updated_at = clock_timestamp(),
-                    variables = variables || jsonb_build_object('supersededTriggerJobId', ${child.id}::text)
-                WHERE branch_id = ${branchId}::uuid AND trigger_job_id = ${child.id} AND provider = 'aligo_sms'
-                  AND provider_acceptance_state = 'prepared' AND provider_call_started_at IS NULL
-            `);
+            await this.retireReceiptDrafts(tx, branchId, child.id, CLIENT_DATE_AUTOMATION_CHANGED_REASON);
             await this.bindReceiptChild(tx, branchId, child.id);
             return "released";
         }
@@ -2606,7 +2597,50 @@ export class MessageTriggerService {
         const readiness = await this.smsDelivery.checkReceiptRecovery(branchId, child.clientId, prepared
             ? { kind: "prepared", job: prepared, admittedDocumentId: proof.admittedDocumentId }
             : { kind: "pinned", documentId: proof.admittedDocumentId }, tx);
-        return readiness.kind === "ready" ? "allow" : cancel(RECEIPT_RECOVERY_REFUSED);
+        if (readiness.kind === "ready") return "allow";
+        // A wait can outlive this refusal: the original waits again, unless an attempt of this
+        // child may have reached the provider or it has already done so too often.
+        if (readiness.kind === "terminal" || await this.hasStartedReceiptAttempt(tx, branchId, child.id)) {
+            return cancel(RECEIPT_RECOVERY_REFUSED);
+        }
+        const reopenings = proof.reopenings ?? 0;
+        const canceled = await cancel(RECEIPT_RECOVERY_REFUSED);
+        if (canceled === "lost") return canceled;
+        if (reopenings >= RECEIPT_RECOVERY_REOPEN_LIMIT) {
+            this.logger.warn(`Receipt recovery reopen limit reached for job ${parent.id}`);
+            return canceled;
+        }
+        const reopened = await tx.message_trigger_job.updateMany({
+            where: { id: parent.id, branchId, status: "canceled", canceledByUser: false, recoveryState: "admitted",
+                recoveryEpoch: child.recoveryEpoch, originalJobId: null },
+            data: { recoveryState: "eligible", nextCheckAt: new Date(Date.now() + RECEIPT_RECOVERY_RECHECK_MS),
+                payload: { ...(parent.payload as Prisma.JsonObject), receiptRecovery: { event: proof.event, slot: proof.slot,
+                    documentId: proof.admittedDocumentId, reopenings: reopenings + 1 } } },
+        });
+        if (reopened.count !== 1) return canceled;
+        await this.retireReceiptDrafts(tx, branchId, child.id, RECEIPT_RECOVERY_REFUSED);
+        // The next admission creates a new child, and an original has room for only one.
+        await tx.message_trigger_job.delete({ where: { id: child.id, branchId } });
+        this.logger.warn(`Receipt recovery reopened job ${parent.id} (${reopenings + 1})`);
+        return "reopened";
+    }
+
+    private async hasStartedReceiptAttempt(tx: Prisma.TransactionClient, branchId: string, jobId: string): Promise<boolean> {
+        return !!await tx.message_log.findFirst({ where: { branchId, triggerJobId: jobId,
+            OR: [{ providerCallStartedAt: { not: null } }, { providerAcceptanceState: { not: "prepared" } }] },
+            select: { id: true } });
+    }
+
+    /** Detaches a child's unstarted drafts, so no later read, release or resend can use them. */
+    private async retireReceiptDrafts(tx: Prisma.TransactionClient, branchId: string, jobId: string, reason: string): Promise<void> {
+        await tx.$executeRaw(Prisma.sql`
+            UPDATE message_log SET trigger_job_id = NULL, provider_acceptance_key = NULL,
+                provider_acceptance_fingerprint = NULL, status = 'failed', next_retry_at = NULL,
+                error_message = ${reason}, updated_at = clock_timestamp(),
+                variables = variables || jsonb_build_object('supersededTriggerJobId', ${jobId}::text)
+            WHERE branch_id = ${branchId}::uuid AND trigger_job_id = ${jobId} AND provider = 'aligo_sms'
+              AND provider_acceptance_state = 'prepared' AND provider_call_started_at IS NULL
+        `);
     }
 
     async dispatchDueJobs(): Promise<void> {
@@ -5517,6 +5551,9 @@ export class MessageTriggerService {
             await this.jobRepository.update(job);
             return true;
         } catch (error) {
+            // A refused recovery child is deleted when its original goes back to waiting: nothing to record.
+            if (job.dedupeKey.startsWith(RECEIPT_RECOVERY_PREFIX)
+                && !await this.jobRepository.findByIdInBranch(job.branchId!, job.id)) return false;
             const failure = isStandaloneReceiptJob(job) ? new Error("Standalone receipt preparation could not be persisted") : error;
             job.markFailed(failure instanceof Error ? failure.message : String(failure));
             try {
