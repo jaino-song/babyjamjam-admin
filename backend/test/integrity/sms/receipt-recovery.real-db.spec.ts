@@ -803,6 +803,127 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
             await expectSentFor(f, original, replacement);
         });
 
+        describe("wait limit of 90 days after the due time", () => {
+            const ninetyDays = 90 * 24 * 60 * 60_000;
+            const originalLimit = new Date(originalDue.getTime() + ninetyDays);
+            const movedLimit = new Date(new Date("2026-12-04T01:00:00.000Z").getTime() + ninetyDays);
+
+            const moveEndDate = (f: ReceiptFixture) =>
+                f.clients.update(branchId, f.client.id, { endDate: "2026-12-04", allowBusinessDayMismatch: true });
+
+            async function sweepAt(f: ReceiptFixture, at: Date, minutes: number) {
+                advance(at, minutes);
+                await f.trigger.dispatchDueJobs();
+            }
+
+            async function expectEnded(f: ReceiptFixture, original: message_trigger_job) {
+                expect(await getOriginal(f.rule.id)).toMatchObject({ recoveryState: "ineligible_terminal", nextCheckAt: null });
+                await outcomes(original, noDelivery);
+            }
+
+            async function signAndWake(f: ReceiptFixture, document: Contract) {
+                await syncGeneration(document, "signed", true);
+                await f.trigger.wakeReceiptRecoveryForDocument(branchId, document.documentId);
+                await f.trigger.dispatchDueJobs();
+            }
+
+            it("still waits just before the limit and sends one receipt after the signature", async () => {
+                const f = await fixture();
+                const { original, document } = await eligibleUnsignedReceipt(f);
+                await sweepAt(f, originalLimit, -2);
+                await expectWaiting(f, original);
+                advance(originalLimit, -1);
+                await syncGeneration(document, "signed", true);
+                await expectSentFor(f, original, document);
+            });
+
+            it.each(["at the next sweep", "at the signature's own wake"] as const)(
+                "ends the wait just after the limit %s", async moment => {
+                    const f = await fixture();
+                    const { original, document } = await eligibleUnsignedReceipt(f);
+                    if (moment === "at the next sweep") {
+                        await sweepAt(f, originalLimit, 1);
+                        await expectEnded(f, original);
+                    }
+                    advance(originalLimit, 2);
+                    await signAndWake(f, document);
+                    await expectEnded(f, original);
+                    // A later end date after the limit does not start a new automatic receipt.
+                    await f.clients.update(branchId, f.client.id, { endDate: "2027-03-02", allowBusinessDayMismatch: true });
+                    await sweepAt(f, new Date("2027-03-02T01:00:00.000Z"), 1);
+                    await expectEnded(f, original);
+                });
+
+            it("moves the limit with an end date moved later during the wait", async () => {
+                const f = await fixture();
+                const { original, document } = await eligibleUnsignedReceipt(f);
+                advance(originalDue, 1);
+                await moveEndDate(f);
+                await sweepAt(f, originalLimit, 1);
+                await expectWaiting(f, original);
+                await sweepAt(f, movedLimit, -1);
+                await expectWaiting(f, original);
+                await sweepAt(f, movedLimit, 1);
+                await expectEnded(f, original);
+                advance(movedLimit, 2);
+                await signAndWake(f, document);
+                await expectEnded(f, original);
+            });
+
+            it("counts from the original due time while the end date is cleared", async () => {
+                const f = await fixture();
+                const { original } = await eligibleUnsignedReceipt(f);
+                advance(originalDue, 1);
+                await f.clients.update(branchId, f.client.id, { endDate: null });
+                await sweepAt(f, originalLimit, -1);
+                await expectWaiting(f, original);
+                await sweepAt(f, originalLimit, 1);
+                await expectEnded(f, original);
+            });
+
+            it("keeps the moved limit while the phone is cleared and sends once after it is restored", async () => {
+                const f = await fixture();
+                const { original, document } = await eligibleUnsignedReceipt(f);
+                advance(originalDue, 1);
+                await moveEndDate(f);
+                await f.clients.update(branchId, f.client.id, { phone: null });
+                await sweepAt(f, originalLimit, 1);
+                await expectWaiting(f, original);
+                advance(originalLimit, 2);
+                await f.clients.update(branchId, f.client.id, { phone: f.client.phone });
+                // Restoring the phone rechecks the original; its next timed recheck is a minute later.
+                advance(originalLimit, 3);
+                await syncGeneration(document, "signed", true);
+                await expectSentFor(f, original, document);
+            });
+
+            it("ends the wait at the moved limit while the phone is still missing", async () => {
+                const f = await fixture();
+                const { original } = await eligibleUnsignedReceipt(f);
+                advance(originalDue, 1);
+                await moveEndDate(f);
+                await f.clients.update(branchId, f.client.id, { phone: null });
+                await sweepAt(f, movedLimit, -1);
+                await expectWaiting(f, original);
+                await sweepAt(f, movedLimit, 1);
+                await expectEnded(f, original);
+            });
+
+            it("ends the wait at the limit for a client outside the rule's target status", async () => {
+                const f = await fixture();
+                const { original, document } = await eligibleUnsignedReceipt(f);
+                await db.raw.message_trigger_rule.update({ where: { id: f.rule.id }, data: { targetClientStatus: "pre_booking" } });
+                await sweepAt(f, originalLimit, -1);
+                await expectWaiting(f, original);
+                await sweepAt(f, originalLimit, 1);
+                await expectEnded(f, original);
+                await db.raw.message_trigger_rule.update({ where: { id: f.rule.id }, data: { targetClientStatus: "all" } });
+                advance(originalLimit, 2);
+                await signAndWake(f, document);
+                await expectEnded(f, original);
+            });
+        });
+
         it("cancels a child pinned to the voided replacement before dispatch", async () => {
             const f = await fixture();
             const { original, document } = await eligibleUnsignedReceipt(f);
