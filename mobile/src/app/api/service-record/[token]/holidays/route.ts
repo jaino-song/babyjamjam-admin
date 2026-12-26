@@ -1,20 +1,19 @@
-import { NextRequest } from "next/server";
-import { serverAPIClient } from "@/lib/api/server";
-import { backendJsonResponse, errorResponse, withNoStore } from "@/lib/api/route-utils";
-import { getServiceRecordAuthorization } from "@/lib/api/service-record-auth";
+import type { NextRequest } from "next/server";
+import { z } from "zod";
 
-// Guarded by the minted access token from the path-scoped HttpOnly cookie.
-// The branch comes from the token context on the backend; only `year` is forwarded.
-export async function GET(request: NextRequest) {
-    const authorization = getServiceRecordAuthorization(request);
-    const year = request.nextUrl.searchParams.get("year");
-    try {
-        const response = await serverAPIClient.get("/service-record/holidays", {
-            headers: { Authorization: authorization },
-            ...(year !== null ? { params: { year } } : {}),
-        });
-        return withNoStore(backendJsonResponse(response));
-    } catch (error) {
-        return errorResponse(error, "service record holidays");
-    }
+import { serverAPIClient } from "@/lib/api/server";
+import { relayServiceRecord, serviceRecordBadRequest } from "@/lib/api/service-record-auth";
+
+const YEAR = z.string().regex(/^\d{4}$/).transform(Number).pipe(z.number().min(2000).max(2100));
+
+// The branch comes from the authenticated link on the backend.
+export async function GET(request: NextRequest, { params }: { params: Promise<{ token: string }> }) {
+    const { token } = await params;
+    return relayServiceRecord(request, token, "link", "service record holidays", async (options) => {
+        const years = request.nextUrl.searchParams.getAll("year");
+        if (years.length !== 1 || !YEAR.safeParse(years[0]).success) {
+            return serviceRecordBadRequest("Supply one year between 2000 and 2100");
+        }
+        return serverAPIClient.get("/service-record/holidays", { ...options, params: { year: years[0] } });
+    });
 }
