@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { INestApplication } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { Test } from "@nestjs/testing";
@@ -48,6 +49,98 @@ function kstDay(days: number): Date {
         kstNow.getUTCMonth(),
         kstNow.getUTCDate() + days,
     ));
+}
+
+type ContenderStatus = "pending" | "fulfilled" | "rejected";
+
+async function waitForGateWaiters(
+    transaction: Prisma.TransactionClient,
+    gatePid: number,
+    deadline: number,
+    contenders: ReadonlyArray<{ name: string; status: ContenderStatus }>,
+    firstPid?: number,
+): Promise<number> {
+    let waiterPids: number[] = [];
+    while (performance.now() < deadline) {
+        // pg_locks and pg_blocking_pids read live lock state in the gate's own
+        // connection. Walk outward from its PID to include advisory lock waits
+        // behind the first contender, and exclude independent lock queues.
+        const waiters = await transaction.$queryRaw<Array<{ pid: number }>>`
+            WITH RECURSIVE lock_waiters AS MATERIALIZED (
+                SELECT pid, pg_blocking_pids(pid) AS blockers
+                FROM (SELECT DISTINCT pid FROM pg_locks WHERE NOT granted AND pid IS NOT NULL) AS waiting
+            ), gate_chain(pid) AS (
+                SELECT ${gatePid}::int
+                UNION
+                SELECT waiter.pid FROM lock_waiters AS waiter
+                JOIN gate_chain AS blocker ON blocker.pid = ANY(waiter.blockers)
+            )
+            SELECT pid FROM gate_chain WHERE pid <> ${gatePid}::int ORDER BY pid
+        `;
+        waiterPids = waiters.map(({ pid }) => pid);
+        const settled = contenders.find(({ status }) => status !== "pending");
+        if (settled) {
+            throw new Error(`${settled.name} ${settled.status} before the required Postgres contention was observed`);
+        }
+        const [waiterPid] = waiterPids;
+        if (waiterPid !== undefined && waiterPids.length === contenders.length
+            && (firstPid === undefined || waiterPids.includes(firstPid))) {
+            return waiterPid;
+        }
+        await delay(10);
+    }
+    const statuses = contenders.map(({ name, status }) => `${name}=${status}`).join(", ");
+    throw new Error(`Timed out observing Postgres contention at gate ${gatePid} (${statuses}, first PID ${firstPid ?? "unknown"}, waiters [${waiterPids}])`);
+}
+
+async function runInPostgresLockOrder<First, Second>(
+    prisma: PrismaService,
+    ruleId: string | null,
+    first: { name: string; run: () => PromiseLike<First> },
+    second: { name: string; run: () => PromiseLike<Second> },
+    waitMs = 4_000,
+) {
+    const completions: Promise<void>[] = [];
+    const start = <T>({ name, run }: { name: string; run: () => PromiseLike<T> }) => {
+        let status: ContenderStatus = "pending";
+        const result = Promise.resolve().then(run);
+        // Observe both outcomes immediately, including the expected update
+        // conflict. Keep the original result for the business assertions.
+        completions.push(result.then(
+            () => { status = "fulfilled"; },
+            () => { status = "rejected"; },
+        ));
+        return { name, result, get status() { return status; } };
+    };
+
+    try {
+        // CI needs three pool connections (gate plus two contenders). Both
+        // services allow 15s in the branch-lock transaction. The observation
+        // window fits inside the gate transaction and the 30s Jest test.
+        return await prisma.$transaction(async (transaction) => {
+            await transaction.$executeRaw`SET LOCAL statement_timeout = '1s'`;
+            const [gate] = ruleId === null
+                ? await transaction.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`
+                : await transaction.$queryRaw<Array<{ pid: number }>>`
+                    SELECT pg_backend_pid() AS pid
+                    FROM "message_trigger_rule"
+                    WHERE id = ${ruleId}
+                    FOR UPDATE
+                `;
+            if (!gate) throw new Error("Postgres gate could not lock the fixture rule");
+
+            const deadline = performance.now() + waitMs;
+            const firstFlight = start(first);
+            const firstPid = await waitForGateWaiters(transaction, gate.pid, deadline, [firstFlight]);
+            const secondFlight = start(second);
+            await waitForGateWaiters(transaction, gate.pid, deadline, [firstFlight, secondFlight], firstPid);
+            return [firstFlight.result, secondFlight.result] as const;
+        }, { maxWait: 3_000, timeout: 7_000 });
+    } finally {
+        // Commit or rollback opens the gate even when an observation fails.
+        // Settle all started work before restoring spies or deleting fixtures.
+        await Promise.all(completions);
+    }
 }
 
 describeAgentE2E("Release A runtime with Postgres, Valkey, and the deterministic provider", () => {
@@ -228,13 +321,24 @@ describeAgentE2E("Release A runtime with Postgres, Valkey, and the deterministic
         expect((await prisma.agent_session.findUnique({ where: { id: session.id } }))?.summary).toBe("server-summary");
     });
 
+    it("rejects a non-contending first operation without starting the second", async () => {
+        const second = jest.fn(async () => undefined);
+        await expect(runInPostgresLockOrder(
+            prisma,
+            null,
+            { name: "Non-locking select", run: () => prisma.$queryRaw`SELECT 1 AS value` },
+            { name: "Second contender", run: second },
+            1_000,
+        )).rejects.toThrow(/^Non-locking select fulfilled before the required Postgres contention was observed$/);
+        expect(second).not.toHaveBeenCalled();
+    });
+
     it("fences an obsolete trigger job when an approved rule update wins the Postgres race", async () => {
         const ruleId = `agent-e2e-race-rule-${Date.now()}`;
         const dedupeKey = `agent-e2e-race-job-${Date.now()}`;
         const triggerService = app.get(MessageTriggerService);
         const ruleRepository = app.get<IMessageTriggerRuleRepository>(MESSAGE_TRIGGER_RULE_REPOSITORY);
         const delivery = app.get(MessageTriggerDeliveryService);
-        const sendSpy = jest.spyOn(delivery, "sendPreparedJob").mockResolvedValue(true);
         const branch = await prisma.branch.findUnique({
             where: { id: BRANCH_ID },
             select: {
@@ -245,68 +349,51 @@ describeAgentE2E("Release A runtime with Postgres, Valkey, and the deterministic
         });
         expect(branch).not.toBeNull();
 
-        await prisma.branch.update({
-            where: { id: BRANCH_ID },
-            data: {
-                smsSenderApprovalStatus: "approved",
-                smsSenderApprovalApprovedAt: new Date(),
-                smsSenderApprovalApprovedBy: null,
-            },
-        });
-        await prisma.message_trigger_rule.create({
-            data: {
-                id: ruleId,
-                branchId: BRANCH_ID,
-                name: "E2E race rule",
-                isActive: true,
-                eventType: "CLIENT_CREATED",
-                offsetType: "IMMEDIATE",
-                offsetDays: 0,
-                recipientType: MessageTriggerRecipientType.CLIENT,
-                templateKey: "INFO",
-                isDefault: false,
-                jobsStale: false,
-            },
-        });
-        const job = await prisma.message_trigger_job.create({
-            data: {
-                branchId: BRANCH_ID,
-                ruleId,
-                status: "pending",
-                scheduledFor: new Date(),
-                recipientType: MessageTriggerRecipientType.CLIENT,
-                recipientPhone: "01012345678",
-                templateKey: "INFO",
-                dedupeKey,
-                payload: {
-                    memberId: "agent-e2e",
-                    recipientName: "E2E 수신자",
-                    recipientPhone: "01012345678",
-                    messageBody: "obsolete payload",
-                    templateVariables: {},
-                },
-            },
-        });
-
-        let releaseGate: () => void = () => undefined;
-        const gateReleased = new Promise<void>((resolve) => {
-            releaseGate = resolve;
-        });
-        const gateReady = new Promise<void>((resolve) => {
-            void prisma.$transaction(async (transaction) => {
-                await transaction.$queryRaw(Prisma.sql`
-                    SELECT id
-                    FROM "message_trigger_rule"
-                    WHERE id = ${ruleId}
-                    FOR UPDATE
-                `);
-                resolve();
-                await gateReleased;
-            });
-        });
-        await gateReady;
-
+        const sendSpy = jest.spyOn(delivery, "sendPreparedJob").mockResolvedValue(true);
         try {
+            await prisma.branch.update({
+                where: { id: BRANCH_ID },
+                data: {
+                    smsSenderApprovalStatus: "approved",
+                    smsSenderApprovalApprovedAt: new Date(),
+                    smsSenderApprovalApprovedBy: null,
+                },
+            });
+            await prisma.message_trigger_rule.create({
+                data: {
+                    id: ruleId,
+                    branchId: BRANCH_ID,
+                    name: "E2E race rule",
+                    isActive: true,
+                    eventType: "CLIENT_CREATED",
+                    offsetType: "IMMEDIATE",
+                    offsetDays: 0,
+                    recipientType: MessageTriggerRecipientType.CLIENT,
+                    templateKey: "INFO",
+                    isDefault: false,
+                    jobsStale: false,
+                },
+            });
+            const job = await prisma.message_trigger_job.create({
+                data: {
+                    branchId: BRANCH_ID,
+                    ruleId,
+                    status: "pending",
+                    scheduledFor: new Date(),
+                    recipientType: MessageTriggerRecipientType.CLIENT,
+                    recipientPhone: "01012345678",
+                    templateKey: "INFO",
+                    dedupeKey,
+                    payload: {
+                        memberId: "agent-e2e",
+                        recipientName: "E2E 수신자",
+                        recipientPhone: "01012345678",
+                        messageBody: "obsolete payload",
+                        templateVariables: {},
+                    },
+                },
+            });
+
             const currentRule = await ruleRepository.findById(BRANCH_ID, ruleId);
             expect(currentRule).not.toBeNull();
             const targetSnapshot = {
@@ -331,17 +418,20 @@ describeAgentE2E("Release A runtime with Postgres, Valkey, and the deterministic
                 ruleTargetVersion(rule: typeof currentRule): string;
             }).ruleTargetVersion(currentRule);
 
-            const updatePromise = triggerService.updateRuleApprovedTarget(
-                BRANCH_ID,
+            const [updatePromise, dispatchPromise] = await runInPostgresLockOrder(
+                prisma,
                 ruleId,
-                { name: "E2E race rule updated" },
-                targetVersion,
-                targetSnapshot,
+                {
+                    name: "Approved rule update",
+                    run: () => triggerService.updateRuleApprovedTarget(
+                        BRANCH_ID, ruleId, { name: "E2E race rule updated" }, targetVersion, targetSnapshot,
+                    ),
+                },
+                {
+                    name: "Dispatch",
+                    run: () => triggerService.dispatchPendingJobNow(job.id, { expectedBranchId: BRANCH_ID }),
+                },
             );
-            await new Promise((resolve) => setTimeout(resolve, 50));
-            const dispatchPromise = triggerService.dispatchPendingJobNow(job.id, { expectedBranchId: BRANCH_ID });
-            await new Promise((resolve) => setTimeout(resolve, 50));
-            releaseGate();
 
             await expect(updatePromise).resolves.toEqual(expect.objectContaining({
                 id: ruleId,
@@ -357,17 +447,19 @@ describeAgentE2E("Release A runtime with Postgres, Valkey, and the deterministic
                 expect.objectContaining({ status: "canceled" }),
             );
         } finally {
-            releaseGate();
             sendSpy.mockRestore();
-            await prisma.message_trigger_rule.deleteMany({ where: { id: ruleId } });
-            await prisma.branch.update({
-                where: { id: BRANCH_ID },
-                data: {
-                    smsSenderApprovalStatus: branch!.smsSenderApprovalStatus,
-                    smsSenderApprovalApprovedAt: branch!.smsSenderApprovalApprovedAt,
-                    smsSenderApprovalApprovedBy: branch!.smsSenderApprovalApprovedBy,
-                },
-            });
+            try {
+                await prisma.message_trigger_rule.deleteMany({ where: { id: ruleId } });
+            } finally {
+                await prisma.branch.update({
+                    where: { id: BRANCH_ID },
+                    data: {
+                        smsSenderApprovalStatus: branch!.smsSenderApprovalStatus,
+                        smsSenderApprovalApprovedAt: branch!.smsSenderApprovalApprovedAt,
+                        smsSenderApprovalApprovedBy: branch!.smsSenderApprovalApprovedBy,
+                    },
+                });
+            }
         }
     }, 30_000);
 
@@ -377,7 +469,6 @@ describeAgentE2E("Release A runtime with Postgres, Valkey, and the deterministic
         const triggerService = app.get(MessageTriggerService);
         const ruleRepository = app.get<IMessageTriggerRuleRepository>(MESSAGE_TRIGGER_RULE_REPOSITORY);
         const delivery = app.get(MessageTriggerDeliveryService);
-        const sendSpy = jest.spyOn(delivery, "sendPreparedJob").mockResolvedValue(true);
         const branch = await prisma.branch.findUnique({
             where: { id: BRANCH_ID },
             select: {
@@ -388,75 +479,60 @@ describeAgentE2E("Release A runtime with Postgres, Valkey, and the deterministic
         });
         expect(branch).not.toBeNull();
 
-        await prisma.branch.update({
-            where: { id: BRANCH_ID },
-            data: {
-                smsSenderApprovalStatus: "approved",
-                smsSenderApprovalApprovedAt: new Date(),
-                smsSenderApprovalApprovedBy: null,
-            },
-        });
-        await prisma.message_trigger_rule.create({
-            data: {
-                id: ruleId,
-                branchId: BRANCH_ID,
-                name: "E2E dispatch wins rule",
-                isActive: true,
-                eventType: "CLIENT_CREATED",
-                offsetType: "IMMEDIATE",
-                offsetDays: 0,
-                recipientType: MessageTriggerRecipientType.CLIENT,
-                templateKey: "INFO",
-                isDefault: false,
-                jobsStale: false,
-            },
-        });
-        // Automatic admission requires an actual customer source. This case
-        // isolates the dispatcher/rule CAS, rather than malformed job handling.
-        const client = await prisma.client.create({ data: {
-            branchId: BRANCH_ID, name: "E2E 수신자", phone: `010${String(Date.now()).slice(-8)}`,
-            voucherClient: false,
-        } });
-        const job = await prisma.message_trigger_job.create({
-            data: {
-                branchId: BRANCH_ID,
-                ruleId,
-                clientId: client.id,
-                status: "pending",
-                scheduledFor: new Date(),
-                recipientType: MessageTriggerRecipientType.CLIENT,
-                recipientPhone: client.phone,
-                templateKey: "INFO",
-                dedupeKey,
-                payload: {
-                    memberId: String(client.id),
-                    recipientName: "E2E 수신자",
-                    recipientPhone: client.phone,
-                    messageBody: "dispatch wins payload",
-                    templateVariables: {},
-                },
-            },
-        });
-
-        let releaseGate: () => void = () => undefined;
-        const gateReleased = new Promise<void>((resolve) => {
-            releaseGate = resolve;
-        });
-        const gateReady = new Promise<void>((resolve) => {
-            void prisma.$transaction(async (transaction) => {
-                await transaction.$queryRaw(Prisma.sql`
-                    SELECT id
-                    FROM "message_trigger_rule"
-                    WHERE id = ${ruleId}
-                    FOR UPDATE
-                `);
-                resolve();
-                await gateReleased;
-            });
-        });
-        await gateReady;
-
+        let clientId: number | undefined;
+        const sendSpy = jest.spyOn(delivery, "sendPreparedJob").mockResolvedValue(true);
         try {
+            await prisma.branch.update({
+                where: { id: BRANCH_ID },
+                data: {
+                    smsSenderApprovalStatus: "approved",
+                    smsSenderApprovalApprovedAt: new Date(),
+                    smsSenderApprovalApprovedBy: null,
+                },
+            });
+            await prisma.message_trigger_rule.create({
+                data: {
+                    id: ruleId,
+                    branchId: BRANCH_ID,
+                    name: "E2E dispatch wins rule",
+                    isActive: true,
+                    eventType: "CLIENT_CREATED",
+                    offsetType: "IMMEDIATE",
+                    offsetDays: 0,
+                    recipientType: MessageTriggerRecipientType.CLIENT,
+                    templateKey: "INFO",
+                    isDefault: false,
+                    jobsStale: false,
+                },
+            });
+            // Automatic admission requires an actual customer source. This case
+            // isolates the dispatcher/rule CAS, rather than malformed job handling.
+            const client = await prisma.client.create({ data: {
+                branchId: BRANCH_ID, name: "E2E 수신자", phone: `010${String(Date.now()).slice(-8)}`,
+                voucherClient: false,
+            } });
+            clientId = client.id;
+            const job = await prisma.message_trigger_job.create({
+                data: {
+                    branchId: BRANCH_ID,
+                    ruleId,
+                    clientId: client.id,
+                    status: "pending",
+                    scheduledFor: new Date(),
+                    recipientType: MessageTriggerRecipientType.CLIENT,
+                    recipientPhone: client.phone,
+                    templateKey: "INFO",
+                    dedupeKey,
+                    payload: {
+                        memberId: String(client.id),
+                        recipientName: "E2E 수신자",
+                        recipientPhone: client.phone,
+                        messageBody: "dispatch wins payload",
+                        templateVariables: {},
+                    },
+                },
+            });
+
             const currentRule = await ruleRepository.findById(BRANCH_ID, ruleId);
             expect(currentRule).not.toBeNull();
             const targetSnapshot = {
@@ -481,17 +557,20 @@ describeAgentE2E("Release A runtime with Postgres, Valkey, and the deterministic
                 ruleTargetVersion(rule: typeof currentRule): string;
             }).ruleTargetVersion(currentRule);
 
-            const dispatchPromise = triggerService.dispatchPendingJobNow(job.id, { expectedBranchId: BRANCH_ID });
-            await new Promise((resolve) => setTimeout(resolve, 50));
-            const updatePromise = triggerService.updateRuleApprovedTarget(
-                BRANCH_ID,
+            const [dispatchPromise, updatePromise] = await runInPostgresLockOrder(
+                prisma,
                 ruleId,
-                { name: "must not commit after dispatch" },
-                targetVersion,
-                targetSnapshot,
+                {
+                    name: "Dispatch",
+                    run: () => triggerService.dispatchPendingJobNow(job.id, { expectedBranchId: BRANCH_ID }),
+                },
+                {
+                    name: "Approved rule update",
+                    run: () => triggerService.updateRuleApprovedTarget(
+                        BRANCH_ID, ruleId, { name: "must not commit after dispatch" }, targetVersion, targetSnapshot,
+                    ),
+                },
             );
-            await new Promise((resolve) => setTimeout(resolve, 50));
-            releaseGate();
 
             await expect(dispatchPromise).resolves.toEqual(expect.objectContaining({
                 id: job.id,
@@ -503,18 +582,23 @@ describeAgentE2E("Release A runtime with Postgres, Valkey, and the deterministic
                 expect.objectContaining({ name: "E2E dispatch wins rule", jobsStale: false }),
             );
         } finally {
-            releaseGate();
             sendSpy.mockRestore();
-            await prisma.message_trigger_rule.deleteMany({ where: { id: ruleId } });
-            await prisma.client.delete({ where: { id: client.id } });
-            await prisma.branch.update({
-                where: { id: BRANCH_ID },
-                data: {
-                    smsSenderApprovalStatus: branch!.smsSenderApprovalStatus,
-                    smsSenderApprovalApprovedAt: branch!.smsSenderApprovalApprovedAt,
-                    smsSenderApprovalApprovedBy: branch!.smsSenderApprovalApprovedBy,
-                },
-            });
+            try {
+                await prisma.message_trigger_rule.deleteMany({ where: { id: ruleId } });
+            } finally {
+                try {
+                    if (clientId !== undefined) await prisma.client.delete({ where: { id: clientId } });
+                } finally {
+                    await prisma.branch.update({
+                        where: { id: BRANCH_ID },
+                        data: {
+                            smsSenderApprovalStatus: branch!.smsSenderApprovalStatus,
+                            smsSenderApprovalApprovedAt: branch!.smsSenderApprovalApprovedAt,
+                            smsSenderApprovalApprovedBy: branch!.smsSenderApprovalApprovedBy,
+                        },
+                    });
+                }
+            }
         }
     }, 30_000);
 
