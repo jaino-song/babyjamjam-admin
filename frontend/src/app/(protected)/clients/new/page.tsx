@@ -240,6 +240,7 @@ export default function NewClientPage() {
   const arePriceInputsLocked = store.voucherClient
     ? !store.type || !store.duration || isPriceLoading || isVoucherPriceError
     : !store.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+  const isActivePriceLoading = store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading;
 
   useEffect(() => {
     if (automaticVoucherPrices) {
@@ -348,6 +349,17 @@ export default function NewClientPage() {
     setVoucherYear(Number.isNaN(parsedYear) ? null : parsedYear);
     setField("duration", null);
     if (!pricesManuallyEdited) {
+      setField("fullPrice", "");
+      setField("grant", "");
+      setField("actualPrice", "");
+    }
+  };
+
+  const handleDurationChange = (value: string) => {
+    setField("duration", value ? Number(value) : null);
+    setPricesManuallyEdited(false);
+    // Emptying the duration leaves no table row, so no amount is left behind.
+    if (!value) {
       setField("fullPrice", "");
       setField("grant", "");
       setField("actualPrice", "");
@@ -660,10 +672,7 @@ export default function NewClientPage() {
                   id="clients-new-duration"
                   className={cn(SELECT_CLS, isDurationSelectLocked && "opacity-50")}
                   value={store.duration?.toString() || ""}
-                  onValueChange={(value) => {
-                    setField("duration", value ? Number(value) : null);
-                    setPricesManuallyEdited(false);
-                  }}
+                  onValueChange={handleDurationChange}
                   disabled={isDurationSelectLocked}
                   aria-describedby={isActivePriceFailed ? "clients-new-duration-message" : undefined}
                   options={[
@@ -671,7 +680,7 @@ export default function NewClientPage() {
                     ...durationOptions,
                   ]}
                 />
-                {(store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading) && (
+                {isActivePriceLoading && (
                   <div data-component="desktop_clients-new_service_step_grid_duration-field_duration-select-wrap_duration-loading" className="absolute right-10 top-1/2 -translate-y-1/2">
                     <LoadingState inline size="sm" label="요금 정보를 불러오는 중" data-component="desktop_clients-new_service_step_grid_duration-field_duration-select-wrap_duration-loading_duration-spinner" />
                   </div>
@@ -739,7 +748,8 @@ export default function NewClientPage() {
                 <FormTextInputWithSuffix
                   data-component="desktop_clients-new_service_step_pricing-section_pricing-grid_full-price-field_full-price-input-wrap"
                   id="clients-new-full-price"
-                  value={arePriceInputsLocked ? "" : formatPrice(prices.fullPrice)}
+                  // Locked or not, it shows what a save will send, except while that is still unknown.
+                  value={isActivePriceLoading ? "" : formatPrice(prices.fullPrice)}
                   onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                   disabled={arePriceInputsLocked}
                   className={INPUT_CLS}

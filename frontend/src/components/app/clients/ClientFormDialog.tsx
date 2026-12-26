@@ -945,6 +945,7 @@ function ClientFormContent({
     const {
         data: outOfPocketPriceInfos,
         isLoading: isOutOfPocketPriceLoading,
+        isPaused: isOutOfPocketPricePaused = false,
         isError: isOutOfPocketPriceError,
     } = useOutOfPocketPriceInfos();
 
@@ -1052,6 +1053,13 @@ function ClientFormContent({
     const arePriceInputsLocked = formData.voucherClient
         ? isVoucherPriceBlockingSave || !formData.type || !formData.duration || isPriceLoading
         : !formData.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+    const isPriceLookupPending = formData.voucherClient
+        ? isVoucherPricePending
+        : isOutOfPocketPriceLoading || (isOutOfPocketPricePaused && outOfPocketPriceInfos === undefined);
+    // With no duration, or after a failed lookup, a locked amount still shows what a save will send.
+    const showsHeldPrices = !isPriceLookupPending
+        && (!formData.duration || (!formData.voucherClient && isOutOfPocketPriceError));
+    const arePriceInputsBlank = !isCut && arePriceInputsLocked && !showsHeldPrices;
 
     const voucherPricesForSave = useMemo(() => {
         if ((!usesVoucherTablePrices && !canUseNewYearPrices) || isVoucherPriceBlockingSave) return null;
@@ -3370,7 +3378,7 @@ function ClientFormContent({
                         <FormTextInputWithSuffix
                             data-component={`${base}_pricing-grid_field-full-price_amount`}
                             id="fullPrice"
-                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(pricedFormData.fullPrice || "")}
+                            value={arePriceInputsBlank ? "" : formatPrice(pricedFormData.fullPrice || "")}
                             onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                             disabled={arePriceInputsLocked || isCut}
                             suffix="원"
@@ -3385,7 +3393,7 @@ function ClientFormContent({
                         <FormTextInputWithSuffix
                             data-component={`${base}_pricing-grid_field-grant_amount`}
                             id="grant"
-                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(pricedFormData.grant || "")}
+                            value={arePriceInputsBlank ? "" : formatPrice(pricedFormData.grant || "")}
                             onChange={(e) => handlePriceChange("grant", e.target.value.replace(/,/g, ""))}
                             disabled={arePriceInputsLocked || isCut}
                             suffix="원"
@@ -3400,7 +3408,7 @@ function ClientFormContent({
                         <FormTextInputWithSuffix
                             data-component={`${base}_pricing-grid_field-actual-price_amount`}
                             id="actualPrice"
-                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(pricedFormData.actualPrice || "")}
+                            value={arePriceInputsBlank ? "" : formatPrice(pricedFormData.actualPrice || "")}
                             onChange={(e) => handlePriceChange("actualPrice", e.target.value.replace(/,/g, ""))}
                             disabled={arePriceInputsLocked || isCut}
                             suffix="원"
@@ -3798,7 +3806,7 @@ function ClientFormContent({
             >
                 <FormTextInput
                     id="fullPrice"
-                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(pricedFormData.fullPrice || "")}
+                    value={arePriceInputsBlank ? "" : formatPrice(pricedFormData.fullPrice || "")}
                     onChange={(event) => handlePriceChange("fullPrice", event.target.value.replace(/,/g, ""))}
                     disabled={arePriceInputsLocked || isCut}
                 />
@@ -3811,7 +3819,7 @@ function ClientFormContent({
             >
                 <FormTextInput
                     id="grant"
-                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(pricedFormData.grant || "")}
+                    value={arePriceInputsBlank ? "" : formatPrice(pricedFormData.grant || "")}
                     onChange={(event) => handlePriceChange("grant", event.target.value.replace(/,/g, ""))}
                     disabled={arePriceInputsLocked || isCut}
                 />
@@ -3824,7 +3832,7 @@ function ClientFormContent({
             >
                 <FormTextInput
                     id="actualPrice"
-                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(pricedFormData.actualPrice || "")}
+                    value={arePriceInputsBlank ? "" : formatPrice(pricedFormData.actualPrice || "")}
                     onChange={(event) => handlePriceChange("actualPrice", event.target.value.replace(/,/g, ""))}
                     disabled={arePriceInputsLocked || isCut}
                 />

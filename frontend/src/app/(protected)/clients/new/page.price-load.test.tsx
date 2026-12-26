@@ -467,6 +467,17 @@ describe("NewClientPage voucher price year changes", () => {
       expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
     });
 
+    it("is shown after a typed amount is dropped by emptying the duration", async () => {
+      const view = await openWith2026Prices();
+      fireEvent.change(fullPriceInput(), { target: { value: "1500000" } });
+      fireEvent.change(durationSelect(), { target: { value: "" } });
+      moveStartDateTo2027();
+      nextYearQuery = failed();
+      view.rerender(<NewClientPage />);
+
+      expect(screen.getByLabelText("시작일")).toHaveAccessibleDescription(LOAD_FAILED);
+    });
+
     it("is not shown when a refresh failed over loaded rows", async () => {
       const view = await openWith2026Prices();
       moveStartDateTo2027();
@@ -475,6 +486,67 @@ describe("NewClientPage voucher price year changes", () => {
 
       expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
     });
+  });
+
+  const heldAmounts = { fullPrice: "1500000", grant: "950000", actualPrice: "550000" };
+
+  function typeHeldAmounts() {
+    fireEvent.change(fullPriceInput(), { target: { value: heldAmounts.fullPrice } });
+    fireEvent.change(screen.getByLabelText("정부지원금"), { target: { value: heldAmounts.grant } });
+    fireEvent.change(screen.getByLabelText("본인부담금"), { target: { value: heldAmounts.actualPrice } });
+  }
+
+  function expectHeldAmountsShown() {
+    expect(fullPriceInput()).toHaveValue("1,500,000");
+    expect(screen.getByLabelText("정부지원금")).toHaveValue("950,000");
+    expect(screen.getByLabelText("본인부담금")).toHaveValue("550,000");
+  }
+
+  it("shows the typed amounts it will register when the new year's lookup fails", async () => {
+    const view = await openWith2026Prices();
+    typeHeldAmounts();
+    moveStartDateTo2027();
+    nextYearQuery = failed();
+    view.rerender(<NewClientPage />);
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+
+    expectHeldAmountsShown();
+    expect(fullPriceInput()).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    fireEvent.click(registerButton());
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining(heldAmounts)));
+  });
+
+  it.each(["type", "price year"])("shows the typed amounts it will register after a %s change drops the duration", async (driver) => {
+    await openWith2026Prices();
+    typeHeldAmounts();
+    if (driver === "type") {
+      fireEvent.change(screen.getByLabelText("바우처 유형"), { target: { value: "A통합1" } });
+    } else {
+      nextYearQuery = loaded([VOUCHER_ROW_2027]);
+      fireEvent.change(screen.getByLabelText("바우처 연도"), { target: { value: "2027" } });
+    }
+
+    expect(durationSelect()).toHaveValue("");
+    expectHeldAmountsShown();
+    expect(fullPriceInput()).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    fireEvent.click(registerButton());
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+      duration: null, ...heldAmounts,
+    })));
+  });
+
+  it.each(["loading", "paused"])("keeps the full price blank while the lookup behind typed amounts is %s", async (status) => {
+    if (status === "paused") nextYearQuery = paused();
+    await openWith2026Prices();
+    typeHeldAmounts();
+    moveStartDateTo2027();
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+
+    expect(fullPriceInput()).toHaveValue("");
+    expect(screen.getByLabelText("정부지원금")).toHaveValue("950,000");
+    expect(screen.getByLabelText("본인부담금")).toHaveValue("550,000");
   });
 
   it("registers without stale prices after leaving while pending and returning after a failure", async () => {
@@ -489,5 +561,154 @@ describe("NewClientPage voucher price year changes", () => {
     await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
       startDate: "2027-01-04", fullPrice: null, grant: null, actualPrice: null,
     })));
+  });
+});
+
+describe("NewClientPage emptying the duration", () => {
+  const rowOf = (duration: string, fullPrice: string, grant: string, actualPrice: string, year: number) => (
+    { id: year + Number(duration), type: "A가1", duration, fullPrice, grant, actualPrice }
+  );
+  const rowsByYear: Record<number, unknown[]> = {
+    2026: [rowOf("10", "1000000", "700000", "300000", 2026), rowOf("15", "1500000", "1050000", "450000", 2026)],
+    2027: [rowOf("10", "1200000", "800000", "400000", 2027), rowOf("15", "1800000", "1200000", "600000", 2027)],
+  };
+  const labels = ["총 서비스 금액", "정부지원금", "본인부담금"];
+  const noAmounts = { duration: null, fullPrice: null, grant: null, actualPrice: null };
+
+  beforeEach(() => {
+    mockVoucherYears = [2027, 2026];
+    mockApiGet.mockReset().mockResolvedValue({ data: { exists: false } });
+    mockCreateClient.mockReset().mockResolvedValue({ id: 1 });
+    mockUseVoucherPriceInfos.mockReset().mockImplementation((_type, year: number) => loaded(rowsByYear[year]));
+    mockUseOutOfPocketPriceInfos.mockReset().mockReturnValue(loaded([OOP_ROW]));
+    act(() => {
+      useClientWizardStore.getState().reset();
+    });
+  });
+
+  const chooseDuration = (value: string) => fireEvent.change(durationSelect(), { target: { value } });
+
+  function expectAmounts(values: string[]) {
+    labels.forEach((label, index) => expect(screen.getByLabelText(label)).toHaveValue(values[index]));
+  }
+
+  async function register() {
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    fireEvent.click(registerButton());
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(1));
+    return mockCreateClient.mock.calls[0][0];
+  }
+
+  async function openFilledFor2027() {
+    await goToServiceStep({ voucherClient: true, type: "A가1" });
+    fireEvent.change(screen.getByLabelText("바우처 연도"), { target: { value: "2027" } });
+    chooseDuration("10");
+    expectAmounts(["1,200,000", "800,000", "400,000"]);
+  }
+
+  it("empties the three filled amounts and registers without them", async () => {
+    await openFilledFor2027();
+    chooseDuration("");
+
+    expectAmounts(["", "", ""]);
+    expect(await register()).toMatchObject(noAmounts);
+  });
+
+  it.each(labels)("empties all three amounts after %s was typed by hand", async (label) => {
+    await openFilledFor2027();
+    fireEvent.change(screen.getByLabelText(label), { target: { value: "999000" } });
+    chooseDuration("");
+
+    expectAmounts(["", "", ""]);
+    expect(await register()).toMatchObject(noAmounts);
+  });
+
+  it("fills the chosen duration's amounts of the current price year again", async () => {
+    await openFilledFor2027();
+    chooseDuration("");
+    expectAmounts(["", "", ""]);
+    chooseDuration("15");
+
+    expectAmounts(["1,800,000", "1,200,000", "600,000"]);
+    expect(await register()).toMatchObject({
+      duration: 15, fullPrice: "1800000", grant: "1200000", actualPrice: "600000",
+    });
+  });
+
+  it("empties a self-pay client's full price and registers without it", async () => {
+    await goToServiceStep({ voucherClient: false });
+    chooseDuration("10");
+    expect(fullPriceInput()).toHaveValue("900,000");
+    chooseDuration("");
+
+    expect(fullPriceInput()).toHaveValue("");
+    expect(await register()).toMatchObject({ duration: null, fullPrice: null, actualPrice: null, grant: "0" });
+  });
+
+  it("stays empty and registers nothing when the start date then moves to a year whose lookup fails", async () => {
+    jest.useFakeTimers({ now: new Date("2026-12-22T12:00:00Z") });
+    try {
+      mockUseVoucherPriceInfos.mockImplementation((_type, year: number) => (
+        year === 2027 ? failed() : loaded(rowsByYear[year])
+      ));
+      await goToServiceStep({ voucherClient: true, type: "A가1" });
+      chooseDuration("10");
+      fireEvent.change(fullPriceInput(), { target: { value: "1500000" } });
+      chooseDuration("");
+      fireEvent.click(screen.getByRole("button", { name: "다음" }));
+      fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2027-01-04" } });
+      expect(screen.getByLabelText("시작일")).toHaveAccessibleDescription("요금 정보를 불러오지 못했어요");
+      fireEvent.click(screen.getByRole("button", { name: "이전" }));
+
+      expectAmounts(["", "", ""]);
+      expect(fullPriceInput()).toBeDisabled();
+      expect(screen.getByLabelText("정부지원금")).toBeEnabled();
+      expect(screen.getByLabelText("본인부담금")).toBeEnabled();
+      expect(await register()).toMatchObject({ startDate: "2027-01-04", ...noAmounts });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe("NewClientPage a held self-pay full price", () => {
+  beforeEach(() => {
+    mockVoucherYears = [];
+    mockApiGet.mockReset().mockResolvedValue({ data: { exists: false } });
+    mockCreateClient.mockReset().mockResolvedValue({ id: 1 });
+    mockUseVoucherPriceInfos.mockReset().mockReturnValue(disabled());
+    mockUseOutOfPocketPriceInfos.mockReset();
+    act(() => {
+      useClientWizardStore.getState().reset();
+      useClientWizardStore.getState().setField("fullPrice", "950000");
+    });
+  });
+
+  it("is shown when the out-of-pocket lookup failed, and is what gets registered", async () => {
+    mockUseOutOfPocketPriceInfos.mockReturnValue(failed());
+    await goToServiceStep({ voucherClient: false, duration: 10 });
+
+    expect(fullPriceInput()).toHaveValue("950,000");
+    expect(fullPriceInput()).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    fireEvent.click(registerButton());
+    await waitFor(() => expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({
+      duration: 10, fullPrice: "950000", actualPrice: "950000", grant: "0",
+    })));
+  });
+
+  it.each([
+    ["loading", "a duration", 10],
+    ["paused", "a duration", 10],
+    ["loading", "no duration", undefined],
+    ["paused", "no duration", undefined],
+  ] as const)("stays blank while the lookup is %s with %s", async (status, _label, duration) => {
+    mockUseOutOfPocketPriceInfos.mockReturnValue(
+      status === "paused" ? paused() : query({ isLoading: true, isPending: true, status: "pending" }),
+    );
+    await goToServiceStep({ voucherClient: false, duration });
+
+    expect(fullPriceInput()).toHaveValue("");
+    expect(fullPriceInput()).toBeDisabled();
   });
 });
