@@ -237,6 +237,7 @@ describe("bundle cases relay", () => {
 });
 
 const SAVE_BODY = { notes: "fixture notes" };
+const CASE_ID_PAIR = `${CASE_ID}, ${OTHER_CASE_ID}`;
 
 const caseRoutes = [
     { handler: getContext, method: "GET", path: "/context", backend: mockGet },
@@ -248,13 +249,18 @@ const caseRoutes = [
 ];
 
 describe.each(caseRoutes)("$method $path service record relay", ({ handler, method, path, backend, body }) => {
-    it.each([BUNDLE_LINK, SINGLE_LINK, LEGACY_LINK])("relays the request and preserves success", async (token) => {
-        const caseId = token === BUNDLE_LINK ? CASE_ID : undefined;
+    it.each([
+        [BUNDLE_LINK, CASE_ID],
+        [SINGLE_LINK, undefined],
+        [SINGLE_LINK, CASE_ID],
+        [LEGACY_LINK, undefined],
+        [LEGACY_LINK, CASE_ID],
+    ] as const)("relays link %s with case header %j and preserves success", async (token, caseId) => {
         backend.mockResolvedValue({ status: 200, data: { result: "ok" } });
         const response = await handler(request(token, path, method, {
             ...COOKIE,
             [LINK_HEADER]: OTHER_BUNDLE_LINK,
-            ...(caseId ? { [CASE_HEADER]: caseId } : {}),
+            ...(caseId === undefined ? {} : { [CASE_HEADER]: caseId }),
         }, body), routeParams(token));
 
         expect(backend).toHaveBeenCalledTimes(1);
@@ -263,22 +269,33 @@ describe.each(caseRoutes)("$method $path service record relay", ({ handler, meth
             ...(body === undefined ? [] : [body]),
             relayOptions(token, caseId),
         );
+        expect(response.status).toBe(200);
         expect(await response.json()).toEqual({ result: "ok" });
         expectNoStore(response);
     });
 
-    it.each([undefined, "", "bad-id", `${CASE_ID}, ${OTHER_CASE_ID}`, `${CASE_ID}/${OTHER_CASE_ID}`])(
-        "rejects a missing or malformed bundle case header %j even when a query selector is present",
-        async (caseId) => {
-            const response = await handler(request(BUNDLE_LINK, `${path}?caseId=${CASE_ID}`, method, {
-                ...COOKIE,
-                ...(caseId === undefined ? {} : { [CASE_HEADER]: caseId }),
-            }, body), routeParams(BUNDLE_LINK));
-            expect(response.status).toBe(400);
-            expectNoStore(response);
-            expect(backend).not.toHaveBeenCalled();
-        },
-    );
+    it.each([
+        [BUNDLE_LINK, undefined],
+        [BUNDLE_LINK, ""],
+        [BUNDLE_LINK, "bad-id"],
+        [BUNDLE_LINK, CASE_ID_PAIR],
+        [BUNDLE_LINK, `${CASE_ID}/${OTHER_CASE_ID}`],
+        [SINGLE_LINK, "bad-id"],
+        [SINGLE_LINK, CASE_ID_PAIR],
+        [LEGACY_LINK, "bad-id"],
+        [LEGACY_LINK, CASE_ID_PAIR],
+    ] as const)("rejects link %s with case header %j even when a query selector is present", async (token, caseId) => {
+        const response = await handler(request(token, `${path}?caseId=${CASE_ID}`, method, {
+            ...COOKIE,
+            ...(caseId === undefined ? {} : { [CASE_HEADER]: caseId }),
+        }, body), routeParams(token));
+        expect(response.status).toBe(400);
+        expectNoStore(response);
+        expect(mockGet).not.toHaveBeenCalled();
+        expect(mockPost).not.toHaveBeenCalled();
+        expect(mockPut).not.toHaveBeenCalled();
+        expect(mockDelete).not.toHaveBeenCalled();
+    });
 });
 
 it("refuses a malformed bundle path instead of treating it as a single link", async () => {
