@@ -42,7 +42,11 @@ import { useEnqueueEformsignDocumentCreation } from "@/hooks/useEformsignDocumen
 import type { ContractDataDto } from "@/backend/application/dto/contract.dto";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
-import { CalendarLoadNotice, UNSUPPORTED_YEAR_NOTICE_TEXT } from "@/components/app/holidays/CalendarLoadNotice";
+import {
+  CALENDAR_LOAD_FAILED_NOTICE_TEXT,
+  CalendarLoadNotice,
+  UNSUPPORTED_YEAR_NOTICE_TEXT,
+} from "@/components/app/holidays/CalendarLoadNotice";
 import {
   HeadlessProgressStepper,
   type HeadlessProgressState,
@@ -122,8 +126,6 @@ const VOUCHER_DURATION_REQUIRED_MESSAGE = "기간을 선택해 주세요";
 const PRICE_REQUIRED_MESSAGE = "금액을 입력해 주세요";
 const PRICE_LOAD_FAILED_MESSAGE_KEY = "price-info-msg.load-failed";
 const CREATION_FAILED_MESSAGE = "계약서 생성 중 오류가 발생했어요.";
-// CalendarLoadNotice가 폼 안에 보여주는 문장과 같아요.
-const CALENDAR_LOAD_FAILED_MESSAGE = "공휴일 정보를 불러오지 못했어요.";
 
 function getAreaTemplateDisplayLabel(areaId: string, templateName?: string | null): string {
   const mappedLabel = AREA_TEMPLATE_DISPLAY_LABELS[areaId];
@@ -1962,7 +1964,7 @@ export const ContractCreationForm = ({
       }
       setCalendarRefreshFailed(!fresh.ok);
       if (!fresh.ok) {
-        toastIfFormLeft(CALENDAR_LOAD_FAILED_MESSAGE);
+        toastIfFormLeft(CALENDAR_LOAD_FAILED_NOTICE_TEXT);
         return;
       }
       let recalculated = false;
