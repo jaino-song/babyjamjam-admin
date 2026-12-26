@@ -12,6 +12,7 @@ import { PrismaService } from "../../../infrastructure/database/prisma.service";
 import { GlobalValidationPipe } from "../../../infrastructure/pipes/global-validation.pipe";
 import { MessageTriggerService } from "../../../application/services/message-trigger.service";
 import { MessageTriggerDeliveryService } from "../../../application/services/message-trigger-delivery.service";
+import { MessageTriggerSchedulerService } from "../../../application/services/message-trigger-scheduler.service";
 import {
     MessageTriggerRecipientType,
     MessageTriggerTemplateKey,
@@ -61,7 +62,7 @@ async function waitForGateWaiters(
     firstPid?: number,
 ): Promise<number> {
     let waiters: Array<{ pid: number; blockers: number[] }> = [];
-    for (;;) {
+    while (performance.now() < deadline) {
         // pg_locks and pg_blocking_pids read live lock state in the gate's own
         // connection. Walk outward from its PID to include advisory lock waits
         // behind the first contender, and exclude independent lock queues.
@@ -77,12 +78,7 @@ async function waitForGateWaiters(
             )
             SELECT pid, blockers FROM gate_chain WHERE pid <> ${gatePid}::int ORDER BY pid
         `;
-        // Check completion before the deadline so an operation that never
-        // contended is reported as such, not as a generic timeout.
-        const settled = contenders.find(({ status }) => status !== "pending");
-        if (settled) {
-            throw new Error(`${settled.name} ${settled.status} before the required Postgres contention was observed`);
-        }
+        if (contenders.some(({ status }) => status !== "pending") || performance.now() >= deadline) break;
         if (waiters.length === contenders.length) {
             // The first contender must be blocked directly by the gate's row lock.
             if (firstPid === undefined) {
@@ -96,8 +92,11 @@ async function waitForGateWaiters(
                 }
             }
         }
-        if (performance.now() >= deadline) break;
         await delay(10);
+    }
+    const settled = contenders.find(({ status }) => status !== "pending");
+    if (settled) {
+        throw new Error(`${settled.name} ${settled.status} before the required Postgres contention was observed`);
     }
     const statuses = contenders.map(({ name, status }) => `${name}=${status}`).join(", ");
     throw new Error(`Timed out observing Postgres contention at gate ${gatePid} (${statuses}, first PID ${firstPid ?? "unknown"}, waiters [${waiters.map(({ pid }) => pid)}])`);
@@ -201,6 +200,9 @@ describeAgentE2E("Release A runtime with Postgres, Valkey, and the deterministic
             .useValue(jwtGuard)
             .overrideGuard(TenantGuard)
             .useValue(tenantGuard)
+            // Keep the background dispatcher out of the explicit contenders' lock queue.
+            .overrideProvider(MessageTriggerSchedulerService)
+            .useValue({ dispatchDueJobs: jest.fn(async () => undefined) })
             .compile();
 
         app = moduleRef.createNestApplication();
