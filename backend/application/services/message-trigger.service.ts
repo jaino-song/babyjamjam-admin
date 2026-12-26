@@ -2481,19 +2481,40 @@ export class MessageTriggerService {
             { kind: "prepared", job, admittedDocumentId: proof.admittedDocumentId }, tx)).kind === "ready";
     }
 
-    private async fenceOrdinaryReceiptProvider(tx: Prisma.TransactionClient, job: MessageTriggerJobEntity) {
+    private async fenceOrdinaryReceiptProvider(tx: Prisma.TransactionClient, job: MessageTriggerJobEntity,
+        observation: ObservedReceiptRule | null) {
         const branchId = job.branchId!;
         const clientId = job.clientId!;
         const senderApproved = await hasApprovedReceiptSender(tx, branchId);
         const clientLocked = await lockClientForScheduleWrite(tx, branchId, clientId);
+        // Lock order: client, then rule, then documents, as readReceiptRecipe does.
+        const rule = senderApproved && clientLocked && observation
+            ? await this.lockReceiptRule(tx, branchId, job.ruleId) : null;
+        const epoch = rule
+            ? await this.receiptRetrySettings!.readMemberEpoch(branchId, job.ruleId, "current_contract_pdf_pending", tx) : null;
         const readiness = senderApproved && clientLocked
             ? await this.smsDelivery!.checkReceiptRecovery(branchId, clientId, { kind: "prepared", job }, tx) : null;
         if (readiness?.kind === "ready") return "allow" as const;
-        const updated = await tx.message_trigger_job.updateMany({
-            where: { id: job.id, branchId, clientId, status: "dispatching", claimToken: job.claimToken },
-            data: { status: "canceled", canceledAt: new Date(), claimToken: null, processingDeadlineAt: null, nextAttemptAt: null,
-                cancelReason: senderApproved ? RECEIPT_RECOVERY_REFUSED : MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON },
-        });
+        const canceledAt = new Date();
+        const claim = { id: job.id, branchId, clientId, status: "dispatching", claimToken: job.claimToken };
+        const canceled = { status: "canceled", canceledAt, claimToken: null, processingDeadlineAt: null, nextAttemptAt: null,
+            cancelReason: senderApproved ? RECEIPT_RECOVERY_REFUSED : MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON };
+        // A wait can outlive this refusal: the original waits, on the terms of a refused preparation.
+        const documentId = readiness?.kind === "waiting" ? readiness.preparedDocumentId : undefined;
+        const waiting = documentId !== undefined && rule && epoch && observation
+            && observation.epoch?.getTime() === epoch.getTime()
+            && observation.event === rule.eventType && observation.slot === receiptRuleSlot(rule)
+            && !await this.hasStartedReceiptAttempt(tx, branchId, job.id)
+            ? await tx.message_trigger_job.findFirst({ where: { ...claim, attempts: 0, canceledByUser: false,
+                originalJobId: null, firstBlockedAt: null, recoveryReason: null }, select: { payload: true } })
+            : null;
+        const updated = await tx.message_trigger_job.updateMany({ where: claim, data: waiting && observation ? {
+            ...canceled, firstBlockedAt: canceledAt, recoveryReason: "current_contract_pdf_pending", recoveryEpoch: epoch,
+            recoveryState: "eligible", nextCheckAt: new Date(canceledAt.getTime() + RECEIPT_RECOVERY_RECHECK_MS),
+            payload: { ...(waiting.payload as Prisma.JsonObject), receiptRecovery: {
+                event: observation.event, slot: observation.slot, documentId,
+            } },
+        } : canceled });
         return updated.count === 1 ? "canceled" as const : "lost" as const;
     }
 
@@ -5078,7 +5099,7 @@ export class MessageTriggerService {
         if (automaticReceipt) {
             this.smsDelivery!.setReceiptProviderFence(job, tx => receiptChild
                 ? this.fenceReceiptChild(tx, job, "dispatching", job)
-                : this.fenceOrdinaryReceiptProvider(tx, job));
+                : this.fenceOrdinaryReceiptProvider(tx, job, resend ? null : observedReceiptRule));
         }
         if (await this.deliverClaimedJob(job, preparation, resend) === "preserve-stored"
             || ((automaticReceipt || isRecordLinkGroup(job)) && !job.claimToken)) return true;
