@@ -781,6 +781,80 @@ describe("messages page — server system-template catalog", () => {
     rows.forEach((row, index) => expect(within(row).getByText(entries[index][1])).toBeInTheDocument());
   });
 
+  describe("missed-record reminder templates", () => {
+    const providerGroup = { group: "provider", groupLabel: "제공인력 대상" };
+    const reminder = buildSystemTemplate({
+      id: "system-template-reminder",
+      templateKey: "SERVICE_RECORD_REMINDER",
+      name: "제공기록지 미작성 알림",
+      description: "기록이 제출되지 않은 날의 다음 날 오전 9시에 제공인력에게 발송",
+      content: "{{employeeName}} 관리사님, {{clientName}} 산모님의 {{missedDate}} 제공기록지가 아직 제출되지 않았습니다.",
+      requiredVariables: [
+        { key: "employeeName", label: "관리사님 성함", required: true, type: "text" },
+        { key: "clientName", label: "산모님 성함", required: true, type: "text" },
+        { key: "missedDate", label: "미제출 날짜", required: true, type: "text" },
+      ],
+      ...providerGroup,
+    });
+    const missedDates = buildSystemTemplate({
+      id: "system-template-missed-dates",
+      templateKey: "SERVICE_RECORD_MISSED_DATES",
+      name: "제공기록지 미제출 날짜 안내",
+      description: "서비스 종료일 오전 9시에, 제출되지 않은 날짜가 있는 제공인력에게 발송",
+      content: "{{employeeName}} 관리사님, 오늘은 {{clientName}} 산모님의 서비스 종료일입니다. 미제출: {{missedDates}}",
+      requiredVariables: [
+        { key: "employeeName", label: "관리사님 성함", required: true, type: "text" },
+        { key: "clientName", label: "산모님 성함", required: true, type: "text" },
+        { key: "missedDates", label: "미제출 날짜 목록", required: true, type: "text" },
+      ],
+      ...providerGroup,
+    });
+    const previewText = '[data-component="desktop_messages_sections_section-content_templates-section_split-layout_detail-panel_preview_preview-message-text"]';
+
+    it.each([
+      {
+        name: "제공기록지 미작성 알림",
+        template: reminder,
+        body: "{{employeeName}} 관리사님, {{clientName}} 산모님의 {{missedDate}} 제공기록지가 아직 제출되지 않았습니다.",
+        variableLabels: ["관리사님 성함", "산모님 성함", "미제출 날짜"],
+      },
+      {
+        name: "제공기록지 미제출 날짜 안내",
+        template: missedDates,
+        body: "{{employeeName}} 관리사님, 오늘은 {{clientName}} 산모님의 서비스 종료일입니다. 미제출: {{missedDates}}",
+        variableLabels: ["관리사님 성함", "산모님 성함", "미제출 날짜 목록"],
+      },
+    ])("shows $name under 제공인력 대상 with description, variable chips, body, 직접 발송 불가 and a phone preview", async ({ template, body, variableLabels }) => {
+      mockUseSystemTemplates.mockReturnValue({ data: [reminder, missedDates], isLoading: false, isError: false });
+      mockUseSystemTemplate.mockImplementation((key: string) => ({
+        data: [reminder, missedDates].find((item) => item.templateKey === key),
+        isLoading: false,
+        isError: false,
+      }));
+      const { container } = render(<MessagesPage />);
+      fireEvent.click(screen.getAllByRole("button", { name: "템플릿" })[0]);
+
+      const list = container.querySelector('[data-component="desktop_messages_sections_split-layout_list-panel-4_templates-list_slots"]') as HTMLElement;
+      expect(within(list).getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["제공인력 대상"]);
+      const rows = within(list).getAllByRole("button");
+      expect(rows).toHaveLength(2);
+      rows.forEach((row) => expect(within(row).getByText("직접 발송 불가")).toBeInTheDocument());
+      const row = within(list).getByRole("button", { name: new RegExp(template.name) });
+      expect(row).toHaveTextContent(template.description);
+
+      fireEvent.click(row);
+      // The variable chips are mounted by the editor after the first paint.
+      await waitFor(() => expect(readContent()).toBe(body));
+      for (const label of variableLabels) {
+        expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+      }
+      expect(screen.getByText("기본 템플릿 · 이 화면에서는 직접 발송할 수 없습니다.")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("tab", { name: "미리보기" }));
+      expect(document.querySelector(previewText)).toHaveTextContent(body);
+    });
+  });
+
   it("saves only the newly selected template's content and variables after switching editors", async () => {
     mockAuthUser({ id: "owner-1", role: "owner" });
     const secondVariables = [{ key: "second", label: "두 번째 변수", required: true }];
