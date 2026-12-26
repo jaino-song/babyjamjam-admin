@@ -1509,6 +1509,21 @@ describe("mobile client wizard voucher lookup before save", () => {
         expectNoPrices();
       });
 
+      it("shows no notice for hand-changed stored amounts when only the new year's lookup failed", async () => {
+        const custom = { fullPrice: "1234000", grant: "900000", actualPrice: "334000" };
+        mockAllYearsOverride = { data: [{ ...row2026, year: 2026 }, { ...row2027, year: 2027 }] };
+        mockVoucherLookupByYear[2027] = { isError: true };
+        await voucherEdit(custom);
+        await editStart("2027-01-04");
+
+        startDateNotice().toHaveAccessibleDescription("");
+        expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
+        checkAmounts(custom);
+        await submitEdit();
+        expect(calledDto()).toMatchObject({ startDate: "2027-01-04" });
+        expectNoPrices();
+      });
+
       it.each([5, null])("shows at the start date that the chosen type did not load (duration %s)", async (duration) => {
         mockVoucherLookupByYear[2026] = { isError: true };
         await voucherEdit({ ...emptyAmounts, duration });

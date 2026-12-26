@@ -1514,6 +1514,20 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
               expectNoPrices();
             });
 
+            it("shows no notice for hand-changed stored amounts when only the new year's lookup failed", async () => {
+              const custom = { fullPrice: "1234000", grant: "900000", actualPrice: "334000" };
+              allYearsOverride = { data: [{ ...row2026, year: 2026 }, { ...row2027, year: 2027 }] };
+              januaryLookup = { isError: true };
+              await openVoucherEdit(custom);
+              await editStart("2027-01-04");
+
+              checkAmounts(custom);
+              expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
+              await submitEdit();
+              expect(calledDto()).toMatchObject({ startDate: "2027-01-04" });
+              expectNoPrices();
+            });
+
             it.each([5, null])("shows at the start date that the chosen type did not load (duration %s)", async (duration) => {
               decemberLookup = { isError: true };
               await openVoucherEdit({ ...emptyAmounts, duration });

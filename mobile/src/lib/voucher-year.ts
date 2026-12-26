@@ -110,6 +110,11 @@ export function getVoucherRepricingOpening(
     : { year: openingYear, availableYears, type: opening.type, duration: opening.duration, amounts };
 }
 
+// Known only once the all-years rows answered: the stored amounts are no listed year's, so they stay.
+export function keepsHandChangedAmounts(opening: VoucherRepricingOpening | null, allYearsLookup: VoucherLookup) {
+  return opening !== null && !isLookupPending(allYearsLookup) && !matchesAListedTable(allYearsLookup.data, opening);
+}
+
 export function resolveVoucherRepricing(
   opening: VoucherRepricingOpening | null,
   allYearsLookup: VoucherLookup,
@@ -124,7 +129,7 @@ export function resolveVoucherRepricing(
   const alreadyNewTable = openingYear === null && newTable !== null && sameAmounts(stored, newTable);
 
   if (allYearsLookup.isError || currentLookup.isError
-    || (!comparisonPending && !matchesAListedTable(allYearsLookup.data, opening))
+    || keepsHandChangedAmounts(opening, allYearsLookup)
     || (!currentPending && (!newTable || alreadyNewTable))) {
     return { openingYear, pending: false, prices: null };
   }
