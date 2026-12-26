@@ -4,11 +4,11 @@ import { isMissedDay, missedDaysBefore } from "application/policies/service-reco
 import { MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import {
     SERVICE_RECORD_MISSED_DATES_RULE_ID,
-    SERVICE_RECORD_REMINDER_DATE_VARIABLE,
     SERVICE_RECORD_REMINDER_KIND,
     SERVICE_RECORD_REMINDER_KIND_VARIABLE,
     SERVICE_RECORD_REMINDER_LINKS_VARIABLE,
     SERVICE_RECORD_REMINDER_RULE_ID,
+    readServiceRecordReminderDate,
     SERVICE_RECORD_REMINDER_SKIP_REASONS,
     serviceRecordMissedDatesDedupeKey,
     serviceRecordReminderDatesText,
@@ -45,7 +45,6 @@ import {
 const { INVALID_JOB, NOT_TODAY, CLIENT_UNAVAILABLE, ASSIGNMENT_CHANGED, DAY_SUBMITTED, RECORD_COMPLETE, NO_MISSED_DATES, NO_LINK, TEMPLATE_BLANK } =
     SERVICE_RECORD_REMINDER_SKIP_REASONS;
 
-const YMD = /^\d{4}-\d{2}-\d{2}$/;
 /** Only values with this prefix are raw link tokens that the SMS URL can be rebuilt from. */
 const RAW_LINK_PREFIX = "efl_";
 
@@ -165,14 +164,14 @@ export class ServiceRecordReminderDeliveryEnricher implements SmsTriggerPayloadE
     } {
         const variables = job.payload?.templateVariables ?? {};
         const kind = variables[SERVICE_RECORD_REMINDER_KIND_VARIABLE];
-        const date = variables[SERVICE_RECORD_REMINDER_DATE_VARIABLE];
+        const date = readServiceRecordReminderDate(job.payload);
         const employeeId = job.payload?.employeeId;
         const missedDay = job.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_REMINDER
             && job.ruleId === SERVICE_RECORD_REMINDER_RULE_ID && kind === SERVICE_RECORD_REMINDER_KIND.MISSED_DAY;
         const missedDates = job.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_MISSED_DATES
             && job.ruleId === SERVICE_RECORD_MISSED_DATES_RULE_ID && kind === SERVICE_RECORD_REMINDER_KIND.MISSED_DATES;
         if (!(missedDay || missedDates) || !job.branchId || job.clientId === null || job.employeeScheduleId === null
-            || typeof employeeId !== "number" || typeof date !== "string" || !YMD.test(date)
+            || typeof employeeId !== "number" || date === null
             || (job.recipientType !== MessageTriggerRecipientType.PRIMARY_EMPLOYEE
                 && job.recipientType !== MessageTriggerRecipientType.SECONDARY_EMPLOYEE)) skip(INVALID_JOB);
 

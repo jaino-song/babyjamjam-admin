@@ -84,3 +84,23 @@ export function serviceRecordReminderDateText(date: string): string {
 export function serviceRecordReminderDatesText(dates: readonly string[]): string {
     return [...dates].sort().map(serviceRecordReminderDateText).join(", ");
 }
+
+export function isServiceRecordReminderRuleId(ruleId: string): boolean {
+    return ruleId === SERVICE_RECORD_REMINDER_RULE_ID || ruleId === SERVICE_RECORD_MISSED_DATES_RULE_ID;
+}
+
+/**
+ * The date a reminder job was created for, read from its payload: the missed day for reminder A, the end
+ * date for reminder B. The send-time recheck and the SMS occurrence ledger both use this one reader, so the
+ * date that decides "is this still today's reminder" and the date that makes one reminder a different
+ * occurrence from the next cannot drift. Null when absent or not a real `YYYY-MM-DD` calendar date.
+ */
+export function readServiceRecordReminderDate(payload: unknown): string | null {
+    if (!payload || typeof payload !== "object") return null;
+    const variables = (payload as { templateVariables?: unknown }).templateVariables;
+    if (!variables || typeof variables !== "object") return null;
+    const value = (variables as Record<string, unknown>)[SERVICE_RECORD_REMINDER_DATE_VARIABLE];
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+    const parsed = new Date(`${value}T00:00:00Z`);
+    return Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value ? null : value;
+}
