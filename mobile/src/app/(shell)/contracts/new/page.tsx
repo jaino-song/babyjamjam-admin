@@ -979,10 +979,12 @@ export default function ContractCreationPage() {
 
   // A sent contract ends what the draft kept for it, so that the next customer typed into the
   // draft gets neither its end date nor its payment date.
-  const endKeptDatesOfSentContract = () => {
+  const endKeptDatesOfSentContract = (sentClientId: number) => {
     // A send can finish after staff left and changed the draft, so only a date that is still the sent one ends.
     // The stored end date of a customer the draft still holds stays theirs. With nothing to end, nothing is written.
     const draft = useFormStore.getState();
+    // Another stored customer's dates are their own, although one may equal a sent one.
+    if (draft.clientId !== null && draft.clientId !== sentClientId) return;
     const today = todayIsoDate();
     if (draft.keptEndDateInputs && toIsoDate(draft.endDate) === effectiveEndDate
       && !holdsStoredEndDate(draft.clientId, draft.endDate)) stopKeepingEndDate();
@@ -1354,7 +1356,7 @@ export default function ContractCreationPage() {
           }
           iframeOutcomeConfirmedRef.current = true;
           submissionFinishedRef.current = true;
-          endKeptDatesOfSentContract();
+          endKeptDatesOfSentContract(finalClientId);
           queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
           supersedePreviousContract(finalClientId);
           redirectAfterSuccess(() => {
@@ -1710,7 +1712,7 @@ export default function ContractCreationPage() {
 
         if (isHeadlessSuccessResponse(headless)) {
           submissionFinishedRef.current = true;
-          endKeptDatesOfSentContract();
+          endKeptDatesOfSentContract(finalClientId);
           supersedePreviousContract(finalClientId);
           redirectAfterSuccess(() => {
             setIsProgressModalOpen(false);
@@ -1790,7 +1792,7 @@ export default function ContractCreationPage() {
               return;
             }
             submissionFinishedRef.current = true;
-            endKeptDatesOfSentContract();
+            endKeptDatesOfSentContract(finalClientId);
             supersedePreviousContract(finalClientId);
             redirectAfterSuccess(() => {
               setIsProgressModalOpen(false);

@@ -3012,6 +3012,84 @@ describe("mobile contract form - a picked client keeps its stored end date", () 
         expect(onDraftChange).not.toHaveBeenCalled();
       });
 
+      it.each([
+        [
+          "payment date",
+          { copaymentReceivedDate: SENT_PAYMENT },
+          { endDate: KEEP_END, copaymentReceivedDate: SENT_PAYMENT },
+        ],
+        ["end date", { endDate: TYPED_END }, { endDate: TYPED_END, copaymentReceivedDate: todayIsoDate() }],
+      ])(
+        "leaves the %s of a customer picked before the late success alone",
+        async (_field, stored, expected) => {
+          const finishSend = holdDispatch();
+          const view = await openWithTypedDates();
+          await sendTypedDates();
+          view.unmount();
+          const other = { id: 8, name: "고객 B", phone: "01077778888", duration: 5, ...stored };
+          mockClients = [keepClient(other), keepClient({ duration: 5 })];
+          await openPage();
+          selectStoredClient();
+
+          await finishSend();
+
+          expect(draft()).toMatchObject({
+            clientId: 8, endDate: expected.endDate, paymentDate: expected.copaymentReceivedDate,
+          });
+          goToPeriodStep();
+          await send(2);
+          expect(screen.queryByRole("button", { name: CONTRACT_ONLY })).not.toBeInTheDocument();
+          expect(sent(1)).toMatchObject(expected);
+        },
+      );
+
+      it.each(["still holds the old record", "has been refreshed"])(
+        "keeps a typed end date being saved to the record when the client list %s",
+        async (list) => {
+          let finishSave!: () => void;
+          mockUpdateClient.mockReturnValueOnce(new Promise((resolve) => {
+            finishSave = () => resolve({ id: 7 });
+          }));
+          const view = await openWithTypedDates();
+          submit();
+          fireEvent.click(await screen.findByRole("button", { name: UPDATE_CLIENT }));
+          await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(1));
+          view.unmount();
+          await openPage();
+          goToPeriodStep();
+
+          await act(async () => finishSave());
+
+          await waitFor(() => expect(draft().paymentDate).toBe(todayIsoDate()));
+          expect(sent(0)).toMatchObject({ endDate: TYPED_END });
+          expectEndDate(TYPED_END);
+          expect(draft().keptEndDateInputs).not.toBeNull();
+
+          // The page opened during the save read the old record, so it still asks about the end date.
+          if (list === "has been refreshed") mockClients = [keepClient({ duration: 5, endDate: TYPED_END })];
+          submit();
+          const dialog = await screen.findByRole("dialog", { name: DIFF_TITLE });
+          expect(within(dialog).getByText("종료일").parentElement).toHaveTextContent(
+            new RegExp(`${KEEP_END}.*${TYPED_END}`),
+          );
+          expect(mockDispatchHeadless).toHaveBeenCalledTimes(1);
+          fireEvent.click(within(dialog).getByRole("button", { name: CONTRACT_ONLY }));
+          await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(2));
+          expect(sent(1)).toMatchObject({ endDate: TYPED_END });
+        },
+      );
+
+      it("ends the sent end date although another customer's loaded record has the same one", async () => {
+        // The page's loaded record stays customer 7's, while the draft's customer becomes another one.
+        await openPickedClient({ duration: 5 });
+        act(() => useFormStore.getState().setClientId(99));
+
+        await send(1);
+
+        expect(sent(0)).toMatchObject({ endDate: KEEP_END });
+        await waitFor(() => expectEndDate(CALCULATED));
+      });
+
       it("keeps them after a failed send, and the retry sends them", async () => {
         mockDispatchHeadless.mockResolvedValueOnce({ ok: false, reason: "template_workflow_config_invalid" });
         await openWithTypedDates();
