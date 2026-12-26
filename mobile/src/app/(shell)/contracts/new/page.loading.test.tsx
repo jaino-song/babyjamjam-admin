@@ -50,7 +50,7 @@ jest.mock("@tanstack/react-query", () => ({
 }));
 
 jest.mock("@/stores/form-store", () => ({
-  useFormStore: () => mockUseFormStore(),
+  useFormStore: Object.assign(() => mockUseFormStore(), { getState: () => mockUseFormStore() }),
 }));
 
 jest.mock("@/hooks", () => ({
