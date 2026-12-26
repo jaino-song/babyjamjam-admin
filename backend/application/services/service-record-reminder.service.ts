@@ -190,7 +190,8 @@ export class ServiceRecordReminderUnitReader {
             const status = computeServiceStatus(client.serviceStatus, client.startDate, client.endDate, client.bookingConfirmedAt, now);
             if (status === SERVICE_STATUS.PRE_BOOKING || status === SERVICE_STATUS.WAITING || status === SERVICE_STATUS.TERMINATED) continue;
 
-            const clientCalendar = withClientServiceDays(calendar, client);
+            // Built on first use: a calendar that cannot answer for one client fails that client's unit only.
+            let clientCalendar: ReturnType<typeof withClientServiceDays> | undefined;
             const clientBabies = babies.filter(({ clientId }) => clientId === client.id);
             const rankByBaby = new Map(clientBabies.map(({ id }, index) => [id, index + 1]));
             const multiBaby = multiBabyClientIds.has(client.id);
@@ -251,7 +252,7 @@ export class ServiceRecordReminderUnitReader {
                         cases,
                         assignmentStartDate: isoDate(schedule.startDate),
                         assignmentEndDate: isoDate(schedule.endDate),
-                        isServiceDay: (date) => clientCalendar.isBusinessDay(date),
+                        isServiceDay: (date) => (clientCalendar ??= withClientServiceDays(calendar, client)).isBusinessDay(date),
                     },
                 });
             }
