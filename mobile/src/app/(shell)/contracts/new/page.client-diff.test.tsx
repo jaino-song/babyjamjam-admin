@@ -86,7 +86,11 @@ jest.mock("next/navigation", () => ({
 }));
 
 jest.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
+  useQueryClient: () => ({
+    invalidateQueries: mockInvalidateQueries,
+    // The cache behind useAllClients: the newest list, also for a render or a page that is gone.
+    getQueryData: (queryKey: string[]) => (queryKey[0] === "clients" ? mockClients : undefined),
+  }),
 }));
 
 jest.mock("@/hooks", () => ({
@@ -3088,6 +3092,107 @@ describe("mobile contract form - a picked client keeps its stored end date", () 
 
         expect(sent(0)).toMatchObject({ endDate: KEEP_END });
         await waitFor(() => expectEndDate(CALCULATED));
+      });
+
+      // The typed end date is saved to the picked customer's record, and staff leave while that save
+      // runs. The page opened again has read the record from before the save. Then the send succeeds.
+      async function sendSavedEndDateAndReopen(storedEnd: string) {
+        let finishSave!: () => void;
+        mockUpdateClient.mockReturnValueOnce(new Promise((resolve) => {
+          finishSave = () => resolve({ id: 7 });
+        }));
+        const view = await openPickedClient({ duration: 5, endDate: storedEnd });
+        typeDates(TYPED_END, SENT_PAYMENT);
+        submit();
+        fireEvent.click(await screen.findByRole("button", { name: UPDATE_CLIENT }));
+        await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(1));
+        view.unmount();
+        await openPage();
+        goToPeriodStep();
+        await act(async () => finishSave());
+        await waitFor(() => expect(draft().paymentDate).toBe(todayIsoDate()));
+        expectEndDate(TYPED_END);
+      }
+
+      // Another customer comes first, with a different end date: only the draft's own row may count.
+      const refreshClientList = () => {
+        const other = keepClient({ id: 8, name: "다른 고객", phone: "01077778888", duration: 5 });
+        mockClients = [other, keepClient({ duration: 5, endDate: TYPED_END })];
+      };
+
+      async function sendSecondTime(storedBeforeSave: string) {
+        submit();
+        const dialog = await screen.findByRole("dialog", { name: DIFF_TITLE });
+        expect(within(dialog).getByText("종료일").parentElement).toHaveTextContent(
+          new RegExp(`${storedBeforeSave}.*${TYPED_END}`),
+        );
+        fireEvent.click(within(dialog).getByRole("button", { name: CONTRACT_ONLY }));
+        await waitFor(() => expect(mockDispatchHeadless).toHaveBeenCalledTimes(2));
+      }
+
+      it.each([
+        ["has been refreshed", true, CALCULATED],
+        ["is still the old one", false, TYPED_END],
+      ])(
+        "gives a customer typed over the saved one their end date while the client list %s",
+        async (_list, refreshed, endDate) => {
+          await sendSavedEndDateAndReopen(KEEP_END);
+          if (refreshed) refreshClientList();
+          toFirstStep();
+          typeCustomer("고객 Y", "01099990000");
+          mockCreateClient.mockReset().mockResolvedValue({ id: 9 });
+          goToPeriodStep();
+
+          await send(2);
+
+          expect(mockCreateClient).toHaveBeenCalledWith(expect.objectContaining({ name: "고객 Y", endDate }));
+          expect(sent(1)).toMatchObject({ endDate });
+          expect(screen.queryByRole("button", { name: CONTRACT_ONLY })).not.toBeInTheDocument();
+        },
+      );
+
+      it.each([
+        ["has been refreshed", true, TYPED_END],
+        ["is still the old one", false, CALCULATED],
+      ])(
+        "sends the saved customer's contract a third time while the client list %s",
+        async (_list, refreshed, thirdEnd) => {
+          await sendSavedEndDateAndReopen(CALCULATED);
+          if (refreshed) refreshClientList();
+
+          await sendSecondTime(CALCULATED);
+
+          expect(sent(1)).toMatchObject({ endDate: TYPED_END });
+          await waitFor(() => expect(mockStartNavigation).toHaveBeenCalledTimes(1));
+          expectEndDate(thirdEnd);
+          await send(3);
+          expect(screen.queryByRole("button", { name: CONTRACT_ONLY })).not.toBeInTheDocument();
+          expect(sent(2)).toMatchObject({ endDate: thirdEnd });
+        },
+      );
+
+      it("keeps the saved end date when the client list is refreshed while the second send runs", async () => {
+        await sendSavedEndDateAndReopen(CALCULATED);
+        const finishSend = holdDispatch();
+        await sendSecondTime(CALCULATED);
+        refreshClientList();
+
+        await finishSend();
+
+        await waitFor(() => expect(mockStartNavigation).toHaveBeenCalledTimes(1));
+        expectEndDate(TYPED_END);
+        expect(draft().keptEndDateInputs).not.toBeNull();
+      });
+
+      it("leaves an emptied end date empty when the customer's record has none", async () => {
+        await openPickedClient({ duration: 5, endDate: "" });
+        typeEndDate("");
+        toFirstStep();
+
+        typeCustomer("고객 Y", "01099990000");
+
+        expect(draft()).toMatchObject({ endDate: "" });
+        expect(draft().keptEndDateInputs).not.toBeNull();
       });
 
       it("keeps them after a failed send, and the retry sends them", async () => {
