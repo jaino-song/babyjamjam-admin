@@ -5,7 +5,7 @@ import { memoryQueue } from "../fixtures/message-quiet-queue.fixture";
 import { buildSmsProviderAcceptanceKey, SmsProviderAcceptanceService } from "application/services/sms-provider-acceptance.service";
 import { MessageQuietHoursService } from "application/services/message-quiet-hours.service";
 import { messageQuietHoldVariables, parseMessageQuietHold } from "domain/message-policy-evaluator";
-import { isSelectedMessageJobExpired } from "application/services/message-trigger-recipes";
+import { isBeforeServiceEndReminder, isSelectedMessageJobExpired } from "application/services/message-trigger-recipes";
 import { MessageAutomationIntentService } from "application/services/message-automation-intent.service";
 import { persistClientDateMessageAutomationIntent, persistScheduleMessageAutomationIntent } from "application/services/message-automation-intent-writer";
 import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
@@ -7485,13 +7485,14 @@ describe("MessageTriggerService", () => {
         beforeEach(() => jest.useFakeTimers().setSystemTime(due));
         afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
 
-        type Facts = { cases?: object[]; latched?: boolean; booking?: Date | null; serviceStatus?: string; endDate?: Date; receipt?: boolean };
+        type Facts = { cases?: object[]; latched?: boolean; booking?: Date | null; serviceStatus?: string; endDate?: Date; receipt?: boolean; beforeEnd?: boolean };
         const fixture = (facts: Facts = {}, jobPatch: Partial<MessageTriggerJobEntity> = {}) => {
             const fx = createDispatchService();
             const receipt = facts.receipt ?? true;
             if (receipt) Object.assign(fx.service, { receiptRetrySettings: {}, smsDelivery: {} });
             const rule = createRule({ id: "rule-end", eventType: MessageTriggerEventType.SERVICE_END,
-                offsetType: MessageTriggerOffsetType.SAME_DAY, templateKey: MessageTriggerTemplateKey.SERVICE_END_NOTICE });
+                offsetType: facts.beforeEnd ? MessageTriggerOffsetType.BEFORE_DAYS : MessageTriggerOffsetType.SAME_DAY,
+                ...(facts.beforeEnd ? { offsetDays: 2 } : {}), templateKey: MessageTriggerTemplateKey.SERVICE_END_NOTICE });
             const source = { id: 1, name: "김산모", phone: "010-1234-5678", type: null, startDate: null, endDate: facts.endDate ?? due,
                 serviceEndNoticeSentAt: null, serviceRecordIncomplete: false };
             const recipe = buildClientMessageRecipe(rule, source, new Date(due.getTime() - 60_000))!;
@@ -7558,6 +7559,19 @@ describe("MessageTriggerService", () => {
 
             expect(fx.fenceOrdinaryReceiptPending).toHaveBeenCalledTimes(1);
             expect(fx.transaction.message_trigger_job.updateMany).not.toHaveBeenCalled();
+            expect(fx.job.status).toBe("pending");
+        });
+
+        it("never holds a due end notice of a rule that sends before the end date: it goes on to the receipt checks", async () => {
+            const fx = fixture({ beforeEnd: true });
+            expect(isBeforeServiceEndReminder(fx.rule)).toBe(true);
+            expect(fx.job).toMatchObject({ templateKey: MessageTriggerTemplateKey.SERVICE_END_NOTICE, status: "pending" });
+
+            await fx.service.dispatchDueJobs();
+
+            // Same facts as the held-cancel test (open record, booked, active, end date in the rule), only the rule differs.
+            expect(fx.transaction.message_trigger_job.updateMany).not.toHaveBeenCalled();
+            expect(fx.fenceOrdinaryReceiptPending).toHaveBeenCalledTimes(1);
             expect(fx.job.status).toBe("pending");
         });
 
