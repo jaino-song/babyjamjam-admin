@@ -961,11 +961,16 @@ export default function ContractCreationPage() {
     setClientSelectionCount((count) => count + 1);
   };
 
-  // The end date is the one stored for the customer the draft holds.
+  // The end date is one stored for the customer the draft holds: in the record as loaded, or in the
+  // client list, which also has what was saved after that. The list is read from the cache, because a
+  // send that finishes late runs with the list of an earlier render.
   const holdsStoredEndDate = (draftClientId: number | null, draftEndDate: string) => {
     const baseline = loadedClientBaselineRef.current;
-    return draftClientId !== null && baseline?.id === draftClientId
-      && draftEndDate === baseline.snapshot.endDate.value;
+    if (draftClientId === null || baseline?.id !== draftClientId) return false;
+    const listed = queryClient.getQueryData<Client[]>(clientQueryKeys.all)
+      ?.find((client) => client.id === draftClientId);
+    return draftEndDate === baseline.snapshot.endDate.value
+      || (draftEndDate !== "" && draftEndDate === normalizeIsoDate(listed?.endDate));
   };
 
   // The end date stops being kept, and the effect above calculates one as it does for a
