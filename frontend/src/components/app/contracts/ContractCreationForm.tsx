@@ -683,7 +683,7 @@ export const ContractCreationForm = ({
     setArea,
     resetAll,
   } = useFormStore();
-  const { data: clients } = useAllClients();
+  const { data: clients, isLoading: isClientsLoading } = useAllClients();
   const selectedClient = clients?.find((client) => client.id === clientId);
   const initialClientSelected = Boolean(initialClient && initialClient.id === clientId);
   const historicalPaymentDate = initialClientSelected ? initialPaymentDate : undefined;
@@ -843,6 +843,8 @@ export const ContractCreationForm = ({
     endDate,
     availableYears: voucherYears,
   });
+  // 고른 고객의 저장 연도는 고객 목록을 받아야 알 수 있어요. initialClient로 연 고객은 이미 알고 있어요.
+  const isStoredVoucherYearLoading = clientId !== null && !initialClientSelected && isClientsLoading;
 
   useEffect(() => {
     const editedDate = editedServiceDateRef.current;
@@ -854,8 +856,8 @@ export const ContractCreationForm = ({
       return;
     }
 
-    // 연도 목록을 불러오는 중에 계산한 자동 연도로는 아무것도 정하지 않고, 입력한 날짜도 기억해 둬요.
-    if (!isVoucherYearsLoading) {
+    // 연도 목록이나 고객 목록을 불러오는 중에 계산한 자동 연도로는 아무것도 정하지 않고, 입력한 날짜도 기억해 둬요.
+    if (!isVoucherYearsLoading && !isStoredVoucherYearLoading) {
       if (automaticVoucherYear !== voucherYear) {
         if (voucherRepriceFromYear === automaticVoucherYear) {
           // 계약 기간이 원래 가격 연도로 돌아왔어요. 화면의 금액도 그 연도 값이에요.
@@ -894,12 +896,14 @@ export const ContractCreationForm = ({
     setVoucherRepriceFromYear(null);
   }, [
     startDate, endDate, automaticVoucherYear, voucherYear, voucherRepriceFromYear, isVoucherYearsLoading,
+    isStoredVoucherYearLoading,
     voucherPriceInfos, isVoucherPriceInfosLoading, isVoucherPriceInfosPending, isVoucherPriceInfosError,
     voucherType, voucherDuration, fullPrice, grant, actualPrice,
     setVoucherYear, setFullPrice, setGrant, setActualPrice, setVoucherRepriceFromYear,
   ]);
-  // 자동 연도가 화면 연도와 다른 동안은 연도와 금액이 아직 정해지지 않은 상태라 제출하지 않아요.
-  const isVoucherYearUndecided = !voucherYearPickedRef.current && automaticVoucherYear !== voucherYear;
+  // 고객 목록을 기다리거나 자동 연도가 화면 연도와 다른 동안은 연도와 금액이 정해지지 않아 제출하지 않아요.
+  const isVoucherYearUndecided = !voucherYearPickedRef.current
+    && (isStoredVoucherYearLoading || automaticVoucherYear !== voucherYear);
 
   const { data: employees } = useEmployees();
   const createClientMutation = useCreateClient();
