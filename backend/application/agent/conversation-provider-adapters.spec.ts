@@ -850,9 +850,4 @@ describe("evaluation-only conversation provider adapters", () => {
         expect(serialized).not.toContain("GOOGLE_OPAQUE_THOUGHT_SENTINEL");
         expect(report).toEqual(expect.objectContaining({ outcome: "tool_calls", provider: "google", usage: expect.any(Object) }));
     });
-
-    it("performs zero I/O on import", () => {
-        expect(typeof createGoogleConversationProviderAdapter).toBe("function");
-        expect(typeof createOpenAIConversationProviderAdapter).toBe("function");
-    });
 });

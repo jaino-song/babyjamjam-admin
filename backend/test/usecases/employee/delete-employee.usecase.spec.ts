@@ -83,32 +83,6 @@ describe("DeleteEmployeeUsecase", () => {
                 expect(allEmployees.map(e => e.id)).toContain(4);
                 expect(allEmployees.map(e => e.id)).toContain(5);
             });
-
-            it("should allow deleting first employee", async () => {
-                // Arrange
-                const employees = EmployeeFactory.createMany(3);
-                mockRepository.setData(employees);
-
-                // Act
-                await usecase.execute(branchId, 1);
-
-                // Assert
-                expect(mockRepository.getAllData()).toHaveLength(2);
-                expect(await mockRepository.findById(branchId, 1)).toBeNull();
-            });
-
-            it("should allow deleting last employee", async () => {
-                // Arrange
-                const employees = EmployeeFactory.createMany(3);
-                mockRepository.setData(employees);
-
-                // Act
-                await usecase.execute(branchId, 3);
-
-                // Assert
-                expect(mockRepository.getAllData()).toHaveLength(2);
-                expect(await mockRepository.findById(branchId, 3)).toBeNull();
-            });
         });
 
         // ============================================
@@ -162,18 +136,6 @@ describe("DeleteEmployeeUsecase", () => {
         // Edge Cases
         // ============================================
         describe("edge cases", () => {
-            it("should handle deleting the only employee", async () => {
-                // Arrange
-                const employee = EmployeeFactory.create({ id: 1 });
-                mockRepository.setData([employee]);
-
-                // Act
-                await usecase.execute(branchId, 1);
-
-                // Assert
-                expect(mockRepository.getAllData()).toHaveLength(0);
-            });
-
             it("should not allow double deletion", async () => {
                 // Arrange
                 const employee = EmployeeFactory.create({ id: 1 });

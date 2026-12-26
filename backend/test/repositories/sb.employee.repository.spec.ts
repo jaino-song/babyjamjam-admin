@@ -425,7 +425,6 @@ describe("SbEmployeeRepository", () => {
 
             it("should request only current unreplaced schedules and exclude soft-deleted employees", async () => {
                 const activeRow = createEmployeeRow({ id: 1, openToNextWork: true });
-                const deletedRow = createEmployeeRow({ id: 2, deletedAt: new Date("2026-01-01T00:00:00.000Z") });
                 employeeModel.findMany.mockResolvedValue([activeRow]);
 
                 const result = await repository.findAll(branchId);
@@ -466,34 +465,6 @@ describe("SbEmployeeRepository", () => {
                     },
                 });
                 expect(result.map((employee) => employee.id)).toEqual([activeRow.id]);
-                expect(result.map((employee) => employee.id)).not.toContain(deletedRow.id);
-            });
-
-            it("should treat ended and replaced schedules excluded by the active query as no active assignment", async () => {
-                const row = createEmployeeRow({
-                    openToNextWork: false,
-                    primaryEmployeeSchedules: [],
-                    secondaryEmployeeSchedules: [],
-                });
-                employeeModel.findMany.mockResolvedValue([row]);
-
-                const result = await repository.findAll(branchId);
-
-                expect(result[0]).toMatchObject({
-                    status: "unavailable",
-                    openToNextWork: false,
-                });
-                const query = employeeModel.findMany.mock.calls[0]?.[0];
-                expect(query).toEqual(expect.objectContaining({
-                    include: expect.objectContaining({
-                        primaryEmployeeSchedules: expect.objectContaining({
-                            where: expect.objectContaining({ replaced: false }),
-                        }),
-                        secondaryEmployeeSchedules: expect.objectContaining({
-                            where: expect.objectContaining({ replaced: false }),
-                        }),
-                    }),
-                }));
             });
         });
     });

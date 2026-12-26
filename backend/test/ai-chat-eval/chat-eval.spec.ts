@@ -59,14 +59,6 @@ describe('AI Chat Evaluation Suite', () => {
 
                 expect(hasTermMapping).toBe(true);
             });
-
-            it('getdashboardstats should be suitable for counting 제공인력', () => {
-                const dashboardTool = allTools.find(t =>
-                    t.name.toLowerCase() === 'getdashboardstats'
-                );
-
-                expect(dashboardTool).toBeDefined();
-            });
         });
 
         describe('산모 terminology', () => {

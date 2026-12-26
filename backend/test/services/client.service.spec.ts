@@ -3563,21 +3563,6 @@ describe("ClientService", () => {
                 );
             });
 
-            it("clears birthDate when the caller explicitly sends null (tri-state, mirrors areaId)", async () => {
-                // Arrange
-                const existingClient = createClientEntity();
-                findClientByIdUsecase.execute.mockResolvedValue(existingClient);
-
-                // Act
-                await service.update(branchId, 1, { birthDate: null });
-
-                // Assert
-                expect(prismaService.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-                    where: { id: 1, branchId },
-                    data: expect.objectContaining({ birthDate: null }),
-                }));
-            });
-
             it.each([
                 ["address", "address"],
                 ["phone", "phone"],

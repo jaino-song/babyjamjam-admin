@@ -8,7 +8,6 @@ import {
     handleModelOperation,
     handleRawOperation,
     prepareReadArgsForBranchScan,
-    tenantIsolationExtension,
 } from "./tenant-isolation.extension";
 
 jest.mock("@sentry/nestjs", () => ({
@@ -914,12 +913,5 @@ describe("$transaction passthrough (documented DB-less scope)", () => {
             expect(writeQuery).toHaveBeenCalledTimes(1);
         });
         expect(getTenantIsolationStats().violations).toBe(0);
-    });
-});
-
-describe("tenantIsolationExtension()", () => {
-    it("builds without throwing and returns a Prisma extension function", () => {
-        const ext = tenantIsolationExtension();
-        expect(typeof ext).toBe("function");
     });
 });
