@@ -436,6 +436,7 @@
       "grant": "정부지원금",
       "actual-price": "본인부담금",
       "contract-status": "계약 상태",
+      "error-service-dates-required": "대기·진행·완료로 등록하려면 서비스 시작일과 종료일을 먼저 입력해 주세요.",
       "start-date": "시작일",
       "end-date": "종료일",
       "copayment-received-date": "본인부담금 수령일",

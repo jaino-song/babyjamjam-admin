@@ -408,6 +408,7 @@
       "grant": "Government Grant",
       "actual-price": "Out-of-Pocket",
       "contract-status": "Contract Status",
+      "error-service-dates-required": "Enter the service start and end dates to register a client as Waiting, Active, or Completed.",
       "start-date": "Start Date",
       "end-date": "End Date",
       "copayment-received-date": "Co-payment received date",

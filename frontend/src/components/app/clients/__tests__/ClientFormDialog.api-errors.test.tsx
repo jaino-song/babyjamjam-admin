@@ -89,6 +89,9 @@ jest.mock("@/lib/api/client", () => ({
 }));
 
 const mockApiGet = api.get as jest.MockedFunction<typeof api.get>;
+const serviceDatesRequiredMessage = "대기·진행·완료로 등록하려면 서비스 시작일과 종료일을 먼저 입력해 주세요.";
+const serviceStartDate = "2026-11-02";
+const serviceEndDate = "2026-11-13";
 
 const flushOpenEffect = async () => {
   await act(async () => {
@@ -124,6 +127,18 @@ describe("ClientFormDialog API errors", () => {
       bookingConfirmedAt: null, serviceStatus: "pre_booking", ...overrides,
     });
 
+    const renderCreateForm = async (startDate = "", endDate = "") => {
+      const prefill = {
+        name: "예약고객", birthday: "1990-01-01", address: "서울시 강남구", phone: "01012345678", startDate, endDate,
+      };
+      if (surface === "dialog") render(<ClientFormDialog open prefill={prefill} onClose={jest.fn()} />);
+      else render(<ClientFormPanel open activeStep={3} prefill={prefill} onClose={jest.fn()} />);
+      await flushOpenEffect();
+      const submit = screen.getByRole("button", { name: "생성" });
+      await waitFor(() => expect(submit).toBeEnabled());
+      return submit;
+    };
+
     it("offers five create statuses without termination and defaults to pre-booking", async () => {
       renderForm();
       await flushOpenEffect();
@@ -153,16 +168,71 @@ describe("ClientFormDialog API errors", () => {
       expect(Boolean(screen.queryByText("대기·진행·완료는 고객 상세의 [예약 확정]으로 바뀝니다."))).toBe(bookingConfirmedAt == null);
     });
 
-    it("sends the chosen status on create", async () => {
-      const prefill = { name: "예약고객", birthday: "1990-01-01", address: "서울시 강남구", phone: "01012345678" };
-      if (surface === "dialog") render(<ClientFormDialog open prefill={prefill} onClose={jest.fn()} />);
-      else render(<ClientFormPanel open activeStep={3} prefill={prefill} onClose={jest.fn()} />);
-      await flushOpenEffect();
-      fireEvent.change(screen.getByLabelText("계약 상태"), { target: { value: "active" } });
-      const submit = screen.getByRole("button", { name: "생성" });
-      await waitFor(() => expect(submit).toBeEnabled());
-      fireEvent.click(submit);
-      await waitFor(() => expect(mockCreateClientMutateAsync).toHaveBeenCalledWith(expect.objectContaining({ serviceStatus: "active" })));
+    it.each([
+      { serviceStatus: "pre_booking", startDate: null, endDate: null },
+      { serviceStatus: "active", startDate: serviceStartDate, endDate: serviceEndDate },
+    ])("creates as $serviceStatus on the first submission with valid input", async ({ serviceStatus, startDate, endDate }) => {
+      const submit = await renderCreateForm(startDate ?? "", endDate ?? "");
+      fireEvent.change(screen.getByLabelText("계약 상태"), { target: { value: serviceStatus } });
+      await act(async () => { fireEvent.click(submit); });
+      expect(mockCreateClientMutateAsync).toHaveBeenCalledWith(expect.objectContaining({
+        serviceStatus, startDate, endDate,
+      }));
+    });
+
+    describe.each(["waiting", "active", "completed"])("creating as %s", (serviceStatus) => {
+      it.each([
+        { missing: "no dates", startDate: "", endDate: "", focusLabel: "시작일" },
+        { missing: "no start date", startDate: "", endDate: serviceEndDate, focusLabel: "시작일" },
+        { missing: "no end date", startDate: serviceStartDate, endDate: "", focusLabel: "종료일" },
+      ])("blocks creation with $missing, focuses the field, and submits after correction", async ({ startDate, endDate, focusLabel }) => {
+        const submit = await renderCreateForm(startDate, endDate);
+        const start = screen.getByLabelText("시작일");
+        const end = screen.getByLabelText("종료일");
+        fireEvent.change(screen.getByLabelText("계약 상태"), { target: { value: serviceStatus } });
+        expect(screen.queryByText(serviceDatesRequiredMessage)).not.toBeInTheDocument();
+
+        await act(async () => { fireEvent.click(submit); });
+
+        expect(mockCreateClientMutateAsync).not.toHaveBeenCalled();
+        const firstMissingDate = screen.getByLabelText(focusLabel);
+        expect(firstMissingDate).toHaveFocus();
+        expect(firstMissingDate).toHaveAttribute("aria-invalid", "true");
+        expect(firstMissingDate).toHaveAccessibleDescription(serviceDatesRequiredMessage);
+        expect(screen.getByText(serviceDatesRequiredMessage)).toHaveAttribute("data-slot", "field-error-message");
+
+        if (!startDate) fireEvent.change(start, { target: { value: serviceStartDate } });
+        if (!startDate && !endDate) {
+          expect(start).not.toHaveAccessibleDescription(serviceDatesRequiredMessage);
+          expect(end).toHaveAccessibleDescription(serviceDatesRequiredMessage);
+        }
+        if (!endDate) fireEvent.change(end, { target: { value: serviceEndDate } });
+        expect(screen.queryByText(serviceDatesRequiredMessage)).not.toBeInTheDocument();
+
+        await act(async () => { fireEvent.click(submit); });
+        expect(mockCreateClientMutateAsync).toHaveBeenCalledTimes(1);
+        expect(mockCreateClientMutateAsync).toHaveBeenCalledWith(expect.objectContaining({
+          serviceStatus, startDate: serviceStartDate, endDate: serviceEndDate,
+        }));
+      });
+    });
+
+    it("clears the date error and creates an undated pre-booking", async () => {
+      const submit = await renderCreateForm();
+      const status = screen.getByLabelText("계약 상태");
+      fireEvent.change(status, { target: { value: "waiting" } });
+      await act(async () => { fireEvent.click(submit); });
+      expect(screen.getByLabelText("시작일")).toHaveAccessibleDescription(serviceDatesRequiredMessage);
+
+      fireEvent.change(status, { target: { value: "pre_booking" } });
+      expect(screen.queryByText(serviceDatesRequiredMessage)).not.toBeInTheDocument();
+      expect(screen.getByLabelText("시작일")).not.toHaveAttribute("aria-invalid", "true");
+
+      await act(async () => { fireEvent.click(submit); });
+      expect(mockCreateClientMutateAsync).toHaveBeenCalledTimes(1);
+      expect(mockCreateClientMutateAsync).toHaveBeenCalledWith(expect.objectContaining({
+        serviceStatus: "pre_booking", startDate: null, endDate: null,
+      }));
     });
 
     it("puts /serviceStatus refusal on the select with authored copy", async () => {

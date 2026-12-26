@@ -20,6 +20,7 @@ import { api } from "@/lib/api/client";
 import type { CreateClientDto, ServiceStatus } from "@/lib/client/types";
 import { SERVICE_STATUS_OPTIONS } from "@/lib/client/types";
 import { formatVoucherDurationLabel } from "@/lib/client/voucher-duration-label";
+import { getMissingManualCreateServiceDate } from "@/lib/clients/manual-create-service-dates";
 import { EmployeeAutocomplete } from "@/components/app/clients/EmployeeAutocomplete";
 import { EmployeeFormDialog } from "@/components/app/employees/EmployeeFormDialog";
 import { FormField } from "@/components/auth/form-field";
@@ -125,6 +126,8 @@ export default function NewClientPage() {
 
   const [error, setError] = useState<string | null>(null);
   const fields = useFieldInputStates<ClientInputField>();
+  // Next validates its own step without revealing the create-only date error.
+  const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
   const [isEmployeeDialogOpen, setIsEmployeeDialogOpen] = useState(false);
   const [employeeDialogTarget, setEmployeeDialogTarget] = useState<"primary" | "secondary" | null>(null);
   const [isCheckingPhoneDuplicate, setIsCheckingPhoneDuplicate] = useState(false);
@@ -366,6 +369,7 @@ export default function NewClientPage() {
   };
 
   const inputValueOf = (field: ClientInputField): string => store[field];
+  const missingServiceDate = getMissingManualCreateServiceDate(store);
 
   const handleInputChange = (field: ClientInputField, value: string) => {
     fields.onChange(field, inputValueOf(field), value);
@@ -397,6 +401,10 @@ export default function NewClientPage() {
       t(locale, labelKey),
     );
     if (formatMessage) return formatMessage;
+
+    if ((settled || hasAttemptedSubmit) && field === missingServiceDate) {
+      return { tone: "error", text: t(locale, "clients.form.error-service-dates-required") };
+    }
 
     if (field === "birthday" && value.length === 10 && !isValidBirthdayIsoDate(value)) {
       return { tone: "error", text: t(locale, "form.validation.birthday-future") };
@@ -453,7 +461,9 @@ export default function NewClientPage() {
   };
 
   const handleComplete = async () => {
-    if (isVoucherPriceBlockingSave || !validateStep(currentStep)) return;
+    if (isVoucherPriceBlockingSave) return;
+    setHasAttemptedSubmit(true);
+    if (!validateStep(currentStep)) return;
     setError(null);
 
     try {
@@ -483,6 +493,7 @@ export default function NewClientPage() {
         applyMessageAutomation: store.applyMessageAutomation, smsAutomationEnabled: store.applyMessageAutomation,
       };
       const newClient = await createClient.mutateAsync(dto);
+      setHasAttemptedSubmit(false);
       reset();
       beginNavigation();
       router.push(`/clients?id=${newClient.id}`);
