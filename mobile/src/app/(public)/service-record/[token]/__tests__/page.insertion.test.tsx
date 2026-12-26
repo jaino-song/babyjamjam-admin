@@ -5,7 +5,8 @@ import type { MobileServiceRecordWizardProps } from "@/components/app/service-re
 import { OverviewStep } from "@/components/app/service-record/screen/OverviewStep";
 import ServiceRecordPage from "../page";
 
-jest.mock("next/navigation", () => ({ useParams: () => ({ token: "test-token" }) }));
+let mockToken = "test-token";
+jest.mock("next/navigation", () => ({ useParams: () => ({ token: mockToken }) }));
 jest.mock("@/hooks/useTokenBusinessDayCalendar", () => ({
     useTokenBusinessDayCalendar: () => ({
         calendar: { withServiceDays: () => ({}), isBusinessDay: () => true },
@@ -32,6 +33,7 @@ jest.mock("@/components/app/service-record/ServiceRecordWizard", () => ({
                     <>
                         <span data-testid="editing">{String(props.editing)}</span>
                         <span data-testid="date">{String(props.draft._date)}</span>
+                        <span data-testid="needs-review">{String(props.sessionNeedsReview)}</span>
                         <input aria-label="notes" value={String(props.draft.notes ?? "")}
                             onChange={(event) => props.onFieldChange("notes", event.target.value)} />
                         <input aria-label="other services" value={String(props.draft.etcService ?? "")}
@@ -52,6 +54,10 @@ jest.mock("@/components/app/service-record/ServiceRecordWizard", () => ({
 const PATH = "/service-record/test-token";
 const LEGACY_STORAGE = "daily-service-record-draft:test-token";
 const draftKey = (marker: string) => `${LEGACY_STORAGE}:${marker}`;
+const SIGNED_DRAFT_KEY = "daily-service-record-signed-draft:test-token:case-one:record-7";
+const ORIGINAL_VERSION = "a".repeat(64);
+const MOVED_VERSION = "b".repeat(64);
+const REVIEW_NOTICE = "기록이 바뀌었어요. 입력한 내용을 확인하고 최신 기록을 다시 열어 주세요.";
 const SIGNATURE = "data:image/png;base64,AAAA";
 const SUBMITTED_DATES = [
     "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14",
@@ -77,6 +83,8 @@ function serviceContext(marker: string | null) {
     }));
     return {
         insertionMarker: marker,
+        client: { id: 100, name: "synthetic" },
+        babyId: "baby-one",
         totalSessions: 40,
         startDate: "2026-12-07",
         endDate: "2027-01-25",
@@ -123,7 +131,32 @@ function dayCard(day: number, status: string) {
     return screen.getByRole("button", { name: new RegExp(`(?:^| )${day} ${status}$`) });
 }
 
+function backToOverview() {
+    window.history.pushState(null, "", `${PATH}?step=overview`);
+    fireEvent.popState(window);
+}
+
+function recoveryDialog() {
+    return within(screen.getByRole("dialog", { name: "이어서 작성할까요?" }));
+}
+
+function versionedContext(marker: string | null, notes: string) {
+    const context = serviceContext(marker);
+    return {
+        ...context,
+        sessionWriteVersion: 1,
+        sessions: context.sessions.map((row) => row.id === "record-7" ? {
+            ...row, notes,
+            rowVersion: marker === null ? ORIGINAL_VERSION : MOVED_VERSION,
+            serviceDate: marker === null ? "2026-12-15" : "2026-12-16",
+            etcService: marker === null ? "original service" : "fresh server service",
+            paymentConfirmed: marker !== null,
+        } : row),
+    };
+}
+
 beforeEach(() => {
+    mockToken = "test-token";
     window.history.replaceState(null, "", PATH);
     window.sessionStorage.clear();
 });
@@ -155,7 +188,7 @@ it("opens the unsigned dated row and the next session, and submits day 7 as a fi
     expect(dayCard(14, "입력 가능")).toBeEnabled();
 });
 
-it("recovers both the late first-submission notes and a later signed edit", async () => {
+it("blocks late first-submit notes and recovers a later signed edit", async () => {
     const { mutate, setContext } = installFetch("1");
     let finishSubmit!: (response: Response) => void;
     mutate.mockReturnValueOnce(new Promise<Response>((resolve) => { finishSubmit = resolve; }));
@@ -168,8 +201,8 @@ it("recovers both the late first-submission notes and a later signed edit", asyn
     expect(mutate).toHaveBeenCalledTimes(1);
     window.history.pushState(window.history.state, "", `${PATH}?step=day&day=7&page=2`);
     fireEvent.popState(window);
-    const notes = "Notes added while the first submission was pending";
-    fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: notes } });
+    fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: "Rejected late notes" } });
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue("Submitted notes");
     const submitted = serviceContext("1");
     submitted.sessions = submitted.sessions.map((row) => row.sessionIndex === 7
         ? { ...row, locked: true, clientSignature: SIGNATURE, notes: "Submitted notes" } : row);
@@ -178,8 +211,9 @@ it("recovers both the late first-submission notes and a later signed edit", asyn
 
     fireEvent.click(dayCard(7, "제출완료"));
     const recovery = () => screen.getByRole("dialog", { name: "이어서 작성할까요?" });
-    fireEvent.click(within(recovery()).getByRole("button", { name: "이어서 작성" }));
-    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue(notes);
+    expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
+    const notes = "Notes from a later signed edit";
+    fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: notes } });
     const etcService = "A different field edited after recovering the notes";
     fireEvent.change(screen.getByRole("textbox", { name: "other services" }), { target: { value: etcService } });
     view.unmount();
@@ -231,6 +265,7 @@ async function startDelayedFirstSave() {
     window.history.pushState(window.history.state, "", `${PATH}?step=day&day=13&page=2`);
     fireEvent.popState(window);
     fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: LATE_NOTES } });
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue(FIRST_SAVE.notes);
     return { finishSubmit, setContext, view };
 }
 
@@ -261,7 +296,7 @@ it.each([
     expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
 });
 
-it("recovers late notes on the row returned by submit when the first reload already renumbered it", async () => {
+it("shows only saved notes when the first reload already renumbered the submitted row", async () => {
     const { finishSubmit, setContext } = await startDelayedFirstSave();
     const inserted = serviceContext("1");
     inserted.sessions.push({ ...FIRST_SAVE, sessionIndex: 14 });
@@ -270,10 +305,8 @@ it("recovers late notes on the row returned by submit when the first reload alre
     fireEvent.click(screen.getByRole("button", { name: "확인" }));
 
     fireEvent.click(dayCard(14, "제출완료"));
-    const recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
     expect(screen.getByLabelText("notes")).toHaveValue(FIRST_SAVE.notes);
-    fireEvent.click(within(recovery).getByRole("button", { name: "이어서 작성" }));
-    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue(LATE_NOTES);
+    expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
 });
 
 it("restores matching drafts after reload and ignores both legacy and older-numbered drafts and history", async () => {
@@ -322,6 +355,80 @@ it.each([["submit", "submitModal"], ["delete", "deleteModal"]] as const)(
     },
 );
 
+it("retires field, date and confirmation callbacks when the submitting form is reopened", async () => {
+    const { mutate } = installFetch("1");
+    let resolve!: (response: Response) => void;
+    mutate.mockReturnValueOnce(new Promise<Response>((settle) => { resolve = settle; }));
+    await openPage();
+    fireEvent.click(dayCard(7, "입력 가능"));
+    fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: "original" } });
+    fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+    const preWrite = mockWizardProps;
+    const approval = () => (mockWizardProps.slots?.submitModal as ReactElement<{ onApprove: () => Promise<void> }>).props.onApprove;
+    const stale = approval();
+    fireEvent.click(screen.getByRole("button", { name: "확인" }));
+    window.history.pushState(null, "", `${PATH}?step=overview`);
+    fireEvent.popState(window);
+    fireEvent.click(dayCard(7, "입력 가능"));
+    const reopened = mockWizardProps;
+    act(() => {
+        preWrite.onFieldChange("notes", "stale note");
+        preWrite.onServiceDateChange?.("2026-12-16");
+        reopened.onFieldChange("notes", "locked note");
+        reopened.onServiceDateChange?.("2026-12-16");
+    });
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue("original");
+    expect(screen.getByTestId("date")).toHaveTextContent("2026-12-15");
+    await act(async () => { resolve(json({ code: "VALIDATION_FAILED" }, 400)); });
+    fireEvent.click(within(screen.getByRole("dialog", { name: "요청을 완료하지 못했습니다." })).getByRole("button", { name: "확인" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: "explicit retry" } });
+    fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+    await act(async () => { await stale(); });
+    expect(mutate).toHaveBeenCalledTimes(1);
+    await act(async () => { await approval()(); });
+    expect(mutate).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(mutate.mock.calls[1][1]?.body))).toMatchObject({ notes: "explicit retry", serviceDate: "2026-12-15" });
+});
+
+it.each([7, 14])("fails closed for a versioned slot with a missing digest (%s)", async (day) => {
+    const { mutate, setContext } = installFetch("1");
+    const context = { ...serviceContext("1"), sessionWriteVersion: 1, emptyRowVersions: {} };
+    setContext(context);
+    await openPage();
+    fireEvent.click(dayCard(day, "입력 가능"));
+    fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "확인" })); });
+    expect(screen.getByRole("dialog", { name: "요청을 완료하지 못했습니다." })).toBeInTheDocument();
+    expect(mutate).not.toHaveBeenCalled();
+});
+
+it("keeps a replaced unsigned row's draft isolated when the new row is edited", async () => {
+    const { setContext, mutate } = installFetch("1");
+    const rowVersion = "a".repeat(64);
+    const old = {
+        ...serviceContext("1"), sessionWriteVersion: 1,
+        sessions: serviceContext("1").sessions.map((row) => ({ ...row, rowVersion })),
+    };
+    setContext(old);
+    const view = await openPage();
+    fireEvent.click(dayCard(7, "입력 가능"));
+    fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: "original row only" } });
+    view.unmount();
+
+    setContext({
+        ...old, sessions: old.sessions.map((row) => row.sessionIndex === 7
+            ? { ...row, id: "replacement", rowVersion: "b".repeat(64) } : row),
+    });
+    await openPage();
+    fireEvent.click(dayCard(7, "입력 가능"));
+    const notes = screen.getByRole("textbox", { name: "notes" });
+    expect(notes).toHaveValue("");
+    fireEvent.change(notes, { target: { value: "replacement only" } });
+    expect(window.sessionStorage.getItem(draftKey("1"))).not.toContain("original row only");
+    expect(window.sessionStorage.getItem(`${draftKey("1")}:review:7:${rowVersion}`)).toContain("original row only");
+    expect(mutate).not.toHaveBeenCalled();
+});
+
 it("keeps the previous draft isolated when verification returns a new insertion marker", async () => {
     const { setMarker, mutate } = installFetch("1");
     mutate.mockReturnValueOnce(json({ code: "AUTH_REQUIRED" }, 401));
@@ -340,8 +447,9 @@ it("keeps the previous draft isolated when verification returns a new insertion 
     expect(window.sessionStorage.getItem(draftKey("1"))).toContain("before verification");
 });
 
-it("recovers a signed edit only after confirmation on its moved record after focus and remount", async () => {
+it.each(["already pinned", "legacy"])("recovers the %s signed draft on its moved record only after confirmation", async (shape) => {
     const { setContext, mutate } = installFetch(null);
+    setContext(versionedContext(null, "original server notes"));
     const view = await openPage();
     fireEvent.click(dayCard(7, "제출완료"));
     const originalHistory = window.history.state;
@@ -351,14 +459,26 @@ it("recovers a signed edit only after confirmation on its moved record after foc
     fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
     const queuedSubmit = (mockWizardProps.slots?.submitModal as ReactElement<{ onApprove: () => Promise<void> }>).props.onApprove;
 
-    const refreshed = serviceContext("1");
-    refreshed.sessions = refreshed.sessions.map((session) => session.sessionIndex === 8
-        ? { ...session, paymentConfirmed: true } : session);
+    backToOverview();
+    if (shape === "legacy") {
+        // Exercise the old storage shape on a fresh mount before the row moves.
+        view.unmount();
+        window.sessionStorage.setItem(SIGNED_DRAFT_KEY, JSON.stringify({ marker: null, revision: 1, draft: { notes } }));
+    }
+    const pinnedView = shape === "legacy" ? await openPage() : view;
+    fireEvent.click(dayCard(7, "제출완료"));
+    expect(recoveryDialog().getByRole("button", { name: "이어서 작성" })).toBeEnabled();
+    const originalSnapshot = {
+        draft: { notes }, baseline: { notes: "original server notes", _date: "2026-12-15" },
+        target: { day: 7, marker: null, rowVersion: ORIGINAL_VERSION },
+    };
+    expect(JSON.parse(window.sessionStorage.getItem(SIGNED_DRAFT_KEY) ?? "null")).toMatchObject(originalSnapshot);
+    const oldResume = recoveryDialog().getByRole("button", { name: "이어서 작성" });
+    const refreshed = versionedContext("1", "original server notes");
     setContext(refreshed);
     await act(async () => { fireEvent.focus(window); });
     expect(screen.getByTestId("screen")).toHaveTextContent("overview");
-    expect(JSON.parse(window.sessionStorage.getItem("daily-service-record-signed-draft:test-token:case-one:record-7") ?? "null"))
-        .toMatchObject({ marker: null, draft: { notes } });
+    expect(oldResume).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "확인" }));
     window.history.pushState(originalHistory, "", originalUrl);
     fireEvent.popState(window, { state: originalHistory });
@@ -368,51 +488,179 @@ it("recovers a signed edit only after confirmation on its moved record after foc
     expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
     await act(async () => { await queuedSubmit(); });
     expect(mutate).not.toHaveBeenCalled();
-    view.unmount();
+    pinnedView.unmount();
 
     await openPage();
     fireEvent.click(dayCard(8, "제출완료"));
     expect(screen.getByTestId("date")).toHaveTextContent("2026-12-16");
-    let recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
-    fireEvent.click(within(recovery).getByRole("button", { name: "취소" }));
-    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue("");
+    expect(screen.getByLabelText("notes")).toHaveValue("original server notes");
+    fireEvent.click(recoveryDialog().getByRole("button", { name: "취소" }));
+    expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue("original server notes");
+    expect(JSON.parse(window.sessionStorage.getItem(SIGNED_DRAFT_KEY) ?? "null")).toMatchObject(originalSnapshot);
 
-    window.history.pushState(null, "", `${PATH}?step=overview`);
-    fireEvent.popState(window);
+    backToOverview();
     fireEvent.click(dayCard(8, "제출완료"));
-    recovery = screen.getByRole("dialog", { name: "이어서 작성할까요?" });
-    fireEvent.click(within(recovery).getByRole("button", { name: "이어서 작성" }));
+    fireEvent.click(recoveryDialog().getByRole("button", { name: "이어서 작성" }));
     expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue(notes);
+    expect(screen.getByRole("textbox", { name: "other services" })).toHaveValue("fresh server service");
+    expect(JSON.parse(window.sessionStorage.getItem(SIGNED_DRAFT_KEY) ?? "null")).toMatchObject(originalSnapshot);
     expect(mockWizardProps.clientSignature).toBeNull();
     expect(mutate).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+    await act(async () => { await queuedSubmit(); });
+    expect(mutate).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "확인" })); });
     expect(mutate).toHaveBeenCalledTimes(1);
     expect(mutate).toHaveBeenCalledWith(expect.stringContaining("/sessions/8/submit"), expect.objectContaining({
-        headers: expect.objectContaining({ "x-service-record-insertion": "1" }),
+        method: "POST",
+        headers: expect.objectContaining({ "x-service-record-insertion": "1", "x-service-record-row-version": MOVED_VERSION }),
     }));
     const body = JSON.parse(String(mutate.mock.calls[0]?.[1]?.body));
-    expect(body).toMatchObject({ notes, serviceDate: "2026-12-16", paymentConfirmed: true });
+    expect(body).toMatchObject({ notes, serviceDate: "2026-12-16", paymentConfirmed: true, etcService: "fresh server service" });
     expect(body).not.toHaveProperty("clientSignature");
+    expect(window.sessionStorage.getItem(SIGNED_DRAFT_KEY)).toBeNull();
     fireEvent.click(dayCard(8, "제출완료"));
     expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
 });
 
-it.each(["case", "record"])("keeps signed drafts isolated when the %s identity differs", async (identity) => {
+it.each([false, true])("retains overlapping moved-draft review across reopening (quota pressure: %s)", async (quotaPressure) => {
+    const { setContext, mutate } = installFetch(null);
+    setContext(versionedContext(null, "original note"));
+    window.sessionStorage.setItem(SIGNED_DRAFT_KEY, JSON.stringify({ marker: null, revision: 1, draft: { notes: "unsent note" } }));
+    const view = await openPage();
+    const quota = quotaPressure ? jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+    }) : undefined;
+    try {
+        fireEvent.click(dayCard(7, "제출완료"));
+        expect(recoveryDialog().getByRole("button", { name: "이어서 작성" })).toBeEnabled();
+        setContext(versionedContext("1", "overlapping server note"));
+        await act(async () => { fireEvent.focus(window); });
+        fireEvent.click(screen.getByRole("button", { name: "확인" }));
+
+        const recoverConflictingDraft = () => {
+            fireEvent.click(dayCard(8, "제출완료"));
+            expect(screen.getByLabelText("notes")).toHaveValue("overlapping server note");
+            fireEvent.click(recoveryDialog().getByRole("button", { name: "이어서 작성" }));
+            expect(screen.getByText(REVIEW_NOTICE)).toBeInTheDocument();
+            fireEvent.click(screen.getByRole("button", { name: "확인" }));
+            expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue("unsent note");
+            expect(screen.getByTestId("needs-review")).toHaveTextContent("true");
+            fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+            expect(screen.getByRole("dialog", { name: "최신 기록을 확인할까요?" })).toBeInTheDocument();
+            expect(mutate).not.toHaveBeenCalled();
+        };
+        recoverConflictingDraft();
+        backToOverview();
+        recoverConflictingDraft();
+        if (!quota) {
+            expect(JSON.parse(window.sessionStorage.getItem(SIGNED_DRAFT_KEY) ?? "null")).toMatchObject({
+                baseline: { notes: "original note" }, target: { rowVersion: ORIGINAL_VERSION },
+                review: { baseline: { notes: "original note" }, target: { rowVersion: ORIGINAL_VERSION } },
+            });
+            view.unmount();
+            await openPage();
+            recoverConflictingDraft();
+        }
+    } finally {
+        quota?.mockRestore();
+    }
+});
+
+it.each(["first opened after insertion", "pin failed before insertion"])(
+    "requires review for a moved legacy signed draft with no baseline (%s)",
+    async (scenario) => {
+        const { setContext, mutate } = installFetch(null);
+        const legacy = JSON.stringify({ marker: null, revision: 1, draft: { notes: "unsent note" } });
+        window.sessionStorage.setItem(SIGNED_DRAFT_KEY, legacy);
+        const quota = scenario === "pin failed before insertion" ? jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+            throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+        }) : undefined;
+        try {
+            if (quota) {
+                setContext(versionedContext(null, "original note"));
+                const originalView = await openPage();
+                fireEvent.click(dayCard(7, "제출완료"));
+                expect(recoveryDialog().getByRole("button", { name: "이어서 작성" })).toBeEnabled();
+                expect(quota).toHaveBeenCalledWith(SIGNED_DRAFT_KEY, expect.stringContaining("original note"));
+                expect(window.sessionStorage.getItem(SIGNED_DRAFT_KEY)).toBe(legacy);
+                originalView.unmount();
+            }
+            setContext(versionedContext("1", "overlapping server note"));
+            const movedView = await openPage();
+            fireEvent.click(dayCard(8, "제출완료"));
+            expect(screen.getByLabelText("notes")).toHaveValue("overlapping server note");
+            fireEvent.click(recoveryDialog().getByRole("button", { name: "취소" }));
+            expect(screen.getByLabelText("notes")).toHaveValue("overlapping server note");
+            backToOverview();
+
+            const recoverAndTrySubmit = async () => {
+                fireEvent.click(dayCard(8, "제출완료"));
+                expect(screen.getByLabelText("notes")).toHaveValue("overlapping server note");
+                fireEvent.click(recoveryDialog().getByRole("button", { name: "이어서 작성" }));
+                const notice = screen.queryByText(REVIEW_NOTICE);
+                if (notice) fireEvent.click(screen.getByRole("button", { name: "확인" }));
+                expect(screen.getByLabelText("notes")).toHaveValue("unsent note");
+                expect(screen.getByLabelText("other services")).toHaveValue("fresh server service");
+                expect(mockWizardProps.clientSignature).toBeNull();
+                fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+                const submit = screen.queryByRole("dialog", { name: "제출하시겠어요?" });
+                if (submit) {
+                    await act(async () => { fireEvent.click(within(submit).getByRole("button", { name: "확인" })); });
+                }
+                expect(mutate).not.toHaveBeenCalled();
+                expect(notice).not.toBeNull();
+                expect(screen.getByTestId("needs-review")).toHaveTextContent("true");
+                const review = screen.getByRole("dialog", { name: "최신 기록을 확인할까요?" });
+                fireEvent.click(within(review).getByRole("button", { name: "내 입력 보기" }));
+                expect(screen.getByLabelText("notes")).toHaveValue("unsent note");
+            };
+
+            await recoverAndTrySubmit();
+            backToOverview();
+            await recoverAndTrySubmit();
+            movedView.unmount();
+            await openPage();
+            await recoverAndTrySubmit();
+
+            fireEvent.click(screen.getByRole("button", { name: "confirm submit" }));
+            const review = screen.getByRole("dialog", { name: "최신 기록을 확인할까요?" });
+            fireEvent.click(within(review).getByRole("button", { name: "최신 값 확인" }));
+            expect(screen.getByLabelText("notes")).toHaveValue("overlapping server note");
+            expect(screen.getByTestId("needs-review")).toHaveTextContent("false");
+            expect(mutate).not.toHaveBeenCalled();
+        } finally {
+            quota?.mockRestore();
+        }
+    },
+);
+
+it.each(["token", "case", "record", "client", "baby", "signature", "locked status"])("keeps signed drafts isolated when the %s changes", async (identity) => {
     const { setContext } = installFetch(null);
     const view = await openPage();
     fireEvent.click(dayCard(7, "제출완료"));
     fireEvent.change(screen.getByRole("textbox", { name: "notes" }), { target: { value: "private signed draft" } });
 
-    const refreshed = serviceContext("1");
+    const refreshed = {
+        ...serviceContext("1"),
+        ...(identity === "baby" ? { babyId: "baby-two" } : {}),
+        ...(identity === "client" ? { client: { id: 101, name: "synthetic" } } : {}),
+    };
     refreshed.sessions = refreshed.sessions.map((session) => session.sessionIndex === 8 ? {
         ...session,
-        ...(identity === "case" ? { serviceRecordCaseId: "another-case" } : { id: "another-record" }),
+        ...(identity === "case" ? { serviceRecordCaseId: "another-case" } : {}),
+        ...(identity === "record" ? { id: "another-record" } : {}),
+        ...(identity === "locked status" ? { locked: false } : {}),
+        ...(identity === "signature" ? { clientSignature: null } : {}),
     } : session);
     setContext(refreshed);
     view.unmount();
+    if (identity === "token") {
+        mockToken = "another-test-token";
+        window.history.replaceState(null, "", `/service-record/${mockToken}`);
+    }
     await openPage();
-    fireEvent.click(dayCard(8, "제출완료"));
+    fireEvent.click(dayCard(8, identity === "locked status" ? "입력 가능" : "제출완료"));
     expect(screen.getByRole("textbox", { name: "notes" })).toHaveValue("");
     expect(screen.queryByRole("dialog", { name: "이어서 작성할까요?" })).not.toBeInTheDocument();
 });

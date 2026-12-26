@@ -9,11 +9,6 @@ import {
     DEFAULT_DAILY_ANSWERS,
 } from "@babyjamjam/service-record-ui";
 import type { HolidayYearPayload } from "@babyjamjam/shared/utils/holiday-calendar";
-import type {
-    ServiceRecordContext,
-    ServiceRecordSession,
-} from "@babyjamjam/service-record-ui";
-
 import { ApprovalTwoButtonModal } from "@/components/app/ui/ApprovalTwoButtonModal";
 import { NotificationOneButtonModal } from "@/components/app/ui/NotificationOneButtonModal";
 import { ToastAction } from "@/components/ui/toaster";
@@ -23,9 +18,7 @@ import { GAP_ROOM, ORDER_AFTER, ORDER_BEFORE, ServiceDateSheet } from "@/compone
 import { ServiceRecordCalendarBanner } from "@/components/app/service-record/ServiceRecordCalendarBanner";
 import { ServiceRecordTerminationBanner } from "@/components/app/service-record/ServiceRecordTerminationBanner";
 import { useTokenBusinessDayCalendar } from "@/hooks/useTokenBusinessDayCalendar";
-import { type ServiceDayPolicy } from "@/lib/date/business-days";
 import { verifiedServiceRecordBabyLabel } from "@/lib/service-records/baby-display";
-import { sessionInsertionHeaders } from "@/lib/service-records/insertion-marker";
 import {
     serviceRecordCalendarYears,
     normalizeServiceRecordLinkToken,
@@ -44,9 +37,20 @@ import {
     getServiceRecordOperation,
 } from "@/lib/observability/capture-service-record-error";
 
+import {
+    changedDraftFields, hasDraftConflict, markerOf, matchesSavedSubmission, recordIdentity, requestWithDeadline,
+    sameCase, sameRow, sameSignedDraftRecord, sameSlot, sameValue, sameVersion, sessionTarget, writeHeaders,
+    type InsertionMarker, type SessionTarget, type SubmissionBody, type TokenServiceRecordContext, type TokenSession,
+} from "./token-session-write";
+
 const MOM_APPROVAL_APPROVED = "approved";
 const AUTH_LOST_PHONE_NOTICE = "안전을 위해 휴대폰 번호를 다시 확인해 주세요.";
 const INSERTION_REFRESH_NOTICE = "회차 순서가 바뀌었어요. 새로고침한 뒤 회차와 날짜를 다시 확인해 주세요.";
+const ROW_REVIEW_NOTICE = "기록이 바뀌었어요. 입력한 내용을 확인하고 최신 기록을 다시 열어 주세요.";
+const ROW_RELOAD_NOTICE = "기록이 바뀌었어요. 입력한 내용을 확인한 뒤 페이지를 새로고침해 주세요.";
+const RESPONSE_UNKNOWN_NOTICE = "제출 결과를 확인하지 못했어요. 입력 내용은 남아 있어요. 다시 제출하면 먼저 저장 여부를 확인해요.";
+const LEGACY_RETRY_NOTICE = "제출 결과를 확인할 수 없어요. 최신 기록을 확인해 주세요. 결과를 확인할 때까지 다시 제출할 수 없어요.";
+const WRITE_DEADLINE_MS = 30_000;
 const LINK_RECHECK_DELAY_MS = 60_000;
 const CONTEXT_REFRESH_INTERVAL_MS = 5 * 60_000;
 const MIDNIGHT_RECHECK_DELAY_MS = 1000;
@@ -69,18 +73,11 @@ const FINALIZED_RECORD_STATUSES = new Set([
 // shared contract (catalog copy in the caller's locale); the upstream
 // `message`/`error` strings are never rendered. Unverified bodies keep the
 // locally authored fallback.
-function problemMessage(status: number, data: unknown, fallback: string): string;
-function problemMessage(error: unknown, fallback: string): string;
-function problemMessage(statusOrError: number | unknown, dataOrFallback: unknown, maybeFallback?: string): string {
-    if (typeof statusOrError === "number") {
-        const normalized = normalizeApiError(
-            { response: { status: statusOrError, data: dataOrFallback } },
-            { locale: "ko-KR", operation: "mutation" },
-        );
-        return normalized.verified ? normalized.message : (maybeFallback as string);
-    }
-    const normalized = normalizeApiError(statusOrError, { locale: "ko-KR", operation: "mutation" });
-    return normalized.verified ? normalized.message : (dataOrFallback as string);
+function problemMessage(status: number, data: unknown, fallback: string): string {
+    const normalized = normalizeApiError(
+        { response: { status, data } }, { locale: "ko-KR", operation: "mutation" },
+    );
+    return normalized.verified ? normalized.message : fallback;
 }
 
 /** Registered problem code from a parsed response body, if any. */
@@ -110,6 +107,9 @@ interface StoredSessionDraft {
     draft: Record<string, unknown>;
     revision?: number;
     recoverable?: boolean;
+    target?: SessionTarget;
+    baseline?: Record<string, unknown>;
+    review?: DraftReview;
 }
 interface StoredFormState {
     header?: Record<string, string>;
@@ -127,40 +127,41 @@ function openSessionIndexes(lockedDays: ReadonlySet<number>, totalSessions: numb
         .filter((index) => !lockedDays.has(index));
 }
 
-type InsertionMarker = string | null;
-// Public context already includes these identifiers on persisted day rows.
-type TokenSession = ServiceRecordSession & { id?: string; serviceRecordCaseId?: string | null };
-type SessionForm = { day: number; marker: InsertionMarker; editing: boolean; session?: TokenSession };
-// The object identifies the active edit, while draftRevision survives history and storage reads.
+type SessionForm = { day: number; marker: InsertionMarker; editing: boolean; target: SessionTarget; session?: TokenSession };
+type DraftReview = { target: SessionTarget; baseline?: Record<string, unknown>; draft: Record<string, unknown> };
+type RecoveryPrompt = { form: SessionForm };
 type SessionEdit = {
     form: SessionForm;
     draftRevision: number;
     draft: Record<string, unknown>;
+    baseline: Record<string, unknown>;
     recovering: boolean;
     signedChanges?: Record<string, unknown>;
+    review?: DraftReview;
 };
+type SubmitIntent = { form: SessionForm };
 type SessionWrite = {
     edit: SessionEdit;
     deleting: boolean;
     storedDraft: StoredSessionDraft | undefined;
     signedDraft: StoredSignedDraft | null;
-    firstSubmission?: {
-        context: TokenServiceRecordContext;
-        lateDraft?: StoredSessionDraft;
-        savedIdentity?: string | null;
-        savedDraftRevision?: number;
-    };
+};
+type SubmissionFence = {
+    target: SessionTarget;
+    state: "unknown" | "committed" | "conflict";
+    bodies?: SubmissionBody[];
 };
 
-// The stable row key finds the draft after renumbering. Its marker records where it was written.
-type StoredSignedDraft = { marker: InsertionMarker; revision: number; draft: Record<string, unknown> };
-
-function recordIdentity(row: unknown): string | null {
-    if (!row || typeof row !== "object" || !("serviceRecordCaseId" in row) || !("id" in row)) return null;
-    const { serviceRecordCaseId, id } = row;
-    if (typeof serviceRecordCaseId !== "string" || !serviceRecordCaseId || typeof id !== "string" || !id) return null;
-    return `${serviceRecordCaseId}:${id}`;
-}
+// The stable row key finds the draft after renumbering. Marker tracks its latest write;
+// target and baseline are the original server snapshot used for recovery and review.
+type StoredSignedDraft = {
+    marker: InsertionMarker;
+    revision: number;
+    draft: Record<string, unknown>;
+    baseline?: Record<string, unknown>;
+    target?: SessionTarget;
+    review?: DraftReview;
+};
 
 function signedRecordIdentity(session?: TokenSession): string | null {
     return session?.locked ? recordIdentity(session) : null;
@@ -172,7 +173,7 @@ function sameSignedRecord(before?: TokenSession, after?: TokenSession): boolean 
 }
 
 function signedDraftKey(token: string, session?: TokenSession): string | null {
-    const identity = signedRecordIdentity(session);
+    const identity = session?.clientSignature ? signedRecordIdentity(session) : null;
     return identity ? signedDraftStorageKey(token, identity) : null;
 }
 
@@ -190,24 +191,12 @@ function readSignedDraftAtKey(key: string | null): StoredSignedDraft | null {
     }
 }
 
-function readSignedDraft(token: string, session?: TokenSession): StoredSignedDraft | null {
-    return readSignedDraftAtKey(signedDraftKey(token, session));
-}
-
-function writeSignedDraft(key: string, value: StoredSignedDraft): boolean {
-    try {
-        window.sessionStorage.setItem(key, JSON.stringify(value));
-        return true;
-    } catch {
-        // The current wizard history can still retain the edit in memory.
-        return false;
-    }
-}
-
 // The unsuffixed key is the pre-insertion namespace, including legacy drafts.
 // Keep older namespaces in this tab, without ever overlaying them on renumbered rows.
 const draftStorageKey = (token: string, marker: InsertionMarker) =>
     marker === null ? `${DRAFT_STORAGE_PREFIX}:${token}` : `${DRAFT_STORAGE_PREFIX}:${token}:${marker}`;
+const isolatedDraftKey = (key: string, target: SessionTarget) =>
+    `${key}:review:${target.day}:${target.rowVersion ?? target.rowId ?? "legacy"}`;
 const readStoredFormState = (key: string): StoredFormState | null => {
     if (typeof window === "undefined") return null;
     try {
@@ -223,7 +212,7 @@ const readStoredFormState = (key: string): StoredFormState | null => {
         return null;
     }
 };
-const writeStoredFormState = (key: string, value: StoredFormState) => {
+const writeStoredFormState = (key: string, value: StoredFormState | StoredSignedDraft | SubmissionFence) => {
     if (typeof window === "undefined") return false;
     try {
         window.sessionStorage.setItem(key, JSON.stringify(value));
@@ -242,120 +231,30 @@ const clearStoredFormState = (key: string) => {
     }
 };
 
-function removeStoredSessionDraft(key: string, stored: StoredFormState, day: number): void {
-    const drafts = { ...stored.drafts };
-    delete drafts[day];
-    if (Object.keys(drafts).length === 0) clearStoredFormState(key);
-    else writeStoredFormState(key, { header: stored.header, drafts });
-}
-
-function completeStoredSessionDraft(key: string, write: SessionWrite, clearCoveredDraft: boolean): void {
-    const { day } = write.edit.form;
-    const stored = readStoredFormState(key);
-    const latest = stored?.drafts?.[day];
-    if (!latest) return;
-    const covered = write.storedDraft;
-    const isCovered = covered && covered.revision === latest.revision
-        && (latest.revision !== undefined || JSON.stringify(covered.draft) === JSON.stringify(latest.draft));
-    if (write.firstSubmission) {
-        // A successful first submit retires the slot copy, even if its response lacks an identity.
-        if (isCovered || (latest.revision !== undefined && latest.revision === write.firstSubmission.lateDraft?.revision)) {
-            removeStoredSessionDraft(key, stored, day);
-        }
-        return;
-    }
-    if (!isCovered) {
-        writeStoredFormState(key, {
-            header: stored.header, drafts: { ...stored.drafts, [day]: { ...latest, recoverable: true } },
-        });
-        return;
-    }
-    if (clearCoveredDraft) removeStoredSessionDraft(key, stored, day);
+function isCoveredDraft(latest: StoredSessionDraft, covered?: StoredSessionDraft): boolean {
+    return Boolean(covered && covered.revision === latest.revision
+        && (latest.revision !== undefined || sameValue(covered.draft, latest.draft)));
 }
 
 function isRecordFinalizedStatus(recordStatus?: string | null): boolean {
     return Boolean(recordStatus && FINALIZED_RECORD_STATUSES.has(recordStatus));
 }
 
-/**
- * The token context plus the client's service days. The backend adds `serviceDays` to the context
- * after this UI package's shared type was written; it is optional, so an older context is unchanged.
- */
-type TokenServiceRecordContext = Omit<ServiceRecordContext, "sessions"> & {
-    sessions: TokenSession[];
-    serviceDays?: ServiceDayPolicy;
-    insertionMarker?: InsertionMarker;
-};
-
-function markerOf(context: TokenServiceRecordContext): InsertionMarker {
-    return context.insertionMarker ?? null;
-}
-
-function changedDraftFields(draft: Record<string, unknown>, ...baselines: Record<string, unknown>[]) {
-    return Object.fromEntries(Object.entries(draft).filter(([key, value]) =>
-        baselines.every((baseline) => JSON.stringify(value) !== JSON.stringify(baseline[key])),
-    ));
-}
-
-function storeLateSubmissionDraft(token: string, write: SessionWrite, lateDraft: StoredSessionDraft) {
-    const submission = write.firstSubmission;
-    const identity = submission?.savedIdentity;
-    const revision = lateDraft.revision ?? 0;
-    if (!identity || revision <= write.edit.draftRevision) return;
-    const key = signedDraftStorageKey(token, identity);
-    const previous = readSignedDraftAtKey(key);
-    if (previous && previous.revision >= revision) return;
-    const draft = changedDraftFields(lateDraft.draft, write.edit.draft);
-    const marker = write.edit.form.marker;
-    if (Object.keys(draft).length === 0) {
-        if (previous && previous.revision === submission.savedDraftRevision && previous.marker === marker) {
-            clearStoredFormState(key);
-        }
-    } else if (writeSignedDraft(key, { marker, revision, draft })) {
-        submission.savedDraftRevision = revision;
-    }
-}
-
-function carryDraftAcrossSessionDelete(
-    token: string, write: SessionWrite, previous: TokenServiceRecordContext, context: TokenServiceRecordContext,
-    locked: ReadonlySet<number>,
-) {
-    const { form: { day, marker, session }, draftRevision, draft: sentDraft } = write.edit;
-    if (marker !== markerOf(previous) || marker !== markerOf(context)
-        || previous.babyId !== context.babyId || previous.client?.id !== context.client?.id) return;
-    // The link owns the case when no rows remain. Any returned case IDs must also match.
-    const caseId = session?.serviceRecordCaseId ?? previous.sessions.find((row) => row.serviceRecordCaseId)?.serviceRecordCaseId;
-    if (caseId && context.sessions.some((row) => row.serviceRecordCaseId && row.serviceRecordCaseId !== caseId)) return;
-
-    const slot = context.sessions.find((row) => row.sessionIndex === day);
-    const slotKey = draftStorageKey(token, marker);
-    const stored = readStoredFormState(slotKey);
-    const slotDraft = stored?.drafts?.[day];
-    const rowKey = signedDraftKey(token, session);
-    if (!rowKey || slot || context.sessions.some((row) => row.id === session?.id)
-        || !openSessionIndexes(locked, context.totalSessions).includes(day)) return;
-    const latest = readSignedDraft(token, session);
-    if (!latest || latest.marker !== marker
-        || latest.revision <= Math.max(draftRevision, write.signedDraft?.revision ?? 0)
-        || latest.revision <= (slotDraft?.revision ?? 0)) return;
-    const draft = changedDraftFields(latest.draft,
-        sentDraft, initializeDraft(day, previous), write.signedDraft?.draft ?? EMPTY_DRAFT,
-    );
-    if (Object.keys(draft).length > 0 && !writeStoredFormState(slotKey, {
-        ...stored, drafts: { ...stored?.drafts, [day]: { pageIdx: 0, revision: latest.revision, draft } },
-    })) return;
-    clearStoredFormState(rowKey);
-}
-
-function isInsertionConflict(status: number, body: unknown): boolean {
+function requestConflict(status: number, body: unknown, pointer: string): boolean {
     return status === 409 && !!body && typeof body === "object" && "code" in body
         && body.code === "REQUEST_CONFLICT" && "errors" in body && Array.isArray(body.errors)
         && body.errors.some((error: unknown) => !!error && typeof error === "object"
-            && "pointer" in error && error.pointer === "/insertionMarker");
+            && "pointer" in error && error.pointer === pointer);
 }
 
 type Screen = "loading" | "invalid" | "load-failed" | "phone" | "service" | "overview" | "day" | "done";
 type HistoryMode = "none" | "push" | "replace";
+
+function isTokenContext(data: unknown): data is TokenServiceRecordContext {
+    if (!data || typeof data !== "object") return false;
+    const { sessions, totalSessions } = data as Partial<TokenServiceRecordContext>;
+    return Array.isArray(sessions) && Number.isInteger(totalSessions);
+}
 
 type ReadRun = { isCurrent: () => boolean; wait: (ms: number) => Promise<void> };
 type ReadControl = { generation: number; cancelWait?: () => void };
@@ -432,23 +331,30 @@ async function readWithRetry<T>(
         const controller = new AbortController();
         // Older engines abort without exposing the reason on the signal.
         let timeoutReason: DOMException | undefined;
-        const timer = setTimeout(() => {
-            if (run.isCurrent()) {
-                timeoutReason = new DOMException("The operation timed out.", "TimeoutError");
-                controller.abort(timeoutReason);
-            }
-        }, READ_ATTEMPT_TIMEOUT_MS);
-        try {
-            const response = await request(path, { signal: controller.signal }, () => timeoutReason);
-            if (!run.isCurrent()) break;
-            if (!isTransientReadStatus(response.status)) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let definitiveLinkStatus: number | undefined;
+        const deadline = new Promise<ReadResult<T> | undefined>((resolve) => {
+            timer = setTimeout(() => {
+                if (run.isCurrent()) {
+                    timeoutReason = new DOMException("The operation timed out.", "TimeoutError");
+                    controller.abort(timeoutReason);
+                }
+                resolve(definitiveLinkStatus === undefined ? undefined
+                    : { kind: "definitive", status: definitiveLinkStatus, data: null });
+            }, READ_ATTEMPT_TIMEOUT_MS);
+        });
+        const attempt = async (): Promise<ReadResult<T> | undefined> => {
+            try {
+                const response = await request(path, { signal: controller.signal }, () => timeoutReason);
+                if (!run.isCurrent() || controller.signal.aborted || isTransientReadStatus(response.status)) return;
                 if (!response.ok) {
+                    if (path === "/link") definitiveLinkStatus = response.status;
                     const data: T | null = path === "/link" ? await response.json().catch(() => null) : null;
-                    return { kind: "definitive", status: response.status, data };
+                    return { kind: "definitive", status: response.status, data: controller.signal.aborted ? null : data };
                 }
                 try {
                     const data: T = await response.json();
-                    return run.isCurrent() ? { kind: "ok", data } : { kind: "stopped" };
+                    return run.isCurrent() && !controller.signal.aborted ? { kind: "ok", data } : undefined;
                 } catch {
                     if (run.isCurrent()) {
                         const requestContext = getServiceRecordRequestContext(path, "GET");
@@ -459,9 +365,13 @@ async function readWithRetry<T>(
                         }
                     }
                 }
+            } catch {
+                // The request wrapper already reports rejected fetches.
             }
-        } catch {
-            // The request wrapper already reports rejected fetches.
+        };
+        try {
+            const result = await Promise.race([attempt(), deadline]);
+            if (result) return result;
         } finally {
             clearTimeout(timer);
         }
@@ -572,6 +482,56 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const [ctx, setCtx] = useState<TokenServiceRecordContext | null>(null);
     const currentContext = useRef<TokenServiceRecordContext | null>(null);
     const signedHistoryEdits = useRef(new Map<number, SessionEdit>());
+    const slotDrafts = useRef(new Map<string, StoredFormState | null>());
+    const signedDrafts = useRef(new Map<string, StoredSignedDraft | null>());
+    const fences = useRef(new Map<string, SubmissionFence | null>());
+
+    const readSlotDrafts = useCallback((key: string) =>
+        slotDrafts.current.has(key) ? slotDrafts.current.get(key) ?? null : readStoredFormState(key), []);
+    const saveSlotDrafts = useCallback((key: string, value: StoredFormState | null) => {
+        slotDrafts.current.set(key, value);
+        if (value) writeStoredFormState(key, value);
+        else clearStoredFormState(key);
+    }, []);
+    const readSignedDraft = useCallback((session: TokenSession | undefined, target: SessionTarget) => {
+        const key = signedDraftKey(token, session);
+        if (!key) return null;
+        const saved = signedDrafts.current.has(key) ? signedDrafts.current.get(key) ?? null : readSignedDraftAtKey(key);
+        const original = saved?.target ?? saved?.review?.target;
+        return original && !sameSignedDraftRecord(original, target) ? null : saved;
+    }, [token]);
+    const saveSignedDraft = useCallback((key: string, value: StoredSignedDraft | null) => {
+        signedDrafts.current.set(key, value);
+        if (!value) {
+            clearStoredFormState(key);
+            return;
+        }
+        return writeStoredFormState(key, value);
+    }, []);
+    const fenceKey = useCallback((target: SessionTarget) =>
+        `${draftStorageKey(token, target.marker)}:submission:${target.day}`, [token]);
+    const readFence = useCallback((target: SessionTarget) => {
+        const key = fenceKey(target);
+        if (fences.current.has(key)) return fences.current.get(key) ?? null;
+        try {
+            const raw = window.sessionStorage.getItem(key);
+            const value: SubmissionFence | null = raw ? JSON.parse(raw) : null;
+            return value?.target && ["unknown", "committed", "conflict"].includes(value.state) ? value : null;
+        } catch {
+            return null;
+        }
+    }, [fenceKey]);
+    const saveFence = useCallback((target: SessionTarget, fence: SubmissionFence | null) => {
+        const key = fenceKey(target);
+        fences.current.set(key, fence);
+        if (!fence) {
+            clearStoredFormState(key);
+            return;
+        }
+        // The captured request (including the fresh signature) exists only in memory.
+        writeStoredFormState(key, { target: fence.target, state: fence.state });
+    }, [fenceKey]);
+
     const replaceContext = useCallback((context: TokenServiceRecordContext | null) => {
         if (!context) signedHistoryEdits.current.clear();
         currentContext.current = context;
@@ -591,15 +551,39 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const draft = edit?.draft ?? EMPTY_DRAFT;
     const nextRevision = useRef(0);
     const pendingSessionWrite = useRef<SessionWrite | null>(null);
+    const [sessionWrite, setSessionWrite] = useState<SessionWrite | null>(null);
     const reloadingSessionWrite = useRef<SessionWrite | undefined>(undefined);
     const editing = form?.editing ?? false;
     const [clientSignature, setMomSignature] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
-    const [submitConfirmation, setSubmitConfirmation] = useState<SessionForm | null>(null);
+    const [submitConfirmation, setSubmitConfirmation] = useState<SubmitIntent | null>(null);
+    const submitIntent = useRef<SubmitIntent | null>(null);
+    const [reviewForm, setReviewForm] = useState<SessionForm | null>(null);
     const [errorNotificationMessage, setErrorNotificationMessage] = useState<string | null>(null);
     const [dateSheetOpen, setDateSheetOpen] = useState(false);
-    const [deleteConfirmation, setDeleteConfirmation] = useState<SessionForm | null>(null);
-    const [recoveryForm, setRecoveryForm] = useState<SessionForm | null>(null);
+    const [deleteConfirmation, setDeleteConfirmation] = useState<SubmitIntent | null>(null);
+    const deleteIntent = useRef<SubmitIntent | null>(null);
+    const [recoveryPrompt, setRecoveryPrompt] = useState<RecoveryPrompt | null>(null);
+    const activeRecovery = useRef<RecoveryPrompt | null>(null);
+    const replaceRecoveryPrompt = useCallback((prompt: RecoveryPrompt | null) => {
+        activeRecovery.current = prompt;
+        setRecoveryPrompt(prompt);
+    }, []);
+    const openRecoveryPrompt = useCallback((
+        form: SessionForm, context: TokenServiceRecordContext, slotDraft?: StoredSessionDraft,
+    ) => {
+        if (!form.editing || isSessionLocked(form, pendingSessionWrite.current)) return;
+        const saved = readSignedDraft(form.session, form.target);
+        if (!saved && !canRecoverSlotDraft(slotDraft, form.target)) return;
+        const key = signedDraftKey(token, form.session);
+        if (key && saved && !saved.review && (!saved.baseline || !saved.target)) {
+            // A fresh row cannot supply the legacy draft's baseline after insertion or a target change.
+            const matchesSnapshot = saved.marker === form.marker && (!saved.target || sameVersion(saved.target, form.target));
+            const baseline = saved.baseline ?? (matchesSnapshot ? initializeDraft(form.day, context) : undefined);
+            if (baseline) saveSignedDraft(key, { ...saved, baseline, target: saved.target ?? form.target });
+        }
+        replaceRecoveryPrompt({ form });
+    }, [readSignedDraft, replaceRecoveryPrompt, saveSignedDraft, token]);
     const [serviceDateError, setServiceDateError] = useState<string | null>(null);
     const navigateTo = useCallback((
         nextScreen: Screen,
@@ -612,10 +596,13 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         }
         setLoadFailedAfterWrite(options.failedLoad?.afterWrite ?? false);
         // The submit dialog describes the day that was open when it was raised; any navigation retires it.
+        submitIntent.current = null;
+        deleteIntent.current = null;
         setSubmitConfirmation(null);
+        setReviewForm(null);
         setDateSheetOpen(false);
         setDeleteConfirmation(null);
-        setRecoveryForm(null);
+        replaceRecoveryPrompt(null);
         setServiceDateError(null);
         if (nextScreen !== "day" && !options.keepForm) replaceEdit(null);
         if (options.day !== undefined) setDay(options.day);
@@ -623,7 +610,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (options.mode && options.mode !== "none") {
             writeWizardHistory(nextScreen, options.mode, options.day, options.pageIdx, activeEdit.current?.form);
         }
-    }, [replaceEdit]);
+    }, [replaceEdit, replaceRecoveryPrompt]);
 
     function matchesContext(marker: InsertionMarker, generation = contextGeneration.current): boolean {
         return mounted.current && !closed.current && !contextIsStale.current
@@ -643,7 +630,12 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
 
     function canEditLocalForm(origin: SessionForm | null): origin is SessionForm {
         return origin !== null && origin === activeEdit.current?.form && ctx !== null
-            && canUseLocalContext(ctx) && origin.marker === markerOf(ctx);
+            && canUseLocalContext(ctx) && origin.marker === markerOf(ctx)
+            && !isSessionLocked(origin, pendingSessionWrite.current);
+    }
+
+    function canMutate(origin: SessionForm | null): origin is SessionForm {
+        return isCurrentForm(origin) && !pendingSessionWrite.current && !busy;
     }
 
     const activateForm = useCallback((
@@ -653,28 +645,41 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         storedDraft?: StoredSessionDraft,
         historyEdit?: SessionEdit,
     ) => {
-        const session = context.sessions.find((row) => row.sessionIndex === day);
-        const form = { day, marker: markerOf(context), editing, session };
-        const write = reloadingSessionWrite.current;
-        const submission = write?.firstSubmission;
-        // The slot copy was retired by POST. Only the pending reload can reopen its original form.
-        const pendingDraft = !editing && submission?.savedIdentity && write === pendingSessionWrite.current
-            && submission.context === context && context === currentContext.current
-            && write.edit.form.day === day && write.edit.form.marker === form.marker
-            ? submission.lateDraft ?? { draft: write.edit.draft, revision: write.edit.draftRevision }
-            : undefined;
-        const revision = historyEdit?.draftRevision ?? pendingDraft?.revision ?? storedDraft?.revision ?? 0;
-        nextRevision.current = Math.max(nextRevision.current, revision);
-        const signedChanges = historyEdit?.signedChanges;
-        const savedChanges = signedChanges ? { draft: signedChanges } : pendingDraft ?? storedDraft;
-        replaceEdit({
-            form, draftRevision: revision, signedChanges,
-            draft: historyEdit?.recovering ? historyEdit.draft : initializeDraft(day, context, savedChanges),
-            recovering: historyEdit?.recovering ?? Boolean(!editing && storedDraft?.recoverable),
-        });
+        const form = makeSessionForm(day, context, editing);
+        const pending = pendingSessionWrite.current;
+        if (pending && isSessionLocked(form, pending) && sameRow(pending.edit.form.target, form.target)) {
+            replaceEdit({ ...pending.edit, form });
+        } else if (historyEdit) {
+            replaceEdit(rebaseSessionEdit(historyEdit, form, context));
+        } else {
+            const baseline = initializeDraft(day, context);
+            const bound = storedDraft?.target;
+            const applicable = !bound || sameRow(bound, form.target);
+            const saved = applicable ? storedDraft : undefined;
+            const changes = saved?.baseline ? changedDraftFields(saved.draft, saved.baseline) : saved?.draft;
+            const fence = readFence(form.target);
+            const changedFence = fence && fence.target.versioned && sameRow(fence.target, form.target)
+                && !sameVersion(fence.target, form.target);
+            const needsReview = Boolean(changedFence || (bound && applicable && (
+                (bound.versioned && !form.target.versioned)
+                || (!bound.occupied && !sameVersion(bound, form.target))
+                || (changes && saved?.baseline && hasDraftConflict(changes, saved.baseline, baseline))
+            )));
+            const revision = saved?.revision ?? 0;
+            nextRevision.current = Math.max(nextRevision.current, revision);
+            const draft = initializeDraft(day, context, changes ? { draft: changes } : undefined);
+            replaceEdit({
+                form, draftRevision: revision, baseline, draft,
+                review: saved?.review ?? (needsReview ? {
+                    target: changedFence ? fence.target : bound ?? form.target,
+                    draft: saved?.draft ?? draft, baseline: saved?.baseline ?? baseline,
+                } : undefined),
+                recovering: Boolean(!editing && saved?.recoverable),
+            });
+        }
         setMomSignature(null);
         return form;
-    }, [replaceEdit]);
+    }, [readFence, replaceEdit]);
 
     const api = useCallback(
         async (
@@ -819,34 +824,31 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (!sessionWrite || !previous || markerOf(previous) !== markerOf(data) || finalized) {
             signedHistoryEdits.current.clear();
         }
-        if (sessionWrite?.deleting && previous && data.header && !finalized) {
-            carryDraftAcrossSessionDelete(token, sessionWrite, previous, data, locked);
-        }
-        if (sessionWrite && currentForm && currentForm.marker === markerOf(data)
-            && currentEdit !== sessionWrite.edit
-            && !(sessionWrite.firstSubmission && currentForm.day === sessionWrite.edit.form.day)
-            && data.header && !finalized
-            && (currentForm.editing
-                ? locked.has(currentForm.day) && sameSignedRecord(currentForm.session, data.sessions.find((row) => row.sessionIndex === currentForm.day))
-                : openSessionIndexes(locked, data.totalSessions).includes(currentForm.day))) {
-            const savedForm = sessionWrite.edit.form;
-            if (!sessionWrite.deleting && !currentEdit.recovering && currentForm.editing && savedForm.editing
-                && currentForm.day === savedForm.day && sameSignedRecord(currentForm.session, savedForm.session)) {
-                // The reopened form started from the old row. Carry only its edited fields onto the saved row.
-                const changes = currentEdit.signedChanges;
-                replaceEdit({
-                    ...currentEdit,
-                    draft: initializeDraft(currentForm.day, data, changes ? { draft: changes } : undefined),
-                });
+        if (sessionWrite && currentForm && !isSessionLocked(currentForm, sessionWrite) && data.header && !finalized) {
+            const fresh = makeSessionForm(currentForm.day, data, currentForm.editing);
+            const stillEnterable = currentForm.editing ? Boolean(fresh.session?.locked)
+                : openSessionIndexes(locked, data.totalSessions).includes(currentForm.day);
+            if (stillEnterable && sameRow(currentForm.target, fresh.target)) {
+                const next = rebaseSessionEdit(currentEdit, fresh, data);
+                if (currentForm.editing && signedHistoryEdits.current.has(currentForm.day)) {
+                    signedHistoryEdits.current.set(currentForm.day, next);
+                }
+                replaceContext(data);
+                replaceEdit(next);
+                const prompt = activeRecovery.current;
+                replaceRecoveryPrompt(prompt?.form === currentForm ? { form: fresh } : null);
+                if (!sameVersion(currentForm.target, fresh.target)) setMomSignature(null);
+                setSubmitConfirmation(null);
+                setDeleteConfirmation(null);
+                setDateSheetOpen(false);
+                if (next.review) setErrorNotificationMessage(ROW_REVIEW_NOTICE);
+                setScreen("day");
+                setLoadFailedAfterWrite(false);
+                return;
             }
-            // Reconcile the server copy without reinitializing another edit or its history entry.
-            replaceContext(data);
-            setScreen("day");
-            setLoadFailedAfterWrite(false);
-            return;
         }
         const key = draftStorageKey(token, markerOf(data));
-        const stored = readStoredFormState(key);
+        const stored = readSlotDrafts(key);
         const serverHeader = (data.header as Record<string, string>) ?? {};
         const nextHeader = data.header
             ? { deliveryType: "자연분만", ...serverHeader }
@@ -858,7 +860,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const allSubmitted = data.totalSessions > 0 && locked.size === data.totalSessions;
         const hasRecoverableDraft = allSubmitted && !finalized && (
             Object.values(stored?.drafts ?? {}).some((draft) => draft.recoverable)
-            || data.sessions.some((session) => readSignedDraft(token, session) !== null)
+            || data.sessions.some((session) => readSignedDraft(session, sessionTarget(data, session.sessionIndex)) !== null)
         );
         if (allSubmitted && !hasRecoverableDraft) {
             navigateTo("done", { mode });
@@ -867,8 +869,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         }
         if (previous && markerOf(previous) !== markerOf(data)) {
             setErrorNotificationMessage(INSERTION_REFRESH_NOTICE);
+        } else if (sessionWrite && currentForm && !isSessionLocked(currentForm, sessionWrite) && !finalized) {
+            setErrorNotificationMessage(ROW_REVIEW_NOTICE);
         }
-    }, [navigateTo, replaceContext, replaceEdit, token]);
+    }, [navigateTo, readSignedDraft, readSlotDrafts, replaceContext, replaceEdit, replaceRecoveryPrompt, token]);
 
     const isVerifiedScreen = screen === "service" || screen === "overview" || screen === "day" || screen === "done";
     const shouldRefreshContext = isVerifiedScreen && ctx !== null && !ctx.termination;
@@ -997,9 +1001,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (!readRun.isCurrent() || result.kind === "stopped") return null;
         reloadingSessionWrite.current = undefined;
         // A navigation during the reload owns the current history entry.
-        const sessionWriteFormIsCurrent = sessionWrite?.edit === activeEdit.current;
+        const sessionWriteFormIsCurrent = Boolean(sessionWrite && sessionWrite.edit === activeEdit.current);
         const settledHistoryMode = sessionWrite && !sessionWriteFormIsCurrent ? "replace" : historyMode;
-        if (result.kind === "exhausted") {
+        if (result.kind === "exhausted" || (result.kind === "ok" && !isTokenContext(result.data))) {
             navigateTo("load-failed", {
                 failedLoad: { historyMode: settledHistoryMode, afterWrite, sessionWrite },
                 keepForm: Boolean(sessionWrite),
@@ -1017,9 +1021,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             return null;
         }
         failedLoad.current = { historyMode: settledHistoryMode, afterWrite: false };
+        if (sessionWrite && !sessionWrite.deleting) {
+            const target = sessionWrite.edit.form.target;
+            const fence = readFence(target);
+            if (fence?.state === "committed" && sameRow(fence.target, target)) saveFence(target, null);
+        }
         applyLoadedContext(result.data, settledHistoryMode, sessionWrite);
         return { sessionWriteFormIsCurrent };
-    }, [api, applyLoadedContext, navigateTo, redirectAfterAuthLoss, replaceContext]);
+    }, [api, applyLoadedContext, navigateTo, readFence, redirectAfterAuthLoss, replaceContext, saveFence]);
 
     // Validate the public link first, then restore a previously verified browser session.
     useEffect(() => {
@@ -1108,33 +1117,32 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 }
             }
             const current = activeEdit.current;
-            let recovery: SessionForm | null = null;
-            if (current?.form.day === targetDay && current.form.marker === marker && current.form.editing === isLockedSession) {
+            const targetForm = makeSessionForm(targetDay, ctx, isLockedSession);
+            let recovery: { form: SessionForm; stored?: StoredSessionDraft } | undefined;
+            if (current && current.form.editing === isLockedSession && sameRow(current.form.target, targetForm.target)) {
                 replaceEdit({ ...current, form: { ...current.form } });
                 setMomSignature(null);
             } else {
-                const stored = readStoredFormState(draftStorageKey(token, marker))?.drafts?.[targetDay];
+                const stored = readSlotDrafts(draftStorageKey(token, marker))?.drafts?.[targetDay];
                 const cached = signedHistoryEdits.current.get(targetDay);
                 const historyEdit = isLockedSession && cached?.form.marker === marker
                     && sameSignedRecord(cached.form.session, session)
                     && (window.history.state?.serviceRecordSignedRow ?? null) === signedRecordIdentity(session)
                     ? cached : undefined;
                 const origin = activateForm(targetDay, ctx, isLockedSession, isLockedSession ? undefined : stored, historyEdit);
-                if (isLockedSession && !historyEdit && (stored?.recoverable || readSignedDraft(token, session))) {
-                    recovery = origin;
-                }
+                if (!historyEdit) recovery = { form: origin, stored };
             }
             navigateTo("day", {
                 mode: "none",
                 day: targetDay,
                 pageIdx: targetPageIdx,
             });
-            if (recovery) setRecoveryForm(recovery);
+            if (recovery) openRecoveryPrompt(recovery.form, ctx, recovery.stored);
         };
 
         window.addEventListener("popstate", handlePopState);
         return () => window.removeEventListener("popstate", handlePopState);
-    }, [activateForm, canUseLocalContext, ctx, navigateTo, replaceEdit, token]);
+    }, [activateForm, canUseLocalContext, ctx, navigateTo, openRecoveryPrompt, readSlotDrafts, replaceEdit, token]);
 
     const lockedDays = useMemo(() => new Set((ctx?.sessions ?? []).filter((s) => s.locked).map((s) => s.sessionIndex)), [ctx]);
     const openDays = useCallback(() => openSessionIndexes(lockedDays, ctx?.totalSessions ?? 0), [lockedDays, ctx?.totalSessions]);
@@ -1208,46 +1216,39 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         }
     }
     const persistSessionDraft = useCallback((edit: SessionEdit, pageIdx: number) => {
-        const { day, marker } = edit.form;
+        if (isSessionLocked(edit.form, pendingSessionWrite.current)) return;
+        const { day, marker, target } = edit.form;
         const key = draftStorageKey(token, marker);
-        const stored = readStoredFormState(key);
-        const sessionDraft = {
-            pageIdx, draft: edit.draft, revision: edit.draftRevision,
-            ...(edit.recovering || stored?.drafts?.[day]?.recoverable ? { recoverable: true } : {}),
-        };
-        const write = pendingSessionWrite.current;
-        const submission = write?.firstSubmission;
-        if (submission && submission.context === currentContext.current
-            && write.edit.form.day === day && write.edit.form.marker === marker) {
-            if (edit.draftRevision > write.edit.draftRevision && edit.draftRevision >= (submission.lateDraft?.revision ?? 0)) {
-                submission.lateDraft = sessionDraft;
-            }
-            if (submission.savedIdentity !== undefined) {
-                storeLateSubmissionDraft(token, write, sessionDraft);
-                return;
-            }
+        const stored = readSlotDrafts(key);
+        const previous = stored?.drafts?.[day];
+        if (previous?.target && !sameRow(previous.target, target)) {
+            saveSlotDrafts(isolatedDraftKey(key, previous.target), { drafts: { [day]: previous } });
         }
-        writeStoredFormState(key, { header, drafts: { ...stored?.drafts, [day]: sessionDraft } });
-    }, [header, token]);
+        const sessionDraft = {
+            pageIdx, draft: edit.draft, revision: edit.draftRevision, baseline: edit.baseline, target,
+            review: edit.review,
+            ...(edit.recovering || canRecoverSlotDraft(stored?.drafts?.[day], target) ? { recoverable: true } : {}),
+        };
+        saveSlotDrafts(key, { header, drafts: { ...stored?.drafts, [day]: sessionDraft } });
+    }, [header, readSlotDrafts, saveSlotDrafts, token]);
 
     useLayoutEffect(() => {
         if (screen === "service" && ctx && !contextIsStale.current && ctx === currentContext.current) {
             const key = draftStorageKey(token, markerOf(ctx));
-            writeStoredFormState(key, { ...(readStoredFormState(key) ?? {}), header });
+            saveSlotDrafts(key, { ...readSlotDrafts(key), header });
             return;
         }
         const current = activeEdit.current;
         if (screen === "day" && current && current.form === form && (!editing || current.recovering)) {
-            const written = reloadingSessionWrite.current?.edit;
-            // Moving between steps can persist the page index. The covered revision was already saved.
-            if (written && written.form.day === form.day && written.form.marker === form.marker
-                && written.draftRevision === current.draftRevision) return;
+            // Do not replace an isolated draft just by opening its replacement.
+            const stored = readSlotDrafts(draftStorageKey(token, form.marker))?.drafts?.[form.day];
+            if (stored?.target && !sameRow(stored.target, form.target) && current.draftRevision === 0) return;
             persistSessionDraft(current, pageIdx);
         }
-    }, [ctx, editing, form, header, pageIdx, persistSessionDraft, screen, token]);
+    }, [ctx, editing, form, header, pageIdx, persistSessionDraft, readSlotDrafts, saveSlotDrafts, screen, token]);
 
     async function saveHeader() {
-        if (!ctx || !matchesContext(markerOf(ctx))) return;
+        if (!ctx || pendingSessionWrite.current || !matchesContext(markerOf(ctx))) return;
         const key = draftStorageKey(token, markerOf(ctx));
         setBusy(true);
         try {
@@ -1267,7 +1268,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 setErrorNotificationMessage(problemMessage(response.status, body, "기본정보 저장에 실패했어요."));
                 return;
             }
-            clearStoredFormState(key);
+            saveSlotDrafts(key, null);
             await loadContext("replace", { afterWrite: true });
         } finally { setBusy(false); }
     }
@@ -1280,248 +1281,373 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const shouldEdit = editExisting || Boolean(session?.locked);
         if (shouldEdit && !session?.locked) return;
         if (!shouldEdit && !openDays().includes(d)) return;
-        setServiceDateError(null);
 
-        const stored = readStoredFormState(draftStorageKey(token, marker))?.drafts?.[d];
-        const storedDraft = shouldEdit ? undefined : stored;
+        const stored = readSlotDrafts(draftStorageKey(token, marker))?.drafts?.[d];
+        const target = sessionTarget(ctx, d);
+        const storedDraft = !shouldEdit && (!stored?.target || sameRow(stored.target, target)) ? stored : undefined;
         const initialPageIdx = shouldEdit ? DAY_PAGES.length - 1
             : Math.min(Math.max(storedDraft?.pageIdx ?? 0, 0), DAY_PAGES.length - 1);
         signedHistoryEdits.current.delete(d);
         const origin = activateForm(d, ctx, shouldEdit, storedDraft);
         navigateTo("day", { mode: "push", day: d, pageIdx: initialPageIdx });
-        if (shouldEdit && (stored?.recoverable || readSignedDraft(token, session))) setRecoveryForm(origin);
+        openRecoveryPrompt(origin, ctx, stored);
+        if (activeEdit.current?.review) setErrorNotificationMessage(ROW_REVIEW_NOTICE);
     }
 
-    function persistSignedEdit(edit: SessionEdit) {
-        signedHistoryEdits.current.set(edit.form.day, edit);
-        const key = signedDraftKey(token, edit.form.session);
-        return Boolean(key && edit.signedChanges
-            && writeSignedDraft(key, { marker: edit.form.marker, revision: edit.draftRevision, draft: edit.signedChanges }));
+    function persistSignedEdit(edit: SessionEdit, recovered?: StoredSignedDraft) {
+        const { form, review, signedChanges } = edit;
+        signedHistoryEdits.current.set(form.day, edit);
+        const key = signedDraftKey(token, form.session);
+        if (!key || !signedChanges) return false;
+        return Boolean(saveSignedDraft(key, {
+            marker: form.marker, revision: edit.draftRevision, draft: signedChanges, review,
+            baseline: review ? review.baseline : recovered?.baseline ?? edit.baseline,
+            target: review?.target ?? recovered?.target ?? form.target,
+        }));
     }
 
-    function restoreDraft(origin: SessionForm | null) {
+    function eraseSlotDraft(key: string, day: number) {
+        const stored = readSlotDrafts(key);
+        const drafts = { ...stored?.drafts };
+        delete drafts[day];
+        saveSlotDrafts(key, Object.keys(drafts).length ? { header: stored?.header, drafts } : null);
+    }
+
+    function restoreDraft(prompt: RecoveryPrompt) {
+        if (activeRecovery.current !== prompt) return;
+        const { form: origin } = prompt;
         const current = activeEdit.current;
         if (!current || !canEditLocalForm(origin) || !ctx || isRecordFinalizedStatus(ctx.recordStatus)) return;
         const slotKey = draftStorageKey(token, origin.marker);
-        const stored = readStoredFormState(slotKey);
-        const slotDraft = stored?.drafts?.[origin.day];
-        const signedDraft = readSignedDraft(token, origin.session);
-        setRecoveryForm(null);
-        if (signedDraft) {
-            const restored = {
-                ...current,
-                signedChanges: signedDraft.draft,
-                draftRevision: Math.max(nextRevision.current, signedDraft.revision) + 1,
-                draft: initializeDraft(origin.day, ctx, signedDraft),
-            };
-            nextRevision.current = restored.draftRevision;
-            persistSignedEdit(restored);
-            replaceEdit(restored);
-            return;
-        }
-        if (!stored || !slotDraft?.recoverable) return;
+        const slotDraft = readSlotDrafts(slotKey)?.drafts?.[origin.day];
+        const signedDraft = readSignedDraft(origin.session, origin.target);
+        replaceRecoveryPrompt(null);
+        const saved = signedDraft ?? (canRecoverSlotDraft(slotDraft, origin.target) ? slotDraft : undefined);
+        if (!saved) return;
+        const changes = signedDraft ? saved.draft : changedDraftFields(
+            initializeDraft(origin.day, ctx, saved), current.baseline,
+        );
+        const baseline = saved.baseline;
+        const needsReview = baseline ? hasDraftConflict(changes, baseline, current.baseline) : Boolean(signedDraft);
+        const review = saved.review ?? (needsReview ? {
+            target: saved.target ?? origin.target, baseline, draft: { ...baseline, ...changes },
+        } : undefined);
+        nextRevision.current = Math.max(nextRevision.current, saved.revision ?? 0) + 1;
+        const signed = Boolean(signedDraftKey(token, origin.session));
         const restored: SessionEdit = {
-            ...current,
-            recovering: true,
-            draftRevision: Math.max(nextRevision.current, slotDraft.revision ?? 0) + 1,
-            draft: initializeDraft(origin.day, ctx, slotDraft),
+            ...current, draftRevision: nextRevision.current,
+            review,
+            recovering: !signed, signedChanges: signed ? changes : undefined,
+            draft: initializeDraft(origin.day, ctx, { draft: changes }),
         };
-        nextRevision.current = restored.draftRevision;
-        if (signedRecordIdentity(origin.session)) {
-            // Older slot drafts can still be recovered once, then follow the signed row.
-            const signedEdit = { ...restored, recovering: false, signedChanges: changedDraftFields(restored.draft, current.draft) };
-            if (persistSignedEdit(signedEdit)) {
-                removeStoredSessionDraft(slotKey, stored, origin.day);
-                replaceEdit(signedEdit);
-                return;
-            }
+        if (signed) {
+            const persisted = persistSignedEdit(restored, signedDraft ?? undefined);
+            if (!signedDraft && persisted) eraseSlotDraft(slotKey, origin.day);
+        } else {
+            persistSessionDraft(restored, pageIdx);
+            signedHistoryEdits.current.set(origin.day, restored);
         }
-        persistSessionDraft(restored, pageIdx);
-        if (origin.editing) signedHistoryEdits.current.set(origin.day, restored);
         replaceEdit(restored);
+        if (review) setErrorNotificationMessage(ROW_REVIEW_NOTICE);
     }
 
     function beginSessionWrite(edit: SessionEdit, deleting = false): SessionWrite {
-        const { day, marker } = edit.form;
-        const storedDraft = readStoredFormState(draftStorageKey(token, marker))?.drafts?.[day];
-        const signedDraft = readSignedDraft(token, edit.form.session);
-        nextRevision.current = Math.max(nextRevision.current, storedDraft?.revision ?? 0, signedDraft?.revision ?? 0);
-        const context = currentContext.current;
+        const { day, marker, target } = edit.form;
+        const storedDraft = readSlotDrafts(draftStorageKey(token, marker))?.drafts?.[day];
+        const signedDraft = readSignedDraft(edit.form.session, target);
         const write: SessionWrite = { edit, deleting, storedDraft, signedDraft };
-        if (!deleting && !edit.form.editing && context) write.firstSubmission = { context };
         pendingSessionWrite.current = write;
+        // Also guard stale field and confirmation callbacks before React renders the disabled controls.
+        setSessionWrite(write);
+        setDateSheetOpen(false);
         return write;
     }
 
-    function isWriteFormCurrent(write: SessionWrite): boolean {
-        return write.edit === activeEdit.current && matchesContext(write.edit.form.marker);
+    function endSessionWrite(write: SessionWrite) {
+        if (pendingSessionWrite.current !== write) return;
+        pendingSessionWrite.current = null;
+        if (!mounted.current) return;
+        const current = activeEdit.current;
+        if (!contextIsStale.current && current && isSessionLocked(current.form, write)) {
+            replaceEdit({ ...current, form: { ...current.form } });
+        }
+        setSessionWrite(null);
+        setSubmitConfirmation(null);
+        setDeleteConfirmation(null);
     }
 
-    function reconcileSessionWrite(write: SessionWrite, clearCoveredDraft: boolean) {
-        const formIsCurrent = isWriteFormCurrent(write);
+    function isWriteFormCurrent(write: SessionWrite): boolean {
+        const origin = activeEdit.current?.form;
+        return Boolean(origin && isSessionLocked(origin, write) && sameSlot(origin.target, write.edit.form.target)
+            && matchesContext(origin.marker));
+    }
+
+    function retireSubmittedDraft(write: SessionWrite) {
         const { form: origin, signedChanges, draftRevision } = write.edit;
-        if (!write.firstSubmission) {
-            completeStoredSessionDraft(draftStorageKey(token, origin.marker), write, clearCoveredDraft);
+        const slotKey = draftStorageKey(token, origin.marker);
+        const latestSlot = readSlotDrafts(slotKey)?.drafts?.[origin.day];
+        if ((!origin.editing || write.edit.recovering || write.deleting)
+            && latestSlot && isCoveredDraft(latestSlot, write.storedDraft)
+            && (!latestSlot.target || sameRow(latestSlot.target, origin.target))) {
+            eraseSlotDraft(slotKey, origin.day);
         }
         const signedKey = signedDraftKey(token, origin.session);
-        const latest = readSignedDraft(token, origin.session);
+        const latest = readSignedDraft(origin.session, origin.target);
         const covered = write.signedDraft;
         if (signedKey && latest && covered && latest.revision === covered.revision && latest.marker === covered.marker
             && (write.deleting || (signedChanges && latest.revision === draftRevision && latest.marker === origin.marker))) {
-            clearStoredFormState(signedKey);
+            saveSignedDraft(signedKey, null);
         }
         const cached = signedHistoryEdits.current.get(origin.day);
-        if (cached && cached.form.marker === origin.marker && cached.draftRevision === draftRevision
-            && sameSignedRecord(cached.form.session, origin.session)) {
-            signedHistoryEdits.current.delete(origin.day);
-        }
-        if (formIsCurrent) {
-            setSubmitConfirmation(null);
-            setDeleteConfirmation(null);
-        }
-        return {
-            reload: loadContext(formIsCurrent ? "push" : "replace", { afterWrite: true, sessionWrite: write }),
-            generation: contextGeneration.current,
-        };
+        if (cached && sameRow(cached.form.target, origin.target)) signedHistoryEdits.current.delete(origin.day);
     }
 
-    async function submitDay(origin: SessionForm | null) {
-        const current = activeEdit.current;
-        if (!current || !isCurrentForm(origin) || origin !== form || busy || pendingSessionWrite.current) return;
-        const { day: submittedDay, marker } = origin;
-        const generation = contextGeneration.current;
-        const wasEditing = editing;
-        const { draft } = current;
-        const write = beginSessionWrite(current);
-        const clearCoveredDraft = !wasEditing || current.recovering;
-        const serviceDate = (draft["_date"] as string) ?? defaultDate(submittedDay);
-        setBusy(true);
+    function notifyWriteFailure(write: SessionWrite, message: string) {
+        if (isWriteFormCurrent(write)) setErrorNotificationMessage(message);
+    }
+
+    async function refreshCommittedWrite(
+        write: SessionWrite, generation: number, keepDraft = false, reconciled?: TokenServiceRecordContext,
+    ) {
+        const { day, marker, editing: wasEditing } = write.edit.form;
+        if (!mounted.current || closed.current) return;
+        if (!keepDraft) retireSubmittedDraft(write);
+        if (!matchesContext(marker, generation)) return;
+        const formIsCurrent = activeEdit.current === write.edit;
+        setSubmitConfirmation(null);
+        setDeleteConfirmation(null);
+        const mode = formIsCurrent ? "push" : "replace";
+        if (reconciled) {
+            contextGeneration.current += 1;
+            saveFence(write.edit.form.target, null);
+            applyLoadedContext(reconciled, mode, write);
+        } else {
+            const result = await loadContext(mode, { afterWrite: true, sessionWrite: write });
+            if (!result?.sessionWriteFormIsCurrent) return;
+        }
+        if (!formIsCurrent || !matchesContext(marker)) return;
+        if (write.deleting) {
+            toast({ variant: "success", title: `${day}회차 기록을 삭제했어요` });
+        } else if (wasEditing) {
+            const refreshedGeneration = contextGeneration.current;
+            toast({
+                variant: "success",
+                title: `${day}회차 수정이 저장됐어요`,
+                action: (
+                    <ToastAction onClick={() => {
+                        if (!activeEdit.current && matchesContext(marker, refreshedGeneration)) openDayRef.current(day, true);
+                    }}>
+                        기록 보기
+                    </ToastAction>
+                ),
+            });
+        }
+    }
+
+    async function readBeforeRetry() {
+        return requestWithDeadline(READ_ATTEMPT_TIMEOUT_MS, async (signal, timeoutReason) => {
+            const res = await api("/context", { signal }, true, timeoutReason);
+            if (signal.aborted || !res.ok) return { res, data: null };
+            const data: unknown = await res.json();
+            return { res, data: isTokenContext(data) ? data : null };
+        });
+    }
+
+    async function requestSessionWrite(path: string, request: RequestInit) {
+        let response: Response | undefined;
         try {
-            const currentSession = ctx?.sessions.find((session) => session.sessionIndex === submittedDay);
-            const body = {
-                serviceDate,
-                answers: Object.fromEntries(Object.entries(draft).filter(([k]) => !k.startsWith("_"))),
-                etcService: (draft["etcService"] as string) ?? undefined,
-                notes: (draft["notes"] as string) ?? undefined,
-                paymentConfirmed: Boolean(draft["paymentConfirmed"]),
-                momApproval: MOM_APPROVAL_APPROVED,
-                ...(!currentSession?.clientSignature && clientSignature ? { clientSignature } : {}),
-            };
-            const request = { method: "POST", headers: sessionInsertionHeaders(marker), body: JSON.stringify(body) };
-            let res: Response;
-            try {
-                res = await api(`/sessions/${submittedDay}/submit`, request);
-            } catch {
-                if (isWriteFormCurrent(write)) setErrorNotificationMessage("제출됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 제출해 주세요.");
-                return;
-            }
-            if (!res.ok) {
-                if (!isWriteFormCurrent(write)) return;
-                if (handleAuthLost(res)) return;
-                const e: unknown = await res.json().catch(() => ({}));
-                if (!isWriteFormCurrent(write)) return;
-                if (isInsertionConflict(res.status, e)) {
-                    await refreshAfterInsertionConflict();
+            return await requestWithDeadline(WRITE_DEADLINE_MS, async (signal, timeoutReason) => {
+                const res = await api(path, { ...request, signal }, true, timeoutReason);
+                if (signal.aborted) return null;
+                response = res;
+                // The status establishes a commit. A missing or stalled success body cannot make it retryable.
+                if (res.ok || res.status >= 500 || res.status === 408 || res.status === 401 || res.status === 403) {
+                    void res.body?.cancel().catch(() => {});
+                    return { res, body: null };
+                }
+                const body: unknown = await res.json().catch(() => null);
+                return { res, body };
+            });
+        } catch {
+            // Known rejection statuses still send no writes when the problem body stalls.
+            return response ? { res: response, body: null } : null;
+        }
+    }
+
+    async function submitDay(intent: SubmitIntent | null) {
+        const current = activeEdit.current;
+        const origin = intent?.form ?? null;
+        if (!current || !intent || submitIntent.current !== intent || !canMutate(origin) || current.review) return;
+        submitIntent.current = null;
+        const { day: submittedDay, marker, target } = origin;
+        const generation = contextGeneration.current;
+        const storedFence = readFence(target);
+        const previous = storedFence && sameRow(storedFence.target, target) ? storedFence : null;
+        const requestTarget = previous?.target ?? target;
+        const headers = writeHeaders(requestTarget);
+        if (!headers || previous?.state === "conflict") {
+            setSubmitConfirmation(null);
+            setErrorNotificationMessage(ROW_RELOAD_NOTICE);
+            return;
+        }
+        const { draft } = current;
+        const body: SubmissionBody = {
+            serviceDate: (draft["_date"] as string) || defaultDate(submittedDay),
+            answers: Object.fromEntries(Object.entries(draft).filter(([key]) => !key.startsWith("_"))),
+            etcService: (draft["etcService"] as string) ?? undefined,
+            notes: (draft["notes"] as string) ?? undefined,
+            paymentConfirmed: Boolean(draft["paymentConfirmed"]),
+            momApproval: MOM_APPROVAL_APPROVED,
+            ...(!origin.session?.clientSignature && clientSignature ? { clientSignature } : {}),
+        };
+        const request = { method: "POST", headers, body: JSON.stringify(body) };
+        const captured: SubmissionBody = JSON.parse(request.body);
+        const write = beginSessionWrite(current);
+        try {
+            if (previous) {
+                const check = await readBeforeRetry().catch(() => null);
+                if (!matchesContext(marker, generation) || (check && handleAuthLost(check.res))) return;
+                const fresh = check?.data;
+                if (!fresh) {
+                    notifyWriteFailure(write, previous.state === "committed" ? ROW_REVIEW_NOTICE : RESPONSE_UNKNOWN_NOTICE);
                     return;
                 }
-                const normalized = normalizeApiError(
-                    { response: { status: res.status, data: e } },
-                    { locale: "ko-KR", operation: "mutation" },
-                );
-                if (problemCode(normalized, e) === "CLIENT_SIGNATURE_REQUIRED") {
-                    setErrorNotificationMessage("산모 서명이 필요합니다.");
-                } else if (
-                    res.status === 400 && problemCode(normalized, e) === "VALIDATION_FAILED"
-                    && e && typeof e === "object" && "errors" in e && Array.isArray(e.errors)
-                    && e.errors.some((error: unknown) => error && typeof error === "object"
-                        && "pointer" in error && error.pointer === "/serviceDate")
-                ) {
-                    if (!editing) navigateTo("day", { mode: "replace", day: submittedDay, pageIdx: 0 });
-                    setServiceDateError(serviceDateErrorMessage("serviceDateReason" in e ? e.serviceDateReason : undefined));
-                    setSubmitConfirmation(null);
-                } else if (problemCode(normalized, e) === "REQUEST_CONFLICT") {
-                    setErrorNotificationMessage("이미 처리되었거나 수정할 수 없는 상태예요.");
-                } else {
-                    setErrorNotificationMessage(normalized.verified ? normalized.message : "제출에 실패했어요.");
+                const row = fresh.sessions.find((entry) => entry.sessionIndex === submittedDay);
+                const saved = previous.bodies?.find((attempt) =>
+                    matchesSavedSubmission(requestTarget, row, fresh, attempt, origin.session));
+                if (saved) {
+                    saveFence(requestTarget, { target: requestTarget, state: "committed" });
+                    const laterChanges = changedDraftFields(
+                        { ...captured.answers, _date: captured.serviceDate },
+                        { ...saved.answers, _date: saved.serviceDate },
+                    );
+                    const recoveryKey = Object.keys(laterChanges).length > 0 ? signedDraftKey(token, row) : null;
+                    if (recoveryKey) {
+                        retireSubmittedDraft(write);
+                        saveSignedDraft(recoveryKey, {
+                            marker, revision: current.draftRevision, draft: laterChanges,
+                            baseline: initializeDraft(submittedDay, fresh), target: sessionTarget(fresh, submittedDay),
+                        });
+                    }
+                    const notify = recoveryKey !== null && isWriteFormCurrent(write);
+                    await refreshCommittedWrite(write, generation, recoveryKey !== null, fresh);
+                    if (notify && matchesContext(marker)) {
+                        setErrorNotificationMessage("앞선 제출이 저장됐어요. 이후 입력한 내용은 이 탭에 남아 있어요. 저장된 기록을 확인해 주세요.");
+                    }
+                    return;
                 }
+                if (previous.state === "committed") {
+                    // A confirmed response followed by an authoritative read completes even a signed no-op.
+                    await refreshCommittedWrite(write, generation, true, fresh);
+                    return;
+                }
+                if (!sameVersion(requestTarget, sessionTarget(fresh, submittedDay))) {
+                    saveFence(requestTarget, { target: requestTarget, state: "conflict" });
+                    if (isWriteFormCurrent(write)) {
+                        const latest = makeSessionForm(submittedDay, fresh, origin.editing);
+                        if (sameRow(requestTarget, latest.target) && Boolean(latest.session?.locked) === origin.editing) {
+                            replaceContext(fresh);
+                            replaceEdit({
+                                ...current, form: latest,
+                                review: { target: requestTarget, baseline: current.baseline, draft: current.draft },
+                            });
+                            setMomSignature(null);
+                        }
+                        setErrorNotificationMessage(markerOf(fresh) === marker ? ROW_REVIEW_NOTICE : INSERTION_REFRESH_NOTICE);
+                    }
+                    return;
+                }
+                if (!requestTarget.versioned) {
+                    notifyWriteFailure(write, LEGACY_RETRY_NOTICE);
+                    return;
+                }
+            }
+            const unknown: SubmissionFence = {
+                target: requestTarget, state: "unknown", bodies: [...(previous?.bodies ?? []), captured],
+            };
+            saveFence(requestTarget, unknown);
+            const result = await requestSessionWrite(`/sessions/${submittedDay}/submit`, request);
+            if (!mounted.current || closed.current) return;
+            if (!result || result.res.status >= 500 || result.res.status === 408) {
+                notifyWriteFailure(write, RESPONSE_UNKNOWN_NOTICE);
                 return;
             }
-            const submission = write.firstSubmission;
-            if (submission) {
-                const savedRow: unknown = await res.json().catch(() => null);
-                if (!mounted.current || closed.current) return;
-                const identity = recordIdentity(savedRow);
-                const originalIdentity = recordIdentity(origin.session);
-                const originalCase = submission.context.sessions.find((row) => row.serviceRecordCaseId)?.serviceRecordCaseId;
-                const matchesSlot = savedRow && typeof savedRow === "object" && "sessionIndex" in savedRow
-                    && savedRow.sessionIndex === submittedDay && "serviceRecordCaseId" in savedRow
-                    && (!originalCase || originalCase === savedRow.serviceRecordCaseId);
-                // Keep late edits under the saved row's key while any context reload is pending.
-                submission.savedIdentity = matchesSlot && (!originalIdentity || originalIdentity === identity) ? identity : null;
-                if (submission.lateDraft) storeLateSubmissionDraft(token, write, submission.lateDraft);
-                completeStoredSessionDraft(draftStorageKey(token, marker), write, clearCoveredDraft);
+            const { res, body: error } = result;
+            if (res.ok) {
+                saveFence(requestTarget, { target: requestTarget, state: "committed" });
+                await refreshCommittedWrite(write, generation);
+                return;
             }
-            // Back can retire the form while the write is still committing.
-            if (!matchesContext(marker, generation)) return;
-            const result = reconcileSessionWrite(write, clearCoveredDraft);
-            if ((await result.reload)?.sessionWriteFormIsCurrent && wasEditing && matchesContext(marker, result.generation)) {
-                toast({
-                    variant: "success",
-                    title: `${submittedDay}회차 수정이 저장됐어요`,
-                    action: (
-                        <ToastAction onClick={() => {
-                            if (!activeEdit.current && matchesContext(marker, result.generation)) {
-                                openDayRef.current(submittedDay, true);
-                            }
-                        }}>
-                            기록 보기
-                        </ToastAction>
-                    ),
-                });
+            const rowConflict = requestConflict(res.status, error, "/rowVersion");
+            const insertionConflict = requestConflict(res.status, error, "/insertionMarker");
+            saveFence(requestTarget, rowConflict || insertionConflict ? { target: requestTarget, state: "conflict" } : previous);
+            if (insertionConflict && matchesContext(marker, generation)) {
+                await refreshAfterInsertionConflict();
+                return;
+            }
+            if (!isWriteFormCurrent(write) || handleAuthLost(res)) return;
+            const normalized = normalizeApiError(
+                { response: { status: res.status, data: error } }, { locale: "ko-KR", operation: "mutation" },
+            );
+            const code = problemCode(normalized, error);
+            if (rowConflict) {
+                setErrorNotificationMessage(ROW_RELOAD_NOTICE);
+            } else if (code === "CLIENT_SIGNATURE_REQUIRED") {
+                setErrorNotificationMessage("산모 서명이 필요합니다.");
+            } else if (
+                res.status === 400 && code === "VALIDATION_FAILED"
+                && error && typeof error === "object" && "errors" in error && Array.isArray(error.errors)
+                && error.errors.some((item: unknown) => item && typeof item === "object"
+                    && "pointer" in item && item.pointer === "/serviceDate")
+            ) {
+                if (!origin.editing) navigateTo("day", { mode: "replace", day: submittedDay, pageIdx: 0 });
+                setServiceDateError(serviceDateErrorMessage("serviceDateReason" in error ? error.serviceDateReason : undefined));
+            } else if (code === "REQUEST_CONFLICT") {
+                setErrorNotificationMessage("이미 처리되었거나 수정할 수 없는 상태예요.");
+            } else {
+                setErrorNotificationMessage(normalized.verified ? normalized.message : "제출에 실패했어요.");
             }
         } finally {
-            pendingSessionWrite.current = null;
-            setBusy(false);
+            endSessionWrite(write);
         }
     }
 
-    async function deleteSession(origin: SessionForm | null) {
+    async function deleteSession(intent: SubmitIntent | null) {
         const current = activeEdit.current;
-        if (!current || !isCurrentForm(origin) || origin !== form) return;
-        const { day: deletedDay, marker } = origin;
-        if (busy || pendingSessionWrite.current || !ctx?.sessions.some((row) => row.sessionIndex === deletedDay)) return;
+        const origin = intent?.form ?? null;
+        if (!current || !intent || deleteIntent.current !== intent || !canMutate(origin) || !origin.session) return;
+        deleteIntent.current = null;
+        const { day: deletedDay, target } = origin;
+        const fence = readFence(target);
+        const headers = writeHeaders(target);
+        if (!headers || current.review || (fence && sameRow(fence.target, target))) {
+            setDeleteConfirmation(null);
+            setErrorNotificationMessage(ROW_REVIEW_NOTICE);
+            return;
+        }
         const generation = contextGeneration.current;
         const write = beginSessionWrite(current, true);
-        setBusy(true);
         try {
-            let res: Response;
-            try {
-                res = await api(`/sessions/${deletedDay}`, { method: "DELETE", headers: sessionInsertionHeaders(marker) });
-            } catch {
-                if (isWriteFormCurrent(write)) setErrorNotificationMessage("삭제됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.");
+            const result = await requestSessionWrite(`/sessions/${deletedDay}`, { method: "DELETE", headers });
+            if (!result) {
+                notifyWriteFailure(write, "삭제됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.");
                 return;
             }
+            const { res, body } = result;
             if (!res.ok) {
                 if (!isWriteFormCurrent(write) || handleAuthLost(res)) return;
-                const body: unknown = await res.json().catch(() => ({}));
-                if (!isWriteFormCurrent(write)) return;
-                if (isInsertionConflict(res.status, body)) {
+                if (requestConflict(res.status, body, "/insertionMarker")) {
                     await refreshAfterInsertionConflict();
-                    return;
+                } else if (requestConflict(res.status, body, "/rowVersion")) {
+                    setErrorNotificationMessage(ROW_REVIEW_NOTICE);
+                } else {
+                    setErrorNotificationMessage(problemMessage(res.status, body, "기록을 삭제하지 못했어요."));
                 }
-                setErrorNotificationMessage(problemMessage(res.status, body, "기록을 삭제하지 못했어요."));
                 return;
             }
-            if (!matchesContext(marker, generation)) return;
-            const result = reconcileSessionWrite(write, true);
-            if ((await result.reload)?.sessionWriteFormIsCurrent && matchesContext(marker, result.generation)) {
-                toast({ variant: "success", title: `${deletedDay}회차 기록을 삭제했어요` });
-            }
-        } catch {
-            if (isWriteFormCurrent(write)) setErrorNotificationMessage("기록을 삭제하지 못했어요.");
+            await refreshCommittedWrite(write, generation);
         } finally {
-            pendingSessionWrite.current = null;
-            setBusy(false);
+            endSessionWrite(write);
         }
     }
 
@@ -1540,17 +1666,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (!current || !canEditLocalForm(form)) return;
         const value = change(current.draft[key]);
         if (Object.is(current.draft[key], value)) return;
-        const write = pendingSessionWrite.current;
-        const writing = write?.edit.form;
         const next = {
             ...current,
             draft: { ...current.draft, [key]: value },
             draftRevision: ++nextRevision.current,
-            recovering: current.recovering || (!write?.firstSubmission && !signedRecordIdentity(form.session)
-                && writing?.day === form.day && writing.marker === form.marker),
+            review: current.review ? { ...current.review, draft: { ...current.review.draft, [key]: value } } : undefined,
         };
         if (form.editing) {
-            next.signedChanges = { ...current.signedChanges, [key]: value };
+            next.signedChanges = changedDraftFields(next.draft, current.baseline);
             persistSignedEdit(next);
         }
         if (!form.editing || next.recovering) persistSessionDraft(next, pageIdx);
@@ -1572,10 +1695,55 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     function navigateDayPage(nextPage: number) {
         const current = activeEdit.current;
         if (!current || !canEditLocalForm(form)) return;
-        replaceEdit({ ...current });
+        replaceEdit({ ...current, form: { ...form } });
         navigateTo("day", { mode: "push", day: form.day, pageIdx: nextPage });
     }
 
+    function openSubmitConfirmation() {
+        if (!canMutate(form)) return;
+        if (activeEdit.current?.review) {
+            setReviewForm(form);
+            return;
+        }
+        const intent = { form };
+        submitIntent.current = intent;
+        setSubmitConfirmation(intent);
+    }
+
+    function reviewLatest(origin: SessionForm | null) {
+        const current = activeEdit.current;
+        if (!ctx || !current?.review || !canEditLocalForm(origin)) return;
+        const { baseline, draft, target } = current.review;
+        const fresh = initializeDraft(origin.day, ctx);
+        const fence = readFence(origin.target);
+        const fencedTarget = fence && sameRow(fence.target, origin.target) ? fence.target : undefined;
+        const originalTarget = fencedTarget ?? target;
+        const reviewKey = isolatedDraftKey(draftStorageKey(token, origin.marker), originalTarget);
+        saveSlotDrafts(reviewKey, {
+            drafts: { [origin.day]: { pageIdx, draft, target: originalTarget, baseline } },
+        });
+        const changedFence = fencedTarget?.versioned && origin.target.rowVersion && !sameVersion(fencedTarget, origin.target);
+        const epochChanged = !originalTarget.occupied && !sameVersion(originalTarget, origin.target);
+        const changes = !baseline || epochChanged || changedFence ? {} : Object.fromEntries(
+            Object.entries(changedDraftFields(current.draft, fresh)).filter(
+                ([key]) => sameValue(baseline[key], fresh[key]),
+            ),
+        );
+        const next = {
+            ...current, form: { ...origin }, baseline: fresh, review: undefined,
+            draft: { ...fresh, ...changes }, signedChanges: origin.editing ? changes : undefined,
+            draftRevision: ++nextRevision.current,
+        };
+        if (changedFence) saveFence(origin.target, null);
+        replaceEdit(next);
+        if (origin.editing) persistSignedEdit(next);
+        else persistSessionDraft(next, pageIdx);
+        setMomSignature(null);
+        setReviewForm(null);
+    }
+
+    const lockedForm = form !== null && isSessionLocked(form, sessionWrite);
+    const mutationBusy = busy || sessionWrite !== null;
     const isRecordFinalized = isRecordFinalizedStatus(ctx?.recordStatus);
     const showCalendarNotice = ctx !== null
         && (screen === "overview" || screen === "day")
@@ -1604,7 +1772,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             draft={draft}
             editing={editing}
             clientSignature={clientSignature}
-            busy={busy}
+            busy={mutationBusy}
+            sessionLocked={lockedForm}
+            sessionNeedsReview={Boolean(edit?.review)}
             isRecordFinalized={isRecordFinalized}
             lockedDays={lockedDays}
             nextOpenDay={nextOpenDay}
@@ -1618,7 +1788,12 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             onSaveHeader={saveHeader}
             onOpenDay={openDay}
             onOpenDateSheet={() => { if (canEditLocalForm(form)) setDateSheetOpen(true); }}
-            onDeleteSession={() => { if (isCurrentForm(form)) setDeleteConfirmation(form); }}
+            onDeleteSession={() => {
+                if (!canMutate(form)) return;
+                const intent = { form };
+                deleteIntent.current = intent;
+                setDeleteConfirmation(intent);
+            }}
             serviceDateError={serviceDateError}
             onServiceDateChange={handleServiceDateChange}
             onFieldChange={setField}
@@ -1630,14 +1805,19 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 setMomSignature(signature);
             }}
             onNextPage={() => navigateDayPage(editing ? DAY_PAGES.length - 1 : pageIdx + 1)}
-            onOpenSubmitModal={() => { if (isCurrentForm(form)) setSubmitConfirmation(form); }}
+            onOpenSubmitModal={openSubmitConfirmation}
             onEditSection={navigateDayPage}
             slots={{
                 submitModal: (
                     <ApprovalTwoButtonModal
                         pendingDisplay="text"
                         open={submitConfirmation !== null}
-                        onOpenChange={(open) => { if (!open) setSubmitConfirmation(null); }}
+                        onOpenChange={(open) => {
+                            if (!open) {
+                                submitIntent.current = null;
+                                setSubmitConfirmation(null);
+                            }
+                        }}
                         data-component="mobile_service-record_submit-modal"
                         title="제출하시겠어요?"
                         description={`확인하면 ${dayRecordLabel}이 ${editing ? "수정 제출" : "제출"}됩니다. 제출하시겠어요?`}
@@ -1645,7 +1825,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                         cancelLabel="취소"
                         approvalLabel="확인"
                         pendingLabel="제출 중…"
-                        isPending={busy}
+                        isPending={lockedForm}
                         onApprove={() => submitDay(submitConfirmation)}
                     />
                 ),
@@ -1669,14 +1849,19 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                         pendingDisplay="text"
                         data-component="mobile_service-record_wizard_delete-modal"
                         open={deleteConfirmation !== null}
-                        onOpenChange={(open) => { if (!open && !busy) setDeleteConfirmation(null); }}
+                        onOpenChange={(open) => {
+                            if (!open && !lockedForm) {
+                                deleteIntent.current = null;
+                                setDeleteConfirmation(null);
+                            }
+                        }}
                         title={deleteQuestion}
                         description={`기록과 고객 서명이 모두 삭제됩니다. ${deleteQuestion}`}
                         isDescriptionVisuallyHidden={false}
                         cancelLabel="취소"
                         approvalLabel="삭제"
                         approvalVariant="destructive"
-                        isPending={busy}
+                        isPending={lockedForm}
                         onApprove={() => deleteSession(deleteConfirmation)}
                     />
                 ),
@@ -1695,16 +1880,31 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 ),
             }}
         />
-        {recoveryForm && (
+        {reviewForm && (
             <ApprovalTwoButtonModal
                 open
-                onOpenChange={(open) => { if (!open) setRecoveryForm(null); }}
+                onOpenChange={(open) => { if (!open) setReviewForm(null); }}
+                data-component="mobile_service-record_draft-review"
+                title="최신 기록을 확인할까요?"
+                description="다른 곳에서도 바뀐 항목은 최신 값으로 열려요. 내용을 확인하고 필요한 항목을 다시 입력해 주세요."
+                isDescriptionVisuallyHidden={false}
+                cancelLabel="내 입력 보기"
+                approvalLabel="최신 값 확인"
+                onApprove={() => reviewLatest(reviewForm)}
+            />
+        )}
+        {recoveryPrompt && (
+            <ApprovalTwoButtonModal
+                open
+                onOpenChange={(open) => {
+                    if (!open && activeRecovery.current === recoveryPrompt) replaceRecoveryPrompt(null);
+                }}
                 data-component="mobile_service-record_draft-recovery"
                 title="이어서 작성할까요?"
                 description="저장하지 않은 내용이 이 탭에 남아 있어요. 불러온 내용을 검토한 뒤 다시 제출할 수 있어요."
                 isDescriptionVisuallyHidden={false}
                 approvalLabel="이어서 작성"
-                onApprove={() => restoreDraft(recoveryForm)}
+                onApprove={() => restoreDraft(recoveryPrompt)}
             />
         )}
         {termination || showCalendarNotice ? (
@@ -1729,6 +1929,39 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         ) : null}
         </>
     );
+}
+
+function makeSessionForm(day: number, context: TokenServiceRecordContext, editing: boolean): SessionForm {
+    return {
+        day, marker: markerOf(context), editing, target: sessionTarget(context, day),
+        session: context.sessions.find((row) => row.sessionIndex === day),
+    };
+}
+
+function isSessionLocked(form: SessionForm, write: SessionWrite | null): boolean {
+    if (!write) return false;
+    const original = write.edit.form.target;
+    if (!original.occupied) return sameSlot(original, form.target);
+    if (original.rowId) return sameCase(original, form.target) && original.rowId === form.target.rowId;
+    return sameSlot(original, form.target) && form.target.occupied && !form.target.rowId;
+}
+
+function canRecoverSlotDraft(draft: StoredSessionDraft | undefined, target: SessionTarget): boolean {
+    return Boolean(draft?.recoverable && (!draft.target || sameRow(draft.target, target)));
+}
+
+function rebaseSessionEdit(edit: SessionEdit, form: SessionForm, context: TokenServiceRecordContext): SessionEdit {
+    if (edit.review) return { ...edit, form };
+    const fresh = initializeDraft(form.day, context);
+    const changes = changedDraftFields(edit.draft, edit.baseline);
+    const epochChanged = !edit.form.target.occupied && !sameVersion(edit.form.target, form.target);
+    const draft = initializeDraft(form.day, context, { draft: changes });
+    const needsReview = (epochChanged && Object.keys(changes).length > 0) || hasDraftConflict(changes, edit.baseline, fresh);
+    return {
+        ...edit, form, draft, baseline: fresh,
+        review: needsReview ? { target: edit.form.target, draft: edit.draft, baseline: edit.baseline } : undefined,
+        signedChanges: form.editing ? changedDraftFields(draft, fresh) : undefined,
+    };
 }
 
 function initializeDraft(
