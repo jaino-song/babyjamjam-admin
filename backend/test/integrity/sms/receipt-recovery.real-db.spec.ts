@@ -122,6 +122,8 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
         await db.raw.message_trigger_job.deleteMany({ where: { branchId } });
         await db.raw.message_trigger_rule_branch_override.deleteMany({ where: { branchId } });
         await db.raw.system_setting.deleteMany({ where: { key: { startsWith: `branch:${branchId}:` } } });
+        await db.raw.message_trigger_rule.updateMany({ where: { branchId }, data: { groupId: null } });
+        await db.raw.message_trigger_rule_group.deleteMany({ where: { branchId } });
         await tracker.cleanup(db.raw);
     });
 
@@ -3049,6 +3051,26 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
             await outcomes(original, { children: 1, accepted: 0, calls: 0 });
         });
 
+        it("ends a held child for good at the reopening limit and refuses a resend of its draft", async () => {
+            const { f, original, child, document, draft, release } = await heldChild();
+            const parent = await getOriginal(f.rule.id);
+            const payload = parent.payload as Prisma.JsonObject;
+            await db.raw.message_trigger_job.update({ where: { id: parent.id }, data: { payload: { ...payload,
+                receiptRecovery: { ...payload["receiptRecovery"] as Prisma.JsonObject, reopenings: 5 } } } });
+            const prepare = duringPreparation(f, () => voidContract(document));
+            jest.setSystemTime(release);
+            await f.trigger.dispatchDueJobs();
+            expect(prepare).toHaveBeenCalledTimes(1);
+            expect(await childOf(original)).toMatchObject({ id: child.id, status: "canceled", cancelReason: skip("contract_voided") });
+            expect(await getOriginal(f.rule.id)).toMatchObject({
+                recoveryState: "admitted", nextCheckAt: null, payload: { receiptRecovery: { reopenings: 5 } },
+            });
+            expect(await db.raw.message_log.findUnique({ where: { id: draft.id } }))
+                .toMatchObject({ errorMessage: skip("contract_voided") });
+            await expectResendRefused(f, draft.id, child.id);
+            await outcomes(original, { children: 1, accepted: 0, calls: 0 });
+        });
+
         it("reopens for a PDF that is stored again before the reopening", async () => {
             const { f, original, child, document } = await admittedChild();
             const file = await db.raw.eformsign_doc_file.findFirstOrThrow({
@@ -3248,6 +3270,47 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
                 .toMatchObject({ status: "canceled", reason: "receipt_recovery_not_proven" });
             await expectFinal(f, { ...noRecovery, status: "canceled", canceledAt: originalDue, cancelReason: "receipt_recovery_not_proven" });
         });
+
+        it("stays final at the provider fence for a receipt whose first preparation was interrupted", async () => {
+            const { f, document } = await dueReceipt();
+            const restarted = { ...f, ...worker(independent) };
+            const pause = pauseAfterPreparation(f);
+            const interrupted = f.trigger.dispatchDueJobs();
+            try {
+                await pause.prepared;
+                advance(new Date(), 30);
+                await restarted.trigger.dispatchDueJobs();
+                const reclaimed = await getOriginal(f.rule.id);
+                expect(reclaimed).toMatchObject({ ...noRecovery, status: "pending", attempts: 1, claimToken: null });
+                beforeProviderFence(restarted, () => voidContract(document));
+                jest.setSystemTime(reclaimed.nextAttemptAt!);
+                await restarted.trigger.dispatchDueJobs();
+                await expectFinal(restarted, { ...noRecovery, status: "canceled", attempts: 1,
+                    canceledAt: reclaimed.nextAttemptAt, cancelReason: "receipt_recovery_not_proven" });
+            } finally {
+                pause.resume();
+                await interrupted;
+            }
+            await outcomes(await getOriginal(f.rule.id), noDelivery);
+        });
+
+        it.each(["event changes", "slot changes with a move into a group"] as const)(
+            "stays final at the provider fence when the rule's %s after the preparation fence", async change => {
+                const { f, document } = await dueReceipt();
+                beforeProviderFence(f, async () => {
+                    const data = change === "event changes" ? { eventType: "SERVICE_START" } : {
+                        groupId: (await db.raw.message_trigger_rule_group.create({
+                            data: { branchId, name: "synthetic receipt group", recipientMode: "CLIENT" },
+                        })).id,
+                    };
+                    await db.raw.message_trigger_rule.update({ where: { id: f.rule.id }, data });
+                    await voidContract(document);
+                });
+                await f.trigger.dispatchDueJobs();
+                await expectFinal(f, { ...noRecovery, status: "canceled", canceledAt: originalDue,
+                    cancelReason: "receipt_recovery_not_proven" });
+            },
+        );
 
         it("does not send after a manual receipt during the wait", async () => {
             const { f, document } = await dueReceipt();
