@@ -271,7 +271,6 @@ describe("EformsignDocumentMirrorService", () => {
             permanentPurgeRequestedAt: new Date(UPDATED_AT + 1),
         });
         await expect(service.isDocumentReady("doc-1")).resolves.toBe(false);
-        await expect(service.getStoredDetail("doc-1")).resolves.toBeNull();
 
         repository.findState.mockResolvedValue({
             ...readyState,
@@ -281,6 +280,76 @@ describe("EformsignDocumentMirrorService", () => {
             })),
         });
         await expect(service.isDocumentReady("doc-1")).resolves.toBe(false);
+    });
+
+    describe("getStoredDetail", () => {
+        const storedDetail = {
+            documentId: "doc-1",
+            branchId: "branch-1",
+            detailPayload: richDetail(),
+            permanentPurgeRequestedAt: null,
+        };
+        const repository = {
+            findState: jest.fn(),
+            findStoredDetailState: jest.fn(),
+        };
+        let service: EformsignDocumentMirrorService;
+
+        beforeEach(() => {
+            repository.findState.mockReset();
+            repository.findStoredDetailState.mockReset();
+            service = new EformsignDocumentMirrorService(
+                {} as never,
+                createBoundary() as never,
+                repository as never,
+                {} as never,
+                {} as never,
+                {} as never,
+            );
+        });
+
+        afterEach(() => {
+            expect(repository.findState).toHaveBeenCalledTimes(0);
+            expect(repository.findStoredDetailState).toHaveBeenCalledTimes(1);
+            expect(repository.findStoredDetailState).toHaveBeenCalledWith("doc-1");
+        });
+
+        it("suppresses a non-null payload while permanent purge is pending", async () => {
+            repository.findStoredDetailState.mockResolvedValue({
+                ...storedDetail,
+                permanentPurgeRequestedAt: new Date(UPDATED_AT + 1),
+            });
+
+            await expect(service.getStoredDetail("doc-1")).resolves.toBeNull();
+        });
+
+        it("returns the same payload object when no permanent purge is pending", async () => {
+            repository.findStoredDetailState.mockResolvedValue(storedDetail);
+
+            await expect(service.getStoredDetail("doc-1")).resolves.toBe(storedDetail.detailPayload);
+        });
+
+        it("returns null when the detail payload is null", async () => {
+            repository.findStoredDetailState.mockResolvedValue({
+                ...storedDetail,
+                detailPayload: null,
+            });
+
+            await expect(service.getStoredDetail("doc-1")).resolves.toBeNull();
+        });
+
+        it("returns null when the document row is missing", async () => {
+            repository.findStoredDetailState.mockResolvedValue(null);
+
+            await expect(service.getStoredDetail("doc-1")).resolves.toBeNull();
+        });
+
+        it("propagates the same repository error", async () => {
+            const error = new Error("Stored detail read failed");
+            repository.findStoredDetailState.mockRejectedValue(error);
+
+            await expect(service.getStoredDetail("doc-1")).rejects.toBe(error);
+        });
     });
 
     it("persists every non-secret detail value and both PDF files", async () => {

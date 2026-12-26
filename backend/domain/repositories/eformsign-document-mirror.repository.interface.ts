@@ -42,6 +42,11 @@ export interface EformsignDocumentMirrorState {
     files: EformsignDocumentFileMetadata[];
 }
 
+export type EformsignStoredDetailState = Pick<
+    EformsignDocumentMirrorState,
+    "documentId" | "branchId" | "detailPayload" | "permanentPurgeRequestedAt"
+>;
+
 /**
  * A durable permanent-purge intent generation for one document. Callers must
  * present this exact token when clearing intent so an older vendor response
@@ -93,6 +98,7 @@ export interface MarkEformsignDocumentFileIntegrityFailureParams {
 
 export interface IEformsignDocumentMirrorRepository {
     findState(documentId: string): Promise<EformsignDocumentMirrorState | null>;
+    findStoredDetailState(documentId: string): Promise<EformsignStoredDetailState | null>;
     findDocumentScope(documentId: string): Promise<EformsignDocumentScope | null>;
     findFile(
         documentId: string,
