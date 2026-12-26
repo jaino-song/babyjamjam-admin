@@ -1,5 +1,18 @@
 @~/.agents/playbook/AGENTS.md
 
+## 백엔드 단위 테스트를 반복할 때
+
+같은 spec을 여러 번 수정·검증할 때는 저장소 루트의 대화형 터미널에서 Jest를 한 번 띄운다.
+아래 예시 경로는 실제 검증할 `backend/` 기준 경로로 바꾼다.
+
+```sh
+pnpm --filter ./backend test --runInBand --runTestsByPath domain/utils/holiday-review.spec.ts --watchAll
+```
+
+- 변경 후 새 실행의 파일명·테스트 수·결과를 확인한다. 자동 실행이 없으면 Enter로 다시 실행한다.
+- Prisma 스키마·생성물, 의존성, 설정, 환경이 바뀌면 종료 후 다시 시작한다. 종료할 때는 `q`를 누르고 프로세스 종료를 확인한다.
+- 대화형 입력이나 파일 감시가 불안정하면 `--watchAll`을 빼고 실행한다. 최종 검증은 감시를 종료하고 후보 커밋에서 기존 전체 테스트와 타입 검사를 새로 실행한다.
+
 ## Repo-local: UI 작업 규칙 (BabyJamJam Design System)
 
 frontend/mobile의 UI를 만들거나 고치기 전에 **반드시** 다음 두 파일을 먼저 읽는다:
