@@ -650,9 +650,10 @@ test.describe("Mobile contracts list rows", () => {
     await expect(page.locator('[data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_load-more_placeholder"]')).toBeVisible();
     await expect(page.locator('[data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_empty"]')).toHaveCount(0);
     await expect(page.locator('[data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_header"]')).not.toContainText("0건");
-    // Measure only the settled loading layout. The server HTML already shows the
-    // loading rows, but the contracts shell offsets land with the route body class
-    // (a client effect), and the card itself plays an entrance animation.
+    // Measure only a settled card. The server HTML shows these loading rows before
+    // any client code runs, so wait for hydration (marked by the route body class;
+    // the layout itself no longer depends on it) and for the card's entrance
+    // animation, which starts a few pixels low, to end.
     await page.waitForFunction(() =>
       document.body.classList.contains("mobile-contracts-route"),
     );
@@ -837,6 +838,66 @@ test.describe("Mobile contracts list rows", () => {
     // gives the first paint the same shell offsets through
     // `body:has([data-slot="list-content"])`.
     expect(afterHydrationClass.card).toEqual(beforeHydrationClass.card);
+  });
+
+  test("keeps the contracts screen elements unchanged when the route body class lands", async ({ page }) => {
+    await page.route("**/api/access-token", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ success: true }),
+      });
+    });
+
+    // Never answered: the screen stays on the loading rows of a direct load.
+    await routeContractsList(page, STAGE_DOCUMENTS, {
+      beforeListResponse: () => new Promise<void>(() => {}),
+    });
+    await routeDocumentClientSummaries(page);
+    await routeNotificationLogs(page);
+
+    await page.goto("/contracts");
+    await expect(page.locator('[data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_loading-row"]').first()).toBeVisible();
+    await page.waitForFunction(() =>
+      document.body.classList.contains("mobile-contracts-route"),
+    );
+
+    const measure = (hasRouteClass: boolean) =>
+      page.evaluate(async (withClass) => {
+        document.body.classList.toggle("mobile-contracts-route", withClass);
+        await document.fonts.ready;
+        // Wait out entrance animations and transitions; skeletons shimmer forever.
+        await Promise.allSettled(
+          document
+            .getAnimations()
+            .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+            .map((animation) => animation.finished),
+        );
+        const element = (selector: string) => {
+          const found = document.querySelector(selector);
+          if (!found) throw new Error(`Missing ${selector}`);
+          return found;
+        };
+        const box = (selector: string) => {
+          const { x, y, width, height } = element(selector).getBoundingClientRect();
+          return { x, y, width, height };
+        };
+        const title = getComputedStyle(element(".list-title"));
+        return {
+          loadingRow: box('[data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_loading-row"]'),
+          searchBar: box(".search-bar"),
+          bottomNav: box('[data-slot="mobile-bottom-nav"]'),
+          bottomNavIcon: box('[data-slot="mobile-bottom-nav-contracts"] svg'),
+          filterPillHeight: element(".filter-pill").getBoundingClientRect().height,
+          titleFontFamily: title.fontFamily,
+          titleLineHeight: title.lineHeight,
+          bodyBackground: getComputedStyle(document.body).backgroundColor,
+        };
+      }, hasRouteClass);
+
+    const withoutRouteClass = await measure(false);
+    const withRouteClass = await measure(true);
+    expect(withRouteClass).toEqual(withoutRouteClass);
   });
 
   test("shows the sign action only when review is needed", async ({ page }) => {
