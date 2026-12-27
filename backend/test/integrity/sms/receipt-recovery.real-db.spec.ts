@@ -3583,6 +3583,27 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
             expect(await logsById([draft])).toEqual(untouched);
         });
 
+        it("leaves the draft of a staff-canceled manual receipt as it is", async () => {
+            const f = await fixture();
+            // The manual receipt rule is global, so an earlier manual send may have left it in place.
+            const ruleId = "system:service_end_notice";
+            if (!await db.raw.message_trigger_rule.findUnique({ where: { id: ruleId } })) {
+                await createMessageTriggerRule(db.raw, tracker, { id: ruleId, templateKey: "SERVICE_END_NOTICE" });
+            }
+            const job = await createMessageTriggerJob(db.raw, tracker, { ruleId }, {
+                branchId, clientId: f.client.id, templateKey: "SERVICE_END_NOTICE", scheduledFor: originalDue,
+                dedupeKey: `${ruleId}:client:${f.client.id}:manual:${randomUUID()}`,
+                payload: { receiptEformsignDocId: 1 },
+            });
+            const draft = await createMessageLog(db.raw, tracker, { branchId, clientId: f.client.id,
+                triggerJobId: job.id, providerAcceptanceState: "prepared" });
+            const untouched = await logsById([draft]);
+            await f.trigger.cancelJobByUser(branchId, job.id);
+            expect(await db.raw.message_trigger_job.findUnique({ where: { id: job.id } }))
+                .toMatchObject({ status: "canceled", canceledByUser: true });
+            expect(await logsById([draft])).toEqual(untouched);
+        });
+
         it("fails only the unstarted draft of a held original canceled for a protected earlier receipt", async () => {
             const { f, pending, draft } = await heldReceipt();
             const bystanders = await bystanderLogs(f, pending.id);
