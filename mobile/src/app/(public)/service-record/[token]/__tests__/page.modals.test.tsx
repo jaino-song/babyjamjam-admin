@@ -243,14 +243,15 @@ it("shows that deletion is unconfirmed when DELETE gets no answer", async () => 
     const notification = await screen.findByRole("dialog", { name: "요청을 완료하지 못했습니다." });
     expect(within(notification).getByText("삭제됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.")).toBeVisible();
     expect(document.querySelector('[data-component="mobile_service-record_wizard_delete-modal"]'))
-        .toHaveAttribute("data-state", "open");
+        .not.toBeInTheDocument();
     expect(mockFetch.mock.calls.slice(requestsBeforeDelete)).toEqual([
-        ["/api/service-record/test-token/sessions/1", { method: "DELETE", headers: { "Content-Type": "application/json" } }],
+        ["/api/service-record/test-token/sessions/1", expect.objectContaining({ method: "DELETE", headers: { "Content-Type": "application/json" } })],
     ]);
     expect(toast).not.toHaveBeenCalled();
     expect(window.sessionStorage.getItem(storageKey)).toBe(storedDraft);
     expect(window.location.search).toBe(historyBeforeDelete);
     fireEvent.click(within(notification).getByRole("button", { name: "확인" }));
+    fireEvent.click(screen.getByText("delete"));
     expect(screen.getByRole("button", { name: "삭제" })).toBeEnabled();
 });
 

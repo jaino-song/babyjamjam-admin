@@ -1,5 +1,7 @@
 "use client";
 
+import type { ReactNode } from "react";
+
 import {
     formatShortDate,
     resolvePlannedDates,
@@ -15,9 +17,14 @@ import {
     OVERVIEW_HELP_READONLY_COPY,
     OVERVIEW_TITLE,
 } from "./ids";
-import { getAdminSessionStatus } from "./sessionStatus";
+import { getAdminSessionStatus, isDatedUnsignedSession } from "./sessionStatus";
 
 const SOURCE_COMPONENT = "OverviewStep";
+
+export function getOverviewActionComponents(root: string): { bar: string; actions: string } {
+    const bar = `${root}_body_overview-bar`;
+    return { bar, actions: `${bar}_leading_overview-actions` };
+}
 
 export type OverviewStepProps = Pick<
     ServiceRecordWizardProps,
@@ -31,6 +38,7 @@ export type OverviewStepProps = Pick<
     | "onOpenDay"
 > & {
     adminEditedSessionIndexes?: ReadonlySet<number>;
+    overviewNotice?: ReactNode;
     /** The step only renders with a loaded context (SRW:813). */
     context: NonNullable<ServiceRecordWizardProps["context"]>;
     serviceDateDisplay?: ServiceRecordWizardSlots["serviceDateDisplay"];
@@ -60,11 +68,13 @@ export function OverviewStep({
     lockedDays,
     onOpenDay,
     serviceDateDisplay,
+    overviewNotice,
     overviewSupplemental,
     adminConfirmAction,
     adminCommitActions,
 }: OverviewStepProps) {
     const child = (suffix: string) => `${root}_${suffix}`;
+    const actionComponents = getOverviewActionComponents(root);
     const adminEditing = ADMIN_MODE && !readOnly; // SRW:575
     const { displayDateForSession } = resolvePlannedDates({ context, day, adminMode: ADMIN_MODE, draft, defaultDate });
 
@@ -87,6 +97,7 @@ export function OverviewStep({
                 >
                     {readOnly ? OVERVIEW_HELP_READONLY_COPY : OVERVIEW_HELP_COPY}
                 </p>
+                {overviewNotice}
                 <DayCardGrid data-component={child("body_day-grid")}>
                     {Array.from({ length: context.totalSessions }, (_, index) => index + 1).map((sessionIndex) => {
                         const session = context.sessions.find((row) => row.sessionIndex === sessionIndex);
@@ -94,8 +105,10 @@ export function OverviewStep({
                         const changed = Boolean(changedSessionIndexes?.has(sessionIndex));
                         const serviceDate = displayDateForSession(sessionIndex, session);
                         const adminEdited = Boolean(adminEditedSessionIndexes?.has(sessionIndex));
-                        const state: DayCardState = changed ? "changed" : adminEdited || done ? "done" : "readonly";
-                        const status = getAdminSessionStatus({ pending: changed, adminEdited, done, adminEditing });
+                        const status = getAdminSessionStatus({
+                            pending: changed, adminEdited, done, adminEditing, unsubmitted: isDatedUnsignedSession(session),
+                        });
+                        const state: DayCardState = changed ? "changed" : done || status.tone === "success" ? "done" : "readonly";
                         return (
                             <DayCard
                                 key={sessionIndex}
@@ -119,10 +132,10 @@ export function OverviewStep({
             </div>
             {adminConfirmAction || adminCommitActions ? (
                 <StickyActionBar
-                    data-component={child("body_overview-bar")}
+                    data-component={actionComponents.bar}
                     leading={adminConfirmAction ? (
                         // `contents`: the bar lays the buttons out, the wrapper is only the hook (SRW:858).
-                        <div data-component={child("body_overview-actions")} data-slot="overview-actions" className="contents">
+                        <div data-component={actionComponents.actions} data-slot="overview-actions" className="contents">
                             {adminConfirmAction}
                         </div>
                     ) : undefined}
