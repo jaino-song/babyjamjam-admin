@@ -1,0 +1,99 @@
+.caseList[data-slot="case-list"] {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: max(134px, calc((100% - 8px) / 2));
+    justify-content: start;
+    align-items: stretch;
+    gap: 8px;
+    width: 100%;
+    height: auto;
+    padding: 16px 16px 4px;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scroll-padding-inline: 16px;
+    border-radius: 0;
+    background: transparent;
+}
+
+.caseTab[data-slot="case-tab"] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: center;
+    align-items: center;
+    gap: 4px 8px;
+    min-width: 0;
+    min-height: 88px;
+    padding: 8px 10px;
+    border: 1px solid hsl(var(--v3-selectable-border, 214 16% 82%));
+    border-radius: 12px;
+    background: white;
+    box-shadow: none;
+    color: hsl(var(--v3-dark));
+    text-align: left;
+    white-space: normal;
+}
+
+.caseTab[data-state="active"] {
+    border-color: hsl(var(--v3-primary));
+    background: hsl(214 80% 95%);
+    box-shadow: inset 0 0 0 1px hsl(var(--v3-primary));
+    color: hsl(var(--v3-primary));
+}
+
+.caseName {
+    font-size: 1rem;
+    font-weight: 700;
+    letter-spacing: -.035em;
+    overflow-wrap: anywhere;
+}
+
+.portrait {
+    --portrait-tint: #e7f0ff;
+    --portrait-ink: #124e9c;
+    --portrait-edge: #7ebaff;
+    --portrait-fill: #489bf4;
+    width: 32px;
+    height: 32px;
+}
+
+.portrait[data-alternate] {
+    --portrait-tint: #e4f6ef;
+    --portrait-ink: #247b70;
+    --portrait-edge: #7fd8b1;
+    --portrait-fill: #48b9a4;
+}
+
+.selectedMark {
+    display: inline-flex;
+    width: 14px;
+    height: 14px;
+    margin-inline-start: 4px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: hsl(var(--v3-primary));
+    color: white;
+    vertical-align: middle;
+}
+
+.caseProgress {
+    grid-column: 1 / -1;
+    color: hsl(var(--v3-text-secondary));
+    font-size: .75rem;
+    text-align: center;
+}
+
+.caseProgress b {
+    color: hsl(var(--v3-dark));
+    font-size: .875rem;
+}
+
+@media (max-width: 374px) {
+    .caseTab[data-slot="case-tab"] {
+        gap: 4px;
+        padding-inline: 6px;
+    }
+
+    .caseName { font-size: .875rem; }
+    .portrait { width: 26px; height: 26px; }
+}

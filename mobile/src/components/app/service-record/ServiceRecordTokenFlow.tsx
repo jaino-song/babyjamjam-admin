@@ -1,13 +1,18 @@
 "use client";
 
 import { normalizeApiError, type NormalizedApiError } from "@babyjamjam/shared";
+import { isServiceRecordBundleToken } from "@babyjamjam/shared/message/service-record-links";
+import type { ServiceRecordLinkCasesResponse, ServiceRecordLinkCaseSummary } from "@babyjamjam/shared/types/service-record";
+import { Check } from "lucide-react";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import {
     DAY_PAGES,
     DEFAULT_DAILY_ANSWERS,
+    formatMonthDayKo,
 } from "@babyjamjam/service-record-ui";
+import { SERVICE_RECORD_HEADER_KEYS } from "@babyjamjam/shared/utils/service-record-input";
 import type { HolidayYearPayload } from "@babyjamjam/shared/utils/holiday-calendar";
 import type {
     ServiceRecordContext,
@@ -15,6 +20,7 @@ import type {
 
 import { ApprovalTwoButtonModal } from "@/components/app/ui/ApprovalTwoButtonModal";
 import { NotificationOneButtonModal } from "@/components/app/ui/NotificationOneButtonModal";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { ToastAction } from "@/components/ui/toaster";
 import { toast } from "@/hooks/use-toast";
 import { MobileServiceRecordWizard } from "@/components/app/service-record/ServiceRecordWizard";
@@ -23,7 +29,14 @@ import { ServiceRecordCalendarBanner } from "@/components/app/service-record/Ser
 import { ServiceRecordTerminationBanner } from "@/components/app/service-record/ServiceRecordTerminationBanner";
 import { useTokenBusinessDayCalendar } from "@/hooks/useTokenBusinessDayCalendar";
 import { type ServiceDayPolicy } from "@/lib/date/business-days";
-import { verifiedServiceRecordBabyLabel } from "@/lib/service-records/baby-display";
+import { caregiverBundleBabyLabel, verifiedServiceRecordBabyLabel } from "@/lib/service-records/baby-display";
+import {
+    bundleCasesSchema, caregiverHeaders, getCaseContinuation, isCaseComplete, isCaseRequest, pickBundleCase,
+    sameAssignment, type CaseContinuation,
+} from "@/lib/service-records/caregiver-bundle";
+import {
+    caseDraftKey, createBundleDraftStore, readLastCase, rememberLastCase, type StoredFormState,
+} from "@/lib/service-records/caregiver-bundle-drafts";
 import {
     serviceRecordCalendarYears,
     normalizeServiceRecordLinkToken,
@@ -42,6 +55,11 @@ import {
     getServiceRecordOperation,
 } from "@/lib/observability/capture-service-record-error";
 
+import { CaregiverBabyTabs } from "./CaregiverBabyTabs";
+import bundleStyles from "./CaregiverCompletion.module.css";
+
+const WIZARD = "mobile_service-record_wizard";
+const PANEL_ID = "service-record-selected-case";
 const MOM_APPROVAL_APPROVED = "approved";
 const AUTH_LOST_PHONE_NOTICE = "안전을 위해 휴대폰 번호를 다시 확인해 주세요.";
 const LINK_RECHECK_DELAY_MS = 60_000;
@@ -100,14 +118,6 @@ function serviceDateErrorMessage(reason: unknown): string {
     }
 }
 
-interface StoredSessionDraft {
-    pageIdx: number;
-    draft: Record<string, unknown>;
-}
-interface StoredFormState {
-    header?: Record<string, string>;
-    drafts?: Record<number, StoredSessionDraft>;
-}
 interface LegacyStoredFormState extends StoredFormState {
     day?: number;
     pageIdx?: number;
@@ -175,9 +185,17 @@ type TokenServiceRecordContext = ServiceRecordContext & { serviceDays?: ServiceD
 type Screen = "loading" | "invalid" | "load-failed" | "phone" | "service" | "overview" | "day" | "done";
 type HistoryMode = "none" | "push" | "replace";
 
-type ReadRun = { isCurrent: () => boolean; wait: (ms: number) => Promise<void> };
-type ReadControl = { generation: number; cancelWait?: () => void };
+type ReadRun = { isCurrent: () => boolean; wait: (ms: number) => Promise<void>; signal: AbortSignal };
+type ReadControl = { generation: number; abortOnSupersession: boolean; cancelWait?: () => void; controller?: AbortController };
 type GetTimeoutReason = () => DOMException | undefined;
+type BundleWrite = {
+    mode: HistoryMode;
+    acknowledged: boolean;
+    result: (data: TokenServiceRecordContext) => "confirmed" | "unchanged" | "conflict";
+    session?: number;
+    submittedDate?: string;
+    editing?: boolean;
+};
 type FailedLoad = { historyMode: HistoryMode; afterWrite: boolean };
 type ReadResult<T> =
     | { kind: "ok"; data: T }
@@ -187,8 +205,12 @@ type ReadResult<T> =
 
 function beginRead(control: ReadControl, isAlive: () => boolean): ReadRun {
     const generation = ++control.generation;
+    if (control.abortOnSupersession) control.controller?.abort();
+    const controller = new AbortController();
+    control.controller = controller;
     control.cancelWait?.();
     return {
+        signal: controller.signal,
         isCurrent: () => isAlive() && generation === control.generation,
         wait: (ms) => new Promise<void>((resolve) => {
             const finish = () => {
@@ -215,8 +237,12 @@ async function readOnce<T>(
     path: string,
     request: (path: string, init: RequestInit, getTimeoutReason: GetTimeoutReason) => Promise<Response>,
     isCurrent: () => boolean,
+    lifetime?: AbortSignal,
 ): Promise<{ status: number; data: T | null }> {
     const controller = new AbortController();
+    const cancel = () => controller.abort();
+    if (lifetime?.aborted) return { status: 0, data: null };
+    lifetime?.addEventListener("abort", cancel, { once: true });
     let timeoutReason: DOMException | undefined;
     const timer = setTimeout(() => {
         timeoutReason = new DOMException("The operation timed out.", "TimeoutError");
@@ -238,6 +264,7 @@ async function readOnce<T>(
         }
     } finally {
         clearTimeout(timer);
+        lifetime?.removeEventListener("abort", cancel);
     }
 }
 
@@ -248,6 +275,8 @@ async function readWithRetry<T>(
 ): Promise<ReadResult<T>> {
     for (let retry = 0; run.isCurrent(); retry++) {
         const controller = new AbortController();
+        const cancel = () => controller.abort();
+        run.signal.addEventListener("abort", cancel, { once: true });
         // Older engines abort without exposing the reason on the signal.
         let timeoutReason: DOMException | undefined;
         const timer = setTimeout(() => {
@@ -282,6 +311,7 @@ async function readWithRetry<T>(
             // The request wrapper already reports rejected fetches.
         } finally {
             clearTimeout(timer);
+            run.signal.removeEventListener("abort", cancel);
         }
         if (!run.isCurrent()) break;
         if (retry === MAX_READ_RETRIES) return { kind: "exhausted" };
@@ -309,6 +339,7 @@ function writeWizardHistory(
     mode: Exclude<HistoryMode, "none">,
     day?: number,
     pageIdx?: number,
+    selectionKey?: string,
 ): void {
     if (typeof window === "undefined") return;
 
@@ -327,8 +358,9 @@ function writeWizardHistory(
     }
 
     const nextUrl = `${url.pathname}${url.search}${url.hash}`;
-    if (mode === "push") window.history.pushState(null, "", nextUrl);
-    else window.history.replaceState(null, "", nextUrl);
+    const state = selectionKey ? { serviceRecordCase: selectionKey } : null;
+    if (mode === "push") window.history.pushState(state, "", nextUrl);
+    else window.history.replaceState(state, "", nextUrl);
 }
 
 function readWizardHistory(): WizardHistoryTarget | null {
@@ -350,9 +382,28 @@ function readWizardHistory(): WizardHistoryTarget | null {
 }
 
 export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; token: string }) {
+    const bundled = isServiceRecordBundleToken(token);
+    const [bundle, setBundle] = useState<ServiceRecordLinkCasesResponse | null>(null);
+    const bundleRef = useRef<ServiceRecordLinkCasesResponse | null>(null);
+    const selectedRef = useRef<ServiceRecordLinkCaseSummary | undefined>(undefined);
+    const [selected, setSelected] = useState<ServiceRecordLinkCaseSummary>();
+    const [caregiver, setCaregiver] = useState<string>();
+    const [bundleDrafts] = useState(createBundleDraftStore);
+    const [draftWarning, setDraftWarning] = useState(false);
+    const [caseSwitch, setCaseSwitch] = useState<(() => void) | null>(null);
+    const [completion, setCompletion] = useState<{
+        label: string; day: number; date: string; continuation: CaseContinuation;
+    } | null>(null);
+    const [caseNotice, setCaseNotice] = useState<string | null>(null);
+    const busyRef = useRef(false);
+    const pendingWrite = useRef<BundleWrite | null>(null);
+    const [awaitingWriteCheck, setAwaitingWriteCheck] = useState(false);
+    const backgroundRead = useRef<AbortController | null>(null);
     const mounted = useRef(false);
-    const readControl = useRef<ReadControl>({ generation: 0 });
+    const readControl = useRef<ReadControl>({ generation: 0, abortOnSupersession: bundled });
     const contextIsStale = useRef(false);
+    const recoverCase = useRef<((mode: HistoryMode, run: ReadRun) => Promise<void>) | null>(null);
+    const refreshBundle = useRef<((signal: AbortSignal) => Promise<void>) | null>(null);
     const openLink = useRef<((mode: HistoryMode, afterWrite?: boolean) => Promise<void>) | null>(null);
     const failedLoadMode = useRef<HistoryMode>("replace");
     const closed = useRef(false);
@@ -365,6 +416,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         return () => {
             mounted.current = false;
             control.cancelWait?.();
+            if (control.abortOnSupersession) control.controller?.abort();
+            backgroundRead.current?.abort();
         };
     }, []);
     const [invalidReason, setInvalidReason] = useState<ServiceRecordLinkInvalidReason | null>(null);
@@ -395,6 +448,75 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const [dateSheetOpen, setDateSheetOpen] = useState(false);
     const [deleteModalOpen, setDeleteModalOpen] = useState(false);
     const [serviceDateError, setServiceDateError] = useState<string | null>(null);
+    const activeKey = useCallback(() => {
+        const scope = bundleRef.current?.draftScopeId;
+        const chosen = selectedRef.current;
+        return scope && chosen ? caseDraftKey(scope, chosen) : undefined;
+    }, []);
+
+    const getDrafts = useCallback(() => {
+        const key = activeKey();
+        return bundled ? (key ? bundleDrafts.read(key) : null) : readStoredFormState(token);
+    }, [activeKey, bundleDrafts, bundled, token]);
+
+    const saveDrafts = useCallback((value: StoredFormState | null) => {
+        const key = activeKey();
+        if (bundled) {
+            if (!key) return;
+            bundleDrafts.write(key, value);
+            setDraftWarning(bundleDrafts.hasUnsaved());
+        } else if (value) {
+            writeStoredFormState(token, value);
+        } else {
+            clearStoredFormState(token);
+        }
+    }, [activeKey, bundleDrafts, bundled, token]);
+
+    const discardSessionDraft = useCallback((index: number) => {
+        if (!bundled) {
+            clearStoredSessionDraft(token, index);
+            return;
+        }
+        const stored = getDrafts();
+        if (!stored?.drafts?.[index]) return;
+        const drafts = { ...stored.drafts };
+        delete drafts[index];
+        saveDrafts(Object.keys(drafts).length ? { ...stored, drafts } : null);
+    }, [bundled, getDrafts, saveDrafts, token]);
+
+    const clearBundle = useCallback(() => {
+        const scope = bundleRef.current?.draftScopeId;
+        if (scope) {
+            bundleDrafts.prune(scope, new Set());
+            rememberLastCase(scope, undefined);
+        }
+        pendingWrite.current = null;
+        setAwaitingWriteCheck(false);
+        bundleRef.current = null;
+        selectedRef.current = undefined;
+        setBundle(null);
+        setSelected(undefined);
+        setCaregiver(undefined);
+        setMomSignature(null);
+        setDraft({});
+        setHeader({ deliveryType: "자연분만" });
+        setCaseSwitch(null);
+        setCompletion(null);
+        setDraftWarning(false);
+        setCaseNotice(null);
+    }, [bundleDrafts]);
+
+    const publishBundle = useCallback((list: ServiceRecordLinkCasesResponse) => {
+        const previous = bundleRef.current;
+        const { draftScopeId: scope, cases } = list;
+        if (previous && previous.draftScopeId !== scope) clearBundle();
+        bundleDrafts.prune(scope, new Set(cases.filter((item) => item.status === "writable")
+            .map((item) => caseDraftKey(scope, item))));
+        setDraftWarning(bundleDrafts.hasUnsaved());
+        bundleRef.current = list;
+        setBundle(list);
+    }, [bundleDrafts, clearBundle]);
+
     const navigateTo = useCallback((
         nextScreen: Screen,
         options: { mode?: HistoryMode; day?: number; pageIdx?: number; failedLoad?: FailedLoad } = {},
@@ -413,9 +535,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (options.day !== undefined) setDay(options.day);
         if (options.pageIdx !== undefined) setPageIdx(options.pageIdx);
         if (options.mode && options.mode !== "none") {
-            writeWizardHistory(nextScreen, options.mode, options.day, options.pageIdx);
+            writeWizardHistory(nextScreen, options.mode, options.day, options.pageIdx, activeKey());
         }
-    }, []);
+    }, [activeKey]);
 
     const api = useCallback(
         async (
@@ -423,30 +545,44 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             init: RequestInit = {},
             includeJsonHeaders = true,
             getTimeoutReason?: GetTimeoutReason,
+            caseId = selectedRef.current?.caseId,
         ) => {
             const requestContext = getServiceRecordRequestContext(path, init.method ?? "GET");
 
             try {
                 const url = `/api/service-record/${token}${path}`;
-                const response = includeJsonHeaders
-                    ? await fetch(url, {
-                        ...init,
-                        headers: {
-                            "Content-Type": "application/json",
-                            ...(init.headers ?? {}),
-                        },
-                    })
-                    : await (init.signal ? fetch(url, { signal: init.signal }) : fetch(url));
+                if (bundled && isCaseRequest(path) && !caseId) throw new Error("Missing selected service record");
+                const headers = caregiverHeaders(path, bundled ? caseId : undefined, includeJsonHeaders);
+                const response = Object.keys(headers).length
+                    ? await fetch(url, { ...init, headers: { ...headers, ...init.headers } })
+                    : init.signal ? await fetch(url, { signal: init.signal }) : await fetch(url);
 
                 captureServiceRecordResponseError(response, requestContext);
                 return response;
             } catch (error) {
-                captureServiceRecordError(getTimeoutReason?.() ?? error, requestContext);
+                const timeoutReason = getTimeoutReason?.();
+                if (!init.signal?.aborted || timeoutReason) captureServiceRecordError(timeoutReason ?? error, requestContext);
                 throw error;
             }
         },
-        [token],
+        [bundled, token],
     );
+
+    async function writeCase(path: string, init: RequestInit) {
+        if (!bundled) return api(path, init);
+        const caseId = selectedRef.current?.caseId;
+        const controller = new AbortController();
+        let timeoutReason: DOMException | undefined;
+        const timer = setTimeout(() => {
+            timeoutReason = new DOMException("The operation timed out.", "TimeoutError");
+            controller.abort(timeoutReason);
+        }, READ_ATTEMPT_TIMEOUT_MS);
+        try {
+            return await api(path, { ...init, signal: controller.signal }, true, () => timeoutReason, caseId);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
 
     const recheckLinkUnavailable = useCallback(() => {
         async function checkLink() {
@@ -469,18 +605,19 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const showUnavailable = useCallback(() => {
         if (!mounted.current || closed.current) return;
         closed.current = true;
+        if (bundled) clearBundle();
         setCtx(null);
         setPhoneNotice(null);
         setErrorNotificationMessage(null);
         setBusy(false);
         setInvalidReason("unavailable");
         navigateTo("invalid", { mode: "replace" });
-    }, [navigateTo]);
+    }, [bundled, clearBundle, navigateTo]);
 
     const closesAt = ctx?.termination?.closesAt;
     useEffect(() => {
         const cutoff = closesAt ? Date.parse(closesAt) : NaN;
-        if (!Number.isFinite(cutoff)) return;
+        if (bundled || !Number.isFinite(cutoff)) return;
 
         let timer: number;
         let active = true;
@@ -529,13 +666,18 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             document.removeEventListener("visibilitychange", checkWhenVisible);
             window.removeEventListener("focus", checkOnReturn);
         };
-    }, [closesAt, recheckLinkUnavailable, showUnavailable]);
+    }, [bundled, closesAt, recheckLinkUnavailable, showUnavailable]);
 
     const redirectAfterAuthLoss = useCallback(async (
         mode: HistoryMode,
         notice: string | null = null,
         isCurrent?: () => boolean,
     ) => {
+        if (bundled && isCurrent?.() !== false) {
+            clearBundle();
+            setCtx(null);
+            navigateTo("loading");
+        }
         const unavailable = await recheckLinkUnavailable();
         if (!mounted.current || closed.current || isCurrent?.() === false) return;
         if (unavailable) {
@@ -549,25 +691,33 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             setPhoneNotice(notice);
         }
         navigateTo("phone", { mode });
-    }, [navigateTo, recheckLinkUnavailable, showUnavailable]);
+    }, [bundled, clearBundle, navigateTo, recheckLinkUnavailable, showUnavailable]);
 
     const isVerifiedScreen = screen === "service" || screen === "overview" || screen === "day" || screen === "done";
-    const shouldRefreshContext = isVerifiedScreen && ctx !== null && !ctx.termination;
+    const shouldRefreshContext = isVerifiedScreen && ctx !== null && (bundled || !ctx.termination);
     useLayoutEffect(() => {
         if (!shouldRefreshContext) return;
 
         let active = true;
         let midnightTimer: number;
         let midnightRecheckTimer: number;
+        let cutoffTimer: number;
         let midnightRefreshPending = false;
 
         async function fetchContext() {
             const generation = contextGeneration.current;
+            const controller = new AbortController();
+            backgroundRead.current = controller;
+            if (bundled) {
+                await refreshBundle.current?.(controller.signal);
+                return;
+            }
             // A normal context load takes precedence, including while a link re-check is pending.
             const isCurrent = () => active && !closed.current && generation === contextGeneration.current;
             try {
                 const { status, data } = await readOnce<TokenServiceRecordContext>(
                     "/context", (path, init, getTimeoutReason) => api(path, init, true, getTimeoutReason), isCurrent,
+                    controller.signal,
                 );
                 if (!isCurrent()) return;
                 if (status === 401 || status === 403) {
@@ -587,9 +737,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
 
         function refreshOnReturn() {
             // A reload after a write owns the stale context until its fresh copy commits.
-            if (!active || closed.current || contextIsStale.current || refreshingContext.current) return;
+            if (!active || closed.current || busyRef.current || pendingWrite.current || contextIsStale.current || refreshingContext.current) return;
             refreshingContext.current = fetchContext().finally(() => {
                 refreshingContext.current = null;
+                backgroundRead.current = null;
             });
         }
 
@@ -625,20 +776,34 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             }, nextMidnight + 1000 - now);
         }
 
+        function scheduleBundleCutoff() {
+            if (!bundled || !closesAt) return;
+            const remaining = Date.parse(closesAt) - Date.now();
+            if (!Number.isFinite(remaining)) return;
+            if (remaining > MAX_WINDOW_TIMER_MS) {
+                cutoffTimer = window.setTimeout(scheduleBundleCutoff, MAX_WINDOW_TIMER_MS);
+            } else if (remaining > 0) {
+                cutoffTimer = window.setTimeout(() => { void refreshAtMidnight(); }, remaining + 1000);
+            }
+        }
+
         const timer = window.setInterval(refreshOnReturn, CONTEXT_REFRESH_INTERVAL_MS);
         scheduleMidnightRefresh();
+        scheduleBundleCutoff();
         document.addEventListener("visibilitychange", refreshWhenVisible);
         window.addEventListener("focus", refreshOnReturn);
         return () => {
             active = false;
+            backgroundRead.current?.abort();
             midnightRefreshPending = false;
             window.clearInterval(timer);
             window.clearTimeout(midnightTimer);
             window.clearTimeout(midnightRecheckTimer);
+            window.clearTimeout(cutoffTimer);
             document.removeEventListener("visibilitychange", refreshWhenVisible);
             window.removeEventListener("focus", refreshOnReturn);
         };
-    }, [api, redirectAfterAuthLoss, shouldRefreshContext]);
+    }, [api, bundled, closesAt, redirectAfterAuthLoss, shouldRefreshContext]);
 
     // Branch calendar for this token. The access cookie only exists once the
     // context has loaded, so loading starts then (not on the first link check).
@@ -661,55 +826,302 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         () => (serviceDays ? calendar.withServiceDays(serviceDays) : calendar),
         [calendar, serviceDays],
     );
+    const startRead = useCallback(() => {
+        backgroundRead.current?.abort();
+        contextGeneration.current += 1;
+        return beginRead(readControl.current, () => mounted.current && !closed.current);
+    }, []);
+
+    const readBundleCases = useCallback(async (run: ReadRun) => {
+        const result = await readWithRetry<unknown>("/cases", (path, init, timeout) => api(path, init, false, timeout), run);
+        if (result.kind !== "ok") return result;
+        const parsed = bundleCasesSchema.safeParse(result.data);
+        if (!parsed.success) return { kind: "exhausted" } as const;
+        return { kind: "ok", data: { ...parsed.data, cases: parsed.data.cases.sort((a, b) => a.rank - b.rank) } } as const;
+    }, [api]);
+
+    const readSelectedContext = useCallback((caseId: string | undefined, run: ReadRun) =>
+        readWithRetry<TokenServiceRecordContext>(
+            "/context", (path, init, timeout) => api(path, init, true, timeout, caseId), run,
+        ), [api]);
+
+    const showDay = useCallback((
+        data: TokenServiceRecordContext,
+        index: number,
+        mode: HistoryMode,
+        requestedPage?: number,
+    ): boolean => {
+        if (!data.header || isRecordFinalizedStatus(data.recordStatus)
+            || (bundled && selectedRef.current?.status !== "writable")) return false;
+        const session = data.sessions.find((row) => row.sessionIndex === index);
+        const locked = session?.locked === true;
+        if (!locked) {
+            const submitted = new Set(data.sessions.filter((row) => row.locked).map((row) => row.sessionIndex));
+            if (!openSessionIndexes(submitted, data.totalSessions).includes(index)) return false;
+        }
+        const stored = getDrafts()?.drafts?.[index];
+        const editVersion = session?.updatedAt ?? session?.submittedAt ?? undefined;
+        const canRestoreEdit = bundled && locked && editVersion !== undefined && stored?.editVersion === editVersion;
+        const restored = locked ? (canRestoreEdit ? stored : undefined) : (stored?.editVersion ? undefined : stored);
+        setEditing(locked);
+        setMomSignature(null);
+        setDraft(locked && session
+            ? { ...makeSessionDraft(session), ...restored?.draft }
+            : initializeUnlockedDraft(index, data, restored?.draft));
+        const page = requestedPage ?? restored?.pageIdx ?? (locked ? DAY_PAGES.length - 1 : 0);
+        navigateTo("day", { mode, day: index, pageIdx: Math.min(Math.max(page, 0), DAY_PAGES.length - 1) });
+        return true;
+    }, [bundled, getDrafts, navigateTo]);
+
+    const applyContext = useCallback((
+        data: TokenServiceRecordContext,
+        historyMode: HistoryMode,
+        historyTarget?: WizardHistoryTarget,
+        continuation?: { index: number; date: string },
+    ) => {
+        const chosen = selectedRef.current;
+        const stored = getDrafts();
+        const serverHeader = (data.header as Record<string, string>) ?? {};
+        setCtx(data);
+        if (bundled) setCaregiver(data.employee?.name);
+        setDraft({});
+        setEditing(false);
+        setMomSignature(null);
+        setHeader(data.header
+            ? { deliveryType: "자연분만", ...serverHeader }
+            : { deliveryType: "자연분만", ...(stored?.header ?? {}) });
+
+        const submittedCount = data.sessions.filter((session) => session.locked).length;
+        if (chosen && bundleRef.current) {
+            // The selected case's fresh server state can advance before the next list request.
+            const progress = { submittedSessions: submittedCount, totalSessions: data.totalSessions };
+            const updated = { ...chosen, progress };
+            const list = { ...bundleRef.current, cases: bundleRef.current.cases.map((item) =>
+                sameAssignment(item, updated) ? updated : item) };
+            bundleRef.current = list;
+            setBundle(list);
+            selectedRef.current = updated;
+            setSelected(updated);
+        }
+        if (data.totalSessions > 0 && submittedCount === data.totalSessions) {
+            saveDrafts(null);
+            navigateTo("done", { mode: historyMode });
+            return;
+        }
+        if (historyTarget?.screen === "day" && historyTarget.day !== undefined
+            && showDay(data, historyTarget.day, historyMode, historyTarget.pageIdx)) return;
+        const index = continuation?.index;
+        if (index !== undefined && continuation) {
+            const session = data.sessions.find((row) => row.sessionIndex === index);
+            const planned = data.plannedSessionDates?.find((row) => row.sessionIndex === index);
+            const savedDate = stored?.drafts?.[index]?.draft?._date;
+            const serverDate = (session?.serviceDate || planned?.serviceDate)?.slice(0, 10);
+            if (!session?.locked && (!serverDate || serverDate === continuation.date)
+                && (!savedDate || savedDate === continuation.date)
+                && (!data.termination || continuation.date <= data.termination.day)
+                && showDay(data, index, historyMode)) {
+                setDraft((current) => ({ ...current, _date: continuation.date }));
+                return;
+            }
+        }
+        navigateTo(data.header || (chosen && chosen.status !== "writable") ? "overview" : "service", { mode: historyMode });
+    }, [bundled, getDrafts, navigateTo, saveDrafts, showDay]);
+
     const loadContext = useCallback(async (
         historyMode: HistoryMode = "replace",
-        { afterWrite = false, run }: { afterWrite?: boolean; run?: ReadRun } = {},
-    ) => {
-        if (closed.current) return false;
+        { afterWrite = false, run, allowRecovery = true, historyTarget, continuation }: {
+            afterWrite?: boolean;
+            run?: ReadRun;
+            allowRecovery?: boolean;
+            historyTarget?: WizardHistoryTarget;
+            continuation?: { index: number; date: string };
+        } = {},
+    ): Promise<TokenServiceRecordContext | null> => {
+        if (closed.current) return null;
         contextGeneration.current += 1;
         if (afterWrite) contextIsStale.current = true;
-        const readRun = run ?? beginRead(readControl.current, () => mounted.current && !closed.current);
-        const result = await readWithRetry<TokenServiceRecordContext>(
-            "/context", (path, init, getTimeoutReason) => api(path, init, true, getTimeoutReason), readRun,
-        );
-        if (!readRun.isCurrent() || result.kind === "stopped") return false;
-        if (result.kind === "exhausted") {
+        const readRun = run ?? startRead();
+        const chosen = selectedRef.current;
+        const result = await readSelectedContext(chosen?.caseId, readRun);
+        if (!readRun.isCurrent() || result.kind === "stopped") return null;
+        if (result.kind === "exhausted" || (result.kind === "ok" && bundled && !isBundleContext(result.data))) {
             navigateTo("load-failed", { mode: "none", failedLoad: { historyMode, afterWrite } });
-            return false;
+            return null;
         }
         if (result.kind === "definitive") {
             const authLost = result.status === 401 || result.status === 403;
+            if (bundled) {
+                setBundle(null);
+                setCaseSwitch(null);
+                setCtx(null);
+                setMomSignature(null);
+                setHeader({ deliveryType: "자연분만" });
+                setDraft({});
+                setCompletion(null);
+                navigateTo("loading", { mode: "none" });
+                if (allowRecovery && (authLost || result.status === 404)) {
+                    await recoverCase.current?.(historyMode, readRun);
+                } else {
+                    navigateTo("load-failed", { mode: "none", failedLoad: { historyMode, afterWrite } });
+                }
+                return null;
+            }
             if (afterWrite && authLost) {
                 await redirectAfterAuthLoss(historyMode, null, readRun.isCurrent);
-                return false;
+                return null;
             }
             setCtx(null);
             navigateTo(authLost ? "phone" : "invalid", { mode: historyMode });
-            return false;
+            return null;
+        }
+        applyContext(result.data, historyMode, historyTarget, continuation);
+        return result.data;
+    }, [applyContext, bundled, navigateTo, readSelectedContext, redirectAfterAuthLoss, startRead]);
+
+    const selectAndLoad = useCallback(async (
+        choice: ServiceRecordLinkCaseSummary,
+        mode: HistoryMode,
+        { run, historyTarget, continuation, allowRecovery }: {
+            run?: ReadRun;
+            historyTarget?: WizardHistoryTarget;
+            continuation?: { index: number; date: string };
+            allowRecovery?: boolean;
+        } = {},
+    ) => {
+        const list = bundleRef.current;
+        const allowed = list?.cases.find((item) => sameAssignment(item, choice));
+        if (!list || !allowed) return;
+        const load = run ?? startRead();
+        contextIsStale.current = true;
+        selectedRef.current = allowed;
+        setSelected(allowed);
+        pendingWrite.current = null;
+        setAwaitingWriteCheck(false);
+        rememberLastCase(list.draftScopeId, allowed);
+        setCtx(null);
+        setDraft({});
+        setHeader({ deliveryType: "자연분만" });
+        setMomSignature(null);
+        setCaseSwitch(null);
+        setCompletion(null);
+        setCaseNotice(null);
+        setErrorNotificationMessage(null);
+        navigateTo("loading", { mode: "none" });
+        try {
+            await loadContext(mode, { run: load, historyTarget, continuation, allowRecovery });
+        } finally {
+            if (load.isCurrent()) contextIsStale.current = false;
+        }
+    }, [loadContext, navigateTo, startRead]);
+
+    const loadBundle = useCallback(async (
+        mode: HistoryMode, run: ReadRun, { afterWrite = false, recovery = false } = {},
+    ) => {
+        const result = await readBundleCases(run);
+        if (!run.isCurrent() || result.kind === "stopped") return;
+        if (result.kind === "definitive" && (result.status === 401 || result.status === 403)) {
+            if (recovery || bundleRef.current) await redirectAfterAuthLoss(mode, AUTH_LOST_PHONE_NOTICE, run.isCurrent);
+            else navigateTo("phone", { mode });
+            return;
+        }
+        if (result.kind !== "ok") {
+            navigateTo("load-failed", { mode: "none", failedLoad: { historyMode: mode, afterWrite } });
+            return;
         }
         const { data } = result;
-        const stored = readStoredFormState(token);
-        const serverHeader = (data.header as Record<string, string>) ?? {};
-        const nextHeader = data.header
-            ? { deliveryType: "자연분만", ...serverHeader }
-            : { deliveryType: "자연분만", ...(stored?.header ?? {}) };
-        setCtx(data);
-        setHeader(nextHeader);
-
-        const submittedCount = data.sessions.filter((session) => session.locked).length;
-        if (data.totalSessions > 0 && submittedCount === data.totalSessions) {
-            clearStoredFormState(token);
-            setEditing(false);
-            setMomSignature(null);
-            navigateTo("done", { mode: historyMode });
-            return true;
+        const preferred = bundleRef.current?.draftScopeId === data.draftScopeId ? selectedRef.current : readLastCase(data);
+        publishBundle(data);
+        const choice = pickBundleCase(data.cases, preferred);
+        if (!choice) {
+            showUnavailable();
+            return;
         }
+        await selectAndLoad(choice, mode, { run, allowRecovery: !recovery });
+        if (recovery && run.isCurrent() && preferred && (!sameAssignment(choice, preferred)
+            || ("status" in preferred && preferred.status !== choice.status))) {
+            setCaseNotice("이전 기록지의 작성 권한이 변경됐어요. 현재 담당 기록지를 확인해 주세요.");
+        }
+    }, [navigateTo, publishBundle, readBundleCases, redirectAfterAuthLoss, selectAndLoad, showUnavailable]);
 
-        setEditing(false);
-        setMomSignature(null);
-        navigateTo(data.header ? "overview" : "service", { mode: historyMode });
-        return true;
-    }, [api, navigateTo, redirectAfterAuthLoss, token]);
+    useLayoutEffect(() => {
+        recoverCase.current = (mode, run) => loadBundle(mode, run, { recovery: true });
+    }, [loadBundle]);
+
+    useLayoutEffect(() => {
+        refreshBundle.current = async (signal) => {
+            const chosen = selectedRef.current;
+            const previous = bundleRef.current;
+            const current = () => mounted.current && !closed.current && !signal.aborted
+                && !busyRef.current && sameAssignment(selectedRef.current, chosen);
+            if (!previous || !chosen || !current()) return;
+            try {
+                const listResponse = await readOnce<unknown>(
+                    "/cases", (path, init, timeout) => api(path, init, false, timeout), current, signal,
+                );
+                if (!current()) return;
+                if (listResponse.status === 401 || listResponse.status === 403) {
+                    const authRun = startRead();
+                    await redirectAfterAuthLoss("replace", AUTH_LOST_PHONE_NOTICE, authRun.isCurrent);
+                    return;
+                }
+                const parsed = bundleCasesSchema.safeParse(listResponse.data);
+                if (!parsed.success) return;
+                const list = { ...parsed.data, cases: parsed.data.cases.sort((a, b) => a.rank - b.rank) };
+                const sameScope = list.draftScopeId === previous.draftScopeId;
+                const allowed = sameScope ? list.cases.find((item) => sameAssignment(item, chosen)) : undefined;
+                publishBundle(list);
+                if (!allowed || allowed.status !== chosen.status) {
+                    const next = pickBundleCase(list.cases, allowed);
+                    if (!next) {
+                        showUnavailable();
+                        return;
+                    }
+                    await selectAndLoad(next, "replace");
+                    if (mounted.current && sameAssignment(selectedRef.current, next)) {
+                        setCaseNotice("기록지 상태가 변경됐어요. 현재 작성할 수 있는 회차를 확인해 주세요.");
+                    }
+                    return;
+                }
+
+                selectedRef.current = allowed;
+                setSelected(allowed);
+                const fresh = await readOnce<TokenServiceRecordContext>(
+                    "/context", (path, init, timeout) => api(path, init, true, timeout, allowed.caseId), current, signal,
+                );
+                if (!current()) return;
+                if (fresh.status === 401 || fresh.status === 403 || fresh.status === 404) {
+                    setBundle(null);
+                    setCaseSwitch(null);
+                    setCtx(null);
+                    setMomSignature(null);
+                    setDraft({});
+                    setHeader({ deliveryType: "자연분만" });
+                    setCompletion(null);
+                    navigateTo("loading");
+                    await loadBundle("replace", startRead(), { recovery: true });
+                    return;
+                }
+                if (!isBundleContext(fresh.data)) return;
+                const data = fresh.data;
+                const oldSession = ctx?.sessions.find((session) => session.sessionIndex === day);
+                const newSession = data.sessions.find((session) => session.sessionIndex === day);
+                const openedElsewhere = (screen === "service" && data.header)
+                    || (screen === "day" && (newSession?.locked !== oldSession?.locked
+                        || newSession?.updatedAt !== oldSession?.updatedAt
+                        || day > data.totalSessions || isRecordFinalizedStatus(data.recordStatus)));
+                if (openedElsewhere) {
+                    if (newSession?.locked) discardSessionDraft(day);
+                    applyContext(data, "replace");
+                    setCaseNotice("다른 화면에서 저장된 변경사항을 불러왔어요.");
+                    return;
+                }
+                setCtx(data);
+            } catch {
+                // The write endpoints still verify access. Refresh on the next visibility or timer event.
+            }
+        };
+    }, [api, applyContext, ctx, day, discardSessionDraft, loadBundle, navigateTo, publishBundle,
+        redirectAfterAuthLoss, screen, selectAndLoad, showUnavailable, startRead]);
 
     // Validate the public link first, then restore a previously verified browser session.
     useEffect(() => {
@@ -729,13 +1141,15 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 return;
             }
             const { data } = result;
-            if (result.kind !== "ok" || !data?.valid) {
+            if (result.kind !== "ok" || data?.valid !== true) {
+                if (bundled) clearBundle();
                 setInvalidReason(data?.reason === "not_found" ? "not_found" : "unavailable");
                 navigateTo("invalid", { mode: historyMode });
                 return;
             }
             try {
-                await loadContext(historyMode, { afterWrite, run });
+                if (bundled) await loadBundle(historyMode, run, { afterWrite });
+                else await loadContext(historyMode, { afterWrite, run });
             } catch {
                 if (run.isCurrent()) navigateTo("invalid", { mode: historyMode });
             }
@@ -747,78 +1161,104 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             alive = false;
             openLink.current = null;
             control.generation++;
+            if (control.abortOnSupersession) control.controller?.abort();
             control.cancelWait?.();
         };
-    }, [api, loadContext, navigateTo, token]);
+    }, [api, bundled, clearBundle, loadBundle, loadContext, navigateTo, token]);
 
     // Keep history blocked until the fresh or cleared context commits.
     useEffect(() => {
         contextIsStale.current = false;
     }, [ctx]);
 
+    const confirmLeavingSignature = useCallback((move: () => void) => {
+        if (clientSignature) setCaseSwitch(() => move);
+        else move();
+    }, [clientSignature]);
+
     useEffect(() => {
         const handlePopState = () => {
-            if (contextIsStale.current) return;
             const pathToken = /^\/service-record\/([^/]+)\/?$/.exec(window.location.pathname)?.[1];
-            if (closed.current || !ctx || !pathToken || normalizeServiceRecordLinkToken(pathToken) !== token) return;
+            if (closed.current || !pathToken || normalizeServiceRecordLinkToken(pathToken) !== token) return;
+            if (contextIsStale.current || busyRef.current || pendingWrite.current) {
+                if (bundled) writeWizardHistory(screen, "replace", day, pageIdx, activeKey());
+                return;
+            }
+            if (!ctx) return;
             const target = readWizardHistory();
-            if (!target) return;
 
+            if (bundled) {
+                const list = bundleRef.current;
+                if (!target || !list) return;
+                const targetKey = window.history.state?.serviceRecordCase;
+                const allowed = list.cases.find((item) => caseDraftKey(list.draftScopeId, item) === targetKey);
+                const current = selectedRef.current;
+                const restoreCurrent = () => writeWizardHistory(screen, "replace", day, pageIdx, activeKey());
+                if (!allowed || !current) {
+                    restoreCurrent();
+                    return;
+                }
+                if (!sameAssignment(current, allowed)) {
+                    if (clientSignature) restoreCurrent();
+                    confirmLeavingSignature(() => { void selectAndLoad(allowed, "replace", { historyTarget: target }); });
+                    return;
+                }
+                // Older wizard entries cannot reopen a completed or read-only case for writing.
+                if (isCaseComplete(current)) {
+                    navigateTo("done", { mode: "replace" });
+                    return;
+                }
+                if (target.screen === "day" && target.day === day && screen === "day"
+                    && target.pageIdx !== undefined && current.status === "writable") {
+                    navigateTo("day", { day, pageIdx: Math.min(Math.max(target.pageIdx, 0), DAY_PAGES.length - 1) });
+                    return;
+                }
+                if (clientSignature) restoreCurrent();
+                confirmLeavingSignature(() => {
+                    setMomSignature(null);
+                    if (target.screen === "day" && target.day !== undefined
+                        && showDay(ctx, target.day, "replace", target.pageIdx)) return;
+                    navigateTo(ctx.header || current.status !== "writable" ? "overview" : "service", { mode: "replace" });
+                });
+                return;
+            }
+
+            if (!target) return;
             if (target.screen === "phone") {
-                if (ctx?.header) navigateTo("overview", { mode: "replace" });
+                if (ctx.header) navigateTo("overview", { mode: "replace" });
                 else navigateTo("phone", { mode: "none" });
                 return;
             }
-            if (target.screen === "service") {
-                if (ctx?.header) navigateTo("overview", { mode: "replace" });
-                else navigateTo("service", { mode: "none" });
-                return;
-            }
-            if (target.screen === "overview") {
-                navigateTo(ctx?.header ? "overview" : "service", { mode: ctx?.header ? "none" : "replace" });
+            if (target.screen === "service" || target.screen === "overview") {
+                navigateTo(ctx.header ? "overview" : "service", { mode: target.screen === "service" && ctx.header
+                    || target.screen === "overview" && !ctx.header ? "replace" : "none" });
                 return;
             }
             if (target.screen === "done") {
                 navigateTo("done", { mode: "none" });
                 return;
             }
-            if (!ctx?.header || target.day === undefined || target.pageIdx === undefined) {
-                navigateTo(ctx?.header ? "overview" : "service", { mode: "replace" });
+            if (!ctx.header || target.day === undefined || target.pageIdx === undefined) {
+                navigateTo(ctx.header ? "overview" : "service", { mode: "replace" });
                 return;
             }
-
             const targetDay = Math.min(Math.max(target.day, 1), Math.max(ctx.totalSessions, 1));
-            const session = ctx.sessions.find((row) => row.sessionIndex === targetDay);
-            const isLockedSession = Boolean(session?.locked);
-            const targetPageIdx = Math.min(Math.max(target.pageIdx, 0), DAY_PAGES.length - 1);
-            setEditing(isLockedSession);
-            setMomSignature(null);
-            if (isLockedSession && session) {
-                setDraft({
-                    _date: session.serviceDate.slice(0, 10),
-                    ...(session.answers ?? {}),
-                    etcService: session.etcService ?? "",
-                    notes: session.notes ?? "",
-                    paymentConfirmed: Boolean(session.paymentConfirmed),
-                });
-            } else {
-                const submitted = new Set(ctx.sessions.filter((row) => row.locked).map((row) => row.sessionIndex));
-                if (!openSessionIndexes(submitted, ctx.totalSessions).includes(targetDay)) {
-                    navigateTo("overview", { mode: "replace" });
-                    return;
-                }
-                setDraft(initializeUnlockedDraft(token, targetDay, ctx));
-            }
-            navigateTo("day", {
-                mode: "none",
-                day: targetDay,
-                pageIdx: targetPageIdx,
-            });
+            if (!showDay(ctx, targetDay, "none", target.pageIdx)) navigateTo("overview", { mode: "replace" });
         };
 
         window.addEventListener("popstate", handlePopState);
         return () => window.removeEventListener("popstate", handlePopState);
-    }, [ctx, navigateTo, token]);
+    }, [activeKey, bundled, clientSignature, confirmLeavingSignature, ctx, day, navigateTo, pageIdx, screen, selectAndLoad, showDay, token]);
+
+    useEffect(() => {
+        if (!bundled || (!draftWarning && !clientSignature && !busy && !awaitingWriteCheck)) return;
+        const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
+            event.preventDefault();
+            event.returnValue = "";
+        };
+        window.addEventListener("beforeunload", warnBeforeLeaving);
+        return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
+    }, [awaitingWriteCheck, bundled, busy, clientSignature, draftWarning]);
 
     const lockedDays = useMemo(() => new Set((ctx?.sessions ?? []).filter((s) => s.locked).map((s) => s.sessionIndex)), [ctx]);
     const openDays = useCallback(() => openSessionIndexes(lockedDays, ctx?.totalSessions ?? 0), [lockedDays, ctx?.totalSessions]);
@@ -836,19 +1276,54 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
      * The browser draft survives re-verification.
      * Returns true when the response was an auth refusal, so the caller stops without an error notification.
      */
-    function handleAuthLost(res: Response): boolean {
-        if (res.status !== 401 && res.status !== 403) return false;
+    async function handleAuthLost(status: number): Promise<boolean> {
+        if (status !== 401 && status !== 403 && !(bundled && status === 404)) return false;
         contextGeneration.current += 1;
         setDateSheetOpen(false);
         setSubmitModalOpen(false);
         setDeleteModalOpen(false);
         setErrorNotificationMessage(null);
-        void redirectAfterAuthLoss("replace", AUTH_LOST_PHONE_NOTICE);
+        if (bundled) {
+            pendingWrite.current = null;
+            setAwaitingWriteCheck(false);
+            setBundle(null);
+            setCtx(null);
+            setDraft({});
+            setHeader({ deliveryType: "자연분만" });
+            setMomSignature(null);
+            setCompletion(null);
+            navigateTo("loading");
+            await loadBundle("replace", startRead(), { recovery: true });
+        } else {
+            void redirectAfterAuthLoss("replace", AUTH_LOST_PHONE_NOTICE);
+        }
         return true;
     }
+
+    function beginBusy(): boolean {
+        if (busyRef.current || closed.current) return false;
+        busyRef.current = true;
+        if (bundled) backgroundRead.current?.abort();
+        setBusy(true);
+        return true;
+    }
+
+    function finishBusy() {
+        busyRef.current = false;
+        if (mounted.current) setBusy(false);
+    }
+
+    function changeCase(caseId: string) {
+        if (pendingWrite.current || busyRef.current || caseId === selectedRef.current?.caseId) return;
+        const target = bundleRef.current?.cases.find((item) => item.caseId === caseId);
+        if (!target) return;
+        confirmLeavingSignature(() => { void selectAndLoad(target, "push"); });
+    }
+
     async function submitPhone() {
         if (phone.replace(/\D/g, "").length < 10) { setPhoneError("휴대폰 번호를 입력해 주세요."); return; }
-        setBusy(true); setPhoneError(null); setPhoneFieldError(null);
+        if (!beginBusy()) return;
+        setPhoneError(null); setPhoneFieldError(null);
         try {
             const res = await api("/verify", {
                 method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone }),
@@ -858,7 +1333,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             if (!mounted.current || closed.current) return;
             if (data?.ok === true) {
                 setPhoneNotice(null);
-                await loadContext("push");
+                if (bundled) {
+                    setPhone("");
+                    await loadBundle("push", startRead());
+                } else await loadContext("push");
             } else {
                 const unavailable = await recheckLinkUnavailable();
                 if (!mounted.current || closed.current) return;
@@ -871,7 +1349,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             }
         } catch {
             if (!closed.current) setPhoneError("확인 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.");
-        } finally { setBusy(false); }
+        } finally { finishBusy(); }
     }
     function handlePhoneChange(value: string) {
         setPhoneFieldError(null);
@@ -883,31 +1361,139 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             setPhone(`${digits.slice(0, 3)}-${digits.slice(3, middleEnd)}-${digits.slice(middleEnd)}`);
         }
     }
-    useEffect(() => {
+    useLayoutEffect(() => {
+        if (bundled && (!ctx || selectedRef.current?.status !== "writable")) return;
         if (screen === "service") {
-            writeStoredFormState(token, { ...(readStoredFormState(token) ?? {}), header });
+            saveDrafts({ ...(getDrafts() ?? {}), header });
             return;
         }
-        if (screen === "day" && !editing) {
-            const stored = readStoredFormState(token);
-            writeStoredFormState(token, { header, drafts: { ...stored?.drafts, [day]: { pageIdx, draft } } });
+        if (screen === "day" && (!editing || bundled)) {
+            const session = ctx?.sessions.find((row) => row.sessionIndex === day);
+            const editVersion = editing ? session?.updatedAt ?? session?.submittedAt ?? undefined : undefined;
+            if (editing && !editVersion) return;
+            const stored = getDrafts();
+            saveDrafts({ header, drafts: { ...stored?.drafts, [day]: { pageIdx, draft, editVersion } } });
         }
-    }, [day, draft, editing, header, pageIdx, screen, token]);
+    }, [bundled, ctx, day, draft, editing, getDrafts, header, pageIdx, saveDrafts, screen]);
+
+    async function reconcileBundleWrite(write: BundleWrite): Promise<void> {
+        const chosen = selectedRef.current;
+        if (!chosen) return;
+        const run = startRead();
+        pendingWrite.current = write;
+        setAwaitingWriteCheck(true);
+        setSubmitModalOpen(false);
+        setDeleteModalOpen(false);
+        const result = await readSelectedContext(chosen.caseId, run);
+        if (!run.isCurrent()) return;
+        if (result.kind === "definitive"
+            && await handleAuthLost(result.status)) return;
+        if (result.kind !== "ok" || !isBundleContext(result.data)) {
+            setErrorNotificationMessage("연결을 확인한 뒤 저장 결과를 다시 확인해 주세요. 입력한 내용은 남아 있어요.");
+            return;
+        }
+
+        const { data } = result;
+        const outcome = write.result(data);
+        if (outcome === "unchanged" && write.acknowledged) {
+            setErrorNotificationMessage("서버에서 아직 저장 결과를 확인하지 못했어요. 잠시 후 다시 확인해 주세요.");
+            return;
+        }
+        pendingWrite.current = null;
+        setAwaitingWriteCheck(false);
+        if (outcome === "unchanged") {
+            setErrorNotificationMessage("저장된 기록을 찾지 못했어요. 입력 내용을 확인한 뒤 다시 시도해 주세요.");
+            return;
+        }
+        if (outcome === "conflict") {
+            applyContext(data, "replace");
+            setErrorNotificationMessage("이미 저장된 기록이 있어요. 제공기록표에서 확인해 주세요.");
+            return;
+        }
+
+        if (write.session !== undefined) discardSessionDraft(write.session);
+        else {
+            const stored = getDrafts();
+            saveDrafts(stored?.drafts ? { drafts: stored.drafts } : null);
+        }
+        applyContext(data, write.mode);
+
+        if (!write.submittedDate || write.session === undefined) return;
+        if (write.editing) {
+            toast({ variant: "success", title: `${write.session}회차 수정이 저장됐어요` });
+            return;
+        }
+        const summaries = await readBundleCases(run);
+        if (!run.isCurrent()) return;
+        if (summaries.kind === "definitive"
+            && await handleAuthLost(summaries.status)) return;
+        if (summaries.kind !== "ok") {
+            setCaseNotice("제출을 확인했어요. 다른 아기의 기록은 해당 탭에서 확인해 주세요.");
+            return;
+        }
+        const sameScope = summaries.data.draftScopeId === bundleRef.current?.draftScopeId;
+        publishBundle(summaries.data);
+        const confirmed = sameScope ? summaries.data.cases.find((item) => sameAssignment(item, chosen)) : undefined;
+        if (!confirmed) {
+            const next = pickBundleCase(summaries.data.cases);
+            if (next) await selectAndLoad(next, "replace");
+            else showUnavailable();
+            return;
+        }
+        selectedRef.current = confirmed;
+        setSelected(confirmed);
+        const continuation = getCaseContinuation(summaries.data.cases, confirmed, write.submittedDate);
+        if (continuation) {
+            setCompletion({
+                label: caregiverBundleBabyLabel(confirmed),
+                day: write.session,
+                date: write.submittedDate,
+                continuation,
+            });
+        } else {
+            setCaseNotice(`${caregiverBundleBabyLabel(confirmed)} ${write.session}회차 제출을 확인했어요.`);
+        }
+    }
+
+    async function retryBundleWriteCheck() {
+        const write = pendingWrite.current;
+        if (!write || !beginBusy()) return;
+        setErrorNotificationMessage(null);
+        try {
+            await reconcileBundleWrite(write);
+        } finally {
+            finishBusy();
+        }
+    }
 
     async function saveHeader() {
-        setBusy(true);
+        if (bundled && pendingWrite.current) return retryBundleWriteCheck();
+        if ((bundled && selectedRef.current?.status !== "writable") || !beginBusy()) return;
         try {
+            const check: BundleWrite["result"] = (data) => {
+                if (!data.header) return "unchanged";
+                return SERVICE_RECORD_HEADER_KEYS.every((key) => String(data.header?.[key] ?? "") === (header[key] ?? ""))
+                    ? "confirmed" : "conflict";
+            };
             const request = { method: "PUT", body: JSON.stringify(header) };
             let response: Response;
             try {
-                response = await api("/header", request);
+                response = await writeCase("/header", request);
             } catch {
-                if (mounted.current && !closed.current) setErrorNotificationMessage("저장됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 저장해 주세요.");
+                if (bundled && mounted.current && !closed.current) {
+                    await reconcileBundleWrite({ mode: "replace", acknowledged: false, result: check });
+                } else if (mounted.current && !closed.current) {
+                    setErrorNotificationMessage("저장됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 저장해 주세요.");
+                }
                 return;
             }
             if (!mounted.current || closed.current) return;
+            if (bundled && (response.ok || isTransientReadStatus(response.status) || response.status === 409)) {
+                await reconcileBundleWrite({ mode: "replace", acknowledged: response.ok, result: check });
+                return;
+            }
             if (!response.ok) {
-                if (handleAuthLost(response)) return;
+                if (await handleAuthLost(response.status)) return;
                 const body: unknown = await response.json().catch(() => ({}));
                 if (!mounted.current || closed.current) return;
                 setErrorNotificationMessage(problemMessage(response.status, body, "기본정보 저장에 실패했어요."));
@@ -915,45 +1501,22 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             }
             clearStoredFormState(token);
             await loadContext("replace", { afterWrite: true });
-        } finally { setBusy(false); }
+        } finally { finishBusy(); }
     }
 
-    function openDay(d: number, editExisting = false) {
-        const session = ctx?.sessions.find((row) => row.sessionIndex === d);
-        const shouldEdit = editExisting || Boolean(session?.locked);
-        if (shouldEdit && !session?.locked) return;
-        if (!shouldEdit && !openDays().includes(d)) return;
-        if (!ctx || d < 1 || d > ctx.totalSessions || isRecordFinalizedStatus(ctx.recordStatus)) return;
-        setServiceDateError(null);
-
-        setEditing(shouldEdit);
-        setMomSignature(null);
-        let initialPageIdx: number;
-        if (shouldEdit && session) {
-            initialPageIdx = DAY_PAGES.length - 1;
-            setDraft({
-                _date: session.serviceDate.slice(0, 10),
-                ...(session.answers ?? {}),
-                etcService: session.etcService ?? "",
-                notes: session.notes ?? "",
-                paymentConfirmed: Boolean(session.paymentConfirmed),
-            });
-        } else {
-            const storedDraft = readStoredFormState(token)?.drafts?.[d];
-            initialPageIdx = storedDraft
-                ? Math.min(Math.max(storedDraft.pageIdx, 0), DAY_PAGES.length - 1)
-                : 0;
-            setDraft(initializeUnlockedDraft(token, d, ctx));
-        }
-        navigateTo("day", { mode: "push", day: d, pageIdx: initialPageIdx });
+    function openDay(index: number, editExisting = false) {
+        if (!ctx || busyRef.current || index < 1 || index > ctx.totalSessions) return;
+        if (editExisting && !ctx.sessions.some((row) => row.sessionIndex === index && row.locked)) return;
+        showDay(ctx, index, "push");
     }
 
     async function submitDay() {
+        if (bundled && pendingWrite.current) return retryBundleWriteCheck();
+        if ((bundled && selectedRef.current?.status !== "writable") || !beginBusy()) return;
         // Captured before any await: the toast fires after the context reloads.
         const submittedDay = day;
         const wasEditing = editing;
         const serviceDate = (draft["_date"] as string) ?? defaultDate(day);
-        setBusy(true);
         try {
             const currentSession = ctx?.sessions.find((session) => session.sessionIndex === day);
             const body = {
@@ -965,17 +1528,47 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 momApproval: MOM_APPROVAL_APPROVED,
                 ...(!currentSession?.clientSignature && clientSignature ? { clientSignature } : {}),
             };
+            const writeCheck = (acknowledged: boolean): BundleWrite => ({
+                mode: "push",
+                acknowledged,
+                session: submittedDay,
+                submittedDate: serviceDate,
+                editing: wasEditing,
+                result: (data) => {
+                    const row = data.sessions.find((item) => item.sessionIndex === submittedDay);
+                    if (!row?.locked) return wasEditing ? "conflict" : "unchanged";
+                    if (row.serviceDate.slice(0, 10) !== serviceDate) {
+                        return wasEditing && row.updatedAt === currentSession?.updatedAt ? "unchanged" : "conflict";
+                    }
+                    if (acknowledged) return "confirmed";
+                    if (!wasEditing) return body.clientSignature && row.clientSignature !== body.clientSignature
+                        ? "conflict" : "confirmed";
+                    const sameFields = (row.notes ?? "") === (body.notes ?? "").trim()
+                        && (row.etcService ?? "") === (body.etcService ?? "").trim()
+                        && Boolean(row.paymentConfirmed) === body.paymentConfirmed
+                        && Object.entries(body.answers).filter(([key]) =>
+                            !["notes", "etcService", "paymentConfirmed"].includes(key))
+                            .every(([key, value]) => JSON.stringify(row.answers?.[key]) === JSON.stringify(value));
+                    if (sameFields) return "confirmed";
+                    return row.updatedAt === currentSession?.updatedAt ? "unchanged" : "conflict";
+                },
+            });
             const request = { method: "POST", body: JSON.stringify(body) };
             let res: Response;
             try {
-                res = await api(`/sessions/${day}/submit`, request);
+                res = await writeCase(`/sessions/${day}/submit`, request);
             } catch {
-                if (mounted.current && !closed.current) setErrorNotificationMessage("제출됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 제출해 주세요.");
+                if (bundled && mounted.current && !closed.current) await reconcileBundleWrite(writeCheck(false));
+                else if (mounted.current && !closed.current) setErrorNotificationMessage("제출됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 제출해 주세요.");
                 return;
             }
             if (!mounted.current || closed.current) return;
+            if (bundled && (res.ok || isTransientReadStatus(res.status) || res.status === 409)) {
+                await reconcileBundleWrite(writeCheck(res.ok));
+                return;
+            }
             if (!res.ok) {
-                if (handleAuthLost(res)) return;
+                if (await handleAuthLost(res.status)) return;
                 const e: unknown = await res.json().catch(() => ({}));
                 if (!mounted.current || closed.current) return;
                 const normalized = normalizeApiError(
@@ -1016,23 +1609,33 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                     ),
                 });
             }
-        } finally { setBusy(false); }
+        } finally { finishBusy(); }
     }
 
     async function deleteSession() {
+        if (bundled && pendingWrite.current) return retryBundleWriteCheck();
         const deletedDay = day;
-        if (busy || !ctx?.sessions.some((row) => row.sessionIndex === deletedDay)) return;
-        setBusy(true);
+        if (!ctx?.sessions.some((row) => row.sessionIndex === deletedDay)
+            || (bundled && selectedRef.current?.status !== "writable") || !beginBusy()) return;
         try {
+            const writeCheck = (acknowledged: boolean): BundleWrite => ({
+                mode: "push", acknowledged, session: deletedDay,
+                result: (data) => data.sessions.some((row) => row.sessionIndex === deletedDay) ? "unchanged" : "confirmed",
+            });
             let res: Response;
             try {
-                res = await api(`/sessions/${deletedDay}`, { method: "DELETE" });
+                res = await writeCase(`/sessions/${deletedDay}`, { method: "DELETE" });
             } catch {
-                if (mounted.current && !closed.current) setErrorNotificationMessage("삭제됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.");
+                if (bundled && mounted.current && !closed.current) await reconcileBundleWrite(writeCheck(false));
+                else if (mounted.current && !closed.current) setErrorNotificationMessage("삭제됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.");
                 return;
             }
             if (!mounted.current || closed.current) return;
-            if (handleAuthLost(res)) return;
+            if (await handleAuthLost(res.status)) return;
+            if (bundled && (res.ok || isTransientReadStatus(res.status) || res.status === 409)) {
+                await reconcileBundleWrite(writeCheck(res.ok));
+                return;
+            }
             if (!res.ok) {
                 const body: unknown = await res.json().catch(() => ({}));
                 if (!mounted.current || closed.current) return;
@@ -1046,7 +1649,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         } catch {
             if (mounted.current && !closed.current) setErrorNotificationMessage("기록을 삭제하지 못했어요.");
         } finally {
-            setBusy(false);
+            finishBusy();
         }
     }
 
@@ -1068,19 +1671,50 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             return { ...d, [k]: arr };
         });
 
-    const isRecordFinalized = isRecordFinalizedStatus(ctx?.recordStatus);
+    const isRecordFinalized = isRecordFinalizedStatus(ctx?.recordStatus) || Boolean(selected && selected.status !== "writable");
     const showCalendarNotice = ctx !== null
         && (screen === "overview" || screen === "day")
         && calendarError !== null;
     const termination = isVerifiedScreen ? ctx?.termination : undefined;
-    const babyLabel = screen === "day" ? verifiedServiceRecordBabyLabel(ctx) : null;
+    const babyLabel = selected ? caregiverBundleBabyLabel(selected) : (screen === "day" ? verifiedServiceRecordBabyLabel(ctx) : null);
     const dayRecordLabel = babyLabel ? `${babyLabel} ${day}회차 기록` : `${day}회차 기록`;
     const deleteQuestion = `${dayRecordLabel}을 삭제할까요?`;
 
     return (
         <>
         <MobileServiceRecordWizard
-            data-component="mobile_service-record_wizard"
+            data-component={WIZARD}
+            bundle={bundle && selected ? {
+                label: caregiverBundleBabyLabel(selected),
+                allComplete: bundle.cases.every(isCaseComplete),
+                readOnly: selected.status !== "writable",
+                panel: bundle.cases.length > 1 ? { id: PANEL_ID, labelId: `${PANEL_ID}-case-${selected.rank}` } : undefined,
+                picker: bundle.cases.length > 1 ? (
+                    <CaregiverBabyTabs
+                        data-component={`${WIZARD}_babies`}
+                        cases={bundle.cases}
+                        selected={selected.caseId}
+                        caregiver={caregiver}
+                        panelId={PANEL_ID}
+                        disabled={busy || awaitingWriteCheck}
+                        onSelect={changeCase}
+                    />
+                ) : undefined,
+                draftWarning: draftWarning || caseNotice ? (
+                    <Alert
+                        variant={draftWarning ? "warning" : "info"}
+                        data-components={{
+                            root: `${WIZARD}_case-notice`,
+                            icon: `${WIZARD}_case-notice_icon`,
+                            content: `${WIZARD}_case-notice_content`,
+                        }}
+                    >
+                        <AlertDescription>{draftWarning
+                            ? "이 기기의 임시저장 공간을 사용할 수 없어요. 화면을 닫거나 새로고침하면 입력 내용이 사라져요."
+                            : caseNotice}</AlertDescription>
+                    </Alert>
+                ) : undefined,
+            } : undefined}
             screen={screen}
             phone={phone}
             phoneError={phoneError}
@@ -1088,7 +1722,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             phoneNotice={phoneNotice}
             invalidReason={invalidReason}
             loadFailedAfterWrite={loadFailedAfterWrite}
-            onRetryLoad={() => { void openLink.current?.(failedLoadMode.current, loadFailedAfterWrite); }}
+            onRetryLoad={() => {
+                if (busyRef.current) return;
+                void openLink.current?.(failedLoadMode.current, loadFailedAfterWrite);
+            }}
             context={ctx}
             header={header}
             day={day}
@@ -1104,7 +1741,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             defaultDate={defaultDate}
             onPhoneChange={handlePhoneChange}
             onSubmitPhone={submitPhone}
-            onBack={() => window.history.back()}
+            onBack={() => {
+                if (!busyRef.current && !pendingWrite.current) window.history.back();
+            }}
             onHeaderChange={(key, value) => setHeader((current) => ({ ...current, [key]: value }))}
             onDeliveryTypeChange={(value) => setHeader((current) => ({ ...current, deliveryType: value }))}
             onSaveHeader={saveHeader}
@@ -1179,17 +1818,82 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                     <NotificationOneButtonModal
                         open={errorNotificationMessage !== null}
                         onOpenChange={(open) => {
-                            if (!open) setErrorNotificationMessage(null);
+                            if (!open && !pendingWrite.current) setErrorNotificationMessage(null);
                         }}
                         data-component="mobile_service-record_error-notification"
                         title="요청을 완료하지 못했습니다."
                         description={errorNotificationMessage ?? ""}
                         isDescriptionVisuallyHidden={false}
-                        onAcknowledge={() => setErrorNotificationMessage(null)}
+                        buttonLabel={awaitingWriteCheck ? "저장 결과 확인" : "확인"}
+                        onAcknowledge={() => {
+                            if (awaitingWriteCheck) void retryBundleWriteCheck();
+                            else setErrorNotificationMessage(null);
+                        }}
                     />
                 ),
             }}
         />
+        <ApprovalTwoButtonModal
+            open={caseSwitch !== null}
+            onOpenChange={(open) => { if (!open) setCaseSwitch(null); }}
+            data-component={`${WIZARD}_signature-leave`}
+            title="작성 화면을 이동할까요?"
+            description="입력한 기록은 남지만 아직 제출하지 않은 서명은 지워져요."
+            isDescriptionVisuallyHidden={false}
+            cancelLabel="계속 작성"
+            approvalLabel="이동하기"
+            onApprove={() => {
+                const move = caseSwitch;
+                setCaseSwitch(null);
+                if (!busyRef.current && !pendingWrite.current) move?.();
+            }}
+        />
+        {completion && (
+            <ApprovalTwoButtonModal
+                open
+                onOpenChange={(open) => { if (!open) setCompletion(null); }}
+                data-component={`${WIZARD}_case-completion`}
+                title={(
+                    <span
+                        data-component={`${WIZARD}_case-completion_title_summary`}
+                        data-slot="completion-title"
+                        className={bundleStyles.completionTitle}
+                    >
+                        <span data-slot="completion-mark" aria-hidden="true" className={bundleStyles.completionMark}>
+                            <Check size={24} strokeWidth={2.6} />
+                        </span>
+                        {completion.label} {completion.day}회차 제출 완료
+                    </span>
+                )}
+                description={completion.continuation.next
+                    ? `${formatMonthDayKo(completion.date)} ${caregiverBundleBabyLabel(completion.continuation.target)} 기록이 남아 있어요.`
+                    : `${caregiverBundleBabyLabel(completion.continuation.target)}의 제공기록표에서 작성할 회차를 확인해 주세요.`}
+                isDescriptionVisuallyHidden={false}
+                cancelLabel="제공기록표로 돌아가기"
+                approvalLabel={`${caregiverBundleBabyLabel(completion.continuation.target)} ${completion.continuation.next?.kind === "session"
+                    ? `${completion.continuation.next.sessionIndex}회차 작성하기`
+                    : completion.continuation.next?.kind === "header" ? "기본정보 작성하기" : "제공기록표 보기"}`}
+                onApprove={() => {
+                    if (busyRef.current) return;
+                    const chosen = selectedRef.current;
+                    const list = bundleRef.current;
+                    const previous = completion.continuation;
+                    if (!chosen || !list) return;
+                    const continuation = getCaseContinuation(list.cases, chosen, completion.date);
+                    if (!continuation || !sameAssignment(continuation.target, previous.target)) {
+                        setCompletion(null);
+                        setCaseNotice("작성 가능한 회차가 변경됐어요. 제공기록표를 확인해 주세요.");
+                        return;
+                    }
+                    const { next } = continuation;
+                    const options = next?.kind === "session" && previous.next?.kind === "session"
+                        && next.sessionIndex === previous.next.sessionIndex
+                        ? { continuation: { index: next.sessionIndex, date: completion.date } }
+                        : undefined;
+                    void selectAndLoad(continuation.target, "push", options);
+                }}
+            />
+        )}
         {termination || showCalendarNotice ? (
             <div data-slot="record-notices" className="sticky inset-x-0 bottom-0 z-40">
                 {termination ? (
@@ -1214,10 +1918,29 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     );
 }
 
+function makeSessionDraft(session: ServiceRecordContext["sessions"][number]) {
+    return {
+        _date: session.serviceDate.slice(0, 10),
+        ...(session.answers ?? {}),
+        etcService: session.etcService ?? "",
+        notes: session.notes ?? "",
+        paymentConfirmed: Boolean(session.paymentConfirmed),
+    };
+}
+
+function isBundleContext(data: TokenServiceRecordContext | null): data is TokenServiceRecordContext {
+    return data !== null && typeof data === "object" && Number.isSafeInteger(data.totalSessions) && data.totalSessions >= 0
+        && (data.header === null || (typeof data.header === "object" && !Array.isArray(data.header)))
+        && Array.isArray(data.sessions) && data.sessions.every((session) =>
+            session && Number.isSafeInteger(session.sessionIndex) && session.sessionIndex > 0
+            && session.sessionIndex <= data.totalSessions && typeof session.locked === "boolean"
+            && typeof session.serviceDate === "string");
+}
+
 function initializeUnlockedDraft(
-    token: string,
     day: number,
     { sessions, termination }: ServiceRecordContext,
+    storedDraft?: Record<string, unknown>,
 ): Record<string, unknown> {
     const session = sessions.find((row) => row.sessionIndex === day);
     const serverDraft: Record<string, unknown> = {
@@ -1226,19 +1949,10 @@ function initializeUnlockedDraft(
         etcService: "",
         notes: "",
         paymentConfirmed: false,
-        ...(session
-            ? {
-                _date: session.serviceDate.slice(0, 10),
-                ...(session.answers ?? {}),
-                etcService: session.etcService ?? "",
-                notes: session.notes ?? "",
-                paymentConfirmed: Boolean(session.paymentConfirmed),
-            }
-            : {}),
+        ...(session ? makeSessionDraft(session) : {}),
     };
-    const storedDraft = readStoredFormState(token)?.drafts?.[day];
     if (!storedDraft) return serverDraft;
-    const restoredDraft = { ...serverDraft, ...storedDraft.draft };
+    const restoredDraft = { ...serverDraft, ...storedDraft };
     if (termination && typeof restoredDraft._date === "string" && restoredDraft._date > termination.day) {
         restoredDraft._date = "";
     }
