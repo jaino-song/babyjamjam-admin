@@ -18,6 +18,7 @@ import {
     Sse,
     UseGuards,
 } from "@nestjs/common";
+import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "@babyjamjam/shared/message/service-record-links";
 import { Observable, filter, interval, map, merge } from "rxjs";
 import {
     AdminServiceRecordService,
@@ -381,10 +382,12 @@ export class AdminServiceRecordController {
             return this.adminServiceRecordService.sendLinkGroup(tenant.branchId ?? "", scheduleId, {
                 employeeId: body.employeeId, members: body.members.map(member => ({ ...member, caseId: member.caseId.toLowerCase() })),
                 recipientPhone: body.recipientPhone,
+                ...(body.version === undefined ? {} : { version: body.version }),
                 ...(body.requestId === undefined ? {} : { requestId: body.requestId.toLowerCase() }),
             }, tenant.userId ?? "");
         }
-        if (body?.requestId !== undefined) this.invalidLinkSelection();
+        if (body?.requestId !== undefined || body?.version !== undefined
+            || body?.preparedLinkToken?.startsWith(SERVICE_RECORD_BUNDLE_TOKEN_PREFIX)) this.invalidLinkSelection();
         return this.adminServiceRecordService.sendLinkNow(
             tenant.branchId ?? "", scheduleId, body?.preparedLinkToken, body?.recipientPhone,
             ...(tenant.userId ? [body?.caseId, tenant.userId] as const : caseArgument(body)),
