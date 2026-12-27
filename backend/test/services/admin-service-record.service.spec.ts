@@ -380,6 +380,73 @@ describe("AdminServiceRecordService", () => {
         }
     });
 
+    describe("link state while the record is open", () => {
+        const lapsedNow = "2026-12-20T00:00:00.000Z";
+        const caseOpen = {
+            id: "case-1", status: "IN_PROGRESS", completedAt: null, finalizedAt: null, babyId: null,
+            startDate: new Date("2026-12-01T00:00:00.000Z"), endDate: new Date("2026-12-10T00:00:00.000Z"),
+            requiredSessionCount: 5, days: [],
+        };
+        const tokenRow = {
+            createdAt: new Date("2026-12-01T00:00:00.000Z"), verifiedAt: null as Date | null, revokedAt: null as Date | null, active: true,
+            lockedAt: null as Date | null, failedAttempts: 0,
+            serviceRecordCaseId: "case-1" as string | null, expiresAt: new Date("2026-12-18T15:00:00.000Z"),
+        };
+
+        beforeEach(() => jest.useFakeTimers().setSystemTime(new Date(lapsedNow)));
+        afterEach(() => jest.useRealTimers());
+
+        async function tokenOf(
+            { token = {}, record = {}, client = {} }: {
+                token?: Partial<typeof tokenRow>; record?: Record<string, unknown>; client?: Record<string, unknown>;
+            },
+        ) {
+            const prisma = createPrisma();
+            const schedule = createSchedule(1, "2026-12-01");
+            Object.assign(schedule, {
+                client: { ...schedule.client, endDate: new Date("2026-12-10T00:00:00.000Z"), serviceStatus: "in_progress", ...client },
+                serviceRecordTokens: [{ ...tokenRow, ...token }],
+            });
+            prisma.employee_schedule.findMany.mockResolvedValue([schedule]);
+            prisma.service_record_case.findFirst.mockResolvedValue({ ...caseOpen, ...record });
+            const service = new AdminServiceRecordService(
+                prisma as unknown as PrismaService,
+                createLinkService() as unknown as ServiceRecordLinkService,
+                createTriggerService() as unknown as MessageTriggerService, createHolidayCalendarStub(),
+            );
+            const overview = await service.getClientOverview(branchId, 100);
+            return overview.assignments[0]?.link.token;
+        }
+
+        it("reports a lapsed link of an open case as active and flags it as valid until the record is complete", async () => {
+            await expect(tokenOf({})).resolves.toMatchObject({ state: "active", validUntilRecordComplete: true });
+        });
+
+        it("reports an older link with no case id of a single-case client the same way", async () => {
+            await expect(tokenOf({ token: { serviceRecordCaseId: null } }))
+                .resolves.toMatchObject({ state: "active", validUntilRecordComplete: true });
+        });
+
+        it("does not flag a link whose clock has not run out", async () => {
+            await expect(tokenOf({ token: { expiresAt: new Date("2026-12-30T00:00:00.000Z") } }))
+                .resolves.toMatchObject({ state: "active", validUntilRecordComplete: false });
+        });
+
+        it.each<[string, Parameters<typeof tokenOf>[0], string]>([
+            ["the case is complete", { record: { completedAt: new Date("2026-12-19T00:00:00.000Z") } }, "expired"],
+            ["the case is finalized", { record: { status: "DOCUMENTS_CREATED" } }, "expired"],
+            ["the case is held for review", { record: { status: "TERMINATED_REVIEW_REQUIRED" } }, "expired"],
+            ["the client is terminated", { client: { serviceStatus: "terminated" } }, "expired"],
+            ["the client's end date is before the rule start", { client: { endDate: new Date("2026-11-30T00:00:00.000Z") } }, "expired"],
+            ["the token is revoked", { token: { revokedAt: new Date("2026-12-10T00:00:00.000Z") } }, "revoked"],
+            ["the token is inactive", { token: { active: false } }, "revoked"],
+            ["the token is locked", { token: { lockedAt: new Date("2026-12-10T00:00:00.000Z") } }, "active"],
+            ["the phone-check attempts are spent", { token: { failedAttempts: 5 } }, "active"],
+        ])("does not flag the link when %s", async (_label, input, state) => {
+            await expect(tokenOf(input)).resolves.toMatchObject({ state, validUntilRecordComplete: false });
+        });
+    });
+
     // A stored N is shown as is (the lifecycle ensure path caps it when the
     // period itself changes); only a case with no stored N derives it from the period.
     it.each([

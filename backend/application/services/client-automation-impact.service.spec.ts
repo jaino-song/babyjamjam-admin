@@ -22,7 +22,7 @@ const now = new Date("2026-09-17T00:00:00Z");
 function setup() {
     const client: ClientTriggerSource = { id: 41, name: "합성 고객", phone: "01000000041", createdAt: now,
         startDate: new Date("2026-10-01T00:00:00Z"), endDate: new Date("2026-10-15T00:00:00Z"),
-        serviceEndNoticeSentAt: null, type: "A통합1형", duration: 10, fullPrice: "100000", grant: "0", actualPrice: "100000", area: null };
+        serviceEndNoticeSentAt: null, serviceRecordIncomplete: false, type: "A통합1형", duration: 10, fullPrice: "100000", grant: "0", actualPrice: "100000", area: null };
     const greeting = new MessageTriggerRuleEntity("greeting", branchId, "합성 등록", true,
         MessageTriggerEventType.CLIENT_CREATED, MessageTriggerOffsetType.IMMEDIATE, 0,
         MessageTriggerRecipientType.CLIENT, MessageTriggerTemplateKey.CLIENT_GREETING, now, now);
@@ -319,6 +319,53 @@ describe("read-only normalized client automation impact", () => {
         f.client.startDate = new Date("2026-09-01T00:00:00Z");
         expect(await f.service.planClientWrite(branchId, { kind: "update", clientId: 41, values: { phone: "01000000042" } }))
             .toMatchObject({ availability: "none", effects: [] });
+    });
+
+    describe("an end notice of a client whose service record is open", () => {
+        function setupEndNotice() {
+            const f = setup();
+            f.client.startDate = new Date("2026-12-01T00:00:00Z");
+            f.client.endDate = new Date("2026-12-10T00:00:00Z");
+            const notice = new MessageTriggerRuleEntity("end-notice", branchId, "종료 안내", true,
+                MessageTriggerEventType.SERVICE_END, MessageTriggerOffsetType.SAME_DAY, 0,
+                MessageTriggerRecipientType.CLIENT, MessageTriggerTemplateKey.SERVICE_END_NOTICE, now, now);
+            f.rules.push(notice);
+            return { ...f, notice, pendingNotice: f.pending(notice) };
+        }
+        const edit = { kind: "update", clientId: 41, values: { phone: "01000000042" } } as const;
+
+        it("is refreshed by a client edit while no record is open (control)", async () => {
+            const f = setupEndNotice();
+            const result = await f.service.planClientWrite(branchId, edit);
+            expect(result.effects.find(({ ruleId }) => ruleId === f.notice.id)).toMatchObject({ change: "refresh" });
+        });
+
+        it("is not listed by a client edit while the record is open: the held notice has no recipe before or after", async () => {
+            const f = setupEndNotice();
+            f.client.serviceRecordIncomplete = true;
+
+            const result = await f.service.planClientWrite(branchId, edit);
+
+            expect(result.effects.find(({ ruleId }) => ruleId === f.notice.id)).toBeUndefined();
+            expect(result.affectedJobs).not.toContainEqual(expect.objectContaining({ id: f.pendingNotice.id }));
+        });
+
+        it.each([
+            { open: false, created: true },
+            { open: true, created: false },
+        ])("lists a new end notice for an end date entered on a client (record open: $open) only when it can be sent", async ({ open, created }) => {
+            const f = setupEndNotice();
+            f.jobs.length = 0;
+            f.client.endDate = null;
+            f.client.serviceRecordIncomplete = open;
+
+            const result = await f.service.planClientWrite(branchId, { kind: "update", clientId: 41,
+                values: { endDate: new Date("2026-12-10T00:00:00Z") } });
+
+            const effect = result.effects.find(({ ruleId }) => ruleId === f.notice.id);
+            if (created) expect(effect).toMatchObject({ change: "create" });
+            else expect(effect).toBeUndefined();
+        });
     });
 
     it("binds refreshed immediate jobs that already exist, without changing their stored catch-up schedule", async () => {

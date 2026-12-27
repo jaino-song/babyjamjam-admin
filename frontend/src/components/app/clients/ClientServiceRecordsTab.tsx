@@ -120,6 +120,7 @@ const SEND_LINK_DEFERRED_DESCRIPTION = "잠시 후 다시 발송돼요";
 // would queue a second SMS, so the button stays disabled until the job settles.
 const SEND_LINK_BLOCKED_HINT = "발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요.";
 const CANCELED_LINK_HINT = "자동 발송 예약이 취소되었습니다. 다시 보내려면 수동 전송하세요.";
+const LINK_VALID_UNTIL_RECORD_COMPLETE_TEXT = "기록지가 완성될 때까지 유효";
 const MISSING_RECORD_ALERT_SESSION_COUNT = 2;
 const MISSING_RECORD_ALERT_HOUR_KST = 18;
 const KOREA_UTC_OFFSET = "+09:00";
@@ -1244,6 +1245,8 @@ function LinkStatusCard({
     // "scheduled" stays sendable on purpose: it is the manual "send now" path.
     // "sending" (an in-flight job) blocks the button so staff cannot double-send.
     const expiresAt = link.token?.expiresAt ?? endDateExpiry(assignment.endDate);
+    // The link is past its date but stays usable until the record is complete (a missing value means false).
+    const validUntilRecordComplete = link.token?.validUntilRecordComplete === true;
 
     return (
         <InfoCard
@@ -1264,12 +1267,19 @@ function LinkStatusCard({
                 value={<TokenVerificationValue assignment={assignment} />}
                 isRefreshing={isRefreshing}
             />
+            {validUntilRecordComplete ? (
+                <ServiceRecordInfoRow label="링크 유효" value={LINK_VALID_UNTIL_RECORD_COMPLETE_TEXT} isRefreshing={isRefreshing} />
+            ) : null}
             </> : <>
                 <ServiceRecordInfoRow label="제공인력" value={`${employee.name} · ${formatKoreanPhoneNumber(employee.phone) || "-"}`} isRefreshing={isRefreshing} />
                 <ServiceRecordInfoRow label="최근 발송" value={formatDateTimeKo(link.lastSentAt)} isRefreshing={isRefreshing} />
                 <ServiceRecordInfoRow label="발송 이력" value={link.sentCount > 0 ? `${link.sentCount}회` : "-"} isRefreshing={isRefreshing} />
                 <ServiceRecordInfoRow label="링크 인증" value={link.token?.verifiedAt ? "전화번호 인증 완료" : "미인증"} isRefreshing={isRefreshing} />
-                <ServiceRecordInfoRow label="링크 만료" value={formatDateTimeKo(expiresAt)} isRefreshing={isRefreshing} />
+                {validUntilRecordComplete ? (
+                    <ServiceRecordInfoRow label="링크 유효" value={LINK_VALID_UNTIL_RECORD_COMPLETE_TEXT} isRefreshing={isRefreshing} />
+                ) : (
+                    <ServiceRecordInfoRow label="링크 만료" value={formatDateTimeKo(expiresAt)} isRefreshing={isRefreshing} />
+                )}
             </>}
             <div className="mt-[calc(14px*var(--glint-ui-scale,1))] flex flex-col items-end">
                 {/* Stays mounted and collapses so the button glides up instead of jumping. */}

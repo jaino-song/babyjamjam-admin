@@ -97,4 +97,44 @@ describe("getMobileClientBadges legacy fallback for a revoke-requested contract 
     expect(badges[0].tone).toBe("primary");
     expect(badges[1]).toEqual(expect.objectContaining({ key: "contract_info_mismatch", tone: "orange", priority: 25 }));
   });
+
+  describe("기록 미완료", () => {
+    const COMPLETED: Client = { ...BASE_CLIENT, serviceStatus: "completed", breastPump: false, documentStatus: "completed" };
+
+    it("keeps the server-made 기록 미완료 badge in the orange warning tone", () => {
+      const badges = getMobileClientBadges({
+        ...COMPLETED,
+        serviceRecordOverdue: true,
+        badges: [{ key: "service_status", status: "recordIncomplete", label: "기록 미완료", tone: "warning" }],
+      });
+
+      expect(badges).toEqual([expect.objectContaining({ label: "기록 미완료", tone: "orange" })]);
+    });
+
+    it("replaces a stale 완료 service badge when the record is overdue", () => {
+      const badges = getMobileClientBadges({
+        ...COMPLETED,
+        serviceRecordOverdue: true,
+        badges: [{ key: "service_status", status: "completed", label: "완료" }],
+      });
+
+      expect(badges.map((badge) => badge.label)).toEqual(["기록 미완료"]);
+      expect(badges[0].tone).toBe("orange");
+    });
+
+    it("builds the badge from the client fields when the server sent no badge list", () => {
+      expect(getMobileClientBadges({ ...COMPLETED, serviceRecordOverdue: true }).map((badge) => badge.label))
+        .toEqual(["기록 미완료"]);
+    });
+
+    it.each([false, undefined])("shows 완료 in green when the overdue flag is %s", (serviceRecordOverdue) => {
+      const badges = getMobileClientBadges({
+        ...COMPLETED,
+        serviceRecordOverdue,
+        badges: [{ key: "service_status", status: "completed", label: "완료" }],
+      });
+
+      expect(badges).toEqual([expect.objectContaining({ label: "완료", tone: "green" })]);
+    });
+  });
 });

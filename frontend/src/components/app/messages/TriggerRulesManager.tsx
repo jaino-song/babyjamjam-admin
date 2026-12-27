@@ -80,6 +80,11 @@ import {
 } from "@/features/message-triggers/channel";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
 import { serviceInfoMsgTemplate } from "@/components/app/messages/templates/messageTemplate/serviceInfoMsg";
+import {
+  getServiceRecordReminderRulePresentation,
+  getServiceRecordReminderRuleSummary,
+  isServiceRecordReminderRuleTemplateKey,
+} from "@/features/message-triggers/service-record-reminder-rules";
 import { MessageApprovalRequiredNotice } from "@/components/app/messages/MessageApprovalRequiredNotice";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { MessagePhonePreview } from "./MessagePhonePreview";
@@ -246,6 +251,9 @@ const TRIGGER_TEMPLATE_MESSAGE_FALLBACKS: Record<TriggerTemplateKey, string> = {
 
 제공기록지 링크
 {{serviceRecordUrl}}`,
+  // The two missed-record reminders are not selectable in this builder; their wording lives only in the system template.
+  SERVICE_RECORD_REMINDER: "",
+  SERVICE_RECORD_MISSED_DATES: "",
   CLIENT_GREETING: `[아이미래 인천]
 #{고객명}님, 안녕하세요.
 
@@ -392,6 +400,11 @@ function getTemplateOptionPresentation(
     };
   }
 
+  // The two missed-record reminders are system rules; their event and recipient are nominal.
+  if (isServiceRecordReminderRuleTemplateKey(template.key)) {
+    return { label: template.name, disabled: true };
+  }
+
   const matchesEvent = template.allowedEventTypes.includes(eventType);
   const matchesRecipient = template.allowedRecipientTypes.includes(recipientType);
 
@@ -433,6 +446,7 @@ const PREVIEW_REASON_LABELS: Record<string, string> = {
   rule_unavailable: "발송 규칙을 확인할 수 없습니다.", group_unavailable: "발송 규칙을 확인할 수 없습니다.",
   "anchor 없음": "기준 날짜가 없습니다.", "자격 미충족": "발송 조건을 충족하지 않습니다.", "전화번호 없음": "전화번호가 없습니다.",
   "동일 제공인력 중복 제외": "같은 제공인력이므로 중복 대상에서 제외합니다.", "배정 없음": "배정 일정이 없습니다.",
+  "제공기록지 완성 후 발송": "제공기록지 완성 후 발송",
 };
 function formatPreviewReason(reason: string | null) {
   if (reason === null) return "없음";
@@ -619,6 +633,10 @@ export function TriggerRulesManager({
     && !CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS.includes(selectedRule.templateKey),
   );
   const isSelectedSystemRule = selectedRule?.branchId === null;
+  // The two missed-record reminders: read-only apart from the branch switch, shown in words.
+  const selectedReminderRulePresentation = selectedRule
+    ? getServiceRecordReminderRulePresentation(selectedRule)
+    : null;
 
   // Fetch all SMS templates in one query (no event/recipient filter), then derive
   // the event / recipient / template dropdowns from the catalog so future templates surface
@@ -964,7 +982,7 @@ export function TriggerRulesManager({
       title: rule.name,
       subtitle: `${rule.branchId === null ? "시스템 자동화 · " : ""}${rule.id === SERVICE_RECORD_LINK_RULE_ID
         ? "서비스 시작 1일 전 12:00 (한국 시간) · 늦게 등록되면 즉시 발송 · 주 담당 제공인력"
-        : `${getRuleSummary(toFormState(rule))}${rule.groupId ? ` · ${rulesQueryData?.groups.find((group) => group.id === rule.id)?.recipientMode === "BOTH_EMPLOYEES" ? "주보조 모두" : RECIPIENT_LABELS[rule.recipientType]}` : ""}${rule.recipientType !== "CLIENT" && ["SERVICE_START", "SERVICE_END"].includes(rule.eventType) ? " · 배정 일정 기준" : ""}`}`,
+        : getServiceRecordReminderRuleSummary(rule) ?? `${getRuleSummary(toFormState(rule))}${rule.groupId ? ` · ${rulesQueryData?.groups.find((group) => group.id === rule.id)?.recipientMode === "BOTH_EMPLOYEES" ? "주보조 모두" : RECIPIENT_LABELS[rule.recipientType]}` : ""}${rule.recipientType !== "CLIENT" && ["SERVICE_START", "SERVICE_END"].includes(rule.eventType) ? " · 배정 일정 기준" : ""}`}`,
       active: isTriggerDispatchOff ? false : rule.isActive,
       icon: getRuleIcon(rule.eventType),
       rule,
@@ -1505,7 +1523,7 @@ export function TriggerRulesManager({
                           dataComponent={component("trigger-rules-name")}
                         />
 
-                        {hasTemplateCatalog ? (
+                        {hasTemplateCatalog && !selectedReminderRulePresentation ? (
                           <TitleSelectMolecule
                             id="trigger-rule-event"
                             label="이벤트 기준"
@@ -1534,6 +1552,18 @@ export function TriggerRulesManager({
                           />
                         ) : null}
 
+                        {selectedReminderRulePresentation ? (
+                          <TitleSelectMolecule
+                            id="trigger-rule-reminder-timing"
+                            label="발송 시점"
+                            value="timing"
+                            options={[{ label: selectedReminderRulePresentation.timing, value: "timing" }]}
+                            disabled
+                            onValueChange={() => undefined}
+                            dataComponent={component("trigger-rules-reminder-timing")}
+                            triggerDataComponent={component("trigger-rules-reminder-timing-select")}
+                          />
+                        ) : (
                         <TitleSelectMolecule
                           id="trigger-rule-offset"
                           label="발송 시점"
@@ -1555,8 +1585,9 @@ export function TriggerRulesManager({
                           dataComponent={component("trigger-rules-offset")}
                           triggerDataComponent={component("trigger-rules-offset-select")}
                         />
+                        )}
 
-                        {formState.offsetType !== "IMMEDIATE" && (
+                        {formState.offsetType !== "IMMEDIATE" && !selectedReminderRulePresentation && (
                           <TitleTextInputMolecule
                             id="trigger-rule-send-time"
                             label="발송 시각 (한국 시간)"
@@ -1570,7 +1601,18 @@ export function TriggerRulesManager({
                           />
                         )}
 
-                        {hasTemplateCatalog ? (
+                        {selectedReminderRulePresentation ? (
+                          <TitleSelectMolecule
+                            id="trigger-rule-reminder-recipient"
+                            label="수신 대상"
+                            value="recipient"
+                            options={[{ label: selectedReminderRulePresentation.recipient, value: "recipient" }]}
+                            disabled
+                            onValueChange={() => undefined}
+                            dataComponent={component("trigger-rules-reminder-recipient")}
+                            triggerDataComponent={component("trigger-rules-reminder-recipient-select")}
+                          />
+                        ) : hasTemplateCatalog ? (
                           <TitleSelectMolecule
                             id="trigger-rule-recipient"
                             label="수신 대상"
@@ -1669,7 +1711,10 @@ export function TriggerRulesManager({
                             id="trigger-rule-template"
                             label="발송 템플릿"
                             value={isGroupEditor ? commonTemplateKey : formState.templateKey}
-                            options={visibleTemplates.map((template) => ({
+                            options={visibleTemplates
+                              .filter((template) => !isServiceRecordReminderRuleTemplateKey(template.key)
+                                || template.key === selectedRule?.templateKey)
+                              .map((template) => ({
                               ...getTemplateOptionPresentation(
                                 template,
                                 formState.eventType,
