@@ -90,6 +90,8 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
 
   message-automation-cron:
+    needs: full-flow
+    if: always() && !cancelled()
     name: backend message-automation cron e2e · local stubs
     timeout-minutes: 30
     runs-on: ubuntu-latest
@@ -144,6 +146,8 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
 
   call-inbox:
+    needs: full-flow
+    if: always() && !cancelled()
     name: backend call-inbox e2e · local stubs
     timeout-minutes: 30
     runs-on: ubuntu-latest
