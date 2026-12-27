@@ -77214,6 +77214,91 @@
       "review_task": null,
       "spec_mapping_status": "mapped-em-v1",
       "spec_mapping_note": "The compare-and-set refusal is catalog-shaped. Known conflicts and durable failures retain separate retry and reporting behavior."
+    },
+    {
+      "id": "owner-4d683084e67d",
+      "path": "backend/application/services/service-record-link-bundle.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "The raw-error intake gate flags the Nest ConflictException import and constructor. Every explicit throw in this service goes through changed(), which constructs an HTTP 409 with codeOnlyProblemBody for the existing SERVICE_RECORD_WRITE_TARGET_CHANGED code in packages/shared/src/errors/problem-details.ts. It covers malformed reset IDs, stale reset replays, invalid selections or too few members, a missing or unsendable schedule source or a changed client or schedule incarnation, changed assignments or recipient phone, expired members, and locked bundle or v1 phone challenges.",
+      "seams": [
+        {
+          "line": 2,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 171,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "service-record-one-link-raw-error-intake",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-CORE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [
+        "SERVICE_RECORD_WRITE_TARGET_CHANGED"
+      ],
+      "outcome_evidence": "The shared body marks the refusal NOT_APPLIED. The unit spec asserts HTTP 409 for invalid selections before opening a transaction. The real-DB spec asserts HTTP 409 for foreign or stale selection scope, locked challenges, and stale reset replays.",
+      "consumer_paths": [
+        "ServiceRecordLinkGroupService.prepareBundle, reset, resetBundle, and revokeScalarResetMember",
+        "ServiceRecordLinkGroupService.send and automaticAdmission"
+      ],
+      "test_evidence": [
+        "backend/test/services/service-record-link-bundle.service.spec.ts",
+        "backend/test/integrity/sms/service-record-bundle-access.real-db.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Registered code only. The shared problem-body helper supplies catalog copy without embedding request or credential data."
     }
   ]
 }
