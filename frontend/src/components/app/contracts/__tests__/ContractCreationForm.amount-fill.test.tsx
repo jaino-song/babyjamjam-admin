@@ -505,6 +505,54 @@ describe("ContractCreationForm — a picked client with no stored amounts", () =
     });
   });
 
+  describe("when the new year's table cannot give the row", () => {
+    async function moveToAFailingYear(answer: () => Promise<unknown>) {
+      const view = renderForm([NO_AMOUNTS]);
+      pick(view, 601);
+      await awaitFill(ROW_2026_10);
+      mockGet.mockImplementationOnce(answer);
+      typeStartDate(view, "2027-01-04");
+      await waitFor(() => expect(useFormStore.getState().voucherYear).toBe(2027));
+      await waitFor(() => expect(amounts()).toEqual(NONE));
+      await settle();
+      return view;
+    }
+    const failed = () => Promise.reject(new Error("offline"));
+    const withoutTheRow = () => Promise.resolve({ data: [{ id: 9, type: "B가2형", year: 2027, ...ROWS[2027][1] }] });
+    const retry = () => act(async () => { await queryClient.refetchQueries({ queryKey: ["voucher-price-infos"] }); });
+
+    it.each([
+      ["the load failed", failed],
+      ["the answer had no row", withoutTheRow],
+    ])("leaves the fields editable and fills them by a later answer after %s", async (_case, answer) => {
+      await moveToAFailingYear(answer);
+      amountInputs().forEach((input) => expect(input).toBeEnabled());
+
+      await retry();
+
+      await awaitFill(ROW_2027_10);
+    });
+
+    it("shows the load failure while it waits", async () => {
+      await moveToAFailingYear(failed);
+
+      expect(screen.getByText(LOAD_FAILED, { exact: false })).toBeInTheDocument();
+    });
+
+    it.each([
+      ["typed an amount", () => typeAmount(0, "500000"), ["500000", "", ""]],
+      ["typed and emptied an amount", () => { typeAmount(0, "500000"); typeAmount(0, ""); }, NONE],
+    ])("does not touch the fields when staff %s before the later answer", async (_case, type, expected) => {
+      await moveToAFailingYear(failed);
+      type();
+
+      await retry();
+      await settle();
+
+      expect(amounts()).toEqual(expected);
+    });
+  });
+
   describe("when the form is opened again", () => {
     it("fills a draft left before the lookup answered", async () => {
       holdNextLookup();
