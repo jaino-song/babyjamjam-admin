@@ -136,7 +136,7 @@ describeReal("service-record bundle SMS compatibility over PostgreSQL", () => {
         const originalSession = await session(originalToken, f.primary.phone);
         await f.assign([0, 0, 1]);
         expect(await tokens.resolveAccess(originalSession)).toMatchObject({ serviceRecordCaseId: f.cases[0]!.id });
-        expect(await groups.scheduleBundle(f.branchId, f.scheduleId)).toBe(true);
+        expect(await linkService.scheduleForServiceStart(f.scheduleId)).toBe(true);
         await groups.schedule(f.branchId, f.scheduleId);
         const [bundleJob] = (await f.jobs()).filter(job => job.status === "pending");
         expect(bundleJob?.recordMembers.map(item => item.serviceRecordCaseId)).toEqual([f.cases[1]!.id]);
@@ -152,7 +152,7 @@ describeReal("service-record bundle SMS compatibility over PostgreSQL", () => {
         const contexts = await tokens.resolveAccessContexts(access, token);
         expect(contexts.map(item => item.serviceRecordCaseId)).toEqual(f.cases.slice(0, 2).map(item => item.id));
         await expect(tokens.resolveAccess(access, token, f.cases[2]!.id)).resolves.toBeNull();
-        await expect(groups.scheduleBundle(f.branchId, f.scheduleId)).resolves.toBe(false);
+        await expect(groups.schedule(f.branchId, f.scheduleId)).resolves.toBe(false);
     });
 
     it("rejects a v2 job that points at a bundle with a different issued scope", async () => {

@@ -598,8 +598,8 @@ export class ServiceRecordLinkService implements OnModuleInit {
                       AND job.status IN ('pending', 'processing', 'needs_setup')
                 `;
                 await this.supersedeRetryableServiceRecordSmsLogs(scheduleId, reason, tx);
+                await this.linkGroups?.revokeScalarResetMember(tx, branchId, scheduleId, employee.id);
                 const serviceRecordCase = await this.lifecycleService?.ensureForClient(schedule.clientId, tx, calendar);
-                await this.linkGroups?.revokeScalarResetMember(tx, branchId, scheduleId, employee.id, serviceRecordCase?.id);
                 const expiresAt = this.resolveExpiry(serviceRecordCase?.endDate ?? current.endDate, true);
                 const { linkToken } = await this.tokenService.issueLink({
                     branchId, scheduleId, employeeId: employee.id, serviceRecordCaseId: serviceRecordCase?.id,

@@ -14,6 +14,7 @@ import {
     Optional,
 } from "@nestjs/common";
 import { message_log, message_trigger_job, Prisma } from "@prisma/client";
+import { randomUUID } from "node:crypto";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { AdminAuditEventWriter } from "./admin-audit-event.service";
 import { ServiceRecordLifecycleService } from "./service-record-lifecycle.service";
@@ -769,7 +770,9 @@ export class AdminServiceRecordService {
     }
 
     async prepareLinkGroup(branchId: string, scheduleId: number, input: RecordLinkPrepareSelection) {
-        return this.linkGroups!.prepare(branchId, scheduleId, input);
+        return input.caseIds.length > 1
+            ? this.linkGroups!.prepareBundle(branchId, scheduleId, input)
+            : this.linkGroups!.prepare(branchId, scheduleId, input);
     }
 
     async sendLinkGroup(branchId: string, scheduleId: number, input: RecordLinkSendSelection, actorUserId: string) {
@@ -783,9 +786,11 @@ export class AdminServiceRecordService {
         return replacement ? this.recordLinkResult(replacement.id, replacement.status, replacement.scheduledFor) : dispatched;
     }
 
-    async resetLinkGroup(branchId: string, scheduleId: number, input: RecordLinkSelection, actor: ServiceRecordAdminActor) {
+    async resetLinkGroup(branchId: string, scheduleId: number, input: RecordLinkSelection, actor: ServiceRecordAdminActor, requestId?: string) {
         if (!actor.userId) throw new ForbiddenException(codeOnlyProblemBody("ACCESS_DENIED"));
-        const result = await this.linkGroups!.reset(branchId, scheduleId, input);
+        const result = input.members.length > 1
+            ? await this.linkGroups!.resetBundle(branchId, scheduleId, input, requestId ?? randomUUID())
+            : await this.linkGroups!.reset(branchId, scheduleId, input);
         this.securityEventService?.emit({
             outcome: "link_reissued", actorUserId: actor.userId, branchId, scheduleId, employeeId: input.employeeId,
         });
