@@ -335,7 +335,7 @@ describe("admin service-record edit API adapter", () => {
             .mockResolvedValueOnce(response({ draft: { id: "d-1", status: "DISCARDED", changes: {}, draftVersion: 3 } }, 200));
 
         await adminServiceRecordEditApi.getDraft("client/1");
-        await adminServiceRecordEditApi.startDraft("client/1");
+        await adminServiceRecordEditApi.startDraft("client/1", undefined, undefined, 7);
         await adminServiceRecordEditApi.updateDraft("draft/1", 1, { sessions: [{ sessionIndex: 1, serviceDate: "2026-07-10", notes: "memo" }] });
         await adminServiceRecordEditApi.discardDraft("draft/1", 2);
 
@@ -347,7 +347,7 @@ describe("admin service-record edit API adapter", () => {
         expect(global.fetch).toHaveBeenNthCalledWith(
             2,
             "/api/admin/service-records/client/client%2F1/draft",
-            expect.objectContaining({ method: "POST", body: "{}" }),
+            expect.objectContaining({ method: "POST", body: JSON.stringify({ expectedSourceCaseVersion: 7 }) }),
         );
         expect(global.fetch).toHaveBeenNthCalledWith(
             3,
