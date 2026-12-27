@@ -241,6 +241,15 @@ it.each([
   ["assignment version", (bundle: ReturnType<typeof bundleFor>) => ({
     ...bundle, members: [bundle.members[0], { ...bundle.members[1], assignmentVersion: 8 }],
   })],
+  ["baby ID", (bundle: ReturnType<typeof bundleFor>) => ({
+    ...bundle, members: [bundle.members[0], { ...bundle.members[1], babyId: bundle.members[0].babyId }],
+  })],
+  ["active rank", (bundle: ReturnType<typeof bundleFor>) => ({
+    ...bundle, members: [
+      { ...bundle.members[1], activeRank: bundle.members[0].activeRank },
+      { ...bundle.members[0], activeRank: bundle.members[1].activeRank },
+    ],
+  })],
   ["member token", (bundle: ReturnType<typeof bundleFor>) => ({
     ...bundle, members: [bundle.members[0], { ...bundle.members[1], preparedLinkToken: prepared(31, [1]).members[0].preparedLinkToken }],
   })],
