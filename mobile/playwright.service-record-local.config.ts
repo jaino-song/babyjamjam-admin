@@ -11,6 +11,8 @@ export default defineConfig({
     forbidOnly: true,
     retries: 0,
     workers: 1,
+    // Multi-visit flows share this budget with Next.js dev compilation.
+    timeout: 60_000,
     reporter: "line",
     use: {
         baseURL: localOrigin,

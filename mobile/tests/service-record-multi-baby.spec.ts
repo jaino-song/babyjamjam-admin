@@ -162,11 +162,13 @@ async function startDay(page: Page) {
 }
 
 async function selectDate(page: Page) {
-    await page.getByLabel("서비스 제공일", { exact: true }).click();
+    const field = page.getByLabel("서비스 제공일", { exact: true });
+    await field.click();
     const calendar = page.getByRole("dialog");
-    await calendar.getByRole("button", { name: "2026.07.21(화)", exact: true }).click();
+    await calendar.getByRole("button", { name: "2026.07.21(화) 오늘", exact: true }).click();
     await calendar.getByRole("button", { name: "선택", exact: true }).click();
     await expect(calendar).toBeHidden();
+    await expect(field).toHaveValue(DATE);
 }
 
 async function fillPages(page: Page, note: string) {
@@ -212,10 +214,12 @@ for (const width of [320, 375, 390, 420]) {
         const third = tab(page, THIRD);
         await expect(first).toHaveAttribute("aria-selected", "true");
         await expect(first).toHaveAccessibleName(/5회 제출, 전체 15회/);
+        await expect(first).toHaveAccessibleName(new RegExp(`${CAREGIVER} 관리사`));
         await expect(first.locator('[data-slot="selected-mark"]')).toBeVisible();
         await expect(tab(page, SECOND)).toBeAttached();
         await expect(page.getByRole("heading", { level: 1 })).toHaveText(`${FIRST} 제공기록지`);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+        expect(await page.getByRole("tablist").evaluate((list) => list.scrollWidth > list.clientWidth)).toBe(true);
         expect(mock.requests.filter(({ suffix }) => suffix === "/cases")).toHaveLength(1);
         expect(mock.requests.filter(({ suffix }) => suffix === "/context").map(({ caseId }) => caseId)).toEqual([CASE_IDS[0]]);
         await first.focus();
@@ -230,6 +234,7 @@ for (const width of [320, 375, 390, 420]) {
             const target = element.getBoundingClientRect();
             return target.left >= viewport.left && target.right <= viewport.right;
         })).toBe(true);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     });
 }
 
@@ -387,7 +392,9 @@ test("임시저장 용량이 부족하면 안내하고 현재 페이지의 아�
     await startDay(page);
     await selectDate(page);
     await meal(page).fill("7");
-    await expect(page.getByRole("alert")).toContainText("임시저장 공간을 사용할 수 없어요");
+    await expect(page.getByRole("alert").filter({
+        hasText: "이 기기의 임시저장 공간을 사용할 수 없어요. 화면을 닫거나 새로고침하면 입력 내용이 사라져요.",
+    })).toBeVisible();
     await tab(page, SECOND).click();
     await expect(overview(page)).toBeVisible();
     await tab(page, FIRST).click();

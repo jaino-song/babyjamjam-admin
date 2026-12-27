@@ -40,11 +40,31 @@
     color: hsl(var(--v3-primary));
 }
 
+.caseLabel {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-inline-size: 0;
+}
+
+.caseName,
+.caregiver {
+    display: block;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .caseName {
     font-size: 1rem;
     font-weight: 700;
     letter-spacing: -.035em;
-    overflow-wrap: anywhere;
+}
+
+.caregiver {
+    color: hsl(var(--v3-text-secondary));
+    font-size: .75rem;
 }
 
 .portrait {
@@ -65,18 +85,19 @@
 
 .selectedMark {
     display: inline-flex;
+    flex: none;
     width: 14px;
     height: 14px;
-    margin-inline-start: 4px;
     align-items: center;
     justify-content: center;
     border-radius: 50%;
     background: hsl(var(--v3-primary));
     color: white;
-    vertical-align: middle;
 }
 
 .caseProgress {
+    /* Keep the absolutely positioned sr-only count inside the scrolling tab list. */
+    position: relative;
     grid-column: 1 / -1;
     color: hsl(var(--v3-text-secondary));
     font-size: .75rem;

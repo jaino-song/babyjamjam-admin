@@ -64,8 +64,10 @@ export function CaregiverBabyTabs({
                         >
                             <BabyPortrait alternate={item.rank % 2 === 0} />
                             <span className="min-w-0">
-                                <span data-component={`${tab}_name`} className={styles.caseName} data-slot="case-name">
-                                    {caregiverBundleBabyLabel(item)}
+                                <span data-slot="case-label" className={styles.caseLabel}>
+                                    <span data-component={`${tab}_name`} data-slot="case-name" className={styles.caseName}>
+                                        {caregiverBundleBabyLabel(item)}
+                                    </span>
                                     {active && (
                                         <span className={styles.selectedMark} data-slot="selected-mark" aria-hidden="true">
                                             <Check size={11} strokeWidth={3.2} />
@@ -73,7 +75,7 @@ export function CaregiverBabyTabs({
                                     )}
                                 </span>
                                 {caregiver && (
-                                    <span data-component={`${tab}_caregiver`} className="block text-xs text-v3-text-secondary">
+                                    <span data-component={`${tab}_caregiver`} data-slot="caregiver" className={styles.caregiver}>
                                         {caregiver} 관리사
                                     </span>
                                 )}
