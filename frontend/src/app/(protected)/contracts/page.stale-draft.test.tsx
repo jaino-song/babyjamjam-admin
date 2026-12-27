@@ -6,6 +6,7 @@
  */
 import { makeJob, makeJobList } from "@/features/document-jobs/testing/jobs-test-utils";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import type { Client } from "@/lib/client/types";
@@ -13,6 +14,8 @@ import { createKrBusinessDayCalendar } from "@/lib/date/business-days";
 import { eformsignApi } from "@/services/api";
 import { useFormStore } from "@/stores/form-store";
 import { useMessageFormStore } from "@/stores/message-form-store";
+import { MaternityContractDialog } from "@/components/app/clients/MaternityContractDialog";
+import { ContractCreationForm, type ContractCreationFormProps } from "@/components/app/contracts/ContractCreationForm";
 
 import ContractsPage from "./page";
 
@@ -75,10 +78,19 @@ jest.mock("@/hooks/useEformsignDocuments", () => ({
 jest.mock("@/hooks/useVoucherData", () => ({
   useAllVoucherPriceInfos: () => ({ data: [] }),
 }));
-jest.mock("@/features/system-templates/branch-context", () => ({
-  isBranchContextAligned: () => true,
-  useActiveBranchId: () => "branch-1",
-}));
+// Read again when the window is focused, as the real hook does.
+let mockBranchId = "branch-1";
+jest.mock("@/features/system-templates/branch-context", () => {
+  const { useSyncExternalStore } = jest.requireActual<typeof import("react")>("react");
+  const subscribe = (onChange: () => void) => {
+    window.addEventListener("focus", onChange);
+    return () => window.removeEventListener("focus", onChange);
+  };
+  return {
+    isBranchContextAligned: () => true,
+    useActiveBranchId: () => useSyncExternalStore(subscribe, () => mockBranchId),
+  };
+});
 jest.mock("@/features/service-records/hooks/use-service-records", () => ({
   useClientServiceRecords: () => ({ data: undefined }),
 }));
@@ -272,6 +284,10 @@ function openDraftFor(client: Client) {
 /** A draft typed by hand, so the submission registers the client first. */
 function openNewClientDraft() {
   fireEvent.click(headerSendButton());
+  typeNewClient();
+}
+
+function typeNewClient() {
   act(() => {
     draft().setName("정다라");
     draft().setPhone("010-5555-6666");
@@ -1614,6 +1630,294 @@ describe("ContractsPage: a late answer of an earlier contract draft", () => {
         expect(await screen.findByRole("dialog")).toHaveTextContent(DUPLICATE_QUESTION);
         expect(mockToast.mock.calls).toEqual([[{ description: STARTED }]]);
       });
+    });
+  });
+
+  // Another tab selects a branch; this tab learns it when it is focused again.
+  describe("when the branch changes while the contract form is in use", () => {
+    async function changeBranch() {
+      await act(async () => {
+        mockBranchId = "branch-2";
+        window.dispatchEvent(new Event("focus"));
+      });
+    }
+
+    function forgetBranch() {
+      mockBranchId = "branch-1";
+      useFormStore.setState({ draftBranchId: null });
+    }
+    beforeEach(forgetBranch);
+    afterEach(forgetBranch);
+
+    function expectNewDraftOnFirstStep() {
+      expect(currentStep()).toBe(0);
+      expect(draft()).toMatchObject({ clientId: null, name: "", phone: "", employeeName: "", area: "" });
+      expect(screen.queryByText("고객 정보와 다른 내용이 있어요")).not.toBeInTheDocument();
+      expect(screen.queryByText(/고객으로 계약을 진행할까요|고객을 삭제할까요/)).not.toBeInTheDocument();
+    }
+
+    const openQuestions = [
+      {
+        question: "the client difference question",
+        open: async () => {
+          openDraftFor(CLIENT_A);
+          act(() => draft().setAddress("인천시 서구"));
+          await pressSubmit();
+        },
+        registered: 0,
+      },
+      {
+        question: "the duplicate phone question",
+        open: async () => {
+          openNewClientDraft();
+          mockCreateClient.mockRejectedValueOnce(httpError(409, DUPLICATE_PHONE));
+          await pressSubmit();
+        },
+        registered: 1,
+      },
+      {
+        question: "the question about deleting the registered client",
+        open: async () => {
+          openNewClientDraft();
+          mockIssuerPhoneError = new Error("issuer");
+          await pressSubmit();
+        },
+        registered: 1,
+      },
+    ];
+
+    it.each(openQuestions)("returns the page to a usable first step with $question open", async ({ open, registered }) => {
+      renderPage();
+      await open();
+      expect(await screen.findByRole("dialog")).toBeInTheDocument();
+
+      await changeBranch();
+
+      expectNewDraftOnFirstStep();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(mockCreateClient).toHaveBeenCalledTimes(registered);
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+      expect(mockDeleteClient).not.toHaveBeenCalled();
+      expect(mockEnqueue).not.toHaveBeenCalled();
+      expect(mockToast).not.toHaveBeenCalled();
+      selectClient(CLIENT_B);
+      expect(draft().name).toBe(CLIENT_B.name);
+    });
+
+    it("returns the page to the first step when nothing is running", async () => {
+      renderPage();
+      openDraftFor(CLIENT_A);
+      await goToStep(3);
+
+      await changeBranch();
+
+      expectNewDraftOnFirstStep();
+    });
+
+    const pendingRequests = [
+      {
+        request: "the calendar check",
+        start: async () => {
+          openDraftFor(CLIENT_A);
+          const check = deferred();
+          mockRefreshForSave.mockImplementationOnce(() => check.promise);
+          await pressSubmit();
+          return () => check.resolve(calendarFresh);
+        },
+        sent: 0,
+        toasts: DROPPED_TOASTS,
+      },
+      {
+        request: "the client registration",
+        start: async () => {
+          const registration = await submitPendingRegistration();
+          return () => registration.resolve({ id: 999 });
+        },
+        // The old contract goes out as it would have without the change.
+        sent: 1,
+        toasts: [[{ description: STARTED }]],
+      },
+      {
+        request: "the contract request",
+        start: async () => {
+          openDraftFor(CLIENT_A);
+          const enqueue = await submitPendingEnqueue();
+          return () => enqueue.resolve(accepted);
+        },
+        sent: 1,
+        toasts: [[{ description: STARTED }]],
+      },
+    ];
+
+    it.each(pendingRequests)("returns the page to a new draft while $request is pending", async ({ start, sent, toasts }) => {
+      renderPage();
+      const answer = await start();
+
+      await changeBranch();
+
+      expectNewDraftOnFirstStep();
+      const snapshot = draft();
+      await settle(answer);
+      expectDraftUntouched(snapshot, 0);
+      expect(mockEnqueue).toHaveBeenCalledTimes(sent);
+      expect(mockToast.mock.calls).toEqual(toasts);
+    });
+
+    // The draft token, not the name and phone, tells the old run that this is another draft.
+    it.each([
+      {
+        request: "the calendar check",
+        start: async () => {
+          openNewClientDraft();
+          const check = deferred();
+          mockRefreshForSave.mockImplementationOnce(() => check.promise);
+          await pressSubmit();
+          return () => check.resolve(calendarFresh);
+        },
+        sent: 0,
+      },
+      {
+        request: "the client registration",
+        start: async () => {
+          const registration = await submitPendingRegistration();
+          return () => registration.resolve({ id: 999 });
+        },
+        sent: 1,
+      },
+    ])("does not take the same customer typed again for its own after $request", async ({ start, sent }) => {
+      renderPage();
+      const answer = await start();
+      await changeBranch();
+      openNewClientDraft();
+      const snapshot = draft();
+
+      await settle(answer);
+
+      expect(draft()).toEqual(snapshot);
+      expect(currentStep()).toBe(0);
+      expect(mockEnqueue).toHaveBeenCalledTimes(sent);
+    });
+
+    async function openClientDialog() {
+      const onClose = jest.fn();
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}>
+          <MaternityContractDialog data-component="client-dialog" open client={CLIENT_A} onClose={onClose} />
+        </QueryClientProvider>,
+      );
+      act(() => draft().setPaymentDate("2026-09-07"));
+      return onClose;
+    }
+    // The dialog's own close button, not that of a question on top of it.
+    const closeButton = () => document.querySelector<HTMLButtonElement>('[data-component="client-dialog_close"]')!;
+
+    it.each([
+      {
+        moment: "the client difference question is open",
+        start: async () => {
+          act(() => draft().setAddress("인천시 서구"));
+          await pressSubmit();
+          expect(screen.getByText("고객 정보와 다른 내용이 있어요")).toBeInTheDocument();
+          return () => undefined;
+        },
+        sent: 0,
+      },
+      {
+        moment: "the calendar check is pending",
+        start: async () => {
+          const check = deferred();
+          mockRefreshForSave.mockImplementationOnce(() => check.promise);
+          await pressSubmit();
+          return () => check.resolve(calendarFresh);
+        },
+        sent: 0,
+      },
+      {
+        moment: "the contract request is pending",
+        start: async () => {
+          const enqueue = await submitPendingEnqueue();
+          return () => enqueue.resolve(accepted);
+        },
+        sent: 1,
+      },
+    ])("leaves the client contract dialog closable on its first step when $moment", async ({ start, sent }) => {
+      const onClose = await openClientDialog();
+      const answer = await start();
+      expect(closeButton()).toBeDisabled();
+
+      await changeBranch();
+
+      expectNewDraftOnFirstStep();
+      expect(closeButton()).toBeEnabled();
+      await settle(answer);
+      expect(currentStep()).toBe(0);
+      expect(closeButton()).toBeEnabled();
+      expect(mockEnqueue).toHaveBeenCalledTimes(sent);
+      expect(onClose).not.toHaveBeenCalled();
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the dialog marked as running for a new submission when the old one ends", async () => {
+      await openClientDialog();
+      const enqueue = await submitPendingEnqueue();
+      await changeBranch();
+      selectClient(CLIENT_B);
+      act(() => draft().setArea("Namdonggu"));
+      mockRefreshForSave.mockImplementationOnce(() => deferred().promise);
+      await pressSubmit();
+      expect(closeButton()).toBeDisabled();
+
+      await settle(() => enqueue.resolve(accepted));
+
+      expect(closeButton()).toBeDisabled();
+    });
+
+    it.each([null, "branch-1"])("leaves its host's step alone when it opens in the draft of branch %s", async (draftBranchId) => {
+      useFormStore.setState({ draftBranchId });
+      const host = { onSubmissionStateChange: jest.fn(), onActiveStepChange: jest.fn() } satisfies ContractCreationFormProps;
+
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <ContractCreationForm {...host} />
+        </QueryClientProvider>,
+      );
+      await act(async () => {});
+
+      expect(host.onSubmissionStateChange).not.toHaveBeenCalled();
+      expect(host.onActiveStepChange).not.toHaveBeenCalled();
+    });
+
+    async function submitFromBareForm(wrapper?: typeof StrictMode) {
+      const host = { onSubmissionStateChange: jest.fn() } satisfies ContractCreationFormProps;
+      const view = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <ContractCreationForm {...host} />
+        </QueryClientProvider>,
+        { wrapper },
+      );
+      selectClient(CLIENT_A);
+      act(() => draft().setArea("Namdonggu"));
+      const enqueue = await submitPendingEnqueue();
+      host.onSubmissionStateChange.mockClear();
+      return { view, host, answer: () => settle(() => enqueue.resolve(accepted)) };
+    }
+
+    it("tells its host that a submission ended in StrictMode, which runs its effects twice", async () => {
+      const { host, answer } = await submitFromBareForm(StrictMode);
+
+      await answer();
+
+      expect(host.onSubmissionStateChange).toHaveBeenLastCalledWith(false);
+    });
+
+    it("still tells its host that a submission ended after it goes away for another reason", async () => {
+      const { view, host, answer } = await submitFromBareForm();
+
+      view.unmount();
+      await answer();
+
+      expect(host.onSubmissionStateChange).toHaveBeenLastCalledWith(false);
     });
   });
 });

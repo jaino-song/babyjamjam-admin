@@ -640,6 +640,18 @@ const ContractCreationFormBody = ({
       isFormMountedRef.current = false;
     };
   }, []);
+  // 다른 지점의 초안으로 바뀌어 이 화면이 사라졌는지. 그 뒤의 진행 상태는 이 화면을 둔 쪽에 알리지 않아요.
+  const isLeftForOtherBranchRef = useRef(false);
+  const draftBranchIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    isLeftForOtherBranchRef.current = false;
+    return () => {
+      isLeftForOtherBranchRef.current = useFormStore.getState().draftBranchId !== draftBranchIdRef.current;
+    };
+  }, []);
+  const reportSubmissionState = (submitting: boolean) => {
+    if (!isLeftForOtherBranchRef.current) onSubmissionStateChange?.(submitting);
+  };
   const [submitError, setSubmitError] = useState<string | null>(null);
   const creationRequestRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const hadUncertainEnqueueRef = useRef(false);
@@ -706,6 +718,7 @@ const ContractCreationFormBody = ({
     voucherDuration,
     voucherYear,
     area,
+    draftBranchId,
     setClientId,
     setClientIdKeepingEndDate,
     setRegisteredClientId,
@@ -740,6 +753,7 @@ const ContractCreationFormBody = ({
     discardDraft,
     resetAll,
   } = useFormStore();
+  draftBranchIdRef.current = draftBranchId;
   const { data: clients, isLoading: isClientsLoading } = useAllClients();
   const selectedClient = clients?.find((client) => client.id === clientId);
   const initialClientSelected = Boolean(initialClient && initialClient.id === clientId);
@@ -1294,7 +1308,7 @@ const ContractCreationFormBody = ({
       return;
     }
     isSubmittingRef.current = true;
-    onSubmissionStateChange?.(true);
+    reportSubmissionState(true);
     // 이 실행이 보낸 고객과 초안의 고객이 달라졌는지. store의 draftToken은 다시 연 폼의 제출도 함께 쓰므로 여기서만 기억해요.
     let customerChanged = false;
     // 이 실행이 맡은 고객 id. 이 실행이 고객을 붙이거나 떼면 따라 바뀌어요.
@@ -1660,7 +1674,7 @@ const ContractCreationFormBody = ({
       }
     } finally {
       isSubmittingRef.current = false;
-      onSubmissionStateChange?.(false);
+      reportSubmissionState(false);
     }
   };
 
@@ -1955,7 +1969,7 @@ const ContractCreationFormBody = ({
       return;
     }
     isSubmittingRef.current = true;
-    onSubmissionStateChange?.(true);
+    reportSubmissionState(true);
     const draftToken = useFormStore.getState().draftToken;
     try {
       const fresh = await refreshForSave();
@@ -1996,7 +2010,7 @@ const ContractCreationFormBody = ({
       }
     } finally {
       isSubmittingRef.current = false;
-      onSubmissionStateChange?.(false);
+      reportSubmissionState(false);
     }
     setActiveStep(CONTRACT_CREATION_PROCESSING_STEP_INDEX);
     void handleContractCreation(draftToken);
@@ -2749,10 +2763,17 @@ export const ContractCreationForm = (props: ContractCreationFormProps = {}) => {
     branchId !== null && state.draftBranchId !== null && state.draftBranchId !== branchId
   ));
   // 화면에 있는 동안 지점이 바뀌면, 이전 지점에서 받은 고객은 다시 채우지 않아요.
-  const [openedBranchId] = useState(branchId);
+  const [openedBranchId, setOpenedBranchId] = useState(branchId);
+  if (openedBranchId === null && branchId !== null) setOpenedBranchId(branchId);
+  const { onActiveStepChange, onSubmissionStateChange } = props;
   useLayoutEffect(() => {
+    const previousBranchId = useFormStore.getState().draftBranchId;
     useFormStore.getState().scopeDraftToBranch(branchId);
-  }, [branchId]);
+    if (previousBranchId === null || useFormStore.getState().draftBranchId === previousBranchId) return;
+    // 이전 지점 초안의 단계와 진행 상태가 이 화면을 둔 쪽에 남지 않게 해요.
+    onActiveStepChange?.(0);
+    onSubmissionStateChange?.(false);
+  }, [branchId, onActiveStepChange, onSubmissionStateChange]);
   // 다른 지점의 초안을 비우기 전에는 그리지 않아, 화면이 따로 들고 있던 입력값도 함께 사라져요.
   if (isOtherBranchDraft) return null;
   const hasLeftBranch = openedBranchId !== null && openedBranchId !== branchId;

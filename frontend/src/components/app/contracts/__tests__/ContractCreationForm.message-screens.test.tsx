@@ -431,6 +431,21 @@ describe("the contract draft and the message screens", () => {
       expect(useFormStore.getState()).toMatchObject({ clientId: null, name: "", employeeName: "", fullPrice: "" });
     });
 
+    it("remembers the first branch it could read for a client it was opened from", async () => {
+      useFormStore.setState({ draftBranchId: null });
+      document.cookie = "selected_branch_id=; Max-Age=0; path=/";
+      render(withClient(<ContractCreationForm initialClient={CLIENT_A} />));
+      await settle();
+      document.cookie = "selected_branch_id=branch-a; path=/";
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(useFormStore.getState().name).toBe("김민지");
+
+      document.cookie = "selected_branch_id=branch-b; path=/";
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+
+      expect(useFormStore.getState()).toMatchObject({ clientId: null, name: "" });
+    });
+
     it("fills the client a form is newly opened from after the branch changed", async () => {
       await leaveContractOfA();
       document.cookie = "selected_branch_id=branch-b; path=/";
