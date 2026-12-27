@@ -1,4 +1,4 @@
-import type { INestApplication } from "@nestjs/common";
+import { type INestApplication, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Test } from "@nestjs/testing";
 import { Prisma } from "@prisma/client";
@@ -8,15 +8,19 @@ import request from "supertest";
 import { closeScheduleAllocation, persistClientAllocation } from "application/services/client-allocation.service";
 import { ServiceRecordEntryService } from "application/services/service-record-entry.service";
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
+import { ServiceRecordLinkBundleService } from "application/services/service-record-link-bundle.service";
 import { ServiceRecordLinkService } from "application/services/service-record-link.service";
-import { ServiceRecordTokenService } from "application/services/service-record-token.service";
+import { ServiceRecordSecurityEventService } from "application/services/service-record-security-event.service";
+import { createServiceRecordLinkBundleService, ServiceRecordTokenService } from "application/services/service-record-token.service";
 import { lockClientForScheduleWrite } from "application/policies/employee-schedule-invariants.policy";
+import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 import { RateLimitGuard } from "infrastructure/auth/rate-limit.guard";
 import { ServiceRecordGuard } from "infrastructure/auth/service-record.guard";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { SbMessageLogRepository } from "infrastructure/database/repositories/sb.message-log.repository";
 import { SbMessageTriggerJobRepository } from "infrastructure/database/repositories/sb.message-trigger-job.repository";
 import { SbMessageTriggerRuleBranchOverrideRepository } from "infrastructure/database/repositories/sb.message-trigger-rule-branch-override.repository";
+import { ServiceRecordFormSourceRepository } from "infrastructure/database/repositories/service-record-form-source.repository";
 import { PrismaExceptionFilter } from "infrastructure/filters/prisma-exception.filter";
 import { GlobalValidationPipe } from "infrastructure/pipes/global-validation.pipe";
 import { TenantAlsMiddleware } from "infrastructure/tenant/tenant-als.middleware";
@@ -56,6 +60,7 @@ describeE2E("caregiver case authority over the real public routes", () => {
     let tokens: ServiceRecordTokenService;
     let entry: ServiceRecordEntryService;
     let links: ServiceRecordLinkService;
+    let bundles: ServiceRecordLinkBundleService;
 
     beforeAll(async () => {
         assertTarget();
@@ -68,7 +73,15 @@ describeE2E("caregiver case authority over the real public routes", () => {
             const module = await Test.createTestingModule({
                 imports: [TenantModule, HolidayModule],
                 controllers: [ServiceRecordEntryController],
-                providers: [ServiceRecordEntryService, ServiceRecordTokenService, ServiceRecordLifecycleService, RateLimitGuard, ServiceRecordGuard],
+                providers: [
+                    ServiceRecordEntryService, ServiceRecordTokenService, ServiceRecordLifecycleService,
+                    ServiceRecordSecurityEventService, RateLimitGuard, ServiceRecordGuard,
+                    {
+                        provide: ServiceRecordLinkBundleService,
+                        useFactory: createServiceRecordLinkBundleService,
+                        inject: [PrismaService, ServiceRecordSecurityEventService],
+                    },
+                ],
             }).compile();
             app = module.createNestApplication({ logger: false });
             const tenant = app.get(TenantAlsMiddleware);
@@ -79,6 +92,7 @@ describeE2E("caregiver case authority over the real public routes", () => {
             db = app.get(PrismaService);
             tokens = app.get(ServiceRecordTokenService);
             entry = app.get(ServiceRecordEntryService);
+            bundles = app.get(ServiceRecordLinkBundleService);
             links = new ServiceRecordLinkService(db, tokens, new ConfigService(),
                 new SbMessageTriggerJobRepository(db), new SbMessageLogRepository(db),
                 new SbMessageTriggerRuleBranchOverrideRepository(db));
@@ -110,7 +124,8 @@ describeE2E("caregiver case authority over the real public routes", () => {
         return response.body.accessToken;
     }
 
-    async function fixture(singleton = false, split = false) {
+    async function fixture(singleton = false, split = false, period = { start, end }) {
+        const { start, end } = period;
         const branch = await db.branch.create({ data: { name: "QA-Baby access", slug: `qa-baby-access-${randomUUID()}` } });
         return scoped(branch.id, async () => {
             const employees = await Promise.all(phone.map((number, index) => db.employee.create({
@@ -194,6 +209,40 @@ describeE2E("caregiver case authority over the real public routes", () => {
     }
 
     type AccessFixture = Awaited<ReturnType<typeof fixture>>;
+
+    async function bundleFixture() {
+        const today = new Date().toISOString().slice(0, 10);
+        const firstDate = KR_BUILTIN_CALENDAR.nextBusinessDay(today);
+        const serviceDate = KR_BUILTIN_CALENDAR.nextBusinessDay(firstDate);
+        const nextDate = KR_BUILTIN_CALENDAR.nextBusinessDay(serviceDate);
+        const endDate = KR_BUILTIN_CALENDAR.addBusinessDays(firstDate, 10);
+        const f = await fixture(false, false, { start: new Date(firstDate), end: new Date(endDate) });
+        const input = {
+            ...f.scope, scheduleId: f.schedule.id, scheduleIncarnationId: f.schedule.incarnationId,
+            employeeId: f.primary.id, expectedPhone: phone[0], mode: "manual" as const,
+            members: [f.first, f.second].map(({ id }) => ({ caseId: id, assignmentVersion: 1 })),
+        };
+        const issued = await scoped(f.branch.id, () => bundles.resend(input));
+        return { ...f, input, ...issued, firstDate, serviceDate, nextDate };
+    }
+
+    const withLink = (req: request.Test, access: string, linkToken: string, caseId?: string) => {
+        req.auth(access, { type: "bearer" }).set("X-Service-Record-Link", linkToken);
+        return caseId === undefined ? req : req.set("X-Service-Record-Case-Id", caseId);
+    };
+
+    const cases = (access: string, linkToken: string) => withLink(http().get("/service-record/cases"), access, linkToken);
+    const bundleContext = (access: string, linkToken: string, caseId?: string) =>
+        withLink(http().get("/service-record/context"), access, linkToken, caseId);
+
+    const mutations = [
+        (serviceDate: string) => http().put("/service-record/header").send({ ...header, babyName: `QA-Blocked-${serviceDate}` }),
+        (serviceDate: string) => http().put("/service-record/sessions/1").send({ serviceDate, notes: "QA-Blocked draft" }),
+        (serviceDate: string) => http().post("/service-record/sessions/1/submit")
+            .send({ serviceDate, momApproval: "approved", clientSignature: signature }),
+        () => http().delete("/service-record/sessions/1"),
+        () => http().post("/service-record/finalize"),
+    ];
 
     async function allocateSingleton(
         f: AccessFixture,
@@ -421,6 +470,200 @@ describeE2E("caregiver case authority over the real public routes", () => {
                     where: { ...f.scope, id: f.first.id }, select: { babyId: true },
                 }))).toEqual({ babyId: null });
             }
+        });
+
+        it("uses one bundle credential for two independently signed records and PDF sources", async () => {
+            const logSpies = (["log", "warn", "error", "debug", "verbose", "fatal"] as const)
+                .map(level => jest.spyOn(Logger.prototype, level).mockImplementation(() => undefined));
+            try {
+                const f = await bundleFixture();
+                const { linkToken, first, second, firstDate, serviceDate, nextDate } = f;
+                const firstName = "QA-BundleFirstName";
+                const secondName = "QA-BundleSecondName";
+                const secondSignature = "data:image/png;base64,dGVzdC1idW5kbGUtc2lnbmF0dXJl";
+                expect((await status(linkToken).expect(200)).body).toEqual({ valid: true });
+                const unauthenticated = await http().get("/service-record/cases").set("X-Service-Record-Link", linkToken).expect(401);
+                expect(unauthenticated.body).not.toHaveProperty("cases");
+                expect(unauthenticated.body).not.toHaveProperty("draftScopeId");
+                expect((await verify(linkToken, phone[1]).expect(201)).body).toEqual({ ok: false, reason: "verification_failed" });
+                const access = await authorize(linkToken, phone[0]);
+                const write = (method: "put" | "post" | "delete", path: string, caseId: string) =>
+                    withLink(http()[method](`/service-record/${path}`), access, linkToken, caseId);
+                const day = (date: string, clientSignature: string) => ({ serviceDate: date, momApproval: "approved", clientSignature });
+                const holidays = () => http().get("/service-record/holidays").query({ year: firstDate.slice(0, 4) });
+
+                const initial = (await cases(access, linkToken).expect(200).expect("Cache-Control", "no-store")).body;
+                expect(initial.cases).toEqual([first, second].map((record, index) => ({
+                    caseId: record.id, assignmentVersion: 1, rank: index + 1, displayName: "", status: "writable",
+                    progress: { submittedSessions: 0, totalSessions: 10 }, sameDateContinuations: [],
+                })));
+                expect(typeof initial.draftScopeId).toBe("string");
+                expect([linkToken, access].includes(initial.draftScopeId)).toBe(false);
+                await http().get("/service-record/cases").auth(access, { type: "bearer" }).expect(401);
+                await holidays().auth(access, { type: "bearer" }).expect(401);
+                await withLink(holidays(), access, linkToken).expect(200);
+
+                await write("put", "header", first.id).send({ ...header, babyName: firstName }).expect(200);
+                await write("put", "sessions/1", second.id).send({ serviceDate: firstDate }).expect(200);
+                expect((await cases(access, linkToken).expect(200)).body.cases[1].sameDateContinuations)
+                    .toEqual([{ serviceDate: firstDate, next: { kind: "header" } }]);
+                await write("put", "header", second.id).send({ ...header, babyName: secondName }).expect(200);
+                await write("post", "sessions/1/submit", second.id).send(day(firstDate, secondSignature)).expect(201);
+                await write("put", "sessions/2", second.id).send({ serviceDate }).expect(200);
+                await write("post", "sessions/1/submit", first.id).send({ ...day(serviceDate, signature), notes: "QA-First source" }).expect(201);
+
+                const continued = (await cases(access, linkToken).expect(200)).body;
+                expect(continued.draftScopeId).toBe(initial.draftScopeId);
+                expect(continued.cases).toEqual([
+                    { ...initial.cases[0], displayName: firstName, progress: { submittedSessions: 1, totalSessions: 10 } },
+                    {
+                        ...initial.cases[1], displayName: secondName, progress: { submittedSessions: 1, totalSessions: 10 },
+                        sameDateContinuations: [{ serviceDate, next: { kind: "session", sessionIndex: 2 } }],
+                    },
+                ]);
+                const secondDraft = (await bundleContext(access, linkToken, second.id).expect(200)).body.sessions[1];
+                expect(secondDraft).toMatchObject({ sessionIndex: 2, locked: false, clientSignature: null });
+                await write("post", "sessions/2/submit", second.id)
+                    .send({ ...day(serviceDate, secondSignature), notes: "QA-Second source" }).expect(201);
+
+                const [detailA, detailB] = await Promise.all([first, second].map(({ id }) => bundleContext(access, linkToken, id).expect(200)));
+                expect(detailA!.body.sessions).toHaveLength(1);
+                expect(detailB!.body.sessions).toHaveLength(2);
+                const dayA = detailA!.body.sessions[0];
+                const dayB = detailB!.body.sessions[1];
+                expect(dayA.id).not.toBe(dayB.id);
+                expect(dayB.id).toBe(secondDraft.id);
+                expect(dayA).toMatchObject({ serviceRecordCaseId: first.id, employeeId: f.primary.id, locked: true, submittedAt: expect.any(String) });
+                expect(dayB).toMatchObject({ serviceRecordCaseId: second.id, employeeId: f.primary.id, locked: true, submittedAt: expect.any(String) });
+                const source = new ServiceRecordFormSourceRepository(db);
+                const [sourceA, sourceB] = await scoped(f.branch.id, () => Promise.all([first, second].map(({ id }) =>
+                    source.find(f.branch.id, f.scope.clientId, id))));
+                expect(sourceA?.header.babyName).toBe(firstName);
+                expect(sourceB?.header.babyName).toBe(secondName);
+                expect(sourceA?.days).toMatchObject([{ caseSessionIndex: 1, serviceDate: new Date(serviceDate), notes: "QA-First source" }]);
+                expect(sourceB?.days).toMatchObject([
+                    { caseSessionIndex: 1, serviceDate: new Date(firstDate) },
+                    { caseSessionIndex: 2, serviceDate: new Date(serviceDate), notes: "QA-Second source" },
+                ]);
+                expect(sourceA?.days[0]?.clientSignature === signature).toBe(true);
+                expect(sourceB?.days[1]?.clientSignature === secondSignature).toBe(true);
+
+                await write("put", "sessions/2", first.id).send({ serviceDate: nextDate }).expect(200);
+                await write("delete", "sessions/2", first.id).expect(200);
+                await write("post", "finalize", first.id).expect(201);
+                const other = await bundleFixture();
+                const otherAccess = await authorize(other.linkToken, phone[0]);
+                await cases(otherAccess, linkToken).expect(401);
+                await bundleContext(otherAccess, linkToken, first.id).expect(401);
+                await bundleContext(access, linkToken).expect(401);
+                await bundleContext(access, linkToken, first.id + "," + second.id).expect(401);
+
+                const versions = () => scoped(f.branch.id, () => db.service_record_case.findMany({
+                    where: f.scope, select: { id: true, version: true }, orderBy: { id: "asc" },
+                }));
+                const beforeRefusals = { days: await f.dayRows(), versions: await versions() };
+                for (const mutate of mutations) {
+                    await mutate(serviceDate).auth(access, { type: "bearer" }).expect(401);
+                    await withLink(mutate(serviceDate), access, linkToken).expect(401);
+                    await withLink(mutate(serviceDate), access, linkToken, "malformed").expect(401);
+                    await withLink(mutate(serviceDate), access, linkToken, other.first.id).expect(401);
+                    await withLink(mutate(serviceDate), access, other.linkToken, first.id).expect(401);
+                    await withLink(mutate(serviceDate), otherAccess, linkToken, first.id).expect(401);
+                }
+                expect(await f.dayRows()).toEqual(beforeRefusals.days);
+                expect(await versions()).toEqual(beforeRefusals.versions);
+                expect((await bundleContext(access, linkToken, first.id).expect(200)).body.header.babyName).toBe(firstName);
+                const logs = JSON.stringify(logSpies.flatMap(spy => spy.mock.calls));
+                const sentinels = [
+                    firstName, secondName, f.primary.name, header.momName, "QA-Client", phone[0], phone[1],
+                    linkToken, access, other.linkToken, otherAccess, signature, secondSignature,
+                ];
+                expect(sentinels.some(sentinel => logs.includes(sentinel))).toBe(false);
+            } finally {
+                logSpies.forEach(spy => spy.mockRestore());
+            }
+        });
+
+        it("rechecks stale bundle writes after reassignment and still requires a case after shrink", async () => {
+            const f = await bundleFixture();
+            const access = await authorize(f.linkToken, phone[0]);
+            const initial = (await cases(access, f.linkToken).expect(200)).body;
+            const stale = await tokens.resolveAccess(access, f.linkToken, f.first.id);
+            if (!stale) throw new Error("Expected verified bundle case before reassignment");
+            await f.assignFirst(1);
+
+            const shrunk = (await cases(access, f.linkToken).expect(200)).body;
+            expect(shrunk.draftScopeId).toBe(initial.draftScopeId);
+            expect(shrunk.cases).toEqual([initial.cases[1]]);
+            expect(shrunk.cases[0].rank).toBe(2);
+            await bundleContext(access, f.linkToken).expect(401);
+            await bundleContext(access, f.linkToken, f.first.id).expect(401);
+            await bundleContext(access, f.linkToken, f.second.id).expect(200);
+            for (const mutate of mutations) {
+                await withLink(mutate(f.serviceDate), access, f.linkToken).expect(401);
+                await withLink(mutate(f.serviceDate), access, f.linkToken, f.first.id).expect(401);
+            }
+            const reject = (operation: () => Promise<unknown>) =>
+                expect(scoped(f.branch.id, operation)).rejects.toMatchObject({ status: 401, response: { code: "AUTH_REQUIRED" } });
+            await reject(() => entry.saveHeader(stale, { ...header, babyName: "QA-StaleWrite" }));
+            await reject(() => entry.upsertSession(stale, 1, { serviceDate: f.serviceDate }, false));
+            await reject(() => entry.upsertSession(stale, 1, { serviceDate: f.serviceDate }, true));
+            await reject(() => entry.deleteSession(stale, 1));
+            await reject(() => entry.finalize(stale));
+            expect(await f.dayRows()).toEqual([]);
+
+            await f.assignFirst(0);
+            await bundleContext(access, f.linkToken, f.first.id).expect(401);
+            const v1 = await f.issue(f.first.id, f.primary.id);
+            const v1Access = await authorize(v1, phone[0]);
+            await context(v1Access).expect(200);
+            const holidays = () => http().get("/service-record/holidays").query({ year: f.serviceDate.slice(0, 4) });
+            await holidays().auth(v1Access, { type: "bearer" }).expect(200);
+            await holidays().auth(v1Access, { type: "bearer" }).set("X-Service-Record-Case-Id", f.second.id).expect(401);
+            await setHeader(v1Access, "QA-V1Header").expect(200);
+            await http().put("/service-record/header").auth(v1Access, { type: "bearer" })
+                .set("X-Service-Record-Case-Id", f.first.id).send({ ...header, babyName: "QA-V1Header" }).expect(200);
+            await context(v1Access).set("X-Service-Record-Case-Id", f.second.id).expect(401);
+            await setHeader(v1Access, "QA-V1Refusal").set("X-Service-Record-Case-Id", f.second.id).expect(401);
+            expect((await cases(v1Access, v1).expect(200)).body.cases).toMatchObject([{ caseId: f.first.id, rank: 1 }]);
+
+            await authorize(v1, phone[0]);
+            await context(v1Access).expect(401);
+            await holidays().auth(v1Access, { type: "bearer" }).expect(401);
+            await setHeader(v1Access, "QA-ExpiredSessionRefusal").expect(401);
+        });
+
+        it("keeps the unrevoked bundle case until member expiry and rejects a changed phone", async () => {
+            const f = await bundleFixture();
+            const access = await authorize(f.linkToken, phone[0]);
+            await scoped(f.branch.id, () => bundles.revokeSubset({ ...f.input, members: [f.input.members[0]!] }));
+            expect((await cases(access, f.linkToken).expect(200)).body.cases).toMatchObject([{ caseId: f.second.id }]);
+            await bundleContext(access, f.linkToken, f.first.id).expect(401);
+            await scoped(f.branch.id, () => db.employee.update({ where: { branchId: f.branch.id, id: f.primary.id }, data: { phone: "01000009101" } }));
+            await cases(access, f.linkToken).expect(401);
+            await withLink(mutations[0]!(f.serviceDate), access, f.linkToken, f.second.id).expect(401);
+            expect((await verify(f.linkToken, phone[0]).expect(201)).body.ok).toBe(false);
+            await scoped(f.branch.id, () => db.employee.update({ where: { branchId: f.branch.id, id: f.primary.id }, data: { phone: phone[0] } }));
+            const current = await authorize(f.linkToken, phone[0]);
+            await scoped(f.branch.id, () => db.service_record_link_bundle_member.updateMany({
+                where: { branchId: f.branch.id, bundleId: f.bundleId, caseId: f.second.id },
+                data: { expiresAt: new Date(0) },
+            }));
+            await cases(current, f.linkToken).expect(401);
+            await bundleContext(current, f.linkToken, f.second.id).expect(401);
+            expect((await status(f.linkToken).expect(200)).body).toEqual({ valid: false, reason: "unavailable" });
+        });
+
+        it("rejects the bundle after five failed phone challenges", async () => {
+            const f = await bundleFixture();
+            const access = await authorize(f.linkToken, phone[0]);
+            for (let attempt = 0; attempt < 5; attempt++) {
+                expect((await verify(f.linkToken, phone[1]).expect(201)).body.ok).toBe(false);
+            }
+            expect((await verify(f.linkToken, phone[0]).expect(201)).body.ok).toBe(false);
+            await cases(access, f.linkToken).expect(401);
+            await withLink(http().get("/service-record/holidays").query({ year: f.serviceDate.slice(0, 4) }), access, f.linkToken).expect(401);
+            expect((await status(f.linkToken).expect(200)).body).toEqual({ valid: false, reason: "unavailable" });
         });
 
         it("one employee verifies two different baby links", async () => {
@@ -660,6 +903,9 @@ describeE2E("caregiver case authority over the real public routes", () => {
         expect((await context(access).expect(200)).body).toMatchObject({ babyId: null, babyRank: null, babyCount: null });
         await setHeader(access, "기존아기").expect(200);
         await saveDay(access, "QA-legacy write").expect(200);
+        expect((await cases(access, existing).expect(200)).body.cases).toMatchObject([
+            { caseId: f.first.id, assignmentVersion: 0, rank: 1, displayName: "기존아기" },
+        ]);
         expect(await f.dayRows()).toEqual([
             expect.objectContaining({ case_id: f.first.id, session: 1, author: f.primary.id, notes: "QA-legacy write" }),
         ]);
