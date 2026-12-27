@@ -211,6 +211,27 @@ export function serviceRecordScheduleBlockerSql(columns: {
     ) ${sameRecipient})`;
 }
 
+function isAutomaticReceiptJob(job: MessageTriggerJobEntity): boolean {
+    return job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
+        && job.recipientType === MessageTriggerRecipientType.CLIENT && job.ruleId !== "system:service_end_notice"
+        && !isManualMessageTriggerJob(job) && !isReservedAutomationJob(job);
+}
+
+/**
+ * Ends the unsent drafts of a refused or canceled receipt job. They stay attached to it, and their marker
+ * makes retryById refuse to resend their outdated content.
+ */
+export async function failHeldReceiptDrafts(tx: Prisma.TransactionClient, branchId: string, jobId: string,
+    reason: string | null): Promise<void> {
+    await tx.$executeRaw(Prisma.sql`
+        UPDATE message_log SET status = 'failed', next_retry_at = NULL, error_message = ${reason},
+            updated_at = clock_timestamp(),
+            variables = variables || jsonb_build_object('supersededTriggerJobId', ${jobId}::text)
+        WHERE branch_id = ${branchId}::uuid AND trigger_job_id = ${jobId} AND provider = 'aligo_sms'
+          AND provider_acceptance_state = 'prepared' AND provider_call_started_at IS NULL
+    `);
+}
+
 function senderApprovalCancellationSql(status: Prisma.Sql, reason: Prisma.Sql): Prisma.Sql {
     return Prisma.sql`(${status} = 'canceled' AND ${reason} IS NOT DISTINCT FROM ${MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON})`;
 }
@@ -1654,6 +1675,10 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
             });
             if (result.count !== 1) return false;
             const current = await transaction.message_trigger_job.findFirst({ where: { id, branchId, status: "canceled", canceledByUser: true } });
+            // A held automatic receipt leaves no draft pending on its canceled job.
+            if (current?.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE && isAutomaticReceiptJob(this.toDomain(current))) {
+                await failHeldReceiptDrafts(transaction, branchId, id, reason);
+            }
             if (current?.templateKey === MANUAL_SMS_TEMPLATE_KEY) {
                 const payload = this.toPayload(current.payload);
                 const cleared = await transaction.message_trigger_job.updateMany({ where: { id, branchId, status: "canceled", claimToken: null,
@@ -2392,19 +2417,18 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         if (!current || current.scheduledFor.getTime() !== job.scheduledFor.getTime()) return false;
         const previous = await this.findProtectedReceiptPredecessor(transaction, job);
         if (!previous) return true;
-        await transaction.message_trigger_job.updateMany({
+        const canceled = await transaction.message_trigger_job.updateMany({
             where: { id: job.id, branchId: job.branchId, status: "pending", updatedAt: current.updatedAt, canceledByUser: false },
             data: { status: "canceled", canceledAt: now, cancelReason: RECEIPT_RECOVERY_REFUSED, nextAttemptAt: null },
         });
+        if (canceled.count === 1) await failHeldReceiptDrafts(transaction, job.branchId!, job.id, RECEIPT_RECOVERY_REFUSED);
         return false;
     }
 
     private async findProtectedReceiptPredecessor(
         transaction: Prisma.TransactionClient, job: MessageTriggerJobEntity,
     ): Promise<MessageTriggerJobEntity | null> {
-        if (job.templateKey !== MessageTriggerTemplateKey.SERVICE_END_NOTICE
-            || job.recipientType !== MessageTriggerRecipientType.CLIENT || !job.branchId || job.clientId === null
-            || job.ruleId === "system:service_end_notice" || isManualMessageTriggerJob(job) || isReservedAutomationJob(job)) return null;
+        if (!isAutomaticReceiptJob(job) || !job.branchId || job.clientId === null) return null;
         const [row] = await transaction.$queryRaw<Array<{ id: string }>>(Prisma.sql`
             SELECT predecessor.id
             FROM message_trigger_job AS predecessor

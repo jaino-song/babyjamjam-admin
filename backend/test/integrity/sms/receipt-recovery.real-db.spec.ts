@@ -3135,6 +3135,19 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
             await outcomes(original, { children: 1, accepted: 0, calls: 0 });
         });
 
+        it("fails only the unstarted draft of a held child canceled by staff", async () => {
+            const { f, original, child, draft } = await heldChild();
+            const started = await startedAttempts(f, child.id);
+            const other = await createMessageLog(db.raw, tracker, { branchId, clientId: f.client.id,
+                triggerJobId: original.id, providerAcceptanceState: "prepared" });
+            const untouched = await logsById([...started, other]);
+            await f.trigger.cancelJobByUser(branchId, child.id);
+            expect(await childOf(original)).toMatchObject({ id: child.id, status: "canceled", canceledByUser: true });
+            await expectDraftEnded(f, draft.id, child.id);
+            expect(await logsById([...started, other])).toEqual(untouched);
+            await outcomes(original, { children: 1, accepted: 0, calls: 0 });
+        });
+
         it("reopens for a PDF that is stored again before the reopening", async () => {
             const { f, original, child, document } = await admittedChild();
             const file = await db.raw.eformsign_doc_file.findFirstOrThrow({
@@ -3531,6 +3544,70 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
                 variables: { supersededTriggerJobId: pending.id },
             });
             expect(await logsById([...started, laterDraft])).toEqual(untouched);
+            expect(sendSms).not.toHaveBeenCalled();
+        });
+
+        /** Started and uncertain attempts of the held job and another job's draft, which no cancel may touch. */
+        async function bystanderLogs(f: Fixture, jobId: string) {
+            const later = await createMessageTriggerJob(db.raw, tracker, { ruleId: f.rule.id }, {
+                branchId, clientId: f.client.id, templateKey: "SERVICE_END_NOTICE", scheduledFor: originalDue,
+                nextAttemptAt: new Date(release.getTime() + 60 * 60_000),
+            });
+            return [...await startedAttempts(f, jobId), await createMessageLog(db.raw, tracker, { branchId,
+                clientId: f.client.id, triggerJobId: later.id, providerAcceptanceState: "prepared" })];
+        }
+
+        it("fails only the unstarted draft of a held original canceled by staff", async () => {
+            const { f, pending, draft } = await heldReceipt();
+            const bystanders = await bystanderLogs(f, pending.id);
+            const untouched = await logsById(bystanders);
+            await f.trigger.cancelJobByUser(branchId, pending.id);
+            expect(await db.raw.message_trigger_job.findUnique({ where: { id: pending.id } }))
+                .toMatchObject({ status: "canceled", canceledByUser: true });
+            await expectDraftEnded(f, draft.id, pending.id);
+            expect(await logsById(bystanders)).toEqual(untouched);
+            expect(sendSms).not.toHaveBeenCalled();
+        });
+
+        it("leaves the draft of a staff-canceled job that is not an automatic receipt as it is", async () => {
+            const f = await fixture();
+            const job = await createMessageTriggerJob(db.raw, tracker, { ruleId: f.rule.id }, {
+                branchId, clientId: f.client.id, templateKey: "SERVICE_INFO", scheduledFor: originalDue,
+            });
+            const draft = await createMessageLog(db.raw, tracker, { branchId, clientId: f.client.id,
+                triggerJobId: job.id, providerAcceptanceState: "prepared" });
+            const untouched = await logsById([draft]);
+            await f.trigger.cancelJobByUser(branchId, job.id);
+            expect(await db.raw.message_trigger_job.findUnique({ where: { id: job.id } }))
+                .toMatchObject({ status: "canceled", canceledByUser: true });
+            expect(await logsById([draft])).toEqual(untouched);
+        });
+
+        it("fails only the unstarted draft of a held original canceled for a protected earlier receipt", async () => {
+            const { f, pending, draft } = await heldReceipt();
+            const bystanders = await bystanderLogs(f, pending.id);
+            const untouched = await logsById(bystanders);
+            await createMessageTriggerJob(db.raw, tracker, { ruleId: f.rule.id }, {
+                branchId, clientId: f.client.id, templateKey: "SERVICE_END_NOTICE", status: "canceled",
+                canceledByUser: true, canceledAt: originalDue, scheduledFor: new Date(originalDue.getTime() - 86_400_000),
+            });
+            await releaseHold(f);
+            expect(await db.raw.message_trigger_job.findUnique({ where: { id: pending.id } }))
+                .toMatchObject({ status: "canceled", cancelReason: "receipt_recovery_not_proven" });
+            await expectDraftEnded(f, draft.id, pending.id);
+            expect(await logsById(bystanders)).toEqual(untouched);
+            expect(sendSms).not.toHaveBeenCalled();
+        });
+
+        it("fails the draft of a held original canceled at its claim after the sender approval is withdrawn", async () => {
+            const { f, pending, draft } = await heldReceipt();
+            await withdrawSenderApproval();
+            jest.setSystemTime(release);
+            await f.trigger.dispatchPendingJobNow(pending.id, { expectedBranchId: branchId });
+            expect(await getOriginal(f.rule.id)).toMatchObject({ id: pending.id, status: "canceled",
+                cancelReason: MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON });
+            await db.raw.branch.update({ where: { id: branchId }, data: { smsSenderApprovalStatus: "approved" } });
+            await expectDraftEnded(f, draft.id, pending.id);
             expect(sendSms).not.toHaveBeenCalled();
         });
 

@@ -52,6 +52,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { captureBackendError } from "infrastructure/observability/service-record-sentry";
 import { normalizeKoreanPhoneLookupKey } from "infrastructure/database/repositories/stored-phone-lookup";
+import { failHeldReceiptDrafts } from "infrastructure/database/repositories/sb.message-trigger-job.repository";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import type { ServiceRecordRevisionDispatchContext } from "@babyjamjam/shared/types/service-record";
 import {
@@ -2460,7 +2461,7 @@ export class MessageTriggerService {
                     } } } : {}) },
             });
             // A held receipt leaves no draft pending on its canceled original.
-            if (updated.count === 1) await this.failHeldReceiptDrafts(tx, branchId!, job.id, cancelReason);
+            if (updated.count === 1) await failHeldReceiptDrafts(tx, branchId!, job.id, cancelReason);
         });
     }
 
@@ -2474,23 +2475,8 @@ export class MessageTriggerService {
             if (proof) await this.fenceReceiptChild(tx, job, "processing", undefined, false, job.cancelReason!);
             const ended = await tx.message_trigger_job.findFirst({ where: { id: job.id, branchId, status: "canceled" },
                 select: { cancelReason: true } });
-            if (ended) await this.failHeldReceiptDrafts(tx, branchId, job.id, ended.cancelReason);
+            if (ended) await failHeldReceiptDrafts(tx, branchId, job.id, ended.cancelReason);
         });
-    }
-
-    /**
-     * Ends the unsent drafts of a refused receipt job. They stay attached to it, and their marker
-     * makes retryById refuse to resend their outdated content.
-     */
-    private async failHeldReceiptDrafts(tx: Prisma.TransactionClient, branchId: string, jobId: string,
-        reason: string | null): Promise<void> {
-        await tx.$executeRaw(Prisma.sql`
-            UPDATE message_log SET status = 'failed', next_retry_at = NULL, error_message = ${reason},
-                updated_at = clock_timestamp(),
-                variables = variables || jsonb_build_object('supersededTriggerJobId', ${jobId}::text)
-            WHERE branch_id = ${branchId}::uuid AND trigger_job_id = ${jobId} AND provider = 'aligo_sms'
-              AND provider_acceptance_state = 'prepared' AND provider_call_started_at IS NULL
-        `);
     }
 
     /** The bulk cancel never calls a fence, so the drafts of the jobs it just canceled end here. */
@@ -2498,7 +2484,7 @@ export class MessageTriggerService {
         jobId?: string): Promise<void> {
         const canceled = await this.jobRepository.cancelDueReceiptJobsForDeniedSender?.(branchId, now, tx, jobId) ?? [];
         for (const id of canceled) {
-            await this.failHeldReceiptDrafts(tx, branchId, id, MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON);
+            await failHeldReceiptDrafts(tx, branchId, id, MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON);
         }
     }
 
@@ -2591,7 +2577,7 @@ export class MessageTriggerService {
             const updated = await tx.message_trigger_job.updateMany({ where, data: { status: "canceled", canceledAt: new Date(),
                 cancelReason: reason, nextAttemptAt: null, claimToken: null, processingDeadlineAt: null } });
             if (updated.count !== 1) return "lost" as const;
-            await this.failHeldReceiptDrafts(tx, branchId, child.id, reason);
+            await failHeldReceiptDrafts(tx, branchId, child.id, reason);
             return "canceled" as const;
         };
         if (!await hasApprovedReceiptSender(tx, branchId)) return cancel(MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON);
