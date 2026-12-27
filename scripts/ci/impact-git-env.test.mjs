@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const root = resolve(import.meta.dirname, '../..');
 const helper = join(root, 'scripts/ci/isolate-git-env.mjs');
@@ -16,8 +17,32 @@ const suites = {
   'scripts/ci/impact-git.test.mjs': 'real divergent PR compares merge-base; rebased head and empty PR remain correct',
   'scripts/ci/impact-qa-handoff.test.mjs': 'isolated UI handoff preserves every case/viewport and emits inert lifecycle argv',
   'scripts/ci/impact-workflow.test.mjs': 'backend scope reads the protected helper and bootstraps full coverage when it is absent',
+  // Already gives git an explicit env, so only the import check guards this one.
   'backend/deploy/fallback-server/ci/resolve-deploy-target.test.mjs': 'the CLI resolves main only from the exact pushed commit',
 };
+
+function assertImportsHelperFirst(file) {
+  const specifier = relative(dirname(join(root, file)), helper).split(sep).join('/');
+  const imported = readFileSync(join(root, file), 'utf8').match(/^import\s[^;]*;/m)?.[0] ?? '';
+  assert.equal(imported.replaceAll('"', "'"), `import '${specifier.startsWith('.') ? specifier : `./${specifier}`}';`,
+    `${file} must import the git environment helper before anything else`);
+}
+
+test('every script test that runs git is listed above', () => {
+  // This file runs git too, but has no row: it would run itself.
+  const self = relative(root, fileURLToPath(import.meta.url)).split(sep).join('/');
+  assertImportsHelperFirst(self);
+
+  const gitCall = /\b(exec|execFile|spawn)(Sync|Async)?\s*\(\s*["'`]git(?=["'`\s])/;
+  const directories = ['scripts', 'backend/deploy', 'backend/scripts', 'packages/shared/scripts'];
+  const found = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
+    ...directories.map(directory => `${directory}/*.test.mjs`)], { cwd: root, encoding: 'utf8' })
+    .split('\0')
+    .filter(file => file && file !== self && gitCall.test(readFileSync(join(root, file), 'utf8')));
+
+  assert.deepEqual(found.sort(), Object.keys(suites).sort(),
+    "The test files that run git differ from `suites`. Import scripts/ci/isolate-git-env.mjs first in a new one and add its row.");
+});
 
 function throwawayRepository(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'git-env-isolation-'));
@@ -60,10 +85,7 @@ function runInside(repository, file, name) {
 describe('an inherited GIT_DIR is never written to', { concurrency: 3 }, () => {
   for (const [file, name] of Object.entries(suites)) {
     test(file, async t => {
-      const specifier = relative(dirname(join(root, file)), helper).split(sep).join('/');
-      const imported = readFileSync(join(root, file), 'utf8').match(/^import\s[^;]*;/m)?.[0] ?? '';
-      assert.equal(imported.replaceAll('"', "'"), `import '${specifier.startsWith('.') ? specifier : `./${specifier}`}';`,
-        `${file} must import the git environment helper before anything else`);
+      assertImportsHelperFirst(file);
 
       const repository = throwawayRepository(t);
       const before = repository.snapshot();
