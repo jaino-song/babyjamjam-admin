@@ -143,6 +143,37 @@ it("sends the version 2 scope, URLs' shared token, and the same ID on an ambiguo
     expect(post.mock.calls).toEqual([prepare, send, prepare, send]);
 });
 
+it.each([
+    ["bundle ID", { bundleId: "20000000-0000-4000-8000-000000000002" }],
+    ["bundle URL", { serviceRecordUrl: `https://other.mobile.test/service-record/${bundleToken}` }],
+])("rejects a changed %s after an ambiguous version 2 send", async (_scenario, override) => {
+    const { wrapper } = setup();
+    const retryPreview = { ...bundlePreview, ...override };
+    const { serviceRecordUrl } = retryPreview;
+    const post = jest.mocked(api.post);
+    post.mockResolvedValueOnce({ data: bundlePreview })
+        .mockRejectedValueOnce(new Error("Network Error"))
+        .mockResolvedValueOnce({ data: {
+            ...retryPreview,
+            buttonUrl: serviceRecordUrl,
+            previewContent: `첫째, 둘째 제공기록지\n${serviceRecordUrl}`,
+            members: retryPreview.members.map((member) => ({ ...member, serviceRecordUrl })),
+        } });
+    const { result } = renderHook(useSendServiceRecordLink, { wrapper });
+    const input = { clientId: 13, scheduleId: 11, target: groupTarget };
+
+    await act(async () => {
+        await expect(result.current.mutateAsync(input)).rejects.toThrow("Network Error");
+        await expect(result.current.mutateAsync(input)).rejects.toThrow("배정이 변경");
+    });
+
+    expect(post.mock.calls.map(([path]) => path)).toEqual([
+        "/admin/service-records/schedules/11/prepare-link",
+        "/admin/service-records/schedules/11/send-link",
+        "/admin/service-records/schedules/11/prepare-link",
+    ]);
+});
+
 it("preserves prepared v1 groups with distinct URLs and tokens", async () => {
     const { wrapper } = setup();
     const members = groupTarget.members.map((member, index) => ({
