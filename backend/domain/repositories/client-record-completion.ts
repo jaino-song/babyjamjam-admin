@@ -35,6 +35,28 @@ export function completionOfCountableCases(
         : "complete";
 }
 
+/**
+ * The record facts of the "기록 미완료" list tab: the end date has passed (and falls under the
+ * completion rule) while at least one countable case of this branch is still open. The tab adds the
+ * client facts (booking, start date, stored status, completion latch); the `completed` tab excludes
+ * these rows. Written once so the tab, the summary count and the `completed` exclusion cannot drift.
+ */
+export function clientRecordIncompleteWhere(
+    branchId: string,
+    todayStart: Date,
+    ruleStartDate: ClientCalendarDate | null = SERVICE_RECORD_COMPLETION_RULE_START_DATE,
+): Prisma.clientWhereInput {
+    const openCountable = { branchId, AND: [countableServiceRecordCaseWhere(), openServiceRecordCaseWhere()] };
+
+    return {
+        endDate: {
+            lt: todayStart,
+            ...(ruleStartDate === null ? {} : { gte: new Date(`${ruleStartDate}T00:00:00.000Z`) }),
+        },
+        serviceRecordCases: { some: openCountable },
+    };
+}
+
 /** The extra predicate of the client list's ACTIVE / COMPLETED tab. */
 export function clientRecordCompletionTabWhere(
     tab: "active" | "completed",
@@ -55,5 +77,9 @@ export function clientRecordCompletionTabWhere(
 
     return tab === "active"
         ? { endDate: { gte: todayStart }, NOT: completedByRecords }
-        : { OR: [{ endDate: { lt: todayStart } }, completedByRecords] };
+        : {
+            OR: [{ endDate: { lt: todayStart } }, completedByRecords],
+            // Past end with an open record is 기록 미완료, not 완료.
+            NOT: clientRecordIncompleteWhere(branchId, todayStart, ruleStartDate),
+        };
 }

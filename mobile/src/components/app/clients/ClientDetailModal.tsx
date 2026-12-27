@@ -38,7 +38,11 @@ interface ClientDetailModalProps {
     onDelete: (id: number) => void;
 }
 
-const getStatusBadge = (status: string | null) => {
+const getStatusBadge = (status: string | null, serviceRecordOverdue?: boolean) => {
+    // 기록 미완료 is a display state of a completed client, not a status staff can set.
+    if (status === "completed" && serviceRecordOverdue === true) {
+        return <Badge variant="v3-pending">기록 미완료</Badge>;
+    }
     const option = SERVICE_STATUS_OPTIONS.find(o => o.value === status);
     if (!option) return <Badge variant="outline" className="bg-muted text-muted-foreground border-muted">-</Badge>;
 
@@ -150,7 +154,7 @@ export function ClientDetailModal({
                         {client.type || "일반"} · {client.duration}일
                     </div>
                     <div className="flex justify-center">
-                         {getStatusBadge(client.serviceStatus)}
+                         {getStatusBadge(client.serviceStatus, client.serviceRecordOverdue)}
                     </div>
                     {client.serviceRecordOverdue === true && (
                         <p

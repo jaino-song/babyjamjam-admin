@@ -1,7 +1,7 @@
 "use client";
 
 import type { ComponentType, ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   AlertTriangle,
@@ -2464,7 +2464,7 @@ export default function ContractsPage() {
     }
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => { // leaving must drop the class before the next screen paints
     document.body.classList.add(CONTRACT_ROUTE_BODY_CLASS);
     return () => {
       document.body.classList.remove(CONTRACT_ROUTE_BODY_CLASS);

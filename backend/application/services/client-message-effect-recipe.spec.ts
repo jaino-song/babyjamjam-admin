@@ -17,7 +17,7 @@ const policy: ClientMessageEffectPolicy = {
 };
 const client: ClientTriggerSource = {
     id: 0, name: "합성 고객", phone: "01000000021", type: "A통합1형", duration: 10,
-    fullPrice: "100000", grant: "60000", actualPrice: "40000", serviceEndNoticeSentAt: null,
+    fullPrice: "100000", grant: "60000", actualPrice: "40000", serviceEndNoticeSentAt: null, serviceRecordIncomplete: false,
     startDate: new Date("2026-10-01T00:00:00Z"), endDate: new Date("2026-10-15T00:00:00Z"),
     area: { bankAccountInfo: { bankName: "합성 은행", accNum: "000000001" } },
 };

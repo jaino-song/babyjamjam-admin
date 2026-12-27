@@ -9,6 +9,7 @@ import { MessageTriggerRecipientType, MANUAL_SMS_TEMPLATE_KEY } from "domain/con
 import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
 import { SERVICE_END_NOTICE_RULE_ID } from "domain/constants/service-end-notice-message";
 import { SERVICE_RECORD_LINK_RULE_ID } from "domain/constants/service-record-link-message";
+import { isServiceRecordReminderRuleId, readServiceRecordReminderDate } from "domain/constants/service-record-reminder-message";
 import { occurrenceLevels } from "domain/entities/message-occurrence";
 import type { MessageOccurrence, OccurrenceAdmission, SmsTemplateReference } from "domain/entities/message-occurrence";
 
@@ -108,6 +109,13 @@ async function resolveJobOccurrence(
         occurrence.recipientKind = "employee";
         occurrence.recipientId = employeeId;
         occurrence.slot = `schedule:${schedule.id}:${job.recipientType}:${slot}`;
+        if (isServiceRecordReminderRuleId(job.ruleId)) {
+            // One SMS per reminder date: the date is part of the occurrence, or the first accepted reminder
+            // would make every later one of the same assignment and caregiver "already accepted".
+            const reminderDate = readServiceRecordReminderDate(job.payload);
+            if (!reminderDate) throw new StaleMessageOccurrenceRecipient();
+            occurrence.slot = `${occurrence.slot}:date:${reminderDate}`;
+        }
         if (job.ruleId === SERVICE_RECORD_LINK_RULE_ID) {
             const tokens = await tx.service_record_token.findMany({ where: {
                 branchId, scheduleId: schedule.id, employeeId, active: true, revokedAt: null,

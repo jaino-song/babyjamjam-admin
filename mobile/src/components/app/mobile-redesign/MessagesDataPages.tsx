@@ -795,10 +795,11 @@ export function MessagesHistoryPage() {
           variant: "destructive",
         });
       } else if (response.status === "canceled") {
+        const reason = formatMessageFailureReason(response.reason);
         toast({
           title: MESSAGE_JOB_RESEND_COPY.action,
-          description: response.reason
-            ? `${MESSAGE_JOB_RESEND_COPY.notSent} ${response.reason}`
+          description: reason
+            ? `${MESSAGE_JOB_RESEND_COPY.notSent} ${reason}`
             : MESSAGE_JOB_RESEND_COPY.notSent,
           variant: "destructive",
         });

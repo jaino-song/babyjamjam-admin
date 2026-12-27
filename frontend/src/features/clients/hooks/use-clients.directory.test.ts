@@ -74,6 +74,7 @@ function summary(total: number): ClientListSummary {
       waiting: 0,
       replacement_requested: 0,
       active: total,
+      record_incomplete: 0,
       completed: 0,
       terminated: 0,
     },

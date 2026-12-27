@@ -231,7 +231,7 @@ export function DocumentJobsProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  const { visible, hiddenCount, dismiss, dismissHidden } = failureStack;
+  const { visible, hiddenCount, dismiss, dismissHidden, historyCount, dismissHistory } = failureStack;
   const items = visible.map((entry) => {
     if (entry.kind === "session") {
       return {
@@ -266,6 +266,17 @@ export function DocumentJobsProvider({ children }: { children: ReactNode }) {
       onClose: () => dismiss(entry.key),
     };
   });
+
+  if (historyCount) {
+    items.unshift({
+      key: "history",
+      title: `지난 전자문서 처리 실패 ${historyCount.toLocaleString("ko-KR")}건`,
+      description: "지난 확인 이후 전자문서 처리 실패가 기록됐어요.",
+      actionLabel: "확인",
+      onAction: dismissHistory,
+      onClose: dismissHistory,
+    });
+  }
 
   return (
     <DocumentJobsContext.Provider value={value}>

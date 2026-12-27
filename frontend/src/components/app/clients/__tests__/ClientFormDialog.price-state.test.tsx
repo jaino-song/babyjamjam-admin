@@ -140,8 +140,10 @@ describe("ClientFormPanel voucher pricing", () => {
     await waitFor(() => {
       for (const input of [fullPrice, grant, actualPrice]) {
         expect(input).toBeDisabled();
-        expect(input).toHaveValue("");
       }
+      expect(fullPrice).toHaveValue("1,500,000");
+      expect(grant).toHaveValue("1,002,000");
+      expect(actualPrice).toHaveValue("462,000");
     });
   });
 

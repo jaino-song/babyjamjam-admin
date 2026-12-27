@@ -171,7 +171,7 @@ export const AgentAutomationConsentInputSchema = z.object({ choice: AutomationCo
 export type AgentAutomationConsent = z.infer<typeof AgentAutomationConsentSchema>;
 
 /** Delivery descriptions contain references, never phone/name/body preimages. */
-export const AgentAutomationEffectKindSchema = z.enum(["client-rule", "employee-assignment", "service-record-link", "caregiver-service"]);
+export const AgentAutomationEffectKindSchema = z.enum(["client-rule", "employee-assignment", "service-record-link", "service-record-reminder", "caregiver-service"]);
 export const AgentAutomationQuestionAvailabilitySchema = z.enum(["available", "none", "unavailable"]);
 export const AgentAutomationUnavailableReasonSchema = z.enum([
     "missing-input", "missing-default-rules", "sender-unavailable", "unsupported-content", "source-unavailable",
