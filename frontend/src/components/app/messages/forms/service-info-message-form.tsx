@@ -4,7 +4,7 @@ import { t } from "@/lib/i18n/translations";
 import { useLocale } from "@/providers/LocaleProvider";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
 import { renderTemplate } from "@/lib/template-utils";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { AutoFillMsgCard } from "../templates/AutoFillMsgCard";
 import { TitleTextInputMolecule } from "./form-components/TitleTextInputMolecule";
 import { TemplateFieldGridItem } from "./form-components/TemplateFieldGrid";
@@ -26,7 +26,7 @@ export const ServiceInfoMessageForm = ({
 }: ServiceInfoMessageFormProps) => {
   const locale = useLocale();
   const [messageOverride, setMessageOverride] = useState<string | null>(null);
-  const { name, setName } = useFormStore();
+  const { name, setName } = useMessageFormStore();
   const {
     data: systemTemplate,
     isError: isSystemTemplateError,

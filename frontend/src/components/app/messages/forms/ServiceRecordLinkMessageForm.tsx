@@ -21,7 +21,7 @@ import {
 } from "@/lib/phone";
 import { useLocale } from "@/providers/LocaleProvider";
 import { renderTemplate } from "@/lib/template-utils";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { AutoFillMsgCard } from "../templates/AutoFillMsgCard";
 import { ContactInput } from "./form-components/ContactInput";
 import { TemplateFieldGridItem } from "./form-components/TemplateFieldGrid";
@@ -64,10 +64,9 @@ export const ServiceRecordLinkMessageForm = ({
     setName: setClientName,
     setPhone: setClientPhone,
     setEmployeeSelection,
-    setIsEmployeeManualEntry,
     setEmployeePhone,
     resetEmployeeFields,
-  } = useFormStore();
+  } = useMessageFormStore();
   const {
     data: systemTemplate,
     isError: isSystemTemplateError,
@@ -280,7 +279,6 @@ export const ServiceRecordLinkMessageForm = ({
 
     setRegisteredEmployee({ id: nextEmployeeId, phone: employee.phone });
     setEmployeeSelection(nextEmployeeId, employee.name, employee.phone);
-    setIsEmployeeManualEntry(false);
   };
 
   const handleEmployeeManualNameChange = (value: string) => {
@@ -293,7 +291,6 @@ export const ServiceRecordLinkMessageForm = ({
     }
 
     setEmployeeSelection(null, nextName, employeePhone);
-    setIsEmployeeManualEntry(true);
   };
 
   const handleClientChange = (

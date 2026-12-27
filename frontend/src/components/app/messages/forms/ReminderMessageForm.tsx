@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { t } from "@/lib/i18n/translations";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { useLocale } from "@/providers/LocaleProvider";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
 import { renderTemplate } from "@/lib/template-utils";
@@ -26,7 +26,7 @@ export const ReminderMessageForm = ({
 }: ReminderMessageFormProps) => {
   const locale = useLocale();
   const [messageOverride, setMessageOverride] = useState<string | null>(null);
-  const { name, setName } = useFormStore();
+  const { name, setName } = useMessageFormStore();
   const {
     data: systemTemplate,
     isError: isSystemTemplateError,

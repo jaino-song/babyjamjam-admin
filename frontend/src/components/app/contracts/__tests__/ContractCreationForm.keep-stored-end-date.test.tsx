@@ -595,18 +595,6 @@ describe("ContractCreationForm — a picked client keeps its stored end date", (
       expectEndDate(after);
     });
 
-    it("calculates when something else wrote the end date after the form was closed", () => {
-      const view = renderForm([STORED_CLIENT]);
-      pickClient(view, 501);
-      view.unmount();
-      // The message form writes a client's end date into the same store.
-      useFormStore.getState().setEndDate("2026-12-24");
-
-      render(buildUi());
-
-      expectEndDate("2026-09-30");
-    });
-
     it("calculates when the duration is chosen again after a successful submission", async () => {
       const view = renderForm([STORED_CLIENT]);
       pickClient(view, 501);
@@ -639,20 +627,6 @@ describe("ContractCreationForm — a picked client keeps its stored end date", (
       reopen(view);
 
       expectEndDate(BRANCH_CALENDAR.calcEndDateBusinessDays("2026-09-07", 16));
-    });
-
-    it.each([
-      ["duration", () => useFormStore.getState().setVoucherDuration("16"), "2026-09-07", 16],
-      ["start date", () => useFormStore.getState().setStartDate("2026-09-08"), "2026-09-08", 15],
-    ] as const)("calculates when another screen wrote the %s after the form was closed", (_field, write, startDate, days) => {
-      const view = renderForm([STORED_CLIENT]);
-      pickClient(view, 501);
-      view.unmount();
-      write();
-
-      render(buildUi());
-
-      expectEndDate(BRANCH_CALENDAR.calcEndDateBusinessDays(startDate, days));
     });
 
     it("keeps a calculated end date whose last digit staff typed again", () => {
@@ -705,8 +679,7 @@ describe("ContractCreationForm — a picked client keeps its stored end date", (
       expectEndDate("2026-10-02");
     });
 
-    // The message screens write the client of the same draft through the store's general setter.
-    describe("and a message screen changed the client", () => {
+    describe("and the form registered the hand-typed client", () => {
       function openHandTypedContract(endDate: string) {
         const view = openHandTypedDraft();
         act(() => {
@@ -736,101 +709,6 @@ describe("ContractCreationForm — a picked client keeps its stored end date", (
         expect(useFormStore.getState().clientId).toBe(999);
         return view;
       }
-
-      it.each([
-        ["typed", "2026-10-02"],
-        ["emptied", ""],
-      ])("calculates for the customer typed after the registered one was removed, whose end date was %s", async (_case, endDate) => {
-        const view = await registerThenFail(endDate);
-        view.unmount();
-        useFormStore.getState().setClientId(null);
-        render(buildUi());
-        act(() => {
-          useFormStore.getState().setName("박하늘");
-          useFormStore.getState().setPhone("010-7777-8888");
-        });
-        mockCreateClientMutateAsync.mockResolvedValueOnce({ id: 1000 });
-
-        submit();
-
-        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(2));
-        expect(mockCreateClientMutateAsync).toHaveBeenLastCalledWith(
-          expect.objectContaining({ name: "박하늘", endDate: "2026-09-30" }),
-        );
-        expect(mockEnqueueMutateAsync.mock.calls[1][0]).toMatchObject({
-          clientId: 1000,
-          contractData: { customerName: "박하늘", endDate: "2026-09-30" },
-        });
-      });
-
-      it.each([
-        {
-          written: "with that client's dates",
-          write: (client: Client) => {
-            const store = useFormStore.getState();
-            store.setClientId(client.id);
-            store.setName(client.name);
-            store.setPhone(client.phone ?? "");
-            store.setStartDate(client.startDate ?? "");
-            store.setEndDate(client.endDate ?? "");
-            store.setVoucherType(client.type ?? "");
-            store.setVoucherDuration(String(client.duration));
-          },
-          startDate: "2026-10-05",
-          days: 10,
-        },
-        {
-          written: "without dates",
-          write: (client: Client) => useFormStore.getState().setClientId(client.id),
-          startDate: "2026-09-07",
-          days: 15,
-        },
-      ])("does not keep a typed end date for a stored client attached $written", async ({ write, startDate, days }) => {
-        mockLoadedClients = [OTHER_CLIENT];
-        const view = openHandTypedContract("2026-10-02");
-        view.unmount();
-        write(OTHER_CLIENT);
-        render(buildUi());
-        const calculated = BRANCH_CALENDAR.calcEndDateBusinessDays(startDate, days);
-
-        expectEndDate(calculated);
-        submit();
-        const dialog = await screen.findByRole("dialog");
-        await act(async () => {
-          fireEvent.click(within(dialog).getByRole("button", { name: "계약서에만 반영" }));
-        });
-        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(1));
-        expect(mockEnqueueMutateAsync.mock.calls[0][0]).toMatchObject({
-          clientId: OTHER_CLIENT.id,
-          contractData: { endDate: calculated },
-        });
-      });
-
-      // A hand-typed recipient has no id, so the write leaves the draft's id as it was: none.
-      it.each([
-        ["typed", "2026-10-02"],
-        ["emptied", ""],
-      ])("calculates for a hand-typed recipient taken over another hand-typed customer, whose end date was %s", async (_case, endDate) => {
-        const view = openHandTypedContract(endDate);
-        view.unmount();
-        const store = useFormStore.getState();
-        store.setClientId(null);
-        store.setName("박하늘");
-        store.setPhone("010-7777-8888");
-        render(buildUi());
-        mockCreateClientMutateAsync.mockResolvedValueOnce({ id: 1000 });
-
-        submit();
-
-        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(1));
-        expect(mockCreateClientMutateAsync).toHaveBeenCalledWith(
-          expect.objectContaining({ name: "박하늘", endDate: "2026-09-30" }),
-        );
-        expect(mockEnqueueMutateAsync.mock.calls[0][0]).toMatchObject({
-          clientId: 1000,
-          contractData: { customerName: "박하늘", endDate: "2026-09-30" },
-        });
-      });
 
       it("keeps the typed end date of a client the form registered when the send is retried", async () => {
         const view = await registerThenFail("2026-10-02");

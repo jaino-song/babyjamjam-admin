@@ -8,7 +8,7 @@ import { serviceRecordsApi } from "@/features/service-records/api/service-record
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
 import { eformsignApi } from "@/services/api";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import type { AdminServiceRecordCaseSummary, ServiceRecordOverview } from "@babyjamjam/shared/types/service-record";
 
 import { ServiceRecordLinkMessageForm } from "../ServiceRecordLinkMessageForm";
@@ -155,7 +155,7 @@ afterAll(() => {
 beforeEach(() => {
   jest.resetAllMocks();
   document.cookie = "selected_branch_id=branch-a; path=/";
-  useFormStore.getState().resetAll();
+  useMessageFormStore.getState().resetAll();
   jest.mocked(useSystemTemplate).mockReturnValue({
     data: { content: "{{serviceRecordLinks}}", requiredVariables: [{ key: "serviceRecordLinks", label: "아기별 제공기록지" }] },
   } as never);

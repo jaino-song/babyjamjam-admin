@@ -32,7 +32,6 @@ describe("form store draft token", () => {
     store.setVoucherType("A가1형");
     store.setFullPrice("1000000");
     store.setVoucherYear(2027);
-    store.resetClientFields();
     store.resetEmployeeFields();
     store.resetEmployee2Fields();
 
@@ -169,7 +168,7 @@ describe("form store form-attached client id", () => {
     expect(store().formAttachedClientId).toBeNull();
   });
 
-  it.each(["resetClientFields", "startNewDraft", "discardDraft", "resetAll"] as const)("is cleared by %s", (action) => {
+  it.each(["startNewDraft", "discardDraft", "resetAll"] as const)("is cleared by %s", (action) => {
     store().setClientIdKeepingEndDate(73);
     store()[action]();
 
@@ -200,7 +199,6 @@ describe("form store kept end date inputs", () => {
     ["its clearing action", () => useFormStore.getState().clearKeptEndDateInputs()],
     ["discardDraft", () => useFormStore.getState().discardDraft()],
     ["resetAll", () => useFormStore.getState().resetAll()],
-    ["resetClientFields", () => useFormStore.getState().resetClientFields()],
   ])("is empty after %s", (_name, write) => {
     useFormStore.getState().markEndDateKept();
 
@@ -308,7 +306,6 @@ describe("form store pending amount fill", () => {
     ["a duration is written", () => store().setVoucherDuration("15")],
     ["another client is set", () => store().setClientId(502)],
     ["the client is cleared", () => store().setClientId(null)],
-    ["the client fields are reset", () => store().resetClientFields()],
     ["the draft is discarded", () => store().discardDraft()],
     ["everything is reset", () => store().resetAll()],
   ])("stops waiting when %s", (_label, write) => {

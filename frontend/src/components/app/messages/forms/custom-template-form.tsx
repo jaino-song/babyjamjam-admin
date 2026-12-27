@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { MessageTemplate } from "@/lib/template/types";
 import { renderTemplate } from "@/lib/template/variable-parser";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { useTemplateStore } from "@/stores/template-store";
 import { useLocale } from "@/providers/LocaleProvider";
 import { t } from "@/lib/i18n/translations";
@@ -29,7 +29,7 @@ export const CustomTemplateForm = ({
     showMessageSide = true,
 }: CustomTemplateFormProps) => {
     const locale = useLocale();
-    const formStore = useFormStore();
+    const formStore = useMessageFormStore();
     const { variableValues, setVariableValue } = useTemplateStore();
     const [messageOverride, setMessageOverride] = useState<string | null>(null);
 
