@@ -498,7 +498,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
     async function book(slots: (number | null)[], options: { householdSms?: boolean; staffCount?: number; auto?: boolean; startDays?: number } = {}) {
         const staffCount = options.staffCount ?? Math.max(1, ...slots.map(slot => slot === null ? 0 : slot + 1));
         const providers = staff.slice(0, staffCount).map((employeeId, slot) => ({ employeeId, slot }));
-        const household = slots.length === 3 ? { type: "C가2형", fetalType: "TRIPLETS" }
+        const household = slots.length === 3 ? { type: "C-가-1형", fetalType: "TRIPLETS" }
             : slots.length > 3 ? { type: "D가2형", fetalType: "QUADRUPLETS_PLUS" }
                 : { type: "B-가-2형", fetalType: slots.length === 1 ? "SEVERE_SINGLETON" : "TWINS" };
         const { body: client } = await http().post("/clients").send({
@@ -2010,6 +2010,33 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
             "QA {{employeeName}} {{clientName}} {{serviceStartDate}}\n{{serviceRecordLinks}}", ownerId);
         expect(await dispatch(queued.jobId)).toMatchObject({ status: "canceled", cancelReason: RECORD_LINK_GROUP_CHANGED });
         expect(calls()).toHaveLength(0);
+    });
+
+    it("replays a quiet-hours v2 job from its persisted snapshot digest", async () => {
+        const family = await book([0, 0]);
+        const { input, preview } = await prepareBundle(family.schedule.id, staff[0]!, family.cases.map(item => item.id));
+        const { jobId } = await app.get(ServiceRecordLinkGroupService).send(branchId, family.schedule.id, input, ownerId);
+
+        await setCaregiverQuietHours(true);
+        expect((await dispatch(jobId)).status).toBe("pending");
+        const [draft] = await getLogs(jobId);
+        expect(draft).toMatchObject({ status: "pending", providerAcceptanceState: "prepared", providerCallStartedAt: null,
+            variables: { quietHoursDisposition: "DEFER" } });
+        expect(calls()).toHaveLength(0);
+        const held = (await getJobs(family.clientId)).find(job => job.id === jobId)!;
+        expect(JSON.stringify(held.payload).includes(input.members[0]!.preparedLinkToken)).toBe(false);
+
+        await setCaregiverQuietHours(false);
+        const releaseAt = new Date();
+        await db.$transaction([
+            db.message_trigger_job.update({ where: { id: jobId }, data: { nextAttemptAt: releaseAt } }),
+            db.message_log.update({ where: { id: draft!.id }, data: {
+                variables: { ...draft!.variables as Prisma.JsonObject, quietHoursReleaseAt: releaseAt.toISOString() },
+            } }),
+        ]);
+        expect((await dispatch(jobId)).status).toBe("sent");
+        expect(await getLogs(jobId)).toMatchObject([{ id: draft!.id, providerAcceptanceState: "accepted" }]);
+        expect(calls().map(call => digest(call.message))).toEqual([digest(preview.previewContent)]);
     });
 
     it("charges only a newly due case in a v2 automatic job with both cases accessible and keeps the other caregiver on v1", async () => {
