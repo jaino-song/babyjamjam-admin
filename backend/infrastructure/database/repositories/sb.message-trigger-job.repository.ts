@@ -706,10 +706,10 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
     }
 
     async cancelDueReceiptJobsForDeniedSender(branchId: string, now: Date, transaction: Prisma.TransactionClient,
-        jobId?: string): Promise<void> {
+        jobId?: string): Promise<string[]> {
         const ownership = { ruleId: Prisma.sql`rule_id`, dedupeKey: Prisma.sql`dedupe_key`, templateKey: Prisma.sql`template_key`,
             payload: Prisma.sql`payload` };
-        await transaction.$executeRaw(Prisma.sql`
+        const canceled = await transaction.$queryRaw<Array<{ id: string }>>(Prisma.sql`
             UPDATE message_trigger_job SET status = 'canceled', canceled_at = ${now},
                 cancel_reason = ${MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON}, next_attempt_at = NULL,
                 updated_at = date_trunc('milliseconds', clock_timestamp())
@@ -719,7 +719,9 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
               AND rule_id <> 'system:service_end_notice' AND NOT canceled_by_user
               AND ${ordinaryAutomationJobSql(ownership)} AND NOT ${manualMessageTriggerJobPredicate(ownership)}
               ${jobId ? Prisma.sql`AND id = ${jobId}` : Prisma.empty}
+            RETURNING id
         `);
+        return canceled.map(row => row.id);
     }
 
     private quietReleaseSql(): Prisma.Sql {

@@ -172,7 +172,7 @@ export interface IMessageTriggerJobRepository {
     findDueDispatchBranchIds(now: Date): Promise<string[]>;
     fenceOrdinaryReceiptPending?(transaction: Prisma.TransactionClient, job: MessageTriggerJobEntity, now: Date): Promise<boolean>;
     findReceiptRecoveryCandidates?(now: Date, client?: { branchId: string; clientId: number }): Promise<Array<{ id: string; branchId: string }>>;
-    cancelDueReceiptJobsForDeniedSender?(branchId: string, now: Date, transaction: Prisma.TransactionClient, jobId?: string): Promise<void>;
+    cancelDueReceiptJobsForDeniedSender?(branchId: string, now: Date, transaction: Prisma.TransactionClient, jobId?: string): Promise<string[]>;
     findDueRecordLinkJobsForSenderCheck?(branchIds: string[], now: Date): Promise<MessageTriggerJobEntity[]>;
     fenceServiceRecordLinkAttempt?(
         transaction: Prisma.TransactionClient, job: MessageTriggerJobEntity, now: Date,

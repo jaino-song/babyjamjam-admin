@@ -2493,6 +2493,15 @@ export class MessageTriggerService {
         `);
     }
 
+    /** The bulk cancel never calls a fence, so the drafts of the jobs it just canceled end here. */
+    private async cancelDeniedSenderReceiptJobs(tx: Prisma.TransactionClient, branchId: string, now: Date,
+        jobId?: string): Promise<void> {
+        const canceled = await this.jobRepository.cancelDueReceiptJobsForDeniedSender?.(branchId, now, tx, jobId) ?? [];
+        for (const id of canceled) {
+            await this.failHeldReceiptDrafts(tx, branchId, id, MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON);
+        }
+    }
+
     /** The existing transport retry owns its branch, source, rule and job locks. */
     async permitsReceiptTransportRetry(tx: Prisma.TransactionClient, child: message_trigger_job, job: MessageTriggerJobEntity): Promise<boolean> {
         const { branchId, clientId, originalJobId } = child;
@@ -2581,7 +2590,9 @@ export class MessageTriggerService {
         const cancel = async (reason: string) => {
             const updated = await tx.message_trigger_job.updateMany({ where, data: { status: "canceled", canceledAt: new Date(),
                 cancelReason: reason, nextAttemptAt: null, claimToken: null, processingDeadlineAt: null } });
-            return updated.count === 1 ? "canceled" as const : "lost" as const;
+            if (updated.count !== 1) return "lost" as const;
+            await this.failHeldReceiptDrafts(tx, branchId, child.id, reason);
+            return "canceled" as const;
         };
         if (!await hasApprovedReceiptSender(tx, branchId)) return cancel(MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON);
         const parent = await tx.message_trigger_job.findFirst({ where: { id: child.originalJobId, branchId,
@@ -2711,7 +2722,7 @@ export class MessageTriggerService {
             for (const branchId of branchIds.filter(id => !approvedBranchIds.has(id))) {
                 await this.messageAutomationBranchLockService!.runExclusive(branchId, async tx => {
                     if (!await hasApprovedReceiptSender(tx, branchId)) {
-                        await this.jobRepository.cancelDueReceiptJobsForDeniedSender!(branchId, now, tx);
+                        await this.cancelDeniedSenderReceiptJobs(tx, branchId, now);
                     }
                 });
             }
@@ -4816,7 +4827,7 @@ export class MessageTriggerService {
                     const current = await this.jobRepository.findByIdInBranch(job.branchId!, job.id, transaction);
                     if (!current || agentAutomationConcreteJobDigest(current) !== agentAutomationConcreteJobDigest(job)) return null;
                 } else if (!await hasApprovedReceiptSender(transaction, job.branchId!)) {
-                    await this.jobRepository.cancelDueReceiptJobsForDeniedSender?.(job.branchId!, new Date(), transaction, job.id);
+                    await this.cancelDeniedSenderReceiptJobs(transaction, job.branchId!, new Date(), job.id);
                     return null;
                 } else if (!await this.jobRepository.fenceOrdinaryReceiptPending?.(transaction, job, new Date())) {
                     return null;
