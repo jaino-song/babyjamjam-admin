@@ -10,7 +10,11 @@ test.use({
 const TEST_NOW = new Date("2026-07-14T15:30:00.000Z");
 const todayKst = isoDateInKorea(TEST_NOW);
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ context, page }) => {
+  const expectedHost = new URL(test.info().project.use.baseURL ?? "http://127.0.0.1").hostname;
+  await context.route("**/*", (route) => new URL(route.request().url()).hostname === expectedHost
+    ? route.continue()
+    : route.abort());
   await page.clock.setFixedTime(TEST_NOW);
 });
 
