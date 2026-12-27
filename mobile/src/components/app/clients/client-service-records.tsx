@@ -1,12 +1,13 @@
 "use client";
-import { serviceRecordResetTarget } from "@babyjamjam/shared/utils";
+import { caseServiceRecordLinkAssignment, serviceRecordResetTarget } from "@babyjamjam/shared/utils";
 import { normalizeApiError } from "@babyjamjam/shared";
 
 
-import { createContext, useContext, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
     getServiceRecordStatusMeta,
     getSignatureStatusMeta,
+    serviceRecordBabyLabel,
     serviceRecordCaseLabel,
     type ServiceRecordStatusMeta,
 } from "@babyjamjam/shared/constants/service-record-display";
@@ -18,6 +19,7 @@ import {
     type ServiceRecordFieldDescriptor,
 } from "@babyjamjam/shared/constants/service-record-form-layout";
 import type {
+    AdminServiceRecordCaseSummary,
     ResetServiceRecordLinkRequest,
     ServiceRecordAssignment,
     ServiceRecordCase,
@@ -45,8 +47,12 @@ import { Button, ButtonLoadingContent } from "@/components/ui/button";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { StatusBadge } from "@/components/app/ui/status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
-import { useClientServiceRecords, useKeepPeriodMismatch, useFitPeriodMismatch, useSendServiceRecordLink } from "@/hooks/useServiceRecords";
+import {
+    isAmbiguousServiceRecordLinkRequest, prepareServiceRecordGroupLink,
+    useClientServiceRecords, useKeepPeriodMismatch, useFitPeriodMismatch, useSendServiceRecordLink,
+} from "@/hooks/useServiceRecords";
 import { toast } from "@/hooks/use-toast";
 import type { Client } from "@/lib/client/types";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
@@ -63,7 +69,7 @@ export interface ServiceRecordLinkResetSelection {
     caseId: string;
     scheduleId: number;
     employeeId: number;
-    babyLabel?: string | null;
+    assignmentVersion: number;
     refresh?: () => void;
 }
 
@@ -336,14 +342,15 @@ function ClientServiceRecordsContent({
                         caseId={selectedCaseId}
                         formCaseId={record?.id}
                         babyLabel={babyLabel}
-                        readOnly={!matchesCredential(assignment) || (Boolean(groupTarget) && isSelectionFetching)}
+                        readOnly={!matchesCredential(assignment) || (Boolean(groupTarget) && (isSelectionFetching || isError))}
                         target={matchesCredential(assignment) ? groupTarget : undefined}
+                        cases={cases}
                         onResetLink={selectedCase?.babyId && groupTarget && onResetServiceRecordLink && matchesCredential(assignment)
                             ? () => onResetServiceRecordLink({
                                 caseId: selectedCase.caseId,
                                 scheduleId: assignment.scheduleId,
                                 employeeId: groupTarget.employeeId,
-                                ...(babyLabel ? { babyLabel } : {}),
+                                assignmentVersion: groupTarget.members[0].assignmentVersion,
                                 refresh: onRefresh,
                             }) : undefined}
                         delay={assignmentIndex * 180}
@@ -463,6 +470,7 @@ function LinkCard({
     babyLabel,
     readOnly,
     target,
+    cases,
     onResetLink,
     delay,
     showStatus,
@@ -475,6 +483,7 @@ function LinkCard({
     babyLabel: string | null;
     readOnly?: boolean;
     target?: Extract<ResetServiceRecordLinkRequest, { members: unknown }>;
+    cases: AdminServiceRecordCaseSummary[];
     onResetLink?: () => void;
     delay: number;
     showStatus: boolean;
@@ -485,6 +494,28 @@ function LinkCard({
     const [resendModalOpen, setResendModalOpen] = useState(false);
     const [formViewerOpen, setFormViewerOpen] = useState(false);
     const [isSending, setIsSending] = useState(false);
+    const sendInFlight = useRef(false);
+    const [selection, setSelection] = useState<{ key: string; caseIds: string[] }>();
+    const [bundlePreview, setBundlePreview] = useState<{
+        scope: string;
+        data: Extract<Awaited<ReturnType<typeof prepareServiceRecordGroupLink>>, { version: 2 }>;
+    }>();
+    const defaultCaseId = target?.members[0]?.caseId;
+    const selectionKey = `${clientId}:${assignment.scheduleId}:${target?.employeeId}:${defaultCaseId}`;
+    const eligibleCases = target ? cases.flatMap((record) => {
+        const credential = caseServiceRecordLinkAssignment(record);
+        if (credential?.scheduleId !== assignment.scheduleId || credential.employeeId !== target.employeeId
+            || !record.babyId || record.rank === null) return [];
+        return [{ caseId: record.caseId, assignmentVersion: credential.assignmentVersion,
+            babyId: record.babyId, rank: record.rank, label: serviceRecordBabyLabel(record) ?? serviceRecordCaseLabel(record) }];
+    }).sort((a, b) => a.rank - b.rank) : [];
+    const selectedCaseIds = eligibleCases.length > 1 && selection?.key === selectionKey ? selection.caseIds : [defaultCaseId];
+    const selectedBabies = eligibleCases.filter(({ caseId }) => selectedCaseIds.includes(caseId));
+    const sendTarget = target && eligibleCases.length > 1
+        ? { employeeId: target.employeeId, members: selectedBabies.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })) }
+        : target;
+    const scope = JSON.stringify([selectionKey, sendTarget, selectedBabies]);
+    const confirmedPreview = bundlePreview?.scope === scope ? bundlePreview.data : undefined;
     const statusMeta = LINK_STATUS_META[assignment.link.status];
     const isResend = assignment.link.status === "sent" || assignment.link.status === "failed";
     const showSentMetadata = assignment.link.status === "sent"
@@ -500,17 +531,36 @@ function LinkCard({
     // send is blocked to avoid a second SMS. "scheduled" stays sendable on purpose:
     // it is the manual "send now" path.
     const isLinkSending = assignment.link.status === "sending";
-    // The send handlers can run from a render older than the latest refresh, so they
-    // read the newest status through this ref instead of the captured prop.
-    const latestLinkStatusRef = useRef(assignment.link.status);
-    latestLinkStatusRef.current = assignment.link.status;
+    const actionBlocked = Boolean(readOnly || isLinkSending || sendTarget?.members.length === 0);
+    const latestSendState = useRef({ scope, actionBlocked });
+    latestSendState.current = { scope, actionBlocked };
+    const mounted = useRef(false);
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
 
     const sendLink = async (): Promise<boolean> => {
-        if (readOnly || latestLinkStatusRef.current === "sending") return false;
+        const canSend = () => mounted.current && !latestSendState.current.actionBlocked && latestSendState.current.scope === scope;
+        if (sendInFlight.current || !canSend() || (bundlePreview && !confirmedPreview)) return false;
+        sendInFlight.current = true;
         setIsSending(true);
         try {
+            const preview = confirmedPreview ?? (sendTarget && sendTarget.members.length > 1
+                ? await prepareServiceRecordGroupLink(assignment.scheduleId, sendTarget) : undefined);
+            if (!canSend()) return false;
+            if (preview?.version === 2 && !confirmedPreview) {
+                if (!preview.members.every(({ caseId, activeRank, babyId }) => selectedBabies.some((baby) =>
+                    baby.caseId === caseId && baby.rank === activeRank && baby.babyId === babyId))) {
+                    toast({ variant: "destructive", description: "제공기록지 배정이 변경되었어요." });
+                    return false;
+                }
+                setBundlePreview({ scope, data: preview });
+                return false;
+            }
             const result = await sendLinkMutation.mutateAsync({
-                scheduleId: assignment.scheduleId, ...(target ? { target } : caseId ? { caseId } : {}),
+                scheduleId: assignment.scheduleId, ...(sendTarget ? { target: sendTarget } : caseId ? { caseId } : {}),
+                ...(preview && { preview }),
                 clientId,
             });
             // The outcome is decided by the job status alone: `ok` is false for
@@ -537,14 +587,18 @@ function LinkCard({
                 description: getErrorDescription(error),
                 variant: "destructive",
             });
+            if (confirmedPreview && isAmbiguousServiceRecordLinkRequest(error)) return false;
         } finally {
+            sendInFlight.current = false;
             setIsSending(false);
         }
+        setBundlePreview(undefined);
         return true;
     };
 
     const handleSendClick = () => {
-        if (readOnly || isLinkSending) return;
+        if (actionBlocked) return;
+        setBundlePreview(undefined);
         if (isResend) {
             setResendModalOpen(true);
             return;
@@ -558,9 +612,12 @@ function LinkCard({
         if (attempted) setResendModalOpen(false);
     };
 
-    const resendQuestion = babyLabel && !readOnly
-        ? `${babyLabel} 제공기록지 메시지를 재전송하시겠습니까?`
+    const actionLabel = selectedBabies.length > 1 ? selectedBabies.map(({ label }) => label).join(", ")
+        : selectedBabies[0]?.caseId !== defaultCaseId ? selectedBabies[0]?.label : babyLabel;
+    const resendQuestion = actionLabel && !readOnly
+        ? `${actionLabel} 제공기록지 메시지를 재전송하시겠습니까?`
         : "제공기록지 메시지를 재전송하시겠습니까?";
+    const previewDataComponent = `${dataComponent}_resend-approval_body`;
 
     return (
         <InfoCard data-component={dataComponent} title={babyLabel && !readOnly ? `${babyLabel} 제공기록지 작성 링크` : "제공기록지 작성 링크"} delay={delay}>
@@ -607,6 +664,24 @@ function LinkCard({
                     </span>
                 }
             />
+            {eligibleCases.length > 1 ? (
+                <fieldset data-component={`${dataComponent}_send-targets`} data-slot="send-targets" className="space-y-2">
+                    <legend>발송 대상</legend>
+                    <div className="flex flex-wrap gap-2">
+                        {eligibleCases.map(({ caseId, label, rank }) => (
+                            <Button key={caseId} type="button" size="sm" variant={selectedCaseIds.includes(caseId) ? "v3-soft" : "outline"}
+                                className="h-auto min-h-9 max-w-full whitespace-normal py-1 [overflow-wrap:anywhere]"
+                                data-component={`${dataComponent}_send-targets_baby-${rank}`}
+                                aria-pressed={selectedCaseIds.includes(caseId)} disabled={readOnly || isPending}
+                                onClick={() => setSelection({ key: selectionKey, caseIds: selectedCaseIds.includes(caseId)
+                                    ? selectedBabies.filter((baby) => baby.caseId !== caseId).map((baby) => baby.caseId)
+                                    : [...selectedBabies.map((baby) => baby.caseId), caseId] })}>
+                                {label}
+                            </Button>
+                        ))}
+                    </div>
+                </fieldset>
+            ) : null}
             <div className="detail-actions card-actions flex-col">
                 <button
                     type="button"
@@ -614,7 +689,7 @@ function LinkCard({
                     data-component={isResend
                         ? `${dataComponent}_actions_resend`
                         : `${dataComponent}_actions_send`}
-                    disabled={readOnly || isPending || isLinkSending}
+                    disabled={actionBlocked || isPending}
                     aria-busy={isPending || undefined}
                     data-loading={isPending ? "" : undefined}
                     onClick={handleSendClick}
@@ -676,24 +751,47 @@ function LinkCard({
                 />
             ) : null}
             <ApprovalTwoButtonModal
-                open={resendModalOpen}
+                open={resendModalOpen || Boolean(bundlePreview)}
                 onOpenChange={(open) => {
                     if (!isPending) {
                         setResendModalOpen(open);
+                        if (!open) setBundlePreview(undefined);
                     }
                 }}
                 data-component={`${dataComponent}_resend-approval`}
-                title={resendQuestion}
+                title={resendModalOpen ? resendQuestion : "제공기록지 메시지를 발송하시겠습니까?"}
                 description={isLinkSending
                     ? "발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요."
+                    : bundlePreview && !confirmedPreview ? "제공기록지 배정이 변경되었어요. 대상을 다시 선택해 주세요."
+                    : confirmedPreview ? `${actionLabel} · 제공기록지 링크 1개`
                     : `기존 링크가 그대로 포함된 메시지를 다시 전송합니다. ${resendQuestion}`}
                 isDescriptionVisuallyHidden={false}
-                approvalLabel="메시지 재전송"
-                pendingLabel="메시지 재전송 중"
-                approvalDisabled={isLinkSending}
+                size={confirmedPreview ? "detail" : "compact"}
+                approvalLabel={resendModalOpen ? "메시지 재전송" : "메시지 발송"}
+                pendingLabel={resendModalOpen ? "메시지 재전송 중" : "메시지 발송 중"}
+                approvalDisabled={actionBlocked || Boolean(bundlePreview && !confirmedPreview)}
                 isPending={isPending}
                 onApprove={handleConfirmResend}
-            />
+            >
+                {confirmedPreview && !actionBlocked ? (
+                    <div className="space-y-2">
+                        <Textarea data-component={`${previewDataComponent}_message-preview`}
+                            aria-label="메시지 미리보기" value={confirmedPreview.previewContent} readOnly rows={5} />
+                        <Button data-component={`${previewDataComponent}_copy-link`} type="button" variant="outline"
+                            onClick={async () => {
+                                if (latestSendState.current.actionBlocked || latestSendState.current.scope !== scope) return;
+                                try {
+                                    await navigator.clipboard.writeText(confirmedPreview.serviceRecordUrl);
+                                    toast({ variant: "success", description: "제공기록지 링크를 복사했어요" });
+                                } catch {
+                                    toast({ variant: "destructive", description: "링크를 복사하지 못했어요" });
+                                }
+                            }}>
+                            링크 복사
+                        </Button>
+                    </div>
+                ) : null}
+            </ApprovalTwoButtonModal>
         </InfoCard>
     );
 }

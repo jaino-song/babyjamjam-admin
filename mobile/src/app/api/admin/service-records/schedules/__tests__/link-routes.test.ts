@@ -104,14 +104,76 @@ const tokenA = `efl_${"A".repeat(43)}`;
 const tokenB = `efl_${"B".repeat(43)}`;
 const auth = { headers: { Authorization: "Bearer token-1" } };
 
-function linkRequest(action: string, body: object, authenticated = true) {
+function linkRequest(action: string, body: object, authenticated = true, key?: string) {
     return new NextRequest(`http://localhost/api/admin/service-records/schedules/11/${action}-link`, {
         method: "POST",
-        headers: { ...(authenticated ? { cookie: "auth_token=token-1" } : {}), "content-type": "application/json" },
+        headers: {
+            ...(authenticated ? { cookie: "auth_token=token-1" } : {}),
+            "content-type": "application/json",
+            ...(key !== undefined && { "Idempotency-Key": key }),
+        },
         body: JSON.stringify(body),
     });
 }
 const context = { params: Promise.resolve({ scheduleId: "11" }) };
+
+it("forwards the grouped reset key in the header and supports older callers", async () => {
+    mockPost.mockReset().mockResolvedValue({ status: 201, data: { ok: true } });
+    const key = "53b70f83-178e-4a8f-a0a3-e506dc131069";
+    const body = { employeeId: 31, members: [
+        { caseId: firstCase, assignmentVersion: 3 }, { caseId: secondCase, assignmentVersion: 7 },
+    ] };
+    expect((await resetLink(linkRequest("reset", body, true, key), context)).status).toBe(201);
+    expect((await resetLink(linkRequest("reset", body), context)).status).toBe(201);
+    expect(mockPost.mock.calls).toEqual([
+        ["/admin/service-records/schedules/11/reset-link", body, { headers: { ...auth.headers, "Idempotency-Key": key } }],
+        ["/admin/service-records/schedules/11/reset-link", body, auth],
+    ]);
+    for (const invalidKey of ["", "not-a-uuid", `${key}, ${key}`]) {
+        const rejected = await resetLink(linkRequest("reset", body, true, invalidKey), context);
+        expect(rejected.status).toBe(400);
+        expect(await rejected.json()).toMatchObject({ code: "VALIDATION_FAILED", errors: [{ pointer: "/Idempotency-Key" }] });
+    }
+    expect(mockPost).toHaveBeenCalledTimes(2);
+});
+
+it("preserves version 2 and a shared token when forwarding a grouped send", async () => {
+    mockPost.mockReset().mockResolvedValue({ status: 201, data: { ok: true } });
+    const token = `efl_bundle__${"A".repeat(35)}`;
+    const body = { version: 2, employeeId: 31, requestId: "53b70f83-178e-4a8f-a0a3-e506dc131069", members: [
+        { caseId: firstCase, assignmentVersion: 3, preparedLinkToken: token },
+        { caseId: secondCase, assignmentVersion: 7, preparedLinkToken: token },
+    ] };
+    expect((await sendLink(linkRequest("send", body), context)).status).toBe(201);
+    expect(mockPost).toHaveBeenCalledWith("/admin/service-records/schedules/11/send-link", body, auth);
+    const mixed = { ...body, members: [body.members[0], { ...body.members[1], preparedLinkToken: tokenB }] };
+    expect((await sendLink(linkRequest("send", mixed), context)).status).toBe(400);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+});
+
+it("omits a failed upstream link and request key from reset diagnostics", async () => {
+    const key = "53b70f83-178e-4a8f-a0a3-e506dc131069";
+    const link = `https://mobile.test/service-record/efl_bundle__${"E".repeat(35)}`;
+    const diagnostic = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const error = Object.assign(new Error(`Failed at ${link}`), {
+        config: { headers: { "Idempotency-Key": key } },
+        response: { status: 500, data: { message: link, serviceRecordUrl: link } },
+    });
+    mockPost.mockReset().mockRejectedValue(error);
+    try {
+        const response = await resetLink(linkRequest("reset", { employeeId: 31, members: [
+            { caseId: firstCase, assignmentVersion: 3 }, { caseId: secondCase, assignmentVersion: 7 },
+        ] }, true, key), context);
+        expect(response.status).toBe(500);
+        expect(diagnostic).toHaveBeenCalled();
+        const logged = JSON.stringify(diagnostic.mock.calls);
+        expect(logged).not.toContain(link);
+        expect(logged).not.toContain(key);
+        expect(await response.text()).not.toContain(link);
+    } finally {
+        diagnostic.mockRestore();
+    }
+});
 
 it("grouped prepare and send forward only the frozen member fields", async () => {
     mockPost.mockReset().mockResolvedValue({ status: 201, data: { ok: true } });

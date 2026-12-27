@@ -28,6 +28,9 @@ export function ServiceRecordLinkResetResultModal({
     const fieldId = useId();
     const multiBaby = serviceRecordHouseholdResetDisplay(household);
     const singleUrl = serviceRecordUrl ?? household?.links[0]?.url ?? "";
+    const bundleId = household?.links[0]?.bundleId;
+    const isSingleBundle = bundleId !== undefined && multiBaby?.fields.length === 1
+        && household?.links.every((link) => link.bundleId === bundleId && link.url === singleUrl);
     const title = babyLabel
         ? `${babyLabel} 제공기록지 링크가 재설정되었습니다`
         : "제공기록지 링크가 재설정되었습니다";
@@ -47,20 +50,21 @@ export function ServiceRecordLinkResetResultModal({
             onOpenChange={(nextOpen) => {
                 if (!nextOpen) onClose();
             }}
-            onApprove={() => onCopy(multiBaby?.copyText ?? singleUrl)}
+            onApprove={() => onCopy(isSingleBundle ? singleUrl : (multiBaby?.copyText ?? singleUrl))}
         >
             {multiBaby ? (
                 <div className="space-y-4">
                     {multiBaby.fields.map(({ activeRank, label, url }) => {
                         const id = `${fieldId}-${activeRank}`;
                         return (
-                            <div key={activeRank} className="space-y-2">
+                            <div key={activeRank} data-component={`${dataComponent}_body_baby-${activeRank}`}
+                                data-slot="reset-link-field" className="space-y-2">
                                 <label htmlFor={id} className="block text-[13px] font-semibold text-v3-text [overflow-wrap:anywhere]">
                                     {label}
                                 </label>
                                 <Textarea
                                     id={id}
-                                    data-component={`${dataComponent}_body_baby-${activeRank}-url`}
+                                    data-component={`${dataComponent}_body_baby-${activeRank}_url`}
                                     value={url}
                                     readOnly
                                     rows={3}
@@ -78,12 +82,12 @@ export function ServiceRecordLinkResetResultModal({
                 </div>
             ) : (
                 <div className="space-y-2">
-                    <label htmlFor="reset-service-record-link-url" className="block text-[13px] font-semibold text-v3-text">
+                    <label htmlFor={fieldId} className="block text-[13px] font-semibold text-v3-text">
                         제공기록지 링크
                     </label>
                     <Textarea
-                        id="reset-service-record-link-url"
-                        data-component={`${dataComponent}_url`}
+                        id={fieldId}
+                        data-component={`${dataComponent}_body_url`}
                         value={singleUrl}
                         readOnly
                         rows={3}
