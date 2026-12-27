@@ -2,14 +2,6 @@
 
 import { useState, useCallback, useMemo } from "react";
 import { CheckCircle, AlertTriangle, Pencil } from "lucide-react";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -153,112 +145,85 @@ export function ParsedDataPreview({
           )}
         </div>
 
-        {/* 데이터 테이블 */}
-        <div className="border rounded-2xl overflow-hidden" data-component={`${dataComponent}_table`}>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="whitespace-nowrap">유형</TableHead>
-                <TableHead className="text-right whitespace-nowrap">기간 (일)</TableHead>
-                <TableHead className="text-right whitespace-nowrap">서비스가격</TableHead>
-                <TableHead className="text-right whitespace-nowrap">정부지원금</TableHead>
-                <TableHead className="text-right whitespace-nowrap">본인부담금</TableHead>
-                <TableHead className="w-20 whitespace-nowrap">검증</TableHead>
-                {onDataChange && (
-                  <TableHead className="w-20 whitespace-nowrap">수정</TableHead>
+        {/* 데이터 카드 목록: 좁은 화면에서는 금액 세 개를 한 줄에 늘어놓을 수 없다 */}
+        {/* role="list": Safari는 list-style이 없는 ul을 목록으로 읽지 않는다 */}
+        <ul role="list" className="grid grid-cols-1 gap-2 text-sm" data-component={`${dataComponent}_list`}>
+          {data.map((item, index) => {
+            const isBlocked = isBlockedRow(item);
+            const isValid = !isBlocked && validateRow(item);
+            const amounts = [
+              ["서비스가격", item.fullPrice],
+              ["정부지원금", item.grant],
+              ["본인부담금", item.actualPrice],
+            ] as const;
+
+            return (
+              <li
+                key={`voucher-row-${index}`}
+                className={cn(
+                  "min-w-0 rounded-2xl border px-4 py-3 opacity-0 animate-fade-in transition-colors",
+                  !isValid && "bg-warning/10 hover:bg-warning/20",
+                  isValid && "hover:bg-muted/50"
                 )}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.map((item, index) => {
-                const isBlocked = isBlockedRow(item);
-                const isValid = !isBlocked && validateRow(item);
-
-                return (
-                  <TableRow
-                    key={`voucher-row-${index}`}
-                    className={cn(
-                      "opacity-0 animate-fade-in transition-colors",
-                      !isValid && "bg-warning/10 hover:bg-warning/20",
-                      isValid && "hover:bg-muted/50"
-                    )}
-                    style={{ animationDelay: `${index * 30}ms` }}
-                  >
-                    {/* 유형 */}
-                    <TableCell className="font-medium">
-                      {item.type}
-                    </TableCell>
-
-                    {/* 기간 */}
-                    <TableCell className="text-right">
-                      {item.duration}일
-                    </TableCell>
-
-                    {/* 서비스가격 */}
-                    <TableCell className="text-right">
-                      {displayPrice(item.fullPrice)}
-                    </TableCell>
-
-                    {/* 정부지원금 */}
-                    <TableCell className="text-right">
-                      {displayPrice(item.grant)}
-                    </TableCell>
-
-                    {/* 본인부담금 */}
-                    <TableCell className="text-right">
-                      {displayPrice(item.actualPrice)}
-                    </TableCell>
-
-                    {/* 검증 상태 */}
-                    <TableCell className="text-center">
-                      {isValid ? (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span className="inline-flex">
-                              <CheckCircle className="h-4 w-4 text-success" />
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            <p>가격 계산 일치</p>
-                          </TooltipContent>
-                        </Tooltip>
-                      ) : (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span className="inline-flex">
-                              <AlertTriangle className="h-4 w-4 text-warning" />
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            <p>
-                              {isBlocked
-                                ? "읽지 못했거나 올바르지 않은 값이 있는 행이 있어요. 해당 행을 수정하거나 이미지를 다시 올려 주세요"
-                                : "가격 계산 불일치: 서비스가격 ≠ 정부지원금 + 본인부담금"}
-                            </p>
-                          </TooltipContent>
-                        </Tooltip>
-                      )}
-                    </TableCell>
-
-                    {/* 수정 버튼 */}
-                    {onDataChange && (
-                      <TableCell className="text-center">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-8 w-8"
-                          onClick={() => handleStartEdit(index)}
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </Button>
-                      </TableCell>
-                    )}
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        </div>
+                style={{ animationDelay: `${index * 30}ms` }}
+                data-component={`${dataComponent}_list_row`}
+              >
+                <div className="flex items-center gap-2" data-slot="header">
+                  <p className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 font-medium">
+                    <span className="min-w-0 [overflow-wrap:anywhere]" data-slot="type">{item.type}</span>
+                    <span className="whitespace-nowrap" data-slot="duration">{item.duration}일</span>
+                  </p>
+                  {isValid ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="inline-flex shrink-0" data-slot="status">
+                          <CheckCircle className="h-4 w-4 text-success" />
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        <p>가격 계산 일치</p>
+                      </TooltipContent>
+                    </Tooltip>
+                  ) : (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="inline-flex shrink-0" data-slot="status">
+                          <AlertTriangle className="h-4 w-4 text-warning" />
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        <p>
+                          {isBlocked
+                            ? "읽지 못했거나 올바르지 않은 값이 있는 행이 있어요. 해당 행을 수정하거나 이미지를 다시 올려 주세요"
+                            : "가격 계산 불일치: 서비스가격 ≠ 정부지원금 + 본인부담금"}
+                        </p>
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
+                  {onDataChange && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 shrink-0"
+                      aria-label="수정"
+                      onClick={() => handleStartEdit(index)}
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </Button>
+                  )}
+                </div>
+                <dl className="mt-2 grid grid-cols-1 gap-1">
+                  {amounts.map(([label, value]) => (
+                    <div key={label} className="flex items-baseline justify-between gap-3">
+                      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                      <dd className="min-w-0 text-right [overflow-wrap:anywhere]">{displayPrice(value)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </li>
+            );
+          })}
+        </ul>
 
         {/* 수식 설명 */}
         <p className="text-xs text-muted-foreground mt-2">

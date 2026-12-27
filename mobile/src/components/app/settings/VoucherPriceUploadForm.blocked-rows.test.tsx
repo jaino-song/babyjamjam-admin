@@ -71,7 +71,7 @@ afterEach(() => {
 
 async function parseImage() {
   fireEvent.click(screen.getByRole("button", { name: "이미지 선택" }));
-  await screen.findByRole("table");
+  await waitFor(() => expect(cardList()).not.toBeNull());
 }
 
 async function openPreview(...results: Parsed[]) {
@@ -85,14 +85,18 @@ async function openPreview(...results: Parsed[]) {
   await parseImage();
 }
 
-const tableRow = (number: number) => screen.getAllByRole("row")[number]!;
-const cellText = (number: number, cell: number) => within(tableRow(number)).getAllByRole("cell")[cell]!.textContent;
+const cardList = () => document.querySelector<HTMLElement>('[data-component$="_parsed-data_list"]');
+const tableRow = (number: number) => within(cardList()!).getAllByRole("listitem")[number - 1]!;
+// A card's cells in reading order: type, duration, then the three amounts.
+const cellText = (number: number, cell: number) =>
+  tableRow(number).querySelectorAll('[data-slot="type"], [data-slot="duration"], dd')[cell]!.textContent;
 const amountCells = (number: number) => AMOUNT_FIELDS.map((field) => cellText(number, AMOUNT_CELL[field]));
 const updateButton = () => screen.getByRole("button", { name: /년 요금표 업데이트$/ });
 const input = (field: keyof typeof AMOUNT_LABEL) => screen.getByLabelText(AMOUNT_LABEL[field]);
 const type = (field: keyof typeof AMOUNT_LABEL, value: string) =>
   fireEvent.change(input(field), { target: { value } });
-const listedWarnings = () => screen.queryAllByRole("listitem").map((item) => item.textContent);
+const listedWarnings = () =>
+  screen.queryAllByRole("listitem").filter((item) => !cardList()?.contains(item)).map((item) => item.textContent);
 
 async function openEditor(number: number) {
   fireEvent.click(within(tableRow(number)).getByRole("button"));
@@ -113,7 +117,7 @@ async function sendUpdate() {
 }
 
 async function tooltipOf(number: number) {
-  const icon = tableRow(number).querySelector("td span.inline-flex")!;
+  const icon = tableRow(number).querySelector('[data-slot="status"]')!;
   fireEvent.focus(icon);
   return (await screen.findByRole("tooltip")).textContent;
 }
