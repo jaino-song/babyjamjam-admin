@@ -660,9 +660,10 @@ export const ContractCreationForm = ({
   }, []);
 
   useEffect(() => () => {
-    // 가격표를 기다리다 나가면 다음 계약 화면에 이전 연도 금액을 남기지 않아요.
-    if (voucherRepriceFromYearRef.current !== null) {
-      useFormStore.setState({ fullPrice: "", grant: "", actualPrice: "" });
+    // 가격표를 기다리다 나가면 이전 연도 금액을 비우고, 다시 열었을 때 새 연도 금액을 채워요.
+    // 이미 버린 초안에는 유형이 없어서 기다림을 남기지 않아요.
+    if (voucherRepriceFromYearRef.current !== null && useFormStore.getState().voucherType) {
+      useFormStore.getState().startAmountFill();
     }
   }, []);
 

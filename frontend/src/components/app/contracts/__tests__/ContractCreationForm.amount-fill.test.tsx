@@ -5,6 +5,7 @@
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, type ReactNode } from "react";
 
 import type { Client } from "@/lib/client/types";
 import { useFormStore } from "@/stores/form-store";
@@ -86,12 +87,15 @@ const ROWS: Record<number, Array<{ duration: string; fullPrice: string; grant: s
   2027: [
     { duration: "10", fullPrice: "1420000", grant: "1110000", actualPrice: "310000" },
     { duration: "15", fullPrice: "2130000", grant: "1665000", actualPrice: "465000" },
+    // Listed for 2027 only.
+    { duration: "20", fullPrice: "2840000", grant: "2220000", actualPrice: "620000" },
   ],
 };
 const NONE = ["", "", ""];
 const ROW_2026_10 = ["1360000", "1066000", "294000"];
 const ROW_2026_15 = ["2040000", "1599000", "441000"];
 const ROW_2027_10 = ["1420000", "1110000", "310000"];
+const ROW_2027_20 = ["2840000", "2220000", "620000"];
 
 interface PriceRequest { params: { type: string; year: number } }
 function answerFor({ params }: PriceRequest) {
@@ -183,6 +187,25 @@ const typeStartDate = (view: ReturnType<typeof render>, value: string) => {
 // Lets a lookup that was already answered reach the form.
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 const awaitFill = (expected: string[]) => waitFor(() => expect(amounts()).toEqual(expected));
+const awaitTable = (year: number) => waitFor(() => (
+  expect(queryClient.getQueryData(["voucher-price-infos", "B가2형", year])).toBeDefined()
+));
+
+// Moves the start date to 2027 and holds that table, so the amounts wait to be re-priced.
+async function moveToNextYear(view: ReturnType<typeof render>) {
+  await awaitTable(2026);
+  await settle();
+  const lookup = holdNextLookup();
+  typeStartDate(view, "2027-01-04");
+  await waitFor(() => expect(useFormStore.getState().voucherYear).toBe(2027));
+  return lookup;
+}
+
+// Stands for the dialog that holds the form and empties the store when it closes.
+function ResettingHost({ children }: { children: ReactNode }) {
+  useEffect(() => () => useFormStore.getState().resetAll(), []);
+  return <>{children}</>;
+}
 
 describe("ContractCreationForm — a picked client with no stored amounts", () => {
   beforeAll(() => {
@@ -410,6 +433,76 @@ describe("ContractCreationForm — a picked client with no stored amounts", () =
     amountInputs().forEach((input) => expect(input).toBeEnabled());
     typeAmount(0, "700000");
     expect(amounts()).toEqual(["700000", "", ""]);
+  });
+
+  it("fills the row of a later year when the table of the first year has none for the duration", async () => {
+    const view = renderForm([{ ...NO_AMOUNTS, duration: 20 }]);
+    pick(view, 601);
+    await awaitTable(2026);
+    await settle();
+    expect(amounts()).toEqual(NONE);
+
+    typeStartDate(view, "2027-01-04");
+
+    await awaitFill(ROW_2027_20);
+  });
+
+  describe("when the form is left while the amounts wait to be re-priced", () => {
+    it.each([
+      ["no stored amounts", {}],
+      ["the table amounts stored", { fullPrice: "1360000", grant: "1066000", actualPrice: "294000" }],
+    ])("fills the new year's row after reopening for a client with %s", async (_case, stored) => {
+      const view = renderForm([{ ...NO_AMOUNTS, ...stored }]);
+      pick(view, 601);
+      await awaitFill(ROW_2026_10);
+      const lookup = await moveToNextYear(view);
+      expect(amountInputs()[0]).toBeDisabled();
+      view.unmount();
+      await lookup.answer();
+
+      render(buildUi());
+
+      await awaitFill(ROW_2027_10);
+    });
+
+    it("keeps the amounts staff changed by hand", async () => {
+      const view = renderForm([NO_AMOUNTS]);
+      pick(view, 601);
+      await awaitFill(ROW_2026_10);
+      typeAmount(1, "1000000");
+      const lookup = await moveToNextYear(view);
+      view.unmount();
+      await lookup.answer();
+
+      render(buildUi());
+      await settle();
+
+      expect(amounts()).toEqual(["1360000", "1000000", "294000"]);
+    });
+
+    it.each([
+      ["the cancel button", undefined, (view: ReturnType<typeof render>) => {
+        view.rerender(buildUi({ activeStep: CONTACT_STEP }));
+        fireEvent.click(screen.getByRole("button", { name: "취소" }));
+      }],
+      ["the dialog around it closing", ResettingHost, () => {}],
+      ["a discard from the page", undefined, () => act(() => useFormStore.getState().discardDraft())],
+    ])("leaves nothing waiting in the next draft after %s", async (_case, wrapper, discard) => {
+      mockLoadedClients = [NO_AMOUNTS];
+      const view = render(buildUi({ activeStep: CONTACT_STEP }), { wrapper });
+      pick(view, 601);
+      await awaitFill(ROW_2026_10);
+      const lookup = await moveToNextYear(view);
+      discard(view);
+      view.unmount();
+
+      render(buildUi());
+      await lookup.answer();
+      await settle();
+
+      expect(amounts()).toEqual(NONE);
+      expect(useFormStore.getState().amountFillPending).toBe(false);
+    });
   });
 
   describe("when the form is opened again", () => {
