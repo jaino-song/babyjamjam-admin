@@ -43,6 +43,8 @@ export const MESSAGE_TEMPLATE_LABELS: Readonly<Record<string, string>> = {
   SERVICE_END_REMINDER: "서비스 종료 알림",
   EMPLOYEE_ASSIGNED: "제공인력 배정 알림",
   SERVICE_RECORD_LINK: "제공기록지 작성 링크",
+  SERVICE_RECORD_REMINDER: "제공기록지 미작성 알림",
+  SERVICE_RECORD_MISSED_DATES: "제공기록지 미제출 날짜 안내",
   CLIENT_GREETING: "인사 메시지",
   PRICE_INFO: "비용 안내",
   REMINDER: "리마인드",

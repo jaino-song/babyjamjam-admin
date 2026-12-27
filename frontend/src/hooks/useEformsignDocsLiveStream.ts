@@ -91,21 +91,20 @@ export function useEformsignDocsLiveStream(enabled: boolean): void {
 
         const invalidate = (afterDeferral = false) => {
             for (const queryKey of QUERY_KEYS) {
-                if (!afterDeferral) {
-                    void queryClient.invalidateQueries({ queryKey });
-                    continue;
-                }
-
-                // An in-flight read can satisfy invalidation with a pre-gap
-                // response. Keep that request intact, then refetch once if
-                // the query is still active and no newer read took its place.
+                // Invalidation joins pending cold reads, and deferred catch-up
+                // also keeps pending cached reads. Refetch once after they settle.
                 const pendingQueries = queryClient.getQueryCache().findAll({
                     queryKey,
                     type: "active",
-                    predicate: (query) => query.state.fetchStatus !== "idle",
+                    predicate: (query) => query.state.fetchStatus !== "idle"
+                        && (afterDeferral || query.state.data === undefined),
                 });
                 for (const query of pendingQueries) void refetchAfterPendingRead(query);
-                void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
+                if (afterDeferral) {
+                    void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
+                } else {
+                    void queryClient.invalidateQueries({ queryKey });
+                }
             }
         };
 

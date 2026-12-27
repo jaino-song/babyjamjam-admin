@@ -10,6 +10,10 @@ import {
     SERVICE_RECORD_PHONE_CHALLENGE_WINDOW_MS,
     ServiceRecordTokenService,
     isServiceRecordAccessTokenUsable,
+    isServiceRecordTokenPastLife,
+    keepsServiceRecordTokenAlive,
+    loadServiceRecordTokenLifeFacts,
+    type ServiceRecordTokenLifeFacts,
 } from "../../application/services/service-record-token.service";
 
 const BRANCH = "11111111-1111-1111-1111-111111111111";
@@ -1019,5 +1023,179 @@ describe("caregiver token expiry window", () => {
             expiresAt: getServiceRecordTokenExpiresAt(new Date("2026-11-17T00:00:00.000Z")),
         };
         expect(isServiceRecordAccessTokenUsable(token, Date.parse(now))).toBe(expected);
+    });
+});
+
+describe("token life while the record is open", () => {
+    const issuedAt = "2026-12-01T00:00:00.000Z";
+    const lapsedAt = "2026-12-20T00:00:00.000Z";
+    const expiresAt = new Date("2026-12-05T00:00:00.000Z");
+    const RULE_END = new Date("2026-12-10T00:00:00.000Z");
+
+    const openFacts = (overrides: Partial<ServiceRecordTokenLifeFacts> = {}): ServiceRecordTokenLifeFacts => ({
+        case: { status: "IN_PROGRESS", completedAt: null, finalizedAt: null, babyId: null, babyActive: false },
+        clientEndDate: RULE_END,
+        clientTerminated: false,
+        ...overrides,
+    });
+
+    describe("the helper", () => {
+        const now = Date.parse(lapsedAt);
+
+        it("leaves a token whose clock is ahead alone, with or without facts", () => {
+            const token = { expiresAt: new Date(now + 1) };
+            expect(isServiceRecordTokenPastLife(token, null, now)).toBe(false);
+            expect(isServiceRecordTokenPastLife(token, openFacts({ clientTerminated: true }), now)).toBe(false);
+        });
+
+        it("keeps a lapsed token alive for an open, countable case under the rule", () => {
+            expect(isServiceRecordTokenPastLife({ expiresAt }, openFacts(), now)).toBe(false);
+            expect(keepsServiceRecordTokenAlive(openFacts())).toBe(true);
+            expect(keepsServiceRecordTokenAlive(openFacts({
+                case: { status: "WAITING_FOR_DETAILS", completedAt: null, finalizedAt: null, babyId: "b1", babyActive: true },
+            }))).toBe(true);
+        });
+
+        it.each<[string, ServiceRecordTokenLifeFacts | null]>([
+            ["no facts", null],
+            ["a completed case", openFacts({ case: { status: "IN_PROGRESS", completedAt: new Date(now), finalizedAt: null, babyId: null, babyActive: false } })],
+            ...["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"].map((status): [string, ServiceRecordTokenLifeFacts] => [
+                `a finalized case (${status})`,
+                openFacts({ case: { status, completedAt: null, finalizedAt: null, babyId: null, babyActive: false } }),
+            ]),
+            ["a finalized timestamp", openFacts({ case: { status: "IN_PROGRESS", completedAt: null, finalizedAt: new Date(now), babyId: null, babyActive: false } })],
+            ...["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"].map((status): [string, ServiceRecordTokenLifeFacts] => [
+                `a review-held case (${status})`,
+                openFacts({ case: { status, completedAt: null, finalizedAt: null, babyId: null, babyActive: false } }),
+            ]),
+            ["a retired baby's case", openFacts({ case: { status: "IN_PROGRESS", completedAt: null, finalizedAt: null, babyId: "b1", babyActive: false } })],
+            ["a terminated client", openFacts({ clientTerminated: true })],
+            ["an end date before the rule start", openFacts({ clientEndDate: new Date("2026-11-30T00:00:00.000Z") })],
+            ["no end date", openFacts({ clientEndDate: null })],
+        ])("refuses a lapsed token for %s", (_label, facts) => {
+            expect(isServiceRecordTokenPastLife({ expiresAt }, facts, now)).toBe(true);
+            expect(keepsServiceRecordTokenAlive(facts)).toBe(false);
+        });
+
+        it("applies the rule start on its first day", () => {
+            expect(keepsServiceRecordTokenAlive(openFacts({ clientEndDate: new Date("2026-12-01T00:00:00.000Z") }))).toBe(true);
+        });
+
+        it("lets a usable access row through only with the facts, and never past other checks", () => {
+            const row = { active: true, revokedAt: null, verifiedAt: new Date(issuedAt), lockedAt: null, failedAttempts: 0, expiresAt };
+            expect(isServiceRecordAccessTokenUsable(row, now)).toBe(false);
+            expect(isServiceRecordAccessTokenUsable(row, now, openFacts())).toBe(true);
+            expect(isServiceRecordAccessTokenUsable({ ...row, active: false }, now, openFacts())).toBe(false);
+            expect(isServiceRecordAccessTokenUsable({ ...row, revokedAt: new Date(issuedAt) }, now, openFacts())).toBe(false);
+            expect(isServiceRecordAccessTokenUsable({ ...row, lockedAt: new Date(issuedAt) }, now, openFacts())).toBe(false);
+            expect(isServiceRecordAccessTokenUsable({ ...row, failedAttempts: 5 }, now, openFacts())).toBe(false);
+            expect(isServiceRecordAccessTokenUsable({ ...row, verifiedAt: null }, now, openFacts())).toBe(false);
+        });
+    });
+
+    describe("the four token paths", () => {
+        beforeEach(() => jest.useFakeTimers().setSystemTime(new Date(issuedAt)));
+        afterEach(() => jest.useRealTimers());
+
+        /** An issued, verified link whose clock has run out. */
+        async function lapsedCredential() {
+            const prisma = makePrismaMock();
+            const svc = new ServiceRecordTokenService(prisma as any);
+            const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "01011112222", expiresAt };
+            const { linkToken } = await svc.issueLink(params);
+            const auth = await svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone);
+            if (!auth.ok) throw new Error("fixture verification failed");
+            const ctx = await svc.resolveAccess(auth.accessToken);
+            if (!ctx) throw new Error("fixture access resolution failed");
+
+            const caseRow = (overrides: Record<string, unknown> = {}, client: Record<string, unknown> = {}) =>
+                prisma.service_record_case.findFirst.mockResolvedValue({
+                    finalizedAt: null, status: "IN_PROGRESS", completedAt: null, babyId: null, baby: null,
+                    client: { endDate: RULE_END, serviceStatus: "in_progress", ...client }, ...overrides,
+                } as never);
+            caseRow();
+            jest.setSystemTime(new Date(lapsedAt));
+
+            /** The four read paths, then activation last because it rewrites the expiry. */
+            const reachable = async () => {
+                const link = Boolean(await svc.resolveLink(linkToken));
+                const access = Boolean(await svc.resolveAccess(auth.accessToken));
+                const write = Boolean(await svc.currentEmployeeForWrite(prisma as never, ctx, CASE));
+                const verify = (await svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone)).ok;
+                const activate = await svc.activatePreparedLink({
+                    ...params, linkToken, expiresAt: new Date("2026-12-21T00:00:00.000Z"),
+                });
+                return { link, access, write, verify, activate };
+            };
+            return { prisma, svc, caseRow, reachable, row: prisma.__rows[0], schedule: prisma.__schedules[0]! };
+        }
+        const everywhere = (allowed: boolean) => ({ link: allowed, access: allowed, write: allowed, verify: allowed, activate: allowed });
+
+        it("accepts a lapsed token while its case is open", async () => {
+            const { reachable } = await lapsedCredential();
+            await expect(reachable()).resolves.toEqual(everywhere(true));
+        });
+
+        it("accepts an older token with no case id for a single-baby client", async () => {
+            const { reachable, row, prisma } = await lapsedCredential();
+            row.serviceRecordCaseId = null;
+            await expect(reachable()).resolves.toEqual(everywhere(true));
+            expect(prisma.service_record_case.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+                where: { id: CASE, branchId: BRANCH, clientId: 1 },
+            }));
+        });
+
+        it("does not guess a case for an older token of a household with more than one case", async () => {
+            const { reachable, row, prisma } = await lapsedCredential();
+            row.serviceRecordCaseId = null;
+            prisma.service_record_case.findMany.mockResolvedValue([
+                { id: CASE, babyId: null }, { id: "44444444-4444-4444-4444-444444444444", babyId: null },
+            ]);
+            await expect(loadServiceRecordTokenLifeFacts(prisma as never, {
+                branchId: BRANCH, scheduleId: 10, serviceRecordCaseId: null,
+            })).resolves.toBeNull();
+            const { link, access, verify } = await reachable();
+            expect({ link, access, verify }).toEqual({ link: false, access: false, verify: false });
+        });
+
+        it("leaves a completed record's link on the clock alone until its completion expiry", async () => {
+            const { reachable, row, caseRow } = await lapsedCredential();
+            caseRow({ completedAt: new Date("2026-12-19T00:00:00.000Z"), status: "COMPLETED" });
+            row.expiresAt = new Date("2026-12-20T15:00:00.000Z");
+            await expect(reachable()).resolves.toMatchObject({ link: true, access: true, write: true });
+        });
+
+        it.each<[string, (fixture: Awaited<ReturnType<typeof lapsedCredential>>) => void]>([
+            ["the case is complete and its completion expiry has passed", ({ caseRow }) => {
+                caseRow({ completedAt: new Date("2026-12-18T00:00:00.000Z") });
+            }],
+            ["the case is finalized", ({ caseRow }) => { caseRow({ status: "DOCUMENTS_CREATED" }); }],
+            ["the case is held for review", ({ caseRow }) => { caseRow({ status: "TERMINATED_REVIEW_REQUIRED" }); }],
+            ["the token is revoked", ({ row }) => { row.revokedAt = new Date("2026-12-10T00:00:00.000Z"); }],
+            ["the token is locked", ({ row }) => { row.lockedAt = new Date("2026-12-10T00:00:00.000Z"); }],
+            ["the failed attempts are spent", ({ row }) => { row.failedAttempts = 5; }],
+            ["the schedule is replaced", ({ schedule }) => { schedule.replaced = true; }],
+            ["the client is terminated", ({ schedule, caseRow }) => {
+                schedule.client.serviceStatus = "terminated";
+                caseRow({}, { serviceStatus: "terminated" });
+            }],
+            ["the client's end date is before the rule start", ({ caseRow }) => {
+                caseRow({}, { endDate: new Date("2026-11-30T00:00:00.000Z") });
+            }],
+        ])("refuses a lapsed token when %s", async (_label, change) => {
+            const fixture = await lapsedCredential();
+            change(fixture);
+            await expect(fixture.reachable()).resolves.toEqual(everywhere(false));
+        });
+
+        it("does not read the case while the token's clock is ahead", async () => {
+            const { svc, prisma, row } = await lapsedCredential();
+            row.expiresAt = new Date("2026-12-30T00:00:00.000Z");
+            prisma.service_record_case.findFirst.mockClear();
+            await svc.resolveLink(row.linkTokenHash);
+            const caseReads = prisma.service_record_case.findFirst.mock.calls
+                .filter(([args]) => (args as { select?: { status?: boolean } }).select?.status);
+            expect(caseReads).toHaveLength(0);
+        });
     });
 });
