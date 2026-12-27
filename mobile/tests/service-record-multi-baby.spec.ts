@@ -430,22 +430,43 @@ test("모호한 날짜는 목록만 열고 완료된 기록은 다시 작성하�
     expect(mock.submissions).toHaveLength(1);
 });
 
-test("다른 브라우저 탭에서 저장한 임시 입력이 현재 아기의 초안을 덮어쓰지 않는다", async ({ page, context }) => {
-    await intercept(context);
-    await page.goto(URL_PATH);
-    await expect(overview(page)).toBeVisible();
-    await startDay(page);
-    await selectDate(page);
-    await meal(page).fill("1");
+test("브라우저 탭마다 새로고침 후 아기별 초안을 복원하고 서명은 공유하지 않는다", async ({ page, context }) => {
+    await intercept(context, [fixtureCase(0, 5), fixtureCase(1, 5)]);
     const otherPage = await context.newPage();
     await otherPage.clock.setFixedTime(new Date("2026-07-21T02:00:00Z"));
     await otherPage.addInitScript(() => sessionStorage.setItem("bjj:service-record:guide-hint-shown", "1"));
-    await otherPage.goto(URL_PATH);
-    await expect(overview(otherPage)).toBeVisible();
-    await startDay(otherPage);
-    await selectDate(otherPage);
-    await meal(otherPage).fill("4");
-    await expect(meal(page)).toHaveValue("1");
-    await expect(meal(otherPage)).toHaveValue("4");
+
+    const browserTabs = [
+        { browserPage: page, drafts: [[FIRST, "첫 탭의 둘째 초안"], [SECOND, "첫 탭의 셋째 초안"]] },
+        { browserPage: otherPage, drafts: [[FIRST, "다른 탭의 둘째 초안"], [SECOND, "다른 탭의 셋째 초안"]] },
+    ];
+    for (const { browserPage, drafts } of browserTabs) {
+        await browserPage.goto(URL_PATH);
+        await expect(overview(browserPage)).toBeVisible();
+        for (const [baby, note] of drafts) {
+            await tab(browserPage, baby).click();
+            await startDay(browserPage);
+            await selectDate(browserPage);
+            await fillPages(browserPage, note);
+        }
+    }
+
+    await sign(otherPage);
+    await expect(otherPage.getByRole("button", { name: "확인", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "확인", exact: true })).toBeDisabled();
+
+    for (const { browserPage, drafts } of browserTabs) {
+        await browserPage.reload();
+        await expect(overview(browserPage)).toBeVisible();
+        for (const [baby, note] of drafts) {
+            const babyTab = tab(browserPage, baby);
+            await babyTab.click();
+            await expect(babyTab).toHaveAttribute("aria-selected", "true");
+            await startDay(browserPage);
+            await expect(browserPage.getByText(note, { exact: true })).toBeVisible();
+            await expect(browserPage.getByLabel("산모 서명 입력")).toBeVisible();
+            await expect(browserPage.getByRole("button", { name: "확인", exact: true })).toBeDisabled();
+        }
+    }
     await otherPage.close();
 });
