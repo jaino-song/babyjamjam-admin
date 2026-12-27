@@ -79,7 +79,7 @@ describe("service-record draft proxy routes", () => {
             { params: Promise.resolve({ clientId: "17/1" }) },
         );
         const startResponse = await startDraft(
-            createRequest("/api/admin/service-records/client/17%2F1/draft", "POST", {}),
+            createRequest("/api/admin/service-records/client/17%2F1/draft", "POST", { expectedSourceCaseVersion: 7 }),
             { params: Promise.resolve({ clientId: "17/1" }) },
         );
 
@@ -91,7 +91,7 @@ describe("service-record draft proxy routes", () => {
         expect(startResponse.status).toBe(201);
         expect(mockPost).toHaveBeenCalledWith(
             "/admin/service-records/client/17%2F1/draft",
-            {},
+            { expectedSourceCaseVersion: 7 },
             { headers: { Authorization: "Bearer token-1" } },
         );
     });

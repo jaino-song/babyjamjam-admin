@@ -408,6 +408,7 @@ describe("ServiceRecordScheduleDialog", () => {
             expect(new Set(calls).size).toBe(6);
 
             expect(api.discardDraft).toHaveBeenCalledWith("old-draft", 3);
+            expect(api.startDraft).toHaveBeenCalledWith("42", undefined, undefined, 1);
             expect(api.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, {
                 serviceDays: OFF,
                 dates: EDITED_DATES,

@@ -121,6 +121,8 @@ export function MobileServiceRecordScreen({
     editing,
     clientSignature,
     busy,
+    sessionLocked,
+    sessionNeedsReview,
     isRecordFinalized,
     lockedDays,
     nextOpenDay,
@@ -292,6 +294,8 @@ export function MobileServiceRecordScreen({
                         editing={editing}
                         clientSignature={clientSignature}
                         busy={busy}
+                        sessionLocked={sessionLocked}
+                        sessionNeedsReview={sessionNeedsReview}
                         defaultDate={defaultDate}
                         onBack={onBack}
                         onSignatureChange={onSignatureChange}
@@ -311,6 +315,7 @@ export function MobileServiceRecordScreen({
                         draft={draft}
                         editing={editing}
                         isRecordFinalized={isRecordFinalized}
+                        sessionLocked={sessionLocked}
                         defaultDate={defaultDate}
                         onBack={onBack}
                         onFieldChange={onFieldChange}

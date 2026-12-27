@@ -26,6 +26,8 @@ export type MobileServiceRecordWizardProps = Omit<ServiceRecordWizardProps, "slo
     onOpenDateSheet?: () => void;
     onDeleteSession?: () => void;
     serviceDateError?: string | null;
+    sessionLocked?: boolean;
+    sessionNeedsReview?: boolean;
     /** Mobile-only muted line on the phone step, e.g. why the caregiver was sent back to verification. */
     phoneNotice?: string | null;
     /** Mobile-only: why the link is unusable; `not_found` shows the wrong-link copy instead of the expired one. */

@@ -69,7 +69,7 @@ function serve({
     });
     global.fetch = mock;
     render(<ServiceRecordTokenFlow rawToken={token} token={token} />);
-    return { requests };
+    return { requests, mock };
 }
 
 beforeEach(() => {
@@ -185,4 +185,107 @@ it("rejects an ambiguous case list before loading any detail", async () => {
     await waitFor(() => expect(screen.getByTestId("view")).toHaveTextContent("load-failed"));
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
     expect(requests.map(({ path }) => path)).toEqual(["/link", "/cases"]);
+});
+
+it("keeps a renumbered baby's stale draft isolated and submits the sibling with its own preconditions", async () => {
+    const firstVersion = "a".repeat(64);
+    const secondVersion = "b".repeat(64);
+    const insertedVersion = "c".repeat(64);
+    let firstInserted = false;
+    let secondSubmitted = false;
+    const { mock } = serve({
+        context: (id) => {
+            if (id === secondId) {
+                return ok({
+                    ...detail, insertionMarker: "2", sessionWriteVersion: 1, emptyRowVersions: { 1: secondVersion },
+                    sessions: secondSubmitted ? [{
+                        id: "second-row", serviceRecordCaseId: secondId, sessionIndex: 1, locked: true,
+                        serviceDate: "2026-07-21", clientSignature: "data:image/png;base64,dGVzdA==",
+                    }] : [],
+                });
+            }
+            return ok({
+                ...detail, insertionMarker: firstInserted ? "2" : "1", sessionWriteVersion: 1,
+                emptyRowVersions: { 1: firstInserted ? insertedVersion : firstVersion },
+                sessions: firstInserted ? [{
+                    id: "shifted-first-row", serviceRecordCaseId: firstId, sessionIndex: 2, locked: true,
+                    serviceDate: "2026-07-22",
+                }] : [],
+            });
+        },
+        submit: async (id) => {
+            expect(id).toBe(secondId);
+            secondSubmitted = true;
+            return ok({}, 201);
+        },
+    });
+    const user = userEvent.setup();
+    const first = await screen.findByRole("tab", { name: /둘째\(동명이름\)/ });
+    const second = screen.getByRole("tab", { name: /셋째 아기/ });
+    await waitFor(() => expect(screen.getByTestId("view")).toHaveTextContent("overview"));
+    await user.click(screen.getByRole("button", { name: "회차 열기" }));
+    await user.type(screen.getByLabelText("초안"), "밀리기 전 초안");
+
+    await user.click(second);
+    await waitFor(() => expect(screen.getByTestId("view")).toHaveTextContent("overview"));
+    await user.click(screen.getByRole("button", { name: "회차 열기" }));
+    expect(screen.getByLabelText("초안")).toHaveValue("");
+    await user.type(screen.getByLabelText("초안"), "셋째만의 내용");
+
+    firstInserted = true;
+    await user.click(first);
+    await waitFor(() => expect(screen.getByTestId("view")).toHaveTextContent("overview"));
+    await user.click(screen.getByRole("button", { name: "회차 열기" }));
+    expect(screen.getByTestId("day")).toHaveTextContent("1");
+    expect(screen.getByLabelText("초안")).toHaveValue("");
+    expect(screen.getByTestId("signature")).toBeEmptyDOMElement();
+
+    await user.click(second);
+    await waitFor(() => expect(screen.getByTestId("view")).toHaveTextContent("overview"));
+    await user.click(screen.getByRole("button", { name: "회차 열기" }));
+    expect(screen.getByLabelText("초안")).toHaveValue("셋째만의 내용");
+    await user.click(screen.getByRole("button", { name: "날짜 입력" }));
+    await user.click(screen.getByRole("button", { name: "서명 입력" }));
+    await user.click(screen.getByRole("button", { name: "제출 열기" }));
+    const confirm = screen.getByRole("dialog", { name: "제출하시겠어요?" });
+    await user.click(within(confirm).getByRole("button", { name: "확인" }));
+    await waitFor(() => expect(screen.getByTestId("view")).toHaveTextContent("overview"));
+
+    const writes = mock.mock.calls.filter(([url]) => String(url).endsWith("/sessions/1/submit"));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.[1]?.headers).toMatchObject({
+        [SERVICE_RECORD_CASE_ID_HEADER]: secondId,
+        "x-service-record-insertion": "2",
+        "x-service-record-row-version": secondVersion,
+    });
+    expect(JSON.parse(String(writes[0]?.[1]?.body))).toMatchObject({ notes: "셋째만의 내용" });
+    expect(JSON.stringify(sessionStorage)).not.toMatch(/data:image|efl_bundle__/);
+});
+
+it("keeps a versioned bundle draft in memory when the tab's storage is full", async () => {
+    const nativeSetItem = Storage.prototype.setItem;
+    const write = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+        if (this === sessionStorage) throw new DOMException("Storage is full", "QuotaExceededError");
+        nativeSetItem.call(this, key, value);
+    });
+    try {
+        serve({ context: () => ok({ ...detail, insertionMarker: "2", sessionWriteVersion: 1, emptyRowVersions: { 1: "a".repeat(64) } }) });
+        const user = userEvent.setup();
+        const first = await screen.findByRole("tab", { name: /둘째\(동명이름\)/ });
+        const second = screen.getByRole("tab", { name: /셋째 아기/ });
+        await waitFor(() => expect(screen.getByTestId("view")).toHaveTextContent("overview"));
+        await user.click(screen.getByRole("button", { name: "회차 열기" }));
+        await user.type(screen.getByLabelText("초안"), "브라우저 메모리에 남긴 초안");
+        expect(screen.getByRole("alert")).toHaveTextContent("임시저장 공간을 사용할 수 없어요");
+        await user.click(second);
+        await waitFor(() => expect(screen.getByTestId("view")).toHaveTextContent("overview"));
+        await user.click(screen.getByRole("button", { name: "회차 열기" }));
+        expect(screen.getByLabelText("초안")).toHaveValue("");
+        await user.click(first);
+        await waitFor(() => expect(screen.getByTestId("view")).toHaveTextContent("overview"));
+        await user.click(screen.getByRole("button", { name: "회차 열기" }));
+        expect(screen.getByLabelText("초안")).toHaveValue("브라우저 메모리에 남긴 초안");
+    } finally {
+        write.mockRestore();
+    }
 });

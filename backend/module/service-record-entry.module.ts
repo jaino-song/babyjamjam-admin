@@ -15,6 +15,8 @@ import { ServiceRecordEntryController } from "interface/controllers/service-reco
 import { ServiceRecordPeriodMismatchService } from "application/services/service-record-period-mismatch.service";
 import { AdminAuditEventWriter } from "application/services/admin-audit-event.service";
 import { AdminServiceRecordService } from "application/services/admin-service-record.service";
+import { AdminServiceRecordMissingSessionService } from "application/services/admin-service-record-missing-session.service";
+import { AdminServiceRecordMissingSessionRepository } from "infrastructure/database/repositories/admin-service-record-missing-session.repository";
 import { AdminServiceRecordEditService } from "application/services/admin-service-record-edit.service";
 import { ServiceRecordFormService } from "application/services/service-record-form.service";
 import { ServiceRecordCaseEventBus } from "application/services/service-record-case-event-bus.service";
@@ -59,6 +61,8 @@ import { HolidayModule } from "./holiday.module";
         AdminAuditEventWriter,
         AdminServiceRecordService,
         AdminServiceRecordEditService,
+        AdminServiceRecordMissingSessionService,
+        AdminServiceRecordMissingSessionRepository,
         ServiceRecordCaseEventBus,
         ServiceRecordEntryService,
         ServiceRecordTokenService,

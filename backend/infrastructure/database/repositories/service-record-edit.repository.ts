@@ -1,6 +1,7 @@
 import {
     revokeRecordBundleMembers, setRecordBundleMemberExpiry,
 } from "application/policies/service-record-link-bundle.policy";
+import { successfulMissingSessionAuditScope } from "domain/repositories/service-record-insertion-audit";
 import { readClientRecordCompletionLatch } from "../utils/client-service-record-completion-latch";
 import { readSessionCutRule } from "../utils/client-session-cut-rule";
 import { readLatestTerminationState, readTerminationSnapshotSource } from "../utils/client-termination-latch";
@@ -129,7 +130,6 @@ type RevisionChangeRow = {
 };
 type RevisionClient = Prisma.TransactionClient;
 type DraftClient = Pick<PrismaService, "service_record_edit_draft">;
-type DraftLockClient = DraftClient & Pick<PrismaService, "$queryRaw">;
 type ConfirmCaseTarget = {
     branchId: string;
     source: ServiceRecordEditSource;
@@ -1822,7 +1822,7 @@ async function lockBlockingRevisionDocumentStates(
     `);
 }
 
-async function clientDateChangeDocumentsBlockTrim(
+export async function clientDateChangeDocumentsBlockTrim(
     db: Prisma.TransactionClient,
     scope: { branchId: string; clientId: number },
     { id, currentRevisionId, currentUsableRevisionId, currentUsableDocumentVersion }: Pick<
@@ -2088,7 +2088,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         // draft's branch snapshot disagree with the case that was checked.
         try {
             return await this.prisma.$transaction(async (tx) => {
-                await this.assertCaseBelongsToBranchWithClient(tx, input.branchId, input.serviceRecordCaseId);
+                await this.lockAndCheckDraftStart(tx, input);
 
                 const existing = await this.findActiveDraftWithClient(tx, input.branchId, input.serviceRecordCaseId);
                 if (existing) return existing;
@@ -2115,10 +2115,17 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             // normally serializes this path; the index remains the final guard
             // for writers that do not use this adapter.)
             if (!isUniqueConstraintError(error)) throw error;
-            const concurrent = await this.findActiveDraft(input.branchId, input.serviceRecordCaseId);
+            const concurrent = await this.findActiveDraftForStart(input);
             if (!concurrent) throw error;
             return concurrent;
         }
+    }
+
+    async findActiveDraftForStart(input: CreateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft | null> {
+        return this.prisma.$transaction(async (tx) => {
+            await this.lockAndCheckDraftStart(tx, input);
+            return this.findActiveDraftWithClient(tx, input.branchId, input.serviceRecordCaseId);
+        });
     }
 
     async createDraftIfNoneActive(input: CreateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft | null> {
@@ -2126,7 +2133,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         // existing ACTIVE draft is never handed back, so the caller owns exactly what it created.
         try {
             return await this.prisma.$transaction(async (tx) => {
-                await this.assertCaseBelongsToBranchWithClient(tx, input.branchId, input.serviceRecordCaseId);
+                await this.lockAndCheckDraftStart(tx, input);
 
                 const existing = await this.findActiveDraftWithClient(tx, input.branchId, input.serviceRecordCaseId);
                 if (existing) return null;
@@ -5453,13 +5460,13 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         });
     }
 
-    private async assertCaseBelongsToBranchWithClient(
-        client: DraftLockClient,
-        branchId: string,
-        serviceRecordCaseId: string,
+    private async lockAndCheckDraftStart(
+        client: Prisma.TransactionClient,
+        input: CreateServiceRecordEditDraftInput,
     ): Promise<void> {
-        const rows = await client.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-            SELECT id
+        const { branchId, serviceRecordCaseId, expectedSourceCaseVersion, sourceCaseVersion } = input;
+        const rows = await client.$queryRaw<Array<{ version: number }>>(Prisma.sql`
+            SELECT version
             FROM service_record_case
             WHERE id = ${serviceRecordCaseId}::uuid
               AND branch_id = ${branchId}::uuid
@@ -5469,6 +5476,19 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                   WHERE client_baby.id = service_record_case.baby_id AND client_baby.active))
             FOR UPDATE
         `);
-        if (rows.length !== 1) throw new ServiceRecordEditNotFoundError();
+        const [record] = rows;
+        if (!record) throw new ServiceRecordEditNotFoundError();
+
+        if (expectedSourceCaseVersion !== undefined) {
+            if (record.version === expectedSourceCaseVersion && sourceCaseVersion === expectedSourceCaseVersion) return;
+        } else {
+            // Read history in a new statement after the lock wait, so a newly
+            // committed insertion is visible even to an older waiting request.
+            const insertions = await client.admin_audit_event.count({
+                where: successfulMissingSessionAuditScope(branchId, serviceRecordCaseId),
+            });
+            if (insertions === 0) return;
+        }
+        throw new ServiceRecordEditConflictError("The service-record draft start needs the current source case version");
     }
 }

@@ -7,6 +7,7 @@ import {
     type ServiceRecordLinkCasesResponse,
 } from "@babyjamjam/shared/types/service-record";
 import { NextRequest } from "next/server";
+import { createProblemDetails } from "@babyjamjam/shared/errors/problem-details";
 
 import { serverAPIClient } from "@/lib/api/server";
 
@@ -344,3 +345,96 @@ it.each([[404, "RESOURCE_NOT_FOUND"], [409, "REQUEST_CONFLICT"]] as const)(
         expectNoStore(response);
     },
 );
+
+describe("session write preconditions", () => {
+    const marker = "2";
+    const rowVersion = "a".repeat(64);
+    const body = { serviceDate: "2026-12-15" };
+
+    it("returns persisted and empty row versions with the selected case context", async () => {
+        const context = {
+            totalSessions: 2,
+            sessionWriteVersion: 1,
+            insertionMarker: marker,
+            sessions: [{ sessionIndex: 1, rowVersion }],
+            emptyRowVersions: { 2: "b".repeat(64) },
+        };
+        mockGet.mockResolvedValue({ status: 200, data: context });
+        const response = await getContext(request(BUNDLE_LINK, "/context", "GET", {
+            ...COOKIE, [CASE_HEADER]: CASE_ID,
+        }), routeParams(BUNDLE_LINK));
+        expect(mockGet).toHaveBeenCalledWith("/service-record/context", relayOptions(BUNDLE_LINK, CASE_ID));
+        expect(await response.json()).toEqual(context);
+    });
+
+    it.each([
+        ["PUT", putSession, mockPut, "/sessions/7"],
+        ["POST", submitSession, mockPost, "/sessions/7/submit"],
+        ["DELETE", deleteSession, mockDelete, "/sessions/7"],
+    ] as const)("forwards both preconditions alongside the selected case on %s", async (method, handler, upstream, path) => {
+        upstream.mockResolvedValue({ status: 200, data: {} });
+        const headers = {
+            "x-service-record-insertion": marker,
+            "x-service-record-row-version": rowVersion,
+        };
+        for (const [token, caseId] of [[BUNDLE_LINK, OTHER_CASE_ID], [LEGACY_LINK, undefined]] as const) {
+            const options = relayOptions(token, caseId);
+            const response = await handler(request(token, path, method, {
+                ...COOKIE,
+                ...headers,
+                ...(caseId ? { [CASE_HEADER]: caseId } : {}),
+            }, method === "DELETE" ? undefined : body), routeParams(token, "7"));
+            expect(upstream).toHaveBeenLastCalledWith(
+                `/service-record${path}`,
+                ...(method === "DELETE" ? [] : [body]),
+                { ...options, headers: { ...options.headers, ...headers } },
+            );
+            expect(response.status).toBe(200);
+            expectNoStore(response);
+        }
+    });
+
+    it.each(["/insertionMarker", "/rowVersion"])("preserves a conflict at %s in the sanitized response", async (pointer) => {
+        const problem = createProblemDetails({
+            code: "REQUEST_CONFLICT",
+            requestId: "e3b8cfea-187a-4958-a26a-32a4deef71eb",
+            locale: "ko-KR",
+            errors: [{ pointer, code: "INVALID_VALUE", location: "custom", detail: "회차를 다시 확인해 주세요." }],
+        });
+        mockPost.mockRejectedValue({ response: { status: 409, data: problem } });
+        const response = await submitSession(request(BUNDLE_LINK, "/sessions/7/submit", "POST", {
+            ...COOKIE, [CASE_HEADER]: CASE_ID,
+        }, body), routeParams(BUNDLE_LINK, "7"));
+
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({
+            code: "REQUEST_CONFLICT", errors: [expect.objectContaining({ pointer })],
+        });
+        expectNoStore(response);
+    });
+
+    it("forwards a present but empty version for server rejection", async () => {
+        mockPost.mockResolvedValue({ status: 201, data: {} });
+        await submitSession(request(LEGACY_LINK, "/sessions/7/submit", "POST", {
+            ...COOKIE, "x-service-record-row-version": "",
+        }, body), routeParams(LEGACY_LINK, "7"));
+        const options = relayOptions(LEGACY_LINK);
+        expect(mockPost).toHaveBeenLastCalledWith("/service-record/sessions/7/submit", body, {
+            ...options, headers: { ...options.headers, "x-service-record-row-version": "" },
+        });
+    });
+
+    it("passes the saved session body through the public submit proxy", async () => {
+        const saved = {
+            id: "saved-row", serviceRecordCaseId: CASE_ID, sessionIndex: 7, caseSessionIndex: 7,
+            serviceDate: "2026-12-15", locked: true, notes: "Saved notes", rowVersion,
+        };
+        mockPost.mockResolvedValue({ status: 201, data: saved });
+        const response = await submitSession(request(BUNDLE_LINK, "/sessions/7/submit", "POST", {
+            ...COOKIE, [CASE_HEADER]: CASE_ID,
+        }, body), routeParams(BUNDLE_LINK, "7"));
+
+        expect(response.status).toBe(201);
+        expect(await response.json()).toEqual(saved);
+    });
+});

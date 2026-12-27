@@ -804,12 +804,13 @@ export const adminServiceRecordEditApi = {
 
     async startDraft(
         clientId: string,
-        changes?: AdminServiceRecordEditChanges,
-        caseId?: string,
+        changes: AdminServiceRecordEditChanges | undefined,
+        caseId: string | undefined,
+        expectedSourceCaseVersion: number,
     ): Promise<AdminServiceRecordEditState> {
         const body = await request<unknown>(draftPath(clientId, caseId), {
             method: "POST",
-            body: JSON.stringify(changes ? { changes } : {}),
+            body: JSON.stringify({ changes, expectedSourceCaseVersion }),
         });
         return normalizeAdminServiceRecordEditState(body);
     },

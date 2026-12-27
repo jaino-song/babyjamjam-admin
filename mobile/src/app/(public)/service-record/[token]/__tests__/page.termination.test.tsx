@@ -719,6 +719,7 @@ it.each([
     const link = linkResponses(() => response);
     installFetch({ "/link": link, "/sessions/1/submit": () => jsonResponse({}, 401) });
     await renderPage();
+    await click("open day");
     await click("open submit modal");
     await click("확인");
     expect(link).toHaveBeenCalledTimes(2);
