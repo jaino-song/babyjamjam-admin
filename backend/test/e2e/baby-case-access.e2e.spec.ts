@@ -666,6 +666,40 @@ describeE2E("caregiver case authority over the real public routes", () => {
             expect((await status(f.linkToken).expect(200)).body).toEqual({ valid: false, reason: "unavailable" });
         });
 
+        it("keeps relay-style v1 reads and header saves scoped to the verified link and case", async () => {
+            const f = await fixture();
+            const link = await f.issue(f.first.id, f.primary.id);
+            const otherLink = await f.issue(f.second.id, f.primary.id);
+            const access = await authorize(link, phone[0]);
+            const read = (linkToken: string, caseId?: string) =>
+                withLink(http().get("/service-record/context"), access, linkToken, caseId);
+            const save = (babyName: string, linkToken: string, caseId?: string) =>
+                withLink(http().put("/service-record/header").send({ ...header, babyName }), access, linkToken, caseId);
+            const headerRows = () => scoped(f.branch.id, () => Promise.all([
+                db.service_record_case.findMany({
+                    where: f.scope, select: { id: true, babyName: true, version: true }, orderBy: { id: "asc" },
+                }),
+                db.service_record.findMany({
+                    where: { branchId: f.branch.id, scheduleId: f.schedule.id },
+                    select: { id: true, serviceRecordCaseId: true, babyName: true }, orderBy: { id: "asc" },
+                }),
+            ]));
+
+            expect((await read(link).expect(200)).body).toMatchObject({ babyId: f.first.babyId, babyRank: 1 });
+            const babyName = "QA-V1RelayHeader";
+            await save(babyName, link).expect(200);
+            expect((await read(link).expect(200)).body.header.babyName).toBe(babyName);
+            const beforeRefusals = await headerRows();
+            expect(beforeRefusals[0]).toContainEqual(expect.objectContaining({ id: f.first.id, babyName }));
+            expect(beforeRefusals[1]).toEqual([expect.objectContaining({ serviceRecordCaseId: f.first.id, babyName })]);
+
+            for (const [linkToken, caseId] of [[otherLink, undefined], [link, f.second.id]] as const) {
+                await read(linkToken, caseId).expect(401);
+                await save("QA-RejectedV1Header", linkToken, caseId).expect(401);
+                expect(await headerRows()).toEqual(beforeRefusals);
+            }
+        });
+
         it("one employee verifies two different baby links", async () => {
             const f = await fixture();
             const a = await f.issue(f.first.id, f.primary.id);

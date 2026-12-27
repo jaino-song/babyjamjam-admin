@@ -82,6 +82,7 @@ describe("ServiceRecordGuard link and case scope", () => {
     const selectedCase = "x-service-record-case-id";
     const bearer = "Bearer test-access";
     const bundleBearer = "Bearer efa_bundle__fixture";
+    const caseHandlers = ["getContext", "saveHeader", "saveSession", "deleteSession", "submitSession", "finalize"] as const;
 
     it.each(["getContext", "getHolidays", "getCases", "saveHeader", "saveSession", "deleteSession", "submitSession", "finalize"] as const)(
         "accepts Bearer-only v1 on %s while refusing invalid access and a supplied foreign case", async (handler) => {
@@ -119,7 +120,28 @@ describe("ServiceRecordGuard link and case scope", () => {
         expect(unexpectedCase.tokenService.resolveAccessContexts).not.toHaveBeenCalled();
     });
 
-    it.each(["getContext", "saveHeader", "saveSession", "deleteSession", "submitSession", "finalize"] as const)(
+    it.each(caseHandlers)("binds linked v1 on %s to the link and any supplied case", async (handler) => {
+        const matching = setup(v1, bearer, { handler, headers: { [link]: "v1-link" } });
+        await expect(matching.guard.canActivate(matching.context)).resolves.toBe(true);
+        expect(matching.request.serviceRecordContext).toEqual(v1);
+        expect(matching.tokenService.resolveAccess).toHaveBeenCalledTimes(1);
+        expect(matching.tokenService.resolveAccess).toHaveBeenCalledWith("test-access", "v1-link", undefined);
+        expect(matching.tokenService.resolveAccessContexts).not.toHaveBeenCalled();
+
+        const switched = setup(null, bearer, { handler, headers: { [link]: "another-v1-link" } });
+        await expectAuthProblem(switched.guard.canActivate(switched.context));
+        expect(switched.tokenService.resolveAccess).toHaveBeenCalledTimes(1);
+        expect(switched.tokenService.resolveAccess).toHaveBeenCalledWith("test-access", "another-v1-link", undefined);
+        expect(switched.request.serviceRecordContext).toBeUndefined();
+
+        const foreign = setup(null, bearer, { handler, headers: { [link]: "v1-link", [selectedCase]: otherCaseId } });
+        await expectAuthProblem(foreign.guard.canActivate(foreign.context));
+        expect(foreign.tokenService.resolveAccess).toHaveBeenCalledTimes(1);
+        expect(foreign.tokenService.resolveAccess).toHaveBeenCalledWith("test-access", "v1-link", otherCaseId);
+        expect(foreign.request.serviceRecordContext).toBeUndefined();
+    });
+
+    it.each(caseHandlers)(
         "resolves a linked %s against its exact case once", async (handler) => {
             const { guard, context, tokenService } = setup(bundle, bundleBearer, {
                 handler, headers: { [link]: "bundle-link", [selectedCase]: caseId },
