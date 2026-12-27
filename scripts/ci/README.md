@@ -9,6 +9,12 @@ how to tell whether an application actually ran.
 
 ## Backend Jest shards
 
+Backend test selection reuses the impact job's full-history checkout. After
+validating and uploading routing, the job resolves scope for selected backend
+PRs using the protected base helper. It emits full scope on non-PR backend runs,
+including merge queues. The shard jobs require successful scope, and the
+required check verifies the scope outcome and the results of the selected jobs.
+
 Full backend CI uses four unit jobs and two real-database jobs. Each Jest
 filter partitions the paths Jest discovers with that job's existing selectors.
 The filter assigns the heaviest file first to the shard with the lowest total
@@ -28,6 +34,18 @@ Keep Jest's native `--shard` out of both full commands. It would split the
 files again after the filter runs. When tuning weights, compare the union of
 the shards with Jest's unsharded discovery for each lane and compare actual
 hosted job timings on the same selected paths.
+
+The shallow unit and real-database checkout steps let Git abort HTTP transfers
+that stay below 1,024 bytes per second for 20 seconds. The pinned checkout
+action can then retry the fetch. The threshold governs transfer speed and
+provides no overall checkout time cap.
+
+## Backend full-flow scheduling
+
+The full-flow harness and baby-record message-groups matrix start in the first
+wave. Message automation cron and call inbox wait for the full-flow job to
+finish, which frees two early runner slots. Both report their own results after
+success or failure of full-flow and skip when the workflow is cancelled.
 
 ## Good tests that caught mistakes
 
