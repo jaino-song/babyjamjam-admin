@@ -25,6 +25,7 @@ import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "../../vendor/shared-agent/me
 
 import { canSendRecordLinkGroup, readRecordLinkGroupSource, recordLinkPhone } from "./service-record-link-group-source";
 import type { ServiceRecordSecurityEventService } from "./service-record-security-event.service";
+import { isServiceRecordTokenPastLife, serviceRecordTokenLifeFacts, type ServiceRecordTokenLifeFacts } from "application/policies/service-record-token-life.policy";
 import type { ServiceRecordTokenContext, VerifyPhoneResult } from "./service-record-token.service";
 
 export type ServiceRecordBundleSelection = z.infer<typeof bundleSelection>;
@@ -57,9 +58,14 @@ function scopeHash(members: readonly MemberVersion[]) {
         .map(({ caseId, assignmentVersion }) => [caseId, assignmentVersion])));
 }
 
-function matchesSelection(bundle: BundleWithMembers, members: readonly BundleMember[], phoneHash: string, now: Date) {
+function matchesSelection(
+    bundle: BundleWithMembers, members: readonly BundleMember[], phoneHash: string, now: Date,
+    lifeFacts: ReadonlyMap<string, ServiceRecordTokenLifeFacts>,
+) {
     return !bundle.revokedAt && bundle.expectedPhoneHash === phoneHash && bundle.members.length === members.length
-        && bundle.members.every(member => !member.revokedAt && member.expiresAt > now && members.some(selected =>
+        && bundle.members.every(member => !member.revokedAt
+            && !isServiceRecordTokenPastLife(member, lifeFacts.get(member.caseId), now.getTime())
+            && members.some(selected =>
             member.caseId === selected.caseId && member.babyId === selected.babyId
             && member.assignmentVersion === selected.assignmentVersion));
 }
@@ -92,11 +98,11 @@ export class ServiceRecordLinkBundleService {
     }
 
     private persist(input: ServiceRecordBundleSelection, active: boolean, tx?: Prisma.TransactionClient) {
-        return this.withSelection(input, 2, tx, async (db, scope, members, phoneHash, now) => {
+        return this.withSelection(input, 2, tx, async (db, scope, members, phoneHash, now, lifeFacts) => {
             const bundles = await this.lockOverlappingBundles(db, scope, members);
             await this.assertChallengeAvailable(db, scope, members, bundles);
             const fingerprint = scopeHash(members);
-            const existing = bundles.find(bundle => bundle.scopeHash === fingerprint && matchesSelection(bundle, members, phoneHash, now));
+            const existing = bundles.find(bundle => bundle.scopeHash === fingerprint && matchesSelection(bundle, members, phoneHash, now, lifeFacts));
             if (!existing) return linkReceipt(await this.create(db, scope, members, phoneHash, active));
             if (active && !existing.active) {
                 await db.service_record_link_bundle.update({ where: { id: existing.id, branchId: scope.branchId }, data: { active: true } });
@@ -108,10 +114,10 @@ export class ServiceRecordLinkBundleService {
     /** Accept the exact previewed link, only while the full previewed scope is still current. */
     async activatePrepared(input: ServiceRecordBundleSelection & { linkToken: string }, tx?: Prisma.TransactionClient): Promise<boolean> {
         if (!isBundleLinkToken(input.linkToken)) return false;
-        return this.withSelection(input, 2, tx, async (db, scope, members, phoneHash, now) => {
+        return this.withSelection(input, 2, tx, async (db, scope, members, phoneHash, now, lifeFacts) => {
             const bundles = await this.lockOverlappingBundles(db, scope, members);
             const bundle = bundles.find(record => record.linkToken === input.linkToken);
-            if (!bundle || bundle.scopeHash !== scopeHash(members) || !matchesSelection(bundle, members, phoneHash, now)) return false;
+            if (!bundle || bundle.scopeHash !== scopeHash(members) || !matchesSelection(bundle, members, phoneHash, now, lifeFacts)) return false;
             await this.assertChallengeAvailable(db, scope, members, bundles);
             if (!bundle.active) {
                 await db.service_record_link_bundle.update({ where: { id: bundle.id, branchId: scope.branchId }, data: { active: true } });
@@ -124,12 +130,12 @@ export class ServiceRecordLinkBundleService {
     reset(input: ServiceRecordBundleSelection & { resetRequestId: string }, tx?: Prisma.TransactionClient): Promise<ServiceRecordBundleLink> {
         const { resetRequestId } = input;
         if (!bundleCaseId.safeParse(resetRequestId).success) throw changed();
-        return this.withSelection(input, 2, tx, async (db, scope, members, phoneHash, now) => {
+        return this.withSelection(input, 2, tx, async (db, scope, members, phoneHash, now, lifeFacts) => {
             const replay = await db.service_record_link_bundle.findFirst({
                 where: { ...scope, resetRequestId }, include: { members: { orderBy: { caseId: "asc" } } },
             });
             if (replay) {
-                if (!replay.active || replay.scopeHash !== scopeHash(members) || !matchesSelection(replay, members, phoneHash, now)) throw changed();
+                if (!replay.active || replay.scopeHash !== scopeHash(members) || !matchesSelection(replay, members, phoneHash, now, lifeFacts)) throw changed();
                 return linkReceipt(replay);
             }
 
@@ -165,7 +171,10 @@ export class ServiceRecordLinkBundleService {
         input: ServiceRecordBundleSelection,
         minimum: number,
         transaction: Prisma.TransactionClient | undefined,
-        work: (tx: Prisma.TransactionClient, scope: BundleScope, members: BundleMember[], phoneHash: string, now: Date) => Promise<T>,
+        work: (
+            tx: Prisma.TransactionClient, scope: BundleScope, members: BundleMember[], phoneHash: string, now: Date,
+            lifeFacts: ReadonlyMap<string, ServiceRecordTokenLifeFacts>,
+        ) => Promise<T>,
     ): Promise<T> {
         const parsed = bundleSelection.safeParse(input);
         if (!parsed.success || parsed.data.members.length < minimum) throw changed();
@@ -187,8 +196,10 @@ export class ServiceRecordLinkBundleService {
                 const expiresAt = mode === "manual" && expiry <= now ? new Date(now.getTime() + 86_400_000) : expiry;
                 return { caseId, babyId, assignmentVersion, expiresAt };
             });
-            if (members.some(member => member.expiresAt <= now)) throw changed();
-            return work(tx, scope, members, credentialHash(phone), now);
+            if (members.some(member => isServiceRecordTokenPastLife(member, source.caseLifeFacts.get(member.caseId), now.getTime()))) {
+                throw changed();
+            }
+            return work(tx, scope, members, credentialHash(phone), now, source.caseLifeFacts);
         };
         return transaction ? run(transaction) : this.prisma.$transaction(run);
     }
@@ -256,6 +267,42 @@ export class ServiceRecordLinkBundleService {
 
     async linkTokenExists(linkToken: string): Promise<boolean> {
         return Boolean(await this.findByLink(this.prisma, linkToken));
+    }
+
+    /** Reminders reuse one issued link only if it can open every still-open case in the unit. */
+    async findReminderLink(
+        tx: Prisma.TransactionClient,
+        scope: Omit<BundleScope, "scheduleIncarnationId">,
+        phone: string,
+        caseIds: readonly string[],
+        now: Date,
+    ): Promise<string | null> {
+        const candidates = await tx.service_record_link_bundle.findMany({
+            where: { ...scope, active: true, revokedAt: null, lockedAt: null, expectedPhoneHash: credentialHash(phone) },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        });
+        for (const bundle of candidates) {
+            if (!isBundleLinkToken(bundle.linkToken)) continue;
+            const { contexts } = await this.currentContexts(tx, bundle, now);
+            const allowed = new Map(contexts.map(ctx => [ctx.serviceRecordCaseId, ctx.bundle.assignmentVersion]));
+            if (!caseIds.every(caseId => allowed.has(caseId))) continue;
+            const { scheduleIncarnationId } = bundle;
+            const [lockedBundle, lockedIndividual] = await Promise.all([
+                tx.service_record_link_bundle_member.findFirst({
+                    where: {
+                        ...scope, revokedAt: null,
+                        OR: [...allowed].map(([caseId, assignmentVersion]) => ({ caseId, assignmentVersion })),
+                        bundle: { scheduleIncarnationId, revokedAt: null, OR: [
+                            { lockedAt: { not: null } }, { failedAttempts: { gte: SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS } },
+                        ] },
+                    },
+                    select: { bundleId: true },
+                }),
+                this.hasLockedV1(tx, { ...scope, scheduleIncarnationId }, [...allowed.keys()]),
+            ]);
+            if (!lockedBundle && !lockedIndividual) return bundle.linkToken;
+        }
+        return null;
     }
 
     async resolveLink(linkToken: string): Promise<{ kind: "bundle" } | null> {
@@ -372,7 +419,7 @@ export class ServiceRecordLinkBundleService {
         const schedule = await tx.employee_schedule.findFirst({
             where: { id: scheduleId, ...scope, replaced: false, incarnationId: bundle.scheduleIncarnationId,
                 client: { deletedAt: null, fetalConfirmation: "CONFIRMED" } },
-            select: { terminatedAt: true, client: { select: { serviceStatus: true } } },
+            select: { terminatedAt: true, client: { select: { serviceStatus: true, endDate: true } } },
         });
         if (!schedule || schedule.client.serviceStatus === "pre_booking") return { contexts };
         if (schedule.client.serviceStatus === "terminated") {
@@ -396,11 +443,14 @@ export class ServiceRecordLinkBundleService {
 
         const members = await tx.service_record_link_bundle_member.findMany({
             where: {
-                bundleId: bundle.id, ...scope, scheduleId, employeeId, caseId, revokedAt: null, expiresAt: { gt: now },
+                bundleId: bundle.id, ...scope, scheduleId, employeeId, caseId, revokedAt: null,
                 recordCase: { finalizedAt: null, baby: { active: true } },
                 assignment: { activeOwner: true, endedAt: null, teamSlot: { active: true } },
             },
-            select: { caseId: true, babyId: true, assignmentVersion: true },
+            select: {
+                caseId: true, babyId: true, assignmentVersion: true, expiresAt: true,
+                recordCase: { select: { status: true, completedAt: true, finalizedAt: true, babyId: true } },
+            },
         });
         if (!members.length) return { contexts };
         const babies = await tx.client_baby.findMany({
@@ -411,6 +461,8 @@ export class ServiceRecordLinkBundleService {
         for (const member of members) {
             const babyRank = rank.get(member.babyId);
             if (!babyRank) continue;
+            const facts = serviceRecordTokenLifeFacts({ ...member.recordCase, baby: { active: true } }, schedule.client);
+            if (isServiceRecordTokenPastLife(member, facts, now.getTime())) continue;
             contexts.push({
                 tokenId: bundle.id, branchId, scheduleId, employeeId, serviceRecordCaseId: member.caseId,
                 babyId: member.babyId, babyRank, babyCount: babies.length, employeeName: employee.name,

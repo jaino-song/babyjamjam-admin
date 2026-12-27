@@ -657,19 +657,20 @@ function LinkCard({
                     }
                 />
             ) : null}
-           {validUntilRecordComplete ? (
-               <InfoRow label="링크 유효" value="기록지가 완성될 때까지 유효" />
-           ) : (
-               <InfoRow
-                   label="링크 만료"
-                   value={
-                       <span className="status-value-with-time">
-                           <span>{formatDateTimeKo(expiresAt)}</span>
-                           {isExpired ? <span className="badge-mini burgundy">만료됨</span> : null}
-                       </span>
-                   }
-               />
-           )}
+            {validUntilRecordComplete ? (
+                <InfoRow label="링크 유효" value="기록지가 완성될 때까지 유효" />
+            ) : (
+                <InfoRow
+                    label="링크 만료"
+                    value={
+                        <span className="status-value-with-time" data-slot="status-value-with-time"
+                            data-component={`${dataComponent}_expiry`}>
+                            <span>{formatDateTimeKo(expiresAt)}</span>
+                            {isExpired ? <span className="badge-mini burgundy">만료됨</span> : null}
+                        </span>
+                    }
+                />
+            )}
             {eligibleCases.length > 1 ? (
                 <fieldset data-component={`${dataComponent}_send-targets`} data-slot="send-targets" className="space-y-2">
                     <legend>발송 대상</legend>

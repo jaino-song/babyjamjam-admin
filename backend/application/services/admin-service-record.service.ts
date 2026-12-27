@@ -45,6 +45,7 @@ import {
     ServiceRecordLinkGroupService, type RecordLinkPrepareSelection, type RecordLinkSelection, type RecordLinkSendSelection,
 } from "./service-record-link-group.service";
 import { ServiceRecordLinkService } from "./service-record-link.service";
+import { recordLinkHash, recordLinkPhone } from "./service-record-link-group-source";
 import {
     SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS,
     keepsServiceRecordTokenAlive,
@@ -95,7 +96,10 @@ type ScheduleForOverview = Prisma.employee_scheduleGetPayload<{
 }> & {
     serviceRecord: Prisma.service_recordGetPayload<object> | null;
     recordEmployee?: AdminServiceRecordAssignmentDto["employee"];
+    bundleToken?: OverviewLinkToken;
 };
+type OverviewLinkToken = Pick<Prisma.service_record_tokenGetPayload<object>,
+    "serviceRecordCaseId" | "createdAt" | "verifiedAt" | "expiresAt" | "active" | "revokedAt" | "lockedAt" | "failedAttempts">;
 type CaseForOverview = Prisma.service_record_caseGetPayload<{
     include: { days: true };
 }>;
@@ -368,6 +372,7 @@ export class AdminServiceRecordService {
             ...(selectedId ? [{ serviceRecordCaseId: selectedId }] : []),
             ...(legacy ? [{ serviceRecordCaseId: null }] : []),
         ];
+        const bundleCases = selectedId && canUseCurrentSchedule && client.serviceStatus !== "pre_booking" ? [selectedId] : [];
         const [scheduleRows, headers, recordAssignments] = await Promise.all([
             this.prisma.employee_schedule.findMany({
                 where: scheduleScope,
@@ -378,6 +383,18 @@ export class AdminServiceRecordService {
                     serviceRecordTokens: {
                         where: { branchId, AND: [{ OR: caseFilter }, { OR: [{ active: true }, { revokedAt: { not: null } }] }] },
                         orderBy: { createdAt: "desc" },
+                    },
+                    recordLinkBundles: {
+                        where: { active: true, revokedAt: null, members: { some: { caseId: { in: bundleCases }, revokedAt: null } } },
+                        select: {
+                            scheduleIncarnationId: true, employeeId: true, expectedPhoneHash: true, active: true,
+                            createdAt: true, verifiedAt: true, revokedAt: true, lockedAt: true, failedAttempts: true,
+                            members: {
+                                where: { caseId: { in: bundleCases }, revokedAt: null },
+                                select: { expiresAt: true, assignmentVersion: true },
+                            },
+                        },
+                        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
                     },
                 },
                 orderBy: { startDate: "desc" },
@@ -394,12 +411,26 @@ export class AdminServiceRecordService {
             const historical = recordAssignments.find(({ scheduleId }) => scheduleId === schedule.id);
             const owner = activeOwners.find(({ babyId, scheduleId }) => babyId === target?.babyId && scheduleId === schedule.id);
             if (!legacy && !owner && !historical && schedule.serviceRecordDays.length === 0) return [];
+            const phone = recordLinkPhone(owner?.employee.phone);
+            const phoneHash = phone ? recordLinkHash(phone) : null;
+            const bundle = owner && owner.endedAt === null && owner.teamSlot?.active && owner.employee.deletedAt === null
+                && currentSchedule?.id === schedule.id && client.fetalConfirmation === "CONFIRMED" && ownedRecord
+                && !ownedRecord.finalizedAt && activeBabies.some(({ id }) => id === owner.babyId)
+                ? schedule.recordLinkBundles?.find((item) => item.scheduleIncarnationId === schedule.incarnationId
+                    && item.employeeId === owner.employee.id && item.expectedPhoneHash === phoneHash
+                    && item.members[0]?.assignmentVersion === owner.version)
+                : undefined;
             return [{
                 ...schedule,
                 serviceRecord: headers.find((header) => header.scheduleId === schedule.id && header.serviceRecordCaseId === selectedId)
                     ?? headers.find((header) => header.scheduleId === schedule.id && header.serviceRecordCaseId === null)
                     ?? null,
                 recordEmployee: owner?.employee ?? historical?.employee ?? (legacy ? schedule.primaryEmployee : undefined),
+                ...(bundle ? { bundleToken: {
+                    serviceRecordCaseId: selectedId!,
+                    createdAt: bundle.createdAt, verifiedAt: bundle.verifiedAt, expiresAt: bundle.members[0]!.expiresAt,
+                    active: bundle.active, revokedAt: bundle.revokedAt, lockedAt: bundle.lockedAt, failedAttempts: bundle.failedAttempts,
+                } } : {}),
             }];
         }).filter((schedule) => schedule.recordEmployee !== undefined);
         const legacySummary = cases.find((item) => item.caseId === selectedId && item.babyId === null);
@@ -853,16 +884,19 @@ export class AdminServiceRecordService {
         signatureDoc: AdminServiceRecordSignatureDocDto | null,
         includeSignatures: boolean,
         calendar: KrBusinessDayCalendar,
-        tokenLifeFacts: (token: ScheduleForOverview["serviceRecordTokens"][number]) => ServiceRecordTokenLifeFacts | null = () => null,
+        tokenLifeFacts: (token: OverviewLinkToken) => ServiceRecordTokenLifeFacts | null = () => null,
     ): AdminServiceRecordAssignmentDto {
         const employee = schedule.recordEmployee ?? schedule.primaryEmployee;
+        const individual = schedule.serviceRecordTokens[0];
+        const bundle = schedule.bundleToken;
+        const token = bundle && (!individual || bundle.createdAt >= individual.createdAt) ? bundle : individual;
         return {
             scheduleId: schedule.id,
             startDate: schedule.startDate,
             endDate: schedule.endDate,
             replaced: schedule.replaced,
             employee: { id: employee.id, name: employee.name, phone: employee.phone },
-            link: this.deriveLink(jobs, logs, schedule.serviceRecordTokens[0] ?? null, tokenLifeFacts),
+            link: this.deriveLink(jobs, logs, token ?? null, tokenLifeFacts),
             header: schedule.serviceRecord ? this.mapHeader(schedule.serviceRecord) : null,
             totalSessions: servicePeriodSessionCount(
                 schedule.client.startDate ?? schedule.startDate,
@@ -889,8 +923,8 @@ export class AdminServiceRecordService {
     private deriveLink(
         jobs: ServiceRecordLinkJob[],
         logs: ServiceRecordLinkLog[],
-        token: ScheduleForOverview["serviceRecordTokens"][number] | null,
-        tokenLifeFacts: (token: ScheduleForOverview["serviceRecordTokens"][number]) => ServiceRecordTokenLifeFacts | null = () => null,
+        token: OverviewLinkToken | null,
+        tokenLifeFacts: (token: OverviewLinkToken) => ServiceRecordTokenLifeFacts | null = () => null,
     ): AdminServiceRecordLinkDto {
         const sentLogs = logs
             .filter((log) => log.status === "sent")
@@ -994,7 +1028,7 @@ export class AdminServiceRecordService {
     }
 
     private mapToken(
-        token: ScheduleForOverview["serviceRecordTokens"][number],
+        token: OverviewLinkToken,
         lifeFacts: ServiceRecordTokenLifeFacts | null,
     ): AdminServiceRecordTokenDto {
         const state = this.getTokenState(token, lifeFacts);
@@ -1011,7 +1045,7 @@ export class AdminServiceRecordService {
     }
 
     private getTokenState(
-        token: ScheduleForOverview["serviceRecordTokens"][number],
+        token: OverviewLinkToken,
         lifeFacts: ServiceRecordTokenLifeFacts | null,
     ): AdminServiceRecordTokenState {
         if (token.revokedAt) return "revoked";

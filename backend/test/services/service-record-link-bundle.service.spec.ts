@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import {
-    isBundleAccessToken, isBundleLinkToken,
+    credentialHash, isBundleAccessToken, isBundleLinkToken,
 } from "application/policies/service-record-link-bundle.policy";
 import { ServiceRecordLinkBundleService } from "application/services/service-record-link-bundle.service";
 
@@ -42,5 +42,44 @@ describe("service-record link bundle input", () => {
         await expect(service.verifyPhoneAndMintAccess(link + "x", selection.expectedPhone))
             .resolves.toEqual({ ok: false, reason: "verification_failed" });
         expect(db.$transaction).not.toHaveBeenCalled();
+    });
+});
+
+it("keeps a verified bundle's lapsed open case accessible when its sibling completes", async () => {
+    const firstBaby = id("10");
+    const secondBaby = id("11");
+    const bundle = {
+        id: id("12"), branchId: selection.branchId, clientId: selection.clientId, scheduleId: selection.scheduleId,
+        employeeId: selection.employeeId, scheduleIncarnationId: selection.scheduleIncarnationId, linkToken: link,
+        active: true, revokedAt: null, lockedAt: null, failedAttempts: 0, verifiedAt: new Date(0),
+        accessTokenHash: credentialHash(session), expectedPhoneHash: credentialHash("01000001000"),
+    };
+    const expired = new Date(0);
+    const now = new Date("2026-12-20T00:00:00Z");
+    const firstCase = { status: "IN_PROGRESS", completedAt: null as Date | null, finalizedAt: null, babyId: firstBaby };
+    const secondCase = { ...firstCase, babyId: secondBaby };
+    const findMembers = jest.fn().mockResolvedValue([
+        { ...selection.members[0], babyId: firstBaby, expiresAt: expired, recordCase: firstCase },
+        { ...selection.members[1], babyId: secondBaby, expiresAt: expired, recordCase: secondCase },
+    ]);
+    const db = {
+        $transaction: async (run: (tx: unknown) => Promise<unknown>) => run(db),
+        employee_schedule: { findFirst: jest.fn().mockResolvedValue({
+            id: selection.scheduleId, terminatedAt: null, client: { endDate: now, serviceStatus: "in_progress" },
+        }) },
+        employee: { findFirst: jest.fn().mockResolvedValue({ name: "QA", phone: selection.expectedPhone }) },
+        service_record_link_bundle_member: { findMany: findMembers },
+        client_baby: { findMany: jest.fn().mockResolvedValue([{ id: firstBaby }, { id: secondBaby }]) },
+    };
+    const service = new ServiceRecordLinkBundleService(db as unknown as PrismaClient, jest.fn().mockResolvedValue(bundle));
+
+    expect(await service.resolveAccessContexts(session, link)).toHaveLength(2);
+    firstCase.completedAt = now;
+    const contexts = await service.resolveAccessContexts(session, link);
+    expect(contexts.map(({ serviceRecordCaseId }) => serviceRecordCaseId)).toEqual([selection.members[1]!.caseId]);
+    expect(findMembers.mock.lastCall?.[0].where).toMatchObject({
+        revokedAt: null,
+        assignment: { activeOwner: true, endedAt: null, teamSlot: { active: true } },
+        recordCase: { finalizedAt: null, baby: { active: true } },
     });
 });

@@ -1,5 +1,10 @@
+import { serviceRecordBundleTokenFromUrl } from "@babyjamjam/shared/message/service-record-links";
 import { Inject, Injectable, OnModuleInit } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import type { Prisma } from "@prisma/client";
+import { SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS } from "application/policies/service-record-link-bundle.policy";
+import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
+import { isServiceRecordTokenPastLife, serviceRecordTokenLifeFacts } from "application/policies/service-record-token-life.policy";
 import { isMissedDay, missedDaysBefore } from "application/policies/service-record-missed-day.policy";
 import { MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import {
@@ -24,6 +29,7 @@ import {
 import { isoDateInKorea } from "domain/utils/business-days";
 import { SystemTemplateService } from "./system-template.service";
 import { resolveServiceRecordCaseTarget } from "./service-record-case-target";
+import { ServiceRecordLinkBundleService } from "./service-record-link-bundle.service";
 import { serviceRecordGroupUrl } from "./service-record-link-group.service";
 import { recordLinkHash, recordLinkPhone } from "./service-record-link-group-source";
 import {
@@ -31,11 +37,6 @@ import {
     ServiceRecordReminderUnitReader,
     type ServiceRecordReminderUnit,
 } from "./service-record-reminder.service";
-import {
-    isServiceRecordTokenPastLife,
-    SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS,
-    serviceRecordTokenLifeFacts,
-} from "./service-record-token.service";
 import {
     SmsTriggerDeliverySkipError,
     type SmsTriggerPayloadEnricher,
@@ -97,6 +98,7 @@ export class ServiceRecordReminderDeliveryEnricher implements SmsTriggerPayloadE
         @Inject(MESSAGE_AUTOMATION_DATABASE) private readonly prisma: MessageAutomationDatabase,
         private readonly systemTemplates: SystemTemplateService,
         private readonly config: ConfigService,
+        private readonly bundles: ServiceRecordLinkBundleService,
     ) {}
 
     onModuleInit(): void {
@@ -108,7 +110,7 @@ export class ServiceRecordReminderDeliveryEnricher implements SmsTriggerPayloadE
         const now = new Date();
         const check = await this.recheck(job, now);
         await this.assertTemplateNotBlank(job);
-        const links = await this.findLinks(check.unit, now);
+        const links = await this.findLinks(this.prisma, check.unit, now);
         if (!links) skip(NO_LINK);
 
         const variables = job.payload.templateVariables;
@@ -135,12 +137,18 @@ export class ServiceRecordReminderDeliveryEnricher implements SmsTriggerPayloadE
      * The links the job already carries must be the links that are usable now: a link that was reset is a
      * different row, so the text that holds the old one must not go out.
      */
-    async validateStagedSnapshot(job: MessageTriggerJobEntity): Promise<void> {
-        const now = new Date();
-        const { unit } = await this.recheck(job, now);
-        const links = await this.findLinks(unit, now);
+    async validateStagedSnapshot(job: MessageTriggerJobEntity, transaction?: Prisma.TransactionClient): Promise<void> {
         const stored = this.storedLinks(job);
-        if (!links || !stored || !sameLinks(stored, links)) skip(NO_LINK);
+        if (!stored) skip(NO_LINK);
+        if (transaction && stored.members.some(({ url }) => serviceRecordBundleTokenFromUrl(url))) {
+            const { branchId, clientId, scheduleId, employeeId } = this.parse(job);
+            await lockServiceRecordWriteSet(transaction, { branchId, clientId, scheduleIds: [scheduleId], employeeIds: [employeeId] });
+        }
+        const now = new Date();
+        const db = transaction ?? this.prisma;
+        const { unit } = await this.recheck(job, now, db);
+        const links = await this.findLinks(db, unit, now);
+        if (!links || !sameLinks(stored, links)) skip(NO_LINK);
     }
 
     /** The links `enrich` wrote into the job: one url, or the labelled members; null when none can be read. */
@@ -158,27 +166,28 @@ export class ServiceRecordReminderDeliveryEnricher implements SmsTriggerPayloadE
             }
         }
         const url = variables["serviceRecordUrl"];
-        return typeof url === "string" && url !== "" ? { ranked: false, members: [{ activeRank: null, url }] } : null;
+        return typeof url === "string" && url !== "" && job.payload.buttonUrl === url
+            ? { ranked: false, members: [{ activeRank: null, url }] } : null;
     }
 
-    private async recheck(job: MessageTriggerJobEntity, now: Date): Promise<ReminderCheck> {
+    private async recheck(job: MessageTriggerJobEntity, now: Date, db: Prisma.TransactionClient = this.prisma): Promise<ReminderCheck> {
         const { kind, date, branchId, clientId, scheduleId, employeeId } = this.parse(job);
         const today = isoDateInKorea(now);
         // A reminder belongs to the morning it was made for; there are no late reminders.
         if (isoDateInKorea(job.scheduledFor) !== today) skip(NOT_TODAY);
 
-        const client = await this.prisma.client.findFirst({
+        const client = await db.client.findFirst({
             where: { id: clientId, branchId },
             select: { deletedAt: true, serviceStatus: true },
         });
         if (!client || client.deletedAt !== null || client.serviceStatus === "terminated") skip(CLIENT_UNAVAILABLE);
-        const schedule = await this.prisma.employee_schedule.findFirst({
+        const schedule = await db.employee_schedule.findFirst({
             where: { id: scheduleId, branchId, clientId },
             select: { replaced: true, terminatedAt: true },
         });
         if (!schedule || schedule.replaced || schedule.terminatedAt !== null) skip(ASSIGNMENT_CHANGED);
 
-        const read = await this.reader.read(branchId, now, { scheduleIds: [scheduleId] });
+        const read = await this.reader.read(branchId, now, { scheduleIds: [scheduleId], db });
         const unit = read.units.find((candidate) => candidate.scheduleId === scheduleId && candidate.client.id === clientId
             && candidate.employee.id === employeeId && candidate.recipientType === job.recipientType);
         if (!unit) skip(read.scheduleIdsWithOpenCases.has(scheduleId) ? ASSIGNMENT_CHANGED : RECORD_COMPLETE);
@@ -246,16 +255,22 @@ export class ServiceRecordReminderDeliveryEnricher implements SmsTriggerPayloadE
      * row counts when its value is a raw token (`efl_`), it is active, not revoked, not locked, has
      * attempts left, expects the caregiver's current phone and is not past its life.
      */
-    private async findLinks(unit: ServiceRecordReminderUnit, now: Date): Promise<ReminderLinkMember[] | null> {
+    private async findLinks(db: Prisma.TransactionClient, unit: ServiceRecordReminderUnit, now: Date): Promise<ReminderLinkMember[] | null> {
         const phone = recordLinkPhone(unit.employee.phone);
         if (!phone || unit.cases.length === 0) return null;
         const { branchId, scheduleId } = unit;
-        const rows = await this.prisma.service_record_token.findMany({
+        const caseIds = unit.cases.map(({ caseId }) => caseId);
+        const bundle = await this.bundles.findReminderLink(db, {
+            branchId, scheduleId, clientId: unit.client.id, employeeId: unit.employee.id,
+        }, phone, caseIds, now);
+        if (bundle) return [{ activeRank: null, url: serviceRecordGroupUrl(this.config, bundle) }];
+
+        const rows = await db.service_record_token.findMany({
             where: {
                 branchId, scheduleId, employeeId: unit.employee.id,
                 active: true, revokedAt: null, lockedAt: null,
                 linkTokenHash: { startsWith: RAW_LINK_PREFIX },
-                OR: [{ serviceRecordCaseId: { in: unit.cases.map(({ caseId }) => caseId) } }, { serviceRecordCaseId: null }],
+                OR: [{ serviceRecordCaseId: { in: caseIds } }, { serviceRecordCaseId: null }],
             },
             orderBy: [{ createdAt: "desc" }],
             select: { serviceRecordCaseId: true, linkTokenHash: true, expectedPhoneHash: true, failedAttempts: true, expiresAt: true },
@@ -265,7 +280,7 @@ export class ServiceRecordReminderDeliveryEnricher implements SmsTriggerPayloadE
             && row.failedAttempts < SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS);
         // An older single-baby link has no case id: it belongs to the client's single case.
         const singleCaseId = usable.some((row) => row.serviceRecordCaseId === null)
-            ? await this.singleCaseId(unit)
+            ? await this.singleCaseId(db, unit)
             : null;
 
         const members: ReminderLinkMember[] = [];
@@ -286,8 +301,8 @@ export class ServiceRecordReminderDeliveryEnricher implements SmsTriggerPayloadE
         return members.sort((left: ReminderLinkMember, right: ReminderLinkMember) => (left.activeRank ?? 0) - (right.activeRank ?? 0));
     }
 
-    private async singleCaseId(unit: ServiceRecordReminderUnit): Promise<string | null> {
-        const target = await resolveServiceRecordCaseTarget(this.prisma, { branchId: unit.branchId, clientId: unit.client.id });
+    private async singleCaseId(db: Prisma.TransactionClient, unit: ServiceRecordReminderUnit): Promise<string | null> {
+        const target = await resolveServiceRecordCaseTarget(db, { branchId: unit.branchId, clientId: unit.client.id });
         return target.kind === "resolved" ? target.caseId : null;
     }
 }

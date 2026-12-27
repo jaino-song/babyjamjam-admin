@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { isServiceRecordTokenPastLife, serviceRecordTokenLifeFacts } from "./service-record-token-life.policy";
 import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "../../vendor/shared-agent/message/service-record-links";
 
 export const BUNDLE_ACCESS_TOKEN_PREFIX = "efa_bundle__";
@@ -80,13 +81,32 @@ export async function setRecordBundleMemberExpiry(
     await lockRecordBundleCredentials(tx, ids);
 
     const now = new Date();
-    const clearExhaustedSessions = () => tx.service_record_link_bundle.updateMany({
-        where: {
-            branchId: where.branchId, id: { in: ids }, accessTokenHash: { not: null },
-            members: { none: { revokedAt: null, expiresAt: { gt: now } } },
-        },
-        data: { accessTokenHash: null, verifiedAt: null },
-    });
+    const clearExhaustedSessions = async () => {
+        const members = await tx.service_record_link_bundle_member.findMany({
+            where: {
+                branchId: where.branchId, bundleId: { in: ids }, revokedAt: null,
+                bundle: { active: true, revokedAt: null, accessTokenHash: { not: null } },
+                recordCase: { finalizedAt: null, baby: { active: true } },
+                assignment: { activeOwner: true, endedAt: null, teamSlot: { active: true } },
+            },
+            select: {
+                bundleId: true, expiresAt: true,
+                recordCase: { select: {
+                    status: true, completedAt: true, finalizedAt: true, babyId: true,
+                    client: { select: { endDate: true, serviceStatus: true } },
+                } },
+            },
+        });
+        const live = new Set(members.filter(({ recordCase, ...member }) => !isServiceRecordTokenPastLife(
+            member, serviceRecordTokenLifeFacts({ ...recordCase, baby: { active: true } }, recordCase.client), now.getTime(),
+        )).map(({ bundleId }) => bundleId));
+        const exhausted = ids.filter(id => !live.has(id));
+        if (!exhausted.length) return;
+        await tx.service_record_link_bundle.updateMany({
+            where: { branchId: where.branchId, id: { in: exhausted }, accessTokenHash: { not: null } },
+            data: { accessTokenHash: null, verifiedAt: null },
+        });
+    };
     // An extension can make an expired link usable again. Require a fresh
     // phone check if its last usable member had already expired.
     await clearExhaustedSessions();

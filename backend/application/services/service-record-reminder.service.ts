@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
+import type { Prisma } from "@prisma/client";
 import { isMissedDay, missedDaysBefore, type MissedDayInput } from "application/policies/service-record-missed-day.policy";
 import { MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import {
@@ -105,9 +106,9 @@ export class ServiceRecordReminderUnitReader {
     async read(
         branchId: string,
         now: Date,
-        options: { scheduleIds?: readonly number[] } = {},
+        options: { scheduleIds?: readonly number[]; db?: Prisma.TransactionClient } = {},
     ): Promise<ServiceRecordReminderUnitRead> {
-        const db = this.prisma;
+        const db = options.db ?? this.prisma;
         const scheduleFilter = options.scheduleIds ? { in: [...options.scheduleIds] } : { not: null };
         const assignments = await db.service_record_assignment.findMany({
             where: {

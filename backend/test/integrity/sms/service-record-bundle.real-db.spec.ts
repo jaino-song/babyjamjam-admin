@@ -105,7 +105,7 @@ describeReal("service-record bundle SMS compatibility over PostgreSQL", () => {
         const jobs = () => db.message_trigger_job.findMany({ where: { ...scope, ruleId: SERVICE_RECORD_LINK_RULE_ID },
             include: { recordMembers: true }, orderBy: { createdAt: "asc" } });
         const dispatch = (id: string) => triggers.dispatchPendingJobNow(id, { expectedBranchId: branchId });
-        return { branchId, scheduleId: schedule.id, primary, secondary, cases, assign, jobs, dispatch };
+        return { branchId, clientId: client.id, scheduleId: schedule.id, primary, secondary, cases, assign, jobs, dispatch };
     }
 
     async function prepare(f: Awaited<ReturnType<typeof fixture>>, caseIds = f.cases.map(item => item.id)) {
@@ -171,6 +171,32 @@ describeReal("service-record bundle SMS compatibility over PostgreSQL", () => {
         } as unknown as Prisma.InputJsonValue } });
         expect(await f.dispatch(job.jobId)).toMatchObject({ status: "canceled", cancelReason: RECORD_LINK_GROUP_CHANGED });
         expect(carrier.sendCalls).toHaveLength(0);
+    });
+
+    it("dispatches a bundle with lapsed open members and expires each member when its own case completes", async () => {
+        const f = await fixture([0, 0]);
+        const { branchId, clientId } = f;
+        const [first, second] = f.cases;
+        await db.client.update({
+            where: { branchId, id: clientId },
+            data: { endDate: new Date(Math.max(first!.endDate!.getTime(), Date.UTC(2026, 11, 1))) },
+        });
+        await linkService.scheduleForServiceStart(f.scheduleId);
+        const { input, preview, token } = await prepare(f);
+        const job = await groups.send(f.branchId, f.scheduleId, input, actorId);
+        await db.service_record_link_bundle_member.updateMany({
+            where: { branchId, bundleId: preview.bundleId }, data: { expiresAt: new Date(0) },
+        });
+
+        expect(await f.dispatch(job.jobId)).toMatchObject({ status: "sent" });
+        expect(links(carrier.sendCalls[0]!.message)).toEqual([preview.serviceRecordUrl]);
+        const access = await session(token, f.primary.phone);
+        expect((await tokens.resolveAccessContexts(access, token)).map(({ serviceRecordCaseId }) => serviceRecordCaseId))
+            .toEqual([first!.id, second!.id]);
+
+        await db.service_record_case.update({ where: { branchId, id: first!.id }, data: { completedAt: new Date() } });
+        await expect(tokens.resolveAccess(access, token, first!.id)).resolves.toBeNull();
+        await expect(tokens.resolveAccess(access, token, second!.id)).resolves.toMatchObject({ serviceRecordCaseId: second!.id });
     });
 
     it("holds an uncertain result and keeps request replays bound to the exact prepared bundle", async () => {

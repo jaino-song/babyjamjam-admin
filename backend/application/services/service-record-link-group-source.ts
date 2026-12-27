@@ -22,7 +22,7 @@ import { resolveClientServiceState } from "domain/value-objects/service-status.v
 import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 
 import { hasSettledRecordLinkCarrierOutcome, readLegacyLinkOccurrence } from "./service-record-legacy-link-occurrence";
-import { isServiceRecordTokenPastLife, serviceRecordTokenLifeFacts } from "./service-record-token.service";
+import { isServiceRecordTokenPastLife, serviceRecordTokenLifeFacts } from "application/policies/service-record-token-life.policy";
 
 export { RECORD_LINK_GROUP_LOG_MARKER } from "./service-record-legacy-link-occurrence";
 export const RECORD_LINK_GROUP_CHANGED = "제공기록지 링크의 담당자 또는 발송 대상이 변경되었습니다";
@@ -107,7 +107,7 @@ export async function readRecordLinkGroupSource(
     });
     const cases = await tx.service_record_case.findMany({
         where: { ...scope, babyId: { in: babies.map(({ id }) => id) }, finalizedAt: null },
-        select: { id: true, babyId: true, endDate: true },
+        select: { id: true, babyId: true, endDate: true, status: true, completedAt: true, finalizedAt: true },
     });
     const assignments = await tx.service_record_baby_assignment.findMany({
         where: {
@@ -127,7 +127,10 @@ export async function readRecordLinkGroupSource(
         }] : [];
     });
     const completion = await loadClientRecordCompletion(tx, branchId, [scope.clientId]);
-    return { schedule, scope, householdBabyCount: babies.length, members, recordCompletion: completion.get(scope.clientId) ?? "none" };
+    const caseLifeFacts = new Map(cases.map(record => [
+        record.id, serviceRecordTokenLifeFacts({ ...record, baby: { active: true } }, schedule.client),
+    ]));
+    return { schedule, scope, caseLifeFacts, householdBabyCount: babies.length, members, recordCompletion: completion.get(scope.clientId) ?? "none" };
 }
 
 export type RecordLinkGroupSource = NonNullable<Awaited<ReturnType<typeof readRecordLinkGroupSource>>>;
@@ -345,7 +348,7 @@ export async function resolveRecordLinkGroup(tx: Prisma.TransactionClient, job: 
         if (!bundle || !isBundleLinkToken(bundle.linkToken) || isPhoneChallengeLocked(bundle)
             || bundle.members.length !== access.length || !access.every(member => bundle.members.some(item =>
                 item.caseId === member.caseId && item.babyId === member.babyId && item.assignmentVersion === member.assignmentVersion
-                && !item.revokedAt && item.expiresAt > now))) return null;
+                && !item.revokedAt && !isServiceRecordTokenPastLife(item, source.caseLifeFacts.get(member.caseId), now.getTime())))) return null;
         const [lockedBundleMember, lockedIndividual] = await Promise.all([
             tx.service_record_link_bundle_member.findFirst({
                 where: {
