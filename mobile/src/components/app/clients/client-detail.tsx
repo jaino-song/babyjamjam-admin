@@ -2,6 +2,7 @@
 
 import {
   resetServiceRecordHousehold,
+  serviceRecordHouseholdResetLinks,
   serviceRecordHouseholdResetPlan,
   serviceRecordResetResultBabyLabel,
   serviceRecordResetTarget,
@@ -9,7 +10,7 @@ import {
   type ServiceRecordHouseholdResetResult,
 } from "@babyjamjam/shared/utils";
 
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { CalendarCheck, CircleAlert, FileCheck2, MessageCircle, MoreVertical, RotateCcw, Send, SquarePen, Trash2, TriangleAlert, User } from "lucide-react";
 import { isAxiosError } from "axios";
@@ -17,6 +18,9 @@ import { isAxiosError } from "axios";
 import { Client } from "@/lib/client/types";
 import { getMobileClientBadges } from "@/lib/client/badges";
 import { getClientDocumentStatusMeta } from "@babyjamjam/shared/constants/client-document-status";
+import { serviceRecordBabyLabel, serviceRecordCaseLabel } from "@babyjamjam/shared/constants/service-record-display";
+import { serviceRecordBundleTokenFromUrl } from "@babyjamjam/shared/message/service-record-links";
+import type { ResetServiceRecordLinkResponse, ServiceRecordOverview } from "@babyjamjam/shared/types/service-record";
 import { sessionCutOriginal } from "@babyjamjam/shared/client/session-cut-display";
 import {
   CONTRACT_DOC_DISPLAY_STATUS_LABELS,
@@ -677,6 +681,37 @@ function formatNotificationTime(log: ClientNotificationLogRecord): string {
   return formatMessageDateTimeCompact(getMessageHistoryTimestamp(log));
 }
 
+function householdResetScope(overview: ServiceRecordOverview) {
+  const plan = serviceRecordHouseholdResetPlan(overview);
+  const activeCases = (overview.cases ?? []).filter(({ retired }) => !retired);
+  const cases = new Map(activeCases.map((record) => [record.caseId, record]));
+  const caseIds = new Set(plan.requests.flatMap(({ request }) => "members" in request ? request.members.map(({ caseId }) => caseId) : []));
+  const members = activeCases.filter(({ caseId }) => caseIds.has(caseId));
+  if (cases.size !== activeCases.length || members.some(({ babyId, rank }) => !babyId || rank === null)) return;
+  members.sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
+  const labels = members.map((record) => serviceRecordBabyLabel(record) ?? serviceRecordCaseLabel(record));
+  const scope = JSON.stringify([
+    plan.requests.map(({ scheduleId, request }) => JSON.stringify("members" in request
+      ? [scheduleId, request.employeeId, request.members.map(({ caseId, assignmentVersion }) => `${caseId}:${assignmentVersion}`).sort()]
+      : [scheduleId])).sort(),
+    members.map(({ caseId, babyId, rank }) => [caseId, babyId, rank]),
+    labels,
+  ]);
+  return { plan, scope, labels, cases };
+}
+
+function caseResetScope(overview: ServiceRecordOverview, selection: ServiceRecordLinkResetSelection) {
+  const record = overview.cases?.find(({ caseId }) => caseId === selection.caseId);
+  const target = serviceRecordResetTarget(overview, selection.caseId);
+  if (!record?.babyId || !target || !("members" in target.request) || target.scheduleId !== selection.scheduleId
+    || target.request.employeeId !== selection.employeeId || target.request.members[0]?.assignmentVersion !== selection.assignmentVersion) return;
+  return { target, record, scope: JSON.stringify([target, record.babyId, record.rank, record.babyCount, record.babyName]) };
+}
+
+function isIndividualResetUrl(url: unknown): url is string {
+  return typeof url === "string" && /^https?:\/\/[^\s]+$/i.test(url) && !serviceRecordBundleTokenFromUrl(url);
+}
+
 export function ClientDetailContent({
   "data-component": dataComponent,
   client,
@@ -834,7 +869,19 @@ export function ClientDetailContent({
     setSelectedEntry(null);
   };
   const resetInFlight = useRef(false);
-  const [resetLinkTarget, setResetLinkTarget] = useState<{ clientId: number; selection?: ServiceRecordLinkResetSelection } | null>(null);
+  const latestResetClient = useRef<number | null>(null);
+  useEffect(() => {
+    latestResetClient.current = canManageBranchFeatures ? client.id : null;
+    return () => { latestResetClient.current = null; };
+  }, [client.id, canManageBranchFeatures]);
+  const [resetLinkTarget, setResetLinkTarget] = useState<{
+    clientId: number;
+    selection?: ServiceRecordLinkResetSelection;
+    scope: string;
+    labels?: string[];
+    babyLabel?: string | null;
+    attempts: Map<string, { key?: string; response?: ResetServiceRecordLinkResponse }>;
+  } | null>(null);
   const [recordScheduleSheetOpen, setRecordScheduleSheetOpen] = useState(false);
   const locale = useLocale();
   const [resetLinkResult, setResetLinkResult] = useState<{
@@ -844,7 +891,7 @@ export function ClientDetailContent({
     household?: ServiceRecordHouseholdResetResult;
   } | null>(null);
   const resetResult = resetLinkResult?.clientId === client.id ? resetLinkResult : null;
-  const resetBabyLabel = resetLinkTarget?.clientId === client.id ? resetLinkTarget.selection?.babyLabel : null;
+  const resetBabyLabel = resetLinkTarget?.clientId === client.id ? resetLinkTarget.babyLabel : null;
   const resetLinkQuestion = resetBabyLabel
     ? `${resetBabyLabel} 제공기록지 링크를 재설정하시겠습니까?`
     : "제공기록지 링크를 재설정하시겠습니까?";
@@ -854,21 +901,68 @@ export function ClientDetailContent({
   const confirmBookingInFlightRef = useRef(false);
   const [confirmBookingOpen, setConfirmBookingOpen] = useState(false);
 
+  const showResetScopeChanged = () => {
+    toast({ description: "현재 배정된 제공기록지를 선택해 주세요", variant: "destructive" });
+  };
+  const showResetFailure = () => {
+    toast({ description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요", variant: "destructive" });
+  };
+  const openResetServiceRecordLink = async (selection?: ServiceRecordLinkResetSelection) => {
+    if (!canManageBranchFeatures || resetInFlight.current) return;
+    resetInFlight.current = true;
+    setIsResettingLink(true);
+    setResetLinkResult(null);
+    try {
+      const overview = await fetchClientServiceRecords(client.id, selection?.caseId);
+      if (latestResetClient.current !== client.id) return;
+      const household = selection ? undefined : householdResetScope(overview);
+      const selected = selection ? caseResetScope(overview, selection) : undefined;
+      const scope = selected?.scope ?? (household?.plan.requests.length ? household.scope : undefined);
+      if (!scope) return showResetScopeChanged();
+      setResetLinkTarget({ clientId: client.id, selection, scope, labels: household?.labels,
+        babyLabel: selected ? serviceRecordBabyLabel(selected.record) : null, attempts: new Map() });
+    } catch {
+      showResetFailure();
+    } finally {
+      resetInFlight.current = false;
+      setIsResettingLink(false);
+    }
+  };
+
   const handleResetServiceRecordLink = async () => {
-    if (!resetLinkTarget || resetLinkTarget.clientId !== client.id || resetInFlight.current) return;
+    if (!canManageBranchFeatures || !resetLinkTarget || resetLinkTarget.clientId !== client.id || resetInFlight.current) return;
     resetInFlight.current = true;
     setIsResettingLink(true);
     try {
-      const { selection } = resetLinkTarget;
+      const { selection, scope, attempts } = resetLinkTarget;
       const overview = await fetchClientServiceRecords(client.id, selection?.caseId);
+      if (latestResetClient.current !== client.id) return;
       if (!selection) {
-        const plan = serviceRecordHouseholdResetPlan(overview);
-        if (!plan.requests.length) {
-          toast({ description: "현재 배정된 제공기록지를 선택해 주세요", variant: "destructive" });
-          return;
+        const household = householdResetScope(overview);
+        if (!household || household.scope !== scope) {
+          setResetLinkTarget(null);
+          return showResetScopeChanged();
         }
 
-        const result = await resetServiceRecordHousehold(plan, resetServiceRecordLink).finally(() => {
+        const result = await resetServiceRecordHousehold(household.plan, async (scheduleId, request) => {
+          const group = "members" in request ? request : undefined;
+          const attemptId = `${scheduleId}:${group?.employeeId ?? "legacy"}`;
+          const attempt = attempts.get(attemptId) ?? {
+            key: group && group.members.length > 1 ? crypto.randomUUID() : undefined,
+          };
+          if (attempt.response) return attempt.response;
+          attempts.set(attemptId, attempt);
+          const response = attempt.key
+            ? await resetServiceRecordLink(scheduleId, request, attempt.key)
+            : await resetServiceRecordLink(scheduleId, request);
+          const entry = household.plan.requests.find((entry) => entry.request === request);
+          const links = serviceRecordHouseholdResetLinks(response, request, entry?.ranksByCaseId, entry?.labelsByCaseId);
+          if (!links || (response.kind === "group" && response.version === 2
+            ? response.members.some(({ caseId, babyId }) => household.cases.get(caseId)?.babyId !== babyId)
+            : links.some(({ url }) => !isIndividualResetUrl(url)))) throw new Error("Unexpected service record reset target");
+          attempt.response = response;
+          return response;
+        }).finally(() => {
           void queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(client.id) });
         });
         setResetLinkTarget(null);
@@ -876,26 +970,21 @@ export function ClientDetailContent({
         return;
       }
 
-      const target = serviceRecordResetTarget(overview, selection.caseId);
-      if (!target || !("members" in target.request)
-        || selection.scheduleId !== target.scheduleId || selection.employeeId !== target.request.employeeId) {
-        toast({ description: "현재 배정된 제공기록지를 선택해 주세요", variant: "destructive" });
-        return;
+      const selected = caseResetScope(overview, selection);
+      if (!selected || selected.scope !== scope) {
+        setResetLinkTarget(null);
+        return showResetScopeChanged();
       }
-
+      const { target, record } = selected;
       const reset = await resetServiceRecordLink(target.scheduleId, target.request);
       const url = serviceRecordResetUrl(reset, target.request);
-      if (!url) throw new Error("Unexpected service record reset target");
+      if (!isIndividualResetUrl(url)) throw new Error("Unexpected service record reset target");
       setResetLinkTarget(null);
-      const selectedCase = overview.cases?.find(({ caseId }) => caseId === selection.caseId);
-      setResetLinkResult({ clientId: client.id, url, babyLabel: serviceRecordResetResultBabyLabel(reset, selectedCase) });
+      setResetLinkResult({ clientId: client.id, url, babyLabel: serviceRecordResetResultBabyLabel(reset, record) });
       if (selection.refresh) selection.refresh();
       else void serviceRecordsQuery.refetch();
     } catch {
-      toast({
-        description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요",
-        variant: "destructive",
-      });
+      showResetFailure();
     } finally {
       setIsResettingLink(false);
       resetInFlight.current = false;
@@ -1270,7 +1359,8 @@ export function ClientDetailContent({
               ) : null}
               {canManageBranchFeatures ? (
                 <DropdownMenuItem
-                  onClick={() => setResetLinkTarget({ clientId: client.id })}
+                  onClick={() => void openResetServiceRecordLink()}
+                  disabled={isResettingLink}
                   className="min-h-[44px] gap-2 rounded-md px-3 py-2 text-[0.82rem] leading-none"
                   data-component={`${dataComponent}_header_menu_reset-service-record-link`}
                 >
@@ -1361,7 +1451,9 @@ export function ClientDetailContent({
         title={resetLinkQuestion}
         description={resetLinkTarget?.selection
           ? `기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. ${resetLinkQuestion}`
-          : "아기마다 재설정할 수 있는 제공기록지 링크를 모두 재설정해요. 메시지는 발송되지 않아요."}
+          : resetLinkTarget?.labels?.length
+            ? `${resetLinkTarget.labels.join(", ")} 제공기록지 링크를 재설정해요. 메시지는 발송되지 않아요.`
+            : "아기마다 재설정할 수 있는 제공기록지 링크를 모두 재설정해요. 메시지는 발송되지 않아요."}
         isDescriptionVisuallyHidden={false}
         approvalLabel="링크 재설정"
         pendingLabel="재설정 중"
@@ -1712,7 +1804,7 @@ export function ClientDetailContent({
           isRefreshing={serviceRecordsQuery.isFetching && !serviceRecordsQuery.isLoading}
           onRefresh={() => void serviceRecordsQuery.refetch()}
           onResetServiceRecordLink={canManageBranchFeatures
-            ? (selection) => setResetLinkTarget({ clientId: client.id, selection })
+            ? (selection) => void openResetServiceRecordLink(selection)
             : undefined}
           onPeriodFitted={async () => {
             try {

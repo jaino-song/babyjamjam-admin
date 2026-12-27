@@ -720,28 +720,21 @@ export class AdminServiceRecordEditService {
         caseId?: string,
     ): Promise<AdminServiceRecordEditStateDto> {
         const loaded = await this.loadSource(branchId, { clientId, caseId, writable: true });
+        this.assertExpectedDraftSourceVersion(dto, loaded);
         const validatedChanges = this.validateChanges(dto.changes, loaded.source);
-        if (this.changesCarryServiceDate(validatedChanges)) {
-            const existing = await this.repository.findActiveDraft(branchId, loaded.source.caseId);
-            // createOrResumeDraft ignores input.changes on ACTIVE rows. Resume that
-            // row without normalizing dates which will never be applied.
-            if (existing) return this.state(existing, loaded);
-        }
-        const changes = await this.normalizeStartChanges(branchId, loaded.source, validatedChanges);
-        const input: CreateServiceRecordEditDraftInput = {
-            branchId,
-            serviceRecordCaseId: loaded.source.caseId,
-            actorUserId,
-            sourceCaseVersion: loaded.source.caseVersion,
-            sourceFingerprint: loaded.fingerprint,
-            sourceSnapshot: jsonValue({ ...loaded.source, caseVersion: loaded.source.caseVersion }),
-            ...(changes ? { changes } : {}),
-        };
+        const input = this.draftStartInput(branchId, actorUserId, dto, loaded);
         let draft: ServiceRecordEditDraft;
         try {
-            draft = await this.repository.createOrResumeDraft(input);
+            // An existing draft ignores incoming dates. Resume it under the
+            // same version check as creation before normalizing unused dates.
+            if (this.changesCarryServiceDate(validatedChanges)) {
+                const existing = await this.repository.findActiveDraftForStart(input);
+                if (existing) return this.state(existing, loaded);
+            }
+            const changes = await this.normalizeStartChanges(branchId, loaded.source, validatedChanges);
+            draft = await this.repository.createOrResumeDraft({ ...input, ...(changes ? { changes } : {}) });
         } catch (error) {
-            this.throwRepositoryNotFound(error);
+            this.throwDraftStartError(error);
         }
         return this.state(draft, loaded);
     }
@@ -760,26 +753,49 @@ export class AdminServiceRecordEditService {
         caseId?: string,
     ): Promise<AdminServiceRecordEditStateDto> {
         const loaded = await this.loadSource(branchId, { clientId, caseId, writable: true });
+        this.assertExpectedDraftSourceVersion(dto, loaded);
         const changes = await this.normalizeStartChanges(
             branchId, loaded.source, this.validateChanges(dto.changes, loaded.source),
         );
-        const input: CreateServiceRecordEditDraftInput = {
+        const input = this.draftStartInput(branchId, actorUserId, dto, loaded);
+        let draft: ServiceRecordEditDraft | null;
+        try {
+            draft = await this.repository.createDraftIfNoneActive({ ...input, ...(changes ? { changes } : {}) });
+        } catch (error) {
+            this.throwDraftStartError(error);
+        }
+        if (!draft) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        return this.state(draft, loaded);
+    }
+
+    private draftStartInput(
+        branchId: string,
+        actorUserId: string,
+        dto: CreateServiceRecordEditDraftDto,
+        loaded: LoadedSource,
+    ): CreateServiceRecordEditDraftInput {
+        return {
             branchId,
             serviceRecordCaseId: loaded.source.caseId,
             actorUserId,
             sourceCaseVersion: loaded.source.caseVersion,
+            expectedSourceCaseVersion: dto.expectedSourceCaseVersion,
             sourceFingerprint: loaded.fingerprint,
-            sourceSnapshot: jsonValue({ ...loaded.source, caseVersion: loaded.source.caseVersion }),
-            ...(changes ? { changes } : {}),
+            sourceSnapshot: jsonValue(loaded.source),
         };
-        let draft: ServiceRecordEditDraft | null;
-        try {
-            draft = await this.repository.createDraftIfNoneActive(input);
-        } catch (error) {
-            this.throwRepositoryNotFound(error);
+    }
+
+    private assertExpectedDraftSourceVersion(dto: CreateServiceRecordEditDraftDto, loaded: LoadedSource): void {
+        if (dto.expectedSourceCaseVersion !== undefined && dto.expectedSourceCaseVersion !== loaded.source.caseVersion) {
+            throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
         }
-        if (!draft) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
-        return this.state(draft, loaded);
+    }
+
+    private throwDraftStartError(error: unknown): never {
+        if (error instanceof ServiceRecordEditConflictError) {
+            throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+        }
+        this.throwRepositoryNotFound(error);
     }
 
     async getDraft(branchId: string, clientId: number, caseId?: string): Promise<AdminServiceRecordEditStateDto> {

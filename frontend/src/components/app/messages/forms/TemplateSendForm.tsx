@@ -1063,6 +1063,7 @@ export function TemplateSendForm({
         ? await beginServiceRecordSendAttempt(serviceRecordSendAttempt, preparation.scheduleId, preparation)(
           (requestId) => serviceRecordsApi.sendLink(preparation.scheduleId, {
             requestId,
+            ...(preparation.version === 2 && { version: 2 }),
             employeeId: preparation.employeeId,
             recipientPhone: preparation.recipientPhone,
             members: preparation.members.map(({ caseId, assignmentVersion, preparedLinkToken }) => ({

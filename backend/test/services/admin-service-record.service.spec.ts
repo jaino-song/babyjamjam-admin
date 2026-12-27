@@ -1,5 +1,6 @@
 import { ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { AdminServiceRecordService } from "application/services/admin-service-record.service";
+import { recordLinkHash } from "application/services/service-record-link-group-source";
 import { serviceRecordSignatureFingerprint } from "application/utils/service-record-signature-fingerprint";
 import { MESSAGE_AUTOMATION_PARENT_DISABLED_REASON } from "application/services/message-automation-activation.service";
 import { MessageTriggerService } from "application/services/message-trigger.service";
@@ -13,6 +14,7 @@ import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
 import type { IServiceRecordEditRepository } from "domain/repositories/service-record-edit.repository.interface";
 import { KOREAN_HOLIDAY_CALENDAR, createKrBusinessDayCalendar } from "domain/utils/business-days";
 import { PrismaService } from "infrastructure/database/prisma.service";
+import { AdminServiceRecordMissingSessionRepository } from "infrastructure/database/repositories/admin-service-record-missing-session.repository";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 
 describe("AdminServiceRecordService", () => {
@@ -422,6 +424,37 @@ describe("AdminServiceRecordService", () => {
             await expect(tokenOf({})).resolves.toMatchObject({ state: "active", validUntilRecordComplete: true });
         });
 
+        it("shows a lapsed bundle member's lifetime only for the current assignment version", async () => {
+            const prisma = createPrisma();
+            const schedule = createSchedule(1, "2026-12-01");
+            const baby = { id: "baby-1", active: true };
+            const employee = { ...schedule.primaryEmployee, branchId, deletedAt: null };
+            const owner = { babyId: baby.id, scheduleId: schedule.id, version: 1, endedAt: null, employee, teamSlot: { active: true } };
+            const bundleMember = { assignmentVersion: 1, expiresAt: tokenRow.expiresAt };
+            prisma.client.findFirst.mockResolvedValue({ id: 100, fetalConfirmation: "CONFIRMED", serviceStatus: "in_progress" });
+            prisma.client_baby.findMany.mockResolvedValue([baby, { id: "baby-2", active: true }]);
+            prisma.service_record_case.findFirst.mockResolvedValue({ ...caseOpen, id: caseId, babyId: baby.id });
+            prisma.service_record_baby_assignment.findMany.mockResolvedValue([owner]);
+            prisma.employee_schedule.findFirst.mockResolvedValue({ id: schedule.id, primaryEmployee: employee });
+            prisma.employee_schedule.findMany.mockResolvedValue([{
+                ...schedule,
+                incarnationId: "current-schedule",
+                client: { ...schedule.client, endDate: caseOpen.endDate, serviceStatus: "in_progress" },
+                recordLinkBundles: [{
+                    ...tokenRow, scheduleIncarnationId: "current-schedule", employeeId: employee.id,
+                    expectedPhoneHash: recordLinkHash(employee.phone.replace(/\D/g, "")), members: [bundleMember],
+                }],
+            }]);
+            const service = new AdminServiceRecordService(
+                prisma as never, createLinkService() as never, createTriggerService() as never, createHolidayCalendarStub(),
+            );
+            const overview = () => service.getClientOverview(branchId, 100, caseId);
+            expect((await overview()).assignments[0]?.link.token).toMatchObject({ state: "active", validUntilRecordComplete: true });
+
+            owner.version++;
+            expect((await overview()).assignments[0]?.link.token).toBeNull();
+        });
+
         it("reports an older link with no case id of a single-case client the same way", async () => {
             await expect(tokenOf({ token: { serviceRecordCaseId: null } }))
                 .resolves.toMatchObject({ state: "active", validUntilRecordComplete: true });
@@ -608,15 +641,18 @@ describe("AdminServiceRecordService", () => {
                 loadSource: jest.fn().mockResolvedValue(null),
                 listRevisionsForChanges: jest.fn().mockResolvedValue(revisions),
             };
+            const readAuditEvents = jest.fn().mockResolvedValue([]);
             const service = new AdminServiceRecordService(
                 prisma as never, createLinkService() as never, createTriggerService() as never,
                 createHolidayCalendarStub(), undefined, withRepository ? repository as never : undefined,
+                undefined, undefined, undefined, undefined, undefined,
+                { readAuditEvents } as unknown as AdminServiceRecordMissingSessionRepository,
             );
-            prisma.service_record_case.findFirst.mockResolvedValue(persistedCase);
+            prisma.service_record_case.findFirst.mockResolvedValue({ ...persistedCase, version: 5 });
             if (!withProjection) jest.spyOn(
                 service as unknown as { loadScheduleProjection: () => Promise<unknown> }, "loadScheduleProjection",
             ).mockResolvedValueOnce(undefined);
-            return { service, repository, prisma };
+            return { service, repository, prisma, readAuditEvents };
         }
 
         function revisionFixture(): Revision[] {
@@ -679,6 +715,69 @@ describe("AdminServiceRecordService", () => {
             expect(repository.listRevisionsForChanges).toHaveBeenCalledWith(branchId, 100, caseId);
         });
 
+        it("keeps the edit badge on its original date when a missing-session insertion commits during the editor read", async () => {
+            const serviceDate = "2026-12-16";
+            const confirmedAt = "2026-12-23T01:00:00.000Z";
+            const session = { sessionIndex: 7, serviceDate };
+            const { service, repository, prisma, readAuditEvents } = createEditor([{
+                id: "revision-1", revisionNumber: 1, confirmedAt: new Date(confirmedAt), formVersionAtConfirm: 1,
+                beforeSnapshot: { sessions: [session] },
+                payload: { sessions: [{ ...session, notes: "admin correction" }] },
+                plannedSessions: [],
+            }]);
+            const day = (sessionIndex: number, date: string, locked = true) => ({
+                caseSessionIndex: sessionIndex, sessionIndex, serviceDate: new Date(date), locked,
+            });
+            let record = {
+                ...persistedCase, version: 5, days: [day(7, serviceDate), day(8, "2026-12-17")],
+            };
+            prisma.service_record_case.findFirst.mockImplementation(async () => record);
+            const insertion = {
+                id: "insert-1", createdAt: new Date("2026-12-24T01:00:00.000Z"), actorUserId: null,
+                beforePayload: { revisionNumber: 1 },
+                afterPayload: {
+                    serviceDate: "2026-12-15", sessionIndex: 7,
+                    moves: [{ serviceDate, from: 7, to: 8 }, { serviceDate: "2026-12-17", from: 8, to: 9 }],
+                },
+            };
+            readAuditEvents.mockResolvedValue([insertion]).mockImplementationOnce(async () => {
+                record = {
+                    ...record, version: 6, days: [day(7, "2026-12-15", false), day(8, serviceDate), day(9, "2026-12-17")],
+                };
+                return [insertion];
+            });
+
+            const editor = await service.getClientEditor(branchId, 100, caseId);
+            expect(editor.adminEditConfirmedAtBySession).toEqual([{ sessionIndex: 8, confirmedAt }]);
+            expect(editor.record?.sessions.find(({ sessionIndex }) => sessionIndex === 8))
+                .toMatchObject({ serviceDate: new Date(serviceDate), locked: true });
+            expect(editor.record?.sessions[0]).toMatchObject({
+                sessionIndex: 7, serviceDate: new Date("2026-12-15"), locked: false,
+            });
+            await expect(service.getClientEditor(branchId, 100, caseId)).resolves.toEqual(editor);
+            expect(repository.listRevisionsForChanges.mock.calls).toEqual(Array(3).fill([branchId, 100, caseId]));
+            expect(readAuditEvents.mock.calls).toEqual(Array(3).fill([branchId, caseId]));
+            expect(prisma.service_record_case.findFirst).toHaveBeenLastCalledWith({
+                where: { id: caseId, branchId, clientId: 100, client: { branchId, deletedAt: null } },
+                select: { version: true },
+            });
+        });
+
+        it("returns a conflict if both editor reads encounter a concurrent case update", async () => {
+            const { service, prisma, readAuditEvents } = createEditor();
+            let version = 5;
+            prisma.service_record_case.findFirst.mockImplementation(async () => ({ ...persistedCase, version }));
+            readAuditEvents.mockImplementation(async () => {
+                version += 1;
+                return [];
+            });
+
+            await expect(service.getClientEditor(branchId, 100, caseId)).rejects.toMatchObject({
+                status: 409, response: expect.objectContaining({ code: "REQUEST_CONFLICT" }),
+            });
+            expect(readAuditEvents).toHaveBeenCalledTimes(2);
+        });
+
         it("uses projected fingerprints to include only sessions whose signature changed", async () => {
             const fingerprint = serviceRecordSignatureFingerprint("data:image/png;base64,original");
             const before = [1, 2].map((sessionIndex) => ({ sessionIndex, clientSignatureFingerprint: fingerprint }));
@@ -705,11 +804,12 @@ describe("AdminServiceRecordService", () => {
         });
 
         it("does not read revisions before rejecting a foreign client", async () => {
-            const { service, repository, prisma } = createEditor();
+            const { service, repository, prisma, readAuditEvents } = createEditor();
             // The branch-owned client lookup must precede every history read.
             prisma.client.findFirst.mockResolvedValue(null);
             await expect(service.getClientEditor("foreign-branch", 100)).rejects.toBeInstanceOf(NotFoundException);
             expect(repository.listRevisionsForChanges).not.toHaveBeenCalled();
+            expect(readAuditEvents).not.toHaveBeenCalled();
         });
     });
 

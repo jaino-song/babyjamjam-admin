@@ -15,7 +15,14 @@ export const REMINDER_BRANCH_ID = "88000000-0000-4000-8000-000000000001";
 const RELATIONS: Record<string, Record<string, [string, string, string]>> = {
     service_record_assignment: { serviceRecordCase: ["service_record_case", "serviceRecordCaseId", "id"] },
     service_record_case: { baby: ["client_baby", "babyId", "id"], client: ["client", "clientId", "id"] },
+    service_record_link_bundle_member: {
+        recordCase: ["service_record_case", "caseId", "id"],
+        assignment: ["service_record_baby_assignment", "assignmentId", "id"],
+        bundle: ["service_record_link_bundle", "bundleId", "id"],
+    },
+    service_record_baby_assignment: { teamSlot: ["service_record_team_slot", "teamSlotId", "id"] },
     employee_schedule: {
+        client: ["client", "clientId", "id"],
         primaryEmployee: ["employee", "primaryEmployeeId", "id"],
         secondaryEmployee: ["employee", "secondaryEmployeeId", "id"],
     },
@@ -29,6 +36,7 @@ export function emptyReminderTables(): ReminderTables {
     return {
         branch: [], client: [], client_baby: [], employee: [], employee_schedule: [], service_record_assignment: [],
         service_record_baby_assignment: [], service_record_case: [], service_record_day: [], service_record_token: [],
+        service_record_link_bundle: [], service_record_link_bundle_member: [], service_record_team_slot: [],
         message_trigger_rule: [], message_trigger_rule_branch_override: [],
     };
 }

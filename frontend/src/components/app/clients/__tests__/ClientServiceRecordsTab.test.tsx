@@ -333,6 +333,106 @@ describe("ClientServiceRecordsTab", () => {
             ]]);
         });
 
+        describe("per-baby resend confirmation", () => {
+            const sentAssignment = createAssignment(assignment.scheduleId, "sent");
+            const firstCaseId = cases[0].caseId;
+            const resendLabel = "메시지 재전송";
+
+            function resendTab(caseId: string, assignmentVersion: number, currentAssignment = sentAssignment) {
+                return <ClientServiceRecordsTab data-component={TEST_COMPONENT}
+                    clientId={clientId} isLoading={false} isError={false}
+                    selectedCaseId={caseId}
+                    overview={{
+                        assignments: [currentAssignment],
+                        cases: cases.map((item) => ({
+                            ...item,
+                            linkAssignments: [{
+                                scheduleId: assignment.scheduleId, employeeId: assignment.employee.id, assignmentVersion,
+                            }],
+                        })),
+                        legacyLinkAssignment: null,
+                        record: createCaseRecord(caseId),
+                    }}
+                />;
+            }
+
+            function approveResendButton() {
+                const dialog = screen.getByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" });
+                return within(dialog).getByRole("button", { name: resendLabel });
+            }
+
+            beforeEach(() => {
+                mutateAsync.mockResolvedValue({ ok: true, status: "sent" });
+            });
+
+            it.each([
+                { changed: "assignment version", caseId: secondCaseId, assignmentVersion: 9 },
+                { changed: "selected case", caseId: firstCaseId, assignmentVersion: 7 },
+            ])("blocks approval when the $changed changes after opening", ({ caseId, assignmentVersion }) => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(approveResendButton()).toBeEnabled();
+
+                rerender(resendTab(caseId, assignmentVersion));
+
+                const approve = approveResendButton();
+                expect(approve).toBeDisabled();
+                fireEvent.click(approve);
+                expect(mutateAsync).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                { changed: "assignment version", caseId: secondCaseId, assignmentVersion: 9 },
+                { changed: "selected case", caseId: firstCaseId, assignmentVersion: 7 },
+            ])("blocks an approve handler captured before the $changed changed", async ({ caseId, assignmentVersion }) => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(approveResendButton()).toBeEnabled();
+                const staleApprove = mockResendModalRenders[mockResendModalRenders.length - 1].onApprove;
+
+                rerender(resendTab(caseId, assignmentVersion));
+
+                await act(async () => {
+                    staleApprove();
+                });
+                expect(mutateAsync).not.toHaveBeenCalled();
+            });
+
+            it("blocks an approve handler captured before the caregiver was replaced", async () => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(approveResendButton()).toBeEnabled();
+                const staleApprove = mockResendModalRenders[mockResendModalRenders.length - 1].onApprove;
+
+                rerender(resendTab(secondCaseId, 7, { ...sentAssignment, replaced: true }));
+
+                expect(approveResendButton()).toBeDisabled();
+                await act(async () => {
+                    staleApprove();
+                });
+                expect(mutateAsync).not.toHaveBeenCalled();
+            });
+
+            it("resends only the confirmed baby when a refresh keeps the same assignment version", async () => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+
+                rerender(resendTab(secondCaseId, 7));
+
+                const approve = approveResendButton();
+                expect(approve).toBeEnabled();
+                await act(async () => {
+                    fireEvent.click(approve);
+                });
+                expect(mutateAsync.mock.calls).toEqual([[
+                    {
+                        clientId, scheduleId: assignment.scheduleId,
+                        target: { employeeId: assignment.employee.id, members: [{ caseId: secondCaseId, assignmentVersion: 7 }] },
+                    },
+                ]]);
+            });
+        });
+
         it.each([
             { action: "유지", mutate: mockKeepPeriod, result: { keptSessionIndexes: [2] }, extra: { sessionIndexes: [2] } },
             { action: "변경", mutate: mockFitPeriod, result: { startDate: "2026-08-07", endDate: "2026-08-20" }, extra: {} },

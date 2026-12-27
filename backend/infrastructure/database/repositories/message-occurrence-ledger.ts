@@ -89,7 +89,13 @@ async function resolveJobOccurrence(
         if (!membership) throw new StaleMessageOccurrenceRecipient();
         occurrence.recipientKind = "employee";
         occurrence.recipientId = membership.employeeId;
-        occurrence.slot = `schedule:${employeeScheduleId}:group:${recordLinkHash(JSON.stringify(payload.recordLinkGroup?.members))}`;
+        // Preserve deployed v1 claim keys. A v2 claim is independent of bundle
+        // replacement and covers only the assignments that triggered this SMS.
+        const slotProof = membership.version === 2
+            ? { incarnationId: membership.scheduleIncarnationId,
+                members: [...membership.occurrenceMembers].sort((left, right) => left.caseId.localeCompare(right.caseId)) }
+            : payload.recordLinkGroup?.members;
+        occurrence.slot = `schedule:${employeeScheduleId}:group:${recordLinkHash(JSON.stringify(slotProof))}`;
         return { occurrence, manual };
     }
     if (job.recipientType === MessageTriggerRecipientType.CLIENT) {

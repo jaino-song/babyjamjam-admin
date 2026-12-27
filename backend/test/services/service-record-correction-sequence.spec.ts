@@ -19,15 +19,17 @@
  * 11-06.
  */
 import { ConflictException } from "@nestjs/common";
+import type { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 
 import { AdminServiceRecordEditService } from "application/services/admin-service-record-edit.service";
 import { ServiceRecordFinalizationService } from "application/services/service-record-finalization.service";
-import { ServiceRecordEditNotFoundError } from "domain/errors/service-record-edit.error";
+import type { CreateServiceRecordEditDraftInput } from "domain/repositories/service-record-edit.repository.interface";
 import { ServiceRecordEditRepository } from "infrastructure/database/repositories/service-record-edit.repository";
 
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 import { pinToday, unpinToday } from "../utils/pin-today";
+import { matchesWhere } from "../utils/prisma-where-evaluator";
 import { SequenceStore, type Row } from "../utils/service-record-sequence-store";
 
 // ---------------------------------------------------------------------------------------------
@@ -412,10 +414,10 @@ type Internals = {
     allocateServiceRecordRevisionDocumentVersionInTransaction: (context: unknown, input: unknown) => Promise<number>;
     enqueueRevisionJob: (...args: unknown[]) => Promise<void>;
     enqueueRevisionOperationJob: (...args: unknown[]) => Promise<void>;
-    assertCaseBelongsToBranchWithClient: (client: SequenceStore, branchId: string, caseId: string) => Promise<void>;
+    lockAndCheckDraftStart: (tx: SequenceStore, input: CreateServiceRecordEditDraftInput) => Promise<void>;
 };
 
-function createHarness(store: SequenceStore) {
+function createHarness(store: SequenceStore, auditEvents: readonly Row[] = []) {
     const repository = new ServiceRecordEditRepository(Object.assign(store, { system_setting }) as never);
     const internals = repository as unknown as Internals;
     const recorded = {
@@ -477,13 +479,33 @@ function createHarness(store: SequenceStore) {
     jest.spyOn(internals, "enqueueRevisionOperationJob").mockImplementation(async () => {
         recorded.operationJobs += 1;
     });
-    // The case-ownership lock behind `startDraft` is `SELECT ... FOR UPDATE` (needs `$queryRaw`, which the
-    // store deliberately lacks). Same check, answered from the store.
-    // Accepted by the orchestrator as an exception to the brief's K1 list of spied methods: it replaces a
-    // raw-SQL lock seam and keeps the id/branch predicate, so no case/client/day/assignment write is bypassed.
-    jest.spyOn(internals, "assertCaseBelongsToBranchWithClient").mockImplementation(async (client, branchId, caseId) => {
-        const owned = client.rows("service_record_case").filter((row) => row["id"] === caseId && row["branchId"] === branchId);
-        if (owned.length !== 1) throw new ServiceRecordEditNotFoundError();
+    // Run the real draft-start check inside the store transaction. Only this check sees the SQL
+    // double, so other repository paths still use the store's existing non-SQL fallbacks.
+    const lockAndCheckDraftStart = internals.lockAndCheckDraftStart.bind(internals);
+    jest.spyOn(internals, "lockAndCheckDraftStart").mockImplementation(async (tx, input) => {
+        const draftStartClient = Object.assign(Object.create(tx) as SequenceStore, {
+            async $queryRaw(query: Prisma.Sql) {
+                const lockSql = `SELECT version FROM service_record_case WHERE id = $1::uuid AND branch_id = $2::uuid
+                    AND NOT EXISTS (SELECT 1 FROM client WHERE client.id = service_record_case.client_id AND client.deleted_at IS NOT NULL)
+                    AND (baby_id IS NULL OR EXISTS (SELECT 1 FROM client_baby WHERE client_baby.id = service_record_case.baby_id AND client_baby.active))
+                    FOR UPDATE`;
+                const [caseId, branchId] = query.values;
+                if (query.text.trim().replace(/\s+/g, " ") !== lockSql.replace(/\s+/g, " ")
+                    || query.values.length !== 2 || typeof caseId !== "string" || typeof branchId !== "string") {
+                    throw new Error("Unexpected draft-start case lock query");
+                }
+                return tx.rows("service_record_case").filter((row) =>
+                    row["id"] === caseId && row["branchId"] === branchId
+                    && !tx.rows("client").some((client) => client["id"] === row["clientId"] && client["deletedAt"] !== null)
+                    && (row["babyId"] === null || tx.rows("client_baby").some((baby) =>
+                        baby["id"] === row["babyId"] && baby["active"] === true)),
+                ).map((row) => ({ version: row["version"] }));
+            },
+            admin_audit_event: {
+                count: async ({ where }: { where: Row }) => auditEvents.filter((row) => matchesWhere(row, where)).length,
+            },
+        });
+        await lockAndCheckDraftStart(draftStartClient, input);
     });
 
     const editor = new AdminServiceRecordEditService(repository, createHolidayCalendarStub());
@@ -496,7 +518,10 @@ async function openEdit(
     harness: Harness,
     edit: { changes?: Record<string, unknown>; resumeReplan?: Record<string, unknown> },
 ) {
-    const started = await harness.editor.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {});
+    const { sourceCaseVersion } = await harness.editor.getDraft(BRANCH_ID, CLIENT_ID);
+    const started = await harness.editor.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {
+        expectedSourceCaseVersion: sourceCaseVersion,
+    });
     const draft = started.draft;
     if (!draft) throw new Error("startDraft returned no draft");
     const patched = await harness.editor.updateDraft(BRANCH_ID, draft.id, ACTOR_ID, {
@@ -700,6 +725,33 @@ describe("service-record correction sequences (real services over one persisted 
     });
     afterEach(() => {
         unpinToday();
+    });
+
+    it("rejects stale and versionless starts after insertion before creating a correction draft", async () => {
+        const store = seedGoldenIncident();
+        // The insertion already committed before these requests reach the editor.
+        caseRow(store)["version"] = 8;
+        const { editor } = createHarness(store, [{
+            branchId: BRANCH_ID,
+            targetType: "service_record_case",
+            targetId: CASE_ID,
+            action: "service_record.missing_session_insert",
+            outcome: "success",
+        }]);
+        const mark = store.mark();
+        for (const dto of [{ expectedSourceCaseVersion: 7 }, {}]) {
+            const error = await rejectionOf(editor.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, dto));
+            expect(conflictCode(error)).toBe("SERVICE_RECORD_WRITE_TARGET_CHANGED");
+        }
+        expect(store.writesSince(mark)).toEqual([]);
+        expect(store.rows("service_record_edit_draft")).toEqual([]);
+
+        const { sourceCaseVersion } = await editor.getDraft(BRANCH_ID, CLIENT_ID);
+        const started = await editor.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {
+            expectedSourceCaseVersion: sourceCaseVersion,
+        });
+        expect(started.draft).toMatchObject({ status: "ACTIVE", sourceCaseVersion: 8 });
+        expect(store.rows("service_record_edit_draft")).toHaveLength(1);
     });
 
     describe("S1 golden incident (가상산모)", () => {

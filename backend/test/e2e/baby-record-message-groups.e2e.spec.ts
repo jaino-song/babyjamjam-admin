@@ -1,18 +1,21 @@
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { isDeepStrictEqual } from "node:util";
+import { inspect, isDeepStrictEqual } from "node:util";
 
-import { ExecutionContext, INestApplication } from "@nestjs/common";
+import { ExecutionContext, INestApplication, Logger } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { Test } from "@nestjs/testing";
 import type { Prisma } from "@prisma/client";
 import request from "supertest";
 
+import { lockClientForScheduleWrite } from "application/policies/employee-schedule-invariants.policy";
 import { AdminAuditEventWriter } from "application/services/admin-audit-event.service";
 import { ClientService } from "application/services/client.service";
+import { persistClientAllocation } from "application/services/client-allocation.service";
 import { MessageTriggerService } from "application/services/message-trigger.service";
 import { ServiceRecordLinkGroupService } from "application/services/service-record-link-group.service";
 import { RECORD_LINK_GROUP_CHANGED } from "application/services/service-record-link-group-source";
+import { ServiceRecordLinkBundleService } from "application/services/service-record-link-bundle.service";
 import { ServiceRecordLinkService } from "application/services/service-record-link.service";
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
 import { ServiceRecordTokenService } from "application/services/service-record-token.service";
@@ -509,19 +512,33 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         },
     );
 
-    async function book(slots: (number | null)[], options: { householdSms?: boolean; staffCount?: number; auto?: boolean; startDays?: number } = {}) {
+    async function book(slots: (number | null)[], options: {
+        householdSms?: boolean; staffCount?: number; auto?: boolean; startDays?: number; legacyAutomatic?: boolean;
+        allowNonBusinessDays?: boolean;
+    } = {}) {
         const staffCount = options.staffCount ?? Math.max(1, ...slots.map(slot => slot === null ? 0 : slot + 1));
         const providers = staff.slice(0, staffCount).map((employeeId, slot) => ({ employeeId, slot }));
+        const household = slots.length === 3 ? { type: "C-가-1형", fetalType: "TRIPLETS" }
+            : slots.length > 3 ? { type: "D가2형", fetalType: "QUADRUPLETS_PLUS" }
+                : { type: "B-가-2형", fetalType: slots.length === 1 ? "SEVERE_SINGLETON" : "TWINS" };
         const { body: client } = await http().post("/clients").send({
             name: "QA-Household", voucherClient: true, breastPump: false, serviceStatus: "pre_booking",
             startDate: dateAt(options.startDays ?? 0), endDate: dateAt(16), phone: `01000000${householdIndex++}`, voucherIssuanceYear: 2026,
-            type: slots.length > 2 ? "D가2형" : "B-가-2형",
-            fetalType: slots.length === 1 ? "SEVERE_SINGLETON" : slots.length === 2 ? "TWINS" : "QUADRUPLETS_PLUS",
+            ...household,
             babyCount: slots.length, providers, babyAssignments: slots.map((providerSlot, index) => ({ providerSlot, ordinal: index + 1 })),
             applyMessageAutomation: false, smsAutomationEnabled: options.householdSms ?? false,
+            ...(options.allowNonBusinessDays ? { allowSaturdayService: true, allowSundayService: true, allowHolidayService: true } : {}),
         }).expect(201);
         expect(await getJobs(client.id)).toHaveLength(0);
-        await http().patch(`/clients/${client.id}/confirm-booking`).send({}).expect(200);
+        const groups = app.get(ServiceRecordLinkGroupService);
+        const legacy = options.legacyAutomatic
+            ? jest.spyOn(groups, "schedule").mockImplementationOnce(groups.scheduleLegacy.bind(groups))
+            : undefined;
+        try {
+            await http().patch(`/clients/${client.id}/confirm-booking`).send({}).expect(200);
+        } finally {
+            legacy?.mockRestore();
+        }
         const schedule = await db.employee_schedule.findFirstOrThrow({ where: { branchId, clientId: client.id, replaced: false } });
         if (options.auto === false) expect(await getJobs(client.id)).toHaveLength(0);
         const cases = await db.service_record_case.findMany({ where: { branchId, clientId: client.id }, include: { baby: true } });
@@ -529,12 +546,32 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         return { clientId: client.id as number, schedule, cases };
     }
 
-    async function prepare(scheduleId: number, employeeId: number, caseIds: string[]) {
-        const { body } = await postLink(scheduleId, "prepare", { employeeId, caseIds }).expect(201);
+    async function prepareV1(scheduleId: number, employeeId: number, caseIds: string[]) {
+        // Existing multi-link regressions simulate a composer opened on the compatibility release.
+        const body = caseIds.length > 1
+            ? await app.get(ServiceRecordLinkGroupService).prepare(branchId, scheduleId, { employeeId, caseIds })
+            : (await postLink(scheduleId, "prepare", { employeeId, caseIds }).expect(201)).body;
         expect(body.kind).toBe("group");
         const members = body.members as Member[];
         return { content: body.previewContent as string, members,
             input: { employeeId, members: members.map(({ caseId, assignmentVersion, preparedLinkToken }) => ({ caseId, assignmentVersion, preparedLinkToken })) } };
+    }
+
+    async function prepareBundle(scheduleId: number, employeeId: number, caseIds: string[]) {
+        const { body: preview } = await postLink(scheduleId, "prepare", { employeeId, caseIds }).expect(201);
+        expect(preview.version).toBe(2);
+        return { preview, input: {
+            version: 2 as const, employeeId, requestId: randomUUID(),
+            members: (preview.members as Member[]).map(({ caseId, assignmentVersion, preparedLinkToken }) => ({
+                caseId, assignmentVersion, preparedLinkToken,
+            })),
+        } };
+    }
+
+    async function bundleSession(linkToken: string, recipient: string) {
+        const result = await app.get(ServiceRecordTokenService).verifyPhoneAndMintAccess(linkToken, recipient);
+        if (!result.ok) throw new Error("Fixture bundle verification failed");
+        return result.accessToken;
     }
 
     async function verify(url: string, recipient: string, babyId: string, employeeId: number) {
@@ -552,12 +589,20 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         const call = stub.sendCalls.find(item => item.receiver === job.recipientPhone && digest(item.message) === digest(landed!.messageBody));
         expect(Boolean(call)).toBe(true);
         const urls = rawLinks(call!.message);
-        expect(new Set(urls).size).toBe(job.recordMembers.length);
+        const proof = (job.payload as unknown as MessageTriggerJobPayload).recordLinkGroup;
+        expect(new Set(urls).size).toBe(proof?.version === 2 ? 1 : job.recordMembers.length);
+        if (proof?.version === 2) {
+            const token = new URL(urls[0]!).pathname.split("/").at(-1)!;
+            const session = await bundleSession(token, call!.receiver);
+            const contexts = await app.get(ServiceRecordTokenService).resolveAccessContexts(session, token);
+            expect(contexts.map(ctx => ctx.serviceRecordCaseId)).toEqual(proof.accessMembers.map(member => member.caseId));
+        }
         for (const item of job.recordMembers) {
             const owner = await db.service_record_baby_assignment.findFirstOrThrow({
                 where: { branchId, scheduleId: item.scheduleId, babyId: item.babyId, activeOwner: true },
             });
             expect([item.employeeId, item.assignmentVersion]).toEqual([owner.employeeId, owner.version]);
+            if (proof?.version === 2) continue;
             const token = await db.service_record_token.findFirstOrThrow({
                 where: { branchId, scheduleId: item.scheduleId, serviceRecordCaseId: item.serviceRecordCaseId, employeeId: item.employeeId, active: true, revokedAt: null },
             });
@@ -571,7 +616,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
 
     async function rejectedGroup(family: Awaited<ReturnType<typeof book>>, manual = false, caregiverIndex = 0) {
         const employeeId = staff[caregiverIndex]!;
-        const ready = await prepare(family.schedule.id, employeeId, (await getJobs(family.clientId))
+        const ready = await prepareV1(family.schedule.id, employeeId, (await getJobs(family.clientId))
             .find(job => job.recipientEmployeeId === employeeId)!.recordMembers.map(member => member.serviceRecordCaseId));
         stub.script(phone(caregiverIndex), "transientReject");
         let jobId: string;
@@ -613,17 +658,20 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
             providerCallStartedAt: new Date(), providerAcceptedAt: outcome === "accepted" ? new Date() : null,
             variables: { scheduleId: String(family.schedule.id), scheduleIncarnationId: family.schedule.incarnationId, employeeId: String(employeeId) },
         } });
-        const ready = await prepare(family.schedule.id, employeeId, family.cases.map(row => row.id));
+        const ready = await prepareV1(family.schedule.id, employeeId, family.cases.map(row => row.id));
         return { family, ready, token, log };
     }
 
     it("resends both links under one new job and deduplicates replays and concurrent requests", async () => {
-        const family = await book([0, 0]);
+        const family = await book([0, 0], { legacyAutomatic: true });
         const [original] = await getJobs(family.clientId);
+        expect(original!.payload).toMatchObject({ recordLinkGroup: { version: 1 } });
+        await expect(linkService.scheduleForServiceStart(family.schedule.id)).resolves.toBe(false);
+        expect(await getJobs(family.clientId)).toEqual([original]);
         await dispatch(original!.id);
         const originalUrls = rawLinks(calls()[0]!.message);
         expect(originalUrls).toHaveLength(2);
-        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const ready = await prepareV1(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
         const requestId = randomUUID();
         const input = { ...ready.input, requestId };
         const [first, parallel] = await Promise.all([
@@ -651,7 +699,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         const family = await book([0, 0]);
         const [original] = await getJobs(family.clientId);
         await dispatch(original!.id);
-        const ready = await prepare(family.schedule.id, staff[0]!, [family.cases[1]!.id]);
+        const ready = await prepareV1(family.schedule.id, staff[0]!, [family.cases[1]!.id]);
         const { body } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
         expect(body).toMatchObject({ status: "sent" });
         expect(calls()).toHaveLength(2);
@@ -675,7 +723,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
 
     it("replaces a manual job pending in quiet hours and replays both requests via the sent job", async () => {
         const family = await book([0, 0]);
-        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const ready = await prepareV1(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
         const first = { ...ready.input, requestId: randomUUID() };
         const second = { ...ready.input, requestId: randomUUID() };
         await setCaregiverQuietHours(true);
@@ -704,7 +752,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
 
     it.each(["manual", "automatic"] as const)("closes the first-attempt log of a replaced %s quiet-hours job", async ownership => {
         const family = await book([0, 0]);
-        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const ready = await prepareV1(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
         await setCaregiverQuietHours(true);
         const [automatic] = await getJobs(family.clientId);
         const held = ownership === "manual"
@@ -770,7 +818,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
     it("preserves the held automatic first-attempt log when staff send without requestId", async () => {
         const family = await book([0, 0]);
         const [automatic] = await getJobs(family.clientId);
-        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const ready = await prepareV1(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
         await setCaregiverQuietHours(true);
         expect((await dispatch(automatic!.id)).status).toBe("pending");
         const heldLogs = await getLogs(automatic!.id);
@@ -795,7 +843,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
 
     it("returns the current failed job when the second press loses the cancellation race", async () => {
         const family = await book([0, 0]);
-        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const ready = await prepareV1(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
         await setCaregiverQuietHours(true);
         const { body: held } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
         expect(held.status).toBe("pending");
@@ -846,7 +894,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         const family = await book([0, 0]);
         const [automatic] = await getJobs(family.clientId);
         expect(automatic?.status).toBe("pending");
-        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const ready = await prepareV1(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
         const inputs = [randomUUID(), randomUUID()].map(requestId => ({ ...ready.input, requestId }));
         const send = (input: typeof inputs[number]) => postLink(family.schedule.id, "send", input).expect(201);
         const first = send(inputs[0]!).then(response => response.body);
@@ -890,7 +938,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
 
     it("reports the replacement to the first press when it loses its claim before persisting delivery", async () => {
         const family = await book([0, 0]);
-        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const ready = await prepareV1(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
         const first = { ...ready.input, requestId: randomUUID() };
         const second = { ...ready.input, requestId: randomUUID() };
         let enter!: () => void;
@@ -937,8 +985,10 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         expect(calls()).toHaveLength(1);
     });
 
-    it.each(["dispatching", "uncertain"] as const)("returns the current status for the exact selection while %s", async state => {
-        const family = await book([0, 0]);
+    it.each([
+        ["dispatching", 1], ["uncertain", 1], ["dispatching", 2], ["uncertain", 2],
+    ] as const)("returns the current status for the exact selection while %s (v%i)", async (state, version) => {
+        const family = await book([0, 0], { legacyAutomatic: version === 1 });
         const [original] = await getJobs(family.clientId);
         if (state === "dispatching") {
             await db.message_trigger_job.update({ where: { id: original!.id }, data: { status: "dispatching" } });
@@ -948,7 +998,8 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
             stub.clearScripts();
             expect((await getLogs(original!.id))[0]?.providerAcceptanceState).toBe("uncertain");
         }
-        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const prepareSelection = version === 1 ? prepareV1 : prepareBundle;
+        const ready = await prepareSelection(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
         const beforeJobs = await getJobs(family.clientId);
         const beforeLogs = await getLogs(original!.id);
         const callCount = calls().length;
@@ -967,7 +1018,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         ["legacy", "failed", "reject", undefined],
     ] as const)("resends after a %s carrier log with status %s", async (providerAcceptanceState, status, script, outcome) => {
         const family = await book([0, 0]);
-        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const ready = await prepareV1(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
         stub.script(phone(0), script);
         const { body: first } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
         stub.clearScripts();
@@ -997,7 +1048,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         const family = await book([0, 0]);
         const [automatic] = await getJobs(family.clientId);
         const [selected, sibling] = family.cases;
-        const ready = await prepare(family.schedule.id, staff[0]!, [selected!.id]);
+        const ready = await prepareV1(family.schedule.id, staff[0]!, [selected!.id]);
         await setCaregiverQuietHours(true);
         const { body: held } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(201);
         expect(held.status).toBe("pending");
@@ -1039,7 +1090,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
                 }
                 stub.clearScripts();
             }
-            const ready = await prepare(family.schedule.id, staff[0]!, [family.cases[0]!.id]);
+            const ready = await prepareV1(family.schedule.id, staff[0]!, [family.cases[0]!.id]);
             const count = calls().length;
             const { body } = await postLink(family.schedule.id, "send", { ...ready.input, requestId: randomUUID() }).expect(409);
             expect(body.code).toBe("SERVICE_RECORD_WRITE_TARGET_CHANGED");
@@ -1164,7 +1215,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
                     employeeName: "QA-Caregiver 1", clientName: "QA-Household", serviceStartDate: dateAt(0), serviceRecordUrl: url,
                 } },
         } });
-        const ready = await prepare(family.schedule.id, employeeId, family.cases.map(row => row.id));
+        const ready = await prepareV1(family.schedule.id, employeeId, family.cases.map(row => row.id));
         const tokenWhere = { branchId, scheduleId: family.schedule.id, linkTokenHash: linkToken };
         const beforeToken = await db.service_record_token.findFirstOrThrow({ where: tokenWhere });
         const beforeJobs = await getJobs(family.clientId);
@@ -1218,8 +1269,11 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         const { body } = await postLink(family.schedule.id, "reset", {
             employeeId: staff[0], members: ready.members.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })),
         }).expect(201);
-        expect(body.members).toHaveLength(2);
-        for (const member of body.members as Member[]) await verify(member.serviceRecordUrl, phone(0), member.babyId, staff[0]!);
+        expect(body).toMatchObject({ version: 2, members: [expect.any(Object), expect.any(Object)] });
+        const resetToken = new URL(body.serviceRecordUrl).pathname.split("/").at(-1)!;
+        const resetSession = await bundleSession(resetToken, phone(0));
+        const contexts = await app.get(ServiceRecordTokenService).resolveAccessContexts(resetSession, resetToken);
+        expect(contexts.map(ctx => ctx.serviceRecordCaseId)).toEqual((body.members as Member[]).map(member => member.caseId));
         expect((await legacyStatus(token.linkTokenHash).expect(200)).body.valid).toBe(false);
         expect(await db.service_record_token.findUniqueOrThrow({ where: { id: token.id } }))
             .toMatchObject({ active: false, revokedAt: expect.any(Date), accessTokenHash: null, verifiedAt: null });
@@ -1228,7 +1282,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
 
     it("rejects a request ID reused for a different selection or supplied outside the group form", async () => {
         const family = await book([0, 0]);
-        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const ready = await prepareV1(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
         const requestId = randomUUID();
         const legacy = await postLink(family.schedule.id, "send", { requestId }).expect(400);
         expect(legacy.body.errors).toMatchObject([{ pointer: "/employeeId", code: "INVALID_VALUE" }]);
@@ -1242,15 +1296,97 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         expect(calls()).toHaveLength(1);
     });
 
-    it("same caregiver receives two independently usable baby links in one send", async () => {
-        const family = await book([0, 0]);
+    it("automatically sends one link for two independently submitted records", async () => {
+        const family = await book([0, 0], { allowNonBusinessDays: true });
         const [job, ...others] = await getJobs(family.clientId);
         expect(others).toHaveLength(0);
         expect(job?.recordMembers).toHaveLength(2);
+        expect(job?.payload).toMatchObject({ recordLinkGroup: {
+            version: 2, members: family.cases.map(row => expect.objectContaining({ caseId: row.id })),
+            accessMembers: family.cases.map(row => expect.objectContaining({ caseId: row.id })),
+        } });
         expect(job?.scheduledFor).toEqual(getServiceRecordLinkScheduledFor(family.schedule.startDate));
         await trigger.dispatchDueJobs();
         expect(calls().length).toBe(1);
-        await assertCarrier(job!, "첫째와 둘째의 기록지를 각각 작성해 주세요.");
+        const urls = await assertCarrier(job!, "첫째와 둘째의 제공기록지를 아래 링크에서 각각 작성해 주세요.");
+        expect(urls).toHaveLength(1);
+        const token = new URL(urls[0]!).pathname.split("/").at(-1)!;
+        const session = await bundleSession(token, phone(0));
+        const onCase = (method: "put" | "post", path: string, caseId: string) =>
+            http()[method](`/service-record/${path}`).auth(session, { type: "bearer" })
+                .set("X-Service-Record-Link", token).set("X-Service-Record-Case-Id", caseId);
+        const submit = (caseId: string, signature: string) => onCase("post", "sessions/1/submit", caseId).send({
+            serviceDate: dateAt(0), momApproval: "approved", clientSignature: `data:image/png;base64,${signature}`,
+        });
+        const list = () => http().get("/service-record/cases").auth(session, { type: "bearer" }).set("X-Service-Record-Link", token);
+        await submit(randomUUID(), "dGVzdA==").expect(401);
+        const submitted: string[] = [];
+        for (const [index, record] of family.cases.entries()) {
+            await onCase("put", "header", record.id).send({
+                momName: "가나다", momBirth: "1990-01-01", babyName: index === 0 ? "가나" : "다라",
+                babyBirth: dateAt(-7), babyWeight: "3.1", deliveryType: "자연분만",
+            }).expect(200);
+            await submit(record.id, Buffer.from(`QA signature ${index}`).toString("base64")).expect(201);
+            submitted.push(record.id);
+            expect((await list().expect(200)).body.cases.map((row: { caseId: string; progress: { submittedSessions: number } }) =>
+                [row.caseId, row.progress.submittedSessions])).toEqual(family.cases.map(row => [row.id, Number(submitted.includes(row.id))]));
+        }
+        const records = await db.service_record_day.findMany({
+            where: { branchId, serviceRecordCaseId: { in: submitted }, caseSessionIndex: 1 },
+            select: { serviceRecordCaseId: true, employeeId: true, clientSignature: true, submittedAt: true },
+        });
+        expect(records).toHaveLength(2);
+        for (const [index, caseId] of submitted.entries()) {
+            expect(records.find(row => row.serviceRecordCaseId === caseId)).toMatchObject({
+                employeeId: staff[0], submittedAt: expect.any(Date),
+                clientSignature: `data:image/png;base64,${Buffer.from(`QA signature ${index}`).toString("base64")}`,
+            });
+        }
+        await Promise.all([dispatch(job!.id), linkService.scheduleForServiceStart(family.schedule.id)]);
+        expect(calls()).toHaveLength(1);
+    });
+
+    it("replays a grouped HTTP reset by UUID and revokes only the selected access", async () => {
+        const family = await book([0, 0, 0]);
+        const employeeId = staff[0]!;
+        const { input } = await prepareBundle(family.schedule.id, employeeId, family.cases.map(record => record.id));
+        const tokens = app.get(ServiceRecordTokenService);
+        const oldToken = input.members[0]!.preparedLinkToken;
+        const oldSession = await bundleSession(oldToken, phone(0));
+        const members = input.members.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion }));
+        const selection = { employeeId, members: members.slice(0, 2) };
+        const requestId = randomUUID();
+        const reset = (body = selection) => postLink(family.schedule.id, "reset", body);
+
+        await reset().set("Idempotency-Key", "invalid").expect(400);
+        await reset().set({ "Idempotency-Key": [requestId, randomUUID()] }).expect(400);
+        await postLink(family.schedule.id, "reset", { employeeId, members: [selection.members] })
+            .set("Idempotency-Key", requestId).expect(400);
+        const userId = await createBranchUser("user");
+        await reset().set("x-test-branch-user", userId).set("Idempotency-Key", requestId).expect(403);
+        for (const member of members) {
+            await expect(tokens.resolveAccess(oldSession, oldToken, member.caseId)).resolves.toMatchObject({ serviceRecordCaseId: member.caseId });
+        }
+
+        const [first, replay] = await Promise.all([
+            reset().set("Idempotency-Key", requestId.toUpperCase()).expect(201),
+            reset({ ...selection, members: [...selection.members].reverse() }).set("Idempotency-Key", requestId).expect(201),
+        ]);
+        expect(replay.body.bundleId).toBe(first.body.bundleId);
+        expect(digest(replay.body.serviceRecordUrl)).toBe(digest(first.body.serviceRecordUrl));
+        expect(first.body).toMatchObject({ version: 2, members: selection.members });
+        await reset({ employeeId, members: members.slice(1) }).set("Idempotency-Key", requestId).expect(409);
+        expect(await db.service_record_link_bundle.count({ where: { branchId, scheduleId: family.schedule.id, resetRequestId: requestId } })).toBe(1);
+        const newToken = new URL(first.body.serviceRecordUrl).pathname.split("/").at(-1)!;
+        const newSession = await bundleSession(newToken, phone(0));
+        for (const member of selection.members) {
+            await expect(tokens.resolveAccess(oldSession, oldToken, member.caseId)).resolves.toBeNull();
+            await expect(tokens.resolveAccess(newSession, newToken, member.caseId)).resolves.toMatchObject({ serviceRecordCaseId: member.caseId });
+        }
+        const sibling = members[2]!;
+        await expect(tokens.resolveAccess(oldSession, oldToken, sibling.caseId)).resolves.toMatchObject({ serviceRecordCaseId: sibling.caseId });
+        await expect(tokens.resolveAccess(newSession, newToken, sibling.caseId)).resolves.toBeNull();
+        expect(calls()).toHaveLength(0);
     });
 
     it("different caregivers sharing a phone receive only their own case", async () => {
@@ -1276,14 +1412,14 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         expect(jobs.map(job => job.recordMembers.length)).toEqual([2, 1, 1, 1]);
         for (const job of jobs) await dispatch(job.id);
         expect(calls().length).toBe(5);
-        const labels = ["다섯째", "둘째", "셋째", "넷째"];
-        for (const [index, job] of jobs.entries()) await assertCarrier(job, `${labels[index]} 아기 제공기록지`);
+        const labels = ["첫째와 다섯째의 제공기록지를 아래 링크에서 각각 작성해 주세요.", "둘째 아기 제공기록지", "셋째 아기 제공기록지", "넷째 아기 제공기록지"];
+        for (const [index, job] of jobs.entries()) await assertCarrier(job, labels[index]!);
     });
 
     it("replayed scheduling and manual admission do not duplicate an accepted group", async () => {
-        const family = await book([0, 0]);
+        const family = await book([0, 0], { legacyAutomatic: true });
         const [automatic] = await getJobs(family.clientId);
-        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const ready = await prepareV1(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
         const results = await Promise.all([
             postLink(family.schedule.id, "send", ready.input).expect(201),
             dispatch(automatic!.id),
@@ -1305,7 +1441,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
             expect(calls()).toHaveLength(callCount);
 
             const caseIds = canceledFamily.cases.slice(0, memberCount).map(row => row.id);
-            const prepared = await prepare(canceledFamily.schedule.id, staff[0]!, caseIds);
+            const prepared = await prepareV1(canceledFamily.schedule.id, staff[0]!, caseIds);
             const sent = await postLink(canceledFamily.schedule.id, "send", prepared.input).expect(201);
             expect(sent.body.status).toBe("sent");
             expect(sent.body.jobId).not.toBe(canceledJob!.id);
@@ -1328,7 +1464,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         const family = await book([0, 0]);
         const scheduleId = family.schedule.id;
         const caseIds = family.cases.map(row => row.id);
-        const original = await prepare(scheduleId, staff[0]!, caseIds);
+        const original = await prepareV1(scheduleId, staff[0]!, caseIds);
         // Admit the manual request without invoking the immediate dispatcher.
         const admission = await app.get(ServiceRecordLinkGroupService).send(branchId, scheduleId, original.input, ownerId);
         const readOriginal = () => db.message_trigger_job.findUniqueOrThrow({
@@ -1353,7 +1489,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         expect(stub.sendCalls).toHaveLength(0);
 
         const selected = caseIds.slice(0, memberCount);
-        const prepared = await prepare(scheduleId, staff[0]!, selected);
+        const prepared = await prepareV1(scheduleId, staff[0]!, selected);
         const { body: sent } = await postLink(scheduleId, "send", prepared.input).expect(201);
         expect(sent.status).toBe("sent");
         expect(sent.jobId).not.toBe(admission.jobId);
@@ -1387,7 +1523,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         const family = await book([0, 0], { startDays });
         const [original] = await getJobs(family.clientId);
         const [selected, sibling] = family.cases;
-        const prepared = await prepare(family.schedule.id, staff[0]!, [selected!.id]);
+        const prepared = await prepareV1(family.schedule.id, staff[0]!, [selected!.id]);
 
         const { body: sent } = await postLink(family.schedule.id, "send", prepared.input).expect(201);
         expect(sent.status).toBe("sent");
@@ -1395,6 +1531,9 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         await verify(rawLinks(calls()[0]!.message)[0]!, phone(0), selected!.babyId!, staff[0]!);
         const [residual] = (await getJobs(family.clientId)).filter(job => job.status === "pending");
         expect(residual).toMatchObject({ scheduledFor: original!.scheduledFor, recordMembers: [{ serviceRecordCaseId: sibling!.id }] });
+        expect(residual!.payload).toMatchObject({ recordLinkGroup: { version: 2, members: [{ caseId: sibling!.id }],
+            accessMembers: [{ caseId: selected!.id }, { caseId: sibling!.id }],
+        } });
         expect(residual!.payload).not.toHaveProperty("sentByUserId");
 
         await linkService.scheduleForServiceStart(family.schedule.id);
@@ -1409,7 +1548,12 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
             expect(await getLogs(residual!.id)).toHaveLength(0);
         } else {
             expect(calls()).toHaveLength(2);
-            await verify(rawLinks(calls()[1]!.message)[0]!, phone(0), sibling!.babyId!, staff[0]!);
+            const urls = rawLinks(calls()[1]!.message);
+            expect(urls).toHaveLength(1);
+            const token = new URL(urls[0]!).pathname.split("/").at(-1)!;
+            const session = await bundleSession(token, phone(0));
+            const contexts = await app.get(ServiceRecordTokenService).resolveAccessContexts(session, token);
+            expect(contexts.map(ctx => ctx.serviceRecordCaseId)).toEqual([selected!.id, sibling!.id]);
         }
     });
 
@@ -1417,7 +1561,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         const family = await book([0, 0]);
         const [original] = await getJobs(family.clientId);
         const [selected, sibling] = family.cases;
-        const { input } = await prepare(family.schedule.id, staff[0]!, [selected!.id]);
+        const { input } = await prepareV1(family.schedule.id, staff[0]!, [selected!.id]);
         const manual = await app.get(ServiceRecordLinkGroupService).send(branchId, family.schedule.id, input, ownerId);
         const [residual] = (await getJobs(family.clientId)).filter(job => job.status === "pending" && job.id !== manual.jobId);
         expect(residual).toMatchObject({ scheduledFor: original!.scheduledFor, recordMembers: [{ serviceRecordCaseId: sibling!.id }] });
@@ -1433,8 +1577,15 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
 
         await dispatch(remainingId);
         expect(calls()).toHaveLength(1);
-        const delivered = canceledKind === "manual" ? sibling : selected;
-        await verify(rawLinks(calls()[0]!.message)[0]!, phone(0), delivered!.babyId!, staff[0]!);
+        const [url] = rawLinks(calls()[0]!.message);
+        if (canceledKind === "manual") {
+            const token = new URL(url!).pathname.split("/").at(-1)!;
+            const session = await bundleSession(token, phone(0));
+            const contexts = await app.get(ServiceRecordTokenService).resolveAccessContexts(session, token);
+            expect(contexts.map(ctx => ctx.serviceRecordCaseId)).toEqual([selected!.id, sibling!.id]);
+        } else {
+            await verify(url!, phone(0), selected!.babyId!, staff[0]!);
+        }
         await linkService.scheduleForServiceStart(family.schedule.id);
         expect((await getJobs(family.clientId)).filter(job => job.status === "pending")).toHaveLength(0);
         expect(await getLogs(canceledId)).toHaveLength(0);
@@ -1443,7 +1594,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
     it("sends each twin once when a partial manual admission races automatic dispatch", async () => {
         const family = await book([0, 0]);
         const [original] = await getJobs(family.clientId);
-        const { input } = await prepare(family.schedule.id, staff[0]!, [family.cases[0]!.id]);
+        const { input } = await prepareV1(family.schedule.id, staff[0]!, [family.cases[0]!.id]);
 
         const [manual] = await Promise.all([postLink(family.schedule.id, "send", input), dispatch(original!.id)]);
         expect([201, 409]).toContain(manual.status);
@@ -1454,21 +1605,20 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         const delivered = sent.flatMap(job => job.recordMembers.map(member => member.serviceRecordCaseId)).sort();
         expect(delivered).toEqual(family.cases.map(record => record.id).sort());
         const links = calls().flatMap(call => rawLinks(call.message));
-        expect(links).toHaveLength(2);
-        expect(new Set(links).size).toBe(2);
+        expect(links).toHaveLength(sent.length);
+        expect(new Set(links).size).toBe(links.length);
         for (const job of sent) await assertCarrier(job, "QA-Household");
     });
 
     it("rolls back manual admission when reserving the automatic sibling fails", async () => {
         const family = await book([0, 0]);
         const original = await getJobs(family.clientId);
-        const { input } = await prepare(family.schedule.id, staff[0]!, [family.cases[0]!.id]);
-        const tokenService = app.get(ServiceRecordTokenService);
+        const { input } = await prepareV1(family.schedule.id, staff[0]!, [family.cases[0]!.id]);
         const readTokens = () => db.service_record_token.findMany({
             where: { branchId, scheduleId: family.schedule.id }, orderBy: { id: "asc" },
         });
         const tokensBeforeSend = await readTokens();
-        const failure = jest.spyOn(tokenService, "issueLink").mockRejectedValueOnce(new Error("QA residual reservation failure"));
+        const failure = jest.spyOn(app.get(ServiceRecordLinkBundleService), "resend").mockRejectedValueOnce(new Error("QA residual reservation failure"));
         try {
             await expect(app.get(ServiceRecordLinkGroupService).send(branchId, family.schedule.id, input, ownerId))
                 .rejects.toThrow("QA residual reservation failure");
@@ -1481,7 +1631,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
 
         await dispatch(original[0]!.id);
         expect(calls()).toHaveLength(1);
-        expect(await assertCarrier(original[0]!, "QA-Household")).toHaveLength(2);
+        expect(await assertCarrier(original[0]!, "QA-Household")).toHaveLength(1);
     });
 
     it("partial carrier failure cannot repeat a previously accepted recipient", async () => {
@@ -1515,7 +1665,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
     it("stale preparation or reassignment cannot activate or send a sibling", async () => {
         await db.employee.update({ where: { id: staff[1] }, data: { smsAutomationEnabled: false } });
         const family = await book([0, 1], { startDays: 4 });
-        const ready = await prepare(family.schedule.id, staff[1]!, [family.cases[1]!.id]);
+        const ready = await prepareV1(family.schedule.id, staff[1]!, [family.cases[1]!.id]);
         const [member] = ready.input.members;
         const stale = { ...ready.input, members: [{ ...member, assignmentVersion: member!.assignmentVersion + 1 }] };
         await postLink(family.schedule.id, "send", stale).expect(409);
@@ -1555,7 +1705,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         for (const variables of ["{{serviceRecordLinks}}", "{{serviceRecordUrl}}", "{{serviceRecordUrl}}\n{{serviceRecordLinks}}"]) {
             await update(variables);
             const family = await book([0, 0]);
-            const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+            const ready = await prepareV1(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
             const { body } = await postLink(family.schedule.id, "send", ready.input).expect(201);
             expect(body.status).toBe("sent");
             const captured = calls().at(-1)!;
@@ -1606,7 +1756,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
 
     it("v1 single pending job can finish while ambiguous legacy is held", async () => {
         const one = await book([0]);
-        const two = await book([0, 0]);
+        const two = await book([0, 0], { legacyAutomatic: true });
         for (const family of [one, two]) {
             const [prior] = await getJobs(family.clientId);
             const token = await db.service_record_token.findFirstOrThrow({ where: { branchId, serviceRecordCaseId: family.cases[0]!.id } });
@@ -1832,10 +1982,10 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         const family = await book([0, 0]);
         const [job] = await getJobs(family.clientId);
         const ledger = app.get(SmsProviderAcceptanceService);
-        const prepare = ledger.prepare.bind(ledger);
+        const prepareLog = ledger.prepare.bind(ledger);
         const renamed = "QA-Caregiver after preview";
         const moved = jest.spyOn(ledger, "prepare").mockImplementationOnce(async (...args) => {
-            const log = await prepare(...args);
+            const log = await prepareLog(...args);
             await db.employee.update({ where: { id: staff[0], branchId }, data: { name: renamed } });
             return log;
         });
@@ -1940,8 +2090,8 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
     });
 
     it("reset one prepared case leaves its sibling session usable", async () => {
-        const family = await book([0, 0]);
-        const ready = await prepare(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
+        const family = await book([0, 0], { legacyAutomatic: true });
+        const ready = await prepareV1(family.schedule.id, staff[0]!, family.cases.map(row => row.id));
         const [first, sibling] = ready.members;
         const session = await verify(sibling!.serviceRecordUrl, phone(0), sibling!.babyId, staff[0]!);
         const { body: reset } = await postLink(family.schedule.id, "reset", {
@@ -1953,6 +2103,233 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         expect(calls().length).toBe(0);
     });
 
+    it("sends the default v2 preview once through the admin API and keeps a v1 compatibility fixture", async () => {
+        const family = await book([0, 1, 0, 0], { startDays: 4 });
+        const ids = family.cases.map(item => item.id);
+        const employeeId = staff[0]!;
+        const legacy = await prepareV1(family.schedule.id, employeeId, [ids[0]!, ids[2]!]);
+        expect(rawLinks(legacy.content)).toHaveLength(2);
+        expect((await getJobs(family.clientId)).map(job => (job.payload as unknown as MessageTriggerJobPayload).recordLinkGroup?.version))
+            .toEqual([2, 1]);
+
+        await app.get(SystemTemplateService).updateForBranch(branchId, key,
+            "QA {{employeeName}} {{clientName}} {{serviceStartDate}}\n{{serviceRecordUrl}}\n{{serviceRecordLinks}}", ownerId);
+        const { preview, input } = await prepareBundle(family.schedule.id, employeeId, [ids[0]!, ids[2]!]);
+        const other = await prepareBundle(family.schedule.id, employeeId, [ids[2]!, ids[3]!]);
+        const token = input.members[0]!.preparedLinkToken;
+        expect(new Set(input.members.map(member => digest(member.preparedLinkToken))).size).toBe(1);
+        expect(rawLinks(preview.previewContent).map(digest)).toEqual([digest(preview.serviceRecordUrl)]);
+        expect(digest(preview.buttonUrl!)).toBe(digest(preview.serviceRecordUrl));
+
+        const send = (body: object) => postLink(family.schedule.id, "send", body);
+        await send({ ...input, version: undefined }).expect(409);
+        await send({ ...input, version: 3 }).expect(400);
+        await send({ ...input, members: [input.members] }).expect(400);
+        await send({ ...input, members: [input.members[0], other.input.members[0]] }).expect(409);
+        await send({ ...input, members: [input.members[0], { ...other.input.members[1], preparedLinkToken: token }] }).expect(409);
+        await send({ ...input, employeeId: staff[1] }).expect(409);
+        expect(calls()).toHaveLength(0);
+
+        const results = await Promise.all([send(input).expect(201), send(input).expect(201)]);
+        const jobId = results[0]!.body.jobId;
+        expect(results.map(result => result.body.jobId)).toEqual([jobId, jobId]);
+        expect(calls()).toHaveLength(1);
+        expect(digest(calls()[0]!.message)).toBe(digest(preview.previewContent));
+        const stored = (await getJobs(family.clientId)).find(job => job.id === jobId)!;
+        expect(stored.payload).toMatchObject({ recordLinkGroup: { version: 2, bundleId: preview.bundleId,
+            members: input.members.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })),
+            accessMembers: input.members.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })),
+        } });
+        expect(JSON.stringify(stored.payload).includes(token)).toBe(false);
+        const tokens = app.get(ServiceRecordTokenService);
+        const session = await bundleSession(token, phone(0));
+        const contexts = await tokens.resolveAccessContexts(session, token);
+        expect(contexts.map(ctx => ctx.serviceRecordCaseId)).toEqual([ids[0], ids[2]]);
+        await expect(tokens.resolveAccess(session, token, ids[1])).resolves.toBeNull();
+        await expect(tokens.resolveAccess(session, token, ids[3])).resolves.toBeNull();
+    });
+
+    it("requires reconfirmation if the v2 message changes after admission", async () => {
+        const family = await book([0, 0]);
+        const { input } = await prepareBundle(family.schedule.id, staff[0]!, family.cases.map(item => item.id));
+        const queued = await app.get(ServiceRecordLinkGroupService).send(branchId, family.schedule.id, input, ownerId);
+        await app.get(SystemTemplateService).updateForBranch(branchId, key,
+            "QA {{employeeName}} {{clientName}} {{serviceStartDate}}\n{{serviceRecordLinks}}", ownerId);
+        expect(await dispatch(queued.jobId)).toMatchObject({ status: "canceled", cancelReason: RECORD_LINK_GROUP_CHANGED });
+        expect(calls()).toHaveLength(0);
+    });
+
+    it("replays a quiet-hours v2 job from its persisted snapshot digest", async () => {
+        const family = await book([0, 0]);
+        const { input, preview } = await prepareBundle(family.schedule.id, staff[0]!, family.cases.map(item => item.id));
+        const { jobId } = await app.get(ServiceRecordLinkGroupService).send(branchId, family.schedule.id, input, ownerId);
+
+        await setCaregiverQuietHours(true);
+        expect((await dispatch(jobId)).status).toBe("pending");
+        const [draft] = await getLogs(jobId);
+        expect(draft).toMatchObject({ status: "pending", providerAcceptanceState: "prepared", providerCallStartedAt: null,
+            variables: { quietHoursDisposition: "DEFER" } });
+        expect(calls()).toHaveLength(0);
+        const held = (await getJobs(family.clientId)).find(job => job.id === jobId)!;
+        expect(JSON.stringify(held.payload).includes(input.members[0]!.preparedLinkToken)).toBe(false);
+
+        await setCaregiverQuietHours(false);
+        const releaseAt = new Date();
+        await db.$transaction([
+            db.message_trigger_job.update({ where: { id: jobId }, data: { nextAttemptAt: releaseAt } }),
+            db.message_log.update({ where: { id: draft!.id }, data: {
+                variables: { ...draft!.variables as Prisma.JsonObject, quietHoursReleaseAt: releaseAt.toISOString() },
+            } }),
+        ]);
+        expect((await dispatch(jobId)).status).toBe("sent");
+        expect(await getLogs(jobId)).toMatchObject([{ id: draft!.id, providerAcceptanceState: "accepted" }]);
+        expect(calls().map(call => digest(call.message))).toEqual([digest(preview.previewContent)]);
+    });
+
+    it("charges only a newly due case in a v2 automatic job with both cases accessible and keeps the other caregiver on v1", async () => {
+        await db.employee.updateMany({ where: { branchId }, data: { smsAutomationEnabled: false } });
+        const family = await book([0, 0, 1], { auto: false });
+        const [first, second, third] = family.cases;
+        const ready = await prepareV1(family.schedule.id, staff[0]!, [first!.id]);
+        const { body } = await postLink(family.schedule.id, "send", ready.input).expect(201);
+        expect(body.status).toBe("sent");
+        await db.employee.updateMany({ where: { branchId, id: { in: staff.slice(0, 2) } }, data: { smsAutomationEnabled: true } });
+        const groups = app.get(ServiceRecordLinkGroupService);
+        await expect(linkService.scheduleForServiceStart(family.schedule.id)).resolves.toBe(true);
+        await groups.schedule(branchId, family.schedule.id);
+        const pending = (await getJobs(family.clientId)).filter(job => job.status === "pending");
+        expect(pending).toHaveLength(2);
+        const bundleJob = pending.find(job => job.recipientEmployeeId === staff[0])!;
+        const singleton = pending.find(job => job.recipientEmployeeId === staff[1])!;
+        expect(bundleJob.payload).toMatchObject({ recordLinkGroup: {
+            version: 2, members: [{ caseId: second!.id }], accessMembers: [{ caseId: first!.id }, { caseId: second!.id }],
+        } });
+        expect(bundleJob.recordMembers.map(row => row.serviceRecordCaseId)).toEqual([second!.id]);
+        expect(singleton.payload).toMatchObject({ recordLinkGroup: { version: 1, members: [{ caseId: third!.id }] } });
+        expect((await dispatch(bundleJob.id)).status).toBe("sent");
+        expect((await dispatch(singleton.id)).status).toBe("sent");
+        const urls = rawLinks(calls()[1]!.message);
+        expect(urls).toHaveLength(1);
+        const token = new URL(urls[0]!).pathname.split("/").at(-1)!;
+        const session = await bundleSession(token, phone(0));
+        const contexts = await app.get(ServiceRecordTokenService).resolveAccessContexts(session, token);
+        expect(contexts.map(ctx => ctx.serviceRecordCaseId)).toEqual([first!.id, second!.id]);
+        await verify(rawLinks(calls()[2]!.message)[0]!, phone(1), third!.babyId!, staff[1]!);
+        await expect(groups.schedule(branchId, family.schedule.id)).resolves.toBe(false);
+        expect(calls()).toHaveLength(3);
+    });
+
+    it("holds a v2 unknown carrier outcome until reconciliation and omits credentials from diagnostic logs", async () => {
+        const capturedLoggers = (["log", "warn", "error", "debug", "verbose"] as const)
+            .map(level => jest.spyOn(Logger.prototype, level).mockImplementation(() => undefined));
+        try {
+            const family = await book([0, 0]);
+            const { input } = await prepareBundle(family.schedule.id, staff[0]!, family.cases.map(item => item.id));
+            const token = input.members[0]!.preparedLinkToken;
+            const groups = app.get(ServiceRecordLinkGroupService);
+            const queued = await groups.send(branchId, family.schedule.id, input, ownerId);
+            stub.script(phone(0), "throw");
+            await dispatch(queued.jobId);
+            const [unknown] = await getLogs(queued.jobId);
+            expect(unknown?.providerAcceptanceState).toBe("uncertain");
+            stub.clearScripts();
+            const source = await logs.findByIdInBranch(branchId, unknown!.id);
+            await app.get(SmsRetryService).retry(source!, "automatic");
+            const replay = await groups.send(branchId, family.schedule.id, input, ownerId);
+            expect(replay.jobId).toBe(queued.jobId);
+            await dispatch(replay.jobId);
+            expect(calls()).toHaveLength(1);
+            const reconciled = await app.get(SmsProviderAcceptanceService).reconcile({
+                branchId, logId: unknown!.id, actor: ownerId, reason: "QA confirmed no delivery", outcome: "not-delivered",
+            });
+            await app.get(SmsRetryService).retry(reconciled, "manual");
+            expect(calls()).toHaveLength(2);
+            expect(digest(calls()[0]!.message)).toBe(digest(calls()[1]!.message));
+            const session = await bundleSession(token, phone(0));
+            const printed = inspect(capturedLoggers.flatMap(logger => logger.mock.calls), { depth: 6 });
+            for (const secret of [token, session, phone(0), formattedPhone(0), "QA-Household", "QA-Caregiver 1"]) {
+                expect(printed.includes(secret)).toBe(false);
+            }
+        } finally {
+            capturedLoggers.forEach(logger => logger.mockRestore());
+        }
+    });
+
+    it("a v1 admin reset retires only the chosen member of a v2 bundle without sending", async () => {
+        const family = await book([0, 0]);
+        const groups = app.get(ServiceRecordLinkGroupService);
+        const { input } = await prepareBundle(family.schedule.id, staff[0]!, family.cases.map(item => item.id));
+        const token = input.members[0]!.preparedLinkToken;
+        const queued = await groups.send(branchId, family.schedule.id, input, ownerId);
+        const session = await bundleSession(token, phone(0));
+        const [first, sibling] = input.members;
+        const reset = await postLink(family.schedule.id, "reset", { employeeId: staff[0], members: [{
+            caseId: first!.caseId, assignmentVersion: first!.assignmentVersion,
+        }] }).expect(201);
+        expect(reset.body.version).toBeUndefined();
+        expect(reset.body.members[0].serviceRecordUrl.includes("efl_bundle__")).toBe(false);
+        const tokens = app.get(ServiceRecordTokenService);
+        await expect(tokens.resolveAccess(session, token, first!.caseId)).resolves.toBeNull();
+        await expect(tokens.resolveAccess(session, token, sibling!.caseId)).resolves.toMatchObject({ serviceRecordCaseId: sibling!.caseId });
+        expect((await dispatch(queued.jobId)).status).toBe("canceled");
+        expect(calls()).toHaveLength(0);
+    });
+
+    it("revokes the surviving bundle session on scalar reset after the household shrinks", async () => {
+        const employeeId = staff[0]!;
+        const family = await book([0, 0], { legacyAutomatic: true });
+        const [retired, survivor] = family.cases;
+        const [automatic] = await getJobs(family.clientId);
+        expect(automatic).toMatchObject({ status: "pending", payload: { recordLinkGroup: { version: 1 } } });
+        const oldTokens = await db.service_record_token.findMany({
+            where: { branchId, employeeId, scheduleId: family.schedule.id, active: true, revokedAt: null },
+        });
+        expect(oldTokens).toHaveLength(2);
+        const oldToken = oldTokens.find(row => row.serviceRecordCaseId === survivor!.id)!;
+        const oldSession = await verify(`https://example.test/service-record/${oldToken.linkTokenHash}`, phone(0), survivor!.baby!.id, employeeId);
+        const { input } = await prepareBundle(family.schedule.id, employeeId, family.cases.map(item => item.id));
+        const bundleToken = input.members[0]!.preparedLinkToken;
+        await app.get(ServiceRecordLinkGroupService).send(branchId, family.schedule.id, input, ownerId);
+        const session = await bundleSession(bundleToken, phone(0));
+
+        await db.$transaction(async tx => {
+            await lockClientForScheduleWrite(tx, branchId, family.clientId);
+            await persistClientAllocation(tx, { branchId, clientId: family.clientId }, {
+                providers: [{ slot: 0, employeeId }], fetalType: "SINGLETON", unchanged: false,
+                retired: [retired!.baby!.id],
+                assignments: [{ babyId: survivor!.baby!.id, ordinal: survivor!.baby!.ordinal, providerSlot: 0 }],
+            }, family.schedule.id);
+        });
+        const tokens = app.get(ServiceRecordTokenService);
+        const beforeReset = await tokens.resolveAccess(session, bundleToken, survivor!.id);
+        expect(beforeReset?.serviceRecordCaseId).toBe(survivor!.id);
+        await caregiverContext(oldSession).expect(200);
+        const otherToken = oldTokens.find(row => row.serviceRecordCaseId === retired!.id)!;
+        const retiredState = await db.service_record_token.findUniqueOrThrow({ where: { id: otherToken.id } });
+
+        // The admin route requires an explicit selection when historical cases remain.
+        const { serviceRecordUrl } = await linkService.resetLink(family.schedule.id);
+        expect(await tokens.resolveAccess(session, bundleToken, survivor!.id) === null).toBe(true);
+        expect(serviceRecordUrl.includes("efl_bundle__")).toBe(false);
+        await caregiverContext(oldSession).expect(401);
+        expect((await legacyStatus(oldToken.linkTokenHash).expect(200)).body.valid).toBe(false);
+        expect(await db.service_record_token.findUniqueOrThrow({ where: { id: oldToken.id } }))
+            .toMatchObject({ active: false, revokedAt: expect.any(Date), accessTokenHash: null, verifiedAt: null });
+        expect(await db.service_record_token.findUniqueOrThrow({ where: { id: otherToken.id } })).toEqual(retiredState);
+        await verify(serviceRecordUrl, phone(0), survivor!.baby!.id, employeeId);
+        expect(calls()).toHaveLength(0);
+    });
+
+    it("resets a scalar link without a prior bundle or an SMS send", async () => {
+        const { family } = await reserveScalarSingleton();
+        const { body } = await postLink(family.schedule.id, "reset", {}).expect(201);
+
+        expect(body.kind).toBe("legacy");
+        expect(body.serviceRecordUrl.includes("efl_bundle__")).toBe(false);
+        await verify(body.serviceRecordUrl, phone(0), family.cases[0]!.baby!.id, staff[0]!);
+        expect(calls()).toHaveLength(0);
+    });
+
     it("record link routes use only the assigned employee phone", async () => {
         const family = await book([0]);
         const prepareInput = { employeeId: staff[0], caseIds: [family.cases[0]!.id] };
@@ -1961,7 +2338,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         await postLink(family.schedule.id, "prepare", { ...prepareInput, caseId: family.cases[0]!.id }).expect(400);
         const { body: targets } = await http().get(`/admin/service-records/schedules/${family.schedule.id}/link-targets`).expect(200);
         expect(targets.targets.map((target: { recipientPhone: string }) => target.recipientPhone)).toEqual([phone(0)]);
-        const ready = await prepare(family.schedule.id, staff[0]!, prepareInput.caseIds);
+        const ready = await prepareV1(family.schedule.id, staff[0]!, prepareInput.caseIds);
         await postLink(family.schedule.id, "send", { ...ready.input, recipientPhone: phone(1) }).expect(409);
         await postLink(family.schedule.id, "send", { ...ready.input, recipientPhone: formattedPhone(0) }).expect(201);
         expect(calls().map(call => call.receiver)).toEqual([phone(0)]);

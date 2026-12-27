@@ -814,6 +814,7 @@ describe("ServiceRecordLinkService", () => {
                 },
                 service_record_token: { findMany: jest.fn().mockImplementation(async ({ where }) =>
                     where.NOT ? [] : [{ id: "token-1", linkTokenHash: selection.members[0]!.preparedLinkToken }]), updateMany: jest.fn() },
+                service_record_link_bundle: { findMany: jest.fn().mockResolvedValue([]) },
                 message_trigger_job: { ...base.message_trigger_job, findMany: jest.fn().mockResolvedValue([]),
                     create: jest.fn().mockResolvedValue({ id: "group-job" }) },
                 service_record_job_member: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
@@ -854,7 +855,7 @@ describe("ServiceRecordLinkService", () => {
             const activation = createAutomationActivationService();
             const templates = { getByKeyForBranch: jest.fn().mockResolvedValue({ content: "{{serviceRecordUrl}}" }) };
             const groups = new ServiceRecordLinkGroupService(prisma as never, branchLock as never, tokens as never,
-                templates as never, config as never, activation as never);
+                templates as never, config as never, activation as never, {} as never);
             const groupSend = jest.spyOn(groups, "send");
             const service = new ServiceRecordLinkService(
                 prisma as never, tokens as never, config as never, jobs as never, logs as never,
