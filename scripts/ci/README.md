@@ -35,10 +35,13 @@ files again after the filter runs. When tuning weights, compare the union of
 the shards with Jest's unsharded discovery for each lane and compare actual
 hosted job timings on the same selected paths.
 
-The shallow unit and real-database checkout steps let Git abort HTTP transfers
-that stay below 1,024 bytes per second for 20 seconds. The pinned checkout
-action can then retry the fetch. The threshold governs transfer speed and
-provides no overall checkout time cap.
+## Shallow PR checkouts
+
+Backend unit and real-database shards, backend auth E2E, all four backend
+full-flow jobs, Shared Contracts, Playwright and standalone Mobile Unit set
+Git's HTTP low-speed guard on the checkout step. Git aborts transfers that
+stay below 1,024 bytes per second for 20 seconds, and the pinned checkout
+action can retry the fetch. Total checkout time can exceed 20 seconds.
 
 ## Backend full-flow scheduling
 
