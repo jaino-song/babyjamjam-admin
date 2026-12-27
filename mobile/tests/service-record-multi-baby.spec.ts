@@ -1,10 +1,14 @@
+import { createHash } from "node:crypto";
+
 import { expect, test, type BrowserContext, type Page, type Route } from "@playwright/test";
 import type {
     ServiceRecordLinkCasesResponse,
     ServiceRecordLinkCaseSummary,
 } from "@babyjamjam/shared/types/service-record";
 import { SERVICE_RECORD_CASE_ID_HEADER } from "@babyjamjam/shared/types/service-record";
-import type { ServiceRecordContext, ServiceRecordSession } from "@babyjamjam/service-record-ui";
+
+import type { SubmissionBody, TokenServiceRecordContext, TokenSession } from "../src/components/app/service-record/token-session-write";
+import { SESSION_INSERTION_HEADER } from "../src/lib/service-records/insertion-marker";
 
 const LINK = "efl_bundle__" + "fixture-only-bundle-link-sentinel".padEnd(35, "x");
 const WRONG_LINK = "efl_bundle__" + "fixture-only-wrong-link-sentinel".padEnd(35, "x");
@@ -32,13 +36,20 @@ const basic = {
 
 interface FixtureCase {
     summary: ServiceRecordLinkCaseSummary;
-    context: ServiceRecordContext;
+    context: TokenServiceRecordContext;
+}
+
+function fixtureRowVersion(caseId: string, index: number, state: "empty" | "submitted") {
+    return createHash("sha256").update(`${caseId}:${index}:${state}`).digest("hex");
 }
 
 function fixtureCase(index: number, submitted: number, totalSessions = 15): FixtureCase {
     const displayName = index < 2 ? DUPLICATE_NAME : "";
     const caseId = CASE_IDS[index];
-    const sessions = Array.from({ length: submitted }, (_, offset): ServiceRecordSession => ({
+    const sessions = Array.from({ length: submitted }, (_, offset): TokenSession => ({
+        id: `${caseId}-${offset + 1}`,
+        serviceRecordCaseId: caseId,
+        rowVersion: fixtureRowVersion(caseId, offset + 1, "submitted"),
         sessionIndex: offset + 1,
         serviceDate: DAYS[offset] ?? DATE,
         locked: true,
@@ -58,6 +69,12 @@ function fixtureCase(index: number, submitted: number, totalSessions = 15): Fixt
             org: { name: "대역 제공기관" },
             header: { ...basic, babyName: displayName || "대역아기" },
             babyId: caseId, babyRank: index + 2, babyCount: 4,
+            insertionMarker: String(index + 1),
+            sessionWriteVersion: 1,
+            emptyRowVersions: Object.fromEntries(Array.from({ length: totalSessions - submitted }, (_, offset) => {
+                const sessionIndex = submitted + offset + 1;
+                return [sessionIndex, fixtureRowVersion(caseId, sessionIndex, "empty")];
+            })),
             totalSessions, sessions, startDate: DAYS[0], endDate: "2026-08-01", recordStatus: "IN_PROGRESS",
         },
     };
@@ -83,12 +100,13 @@ async function intercept(
     let authorized = verified;
     let allowed = [...fixture];
     const requests: Array<{ suffix: string; caseId?: string; method: string }> = [];
-    const submissions: Array<{ caseId: string; index: number; body: Record<string, unknown> }> = [];
+    const submissions: Array<{ caseId: string; index: number; body: SubmissionBody }> = [];
     let beforeDetail: (record: FixtureCase) => Promise<void> = async () => {};
-    let beforeSubmit: (route: Route, commit: () => void) => Promise<void> = async (route, commit) => {
+    const submitNormally = async (route: Route, commit: () => void) => {
         commit();
         await route.fulfill({ status: 201, json: { ok: true } });
     };
+    let beforeSubmit = submitNormally;
     await context.route("**/*", async (route) => {
         const url = new URL(route.request().url());
         if (url.origin !== appURL.origin || url.protocol !== appURL.protocol) return route.abort();
@@ -133,14 +151,30 @@ async function intercept(
         const submit = /^\/sessions\/(\d+)\/submit$/.exec(suffix);
         if (submit && method === "POST") {
             const index = Number(submit[1]);
-            const body = route.request().postDataJSON() as Record<string, unknown>;
-            submissions.push({ caseId: record.summary.caseId, index, body });
+            const caseId = record.summary.caseId;
+            const body = route.request().postDataJSON() as SubmissionBody;
+            const headers = route.request().headers();
+            const rowVersion = record.context.emptyRowVersions?.[index];
+            expect(headers[SESSION_INSERTION_HEADER]).toBe(record.context.insertionMarker);
+            expect(rowVersion).toBeDefined();
+            expect(headers["x-service-record-row-version"]).toBe(rowVersion);
+            submissions.push({ caseId, index, body });
             return beforeSubmit(route, () => {
                 expect(record.context.sessions.some((item) => item.sessionIndex === index && item.locked)).toBe(false);
+                // The context endpoint returns the persisted row with these fields outside answers.
+                const answers = Object.fromEntries(Object.entries(body.answers).filter(([key]) =>
+                    !["etcService", "notes", "paymentConfirmed"].includes(key)));
                 record.context.sessions.push({
-                    sessionIndex: index, serviceDate: String(body.serviceDate), locked: true,
-                    clientSignature: String(body.clientSignature), answers: body.answers as Record<string, unknown>,
+                    id: `${caseId}-${index}`,
+                    serviceRecordCaseId: caseId,
+                    rowVersion: fixtureRowVersion(caseId, index, "submitted"),
+                    sessionIndex: index, serviceDate: body.serviceDate, locked: true,
+                    submittedAt: "2026-07-21T02:00:00.000Z",
+                    momApproval: body.momApproval, clientSignature: body.clientSignature, answers,
+                    etcService: body.etcService?.trim() || null, notes: body.notes?.trim() || null,
+                    paymentConfirmed: body.paymentConfirmed,
                 });
+                delete record.context.emptyRowVersions?.[index];
                 record.summary.progress.submittedSessions += 1;
                 record.summary.sameDateContinuations = [];
                 if (record.summary.progress.submittedSessions === record.summary.progress.totalSessions) {
@@ -155,7 +189,7 @@ async function intercept(
         allow: (records: FixtureCase[]) => { allowed = records; },
         expire: () => { authorized = false; },
         beforeDetail: (handle: typeof beforeDetail) => { beforeDetail = handle; },
-        beforeSubmit: (handle: typeof beforeSubmit) => { beforeSubmit = handle; },
+        beforeSubmit: (handle = submitNormally) => { beforeSubmit = handle; },
     };
 }
 
@@ -199,7 +233,7 @@ async function fillPages(page: Page, note: string) {
     await expect(page.getByLabel("산모 서명 입력")).toBeVisible();
 }
 
-async function sign(page: Page) {
+async function sign(page: Page, endY = 56) {
     const pad = page.getByLabel("산모 서명 입력");
     await pad.scrollIntoViewIfNeeded();
     const box = await pad.boundingBox();
@@ -207,7 +241,7 @@ async function sign(page: Page) {
     if (!box) throw new Error("Signature bounds missing");
     await page.mouse.move(box.x + 24, box.y + 24);
     await page.mouse.down();
-    await page.mouse.move(box.x + 96, box.y + 56, { steps: 5 });
+    await page.mouse.move(box.x + 96, box.y + endY, { steps: 5 });
     await page.mouse.up();
 }
 
@@ -293,6 +327,8 @@ test("한 번 확인한 뒤 아기별 초안과 뒤로가기를 복원하고 권
 
 test("서버에서 제출을 확인한 뒤 같은 날짜의 다른 회차로 이동하고 서명과 실패를 분리한다", async ({ page, context }) => {
     const mock = await intercept(context);
+    const firstNote = "아기별 첫 입력";
+    const secondNote = "아기별 둘째 입력";
     const consoleMessages: string[] = [];
     page.on("console", (message) => consoleMessages.push(message.text()));
     page.on("pageerror", (error) => consoleMessages.push(error.message));
@@ -310,9 +346,10 @@ test("서버에서 제출을 확인한 뒤 같은 날짜의 다른 회차로 이
     await expect(overview(page)).toBeVisible();
     await startDay(page);
     await selectDate(page);
-    await fillPages(page, "아기별 첫 입력");
+    await fillPages(page, firstNote);
     await sign(page);
     expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain("data:image/");
+    const firstAttemptStart = mock.requests.length;
     await submit(page);
     await inFlight;
     await expect(page.locator('[role="tab"]').filter({ hasText: SECOND })).toBeDisabled();
@@ -320,22 +357,64 @@ test("서버에서 제출을 확인한 뒤 같은 날짜의 다른 회차로 이
     finish();
     const completion = page.getByRole("dialog", { name: `${FIRST} 6회차 제출 완료` });
     await expect(completion).toBeVisible();
+    expect(mock.requests.slice(firstAttemptStart, firstAttemptStart + 2)).toEqual([
+        { suffix: "/sessions/6/submit", caseId: CASE_IDS[0], method: "POST" },
+        { suffix: "/context", caseId: CASE_IDS[0], method: "GET" },
+    ]);
     await completion.getByRole("button", { name: `${SECOND} 5회차 작성하기` }).click();
     await expect(page.getByLabel("서비스 제공일", { exact: true })).toHaveValue(DATE);
-    await fillPages(page, "아기별 둘째 입력");
+    await fillPages(page, secondNote);
     await expect(page.getByLabel("산모 서명 입력")).toBeVisible();
     await expect(page.getByRole("button", { name: "확인", exact: true })).toBeDisabled();
-    await sign(page);
+    await sign(page, 72);
     mock.beforeSubmit((route) => route.abort("internetdisconnected"));
+    const secondAttemptStart = mock.requests.length;
     await submit(page);
-    await expect(page.getByText(/저장된 기록을 찾지 못했어요/)).toBeVisible();
-    await expect(page.getByText("아기별 둘째 입력")).toBeVisible();
+    const failure = page.getByRole("dialog", { name: "요청을 완료하지 못했습니다." });
+    await expect(failure.getByText(
+        "제출 결과를 확인하지 못했어요. 입력 내용은 남아 있어요. 다시 제출하면 먼저 저장 여부를 확인해요.",
+        { exact: true },
+    )).toBeVisible();
+    const secondCompletion = page.getByRole("dialog", { name: `${SECOND} 5회차 제출 완료` });
+    await expect(secondCompletion).toHaveCount(0);
+    await expect(page.getByText(secondNote, { exact: true })).toBeVisible();
+    expect(mock.requests.slice(secondAttemptStart, secondAttemptStart + 2)).toEqual([
+        { suffix: "/sessions/5/submit", caseId: CASE_IDS[1], method: "POST" },
+        { suffix: "/context", caseId: CASE_IDS[1], method: "GET" },
+    ]);
     expect(mock.submissions.map(({ caseId, index }) => [caseId, index])).toEqual([[CASE_IDS[0], 6], [CASE_IDS[1], 5]]);
-    expect(mock.submissions[0].body.notes).toBe("아기별 첫 입력");
-    expect(mock.submissions[1].body.notes).toBe("아기별 둘째 입력");
+    const [firstSubmission, failedSubmission] = mock.submissions;
+    expect(firstSubmission.body.notes).toBe(firstNote);
+    expect(failedSubmission.body.notes).toBe(secondNote);
+    expect(firstSubmission.body.clientSignature?.startsWith("data:image/")).toBe(true);
+    expect(failedSubmission.body.clientSignature?.startsWith("data:image/")).toBe(true);
+    expect(firstSubmission.body.clientSignature === failedSubmission.body.clientSignature).toBe(false);
     expect(mock.fixture[0].summary.progress.submittedSessions).toBe(6);
     expect(mock.fixture[1].summary.progress.submittedSessions).toBe(4);
-    for (const sentinel of [LINK, PHONE, SESSION_SENTINEL, CAREGIVER, DUPLICATE_NAME, "아기별 둘째 입력"]) {
+    expect(mock.fixture[1].context.sessions.some((row) => row.sessionIndex === 5)).toBe(false);
+
+    await failure.getByRole("button", { name: "확인", exact: true }).click();
+    mock.beforeSubmit();
+    const retryStart = mock.requests.length;
+    await submit(page);
+    await expect(secondCompletion).toBeVisible();
+    expect(mock.requests.slice(retryStart, retryStart + 2)).toEqual([
+        { suffix: "/context", caseId: CASE_IDS[1], method: "GET" },
+        { suffix: "/sessions/5/submit", caseId: CASE_IDS[1], method: "POST" },
+    ]);
+    expect(mock.submissions.map(({ caseId, index }) => [caseId, index])).toEqual([
+        [CASE_IDS[0], 6], [CASE_IDS[1], 5], [CASE_IDS[1], 5],
+    ]);
+    const firstSaved = mock.fixture[0].context.sessions.find((row) => row.sessionIndex === 6);
+    const secondSaved = mock.fixture[1].context.sessions.find((row) => row.sessionIndex === 5);
+    expect(firstSaved?.notes).toBe(firstNote);
+    expect(secondSaved?.notes).toBe(secondNote);
+    expect(firstSaved?.clientSignature === firstSubmission.body.clientSignature).toBe(true);
+    expect(secondSaved?.clientSignature === failedSubmission.body.clientSignature).toBe(true);
+    await secondCompletion.getByRole("button", { name: "제공기록표로 돌아가기" }).click();
+    await expect(tab(page, FIRST)).toHaveAccessibleName(/6회 제출, 전체 15회/);
+    await expect(tab(page, SECOND)).toHaveAccessibleName(/5회 제출, 전체 15회/);
+    for (const sentinel of [LINK, PHONE, SESSION_SENTINEL, CAREGIVER, DUPLICATE_NAME, firstNote, secondNote, "data:image/"]) {
         expect(consoleMessages.join("\n")).not.toContain(sentinel);
     }
 });
