@@ -64,10 +64,22 @@ function fixtureCase(index: number, submitted: number, totalSessions = 15): Fixt
 }
 
 async function intercept(
-    browser: BrowserContext,
+    context: BrowserContext,
     fixture = [fixtureCase(0, 5), fixtureCase(1, 4), fixtureCase(2, 0)],
     { verified = true } = {},
 ) {
+    const baseURL = test.info().project.use.baseURL;
+    if (!baseURL || !URL.canParse(baseURL)) {
+        throw new Error("Service record fixtures require an absolute Playwright baseURL");
+    }
+    const appURL = new URL(baseURL);
+    if (
+        (appURL.protocol !== "http:" && appURL.protocol !== "https:") ||
+        !["127.0.0.1", "localhost"].includes(appURL.hostname)
+    ) {
+        throw new Error("Service record fixtures require a loopback HTTP(S) Playwright baseURL");
+    }
+
     let authorized = verified;
     let allowed = [...fixture];
     const requests: Array<{ suffix: string; caseId?: string; method: string }> = [];
@@ -77,9 +89,9 @@ async function intercept(
         commit();
         await route.fulfill({ status: 201, json: { ok: true } });
     };
-    await browser.route("**/*", async (route) => {
+    await context.route("**/*", async (route) => {
         const url = new URL(route.request().url());
-        if (url.hostname !== "127.0.0.1") return route.abort();
+        if (url.origin !== appURL.origin || url.protocol !== appURL.protocol) return route.abort();
         if (!url.pathname.startsWith("/api/")) return route.continue();
         if (!url.pathname.startsWith(`/api${URL_PATH}/`)) {
             if (url.pathname === `/api/service-record/${WRONG_LINK}/link`) {
