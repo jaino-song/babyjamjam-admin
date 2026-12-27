@@ -6,7 +6,9 @@ import type { RecordLinkGroupSnapshot, ServiceRecordLinkTarget } from "@babyjamj
 import { Prisma } from "@prisma/client";
 
 import { BACKFILLED_SCALAR_LINK_PREFIX, GROUP_RECORD_LINK_PREFIX, readBackfilledLinkPolicy } from "application/policies/baby-record-provenance.policy";
-import { isBundleLinkToken, isPhoneChallengeLocked, lockRecordBundleCredentials } from "application/policies/service-record-link-bundle.policy";
+import {
+    isBundleLinkToken, isPhoneChallengeLocked, SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS,
+} from "application/policies/service-record-link-bundle.policy";
 import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
 import { MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import {
@@ -16,7 +18,6 @@ import {
     SERVICE_RECORD_LINK_RESCHEDULED_REASON,
 } from "domain/constants/service-record-link-message";
 import type { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
-import { lockRecordLinkSchedule } from "infrastructure/database/repositories/record-link-recovery.repository";
 import { resolveClientServiceState } from "domain/value-objects/service-status.vo";
 import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 
@@ -278,7 +279,6 @@ export async function resolveRecordLinkGroup(tx: Prisma.TransactionClient, job: 
     if (!manual && !job.dedupeKey.startsWith(RECORD_LINK_GROUP_KEY_PREFIX)) return null;
     const source = await readRecordLinkGroupSource(tx, job.branchId, job.employeeScheduleId, lock);
     if (!source || source.scope.clientId !== job.clientId || !canSendRecordLinkGroup(source, manual)) return null;
-    if (lock && group.version === 2) await lockRecordLinkSchedule(tx, source.schedule.id);
 
     const row = await tx.message_trigger_job.findFirst({
         where: {
@@ -329,15 +329,15 @@ export async function resolveRecordLinkGroup(tx: Prisma.TransactionClient, job: 
         variables: recordLinkGroupVariables(source, members[0]!),
     };
     if (group.version === 2) {
+        // At dispatch/retry, the source and schedule row locks above already
+        // serialize this read with every bundle, assignment and challenge writer.
+        const owner = { ...source.scope, scheduleId: source.schedule.id, employeeId: row.recipientEmployeeId };
+        const challengeLocked = [{ lockedAt: { not: null } },
+            { failedAttempts: { gte: SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS } }];
         const where = {
-            id: group.bundleId, ...source.scope, scheduleId: source.schedule.id, scheduleIncarnationId: source.schedule.incarnationId,
-            employeeId: row.recipientEmployeeId, active: true, revokedAt: null, expectedPhoneHash: recordLinkHash(phone),
+            ...owner, id: group.bundleId, scheduleIncarnationId: source.schedule.incarnationId,
+            active: true, revokedAt: null, expectedPhoneHash: recordLinkHash(phone),
         };
-        if (lock) {
-            const credential = await tx.service_record_link_bundle.findFirst({ where, select: { id: true } });
-            if (!credential) return null;
-            await lockRecordBundleCredentials(tx, [credential.id]);
-        }
         const bundle = await tx.service_record_link_bundle.findFirst({ where, include: { members: true } });
         const access = manual ? members : owned;
         const now = new Date();
@@ -345,6 +345,24 @@ export async function resolveRecordLinkGroup(tx: Prisma.TransactionClient, job: 
             || bundle.members.length !== access.length || !access.every(member => bundle.members.some(item =>
                 item.caseId === member.caseId && item.babyId === member.babyId && item.assignmentVersion === member.assignmentVersion
                 && !item.revokedAt && item.expiresAt > now))) return null;
+        const [lockedBundleMember, lockedIndividual] = await Promise.all([
+            tx.service_record_link_bundle_member.findFirst({
+                where: {
+                    ...owner, revokedAt: null,
+                    OR: access.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })),
+                    bundle: { scheduleIncarnationId: source.schedule.incarnationId, revokedAt: null, OR: challengeLocked },
+                },
+                select: { bundleId: true },
+            }),
+            tx.service_record_token.findFirst({
+                where: {
+                    branchId: owner.branchId, scheduleId: owner.scheduleId, employeeId: owner.employeeId,
+                    serviceRecordCaseId: { in: access.map(member => member.caseId) }, active: true, revokedAt: null, OR: challengeLocked,
+                },
+                select: { id: true },
+            }),
+        ]);
+        if (lockedBundleMember || lockedIndividual) return null;
         return {
             ...presentation, version: 2 as const, scheduleIncarnationId: source.schedule.incarnationId,
             occurrenceMembers: members.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })),
