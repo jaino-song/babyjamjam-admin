@@ -124,7 +124,7 @@ describeE2E("caregiver case authority over the real public routes", () => {
         return response.body.accessToken;
     }
 
-    async function fixture(singleton = false, split = false, period = { start, end }) {
+    async function fixture(singleton = false, split = false, period = { start, end }, clientEndDate = period.end) {
         const { start, end } = period;
         const branch = await db.branch.create({ data: { name: "QA-Baby access", slug: `qa-baby-access-${randomUUID()}` } });
         return scoped(branch.id, async () => {
@@ -134,7 +134,7 @@ describeE2E("caregiver case authority over the real public routes", () => {
             const [primary, assistant, next] = employees as [typeof employees[number], typeof employees[number], typeof employees[number]];
             const client = await db.client.create({
                 data: { branchId: branch.id, name: "QA-Client", serviceStatus: "active", voucherClient: true,
-                    bookingConfirmedAt: start, startDate: start, endDate: end },
+                    bookingConfirmedAt: start, startDate: start, endDate: clientEndDate },
             });
             const scope = { branchId: branch.id, clientId: client.id };
             const schedule = await db.employee_schedule.create({
@@ -210,13 +210,13 @@ describeE2E("caregiver case authority over the real public routes", () => {
 
     type AccessFixture = Awaited<ReturnType<typeof fixture>>;
 
-    async function bundleFixture() {
+    async function bundleFixture(clientEndDate?: Date) {
         const today = new Date().toISOString().slice(0, 10);
         const firstDate = KR_BUILTIN_CALENDAR.nextBusinessDay(today);
         const serviceDate = KR_BUILTIN_CALENDAR.nextBusinessDay(firstDate);
         const nextDate = KR_BUILTIN_CALENDAR.nextBusinessDay(serviceDate);
         const endDate = KR_BUILTIN_CALENDAR.addBusinessDays(firstDate, 10);
-        const f = await fixture(false, false, { start: new Date(firstDate), end: new Date(endDate) });
+        const f = await fixture(false, false, { start: new Date(firstDate), end: new Date(endDate) }, clientEndDate);
         const input = {
             ...f.scope, scheduleId: f.schedule.id, scheduleIncarnationId: f.schedule.incarnationId,
             employeeId: f.primary.id, expectedPhone: phone[0], mode: "manual" as const,
@@ -633,7 +633,7 @@ describeE2E("caregiver case authority over the real public routes", () => {
             await setHeader(v1Access, "QA-ExpiredSessionRefusal").expect(401);
         });
 
-        it("keeps the unrevoked bundle case until member expiry and rejects a changed phone", async () => {
+        it("keeps a qualifying incomplete case usable past member expiry while enforcing revocation and phone changes", async () => {
             const f = await bundleFixture();
             const access = await authorize(f.linkToken, phone[0]);
             await scoped(f.branch.id, () => bundles.revokeSubset({ ...f.input, members: [f.input.members[0]!] }));
@@ -649,8 +649,38 @@ describeE2E("caregiver case authority over the real public routes", () => {
                 where: { branchId: f.branch.id, bundleId: f.bundleId, caseId: f.second.id },
                 data: { expiresAt: new Date(0) },
             }));
+            expect((await cases(current, f.linkToken).expect(200)).body.cases).toMatchObject([{ caseId: f.second.id }]);
+            await bundleContext(current, f.linkToken, f.first.id).expect(401);
+            await bundleContext(current, f.linkToken, f.second.id).expect(200);
+            await withLink(http().put("/service-record/header").send({ ...header, babyName: "QA-LapsedOpen" }),
+                current, f.linkToken, f.second.id).expect(200);
+            expect((await status(f.linkToken).expect(200)).body.valid).toBe(true);
+
+            await scoped(f.branch.id, () => db.service_record_case.update({
+                where: { id: f.second.id, branchId: f.branch.id },
+                data: { status: "READY_TO_FINALIZE", completedAt: new Date() },
+            }));
             await cases(current, f.linkToken).expect(401);
             await bundleContext(current, f.linkToken, f.second.id).expect(401);
+            expect((await status(f.linkToken).expect(200)).body).toEqual({ valid: false, reason: "unavailable" });
+        });
+
+        it("expires nonqualifying bundle members independently", async () => {
+            const f = await bundleFixture(new Date("2026-11-30"));
+            const access = await authorize(f.linkToken, phone[0]);
+            const expire = (caseId: string) => scoped(f.branch.id, () => db.service_record_link_bundle_member.update({
+                where: { bundleId_caseId: { bundleId: f.bundleId, caseId }, branchId: f.branch.id },
+                data: { expiresAt: new Date(0) },
+            }));
+            await bundleContext(access, f.linkToken, f.first.id).expect(200);
+            await bundleContext(access, f.linkToken, f.second.id).expect(200);
+            await expire(f.first.id);
+            expect((await cases(access, f.linkToken).expect(200)).body.cases).toMatchObject([{ caseId: f.second.id }]);
+            await bundleContext(access, f.linkToken, f.first.id).expect(401);
+            await bundleContext(access, f.linkToken, f.second.id).expect(200);
+            await expire(f.second.id);
+            await cases(access, f.linkToken).expect(401);
+            await bundleContext(access, f.linkToken, f.second.id).expect(401);
             expect((await status(f.linkToken).expect(200)).body).toEqual({ valid: false, reason: "unavailable" });
         });
 

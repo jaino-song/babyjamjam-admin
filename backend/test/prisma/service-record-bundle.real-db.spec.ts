@@ -12,6 +12,7 @@ const ROLLBACK_FIXTURES = new Error("Roll back the synthetic link bundle fixture
 const START = new Date("2026-12-27T00:00:00Z");
 const FIRST_EXPIRY = new Date("2026-12-28T15:00:00Z");
 const SECOND_EXPIRY = new Date("2026-12-29T15:00:00Z");
+const CI_BUNDLE_STORAGE_TARGET = /^postgresql:\/\/postgres@(localhost|127\.0\.0\.1):5432\/throwaway_ci$/;
 
 const linkToken = () => `efl_bundle__${randomBytes(26).toString("base64url")}`;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -93,15 +94,20 @@ describeReal("service-record link bundle storage (real PostgreSQL)", () => {
     beforeAll(() => {
         assertThrowawayTarget();
         const url = process.env["DATABASE_URL"];
-        if (!url?.endsWith("/throwaway_baby_access_verify")
-            || process.env["CI"] !== "true" || process.env["NODE_ENV"] !== "test"
-            || process.env["E2E_VENDOR_STUBS"] !== "1") {
-            throw new Error("Bundle storage tests require the isolated throwaway_baby_access_verify harness");
+        if (!url || process.env["CI"] !== "true" || process.env["NODE_ENV"] !== "test") {
+            throw new Error("Bundle storage tests require a disposable CI or isolated test database");
         }
-        const interfaces = readFileSync("/proc/net/dev", "utf8").trim().split("\n").slice(2)
-            .map(line => line.split(":")[0]?.trim());
-        if (interfaces.length !== 1 || interfaces[0] !== "lo") {
-            throw new Error("Bundle storage tests require a loopback-only network namespace");
+        // The real-database CI job provisions this exact target as a service container.
+        // The standalone harness keeps its original namespace and stub requirements.
+        if (!CI_BUNDLE_STORAGE_TARGET.test(url)) {
+            if (!url.endsWith("/throwaway_baby_access_verify") || process.env["E2E_VENDOR_STUBS"] !== "1") {
+                throw new Error("Bundle storage tests require throwaway_ci or the isolated throwaway_baby_access_verify harness");
+            }
+            const interfaces = readFileSync("/proc/net/dev", "utf8").trim().split("\n").slice(2)
+                .map(line => line.split(":")[0]?.trim());
+            if (interfaces.length !== 1 || interfaces[0] !== "lo") {
+                throw new Error("Bundle storage tests require a loopback-only network namespace");
+            }
         }
         databaseUrl = url;
         db = new PrismaClient({ datasourceUrl: databaseUrl });

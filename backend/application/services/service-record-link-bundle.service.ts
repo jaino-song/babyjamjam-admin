@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "@babyjamjam/shared/message/service-record-links";
 import { ConflictException } from "@nestjs/common";
 import { Prisma, type PrismaClient, type service_record_link_bundle } from "@prisma/client";
 import { z } from "zod";
@@ -21,7 +22,6 @@ import { codeOnlyProblemBody } from "application/utils/problem-bodies";
 import { getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
 import { isRecordWindowOpen, readLatestTerminationState } from "infrastructure/database/utils/client-termination-latch";
 import { tenantContextStore } from "infrastructure/tenant/tenant-context.store";
-import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "../../vendor/shared-agent/message/service-record-links";
 
 import { canSendRecordLinkGroup, readRecordLinkGroupSource, recordLinkPhone } from "./service-record-link-group-source";
 import type { ServiceRecordSecurityEventService } from "./service-record-security-event.service";

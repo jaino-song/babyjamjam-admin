@@ -1,9 +1,11 @@
-import {
-    BACKFILLED_SCALAR_LINK_PREFIX, GROUP_RECORD_LINK_PREFIX, readBackfilledLinkPolicy,
-} from "application/policies/baby-record-provenance.policy";
+import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "@babyjamjam/shared/message/service-record-links";
 import { BadRequestException, ConflictException, Injectable, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { createHash, randomBytes } from "crypto";
+
+import {
+    BACKFILLED_SCALAR_LINK_PREFIX, GROUP_RECORD_LINK_PREFIX, readBackfilledLinkPolicy,
+} from "application/policies/baby-record-provenance.policy";
 import { lockClientForScheduleWrite } from "application/policies/employee-schedule-invariants.policy";
 import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { isRecordWindowOpen, readLatestTerminationState } from "infrastructure/database/utils/client-termination-latch";
@@ -18,7 +20,6 @@ import {
     BUNDLE_ACCESS_TOKEN_PREFIX, bundleCaseId, isBundleLinkToken, SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS,
     SERVICE_RECORD_PHONE_CHALLENGE_WINDOW_MS, revokeRecordBundleMembers, setRecordBundleMemberExpiry,
 } from "application/policies/service-record-link-bundle.policy";
-import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "../../vendor/shared-agent/message/service-record-links";
 import { ServiceRecordLinkBundleService } from "./service-record-link-bundle.service";
 
 import { isServiceRecordTokenPastLife, serviceRecordTokenLifeFacts, type ServiceRecordTokenLifeFacts } from "application/policies/service-record-token-life.policy";

@@ -16,9 +16,12 @@ import { SERVICE_RECORD_LINK_RULE_ID } from "domain/constants/service-record-lin
 import { SYSTEM_TEMPLATE_REGISTRY, SystemTemplateKey } from "domain/constants/system-template-registry";
 import type { MessageTriggerJobPayload } from "domain/entities/message-trigger-job.entity";
 import { ALIGO_SMS_API_PORT } from "domain/ports/aligo-sms-api.port";
+import { EFORMSIGN_CLIENT_REPOSITORY } from "domain/repositories/eformsign.client.interface";
 import { MESSAGE_LOG_REPOSITORY, type IMessageLogRepository } from "domain/repositories/message-log.repository.interface";
+import { AligoApiClient } from "infrastructure/api/aligo-api.client";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { TenantModule } from "infrastructure/tenant/tenant.module";
+import { E2eEformsignClientStub } from "infrastructure/vendor-stubs/e2e-vendor-stubs";
 import { ClientModule } from "module/client.module";
 import { EmployeeModule } from "module/employee.module";
 import { EmployeeScheduleModule } from "module/employee-schedule.module";
@@ -48,11 +51,19 @@ describeReal("service-record bundle SMS compatibility over PostgreSQL", () => {
 
     beforeAll(async () => {
         assertThrowawayTarget();
-        if (process.env["E2E_VENDOR_STUBS"] !== "1") throw new Error("Bundle SMS fixtures require vendor stubs");
         const module = await Test.createTestingModule({ imports: [
-            ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }),
+            ConfigModule.forRoot({
+                isGlobal: true,
+                ignoreEnvFile: true,
+                skipProcessEnv: true,
+                load: [() => ({ E2E_VENDOR_STUBS: "1", STORAGE_BOOTSTRAP_DISABLED: "1" })],
+            }),
             TenantModule, ClientModule, EmployeeModule, EmployeeScheduleModule, MessageDeliveryModule, SchedulerLeaseModule,
-        ] }).overrideProvider(ALIGO_SMS_API_PORT).useValue(carrier).compile();
+        ] })
+            .overrideProvider(AligoApiClient).useValue(carrier)
+            .overrideProvider(EFORMSIGN_CLIENT_REPOSITORY).useValue(new E2eEformsignClientStub())
+            .compile();
+        if (module.get(ALIGO_SMS_API_PORT) !== carrier) throw new Error("Bundle SMS fixtures require the scripted carrier");
         app = module.createNestApplication({ logger: false });
         await app.init();
         db = app.get(PrismaService);

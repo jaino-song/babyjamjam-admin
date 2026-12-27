@@ -398,12 +398,20 @@ describeReal("service-record bundle access (PostgreSQL)", () => {
         const f = await fixture();
         const { linkToken, access } = await open(f);
         const prior = await assertLive(f, linkToken, access);
+        // Completed cases are no longer eligible for the open-record lifetime.
+        await db.raw.service_record_case.updateMany({
+            where: { ...f.scope, id: { in: f.cases.map(record => record.id) } },
+            data: { status: "READY_TO_FINALIZE", completedAt: now },
+        });
+        await assertLive(f, linkToken, access);
         jest.setSystemTime(getServiceRecordTokenExpiresAt(endDate));
         await expect(tokens.resolveAccessContexts(access, linkToken)).resolves.toEqual([]);
         await f.inWrite(tx => refreshTokenExpiry(tx, f.scope.branchId, f.second.id, scenarioDate(18), { raiseOnly: true }));
         await expect(tokens.resolveAccessContexts(access, linkToken)).resolves.toEqual([]);
         await expect(writeAuthority(f, prior, f.second.id)).resolves.toBeNull();
-        await assertLive(f, linkToken, await verify(linkToken));
+        const renewed = await verify(linkToken);
+        await assertLive(f, linkToken, renewed);
+        await expect(tokens.resolveAccess(renewed, linkToken, f.first.id)).resolves.toBeNull();
     });
 
     it("mirrors the confirmed edit's end date into bundle members and keeps an authorized sibling usable", async () => {

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
+import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "@babyjamjam/shared/message/service-record-links";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { isServiceRecordTokenPastLife, serviceRecordTokenLifeFacts } from "./service-record-token-life.policy";
-import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "../../vendor/shared-agent/message/service-record-links";
 
 export const BUNDLE_ACCESS_TOKEN_PREFIX = "efa_bundle__";
 export const SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS = 5;
