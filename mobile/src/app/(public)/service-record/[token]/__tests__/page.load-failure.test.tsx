@@ -1272,8 +1272,17 @@ describe("service-record page load failures", () => {
         expect(screen.getByRole("button", { name: A_SUBMITTED })).toBeInTheDocument();
     });
 
-    it.each(["same row", "overlapping notes", "replacement", "unknown id", "different case", "different baby", "new marker"])(
-        "recovers a first submit's later edits after remount only for the same signed slot (%s)", async (outcome) => {
+    it.each([
+        ...["same row", "overlapping notes", "replacement", "unknown id", "different case", "different baby", "new marker"]
+            .map(outcome => [outcome, "reload"] as const),
+        ["same row", "retry then reload"],
+        ["same row", "review then reload"],
+        ["overlapping notes", "repeat retry read"],
+        ["replacement", "retry then reload"],
+        ["replacement", "review then reload"],
+        ["replacement", "retry reads replacement"],
+    ] as const)(
+        "recovers a first submit's later edits only for the same signed slot (%s, %s)", async (outcome, transition) => {
             const initial = { ...decemberContext(), babyId: 1 };
             const notes = "added after the first submit";
             const overlap = outcome === "overlapping notes";
@@ -1292,7 +1301,7 @@ describe("service-record page load failures", () => {
                 }),
             };
             const saved = { ...refreshed, sessions: refreshed.sessions.map(row => row.id === "a" ? { ...row, notes, rowVersion: B_VERSION } : row) };
-            const reads = jest.fn(() => json(saved)).mockReturnValueOnce(json(initial)).mockReturnValueOnce(json(refreshed));
+            const reads = jest.fn(() => json(saved)).mockReturnValueOnce(json(initial));
             const submit = jest.fn(() => json({}, 201)).mockReturnValueOnce(json({}, 503));
             serve({ "/context": reads, [A_PATH]: submit });
             const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
@@ -1314,11 +1323,41 @@ describe("service-record page load failures", () => {
             expect(Object.values(window.sessionStorage).join(" ")).not.toContain(SIGNATURE);
             expect(requestCount(A_PATH)).toBe(1);
 
+            const reviewedBeforeReload = transition === "review then reload";
+            const recovery = () => within(screen.getByRole("dialog", { name: "이어서 작성할까요?" }));
+            if (transition !== "reload") {
+                const changedBeforeRetry = { ...initial, sessions: initial.sessions.map(row => row.id === "a"
+                    ? { ...fresh, rowVersion: B_VERSION, etcService: "server walk before retry" } : row) };
+                if (transition === "repeat retry read") reads.mockReturnValueOnce(json({}, 503));
+                reads.mockReturnValueOnce(json(transition === "retry reads replacement" ? refreshed : changedBeforeRetry));
+                await user.click(screen.getByRole("button", { name: "다음" }));
+                await user.click(screen.getByRole("button", { name: "서명 그리기" }));
+                await confirmDay(user);
+                expect(requestCount(A_PATH)).toBe(1);
+                await acknowledgeWriteNotice(user);
+                if (transition === "repeat retry read") {
+                    await confirmDay(user);
+                    expect(requestCount(A_PATH)).toBe(1);
+                    await acknowledgeWriteNotice(user);
+                }
+                expect(reads).toHaveBeenCalledTimes(transition === "repeat retry read" ? 3 : 2);
+                expect(window.sessionStorage.getItem(QUOTA_KEY)).toContain(notes);
+                if (reviewedBeforeReload) {
+                    await user.click(screen.getByRole("button", { name: A_SUBMITTED }));
+                    await acknowledgeWriteNotice(user);
+                    expect(screen.getByText("server walk before retry")).toBeInTheDocument();
+                    await user.click(recovery().getByRole("button", { name: "취소" }));
+                    await acceptLatestRecord(user);
+                    expect(screen.queryByText(notes)).not.toBeInTheDocument();
+                }
+            }
+
             mounted.unmount();
+            reads.mockReturnValueOnce(json(refreshed));
             render(<ServiceRecordPage />);
             await advance();
             await user.click(screen.getByRole("button", { name: A_SUBMITTED }));
-            if (sameSlot) await acknowledgeWriteNotice(user);
+            if (sameSlot && !reviewedBeforeReload) await acknowledgeWriteNotice(user);
             expect(screen.getByText(fresh.notes)).toBeInTheDocument();
             expect(screen.queryByText(notes)).not.toBeInTheDocument();
             if (!sameSlot) {
@@ -1327,12 +1366,11 @@ describe("service-record page load failures", () => {
                 expect(requestCount(A_PATH)).toBe(1);
                 return;
             }
-            const recovery = () => within(screen.getByRole("dialog", { name: "이어서 작성할까요?" }));
             await user.click(recovery().getByRole("button", { name: "취소" }));
             expect(screen.queryByText(notes)).not.toBeInTheDocument();
             expect(window.sessionStorage.getItem(QUOTA_KEY)).toContain(notes);
             expect(requestCount(A_PATH)).toBe(1);
-            if (!overlap) await acceptLatestRecord(user);
+            if (!overlap && !reviewedBeforeReload) await acceptLatestRecord(user);
             showHistoryStep("?step=overview", false);
             await user.click(screen.getByRole("button", { name: A_SUBMITTED }));
             if (overlap) await acknowledgeWriteNotice(user);

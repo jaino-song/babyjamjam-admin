@@ -1570,7 +1570,16 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                     await refreshCommittedWrite(write, generation, true, fresh);
                     return;
                 }
-                if (!sameVersion(requestTarget, sessionTarget(fresh, submittedDay))) {
+                const latestTarget = sessionTarget(fresh, submittedDay);
+                if (!origin.editing && findUncertainSlotRecovery(row, latestTarget, write.storedDraft)) {
+                    // The changed payload cannot confirm the submission. Keep its baseline for explicit recovery.
+                    const formIsCurrent = isWriteFormCurrent(write);
+                    contextGeneration.current += 1;
+                    applyLoadedContext(fresh, formIsCurrent ? "push" : "replace", write);
+                    if (formIsCurrent) setErrorNotificationMessage(ROW_REVIEW_NOTICE);
+                    return;
+                }
+                if (!sameVersion(requestTarget, latestTarget)) {
                     saveFence(requestTarget, { target: requestTarget, state: "conflict" });
                     if (isWriteFormCurrent(write)) {
                         const latest = makeSessionForm(submittedDay, fresh, origin.editing);
