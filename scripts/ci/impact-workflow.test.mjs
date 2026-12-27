@@ -408,6 +408,69 @@ test('frontend checks reject matrix, shard, setup and gate regressions', async t
     });
   }
 });
+const shallowCheckoutBase = '57725af847aae0f88fb68b966eb905ebf98d3d5b';
+const shallowCheckout = [
+  '    steps:',
+  '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0',
+  '        with:',
+  '          persist-credentials: false',
+  '',
+].join('\n');
+const slowCheckoutEnv = "        env:\n          GIT_HTTP_LOW_SPEED_LIMIT: '1024'\n          GIT_HTTP_LOW_SPEED_TIME: '20'\n";
+const checkoutWithSlowEnv = shallowCheckout.replace('        with:', `${slowCheckoutEnv}        with:`);
+
+// Project only the exact checkout prefix within the named job before comparing snapshots.
+function shallowCheckoutAtBase(text, id) {
+  const job = jobText(text, id);
+  assert.ok(job?.includes(checkoutWithSlowEnv), `${id}: exact step-scoped shallow checkout`);
+  return text.replace(job, () => job.replace(checkoutWithSlowEnv, shallowCheckout));
+}
+
+for (const [file, ids] of Object.entries({
+  'shared-contracts-ci.yml': ['shared-contracts'],
+  'backend-ci.yml': ['auth-e2e'],
+  'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'call-inbox', 'baby-record-message-groups'],
+  'playwright.yml': ['test'],
+  'mobile-unit-ci.yml': ['mobile-unit'],
+})) test(`${file}: slow checkout changes only the designated shallow steps`, () => {
+  const current = read(file);
+  const before = execFileSync('git', ['show', `${shallowCheckoutBase}:.github/workflows/${file}`], {cwd: root, encoding: 'utf8'});
+  const assertSnapshot = text => {
+    const projected = ids.reduce(shallowCheckoutAtBase, text);
+    if (file === 'backend-ci.yml') {
+      assert.equal(jobText(projected, 'auth-e2e'), jobText(before, 'auth-e2e'), 'auth-e2e snapshot');
+      // The shard jobs have their own snapshots. Reject any additional settings outside auth-e2e.
+      for (const key of ['GIT_HTTP_LOW_SPEED_LIMIT', 'GIT_HTTP_LOW_SPEED_TIME']) {
+        assert.equal(projected.split(key).length, before.split(key).length, `${key} outside auth-e2e`);
+      }
+    } else {
+      assert.equal(projected, before, `${file} workflow snapshot`);
+    }
+  };
+  assertSnapshot(current);
+  const workflowEnv = slowCheckoutEnv.replace(/^ {8}/gm, '');
+  assert.throws(() => assertSnapshot(workflowEnv + current), /snapshot|GIT_HTTP_LOW_SPEED_LIMIT outside auth-e2e/);
+  const jobEnv = slowCheckoutEnv.replace(/^ {4}/gm, '');
+  for (const id of ids) {
+    const job = jobText(current, id);
+    for (const [replacement, error] of [
+      [shallowCheckout, /exact step-scoped shallow checkout/],
+      [checkoutWithSlowEnv.replace("'20'", '20'), /exact step-scoped shallow checkout/],
+      [checkoutWithSlowEnv.replace("'1024'", "'2048'"), /exact step-scoped shallow checkout/],
+      [checkoutWithSlowEnv.replace('        with:', '          UNAPPROVED: true\n        with:'), /exact step-scoped shallow checkout/],
+      [checkoutWithSlowEnv.replace('persist-credentials: false', 'persist-credentials: true'), /exact step-scoped shallow checkout/],
+      [checkoutWithSlowEnv.replace(/@[0-9a-f]{40}/, '@v4'), /exact step-scoped shallow checkout/],
+      [checkoutWithSlowEnv + '          fetch-depth: 0\n', /snapshot/],
+      [checkoutWithSlowEnv + '        if: false\n', /snapshot/],
+      [checkoutWithSlowEnv + checkoutWithSlowEnv.replace('    steps:\n', ''), /snapshot/],
+      [jobEnv + shallowCheckout, /exact step-scoped shallow checkout/],
+      [jobEnv + checkoutWithSlowEnv, /snapshot/],
+    ]) {
+      assert.throws(() => assertSnapshot(current.replace(job, () => job.replace(checkoutWithSlowEnv, replacement))), error);
+    }
+  }
+});
+
 test('backend checks runner pin rejects latest, 26.04, missing and array values',()=>{
   const text=read('backend-ci.yml'),block=jobText(text,'checks');
   const runner='    runs-on: ubuntu-24.04\n';
@@ -702,7 +765,7 @@ test('backend scope reads the protected helper and bootstraps full coverage when
 test('backend auth matrix/steps and every operational/deploy block remain byte-identical',()=>{
   const before = old('backend-ci.yml'), current = read('backend-ci.yml');
   const after = backendWorkflowAtBase(current, 'backend-ci.yml');
-  const a = parse(before).jobs, b = parse(after).jobs;
+  const a = parse(before).jobs, b = parse(shallowCheckoutAtBase(after, 'auth-e2e')).jobs;
   assertBackendJobChanges(a,b,'backend-ci.yml',['impact','checks','unit','real-database']);
   for(const id of Object.keys(a).filter(id=>!['verify','auth-e2e','deploy-lightsail'].includes(id))) {
     assert.equal(jobText(after,id),jobText(before,id),`${id} raw block changed`);assert.deepEqual(b[id],a[id]);
@@ -847,7 +910,7 @@ function playwrightEnabled(job, outputs, result = 'success', cancelled = false) 
     {impact:{result,outputs}}, () => cancelled);
 }
 test('Playwright conditions the full service job, preserves the full lane and event surface, and has no cycles', () => {
-  const w = parse(read('playwright.yml')), before = parse(correctionOld('playwright.yml'));
+  const w = parse(shallowCheckoutAtBase(read('playwright.yml'), 'test')), before = parse(correctionOld('playwright.yml'));
   assert.deepEqual(w.on, before.on);
   assert.deepEqual(w.permissions, {contents:'read'});
   assert.deepEqual(Object.keys(w.jobs).sort(), ['impact','test']);
