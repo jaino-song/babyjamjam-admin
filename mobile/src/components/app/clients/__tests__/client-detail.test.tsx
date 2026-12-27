@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
@@ -1565,6 +1566,12 @@ describe("제공기록지 일정 변경 menu item", () => {
   // The backend only creates the service-record case once the booking is confirmed, so the schedule change
   // is offered for booking-confirmed clients only.
   const confirmedClient: Client = { ...client, serviceStatus: "waiting", bookingConfirmedAt: "2026-10-13T00:00:00.000Z" };
+  const originalRandomUUID = Object.getOwnPropertyDescriptor(crypto, "randomUUID");
+  beforeAll(() => Object.defineProperty(crypto, "randomUUID", { configurable: true, value: randomUUID }));
+  afterAll(() => {
+    if (originalRandomUUID) Object.defineProperty(crypto, "randomUUID", originalRandomUUID);
+    else Reflect.deleteProperty(crypto, "randomUUID");
+  });
 
   beforeEach(() => {
     mockMessageBranchRole = "manager";
@@ -1589,18 +1596,18 @@ describe("제공기록지 일정 변경 menu item", () => {
     renderDetail(null, confirmedClient);
     await user.click(screen.getByRole("button", { name: "고객 옵션" }));
     await user.click(screen.getByRole("menuitem", { name: "제공기록지 링크 재설정" }));
-    await user.click(screen.getByRole("button", { name: "링크 재설정" }));
   };
 
   it("resets both babies, shows both URLs, and copies them in rank order", async () => {
     const user = userEvent.setup();
-    jest.mocked(fetchClientServiceRecords).mockResolvedValueOnce(overview(31));
+    jest.mocked(fetchClientServiceRecords).mockResolvedValueOnce(overview(31)).mockResolvedValueOnce(overview(31));
     mockInvalidateQueries.mockClear();
     reset.mockReset().mockResolvedValueOnce({ kind: "group", employeeId: 31, members: [secondLink, firstLink] });
     await openReset(user);
+    await user.click(await screen.findByRole("button", { name: "링크 재설정" }));
 
     await screen.findByRole("button", { name: "링크 복사" });
-    expect(reset.mock.calls).toEqual([[51, { employeeId: 31, members: [firstTarget, secondTarget] }]]);
+    expect(reset.mock.calls).toEqual([[51, { employeeId: 31, members: [firstTarget, secondTarget] }, expect.stringMatching(/^[\da-f-]{36}$/i)]]);
     const fields = screen.getAllByRole("textbox", { name: /첫째|둘째/ });
     expect(fields[0]).toHaveAccessibleName("첫째");
     expect(fields[0]).toHaveValue(firstLink.serviceRecordUrl);
@@ -1611,10 +1618,12 @@ describe("제공기록지 일정 변경 menu item", () => {
     expect(mockInvalidateQueries.mock.calls).toEqual([[{
       queryKey: ["service-records", "client-overview", confirmedClient.id],
     }]]);
+
   });
 
   it("refreshes the overview after both caregiver resets finish and keeps the confirm dialog open on failure", async () => {
-    jest.mocked(fetchClientServiceRecords).mockResolvedValueOnce(overview(32));
+    const user = userEvent.setup();
+    jest.mocked(fetchClientServiceRecords).mockResolvedValueOnce(overview(32)).mockResolvedValueOnce(overview(32));
     mockInvalidateQueries.mockClear();
     jest.mocked(toast).mockClear();
     let finishFirst!: () => void;
@@ -1624,7 +1633,8 @@ describe("제공기록지 일정 변경 menu item", () => {
     reset.mockReset()
       .mockReturnValueOnce(firstResponse)
       .mockRejectedValueOnce(new Error("second reset failed"));
-    await openReset(userEvent.setup());
+    await openReset(user);
+    await user.click(await screen.findByRole("button", { name: "링크 재설정" }));
 
     expect(reset).toHaveBeenCalledTimes(2);
     expect(mockInvalidateQueries).not.toHaveBeenCalled();
@@ -1643,6 +1653,12 @@ describe("제공기록지 일정 변경 menu item", () => {
     expect(mockInvalidateQueries.mock.calls).toEqual([[{
       queryKey: ["service-records", "client-overview", confirmedClient.id],
     }]]);
+
+    jest.mocked(fetchClientServiceRecords).mockResolvedValueOnce(overview(32));
+    reset.mockResolvedValueOnce({ kind: "group", employeeId: 32, members: [secondLink] });
+    await user.click(screen.getByRole("button", { name: "링크 재설정" }));
+    expect(await screen.findByRole("button", { name: "링크 복사" })).toBeInTheDocument();
+    expect(reset.mock.calls.slice(2)).toEqual([[51, { employeeId: 32, members: [secondTarget] }]]);
   });
 
   it("does not refresh the overview when there are no reset targets", async () => {
