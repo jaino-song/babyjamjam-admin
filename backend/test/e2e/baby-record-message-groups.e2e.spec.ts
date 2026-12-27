@@ -381,8 +381,22 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         expect((await db.service_record_token.findUniqueOrThrow({ where })).expiresAt).toEqual(laterExpiry);
     });
 
+    it("keeps an expired retained primary link of an open record valid until the record is complete", async () => {
+        const f = await signedLegacyFamily();
+        const path = `/clients/${f.scope.clientId}`;
+        await http().patch(path).send(f.save).expect(200);
+        const where = { branchId, id: f.token.id };
+        const expired = await db.service_record_token.update({ where, data: { expiresAt: new Date(0) } });
+        await extendClientInternally(f.scope.clientId, dateAt(21));
+        expect(isDeepStrictEqual(await db.service_record_token.findUniqueOrThrow({ where }), expired)).toBe(true);
+        await legacyStatus(f.linkToken).expect(200, { valid: true });
+
+        // The same link and family: only the record it points to becomes complete.
+        await db.service_record_case.update({ where: { branchId, id: f.record.id }, data: { completedAt: new Date() } });
+        await legacyStatus(f.linkToken).expect(200, { valid: false, reason: "unavailable" });
+    });
+
     it.each([
-        ["expired", { expiresAt: new Date(0) }],
         ["revoked", { revokedAt: new Date() }],
         ["inactive", { active: false }],
     ] as const)(
