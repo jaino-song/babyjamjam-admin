@@ -1341,7 +1341,7 @@ describe("ContractCreationForm voucher year", () => {
     expect(useFormStore.getState().voucherYear).toBe(2025);
   });
 
-  it("clears all three amounts when the next client has no stored prices", () => {
+  it("replaces all three amounts with the table row when the next client has no stored prices", () => {
     const nextClient = {
       ...spanningClient, id: 404, phone: "010-1111-3333", fullPrice: null, grant: null, actualPrice: null,
     };
@@ -1350,7 +1350,7 @@ describe("ContractCreationForm voucher year", () => {
     selectClient(spanningClient);
     expect(useFormStore.getState()).toMatchObject(previousAmounts);
     selectClient(nextClient);
-    expect(useFormStore.getState()).toMatchObject(emptyAmounts);
+    expect(useFormStore.getState()).toMatchObject(previousRowAmounts);
   });
 
   const PRICE_LOAD_FAILED_TEXT = "요금 정보를 불러오지 못했어요";

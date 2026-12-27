@@ -33,6 +33,8 @@ interface FormStore {
     fullPrice: string;
     grant: string;
     actualPrice: string;
+    // 저장된 금액이 없는 고객을 골라, 요금표 금액을 받으면 채우려고 기다리는 중.
+    amountFillPending: boolean;
     paymentDate: string;
     voucherType: string;
     voucherDuration: string;
@@ -78,6 +80,8 @@ interface FormStore {
     setEndDate: (endDate: string) => void;
     markEndDateKept: () => void;
     clearKeptEndDateInputs: () => void;
+    // 금액을 비우고 요금표 금액을 기다려요. 금액·유형·기간을 쓰거나 고객이 바뀌면 기다림이 끝나요.
+    startAmountFill: () => void;
     setFullPrice: (fullPrice: string) => void;
     setGrant: (grant: string) => void;
     setActualPrice: (actualPrice: string) => void;
@@ -123,6 +127,7 @@ const INITIAL_STATE = {
     fullPrice: "",
     grant: "",
     actualPrice: "",
+    amountFillPending: false,
     paymentDate: "",
     voucherType: "",
     voucherDuration: "",
@@ -142,6 +147,7 @@ export const useFormStore = create<FormStore>((set) => {
             registeredClientId: clientId === state.clientId ? state.registeredClientId : null,
             formAttachedClientId: null,
             keptEndDateInputs: clientId !== null && clientId === state.clientId ? state.keptEndDateInputs : null,
+            amountFillPending: clientId !== null && clientId === state.clientId && state.amountFillPending,
         })),
         setClientIdKeepingEndDate: (clientId: number | null) => set((state) => ({
             clientId,
@@ -158,6 +164,7 @@ export const useFormStore = create<FormStore>((set) => {
         setAddress: (address: string) => set({ address }),
         resetClientFields: () => set({
             keptEndDateInputs: null,
+            amountFillPending: false,
             clientId: null,
             formAttachedClientId: null,
             isManualEntry: false,
@@ -211,12 +218,13 @@ export const useFormStore = create<FormStore>((set) => {
             keptEndDateInputs: { startDate: state.startDate, voucherDuration: state.voucherDuration },
         })),
         clearKeptEndDateInputs: () => set({ keptEndDateInputs: null }),
-        setFullPrice: (fullPrice: string) => set({ fullPrice }),
-        setGrant: (grant: string) => set({ grant }),
-        setActualPrice: (actualPrice: string) => set({ actualPrice }),
+        startAmountFill: () => set({ fullPrice: "", grant: "", actualPrice: "", amountFillPending: true }),
+        setFullPrice: (fullPrice: string) => set({ fullPrice, amountFillPending: false }),
+        setGrant: (grant: string) => set({ grant, amountFillPending: false }),
+        setActualPrice: (actualPrice: string) => set({ actualPrice, amountFillPending: false }),
         setPaymentDate: (paymentDate: string) => set({ paymentDate }),
-        setVoucherType: (voucherType: string) => set({ voucherType }),
-        setVoucherDuration: (voucherDuration: string) => set({ voucherDuration }),
+        setVoucherType: (voucherType: string) => set({ voucherType, amountFillPending: false }),
+        setVoucherDuration: (voucherDuration: string) => set({ voucherDuration, amountFillPending: false }),
         setVoucherYear: (voucherYear: number) => set({ voucherYear }),
         setArea: (area: string) => set({ area }),
         startNewDraft: () => set((state) => ({

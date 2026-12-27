@@ -277,3 +277,57 @@ describe("form store kept end date inputs", () => {
     expect(kept()).toBeNull();
   });
 });
+
+describe("form store pending amount fill", () => {
+  const store = () => useFormStore.getState();
+  const pending = () => store().amountFillPending;
+  const start = () => {
+    store().setClientId(501);
+    store().setFullPrice("1");
+    store().setGrant("2");
+    store().setActualPrice("3");
+    store().startAmountFill();
+  };
+
+  beforeEach(() => {
+    store().resetAll();
+  });
+
+  it("empties the amounts and waits", () => {
+    start();
+
+    expect(pending()).toBe(true);
+    expect(store()).toMatchObject({ fullPrice: "", grant: "", actualPrice: "" });
+  });
+
+  it.each([
+    ["a full price is written", () => store().setFullPrice("")],
+    ["a grant is written", () => store().setGrant("")],
+    ["an actual price is written", () => store().setActualPrice("")],
+    ["a type is written", () => store().setVoucherType("A가1형")],
+    ["a duration is written", () => store().setVoucherDuration("15")],
+    ["another client is set", () => store().setClientId(502)],
+    ["the client is cleared", () => store().setClientId(null)],
+    ["the client fields are reset", () => store().resetClientFields()],
+    ["the draft is discarded", () => store().discardDraft()],
+    ["everything is reset", () => store().resetAll()],
+  ])("stops waiting when %s", (_label, write) => {
+    start();
+
+    write();
+
+    expect(pending()).toBe(false);
+  });
+
+  it.each([
+    ["the same client is set again", () => store().setClientId(501)],
+    ["the start date changes", () => store().setStartDate("2027-03-02")],
+    ["the price year changes", () => store().setVoucherYear(2027)],
+  ])("keeps waiting when %s", (_label, write) => {
+    start();
+
+    write();
+
+    expect(pending()).toBe(true);
+  });
+});
