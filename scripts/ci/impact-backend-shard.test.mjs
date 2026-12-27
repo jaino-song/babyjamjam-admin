@@ -64,6 +64,26 @@ test('unit sharding balances file-size skew across four shards and covers new an
   assert.deepEqual(getShards('unit', [...changedNames].reverse(), filesAt(t, changedEntries)), changedShards);
 });
 
+test('unit sharding caps the file-size contribution at 24 KiB', t => {
+  const entries = [
+    ['a-large.spec.ts', 128 * 1024],
+    ['b-at-cap.spec.ts', 24 * 1024],
+    ['c-at-cap.spec.ts', 24 * 1024],
+    ['d-at-cap.spec.ts', 24 * 1024],
+    ['e-small.spec.ts', 0],
+  ];
+  const root = filesAt(t, entries);
+  const names = entries.map(([name]) => name);
+
+  // The first four files tie at weight 32, so the small spec goes to shard 1.
+  assert.deepEqual(getShards('unit', names, root), [
+    ['a-large.spec.ts', 'e-small.spec.ts'],
+    ['b-at-cap.spec.ts'],
+    ['c-at-cap.spec.ts'],
+    ['d-at-cap.spec.ts'],
+  ]);
+});
+
 test('database sharding keeps the long replay opposite the other heavy specs and reduces peak load', t => {
   const other = Array.from({length: 55}, (_, index) => `test/integrity/fixture-${index}.spec.ts`);
   const names = [phone, receipt, record, ...other];
@@ -97,4 +117,22 @@ test('shard selection rejects invalid modes, indices, duplicates and empty assig
     assert.throws(() => select('1', paths.slice(0, 1)), /Empty backend shard/);
   }
   assert.throws(() => selectShard(paths, {mode: 'related', shard: '1', root}), /Invalid backend shard mode/);
+});
+
+test('shard selection requires absolute Jest paths strictly inside the backend root', () => {
+  const root = join(process.cwd(), 'backend');
+  const validPath = join(root, 'valid.spec.ts');
+  const invalidPaths = [
+    join(process.cwd(), 'backend-sibling', 'outside.spec.ts'),
+    join('backend', 'relative.spec.ts'),
+    root,
+  ];
+
+  for (const path of invalidPaths) {
+    assert.throws(
+      () => selectShard([validPath, path], {mode: 'real-database', shard: '1', root}),
+      /Backend shard expected an absolute Jest test path inside backend/,
+      path,
+    );
+  }
 });
