@@ -40,6 +40,8 @@ interface FormStore {
     voucherDuration: string;
     voucherYear: number;
     area: string;
+    // 지금 지역이 고객 정보에서 온 것인지. 직원이 고른 지역이면 false예요.
+    isAreaFromClient: boolean;
     // 지금 화면의 계약 초안을 구분하는 값. 초안이 바뀌면 달라져요.
     draftToken: number;
     // 직원이 직접 버린 초안의 draftToken 목록. resetAll이 지우지 않아요.
@@ -91,6 +93,7 @@ interface FormStore {
     setVoucherDuration: (voucherDuration: string) => void;
     setVoucherYear: (voucherYear: number) => void;
     setArea: (area: string) => void;
+    setClientArea: (area: string) => void;
     // 필드는 그대로 두고 새 초안으로 구분해요 (다른 고객 선택).
     startNewDraft: () => void;
     // 직원이 작성 중인 초안을 직접 버려요 (취소, 새로 작성). 초기화하면서 버린 초안으로 남겨요.
@@ -134,6 +137,7 @@ const INITIAL_STATE = {
     voucherDuration: "",
     voucherYear: currentYear,
     area: "",
+    isAreaFromClient: false,
 };
 
 export const useFormStore = create<FormStore>((set) => {
@@ -218,7 +222,8 @@ export const useFormStore = create<FormStore>((set) => {
         setVoucherType: (voucherType: string) => set({ voucherType, amountFillPending: false }),
         setVoucherDuration: (voucherDuration: string) => set({ voucherDuration, amountFillPending: false }),
         setVoucherYear: (voucherYear: number) => set({ voucherYear }),
-        setArea: (area: string) => set({ area }),
+        setArea: (area: string) => set({ area, isAreaFromClient: false }),
+        setClientArea: (area: string) => set({ area, isAreaFromClient: true }),
         startNewDraft: () => set((state) => ({
             draftToken: state.draftToken + 1,
             registeredClientId: null,

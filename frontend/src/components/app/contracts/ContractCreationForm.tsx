@@ -735,6 +735,7 @@ const ContractCreationFormBody = ({
     setVoucherDuration,
     setVoucherYear,
     setArea,
+    setClientArea,
     startNewDraft,
     discardDraft,
     resetAll,
@@ -821,6 +822,10 @@ const ContractCreationFormBody = ({
   applyAutoEndDateRef.current = applyAutoEndDate;
 
   useEffect(() => {
+    // 이 렌더 뒤에 초안의 시작일·기간이 이미 바뀌었으면(StrictMode는 화면을 열 때 effect를 첫 값으로 다시 실행해요),
+    // 바뀐 값의 렌더에서 정해요. 지난 값으로 지키는 종료일을 버리거나 계산하지 않아요.
+    const draft = useFormStore.getState();
+    if (draft.startDate !== startDate || draft.voucherDuration !== voucherDuration) return;
     const kept = keptEndDateInputsRef.current;
     if (kept) {
       if (kept.startDate === startDate && kept.voucherDuration === voucherDuration) {
@@ -1116,6 +1121,9 @@ const ContractCreationFormBody = ({
     }
     resetEmployeeFields();
     resetEmployee2Fields();
+    // 지역은 계약서 템플릿도 정해요. 지역이 없는 고객에게 앞 고객에게서 온 지역은 넘기지 않고, 직원이 고른 지역은 남겨요.
+    if (client?.areaId) setClientArea(client.areaId);
+    else if (useFormStore.getState().isAreaFromClient) setArea("");
 
     if (client) {
       voucherAmountsFromClientRef.current = true;
@@ -1200,7 +1208,6 @@ const ContractCreationFormBody = ({
     resetCreationSession();
 
     handleClientSelect(initialClient.id, initialClient);
-    setArea(initialClient.areaId ?? "");
   }, [initialClient]);
 
   useEffect(() => {
