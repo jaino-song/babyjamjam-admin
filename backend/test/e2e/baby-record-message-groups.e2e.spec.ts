@@ -498,11 +498,13 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
     async function book(slots: (number | null)[], options: { householdSms?: boolean; staffCount?: number; auto?: boolean; startDays?: number } = {}) {
         const staffCount = options.staffCount ?? Math.max(1, ...slots.map(slot => slot === null ? 0 : slot + 1));
         const providers = staff.slice(0, staffCount).map((employeeId, slot) => ({ employeeId, slot }));
+        const household = slots.length === 3 ? { type: "C가2형", fetalType: "TRIPLETS" }
+            : slots.length > 3 ? { type: "D가2형", fetalType: "QUADRUPLETS_PLUS" }
+                : { type: "B-가-2형", fetalType: slots.length === 1 ? "SEVERE_SINGLETON" : "TWINS" };
         const { body: client } = await http().post("/clients").send({
             name: "QA-Household", voucherClient: true, breastPump: false, serviceStatus: "pre_booking",
             startDate: dateAt(options.startDays ?? 0), endDate: dateAt(16), phone: `01000000${householdIndex++}`, voucherIssuanceYear: 2026,
-            type: slots.length > 2 ? "D가2형" : "B-가-2형",
-            fetalType: slots.length === 1 ? "SEVERE_SINGLETON" : slots.length === 2 ? "TWINS" : "QUADRUPLETS_PLUS",
+            ...household,
             babyCount: slots.length, providers, babyAssignments: slots.map((providerSlot, index) => ({ providerSlot, ordinal: index + 1 })),
             applyMessageAutomation: false, smsAutomationEnabled: options.householdSms ?? false,
         }).expect(201);

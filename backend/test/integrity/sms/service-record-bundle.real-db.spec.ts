@@ -76,7 +76,7 @@ describeReal("service-record bundle SMS compatibility over PostgreSQL", () => {
         const startDate = day(startOffset);
         const endDate = day(14);
         const client = await createClient(db, tracker, {
-            branchId, fetalConfirmation: "CONFIRMED", voucherClient: true, serviceStatus: "active",
+            branchId, voucherClient: true, serviceStatus: "active",
             startDate, endDate, duration: 10, bookingConfirmedAt: day(-3),
         });
         const scope = { branchId, clientId: client.id };
