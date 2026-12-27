@@ -660,9 +660,10 @@ export const ContractCreationForm = ({
   }, []);
 
   useEffect(() => () => {
-    // 가격표를 기다리다 나가면 다음 계약 화면에 이전 연도 금액을 남기지 않아요.
-    if (voucherRepriceFromYearRef.current !== null) {
-      useFormStore.setState({ fullPrice: "", grant: "", actualPrice: "" });
+    // 가격표를 기다리다 나가면 이전 연도 금액을 비우고, 다시 열었을 때 새 연도 금액을 채워요.
+    // 이미 버린 초안에는 유형이 없어서 기다림을 남기지 않아요.
+    if (voucherRepriceFromYearRef.current !== null && useFormStore.getState().voucherType) {
+      useFormStore.getState().startAmountFill();
     }
   }, []);
 
@@ -697,6 +698,7 @@ export const ContractCreationForm = ({
     fullPrice,
     grant,
     actualPrice,
+    amountFillPending,
     voucherType,
     voucherDuration,
     voucherYear,
@@ -725,6 +727,7 @@ export const ContractCreationForm = ({
     setFullPrice,
     setGrant,
     setActualPrice,
+    startAmountFill,
     setVoucherType,
     setVoucherDuration,
     setVoucherYear,
@@ -958,6 +961,18 @@ export const ContractCreationForm = ({
   const isVoucherYearUndecided = !voucherYearPickedRef.current
     && (isStoredVoucherYearLoading || automaticVoucherYear !== voucherYear);
 
+  // 저장된 금액이 없는 고객은 화면 연도의 요금표 행을 받으면 그 금액을 채워요.
+  useEffect(() => {
+    if (!amountFillPending || isVoucherYearUndecided) return;
+    // 조회 중이거나 실패했거나 행이 없으면 아직 채우지 않고 기다려요.
+    const row = voucherPriceInfos.find((price) => price.duration === voucherDuration);
+    if (!row) return;
+    voucherAmountsFromClientRef.current = false;
+    setFullPrice(row.fullPrice?.toString() ?? "");
+    setGrant(row.grant?.toString() ?? "");
+    setActualPrice(row.actualPrice?.toString() ?? "");
+  }, [amountFillPending, isVoucherYearUndecided, voucherPriceInfos, voucherDuration, setFullPrice, setGrant, setActualPrice]);
+
   const { data: employees } = useEmployees();
   const createClientMutation = useCreateClient();
   const deleteClientMutation = useDeleteClient();
@@ -1098,6 +1113,10 @@ export const ContractCreationForm = ({
       setFullPrice(client.fullPrice ?? "");
       setGrant(client.grant ?? "");
       setActualPrice(client.actualPrice ?? "");
+      // 저장된 금액이 하나도 없으면 유형·기간의 요금표 금액으로 채워요.
+      if ([client.fullPrice, client.grant, client.actualPrice].every((amount) => !amount?.trim())) {
+        startAmountFill();
+      }
       const clientStartDate = toIsoDateOnly(client.startDate ?? "");
       const clientEndDate = toIsoDateOnly(client.endDate ?? "");
       setStartDate(clientStartDate);
