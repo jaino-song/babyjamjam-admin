@@ -1,6 +1,7 @@
 import {
     Controller,
     Get,
+    Header,
     Post,
     Put,
     Delete,
@@ -13,20 +14,17 @@ import {
 } from "@nestjs/common";
 import { Type } from "class-transformer";
 import { IsDefined, IsInt, Max, Min } from "class-validator";
-import { Request } from "express";
+import type { ServiceRecordLinkCasesResponse } from "@babyjamjam/shared/types/service-record";
 import type { HolidayYearPayload } from "@babyjamjam/shared/utils/holiday-calendar";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { ServiceRecordEntryService } from "application/services/service-record-entry.service";
-import { ServiceRecordGuard } from "infrastructure/auth/service-record.guard";
+import { ServiceRecordCollectionAccess, ServiceRecordGuard, type ServiceRecordRequest } from "infrastructure/auth/service-record.guard";
 import { RateLimitGuard } from "infrastructure/auth/rate-limit.guard";
-import { ServiceRecordTokenContext } from "application/services/service-record-token.service";
 import {
     VerifyServiceRecordPhoneDto,
     SaveServiceHeaderDto,
     UpsertSessionDto,
 } from "interface/dto/service-record-entry.dto";
-
-type ServiceRecordRequest = Request & { serviceRecordContext: ServiceRecordTokenContext };
 
 /** `?year=` of the token-page holiday read; unlike the admin read it is required. */
 export class ServiceRecordHolidaysQueryDto {
@@ -63,6 +61,14 @@ export class ServiceRecordEntryController {
     }
 
     @UseGuards(ServiceRecordGuard)
+    @ServiceRecordCollectionAccess()
+    @Header("Cache-Control", "no-store")
+    @Get("cases")
+    getCases(@Req() req: ServiceRecordRequest): Promise<ServiceRecordLinkCasesResponse> {
+        return this.service.getCases(req.serviceRecordContexts);
+    }
+
+    @UseGuards(ServiceRecordGuard)
     @Get("context")
     getContext(@Req() req: ServiceRecordRequest) {
         return this.service.getContext(req.serviceRecordContext);
@@ -74,6 +80,7 @@ export class ServiceRecordEntryController {
      * omitted and branch additions are included.
      */
     @UseGuards(ServiceRecordGuard)
+    @ServiceRecordCollectionAccess()
     @Get("holidays")
     async getHolidays(
         @Req() req: ServiceRecordRequest,
