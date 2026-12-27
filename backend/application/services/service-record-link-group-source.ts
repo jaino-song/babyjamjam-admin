@@ -1,8 +1,14 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
+import { isRecordLinkGroupSnapshotV2, SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "@babyjamjam/shared/message/service-record-links";
+import type { RecordLinkGroupSnapshot, ServiceRecordLinkTarget } from "@babyjamjam/shared/types/service-record";
 import { Prisma } from "@prisma/client";
 
 import { BACKFILLED_SCALAR_LINK_PREFIX, GROUP_RECORD_LINK_PREFIX, readBackfilledLinkPolicy } from "application/policies/baby-record-provenance.policy";
+import {
+    isBundleLinkToken, isPhoneChallengeLocked, SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS,
+} from "application/policies/service-record-link-bundle.policy";
 import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
 import { MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import {
@@ -16,7 +22,7 @@ import { resolveClientServiceState } from "domain/value-objects/service-status.v
 import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 
 import { hasSettledRecordLinkCarrierOutcome, readLegacyLinkOccurrence } from "./service-record-legacy-link-occurrence";
-import { isServiceRecordTokenPastLife, serviceRecordTokenLifeFacts } from "./service-record-token.service";
+import { isServiceRecordTokenPastLife, serviceRecordTokenLifeFacts } from "application/policies/service-record-token-life.policy";
 
 export { RECORD_LINK_GROUP_LOG_MARKER } from "./service-record-legacy-link-occurrence";
 export const RECORD_LINK_GROUP_CHANGED = "제공기록지 링크의 담당자 또는 발송 대상이 변경되었습니다";
@@ -101,7 +107,7 @@ export async function readRecordLinkGroupSource(
     });
     const cases = await tx.service_record_case.findMany({
         where: { ...scope, babyId: { in: babies.map(({ id }) => id) }, finalizedAt: null },
-        select: { id: true, babyId: true, endDate: true },
+        select: { id: true, babyId: true, endDate: true, status: true, completedAt: true, finalizedAt: true },
     });
     const assignments = await tx.service_record_baby_assignment.findMany({
         where: {
@@ -121,7 +127,10 @@ export async function readRecordLinkGroupSource(
         }] : [];
     });
     const completion = await loadClientRecordCompletion(tx, branchId, [scope.clientId]);
-    return { schedule, scope, householdBabyCount: babies.length, members, recordCompletion: completion.get(scope.clientId) ?? "none" };
+    const caseLifeFacts = new Map(cases.map(record => [
+        record.id, serviceRecordTokenLifeFacts({ ...record, baby: { active: true } }, schedule.client),
+    ]));
+    return { schedule, scope, caseLifeFacts, householdBabyCount: babies.length, members, recordCompletion: completion.get(scope.clientId) ?? "none" };
 }
 
 export type RecordLinkGroupSource = NonNullable<Awaited<ReturnType<typeof readRecordLinkGroupSource>>>;
@@ -202,6 +211,28 @@ function memberKey(caseId: string, version: number): string {
     return `${caseId}:${version}`;
 }
 
+export function recordLinkBundleSourceHash(source: RecordLinkGroupSource, members: RecordLinkGroupMember[], access: RecordLinkGroupMember[]) {
+    return recordLinkHash(JSON.stringify([2, recordLinkGroupSourceHash(source, members), recordLinkGroupSourceHash(source, access)]));
+}
+
+function sameTargets(left: readonly ServiceRecordLinkTarget[], right: readonly ServiceRecordLinkTarget[]): boolean {
+    const keys = new Set(left.map(item => memberKey(item.caseId, item.assignmentVersion)));
+    return keys.size === right.length && left.length === right.length
+        && right.every(item => keys.has(memberKey(item.caseId, item.assignmentVersion)));
+}
+
+/** The occurrence can be smaller than the automatic link's full current access scope. */
+export function currentRecordLinkGroupHash(
+    source: RecordLinkGroupSource, occurrence: RecordLinkGroupMember[], owned: RecordLinkGroupMember[],
+    proof: RecordLinkGroupSnapshot | undefined, manual: boolean,
+): string | undefined {
+    if (proof?.version === 1) return recordLinkGroupSourceHash(source, occurrence);
+    const access = manual ? occurrence : owned;
+    if (!isRecordLinkGroupSnapshotV2(proof) || !sameTargets(occurrence, proof.members)
+        || !sameTargets(access, proof.accessMembers)) return undefined;
+    return recordLinkBundleSourceHash(source, occurrence, access);
+}
+
 export async function unreservedRecordLinkMembers(
     tx: Prisma.TransactionClient, source: RecordLinkGroupSource, members: RecordLinkGroupMember[], excludedJobId?: string,
 ): Promise<RecordLinkGroupMember[]> {
@@ -228,7 +259,9 @@ export async function unreservedRecordLinkMembers(
         if (!job.canceledByUser && !job.logs.length && (job.status === "pending" || job.status === "processing")) {
             const selected = members.filter(member => keys.includes(memberKey(member.caseId, member.assignmentVersion)));
             const payload = job.payload as unknown as MessageTriggerJobEntity["payload"];
-            if (selected.length !== keys.length || recordLinkGroupSourceHash(source, selected) !== payload.recordLinkGroup?.sourceHash) return [];
+            const proof = payload.recordLinkGroup;
+            if (!proof || selected.length !== keys.length
+                || currentRecordLinkGroupHash(source, selected, members, proof, true) !== proof.sourceHash) return [];
         }
         return keys;
     }));
@@ -237,13 +270,14 @@ export async function unreservedRecordLinkMembers(
 
 /** Reconstruct the selected assignment and credentials from durable rows. */
 export async function resolveRecordLinkGroup(tx: Prisma.TransactionClient, job: GroupJob, lock = false) {
-    const group = job.payload.recordLinkGroup;
+    const group = job.payload?.recordLinkGroup;
     if (job.ruleId !== SERVICE_RECORD_LINK_RULE_ID || job.templateKey !== MessageTriggerTemplateKey.SERVICE_RECORD_LINK
-        || !job.branchId || job.employeeScheduleId === null || job.clientId === null || group?.version !== 1
-        || !Array.isArray(group.members) || !group.members.length
+        || !job.branchId || job.employeeScheduleId === null || job.clientId === null
+        || !(group?.version === 1 ? Array.isArray(group.members) && group.members.length : isRecordLinkGroupSnapshotV2(group))
         || job.payload.templateVariables?.["triggerType"] === "agent_scheduled"
         || hasTaskAuthorityMarker(job.payload)) return null;
 
+    if (!group) return null;
     const manual = isServiceRecordLinkManualDedupeKey(job.dedupeKey);
     if (manual && (!job.payload.sentByUserId || !group.previewHash)) return null;
     if (!manual && !job.dedupeKey.startsWith(RECORD_LINK_GROUP_KEY_PREFIX)) return null;
@@ -262,6 +296,13 @@ export async function resolveRecordLinkGroup(tx: Prisma.TransactionClient, job: 
         || row.recipientEmployeeId !== job.payload.employeeId || row.recipientPhone !== job.recipientPhone
         || row.recordMembers.length !== group.members.length) return null;
 
+    const storedPayload = row.payload as unknown as MessageTriggerJobEntity["payload"];
+    if (group.version === 2 && (
+        !isDeepStrictEqual(group, storedPayload.recordLinkGroup)
+        || job.payload.scheduleId !== source.schedule.id || job.payload.scheduleIncarnationId !== source.schedule.incarnationId
+        || job.payload.clientId !== source.scope.clientId || storedPayload.scheduleIncarnationId !== source.schedule.incarnationId
+        || storedPayload.sentByUserId !== job.payload.sentByUserId || Boolean(job.payload.sentByUserId) !== manual
+    )) return null;
     const owned = source.members.filter(member => member.employeeId === row.recipientEmployeeId);
     const members = owned.filter(member => row.recordMembers.some(item => item.serviceRecordCaseId === member.caseId
         && item.babyId === member.babyId && item.assignmentVersion === member.assignmentVersion));
@@ -269,12 +310,13 @@ export async function resolveRecordLinkGroup(tx: Prisma.TransactionClient, job: 
     const phone = recordLinkPhone(employee?.phone);
     if (!employee || !phone || phone !== job.recipientPhone || phone !== job.payload.recipientPhone
         || (!manual && !employee.smsAutomationEnabled)
-        || members.length !== row.recordMembers.length || recordLinkGroupSourceHash(source, members) !== group.sourceHash) return null;
+        || members.length !== row.recordMembers.length
+        || currentRecordLinkGroupHash(source, members, owned, group, manual) !== group.sourceHash) return null;
 
     const legacy = await readLegacyLinkOccurrence(tx, { ...source.scope, scheduleId: source.schedule.id,
         incarnationId: source.schedule.incarnationId, employeeId: row.recipientEmployeeId, phone });
-    const storedGroup = (row.payload as unknown as MessageTriggerJobEntity["payload"]).recordLinkGroup;
-    if (manual && source.householdBabyCount > 1 && storedGroup?.requestIds?.length) {
+    const storedGroup = storedPayload.recordLinkGroup;
+    if (manual && source.householdBabyCount > 1 && Array.isArray(storedGroup?.requestIds) && storedGroup.requestIds.length) {
         if (!legacy.settled) return null;
     } else if (legacy.blocked && (!manual || !await canHandOverAcceptedLegacyLink(
         tx, source, members, legacy.acceptedCredential, { requireRetired: true },
@@ -283,6 +325,53 @@ export async function resolveRecordLinkGroup(tx: Prisma.TransactionClient, job: 
     if (!manual) {
         const unreserved = await unreservedRecordLinkMembers(tx, source, owned, job.id);
         if (unreserved.length !== members.length || unreserved.some((member, index) => member.caseId !== members[index]?.caseId)) return null;
+    }
+
+    const presentation = {
+        employeeId: row.recipientEmployeeId,
+        householdBabyCount: source.householdBabyCount,
+        variables: recordLinkGroupVariables(source, members[0]!),
+    };
+    if (group.version === 2) {
+        // At dispatch/retry, the source and schedule row locks above already
+        // serialize this read with every bundle, assignment and challenge writer.
+        const owner = { ...source.scope, scheduleId: source.schedule.id, employeeId: row.recipientEmployeeId };
+        const challengeLocked = [{ lockedAt: { not: null } },
+            { failedAttempts: { gte: SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS } }];
+        const where = {
+            ...owner, id: group.bundleId, scheduleIncarnationId: source.schedule.incarnationId,
+            active: true, revokedAt: null, expectedPhoneHash: recordLinkHash(phone),
+        };
+        const bundle = await tx.service_record_link_bundle.findFirst({ where, include: { members: true } });
+        const access = manual ? members : owned;
+        const now = new Date();
+        if (!bundle || !isBundleLinkToken(bundle.linkToken) || isPhoneChallengeLocked(bundle)
+            || bundle.members.length !== access.length || !access.every(member => bundle.members.some(item =>
+                item.caseId === member.caseId && item.babyId === member.babyId && item.assignmentVersion === member.assignmentVersion
+                && !item.revokedAt && !isServiceRecordTokenPastLife(item, source.caseLifeFacts.get(member.caseId), now.getTime())))) return null;
+        const [lockedBundleMember, lockedIndividual] = await Promise.all([
+            tx.service_record_link_bundle_member.findFirst({
+                where: {
+                    ...owner, revokedAt: null,
+                    OR: access.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })),
+                    bundle: { scheduleIncarnationId: source.schedule.incarnationId, revokedAt: null, OR: challengeLocked },
+                },
+                select: { bundleId: true },
+            }),
+            tx.service_record_token.findFirst({
+                where: {
+                    branchId: owner.branchId, scheduleId: owner.scheduleId, employeeId: owner.employeeId,
+                    serviceRecordCaseId: { in: access.map(member => member.caseId) }, active: true, revokedAt: null, OR: challengeLocked,
+                },
+                select: { id: true },
+            }),
+        ]);
+        if (lockedBundleMember || lockedIndividual) return null;
+        return {
+            ...presentation, version: 2 as const, scheduleIncarnationId: source.schedule.incarnationId,
+            occurrenceMembers: members.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })),
+            links: access.map(({ activeRank }) => ({ activeRank, linkToken: bundle.linkToken })),
+        };
     }
 
     const proofs = new Map(group.members.map(member => [member?.caseId, member?.tokenId]));
@@ -310,9 +399,10 @@ export async function resolveRecordLinkGroup(tx: Prisma.TransactionClient, job: 
             && (token.serviceRecordCaseId === member.caseId || (token.serviceRecordCaseId === null && source.householdBabyCount === 1)));
         const caseRow = caseRows.find(({ id }) => id === member.caseId);
         const facts = caseRow ? serviceRecordTokenLifeFacts(caseRow, source.schedule.client) : null;
-        return token && !isServiceRecordTokenPastLife(token, facts, now)
+        return token && !token.linkTokenHash.startsWith(SERVICE_RECORD_BUNDLE_TOKEN_PREFIX)
+            && !isServiceRecordTokenPastLife(token, facts, now)
             ? [{ activeRank: member.activeRank, linkToken: token.linkTokenHash }] : [];
     });
     if (links.length !== members.length) return null;
-    return { employeeId: row.recipientEmployeeId, links, householdBabyCount: source.householdBabyCount, variables: recordLinkGroupVariables(source, members[0]!) };
+    return { ...presentation, version: 1 as const, links };
 }

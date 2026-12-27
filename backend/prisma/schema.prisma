@@ -301,6 +301,7 @@ model client {
 
   babies                 client_baby[]             @relation("ClientBabies")
   recordTeamSlots        service_record_team_slot[] @relation("RecordSlotClient")
+  recordLinkBundles      service_record_link_bundle[]
 
   @@unique([branchId, id], map: "uq_client_baby_owner")
   @@unique([branchId, phoneNormalized], map: "client_branch_phone_normalized_key")
@@ -606,6 +607,7 @@ model employee {
   recordTeamSlots            service_record_team_slot[]       @relation("RecordSlotEmployee")
   recordBabyAssignments      service_record_baby_assignment[] @relation("RecordAssignmentEmployee")
   recordRecipientJobs        message_trigger_job[]      @relation("RecordJobRecipient")
+  recordLinkBundles          service_record_link_bundle[]
 
   @@unique([branchId, id], map: "uq_employee_record_owner")
   @@unique([branchId, phoneNormalized], map: "employee_branch_id_phone_normalized_key")
@@ -642,6 +644,7 @@ model employee_schedule {
 
   recordTeamSlots         service_record_team_slot[]       @relation("RecordSlotSchedule")
   recordBabyAssignments  service_record_baby_assignment[] @relation("RecordAssignmentSchedule")
+  recordLinkBundles      service_record_link_bundle[]
 
   @@unique([branchId, clientId, id], map: "uq_schedule_record_owner")
   @@index([branchId], map: "idx_employee_schedule_branch")
@@ -1569,6 +1572,7 @@ model service_record_baby_assignment {
   activeBaby client_baby?              @relation("RecordAssignmentActiveBaby", fields: [babyId, activeOwner], references: [id, active], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_assignment_active_baby")
   activeSlot service_record_team_slot? @relation("RecordAssignmentActiveSlot", fields: [teamSlotId, activeOwner], references: [id, active], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_assignment_active_slot")
   jobMembers service_record_job_member[] @relation("RecordJobMemberAssignment")
+  bundleMembers service_record_link_bundle_member[]
 
   @@unique([scheduleId, babyId, version], map: "uq_record_assignment_version")
   @@unique([branchId, clientId, scheduleId, babyId, employeeId, version], map: "uq_record_assignment_member_scope")
@@ -1600,6 +1604,66 @@ model service_record_job_member {
   @@index([branchId, clientId, scheduleId, babyId, employeeId, assignmentVersion], map: "idx_record_member_assignment")
 }
 
+/// A prepared or issued caregiver link, independent of message delivery.
+model service_record_link_bundle {
+  id                       String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchId                 String    @map("branch_id") @db.Uuid
+  clientId                 Int       @map("client_id")
+  scheduleId               Int       @map("schedule_id")
+  /// Issue and access must compare this snapshot to the current schedule.
+  scheduleIncarnationId    String    @map("schedule_incarnation_id") @db.Uuid
+  employeeId               Int       @map("employee_id") @db.SmallInt
+  /// Recoverable for resends, as with grouped links. Only opens the phone challenge.
+  linkToken                String    @unique(map: "uq_record_bundle_link_token") @map("link_token") @db.VarChar(47)
+  accessTokenHash          String?   @unique(map: "uq_record_bundle_access_hash") @map("access_token_hash")
+  expectedPhoneHash        String    @map("expected_phone_hash")
+  /// Fingerprint of the original case IDs and assignment versions, sorted by case ID.
+  scopeHash                String    @map("scope_hash")
+  /// Receipts for explicit resets; preserve the key even after revocation.
+  resetRequestId           String?   @map("reset_request_id") @db.Uuid
+  active                   Boolean
+  verifiedAt               DateTime? @map("verified_at") @db.Timestamptz(6)
+  failedAttempts           Int       @default(0) @map("failed_attempts")
+  challengeWindowStartedAt DateTime? @map("challenge_window_started_at") @db.Timestamptz(6)
+  lockedAt                 DateTime? @map("locked_at") @db.Timestamptz(6)
+  revokedAt                DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  client   client                               @relation(fields: [branchId, clientId], references: [branchId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_bundle_client")
+  schedule employee_schedule                    @relation(fields: [branchId, clientId, scheduleId], references: [branchId, clientId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_bundle_schedule")
+  employee employee                             @relation(fields: [branchId, employeeId], references: [branchId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_bundle_employee")
+  members  service_record_link_bundle_member[]
+
+  @@unique([branchId, clientId, scheduleId, employeeId, id], map: "uq_record_bundle_member_scope")
+  @@unique([branchId, clientId, scheduleId, employeeId, scheduleIncarnationId, resetRequestId], map: "uq_record_bundle_reset_request")
+  @@index([branchId, clientId, scheduleId, employeeId, scheduleIncarnationId, scopeHash], map: "idx_record_bundle_reuse")
+  @@index([branchId, employeeId], map: "idx_record_bundle_employee")
+}
+
+/// An originally issued case and assignment version. A member can be revoked
+/// or expire independently while the other members retain access.
+model service_record_link_bundle_member {
+  bundleId          String    @map("bundle_id") @db.Uuid
+  caseId            String    @map("case_id") @db.Uuid
+  branchId          String    @map("branch_id") @db.Uuid
+  clientId          Int       @map("client_id")
+  scheduleId        Int       @map("schedule_id")
+  babyId            String    @map("baby_id") @db.Uuid
+  employeeId        Int       @map("employee_id") @db.SmallInt
+  assignmentVersion Int       @map("assignment_version")
+  expiresAt         DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt         DateTime? @map("revoked_at") @db.Timestamptz(6)
+
+  bundle     service_record_link_bundle     @relation(fields: [branchId, clientId, scheduleId, employeeId, bundleId], references: [branchId, clientId, scheduleId, employeeId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_bundle_member_bundle")
+  recordCase service_record_case            @relation(fields: [branchId, clientId, babyId, caseId], references: [branchId, clientId, babyId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_bundle_member_case")
+  assignment service_record_baby_assignment @relation(fields: [branchId, clientId, scheduleId, babyId, employeeId, assignmentVersion], references: [branchId, clientId, scheduleId, babyId, employeeId, version], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_bundle_member_assignment")
+
+  @@id([bundleId, caseId], map: "service_record_link_bundle_member_pkey")
+  @@index([branchId, clientId, babyId, caseId], map: "idx_record_bundle_member_case")
+  @@index([branchId, clientId, scheduleId, babyId, employeeId, assignmentVersion], map: "idx_record_bundle_member_assignment")
+  @@index([bundleId, revokedAt, expiresAt], map: "idx_record_bundle_member_liveness")
+}
+
 /// Legacy cases remain client-owned until a baby is identified. Assignment
 /// changes never replace this aggregate.
 /// The case-key migration limits each client to one unbound legacy case.
@@ -1610,6 +1674,7 @@ model service_record_case {
   babyId                String?                         @unique(map: "uq_service_record_case_baby") @map("baby_id") @db.Uuid
   baby                  client_baby?                    @relation("BabyRecordCase", fields: [branchId, clientId, babyId], references: [branchId, clientId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_case_baby")
   recipientJobMembers   service_record_job_member[]     @relation("RecordJobMemberCase")
+  bundleMembers         service_record_link_bundle_member[]
   status                String                          @default("WAITING_FOR_DETAILS")
   startDate             DateTime?                       @map("start_date") @db.Date
   endDate               DateTime?                       @map("end_date") @db.Date

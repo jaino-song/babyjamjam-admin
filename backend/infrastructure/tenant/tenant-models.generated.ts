@@ -53,6 +53,8 @@ export const TENANT_MODELS: ReadonlySet<string> = new Set([
     "service_record_day_edit_log",
     "service_record_edit_draft",
     "service_record_job_member",
+    "service_record_link_bundle",
+    "service_record_link_bundle_member",
     "service_record_revision",
     "service_record_revision_document_state",
     "service_record_snapshot_chunk",

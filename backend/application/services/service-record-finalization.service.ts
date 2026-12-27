@@ -1,3 +1,4 @@
+import { revokeRecordBundleMembers } from "application/policies/service-record-link-bundle.policy";
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
@@ -565,13 +566,15 @@ export class ServiceRecordFinalizationService {
                         if (updated.count !== 1) {
                             throw new Error("Service record finalization claim was lost");
                         }
+                        const revokedAt = new Date();
                         await tx.service_record_token.updateMany({
                             where: {
                                 serviceRecordCaseId: candidate.id,
                                 active: true,
                             },
-                            data: { active: false, revokedAt: new Date() },
+                            data: { active: false, revokedAt },
                         });
+                        await revokeRecordBundleMembers(tx, { branchId: candidate.branchId, caseId: candidate.id }, revokedAt);
                     });
                     finalizedCount += 1;
                     this.logger.log(
@@ -1560,6 +1563,7 @@ export class ServiceRecordFinalizationService {
                         where: { serviceRecordCaseId: id, active: true },
                         data: { active: false, revokedAt: now },
                     });
+                    await revokeRecordBundleMembers(tx, { branchId, caseId: id }, now);
                     return true;
                 });
                 if (didClose) closed += 1;
