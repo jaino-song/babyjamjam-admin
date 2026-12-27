@@ -667,6 +667,8 @@ export const ContractCreationForm = ({
     }
   }, []);
 
+  // 제공인력 목록을 받기 전에 고른 고객이에요.
+  const pendingEmployeeFillRef = useRef<{ client: Client; draftToken: number } | null>(null);
   const [paymentDateInput, setPaymentDateInput] = useState("");
   const paymentDateTouchedRef = useRef(false);
   // 필드별 입력 이력(값을 가졌었는지, 떠났는지, 포커스 중인지). 메시지는 이 이력으로 정해져요.
@@ -942,20 +944,15 @@ export const ContractCreationForm = ({
     }
 
     if (voucherRepriceFromYear === null || isVoucherPriceInfosLoading || isVoucherPriceInfosPending) return;
-    const row = isVoucherPriceInfosError
-      ? undefined
-      : voucherPriceInfos.find((price) => price.duration === voucherDuration);
-    voucherAmountsFromClientRef.current = false;
-    setFullPrice(row?.fullPrice?.toString() ?? "");
-    setGrant(row?.grant?.toString() ?? "");
-    setActualPrice(row?.actualPrice?.toString() ?? "");
+    // 금액을 비우고 채우기를 기다려요. 새 연도 행이 있으면 바로 채우고, 조회가 실패했으면 행을 받는 대로 채워요.
+    startAmountFill();
     setVoucherRepriceFromYear(null);
   }, [
     startDate, endDate, automaticVoucherYear, voucherYear, voucherRepriceFromYear, isVoucherYearsLoading,
     isStoredVoucherYearLoading,
-    voucherPriceInfos, isVoucherPriceInfosLoading, isVoucherPriceInfosPending, isVoucherPriceInfosError,
+    voucherPriceInfos, isVoucherPriceInfosLoading, isVoucherPriceInfosPending,
     voucherType, voucherDuration, fullPrice, grant, actualPrice,
-    setVoucherYear, setFullPrice, setGrant, setActualPrice, setVoucherRepriceFromYear,
+    setVoucherYear, startAmountFill, setVoucherRepriceFromYear,
   ]);
   // 고객 목록을 기다리거나 자동 연도가 화면 연도와 다른 동안은 연도와 금액이 정해지지 않아 제출하지 않아요.
   const isVoucherYearUndecided = !voucherYearPickedRef.current
@@ -1064,6 +1061,28 @@ export const ContractCreationForm = ({
     onSessionStateChange?.(false);
   };
 
+  // 고객에게 저장된 제공인력을 채워요. 목록에 없는 사람은 비워 둬요.
+  const fillStoredEmployees = useCallback((client: Client, list: Employee[]) => {
+    if (client.primaryEmployee) {
+      const primaryEmp = list.find((e) => e.id === client.primaryEmployee?.id);
+      if (primaryEmp) {
+        setEmployeeSelection(primaryEmp.id, primaryEmp.name, primaryEmp.phone);
+        setIsEmployeeManualEntry(false);
+      }
+    }
+
+    if (client.secondaryEmployee) {
+      const secondaryEmp = list.find((e) => e.id === client.secondaryEmployee?.id);
+      if (secondaryEmp) {
+        setShowEmployee2(true);
+        setEmployee2Selection(secondaryEmp.id, secondaryEmp.name, secondaryEmp.phone);
+        setIsEmployee2ManualEntry(false);
+      }
+    }
+  }, [
+    setEmployeeSelection, setIsEmployeeManualEntry, setShowEmployee2, setEmployee2Selection, setIsEmployee2ManualEntry,
+  ]);
+
   const handleClientSelect = (selectedClientId: number | null, client: Client | null) => {
     resetVoucherYearSelection();
     contractOnlyChoiceRef.current = null;
@@ -1137,22 +1156,8 @@ export const ContractCreationForm = ({
       }
       setClientSelectionRevision((revision) => revision + 1);
 
-      if (client.primaryEmployee && employees) {
-        const primaryEmp = employees.find((e) => e.id === client.primaryEmployee?.id);
-        if (primaryEmp) {
-          setEmployeeSelection(primaryEmp.id, primaryEmp.name, primaryEmp.phone);
-          setIsEmployeeManualEntry(false);
-        }
-      }
-
-      if (client.secondaryEmployee && employees) {
-        const secondaryEmp = employees.find((e) => e.id === client.secondaryEmployee?.id);
-        if (secondaryEmp) {
-          setShowEmployee2(true);
-          setEmployee2Selection(secondaryEmp.id, secondaryEmp.name, secondaryEmp.phone);
-          setIsEmployee2ManualEntry(false);
-        }
-      }
+      if (employees) fillStoredEmployees(client, employees);
+      else pendingEmployeeFillRef.current = { client, draftToken: useFormStore.getState().draftToken };
     } else {
       setName("");
       setPhone("");
@@ -1205,43 +1210,17 @@ export const ContractCreationForm = ({
     setPaymentDateInput(nextPaymentDate);
   }, [clientId, historicalPaymentDate, savedPaymentDate, setPaymentDate]);
 
-  const initialClientEmployeePrefillAppliedRef = useRef<number | null>(null);
-
+  // 목록을 받기 전에 고른 고객의 제공인력은 목록을 받으면 채워요. 그사이 초안을 새로 시작했으면 채우지 않아요.
   useEffect(() => {
-    if (!initialClient || !employees || initialClientEmployeePrefillAppliedRef.current === initialClient.id) return;
-    if (employeeId !== null || employeeName || employeePhone) return;
-    initialClientEmployeePrefillAppliedRef.current = initialClient.id;
+    const pending = pendingEmployeeFillRef.current;
+    if (!pending || !employees) return;
+    pendingEmployeeFillRef.current = null;
+    if (pending.draftToken === useFormStore.getState().draftToken) fillStoredEmployees(pending.client, employees);
+  }, [employees, fillStoredEmployees]);
 
-    if (initialClient.primaryEmployee) {
-      const primaryEmp = employees.find((e) => e.id === initialClient.primaryEmployee?.id);
-      if (primaryEmp) {
-        setEmployeeSelection(primaryEmp.id, primaryEmp.name, primaryEmp.phone);
-        setIsEmployeeManualEntry(false);
-      }
-    }
-
-    if (initialClient.secondaryEmployee) {
-      const secondaryEmp = employees.find((e) => e.id === initialClient.secondaryEmployee?.id);
-      if (secondaryEmp) {
-        setShowEmployee2(true);
-        setEmployee2Selection(secondaryEmp.id, secondaryEmp.name, secondaryEmp.phone);
-        setIsEmployee2ManualEntry(false);
-      }
-    }
-  }, [
-    initialClient,
-    employees,
-    employeeId,
-    employeeName,
-    employeePhone,
-    setEmployeeSelection,
-    setIsEmployeeManualEntry,
-    setShowEmployee2,
-    setEmployee2Selection,
-    setIsEmployee2ManualEntry,
-  ]);
-
+  // 직원이 제공인력을 만지면 늦게 온 목록으로 채우지 않아요. 두 번째 제공인력은 토글을 켠 뒤에만 고를 수 있어요.
   const handleEmployeeSelect = (selectedEmployeeId: number | null, employee: Employee | null) => {
+    pendingEmployeeFillRef.current = null;
     if (employee) {
       setEmployeeSelection(selectedEmployeeId, employee.name, employee.phone);
       setIsEmployeeManualEntry(false);
@@ -1262,6 +1241,7 @@ export const ContractCreationForm = ({
   };
 
   const handleToggleShowEmployee2 = () => {
+    pendingEmployeeFillRef.current = null;
     if (showEmployee2) {
       resetEmployee2Fields();
     } else {
