@@ -381,6 +381,23 @@ describe("ClientServiceRecordsTab", () => {
                 expect(mutateAsync).not.toHaveBeenCalled();
             });
 
+            it.each([
+                { changed: "assignment version", caseId: secondCaseId, assignmentVersion: 9 },
+                { changed: "selected case", caseId: firstCaseId, assignmentVersion: 7 },
+            ])("blocks an approve handler captured before the $changed changed", async ({ caseId, assignmentVersion }) => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(approveResendButton()).toBeEnabled();
+                const staleApprove = mockResendModalRenders[mockResendModalRenders.length - 1].onApprove;
+
+                rerender(resendTab(caseId, assignmentVersion));
+
+                await act(async () => {
+                    staleApprove();
+                });
+                expect(mutateAsync).not.toHaveBeenCalled();
+            });
+
             it("blocks an approve handler captured before the caregiver was replaced", async () => {
                 const { rerender } = render(resendTab(secondCaseId, 7));
                 fireEvent.click(screen.getByRole("button", { name: resendLabel }));
