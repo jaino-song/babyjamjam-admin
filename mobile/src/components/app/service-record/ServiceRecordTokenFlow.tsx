@@ -2274,16 +2274,20 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                     pendingSessionCheck.current = null;
                     setAwaitingWriteCheck(false);
                     const row = fresh.sessions.find((entry) => entry.sessionIndex === submittedDay);
+                    const latestTarget = sessionTarget(fresh, submittedDay);
                     const saved = matchesSavedSubmission(requestTarget, row, fresh, captured, origin.session)
                         // Legacy contexts can omit row IDs. Only a newly locked row with this attempt's signature confirms it.
                         || (!requestTarget.versioned && !origin.editing && row?.locked && Boolean(captured.clientSignature)
                             && row.clientSignature === captured.clientSignature && row.serviceDate.slice(0, 10) === captured.serviceDate
-                            && sameSlot(requestTarget, sessionTarget(fresh, submittedDay)));
+                            && sameSlot(requestTarget, latestTarget));
                     if (saved) {
                         saveFence(requestTarget, { target: requestTarget, state: "committed" });
                         await refreshCommittedWrite(write, generation, false, fresh, captured.serviceDate);
-                    } else if (!sameVersion(requestTarget, sessionTarget(fresh, submittedDay))) {
-                        saveFence(requestTarget, { target: requestTarget, state: "conflict" });
+                    } else if (!sameVersion(requestTarget, latestTarget)) {
+                        // Keep the original baseline for explicit recovery of an eligible first submission.
+                        if (origin.editing || !findUncertainSlotRecovery(row, latestTarget, write.storedDraft)) {
+                            saveFence(requestTarget, { target: requestTarget, state: "conflict" });
+                        }
                         applyLoadedContext(fresh, "replace", write);
                         if (markerOf(fresh) === marker) setErrorNotificationMessage(ROW_REVIEW_NOTICE);
                     } else {
