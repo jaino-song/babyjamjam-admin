@@ -3,6 +3,7 @@ import type { PropsWithChildren } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AxiosError, AxiosHeaders } from "axios";
+import type { ResetServiceRecordLinkResponse } from "@babyjamjam/shared/types/service-record";
 
 import { api } from "@/lib/api/client";
 import { readServiceRecordHouseholdResetScope, useResetServiceRecordHousehold, useSendServiceRecordLink } from "./use-service-records";
@@ -169,9 +170,17 @@ describe("useResetServiceRecordHousehold", () => {
     const bundle = {
         kind: "group", version: 2, employeeId: 31,
         bundleId: "30000000-0000-4000-8000-000000000001", serviceRecordUrl,
-        members: cases.map(({ caseId, babyId, rank }) =>
-            ({ caseId, babyId, activeRank: rank, serviceRecordUrl, assignmentVersion: rank })),
-    };
+        members: cases.map(({ caseId, babyId, rank }) => ({
+            caseId, babyId, activeRank: rank, serviceRecordUrl, assignmentVersion: rank,
+            expiresAt: "2026-12-31T00:00:00Z",
+        })),
+    } satisfies ResetServiceRecordLinkResponse;
+    const individualGroup = {
+        kind: "group", version: 1, employeeId: bundle.employeeId,
+        members: bundle.members.map((member) => ({
+            ...member, serviceRecordUrl: `https://desktop.test/service-record/baby-${member.activeRank}`,
+        })),
+    } satisfies ResetServiceRecordLinkResponse;
 
     it("reuses the multi reset key after a lost response and rotates it after a confirmed reset", async () => {
         get.mockResolvedValue({ data: { assignments: [], cases } });
@@ -192,11 +201,43 @@ describe("useResetServiceRecordHousehold", () => {
         expect(header(2)).not.toBe(header(0));
     });
 
-    it("rejects a v2 reset response that has the right cases but different credentials", async () => {
+    it("accepts a v1 reset response with a distinct URL for each baby", async () => {
         get.mockResolvedValue({ data: { assignments: [], cases } });
-        post.mockResolvedValueOnce({ data: {
-            ...bundle, members: [bundle.members[0], { ...bundle.members[1], serviceRecordUrl: "https://desktop.test/other" }],
-        } });
+        post.mockResolvedValueOnce({ data: individualGroup });
+        const scope = await readServiceRecordHouseholdResetScope(clientId);
+        const { reset } = renderReset();
+
+        await expect(reset(clientId, scope)).resolves.toMatchObject({
+            links: individualGroup.members.map(({ activeRank, serviceRecordUrl }) => ({ activeRank, url: serviceRecordUrl })),
+        });
+    });
+
+    it.each<{ name: string; response: ResetServiceRecordLinkResponse }>([
+        {
+            name: "a v2 reset response that has the right cases but different credentials",
+            response: {
+                ...bundle, members: [bundle.members[0], { ...bundle.members[1], serviceRecordUrl: "https://desktop.test/other" }],
+            },
+        },
+        {
+            name: "a v2 reset response that has the right cases but a baby outside the confirmed scope",
+            response: {
+                ...bundle,
+                members: [bundle.members[0], { ...bundle.members[1], babyId: "20000000-0000-4000-8000-000000000003" }],
+            },
+        },
+        {
+            name: "a v1 reset response that repeats an individual URL for two babies",
+            response: {
+                ...individualGroup,
+                members: individualGroup.members.map((member) => ({
+                    ...member, serviceRecordUrl: individualGroup.members[0].serviceRecordUrl,
+                })),
+            },
+        },
+    ])("rejects $name", async ({ response }) => {
+        get.mockResolvedValue({ data: { assignments: [], cases } });
+        post.mockResolvedValueOnce({ data: response });
         const scope = await readServiceRecordHouseholdResetScope(clientId);
         const { reset } = renderReset();
 
