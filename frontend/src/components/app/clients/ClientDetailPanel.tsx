@@ -1438,7 +1438,7 @@ function ClientDetailPanelBody({
     const retryMessageMutation = useRetryMessageHistory(client.id);
     const resendMessageMutation = useResendMessageTriggerJob(client.id);
     const canResendMessage = canResendSetupJob(selectedClientMessageRecord, canManageMessages);
-    const canRetryMessage = canRetryFailedHistory(selectedClientMessageRecord, canManageMessages) || canResendMessage;
+    const canRetryMessage = canRetryFailedHistory(selectedClientMessageDetailRecord, canManageMessages) || canResendMessage;
     const retryBlock = canResendMessage ? selectedClientMessageDetailRecord?.resendBlock : undefined;
     const handleRetryMessage = async () => {
         if (retryBlock || selectedClientMessageDetailRecord?.isRetryBlocked) return;

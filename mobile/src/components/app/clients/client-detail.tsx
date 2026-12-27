@@ -519,7 +519,7 @@ export interface ClientNotificationLogRecord {
   ruleId?: string | null;
   resendBlockedBy?: MessageResendBlockedBy | null;
   resendBlockedRecipient?: MessageResendBlockedRecipient | null;
-  variables?: Record<string, unknown> | null;
+  variables: Record<string, unknown> | null;
 }
 
 type DetailRowTone = "green" | "primary" | "orange" | "muted" | "burgundy" | "purple";
@@ -799,12 +799,13 @@ export function ClientDetailContent({
       if (retryLog.resendBlockedBy) return;
       try {
         const response = await resendMessageMutation.mutateAsync(jobId);
+        const canceledReason = formatMessageFailureReason(response.reason);
         toast({
           title: MESSAGE_JOB_RESEND_COPY.action,
           description: response.status === "sent" ? MESSAGE_JOB_RESEND_COPY.success
             : response.status === "needs_setup" ? MESSAGE_JOB_RESEND_COPY.stillNeedsSetup
             : response.status === "canceled"
-              ? response.reason ? `${MESSAGE_JOB_RESEND_COPY.notSent} ${response.reason}` : MESSAGE_JOB_RESEND_COPY.notSent
+              ? canceledReason ? `${MESSAGE_JOB_RESEND_COPY.notSent} ${canceledReason}` : MESSAGE_JOB_RESEND_COPY.notSent
               : MESSAGE_JOB_RESEND_COPY.failure,
           variant: response.status === "sent" ? "success" : "destructive",
         });

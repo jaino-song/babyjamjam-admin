@@ -60,7 +60,7 @@ describe("customer message retry", () => {
   const row: ClientNotificationLogRecord = {
     id: 901, provider: "aligo_sms", templateKey: "service_record_link_sms", status: "failed",
     receiver: "01012345678", messageBody: "내용", recipientName: "고객", clientId: 7,
-    errorMessage: null, ruleName: null, createdAt: "2026-10-12T00:00:00Z",
+    errorMessage: null, ruleName: null, createdAt: "2026-10-12T00:00:00Z", variables: {},
   };
   beforeEach(() => {
     mockMessageBranchRole = "manager";
