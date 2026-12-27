@@ -50,7 +50,7 @@ jest.mock("@tanstack/react-query", () => ({
 }));
 
 jest.mock("@/stores/form-store", () => ({
-  useFormStore: () => mockUseFormStore(),
+  useFormStore: Object.assign(() => mockUseFormStore(), { getState: () => mockUseFormStore() }),
 }));
 
 jest.mock("@/hooks", () => ({
@@ -213,6 +213,7 @@ function installFormState(overrides: Record<string, unknown> = {}) {
     employee2Phone: "",
     startDate: "2026-09-10",
     endDate: "2026-09-16",
+    keptEndDateInputs: null,
     fullPrice: "100000",
     grant: "50000",
     actualPrice: "50000",
@@ -239,6 +240,7 @@ function installFormState(overrides: Record<string, unknown> = {}) {
     setEmployee2Selection: setter(),
     setStartDate: setter(),
     setEndDate: setter(),
+    setKeptEndDateInputs: setter(),
     setFullPrice: setter(),
     setGrant: setter(),
     setActualPrice: setter(),

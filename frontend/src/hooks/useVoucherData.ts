@@ -18,6 +18,7 @@ export interface VoucherPriceInfo {
   fullPrice: string | null;
   grant: string | null;
   actualPrice: string | null;
+  year?: number;
 }
 
 export interface AreaTemplate {
@@ -45,6 +46,31 @@ export const voucherQueryKeys = {
   availableClientAreas: ["area-templates", "available-areas"] as const,
 };
 
+// Plain digits or comma-grouped digits: the only two forms the price table stores.
+const VOUCHER_AMOUNT_PATTERN = /^(\d+|\d{1,3}(,\d{3})+)$/;
+
+function isVoucherAmount(value: unknown): boolean {
+  return value === null || (typeof value === "string" && VOUCHER_AMOUNT_PATTERN.test(value));
+}
+
+function isVoucherPriceRow(row: unknown): boolean {
+  if (typeof row !== "object" || row === null) return false;
+  const { id, type, duration, fullPrice, grant, actualPrice, year } = row as Record<string, unknown>;
+  return (id === undefined || Number.isFinite(id))
+    && (type === null || typeof type === "string")
+    && (duration === null || (typeof duration === "string" && /^\d+$/.test(duration)))
+    && isVoucherAmount(fullPrice)
+    && isVoucherAmount(grant)
+    && isVoucherAmount(actualPrice)
+    && (year === undefined || Number.isInteger(year));
+}
+
+// One invalid item fails the whole query: a partial or coerced list would read as real prices.
+function requireList<T>(data: unknown, isItem: (item: unknown) => boolean): T[] {
+  if (!Array.isArray(data) || !data.every(isItem)) throw new Error("Voucher response is not a valid list");
+  return data as T[];
+}
+
 // Hooks
 export function useBankAccountInfos() {
   return useQuery<BankAccountInfo[]>({
@@ -65,7 +91,7 @@ export function useVoucherPriceInfos(type: string, year?: number) {
       const { data } = await api.get("/voucher-price-infos/type", {
         params: { type, year },
       });
-      return data as VoucherPriceInfo[];
+      return requireList<VoucherPriceInfo>(data, isVoucherPriceRow);
     },
     enabled: !!type,
     staleTime: Infinity,
@@ -80,7 +106,7 @@ export function useAllVoucherPriceInfos(year: number) {
       const { data } = await api.get("/voucher-price-infos/type", {
         params: { year },
       });
-      return data as VoucherPriceInfo[];
+      return requireList<VoucherPriceInfo>(data, isVoucherPriceRow);
     },
     staleTime: Infinity,
     gcTime: 1000 * 60 * 60 * 24, // 24 hours
@@ -92,7 +118,7 @@ export function useVoucherYears() {
     queryKey: voucherQueryKeys.voucherYears,
     queryFn: async () => {
       const { data } = await api.get("/voucher-price-infos/years");
-      return data as number[];
+      return requireList<number>(data, Number.isInteger);
     },
     staleTime: Infinity,
     gcTime: 1000 * 60 * 60 * 24, // 24 hours

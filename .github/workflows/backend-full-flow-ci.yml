@@ -195,3 +195,77 @@ jobs:
         run: pnpm --filter ./backend run e2e:call-inbox
         env:
           NODE_OPTIONS: --max-old-space-size=4096
+
+  baby-record-message-groups:
+    name: backend baby-record message-groups e2e · local stubs · ${{ matrix.database }}
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - database: throwaway_baby_send_work
+          - database: throwaway_baby_bound_expiry
+    # assertTestTarget() in the spec accepts only this user, host, port and these
+    # database names, with DIRECT_URL equal to DATABASE_URL.
+    env:
+      CI: true
+      NODE_ENV: test
+      DATABASE_URL: postgresql://bjj_revision_test@127.0.0.1:62295/${{ matrix.database }}
+      DIRECT_URL: postgresql://bjj_revision_test@127.0.0.1:62295/${{ matrix.database }}
+      E2E_VENDOR_STUBS: '1'
+      TZ: UTC
+    services:
+      postgres:
+        image: postgres@sha256:c1b3783309b6499c795eed7c20135a1a4d25cae1b575c3d52c6f536129a1b109 # postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_USER: bjj_revision_test
+          POSTGRES_DB: ${{ matrix.database }}
+        ports:
+          - 62295:5432
+        options: >-
+          --health-cmd "pg_isready -U bjj_revision_test -d ${{ matrix.database }}"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # For this database the guard also requires both settings to be 'false'.
+      # They are exported here so that the other matrix entry never sees them.
+      - name: Turn schedulers off for the bound-expiry database
+        if: matrix.database == 'throwaway_baby_bound_expiry'
+        run: |
+          echo 'SCHEDULERS_ENABLED=false' >> "$GITHUB_ENV"
+          echo 'DOCUMENT_JOBS_WORKER=false' >> "$GITHUB_ENV"
+
+      - name: Apply migrations
+        run: pnpm --filter ./backend exec prisma migrate deploy
+
+      # jest.config.ts ignores test/e2e/; --testPathIgnorePatterns on the command
+      # line replaces that list, which is what lets this one spec run.
+      - name: Run baby-record message-groups E2E against local vendor stubs
+        run: >-
+          pnpm --filter ./backend test
+          --runTestsByPath test/e2e/baby-record-message-groups.e2e.spec.ts
+          --testPathIgnorePatterns=/node_modules/
+          --runInBand
