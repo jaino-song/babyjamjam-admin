@@ -14,6 +14,7 @@ export type ClientBadgeStatus =
     | "terminated"
     | "expired"
     | "completed"
+    | "recordIncomplete"
     | "signed"
     | "breastPump"
     | "careCenter";
@@ -37,6 +38,8 @@ export const CLIENT_BADGE_STATUS_TOKENS = {
         terminated: { variant: "danger", defaultLabel: "중단" },
         expired: { variant: "danger", defaultLabel: "만료" },
         completed: { variant: "success", defaultLabel: "완료" },
+        // Service ended but the service record is not complete (display state of a completed client).
+        recordIncomplete: { variant: "warning", defaultLabel: "기록 미완료" },
     },
     breast_pump: {
         breastPump: { variant: "primary", defaultLabel: "유축기 대여" },
@@ -69,6 +72,7 @@ const DEFAULT_CLIENT_BADGE_KEY_BY_STATUS = {
     terminated: "service_status",
     expired: "service_status",
     completed: "service_status",
+    recordIncomplete: "service_status",
     breastPump: "breast_pump",
     careCenter: "care_center",
 } as const satisfies Record<ClientBadgeStatus, ClientBadgeKey>;

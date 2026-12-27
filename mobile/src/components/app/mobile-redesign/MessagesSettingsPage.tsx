@@ -33,6 +33,8 @@ import { SettingsList } from "@/components/app/mobile-redesign/settings/Settings
 import {
   buildSettingsListItems,
   CLIENT_REGISTRATION_POLICY_ITEM_ID,
+  getServiceRecordReminderRuleId,
+  getServiceRecordRuleItemId,
   type SettingsListItem,
 } from "@/components/app/mobile-redesign/settings/settings-items";
 import { Spinner } from "@/components/ui/spinner";
@@ -277,6 +279,7 @@ export function MessagesSettingsPage(): ReactElement {
               }
             : policy,
         ),
+        serviceRecordReminderRules: triggerRulesQuery.data,
         clientAutoRegistration:
           clientRegistration.policy?.clientAutoRegistration ?? false,
         policyActivations: policiesQuery.data?.policyActivations,
@@ -316,6 +319,20 @@ export function MessagesSettingsPage(): ReactElement {
       clientRegistration.updatePolicy.mutate({
         clientAutoRegistration: enabled,
       });
+      return;
+    }
+
+    const reminderRuleId = getServiceRecordReminderRuleId(id, triggerRulesQuery.data);
+    if (reminderRuleId !== null) {
+      serviceRecordLinkMutation.mutate(
+        { id: reminderRuleId, dto: { isActive: enabled } },
+        {
+          onError: (error) => toast({
+            variant: "destructive",
+            description: getUserErrorMessage(error, "메시지 설정을 저장하지 못했어요"),
+          }),
+        },
+      );
       return;
     }
 
@@ -455,7 +472,7 @@ export function MessagesSettingsPage(): ReactElement {
                     ? policyActivationMutation.variables?.policyId ?? null
                     : null) ??
                   (serviceRecordLinkMutation.isPending
-                    ? "service-feedback-link"
+                    ? getServiceRecordRuleItemId(serviceRecordLinkMutation.variables?.id, triggerRulesQuery.data)
                     : null) ??
                   (clientRegistration.updatePolicy.isPending
                     ? CLIENT_REGISTRATION_POLICY_ITEM_ID

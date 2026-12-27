@@ -347,6 +347,13 @@ export interface IMessageTriggerJobRepository {
     ): Promise<number | string[] | null>;
     upsertPending(job: MessageTriggerJobEntity): Promise<MessageTriggerJobEntity>;
     /**
+     * Insert a pending job unless a row with the same `dedupeKey` already exists. An existing row is
+     * left exactly as it is, whatever its status (unlike `upsertPending`, which turns a system-canceled
+     * row back into a pending one). `created` tells whether this call wrote the row; `job` is the
+     * stored row either way.
+     */
+    insertPendingIfAbsent(job: MessageTriggerJobEntity): Promise<{ created: boolean; job: MessageTriggerJobEntity }>;
+    /**
      * Atomically replace every `pending` job of the replacement's rule and
      * employee schedule with the replacement, unless one is already claimed.
      * Under one transaction the schedule's live jobs are row-locked; if any is
