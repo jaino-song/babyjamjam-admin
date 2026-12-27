@@ -8,8 +8,10 @@ import { Test } from "@nestjs/testing";
 import type { Prisma } from "@prisma/client";
 import request from "supertest";
 
+import { lockClientForScheduleWrite } from "application/policies/employee-schedule-invariants.policy";
 import { AdminAuditEventWriter } from "application/services/admin-audit-event.service";
 import { ClientService } from "application/services/client.service";
+import { persistClientAllocation } from "application/services/client-allocation.service";
 import { MessageTriggerService } from "application/services/message-trigger.service";
 import { ServiceRecordLinkGroupService } from "application/services/service-record-link-group.service";
 import { RECORD_LINK_GROUP_CHANGED } from "application/services/service-record-link-group-source";
@@ -2125,6 +2127,48 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         await expect(tokens.resolveAccess(session, token, first!.caseId)).resolves.toBeNull();
         await expect(tokens.resolveAccess(session, token, sibling!.caseId)).resolves.toMatchObject({ serviceRecordCaseId: sibling!.caseId });
         expect((await dispatch(queued.jobId)).status).toBe("canceled");
+        expect(calls()).toHaveLength(0);
+    });
+
+    it("revokes the surviving bundle session on scalar reset after the household shrinks", async () => {
+        const employeeId = staff[0]!;
+        const employee = { id: employeeId, branchId };
+        await db.employee.update({ where: employee, data: { smsAutomationEnabled: false } });
+        const family = await book([0, 0], { auto: false });
+        await db.employee.update({ where: employee, data: { smsAutomationEnabled: true } });
+        const [retired, survivor] = family.cases;
+        const { input } = await prepareBundle(family.schedule.id, employeeId, family.cases.map(item => item.id));
+        const bundleToken = input.members[0]!.preparedLinkToken;
+        await app.get(ServiceRecordLinkGroupService).send(branchId, family.schedule.id, input, ownerId);
+        const session = await bundleSession(bundleToken, phone(0));
+
+        await db.$transaction(async tx => {
+            await lockClientForScheduleWrite(tx, branchId, family.clientId);
+            await persistClientAllocation(tx, { branchId, clientId: family.clientId }, {
+                providers: [{ slot: 0, employeeId }], fetalType: "SINGLETON", unchanged: false,
+                retired: [retired!.baby!.id],
+                assignments: [{ babyId: survivor!.baby!.id, ordinal: survivor!.baby!.ordinal, providerSlot: 0 }],
+            }, family.schedule.id);
+        });
+        const tokens = app.get(ServiceRecordTokenService);
+        const beforeReset = await tokens.resolveAccess(session, bundleToken, survivor!.id);
+        expect(beforeReset?.serviceRecordCaseId).toBe(survivor!.id);
+
+        // The admin route requires an explicit selection when historical cases remain.
+        const { serviceRecordUrl } = await linkService.resetLink(family.schedule.id);
+        expect(await tokens.resolveAccess(session, bundleToken, survivor!.id) === null).toBe(true);
+        expect(serviceRecordUrl.includes("efl_bundle__")).toBe(false);
+        await verify(serviceRecordUrl, phone(0), survivor!.baby!.id, employeeId);
+        expect(calls()).toHaveLength(0);
+    });
+
+    it("resets a scalar link without a prior bundle or an SMS send", async () => {
+        const { family } = await reserveScalarSingleton();
+        const { body } = await postLink(family.schedule.id, "reset", {}).expect(201);
+
+        expect(body.kind).toBe("legacy");
+        expect(body.serviceRecordUrl.includes("efl_bundle__")).toBe(false);
+        await verify(body.serviceRecordUrl, phone(0), family.cases[0]!.baby!.id, staff[0]!);
         expect(calls()).toHaveLength(0);
     });
 
