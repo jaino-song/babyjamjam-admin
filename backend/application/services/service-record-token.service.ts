@@ -366,6 +366,17 @@ export class ServiceRecordTokenService {
 
             const historical = await this.usesBackfilledScalarCredential(tx, params, current);
             const scope = await this.credentialScope(tx, params, current);
+            if (activate && params.resetChallenge && !params.grouped && current.configured) {
+                // A shrunk household can still have an active, bound v1 group token occupying this case.
+                await tx.service_record_token.updateMany({
+                    where: {
+                        branchId: params.branchId, scheduleId: params.scheduleId, employeeId: params.employeeId,
+                        serviceRecordCaseId: current.target.caseId, revokedAt: null,
+                        linkTokenHash: { startsWith: GROUP_RECORD_LINK_PREFIX },
+                    },
+                    data: { active: false, revokedAt: new Date(), accessTokenHash: null, verifiedAt: null },
+                });
+            }
             if (params.grouped && current.configured && activate) {
                 await this.retireBackfilledScalarLinks(tx, params, current, scope, !params.resetChallenge);
             }

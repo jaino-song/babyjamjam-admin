@@ -8,7 +8,7 @@ import { ConfigService } from "@nestjs/config";
 import { Prisma, type message_trigger_job } from "@prisma/client";
 
 import { codeOnlyProblemBody, codeOnlyProblemException } from "application/utils/problem-bodies";
-import { isBundleLinkToken } from "application/policies/service-record-link-bundle.policy";
+import { isBundleLinkToken, lockRecordBundleCredentials } from "application/policies/service-record-link-bundle.policy";
 import { MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import {
     getServiceRecordLinkScheduledFor,
@@ -159,7 +159,7 @@ export class ServiceRecordLinkGroupService {
         });
     }
 
-    /** Internal multi-case composer entry point for the issuance cutover. */
+    /** Prepare the exact link and message for a selected multi-case scope. */
     async prepareBundle(branchId: string, scheduleId: number, input: RecordLinkPrepareSelection) {
         return this.withSource(branchId, scheduleId, async (source, tx) => {
             const members = await this.select(tx, source, input.employeeId, input.caseIds.map(caseId => ({ caseId })), input.recipientPhone);
@@ -186,8 +186,8 @@ export class ServiceRecordLinkGroupService {
     async reset(branchId: string, scheduleId: number, input: RecordLinkSelection) {
         return this.withSource(branchId, scheduleId, async (source, tx) => {
             const members = await this.select(tx, source, input.employeeId, input.members);
-            if (source.householdBabyCount > 1) await this.retireBoundLegacyTokens(tx, source, members, false);
             await this.bundles.revokeSubset(this.bundleSelection(source, members, "manual"), tx);
+            await this.retireBoundLegacyTokens(tx, source, members, false);
             const links = [];
             for (const member of members) {
                 const params = this.params(source, member, true);
@@ -202,11 +202,14 @@ export class ServiceRecordLinkGroupService {
         });
     }
 
-    /** Internal multi-case reset. The caller supplies a stable key for the reset operation. */
+    /** The caller supplies a stable key for the reset operation. */
     async resetBundle(branchId: string, scheduleId: number, input: RecordLinkSelection, resetRequestId: string) {
         return this.withSource(branchId, scheduleId, async (source, tx) => {
             const members = await this.select(tx, source, input.employeeId, input.members);
-            const bundle = await this.bundles.reset({ ...this.bundleSelection(source, members, "manual"), resetRequestId }, tx);
+            await this.lockMemberBundles(tx, source, members);
+            const bundle = await this.bundles.reset({
+                ...this.bundleSelection(source, members, "manual"), resetRequestId: resetRequestId.toLowerCase(),
+            }, tx);
             return {
                 kind: "group" as const, version: 2 as const, employeeId: input.employeeId, bundleId: bundle.bundleId,
                 serviceRecordUrl: serviceRecordGroupUrl(this.config, bundle.linkToken),
@@ -217,10 +220,10 @@ export class ServiceRecordLinkGroupService {
     }
 
     /** The scalar reset also has to retire a surviving bundle member after a household shrinks. */
-    async revokeScalarResetMember(tx: Prisma.TransactionClient, branchId: string, scheduleId: number, employeeId: number, caseId?: string) {
+    async revokeScalarResetMember(tx: Prisma.TransactionClient, branchId: string, scheduleId: number, employeeId: number) {
         const source = await readRecordLinkGroupSource(tx, branchId, scheduleId);
         const member = source?.members[0];
-        if (source?.householdBabyCount === 1 && member?.employeeId === employeeId && (!caseId || member.caseId === caseId)) {
+        if (source?.householdBabyCount === 1 && member?.employeeId === employeeId) {
             await this.bundles.revokeSubset(this.bundleSelection(source, [member], "manual"), tx);
         }
     }
@@ -235,6 +238,8 @@ export class ServiceRecordLinkGroupService {
         return this.withSource(branchId, scheduleId, async (source, tx) => {
             const members = await this.select(tx, source, input.employeeId, input.members, input.recipientPhone);
             const requestId = input.requestId?.toLowerCase();
+            // A partial manual send can reserve an automatic bundle for the whole assignment.
+            await this.lockMemberBundles(tx, source, source.members.filter(member => member.employeeId === input.employeeId));
             return this.admit(tx, source, members, async () => {
                 if (!await this.releaseLegacyCredential(tx, source, members, true, requestId !== undefined, input.version)) throw changed();
                 if (bundleToken) {
@@ -301,12 +306,12 @@ export class ServiceRecordLinkGroupService {
     }
 
     schedule(branchId: string, scheduleId: number, options: RecordLinkScheduleOptions = {}): Promise<boolean> {
-        return this.scheduleWith(branchId, scheduleId, options, "individual");
+        return this.scheduleWith(branchId, scheduleId, options, "bundle");
     }
 
-    /** Internal automatic issuance entry point for the cutover. Singletons still use v1. */
-    scheduleBundle(branchId: string, scheduleId: number, options: RecordLinkScheduleOptions = {}): Promise<boolean> {
-        return this.scheduleWith(branchId, scheduleId, options, "bundle");
+    /** Construct pre-cutover automatic reservations for compatibility tests. */
+    scheduleLegacy(branchId: string, scheduleId: number, options: RecordLinkScheduleOptions = {}): Promise<boolean> {
+        return this.scheduleWith(branchId, scheduleId, options, "individual");
     }
 
     private async scheduleWith(branchId: string, scheduleId: number, options: RecordLinkScheduleOptions,
@@ -350,7 +355,7 @@ export class ServiceRecordLinkGroupService {
                     && job.recordMembers.some(row => row.serviceRecordCaseId === member.caseId)) : due.get(employeeId) ?? [];
                 if (proof && expected.length === job.recordMembers.length
                     && currentRecordLinkGroupHash(source, expected, owned, proof, manual) === proof.sourceHash) {
-                    if (!manual && (proof.version === 2 || issuance === "bundle")) retained.add(employeeId);
+                    if (!manual) retained.add(employeeId);
                     continue;
                 }
                 await this.cancel(tx, job.id);
@@ -364,6 +369,7 @@ export class ServiceRecordLinkGroupService {
                 // current source. Dispatch recovery should not continually recreate that same job.
                 if (options.supersededSourceHash === recordLinkGroupSourceHash(source, members)
                     || options.supersededSourceHash === recordLinkBundleSourceHash(source, members, owned)) continue;
+                if (access) await this.lockMemberBundles(tx, source, access);
                 if (!await this.releaseLegacyCredential(tx, source, members, false)) continue;
                 const result = await this.admit(tx, source, members,
                     () => this.automaticAdmission(tx, source, members, access), undefined, undefined, access);
@@ -371,6 +377,18 @@ export class ServiceRecordLinkGroupService {
             }
             return admitted;
         });
+    }
+
+    private async lockMemberBundles(tx: Prisma.TransactionClient, source: RecordLinkGroupSource, members: RecordLinkGroupMember[]) {
+        const bundles = await tx.service_record_link_bundle.findMany({
+            where: {
+                ...source.scope, scheduleId: source.schedule.id, scheduleIncarnationId: source.schedule.incarnationId,
+                employeeId: members[0]!.employeeId, revokedAt: null,
+                members: { some: { revokedAt: null, OR: members.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })) } },
+            },
+            select: { id: true },
+        });
+        await lockRecordBundleCredentials(tx, bundles.map(bundle => bundle.id));
     }
 
     private async releaseLegacyCredential(
@@ -661,7 +679,9 @@ export class ServiceRecordLinkGroupService {
                 serviceRecordCaseId: item.caseId, babyId: item.babyId, assignmentVersion: item.assignmentVersion })),
         });
         if (replaced.length && canSendRecordLinkGroup(source, false) && member.employee.smsAutomationEnabled) {
-            const remaining = await unreservedRecordLinkMembers(tx, source, source.members.filter(item => item.employeeId === member.employeeId));
+            const owned = source.members.filter(item => item.employeeId === member.employeeId);
+            const access = owned.length > 1 ? owned : undefined;
+            const remaining = await unreservedRecordLinkMembers(tx, source, owned);
             const reserved = new Set<string>();
             for (const original of replaced.sort((a, b) => a.scheduledFor.getTime() - b.scheduledFor.getTime())) {
                 const siblings = remaining.filter(item => {
@@ -670,11 +690,9 @@ export class ServiceRecordLinkGroupService {
                         && original.recordMembers.some(row => row.serviceRecordCaseId === item.caseId && row.assignmentVersion === item.assignmentVersion);
                 });
                 if (!siblings.length) continue;
-                await this.admit(tx, source, siblings, async () => ({
-                    links: await this.automaticLinks(tx, source, siblings),
-                }), undefined, {
+                await this.admit(tx, source, siblings, () => this.automaticAdmission(tx, source, siblings, access), undefined, {
                     scheduledFor: original.scheduledFor, nextAttemptAt: original.nextAttemptAt, residualOfManualJobId: job.id,
-                });
+                }, access);
                 siblings.forEach(item => reserved.add(`${item.caseId}:${item.assignmentVersion}`));
             }
         }

@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { Type } from "class-transformer";
-import { ArrayMaxSize, ArrayNotEmpty, ArrayUnique, IsArray, IsIn, IsInt, Min, IsString, IsUUID, Matches, Max, ValidateIf, ValidateNested } from "class-validator";
+import { ArrayMaxSize, ArrayNotEmpty, ArrayUnique, IsArray, IsIn, IsInt, IsObject, IsString, IsUUID, Matches, Max, Min, ValidateIf, ValidateNested } from "class-validator";
 import type {
     AdminServiceRecordCaseSummary,
     ServiceRecordEditServiceDays,
@@ -73,6 +73,7 @@ export class SendAdminServiceRecordLinkDto extends ScopedAdminRecordLinkDto {
     @ArrayNotEmpty()
     @ArrayMaxSize(MAX_LINK_MEMBERS)
     @ArrayUnique((value: AdminPreparedRecordLinkMemberDto | null) => typeof value?.caseId === "string" ? value.caseId.toLowerCase() : value)
+    @IsObject({ each: true })
     @ValidateNested({ each: true })
     @Type(() => AdminPreparedRecordLinkMemberDto)
     members?: AdminPreparedRecordLinkMemberDto[];
@@ -94,6 +95,7 @@ export class ResetAdminServiceRecordLinkDto extends ScopedAdminRecordLinkDto {
     @ArrayNotEmpty()
     @ArrayMaxSize(MAX_LINK_MEMBERS)
     @ArrayUnique((value: AdminRecordLinkMemberDto | null) => typeof value?.caseId === "string" ? value.caseId.toLowerCase() : value)
+    @IsObject({ each: true })
     @ValidateNested({ each: true })
     @Type(() => AdminRecordLinkMemberDto)
     members?: AdminRecordLinkMemberDto[];
