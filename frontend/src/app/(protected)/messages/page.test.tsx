@@ -1855,6 +1855,19 @@ describe("messages page — 추가 정보 필요 job 재발송 (BJJ-444)", () =>
     expect(mockResendMutateAsync).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { draft: "an outdated draft", variables: { supersededTriggerJobId: jobUuid }, retryButtons: 0 },
+    { draft: "a current draft", variables: {} as Record<string, string>, retryButtons: 1 },
+  ])("shows $retryButtons retry button(s) for the failed log of $draft", ({ variables, retryButtons }) => {
+    mockData({ history: [buildHistoryRecord({ status: "failed", variables, errorMessage: "발송 오류" })] });
+    render(<MessagesPage />);
+    goToHistorySection();
+    fireEvent.click(screen.getByText("이하은"));
+
+    expect(within(getDetailPanel() as HTMLElement).getByText("발송 실패")).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-component$="_detail-retry"]')).toHaveLength(retryButtons);
+  });
+
   it("keeps failed badges and disables retry for a blocked but not resent log", () => {
     mockData({ history: [buildHistoryRecord({ status: "failed", resentByLogId: null, retryBlockedByLogId: 102, errorMessage: "발송 오류" })] });
     render(<MessagesPage />);

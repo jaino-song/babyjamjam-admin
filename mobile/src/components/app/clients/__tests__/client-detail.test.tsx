@@ -1,7 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
-import { formatMessageDateTimeCompact, MESSAGE_JOB_RESEND_COPY } from "@babyjamjam/shared";
+import {
+  formatMessageDateTimeCompact,
+  MESSAGE_JOB_RESEND_COPY,
+  MESSAGE_RECEIPT_RECOVERY_REFUSED_REASON,
+} from "@babyjamjam/shared";
 import { AxiosError, AxiosHeaders } from "axios";
 import { CONTRACT_VOID_COPY } from "@babyjamjam/shared/constants/eformsign-doc-status";
 import { eformsignApi } from "@/services/api";
@@ -174,6 +178,14 @@ describe("customer message retry", () => {
     expect(mockRetryHistory).not.toHaveBeenCalled();
     expect(mockResendJob).not.toHaveBeenCalled();
   });
+  it.each([
+    { draft: "an outdated draft", variables: { supersededTriggerJobId: "job-123" }, retryButtons: 0 },
+    { draft: "a current draft", variables: {}, retryButtons: 1 },
+  ])("shows $retryButtons retry button(s) for the failed log of $draft", async ({ variables, retryButtons }) => {
+    await openRecord("failed", { variables });
+    expect(screen.getByRole("button", { name: "목록으로" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: "재발송" })).toHaveLength(retryButtons);
+  });
   it.each(["sent", "pending", "canceled", "needs_setup"])("does not retry %s logs", async status => {
     await openRecord(status);
     expect(screen.queryByRole("button", { name: "재발송" })).not.toBeInTheDocument();
@@ -258,6 +270,22 @@ describe("customer message retry", () => {
     } else {
       expect(screen.queryByRole("button", { name: "목록으로" })).not.toBeInTheDocument();
     }
+  });
+  it.each([
+    [
+      "receipt_recovery_not_proven",
+      `${MESSAGE_JOB_RESEND_COPY.notSent} ${MESSAGE_RECEIPT_RECOVERY_REFUSED_REASON}`,
+    ],
+    ["Client data changed", MESSAGE_JOB_RESEND_COPY.notSent],
+  ])("never shows the raw reason %s of a canceled job resend", async (reason, description) => {
+    // The toast mock keeps earlier calls, and other cases expect the same copy.
+    jest.mocked(toast).mockClear();
+    mockResendJob.mockResolvedValue({ status: "canceled", reason });
+    await openRecord("needs_setup", jobRow);
+    await userEvent.setup().click(screen.getByRole("button", { name: "재발송" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: "재발송" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+    expect(toast).toHaveBeenCalledWith({ title: MESSAGE_JOB_RESEND_COPY.action, description, variant: "destructive" });
   });
   it.each([409, 500])("uses safe error copy for HTTP %s and closes the snapshot", async status => {
     mockResendJob.mockRejectedValue(new AxiosError("internal", "ERR_BAD_REQUEST", undefined, undefined, {
