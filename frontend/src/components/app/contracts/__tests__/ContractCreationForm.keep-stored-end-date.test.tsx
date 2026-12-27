@@ -44,8 +44,18 @@ jest.mock("@/providers/LocaleProvider", () => ({
   useLocale: () => "ko",
 }));
 
+// Read while the contract payload is built, which is where a test can make a submission fail
+// between registering the client and enqueuing the contract.
+let mockIssuerPhoneError: Error | null = null;
 jest.mock("@/hooks/useGetAuthUser", () => ({
-  useGetAuthUser: () => ({ data: { phone: "010-1234-5678" } }),
+  useGetAuthUser: () => ({
+    data: {
+      get phone() {
+        if (mockIssuerPhoneError) throw mockIssuerPhoneError;
+        return "010-1234-5678";
+      },
+    },
+  }),
 }));
 
 jest.mock("@/hooks/useEformsign", () => ({
@@ -67,11 +77,12 @@ jest.mock("@/services/api", () => ({
   },
 }));
 
+let mockLoadedClients: Client[] = [];
 jest.mock("@/hooks/useClients", () => ({
   useCreateClient: () => ({ mutateAsync: (...args: unknown[]) => mockCreateClientMutateAsync(...args), isPending: false }),
   useUpdateClient: () => ({ mutateAsync: (...args: unknown[]) => mockUpdateClientMutateAsync(...args), isPending: false }),
   useDeleteClient: () => ({ mutateAsync: (...args: unknown[]) => mockDeleteClientMutateAsync(...args), isPending: false }),
-  useAllClients: () => ({ data: [], isLoading: false }),
+  useAllClients: () => ({ data: mockLoadedClients, isLoading: false }),
 }));
 
 jest.mock("@/hooks/useEmployees", () => ({
@@ -170,6 +181,22 @@ const UNSUPPORTED_YEAR_CLIENT: Client = {
   endDate: "2028-01-26",
 };
 
+const CLIENT_WITHOUT_VOUCHER: Client = {
+  ...STORED_CLIENT,
+  id: 505,
+  name: "정다은",
+  phone: "010-5555-6666",
+  type: null,
+  duration: null,
+  fullPrice: null,
+  grant: null,
+  actualPrice: null,
+  startDate: "2026-10-05",
+  endDate: "2026-10-16",
+};
+
+const CLIENT_WITH_OWN_VOUCHER: Client = { ...OTHER_CLIENT, id: 506, type: "프리미엄" };
+
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 
 function buildUi(props: { initialClient?: Client; activeStep?: number } = {}) {
@@ -218,6 +245,8 @@ describe("ContractCreationForm — a picked client keeps its stored end date", (
     mockUpdateClientMutateAsync.mockReset().mockResolvedValue({});
     mockDeleteClientMutateAsync.mockReset().mockResolvedValue({});
     mockEnqueueMutateAsync.mockReset().mockResolvedValue({});
+    mockLoadedClients = [];
+    mockIssuerPhoneError = null;
     useFormStore.getState().resetAll();
     mockedHook.mockImplementation(() => hookResult());
   });
@@ -389,5 +418,451 @@ describe("ContractCreationForm — a picked client keeps its stored end date", (
     });
 
     expect(useFormStore.getState().endDate).toBe("2026-09-30");
+  });
+
+  it("leaves type and duration empty for the next client who has none, keeping that client's stored end date", async () => {
+    const view = renderForm([STORED_CLIENT, CLIENT_WITHOUT_VOUCHER]);
+    pickClient(view, 501);
+    pickClient(view, 505);
+
+    expect(useFormStore.getState()).toMatchObject({
+      voucherType: "",
+      voucherDuration: "",
+      fullPrice: "",
+      grant: "",
+      actualPrice: "",
+    });
+    expect(useFormStore.getState().endDate).toBe("2026-10-16");
+    expect(screen.getByLabelText("계약 종료일")).toHaveValue("2026-10-16");
+
+    // Amounts alone cannot send the previous client's type and duration.
+    act(() => {
+      const store = useFormStore.getState();
+      store.setFullPrice("900000");
+      store.setGrant("700000");
+      store.setActualPrice("200000");
+      store.setPaymentDate("2026-10-05");
+      store.setArea("인천");
+    });
+    await act(async () => {
+      submit();
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(mockEnqueueMutateAsync).not.toHaveBeenCalled();
+
+    // Only what staff choose for this client is offered and sent.
+    act(() => {
+      useFormStore.getState().setVoucherType("프리미엄");
+      useFormStore.getState().setVoucherDuration("10");
+    });
+    submit();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("(없음) → 프리미엄")).toBeInTheDocument();
+    expect(within(dialog).getByText("(없음) → 10일")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/일반|15일/)).not.toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "계약서에만 반영" }));
+    });
+    await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(1));
+    expect(mockEnqueueMutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: 505,
+        contractData: expect.objectContaining({ type: "프리미엄", days: "10" }),
+      }),
+    );
+  });
+
+  it("takes the next client's own type and duration", () => {
+    const view = renderForm([STORED_CLIENT, CLIENT_WITH_OWN_VOUCHER]);
+    pickClient(view, 501);
+    pickClient(view, 506);
+
+    expect(useFormStore.getState()).toMatchObject({
+      voucherType: "프리미엄",
+      voucherDuration: "10",
+      endDate: "2026-10-16",
+    });
+  });
+
+  // The draft lives in the store, so it is still there when the form is unmounted and mounted again.
+  describe("when the form is opened again", () => {
+    // Gives a later end date than BRANCH_CALENDAR for the same start date and duration.
+    const LATER_CALENDAR = createKrBusinessDayCalendar([...KR_BUILTIN_HOLIDAYS, "2026-09-14", "2026-09-15"], {
+      version: "kr-db-test-keep-end-later",
+      supportedYears: [2026, 2027],
+    });
+
+    function setCalendar(overrides: Partial<UseBusinessDayCalendarResult> = {}) {
+      mockedHook.mockImplementation(() => hookResult(overrides));
+    }
+
+    function reopen(view: ReturnType<typeof render>) {
+      view.unmount();
+      return render(buildUi());
+    }
+
+    function typeEndDate(value: string) {
+      fireEvent.change(screen.getByLabelText("계약 종료일"), { target: { value } });
+    }
+
+    function typeStartDate(value: string) {
+      fireEvent.change(screen.getByLabelText("계약 시작일"), { target: { value } });
+    }
+
+    function expectEndDate(value: string) {
+      expect(screen.getByLabelText("계약 종료일")).toHaveValue(value);
+      expect(useFormStore.getState().endDate).toBe(value);
+    }
+
+    function openHandTypedDraft() {
+      const view = render(buildUi());
+      act(() => {
+        useFormStore.getState().setName("정다라");
+        useFormStore.getState().setStartDate("2026-09-07");
+        useFormStore.getState().setVoucherDuration("15");
+      });
+      expectEndDate("2026-09-30");
+      return view;
+    }
+
+    it("keeps a picked client's stored end date and submits it", async () => {
+      const view = renderForm([STORED_CLIENT]);
+      pickClient(view, 501);
+
+      reopen(view);
+
+      expectEndDate("2026-09-29");
+      act(() => {
+        useFormStore.getState().setPaymentDate("2026-09-07");
+        useFormStore.getState().setArea("인천");
+      });
+      submit();
+      await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(1));
+      expect(mockEnqueueMutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contractData: expect.objectContaining({ endDate: "2026-09-29" }),
+        }),
+      );
+    });
+
+    it("keeps an end date typed after a start date change, until the duration changes", () => {
+      const view = renderForm([STORED_CLIENT]);
+      pickClient(view, 501);
+      typeStartDate("2026-09-08");
+      expectEndDate(BRANCH_CALENDAR.calcEndDateBusinessDays("2026-09-08", 15));
+      typeEndDate("2026-10-23");
+
+      reopen(view);
+
+      expectEndDate("2026-10-23");
+      act(() => {
+        useFormStore.getState().setVoucherDuration("16");
+      });
+      expectEndDate(BRANCH_CALENDAR.calcEndDateBusinessDays("2026-09-08", 16));
+    });
+
+    it("leaves an emptied end date empty", () => {
+      const view = renderForm([STORED_CLIENT]);
+      pickClient(view, 501);
+      typeEndDate("");
+
+      reopen(view);
+
+      expectEndDate("");
+    });
+
+    it("keeps a hand-typed client's typed end date", () => {
+      const view = openHandTypedDraft();
+      typeEndDate("2026-10-02");
+
+      reopen(view);
+
+      expectEndDate("2026-10-02");
+    });
+
+    it("calculates again when the form had calculated the end date", () => {
+      const view = renderForm([STORED_CLIENT]);
+      pickClient(view, 501);
+      typeStartDate("2026-09-08");
+      const before = BRANCH_CALENDAR.calcEndDateBusinessDays("2026-09-08", 15);
+      const after = LATER_CALENDAR.calcEndDateBusinessDays("2026-09-08", 15);
+      expect(after).not.toBe(before);
+      expectEndDate(before);
+
+      setCalendar({ calendar: LATER_CALENDAR });
+      reopen(view);
+
+      expectEndDate(after);
+    });
+
+    it("calculates when something else wrote the end date after the form was closed", () => {
+      const view = renderForm([STORED_CLIENT]);
+      pickClient(view, 501);
+      view.unmount();
+      // The message form writes a client's end date into the same store.
+      useFormStore.getState().setEndDate("2026-12-24");
+
+      render(buildUi());
+
+      expectEndDate("2026-09-30");
+    });
+
+    it("calculates when the duration is chosen again after a successful submission", async () => {
+      const view = renderForm([STORED_CLIENT]);
+      pickClient(view, 501);
+      act(() => {
+        useFormStore.getState().setPaymentDate("2026-09-07");
+        useFormStore.getState().setArea("인천");
+      });
+      submit();
+      await waitFor(() => expect(useFormStore.getState().voucherDuration).toBe(""));
+
+      reopen(view);
+      act(() => {
+        useFormStore.getState().setVoucherType("일반");
+        useFormStore.getState().setVoucherDuration("15");
+      });
+
+      expectEndDate("2026-09-30");
+    });
+
+    it("calculates for a duration changed while the calendar was loading", () => {
+      const view = renderForm([STORED_CLIENT]);
+      pickClient(view, 501);
+      setCalendar({ ready: false });
+      view.rerender(buildUi());
+      act(() => {
+        useFormStore.getState().setVoucherDuration("16");
+      });
+
+      setCalendar();
+      reopen(view);
+
+      expectEndDate(BRANCH_CALENDAR.calcEndDateBusinessDays("2026-09-07", 16));
+    });
+
+    it.each([
+      ["duration", () => useFormStore.getState().setVoucherDuration("16"), "2026-09-07", 16],
+      ["start date", () => useFormStore.getState().setStartDate("2026-09-08"), "2026-09-08", 15],
+    ] as const)("calculates when another screen wrote the %s after the form was closed", (_field, write, startDate, days) => {
+      const view = renderForm([STORED_CLIENT]);
+      pickClient(view, 501);
+      view.unmount();
+      write();
+
+      render(buildUi());
+
+      expectEndDate(BRANCH_CALENDAR.calcEndDateBusinessDays(startDate, days));
+    });
+
+    it("keeps a calculated end date whose last digit staff typed again", () => {
+      const view = openHandTypedDraft();
+      typeEndDate("2026-09-3");
+      typeEndDate("2026-09-30");
+
+      setCalendar({ calendar: LATER_CALENDAR });
+      expect(LATER_CALENDAR.calcEndDateBusinessDays("2026-09-07", 15)).not.toBe("2026-09-30");
+      reopen(view);
+
+      expectEndDate("2026-09-30");
+    });
+
+    it.each([
+      ["a picked client's stored end date", STORED_CLIENT, null],
+      ["an end date typed for a client without a stored one", CLIENT_WITHOUT_END_DATE, "2026-10-23"],
+    ] as const)("calculates over %s once the duration was changed and changed back", (_case, client, typed) => {
+      const view = renderForm([client]);
+      pickClient(view, client.id);
+      if (typed) typeEndDate(typed);
+      setCalendar({ ready: false });
+      view.rerender(buildUi());
+      act(() => {
+        useFormStore.getState().setVoucherDuration("16");
+      });
+      act(() => {
+        useFormStore.getState().setVoucherDuration("15");
+      });
+
+      setCalendar();
+      reopen(view);
+
+      expectEndDate("2026-09-30");
+    });
+
+    it("keeps a typed end date across the client id being attached and removed", () => {
+      const view = openHandTypedDraft();
+      typeEndDate("2026-10-02");
+      act(() => {
+        useFormStore.getState().setClientIdKeepingEndDate(999);
+        useFormStore.getState().setRegisteredClientId(999);
+      });
+      act(() => {
+        useFormStore.getState().setClientIdKeepingEndDate(null);
+      });
+
+      reopen(view);
+
+      expectEndDate("2026-10-02");
+    });
+
+    // The message screens write the client of the same draft through the store's general setter.
+    describe("and a message screen changed the client", () => {
+      function openHandTypedContract(endDate: string) {
+        const view = openHandTypedDraft();
+        act(() => {
+          const store = useFormStore.getState();
+          store.setPhone("010-5555-6666");
+          store.setArea("인천");
+          store.setEmployeeSelection(7, "최가나", "010-0000-5787");
+          store.setVoucherType("일반");
+          store.setFullPrice("1000000");
+          store.setGrant("800000");
+          store.setActualPrice("200000");
+          store.setPaymentDate("2026-09-07");
+        });
+        typeEndDate(endDate);
+        return view;
+      }
+
+      // The form registers the hand-typed client, then the contract request is rejected.
+      async function registerThenFail(endDate: string) {
+        const view = openHandTypedContract(endDate);
+        mockEnqueueMutateAsync.mockRejectedValueOnce(
+          Object.assign(new Error("HTTP 503"), { isAxiosError: true, response: { status: 503, data: {} } }),
+        );
+        submit();
+        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(screen.getByTestId("contract-creation-submit")).toBeEnabled());
+        expect(useFormStore.getState().clientId).toBe(999);
+        return view;
+      }
+
+      it.each([
+        ["typed", "2026-10-02"],
+        ["emptied", ""],
+      ])("calculates for the customer typed after the registered one was removed, whose end date was %s", async (_case, endDate) => {
+        const view = await registerThenFail(endDate);
+        view.unmount();
+        useFormStore.getState().setClientId(null);
+        render(buildUi());
+        act(() => {
+          useFormStore.getState().setName("박하늘");
+          useFormStore.getState().setPhone("010-7777-8888");
+        });
+        mockCreateClientMutateAsync.mockResolvedValueOnce({ id: 1000 });
+
+        submit();
+
+        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(2));
+        expect(mockCreateClientMutateAsync).toHaveBeenLastCalledWith(
+          expect.objectContaining({ name: "박하늘", endDate: "2026-09-30" }),
+        );
+        expect(mockEnqueueMutateAsync.mock.calls[1][0]).toMatchObject({
+          clientId: 1000,
+          contractData: { customerName: "박하늘", endDate: "2026-09-30" },
+        });
+      });
+
+      it.each([
+        {
+          written: "with that client's dates",
+          write: (client: Client) => {
+            const store = useFormStore.getState();
+            store.setClientId(client.id);
+            store.setName(client.name);
+            store.setPhone(client.phone ?? "");
+            store.setStartDate(client.startDate ?? "");
+            store.setEndDate(client.endDate ?? "");
+            store.setVoucherType(client.type ?? "");
+            store.setVoucherDuration(String(client.duration));
+          },
+          startDate: "2026-10-05",
+          days: 10,
+        },
+        {
+          written: "without dates",
+          write: (client: Client) => useFormStore.getState().setClientId(client.id),
+          startDate: "2026-09-07",
+          days: 15,
+        },
+      ])("does not keep a typed end date for a stored client attached $written", async ({ write, startDate, days }) => {
+        mockLoadedClients = [OTHER_CLIENT];
+        const view = openHandTypedContract("2026-10-02");
+        view.unmount();
+        write(OTHER_CLIENT);
+        render(buildUi());
+        const calculated = BRANCH_CALENDAR.calcEndDateBusinessDays(startDate, days);
+
+        expectEndDate(calculated);
+        submit();
+        const dialog = await screen.findByRole("dialog");
+        await act(async () => {
+          fireEvent.click(within(dialog).getByRole("button", { name: "계약서에만 반영" }));
+        });
+        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(1));
+        expect(mockEnqueueMutateAsync.mock.calls[0][0]).toMatchObject({
+          clientId: OTHER_CLIENT.id,
+          contractData: { endDate: calculated },
+        });
+      });
+
+      // A hand-typed recipient has no id, so the write leaves the draft's id as it was: none.
+      it.each([
+        ["typed", "2026-10-02"],
+        ["emptied", ""],
+      ])("calculates for a hand-typed recipient taken over another hand-typed customer, whose end date was %s", async (_case, endDate) => {
+        const view = openHandTypedContract(endDate);
+        view.unmount();
+        const store = useFormStore.getState();
+        store.setClientId(null);
+        store.setName("박하늘");
+        store.setPhone("010-7777-8888");
+        render(buildUi());
+        mockCreateClientMutateAsync.mockResolvedValueOnce({ id: 1000 });
+
+        submit();
+
+        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(1));
+        expect(mockCreateClientMutateAsync).toHaveBeenCalledWith(
+          expect.objectContaining({ name: "박하늘", endDate: "2026-09-30" }),
+        );
+        expect(mockEnqueueMutateAsync.mock.calls[0][0]).toMatchObject({
+          clientId: 1000,
+          contractData: { customerName: "박하늘", endDate: "2026-09-30" },
+        });
+      });
+
+      it("keeps the typed end date of a client the form registered when the send is retried", async () => {
+        const view = await registerThenFail("2026-10-02");
+        reopen(view);
+
+        expectEndDate("2026-10-02");
+        submit();
+
+        await waitFor(() => expect(mockEnqueueMutateAsync).toHaveBeenCalledTimes(2));
+        expect(mockEnqueueMutateAsync.mock.calls[1][0]).toMatchObject({
+          clientId: 999,
+          contractData: { endDate: "2026-10-02" },
+        });
+      });
+
+      it("keeps the typed end date after the registered client is deleted on request", async () => {
+        const view = openHandTypedContract("2026-10-02");
+        mockIssuerPhoneError = new Error("issuer");
+        submit();
+        const dialog = await screen.findByRole("dialog");
+        await act(async () => {
+          fireEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+        });
+        await waitFor(() => expect(useFormStore.getState().clientId).toBeNull());
+        expect(mockDeleteClientMutateAsync).toHaveBeenCalledWith(999);
+        expectEndDate("2026-10-02");
+
+        mockIssuerPhoneError = null;
+        reopen(view);
+
+        expectEndDate("2026-10-02");
+      });
+    });
   });
 });

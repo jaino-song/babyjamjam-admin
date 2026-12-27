@@ -1,10 +1,11 @@
-import { MESSAGE_JOB_RESEND_COPY, normalizeApiError } from "@babyjamjam/shared";
+import { formatMessageFailureReason, MESSAGE_JOB_RESEND_COPY, normalizeApiError } from "@babyjamjam/shared";
 
 export function canRetryFailedHistory(
-  record: { id: number | string; status: string } | null,
+  record: { id: number | string; status: string; isOutdatedDraft: boolean } | null,
   canManage: boolean,
 ): boolean {
-  return canManage && record !== null && typeof record.id === "number" && record.status === "failed";
+  return canManage && record !== null && typeof record.id === "number" && record.status === "failed"
+    && !record.isOutdatedDraft;
 }
 
 export function canResendSetupJob(
@@ -22,10 +23,13 @@ export async function resendMessageTriggerJob(
     const result = await resend(id);
     if (result.status === "sent") return { variant: "success", description: MESSAGE_JOB_RESEND_COPY.success };
     if (result.status === "needs_setup") return { variant: "destructive", description: MESSAGE_JOB_RESEND_COPY.stillNeedsSetup };
-    if (result.status === "canceled") return {
-      variant: "destructive",
-      description: result.reason ? `${MESSAGE_JOB_RESEND_COPY.notSent} ${result.reason}` : MESSAGE_JOB_RESEND_COPY.notSent,
-    };
+    if (result.status === "canceled") {
+      const reason = formatMessageFailureReason(result.reason);
+      return {
+        variant: "destructive",
+        description: reason ? `${MESSAGE_JOB_RESEND_COPY.notSent} ${reason}` : MESSAGE_JOB_RESEND_COPY.notSent,
+      };
+    }
     return { variant: "destructive", description: MESSAGE_JOB_RESEND_COPY.failure };
   } catch (error) {
     const normalized = normalizeApiError(error, { locale: "ko-KR", operation: "mutation" });

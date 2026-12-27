@@ -1,5 +1,6 @@
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { Module } from "@nestjs/common";
+import { ConfigModule } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
 import { DatabaseModule } from "infrastructure/database/database.module";
 import { AligoModule } from "module/aligo.module";
@@ -22,6 +23,12 @@ import { ServiceRecordLinkBundleService } from "application/services/service-rec
 import { createServiceRecordLinkBundleService, ServiceRecordTokenService } from "application/services/service-record-token.service";
 import { ServiceRecordLinkGroupService } from "application/services/service-record-link-group.service";
 import { ServiceRecordLinkService } from "application/services/service-record-link.service";
+import { ServiceRecordReminderRuleService } from "application/services/service-record-reminder-rule.service";
+import { ServiceRecordReminderService, ServiceRecordReminderUnitReader } from "application/services/service-record-reminder.service";
+import { ServiceRecordReminderDeliveryEnricher } from "application/services/service-record-reminder-delivery-enricher.service";
+import { ServiceRecordReminderSchedulerService } from "application/services/service-record-reminder-scheduler.service";
+import { BRANCH_REPOSITORY } from "domain/repositories/branch.repository.interface";
+import { SbBranchRepository } from "infrastructure/database/repositories/sb.branch.repository";
 import { ServiceRecordGuard } from "infrastructure/auth/service-record.guard";
 import { ServiceRecordEditAgentCapabilitiesProvider } from "application/usecases/service-record/service-record-edit-agent-capabilities.provider";
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
@@ -46,7 +53,7 @@ import { HolidayModule } from "./holiday.module";
  * hooks (employee-schedule + client modules) can issue and revoke links.
  */
 @Module({
-    imports: [DatabaseModule, AligoModule, MessageModule, SystemTemplateModule, SystemSettingModule, EformsignDocModule, HolidayModule],
+    imports: [DatabaseModule, ConfigModule, AligoModule, MessageModule, SystemTemplateModule, SystemSettingModule, EformsignDocModule, HolidayModule],
     controllers: [ServiceRecordEntryController, AdminServiceRecordController, OwnerRecordJsonController, AdminServiceRecordFormController],
     providers: [
         AdminAuditEventWriter,
@@ -62,6 +69,12 @@ import { HolidayModule } from "./holiday.module";
         },
         ServiceRecordLinkService,
         ServiceRecordLinkGroupService,
+        ServiceRecordReminderRuleService,
+        ServiceRecordReminderUnitReader,
+        ServiceRecordReminderService,
+        ServiceRecordReminderDeliveryEnricher,
+        ServiceRecordReminderSchedulerService,
+        { provide: BRANCH_REPOSITORY, useClass: SbBranchRepository },
         ServiceRecordLifecycleService,
         ServiceRecordFinalizationSchedulerService,
         ServiceRecordLinkReconciliationService,
@@ -93,6 +106,7 @@ import { HolidayModule } from "./holiday.module";
         ServiceRecordTokenService,
         ServiceRecordLinkBundleService,
         ServiceRecordLinkService,
+        ServiceRecordReminderRuleService,
         ServiceRecordLifecycleService,
         MessageAutomationIntentService,
         SERVICE_RECORD_EDIT_REPOSITORY,

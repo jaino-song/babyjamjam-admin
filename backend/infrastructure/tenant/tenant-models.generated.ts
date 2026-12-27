@@ -26,6 +26,7 @@ export const TENANT_MODELS: ReadonlySet<string> = new Set([
     "eformsign_dispatch_intent",
     "eformsign_doc",
     "eformsign_document_job",
+    "eformsign_document_job_failure_events",
     "employee",
     "employee_schedule",
     "end_date_review_item",

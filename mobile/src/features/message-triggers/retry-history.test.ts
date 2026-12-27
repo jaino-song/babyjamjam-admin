@@ -18,10 +18,13 @@ describe("getResendableJobId", () => {
 
 describe("shared history retry", () => {
   it.each([
-    [{ id: 42, status: "failed" }, true, true],
-    [{ id: 42, status: "failed" }, false, false],
-    [{ id: "job", status: "failed" }, true, false],
-    [{ id: 42, status: "sent" }, true, false],
+    [{ id: 42, status: "failed", variables: {} }, true, true],
+    [{ id: 42, status: "failed", variables: null }, true, true],
+    [{ id: 42, status: "failed", variables: undefined }, true, true],
+    [{ id: 42, status: "failed", variables: { supersededTriggerJobId: "job" } }, true, false],
+    [{ id: 42, status: "failed", variables: {} }, false, false],
+    [{ id: "job", status: "failed", variables: {} }, true, false],
+    [{ id: 42, status: "sent", variables: {} }, true, false],
     [null, true, false],
   ] as const)("uses the global numeric failed-log eligibility", (record, manage, expected) => {
     expect(canRetryFailedHistory(record, manage)).toBe(expected);

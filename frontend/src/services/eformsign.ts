@@ -101,6 +101,10 @@ export interface EformsignDocumentJobSummary extends InitialDocumentRecoveryProj
     unresolvedCount: number;
     /** Ids of those unresolved jobs, newest first, at most 50. */
     unresolvedJobIds: string[];
+    failureHistory?: {
+        head: string;
+        liveJobOrdinals: Record<string, string>;
+    };
 }
 
 /** Fields intentionally exposed by the backend's safe job response DTO. */

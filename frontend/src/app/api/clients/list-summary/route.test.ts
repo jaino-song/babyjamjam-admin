@@ -43,6 +43,7 @@ describe("GET /api/clients/list-summary", () => {
                 waiting: 0,
                 replacement_requested: 0,
                 active: 1,
+                record_incomplete: 0,
                 completed: 0,
                 terminated: 0,
             },

@@ -5,6 +5,11 @@ import { BadRequestException, ConflictException, Injectable, Optional } from "@n
 import { Prisma } from "@prisma/client";
 import { createHash, randomBytes } from "crypto";
 import { lockClientForScheduleWrite } from "application/policies/employee-schedule-invariants.policy";
+import {
+    FINALIZED_SERVICE_RECORD_CASE_STATUSES,
+    REVIEW_SERVICE_RECORD_CASE_STATUSES,
+} from "domain/repositories/client-record-completion";
+import { clientRecordCompletionRuleApplies } from "domain/value-objects/service-status.vo";
 import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { isRecordWindowOpen, readLatestTerminationState } from "infrastructure/database/utils/client-termination-latch";
 import { PrismaService } from "infrastructure/database/prisma.service";
@@ -23,10 +28,120 @@ import { ServiceRecordLinkBundleService } from "./service-record-link-bundle.ser
 
 export { SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS, SERVICE_RECORD_PHONE_CHALLENGE_WINDOW_MS };
 
+/** The state of a token's record case and client that decides whether the link outlives `expires_at`. */
+export interface ServiceRecordTokenLifeFacts {
+    case: {
+        status: string;
+        completedAt: Date | null;
+        finalizedAt: Date | null;
+        babyId: string | null;
+        /** Whether the case's baby is active; ignored for a case with no baby. */
+        babyActive: boolean;
+    };
+    clientEndDate: Date | null;
+    clientTerminated: boolean;
+}
+
+const finalizedCaseStatuses = new Set<string>(FINALIZED_SERVICE_RECORD_CASE_STATUSES);
+const reviewCaseStatuses = new Set<string>(REVIEW_SERVICE_RECORD_CASE_STATUSES);
+
+/** Facts of one case row and its client, as read from the database. */
+export function serviceRecordTokenLifeFacts(
+    record: {
+        status: string;
+        completedAt: Date | null;
+        finalizedAt: Date | null;
+        babyId: string | null;
+        baby?: { active: boolean } | null;
+    },
+    client: { endDate: Date | null; serviceStatus: string | null } | null | undefined,
+): ServiceRecordTokenLifeFacts {
+    return {
+        case: {
+            status: record.status,
+            completedAt: record.completedAt,
+            finalizedAt: record.finalizedAt,
+            babyId: record.babyId,
+            babyActive: record.baby?.active === true,
+        },
+        clientEndDate: client?.endDate ?? null,
+        clientTerminated: client?.serviceStatus === "terminated",
+    };
+}
+
+/**
+ * Is this token past its life? A token lives until `expiresAt`, and beyond it
+ * for as long as its record case is open and countable (the meaning of
+ * `openServiceRecordCaseWhere` with `countableServiceRecordCaseWhere`), the
+ * client is under the record-completion rule and the client is not
+ * terminated. Without facts the plain `expiresAt` comparison applies. Every
+ * other refusal (inactive, revoked, locked, replaced schedule, phone
+ * verification, date window) is checked elsewhere and is not touched here.
+ */
+export function isServiceRecordTokenPastLife(
+    token: { expiresAt: Date },
+    facts: ServiceRecordTokenLifeFacts | null | undefined,
+    now: number = Date.now(),
+): boolean {
+    if (token.expiresAt.getTime() > now) return false;
+    return !keepsServiceRecordTokenAlive(facts);
+}
+
+/** True when the record rule, not the clock, keeps a token alive. */
+export function keepsServiceRecordTokenAlive(facts: ServiceRecordTokenLifeFacts | null | undefined): boolean {
+    if (!facts || facts.clientTerminated || !clientRecordCompletionRuleApplies(facts.clientEndDate)) return false;
+    const { status, completedAt, finalizedAt, babyId, babyActive } = facts.case;
+    return !reviewCaseStatuses.has(status) && (babyId === null || babyActive)
+        && completedAt === null && finalizedAt === null && !finalizedCaseStatuses.has(status);
+}
+
+/**
+ * Read the facts of a token's case. A token with no case id (an older
+ * single-baby link) belongs to the client's single record case, resolved as
+ * `credentialScope` resolves it; no case is guessed for a household with more.
+ */
+export async function loadServiceRecordTokenLifeFacts(
+    db: Prisma.TransactionClient,
+    token: { branchId: string; scheduleId: number; serviceRecordCaseId: string | null },
+): Promise<ServiceRecordTokenLifeFacts | null> {
+    const { branchId, scheduleId } = token;
+    return tenantContextStore.run({ origin: "http", branchId }, async () => {
+        const schedule = await db.employee_schedule.findFirst({ where: { id: scheduleId, branchId }, select: { clientId: true } });
+        if (!schedule) return null;
+        const { clientId } = schedule;
+        let caseId = token.serviceRecordCaseId;
+        if (!caseId) {
+            const singleton = await resolveServiceRecordCaseTarget(db, { branchId, clientId });
+            if (singleton.kind !== "resolved") return null;
+            caseId = singleton.caseId;
+        }
+        const record = await db.service_record_case.findFirst({
+            where: { id: caseId, branchId, clientId },
+            select: {
+                status: true, completedAt: true, finalizedAt: true, babyId: true,
+                baby: { select: { active: true } },
+                client: { select: { endDate: true, serviceStatus: true } },
+            },
+        });
+        return record ? serviceRecordTokenLifeFacts(record, record.client) : null;
+    });
+}
+
+/** `isServiceRecordTokenPastLife`, reading the case state only when the clock has run out. */
+export async function isServiceRecordTokenPastLifeIn(
+    db: Prisma.TransactionClient,
+    token: { branchId: string; scheduleId: number; serviceRecordCaseId: string | null; expiresAt: Date },
+    now: number = Date.now(),
+): Promise<boolean> {
+    if (token.expiresAt.getTime() > now) return false;
+    return isServiceRecordTokenPastLife(token, await loadServiceRecordTokenLifeFacts(db, token), now);
+}
+
 /**
  * Whether a token row may still authorise a caregiver write. Shared by
  * `resolveAccess` (request guard) and the entry service's in-transaction
- * re-check so the two cannot drift apart.
+ * re-check so the two cannot drift apart. `lifeFacts` carries the record state
+ * that keeps a token alive past `expiresAt`; without it the clock decides.
  */
 export function isServiceRecordAccessTokenUsable(
     record: {
@@ -38,13 +153,14 @@ export function isServiceRecordAccessTokenUsable(
         expiresAt: Date;
     },
     now: number = Date.now(),
+    lifeFacts?: ServiceRecordTokenLifeFacts | null,
 ): boolean {
     return record.active
         && !record.revokedAt
         && Boolean(record.verifiedAt)
         && !record.lockedAt
         && record.failedAttempts < SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS
-        && record.expiresAt.getTime() > now;
+        && !isServiceRecordTokenPastLife(record, lifeFacts, now);
 }
 
 /** Resolved context attached to a request after the access token is validated. */
@@ -468,7 +584,8 @@ export class ServiceRecordTokenService {
             const record = await tx.service_record_token.findFirst({
                 where: { ...scope, id: candidate.id },
             });
-            if (!record || record.expectedPhoneHash !== expectedPhoneHash || record.expiresAt.getTime() <= Date.now()) return false;
+            if (!record || record.expectedPhoneHash !== expectedPhoneHash
+                || await isServiceRecordTokenPastLifeIn(tx, record)) return false;
 
             // Serialize activation with the active challenge without clearing a lock.
             const activeRows = await this.lockActiveRowsForAssignment(tx, record, current.target.caseId, Boolean(scope.OR));
@@ -495,7 +612,8 @@ export class ServiceRecordTokenService {
         }
         const record = await this.findByLinkToken(linkToken, this.prismaService);
         const now = new Date();
-        if (!record?.active || record.revokedAt || record.expiresAt.getTime() <= now.getTime()) return null;
+        if (!record?.active || record.revokedAt
+            || await isServiceRecordTokenPastLifeIn(this.prismaService, record, now.getTime())) return null;
         const current = await this.currentProvider(record, this.prismaService, { terminationWindow: { now } });
         if (!current) return null;
         const unchangedPhone = record.expectedPhoneHash === current.phoneHash;
@@ -633,7 +751,7 @@ export class ServiceRecordTokenService {
                 if (!record.active || record.revokedAt
                     || record.scheduleId !== candidate.scheduleId || record.employeeId !== candidate.employeeId
                     || record.serviceRecordCaseId !== candidate.serviceRecordCaseId) return this.unavailable("invalid_token");
-                if (record.expiresAt.getTime() <= now.getTime()) return this.unavailable("expired");
+                if (await isServiceRecordTokenPastLifeIn(tx, record, now.getTime())) return this.unavailable("expired");
                 const currentPhoneHash = current.phoneHash;
                 if (record.expectedPhoneHash !== currentPhoneHash) {
                     const healed = await tx.service_record_token.update({
@@ -771,7 +889,9 @@ export class ServiceRecordTokenService {
         }));
         const now = new Date();
         if (!record || (linkToken !== undefined && record.linkTokenHash !== linkToken)
-            || !isServiceRecordAccessTokenUsable(record, now.getTime())) {
+            || !isServiceRecordAccessTokenUsable(
+                record, now.getTime(), await this.lifeFactsOfLapsed(this.prismaService, record, now.getTime()),
+            )) {
             return null;
         }
         const current = await this.currentProvider(record, this.prismaService, { terminationWindow: { now } });
@@ -791,12 +911,23 @@ export class ServiceRecordTokenService {
         };
     }
 
+    /** The case facts of a token whose clock has run out; not read while `expiresAt` is ahead. */
+    private async lifeFactsOfLapsed(
+        db: Prisma.TransactionClient,
+        token: { branchId: string; scheduleId: number; serviceRecordCaseId: string | null; expiresAt: Date },
+        now: number,
+    ): Promise<ServiceRecordTokenLifeFacts | null> {
+        return token.expiresAt.getTime() > now ? null : loadServiceRecordTokenLifeFacts(db, token);
+    }
+
     /** Called after the entry service has acquired the owning write set. */
     async currentEmployeeForWrite(tx: Prisma.TransactionClient, ctx: ServiceRecordTokenContext, caseId: string) {
         if (ctx.bundle) return await this.bundleService?.currentEmployeeForWrite(tx, ctx, caseId) ?? null;
         const token = await this.lockAccessTokenForWrite(tx, ctx.tokenId);
         const now = new Date();
-        if (!token || !isServiceRecordAccessTokenUsable(token, now.getTime())
+        if (!token || !isServiceRecordAccessTokenUsable(
+                token, now.getTime(), await this.lifeFactsOfLapsed(tx, token, now.getTime()),
+            )
             || token.branchId !== ctx.branchId || token.scheduleId !== ctx.scheduleId
             || token.employeeId !== ctx.employeeId || token.accessTokenHash !== ctx.accessTokenHash) return null;
         const current = await this.currentProvider(token, tx, { terminationWindow: { now } });

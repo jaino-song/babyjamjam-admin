@@ -511,6 +511,20 @@ model eformsign_document_job {
   @@index([clientId], map: "idx_eformsign_document_job_client_id")
 }
 
+/// Backend-only history. Branch and job ids are retained values, independent of live rows.
+model eformsign_document_job_failure_events {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchId  String   @map("branch_id") @db.Uuid
+  jobId     String   @map("job_id") @db.Uuid
+  ordinal   BigInt
+  status    String   @db.VarChar(24)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([branchId, ordinal], map: "eformsign_job_failure_branch_ordinal_key")
+  @@index([branchId, jobId, ordinal], map: "idx_eformsign_job_failure_branch_job_ordinal")
+}
+
 /// Durable at-most-once boundary for every provider-changing eformsign action.
 /// A started or uncertain row is intentionally not replayable; only an explicit
 /// operator reconciliation to `not_delivered` permits another claim attempt.

@@ -526,6 +526,8 @@ function LinkCard({
     const isExpired = assignment.link.token
         ? assignment.link.token.state === "expired" || isPastDate(expiresAt)
         : false;
+    // A link past its date that stays valid until the record is complete (missing value = false).
+    const validUntilRecordComplete = assignment.link.token?.validUntilRecordComplete === true;
     const isPending = isSending || sendLinkMutation.isPending;
     // A link in "sending" is already being delivered by the scheduler, so a manual
     // send is blocked to avoid a second SMS. "scheduled" stays sendable on purpose:
@@ -655,15 +657,19 @@ function LinkCard({
                     }
                 />
             ) : null}
-            <InfoRow
-                label="링크 만료"
-                value={
-                    <span className="status-value-with-time">
-                        <span>{formatDateTimeKo(expiresAt)}</span>
-                        {isExpired ? <span className="badge-mini burgundy">만료됨</span> : null}
-                    </span>
-                }
-            />
+           {validUntilRecordComplete ? (
+               <InfoRow label="링크 유효" value="기록지가 완성될 때까지 유효" />
+           ) : (
+               <InfoRow
+                   label="링크 만료"
+                   value={
+                       <span className="status-value-with-time">
+                           <span>{formatDateTimeKo(expiresAt)}</span>
+                           {isExpired ? <span className="badge-mini burgundy">만료됨</span> : null}
+                       </span>
+                   }
+               />
+           )}
             {eligibleCases.length > 1 ? (
                 <fieldset data-component={`${dataComponent}_send-targets`} data-slot="send-targets" className="space-y-2">
                     <legend>발송 대상</legend>

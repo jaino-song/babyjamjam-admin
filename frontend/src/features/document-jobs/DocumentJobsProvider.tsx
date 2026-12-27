@@ -1,19 +1,22 @@
 "use client";
 
+import { focusManager, onlineManager, useQueryClient } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
 import {
   createContext,
   type ReactNode,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
 import { DocumentJobFailurePopupStack } from "@/components/app/ui/DocumentJobFailurePopupStack";
-import { useActiveBranchId } from "@/features/system-templates/branch-context";
+import { isBranchContextAligned, useActiveBranchId } from "@/features/system-templates/branch-context";
 import {
+  eformsignDocumentJobsQueryKeys,
   useEformsignDocumentJobs,
   useEformsignDocumentJobsSummary,
   type EformsignDocumentJobList,
@@ -84,6 +87,7 @@ export function DocumentJobsProvider({ children }: { children: ReactNode }) {
   const userId = user?.id ?? null;
   const branchId = useActiveBranchId();
   const isAuthenticated = userId !== null;
+  const queryClient = useQueryClient();
 
   const [isPopoverOpen, setPopoverOpenState] = useState(false);
   const [pendingOpen, setPendingOpen] = useState(false);
@@ -102,6 +106,30 @@ export function DocumentJobsProvider({ children }: { children: ReactNode }) {
 
   const summaryQuery = useEformsignDocumentJobsSummary(isAuthenticated);
   const summary = summaryQuery.data;
+  const summaryFetchStatus = summaryQuery.fetchStatus;
+
+  useEffect(() => {
+    if (userId === null || !branchId || summaryFetchStatus !== "paused") return;
+
+    const resumeSummary = () => {
+      if (focusManager.isFocused() || !onlineManager.isOnline() || !isBranchContextAligned(branchId)) return;
+
+      // The offline poll's retryer waits for focus. Replace only a warm poll that has yet to run.
+      void queryClient.refetchQueries({
+        queryKey: eformsignDocumentJobsQueryKeys.summary(branchId),
+        exact: true,
+        type: "active",
+        predicate: ({ state }) => state.fetchStatus === "paused"
+          && state.data !== undefined
+          && state.fetchFailureCount === 0,
+      }, { cancelRefetch: true });
+    };
+
+    const unsubscribe = onlineManager.subscribe(resumeSummary);
+    resumeSummary();
+    return unsubscribe;
+  }, [branchId, queryClient, summaryFetchStatus, userId]);
+
   const failureStack = useDocumentJobFailurePopups({ summary, userId, branchId });
 
   // Popups need the list to learn what kind of failure each job is. Fetch it only
@@ -203,7 +231,7 @@ export function DocumentJobsProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  const { visible, hiddenCount, dismiss, dismissHidden } = failureStack;
+  const { visible, hiddenCount, dismiss, dismissHidden, historyCount, dismissHistory } = failureStack;
   const items = visible.map((entry) => {
     if (entry.kind === "session") {
       return {
@@ -238,6 +266,17 @@ export function DocumentJobsProvider({ children }: { children: ReactNode }) {
       onClose: () => dismiss(entry.key),
     };
   });
+
+  if (historyCount) {
+    items.unshift({
+      key: "history",
+      title: `지난 전자문서 처리 실패 ${historyCount.toLocaleString("ko-KR")}건`,
+      description: "지난 확인 이후 전자문서 처리 실패가 기록됐어요.",
+      actionLabel: "확인",
+      onAction: dismissHistory,
+      onClose: dismissHistory,
+    });
+  }
 
   return (
     <DocumentJobsContext.Provider value={value}>
