@@ -14,6 +14,7 @@ export type TokenServiceRecordContext = Omit<ServiceRecordContext, "sessions"> &
     insertionMarker?: InsertionMarker;
     sessionWriteVersion?: 1;
     emptyRowVersions?: Record<string, string>;
+    selection?: { caseId: string; draftKey: string };
 };
 
 export function markerOf(context: TokenServiceRecordContext): InsertionMarker {
@@ -28,6 +29,7 @@ export type SessionTarget = {
     day: number;
     marker: InsertionMarker;
     linkCase: string;
+    draftScope?: string;
     caseId: string | null;
     rowId: string | null;
     occupied: boolean;
@@ -43,7 +45,8 @@ export function sessionTarget(context: TokenServiceRecordContext, day: number): 
         day,
         marker: markerOf(context),
         linkCase: JSON.stringify([context.client?.id, context.babyId]),
-        caseId: session?.serviceRecordCaseId ?? context.sessions.find((row) => row.serviceRecordCaseId)?.serviceRecordCaseId ?? null,
+        draftScope: context.selection?.draftKey,
+        caseId: context.selection?.caseId ?? session?.serviceRecordCaseId ?? context.sessions.find((row) => row.serviceRecordCaseId)?.serviceRecordCaseId ?? null,
         rowId: recordIdentity(session),
         occupied: Boolean(session),
         versioned,
@@ -52,7 +55,7 @@ export function sessionTarget(context: TokenServiceRecordContext, day: number): 
 }
 
 export function sameCase(a: SessionTarget, b: SessionTarget): boolean {
-    return a.linkCase === b.linkCase && (!a.caseId || !b.caseId || a.caseId === b.caseId);
+    return a.draftScope === b.draftScope && a.linkCase === b.linkCase && (!a.caseId || !b.caseId || a.caseId === b.caseId);
 }
 
 export function sameSlot(a: SessionTarget, b: SessionTarget): boolean {
@@ -70,7 +73,7 @@ export function sameVersion(a: SessionTarget, b: SessionTarget): boolean {
 
 // Only signed draft recovery can follow a persisted record to a different slot.
 export function sameSignedDraftRecord(a: SessionTarget, b: SessionTarget): boolean {
-    return a.occupied && b.occupied && a.linkCase === b.linkCase
+    return a.occupied && b.occupied && sameCase(a, b)
         && Boolean(a.caseId && a.rowId) && a.caseId === b.caseId && a.rowId === b.rowId;
 }
 

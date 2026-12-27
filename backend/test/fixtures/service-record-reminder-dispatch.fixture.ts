@@ -10,6 +10,7 @@ import { SmsProviderAcceptanceService } from "application/services/sms-provider-
 import { SmsTriggerPayloadEnricherRegistry } from "application/services/sms-trigger-payload-enricher.registry";
 import { MessageTriggerDeliveryService } from "application/services/message-trigger-delivery.service";
 import { MessageTriggerService } from "application/services/message-trigger.service";
+import { ServiceRecordLinkBundleService } from "application/services/service-record-link-bundle.service";
 import { ServiceRecordReminderDeliveryEnricher } from "application/services/service-record-reminder-delivery-enricher.service";
 import { ServiceRecordReminderRuleService } from "application/services/service-record-reminder-rule.service";
 import { ServiceRecordReminderService, ServiceRecordReminderUnitReader } from "application/services/service-record-reminder.service";
@@ -49,7 +50,8 @@ export function reminderDispatch(options: {
     tables["client"]!.length = 0;
     const fake = createReminderDb(tables);
     for (const name of ["client", "employee", "employee_schedule", "client_baby", "service_record_assignment",
-        "service_record_baby_assignment", "service_record_case", "service_record_day", "service_record_token"]) {
+        "service_record_baby_assignment", "service_record_case", "service_record_day", "service_record_token",
+        "service_record_link_bundle", "service_record_link_bundle_member"]) {
         (db as unknown as Record<string, unknown>)[name] = fake[name];
     }
 
@@ -84,7 +86,8 @@ export function reminderDispatch(options: {
     const holiday = { forBranch: jest.fn().mockResolvedValue(KR_BUILTIN_CALENDAR) };
     const reader = new ServiceRecordReminderUnitReader(db as never, holiday as never);
     const registry = new SmsTriggerPayloadEnricherRegistry();
-    const enricher = new ServiceRecordReminderDeliveryEnricher(registry, reader, db as never, f.templates as never, config as never);
+    const enricher = new ServiceRecordReminderDeliveryEnricher(registry, reader, db as never, f.templates as never, config as never,
+        new ServiceRecordLinkBundleService(db as never, async () => null));
     enricher.onModuleInit();
 
     const gate = new AgentAutomationDeliveryGateService(db as never, f.lock, (options.authority ?? realAuthority()) as never);

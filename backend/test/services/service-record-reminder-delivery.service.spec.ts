@@ -22,6 +22,7 @@ import { realAuthority, reminderDispatch } from "../fixtures/service-record-remi
 const RUN_0905 = new Date("2026-12-11T00:05:00.000Z");
 const BABY_1 = "b0000000-0000-4000-8000-000000000001";
 const BABY_2 = "b0000000-0000-4000-8000-000000000002";
+const BUNDLE_LINK = "efl_bundle__" + Buffer.alloc(26).toString("base64url");
 const URL_BASE = "https://m.admin.babyjamjam.com/service-record";
 const SKIPPED = "메시지 발송 건너뜀: ";
 
@@ -66,6 +67,27 @@ function twins(world: World, ownerOf2 = 9) {
     addOwner(tables, BABY_2, ownerOf2);
 }
 
+function twinBundle(world: World) {
+    twins(world);
+    const { tables } = world;
+    tables["client"]![0]!["fetalConfirmation"] = "CONFIRMED";
+    const scope = { branchId: REMINDER_BRANCH_ID, clientId: 10, scheduleId: 55, employeeId: 9 };
+    tables["service_record_link_bundle"]!.push({
+        ...scope, id: "bundle", scheduleIncarnationId: REMINDER_SCHEDULE_INCARNATION_ID, active: true,
+        revokedAt: null, lockedAt: null, failedAttempts: 0, createdAt: utc("2026-12-01"),
+        expectedPhoneHash: hashOf("01012345678"), linkToken: BUNDLE_LINK,
+    });
+    tables["service_record_team_slot"]!.push({ id: "slot", active: true });
+    for (const [index, babyId] of [BABY_1, BABY_2].entries()) {
+        const assignment = tables["service_record_baby_assignment"]!.find((row) => row["babyId"] === babyId)!;
+        assignment["teamSlotId"] = "slot";
+        tables["service_record_link_bundle_member"]!.push({
+            ...scope, bundleId: "bundle", babyId, caseId: caseUuid(index + 1), assignmentVersion: 1,
+            assignmentId: assignment["id"], revokedAt: null, expiresAt: utc("2026-12-09"),
+        });
+    }
+}
+
 describe("caregiver reminders through dispatchDueJobs()", () => {
     beforeEach(() => {
         fakeClock(RUN_0905);
@@ -78,6 +100,54 @@ describe("caregiver reminders through dispatchDueJobs()", () => {
     const sentMessage = (world: World, call = 0) => (world.sent.mock.calls[call]![0] as { message: string }).message;
 
     describe("a due reminder is sent", () => {
+        it("sends one existing bundle URL with lapsed open members and deduplicates custom placeholders", async () => {
+            const world = reminderDispatch({ templates: {
+                [SystemTemplateKey.SERVICE_RECORD_REMINDER]: "{{employeeName}}\n{{serviceRecordUrl}}\n{{serviceRecordLinks}}\n{{buttonUrl}}",
+            } });
+            twinBundle(world);
+            addToken(world.tables, "efl_previous_first", { serviceRecordCaseId: caseUuid(1) });
+            addToken(world.tables, "efl_previous_second", { serviceRecordCaseId: caseUuid(2) });
+            const row = await createdAndQueued(world);
+
+            await world.dispatch();
+
+            expect(row["status"]).toBe("sent");
+            expect(world.sent).toHaveBeenCalledTimes(1);
+            expect(world.sent).toHaveBeenCalledWith(expect.objectContaining({ confidential: true }));
+            expect(sentMessage(world).match(/https?:\/\/\S+/g)).toEqual([`${URL_BASE}/${BUNDLE_LINK}`]);
+        });
+
+        it("refuses a bundle that lost an open member and can still remind for its remaining open sibling", async () => {
+            const world = reminderDispatch();
+            twinBundle(world);
+            const row = await createdAndQueued(world);
+            const job = await world.f.jobs.findByIdInBranch(REMINDER_BRANCH_ID, row["id"] as string);
+            expect(job).not.toBeNull();
+            await world.enricher.enrich(job!);
+
+            world.tables["service_record_link_bundle_member"]![0]!["revokedAt"] = new Date();
+            await expect(world.enricher.validateStagedSnapshot(job!)).rejects.toMatchObject({ reason: REASONS.NO_LINK });
+            world.tables["service_record_case"]![0]!["completedAt"] = new Date();
+            await expect(world.enricher.validateStagedSnapshot(job!)).resolves.toBeUndefined();
+        });
+
+        it("cancels the prepared reminder before carrier handoff if the bundle was retired meanwhile", async () => {
+            const world = reminderDispatch();
+            twinBundle(world);
+            const row = await createdAndQueued(world);
+            const validate = world.enricher.validateStagedSnapshot.bind(world.enricher);
+            jest.spyOn(world.enricher, "validateStagedSnapshot").mockImplementationOnce(async (job, tx) => {
+                world.tables["service_record_link_bundle"]![0]!["revokedAt"] = new Date();
+                await validate(job, tx);
+            });
+
+            await world.dispatch();
+
+            expect(world.sent).not.toHaveBeenCalled();
+            expect(row).toMatchObject({ status: "canceled", cancelReason: `${SKIPPED}${REASONS.NO_LINK}` });
+            expect(world.tables["message_log"]).toEqual([expect.objectContaining({ status: "failed", nextRetryAt: null })]);
+        });
+
         it("reaches the provider call with the full expected text and one link, and ends sent (never treated as a record-link group, payload passes the delivery gate)", async () => {
             const world = reminderDispatch();
             world.seedBasicWorld();

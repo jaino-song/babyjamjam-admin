@@ -18,6 +18,8 @@ import {
     Sse,
     UseGuards,
 } from "@nestjs/common";
+import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "@babyjamjam/shared/message/service-record-links";
+import { isUUID } from "class-validator";
 import { Observable, filter, interval, map, merge } from "rxjs";
 import {
     AdminServiceRecordService,
@@ -416,10 +418,12 @@ export class AdminServiceRecordController {
             return this.adminServiceRecordService.sendLinkGroup(tenant.branchId ?? "", scheduleId, {
                 employeeId: body.employeeId, members: body.members.map(member => ({ ...member, caseId: member.caseId.toLowerCase() })),
                 recipientPhone: body.recipientPhone,
+                ...(body.version === undefined ? {} : { version: body.version }),
                 ...(body.requestId === undefined ? {} : { requestId: body.requestId.toLowerCase() }),
             }, tenant.userId ?? "");
         }
-        if (body?.requestId !== undefined) this.invalidLinkSelection();
+        if (body?.requestId !== undefined || body?.version !== undefined
+            || body?.preparedLinkToken?.startsWith(SERVICE_RECORD_BUNDLE_TOKEN_PREFIX)) this.invalidLinkSelection();
         return this.adminServiceRecordService.sendLinkNow(
             tenant.branchId ?? "", scheduleId, body?.preparedLinkToken, body?.recipientPhone,
             ...(tenant.userId ? [body?.caseId, tenant.userId] as const : caseArgument(body)),
@@ -433,6 +437,7 @@ export class AdminServiceRecordController {
         @Param("scheduleId", ParseIntPipe) scheduleId: number,
         @Body() body?: ResetAdminServiceRecordLinkDto,
         @Query(new AdminServiceRecordNoQueryPipe()) _query?: Record<string, never>,
+        @Headers("idempotency-key") requestId?: string | string[],
     ) {
         const actor: ServiceRecordAdminActor = {
             userId: tenant.userId,
@@ -441,9 +446,15 @@ export class AdminServiceRecordController {
         };
         if (body?.employeeId !== undefined || body?.members !== undefined) {
             if (!body.employeeId || !body.members?.length) this.invalidLinkSelection();
+            if (requestId !== undefined && (typeof requestId !== "string" || requestId.length !== 36 || !isUUID(requestId))) {
+                throw new BadRequestException(problemBody("VALIDATION_FAILED", {
+                    pointer: "/idempotency-key", code: "INVALID_FORMAT", location: "custom",
+                    detail: "Idempotency-Key에는 UUID 하나를 지정해야 합니다.",
+                }));
+            }
             return this.adminServiceRecordService.resetLinkGroup(tenant.branchId, scheduleId, {
                 employeeId: body.employeeId, members: body.members.map(member => ({ ...member, caseId: member.caseId.toLowerCase() })),
-            }, actor);
+            }, actor, requestId);
         }
         return this.adminServiceRecordService.resetLink(tenant.branchId, scheduleId, actor);
     }

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { TextDecoder } from "node:util";
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,6 +10,7 @@ import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
 import { eformsignApi } from "@/services/api";
 import { useFormStore } from "@/stores/form-store";
+import { renderServiceRecordLinks, SERVICE_RECORD_LINK_DEFAULT_TEMPLATE } from "@babyjamjam/shared/message/service-record-links";
 import type { AdminServiceRecordCaseSummary, ServiceRecordOverview } from "@babyjamjam/shared/types/service-record";
 
 import { ServiceRecordLinkMessageForm } from "../ServiceRecordLinkMessageForm";
@@ -136,9 +138,11 @@ async function resetSecond() {
   fireEvent.click(within(approval).getByRole("button", { name: "링크 재설정" }));
 }
 
+const originalTextDecoder = Object.getOwnPropertyDescriptor(globalThis, "TextDecoder");
 const originalResizeObserver = globalThis.ResizeObserver;
 const originalRandomUUID = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID");
 beforeAll(() => {
+  Object.defineProperty(globalThis, "TextDecoder", { configurable: true, value: TextDecoder });
   Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: randomUUID });
   globalThis.ResizeObserver = class {
     observe() {}
@@ -147,6 +151,8 @@ beforeAll(() => {
   };
 });
 afterAll(() => {
+  if (originalTextDecoder) Object.defineProperty(globalThis, "TextDecoder", originalTextDecoder);
+  else Reflect.deleteProperty(globalThis, "TextDecoder");
   globalThis.ResizeObserver = originalResizeObserver;
   if (originalRandomUUID) Object.defineProperty(globalThis.crypto, "randomUUID", originalRandomUUID);
   else Reflect.deleteProperty(globalThis.crypto, "randomUUID");
@@ -180,6 +186,83 @@ it("the composer prepares one employee with both assigned cases", async () => {
     members: response.members.map(({ caseId, assignmentVersion, preparedLinkToken }) =>
       ({ caseId, assignmentVersion, preparedLinkToken })),
   }]]);
+});
+
+const bundleToken = `efl_bundle__${"B".repeat(35)}`;
+const bundleUrl = `https://example.test/service-record/${bundleToken}`;
+
+function bundleFor(template: string) {
+  const group = prepared(31, [0, 1]);
+  const members = group.members.map((member) => ({ ...member, serviceRecordUrl: bundleUrl, preparedLinkToken: bundleToken }));
+  const rendered = renderServiceRecordLinks({
+    version: 2, template, householdBabyCount: 2,
+    variables: { employeeName: "주관리사", clientName: "테스트 산모", serviceStartDate: "2026-12-20" },
+    members: members.map(({ activeRank }) => ({ activeRank, url: bundleUrl })),
+  });
+  if (!rendered.ok) throw new Error(rendered.reason);
+  return {
+    ...group, members, version: 2 as const, bundleId: "30000000-0000-4000-8000-000000000001",
+    serviceRecordUrl: bundleUrl, previewContent: rendered.content, buttonUrl: rendered.buttonUrl,
+  };
+}
+
+it.each([
+  SERVICE_RECORD_LINK_DEFAULT_TEMPLATE,
+  "작성 부탁드려요.\n{{serviceRecordUrl}}\n{{serviceRecordLinks}}",
+])("uses the renderer's v2 preview and retries the versioned send with the same request ID", async (template) => {
+  const response = bundleFor(template);
+  jest.mocked(useSystemTemplate).mockReturnValue({ data: { content: template } } as never);
+  api.prepareLink.mockResolvedValue({ data: response } as never);
+  api.sendLink.mockRejectedValueOnce(new Error("Network Error"));
+  renderComposer();
+  select();
+
+  await waitFor(() => expect(preview()).toBe(response.previewContent));
+  expect(preview()?.split(bundleUrl)).toHaveLength(2);
+  expect(preview()).toContain("첫째");
+  expect(preview()).toContain("둘째");
+  await act(async () => { fireEvent.click(send()); });
+  await act(async () => { fireEvent.click(send()); });
+
+  expect(api.sendLink).toHaveBeenCalledTimes(2);
+  const body = api.sendLink.mock.calls[0]?.[1];
+  expect(body).toEqual({
+    employeeId: 31, recipientPhone: "01011112222", requestId, version: 2,
+    members: response.members.map(({ caseId, assignmentVersion, preparedLinkToken }) =>
+      ({ caseId, assignmentVersion, preparedLinkToken })),
+  });
+  expect(api.sendLink.mock.calls[1]?.[1]).toEqual(body);
+});
+
+it.each([
+  ["employee", (bundle: ReturnType<typeof bundleFor>) => ({ ...bundle, employeeId: 32 })],
+  ["button", (bundle: ReturnType<typeof bundleFor>) => ({ ...bundle, buttonUrl: null })],
+  ["repeated URL", (bundle: ReturnType<typeof bundleFor>) => ({ ...bundle, previewContent: bundle.previewContent + `\n${bundleUrl}` })],
+  ["assignment version", (bundle: ReturnType<typeof bundleFor>) => ({
+    ...bundle, members: [bundle.members[0], { ...bundle.members[1], assignmentVersion: 8 }],
+  })],
+  ["baby ID", (bundle: ReturnType<typeof bundleFor>) => ({
+    ...bundle, members: [bundle.members[0], { ...bundle.members[1], babyId: bundle.members[0].babyId }],
+  })],
+  ["active rank", (bundle: ReturnType<typeof bundleFor>) => ({
+    ...bundle, members: [
+      { ...bundle.members[1], activeRank: bundle.members[0].activeRank },
+      { ...bundle.members[0], activeRank: bundle.members[1].activeRank },
+    ],
+  })],
+  ["member token", (bundle: ReturnType<typeof bundleFor>) => ({
+    ...bundle, members: [bundle.members[0], { ...bundle.members[1], preparedLinkToken: prepared(31, [1]).members[0].preparedLinkToken }],
+  })],
+  ["unversioned bundle", (bundle: ReturnType<typeof bundleFor>) => ({ ...bundle, version: undefined })],
+] as const)("blocks a mismatched v2 preparation (%s)", async (_label, change) => {
+  api.prepareLink.mockResolvedValue({ data: change(bundleFor("{{serviceRecordLinks}}")) } as never);
+  renderComposer();
+  select();
+
+  expect(await screen.findByRole("button", { name: "링크 다시 준비" })).toBeVisible();
+  expect(send()).toBeDisabled();
+  expect(preview()).not.toContain(bundleUrl);
+  expect(api.sendLink).not.toHaveBeenCalled();
 });
 
 it("saved baby names label the active ranks while selection still sends the selected case's link", async () => {

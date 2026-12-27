@@ -1,3 +1,4 @@
+import type { ServiceRecordLinkBundleService } from "application/services/service-record-link-bundle.service";
 import { getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
 import {
     CLIENT_TERMINATION_REQUESTED_ACTION,
@@ -110,6 +111,33 @@ describe("ServiceRecordTokenService", () => {
         const svc = new ServiceRecordTokenService(prisma as any);
         return { prisma, svc };
     }
+
+    it("requires the bundle link plus explicit case for a single-case v2 session and keeps v1 lookup isolated", async () => {
+        const prisma = makePrismaMock();
+        const context = {
+            tokenId: CASE, branchId: BRANCH, scheduleId: 10, employeeId: 7, serviceRecordCaseId: CASE,
+            bundle: { linkTokenHash: "synthetic-test-proof", assignmentVersion: 3 },
+        };
+        const bundle = {
+            resolveAccessContexts: jest.fn().mockResolvedValue([context]),
+            currentEmployeeForWrite: jest.fn().mockResolvedValue({ name: "QA-Caregiver" }),
+        };
+        const svc = new ServiceRecordTokenService(prisma as any, undefined, bundle as unknown as ServiceRecordLinkBundleService);
+        const link = "efl_bundle__" + Buffer.alloc(26).toString("base64url");
+        const access = "efa_bundle__" + Buffer.alloc(32).toString("base64url");
+        await expect(svc.resolveAccess(access)).resolves.toBeNull();
+        await expect(svc.resolveAccess(access, "efl_legacy", CASE)).resolves.toBeNull();
+        await expect(svc.resolveAccess(access, link)).resolves.toBeNull();
+        expect(bundle.resolveAccessContexts).not.toHaveBeenCalled();
+
+        await expect(svc.resolveAccessContexts(access, link)).resolves.toEqual([context]);
+        expect(bundle.resolveAccessContexts).toHaveBeenLastCalledWith(access, link);
+        await expect(svc.resolveAccess(access, link, CASE)).resolves.toEqual(context);
+        expect(bundle.resolveAccessContexts).toHaveBeenLastCalledWith(access, link, CASE);
+        await expect(svc.currentEmployeeForWrite(prisma as any, context, CASE)).resolves.toEqual({ name: "QA-Caregiver" });
+        expect(bundle.currentEmployeeForWrite).toHaveBeenCalledWith(prisma, context, CASE);
+        expect(prisma.service_record_token.findUnique).not.toHaveBeenCalled();
+    });
 
     it.each([
         ["2026-11-14T14:59:59.999Z", true],

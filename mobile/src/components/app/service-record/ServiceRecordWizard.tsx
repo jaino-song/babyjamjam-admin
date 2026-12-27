@@ -15,6 +15,14 @@ export type MobileServiceRecordWizardProps = Omit<ServiceRecordWizardProps, "slo
         serviceDateSheet?: React.ReactNode;
         deleteModal?: React.ReactNode;
     };
+    bundle?: {
+        label: string;
+        allComplete: boolean;
+        readOnly: boolean;
+        panel?: { id: string; labelId: string };
+        picker?: React.ReactNode;
+        draftWarning?: React.ReactNode;
+    };
     onOpenDateSheet?: () => void;
     onDeleteSession?: () => void;
     serviceDateError?: string | null;

@@ -10,7 +10,7 @@ import {
     SERVICE_RECORD_CASE_STATUS,
     ServiceRecordLifecycleService,
 } from "application/services/service-record-lifecycle.service";
-import { ServiceRecordTokenService } from "application/services/service-record-token.service";
+import { isServiceRecordAccessTokenUsable, ServiceRecordTokenService, type ServiceRecordTokenContext } from "application/services/service-record-token.service";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { KOREAN_HOLIDAY_CALENDAR, createKrBusinessDayCalendar } from "domain/utils/business-days";
 import type { IServiceRecordEditRepository, ServiceRecordEditSource } from "domain/repositories/service-record-edit.repository.interface";
@@ -53,9 +53,14 @@ function createRecord(overrides: Record<string, unknown> = {}) {
     };
 }
 
-/** The real lock/read method, so specs exercise the production locking path. */
 const realTokenService = new ServiceRecordTokenService({} as PrismaService);
-const lockAccessTokenForWrite = realTokenService.lockAccessTokenForWrite.bind(realTokenService);
+
+/** Keep token-row fixtures using the real lock while stubbing provider resolution. */
+async function currentEmployeeForWrite(tx: Prisma.TransactionClient, ctx: ServiceRecordTokenContext, caseId: string) {
+    const token = await realTokenService.lockAccessTokenForWrite(tx, ctx.tokenId);
+    return token && isServiceRecordAccessTokenUsable(token) && token.scheduleId === ctx.scheduleId
+        && token.employeeId === ctx.employeeId && ctx.serviceRecordCaseId === caseId ? { name: "제공자" } : null;
+}
 
 function createToken(overrides: Record<string, unknown> = {}) {
     return {
@@ -109,6 +114,63 @@ function createDto(overrides: Partial<UpsertSessionDto> = {}): UpsertSessionDto 
         ...overrides,
     };
 }
+
+describe("ServiceRecordEntryService.getCases", () => {
+    const bundle = { ...context, babyId: "baby-a", babyRank: 2, bundle: { assignmentVersion: 5, linkTokenHash: "internal" } };
+    const sibling = { ...bundle, serviceRecordCaseId: "case-2", babyId: "baby-b", babyRank: 3 };
+
+    function listService(records: Array<ReturnType<typeof createRecord> & { days: ReturnType<typeof createDay>[] }>) {
+        const prisma = {
+            employee_schedule: { findFirst: jest.fn().mockResolvedValue({ clientId: 100, client: { serviceStatus: "active" } }) },
+            service_record_case: { findMany: jest.fn().mockResolvedValue(records) },
+        };
+        const calendar = createHolidayCalendarStub();
+        const service = new ServiceRecordEntryService(prisma as never, {} as never, {} as never, calendar);
+        return { service, prisma, calendar };
+    }
+
+    it("batches only authorized cases, keeps household rank and projects progress without signatures", async () => {
+        const { service, prisma, calendar } = listService([
+            { ...createRecord({ id: "case-2", babyName: "", status: SERVICE_RECORD_CASE_STATUS.FINALIZING }), days: [] },
+            { ...createRecord({ babyName: "아기 그대로", requiredSessionCount: 1 }), days: [createDay()] },
+        ]);
+        const result = await service.getCases([sibling, bundle]);
+        expect(result).toEqual({ draftScopeId: "record-token-1", cases: [
+            { caseId: CASE_ID, assignmentVersion: 5, rank: 2, displayName: "아기 그대로", status: "completed",
+                progress: { submittedSessions: 1, totalSessions: 1 }, sameDateContinuations: [] },
+            { caseId: "case-2", assignmentVersion: 5, rank: 3, displayName: "", status: "read_only",
+                progress: { submittedSessions: 0, totalSessions: 5 }, sameDateContinuations: [] },
+        ] });
+        expect(prisma.service_record_case.findMany).toHaveBeenCalledTimes(1);
+        expect(prisma.service_record_case.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: { branchId: BRANCH_ID, clientId: 100, id: { in: ["case-2", CASE_ID] }, finalizedAt: null },
+            select: expect.objectContaining({ days: { where: { branchId: BRANCH_ID }, select: {
+                caseSessionIndex: true, sessionIndex: true, serviceDate: true, locked: true, submittedAt: true, momApproval: true,
+            } } }),
+        }));
+        expect(calendar.forBranch).toHaveBeenCalledTimes(1);
+        expect((await service.getCases([{ ...bundle, accessTokenHash: "another-session" }])).draftScopeId).toBe(result.draftScopeId);
+    });
+
+    it("offers the explicit next planned slot and omits a conflicting or currently unavailable date", async () => {
+        const plannedSessions = ["2026-07-01", "2026-07-02", "2026-07-03"].map((serviceDate, index) => ({
+            serviceDate, originalDate: serviceDate, sessionIndex: index + 1,
+            assignmentId: "assignment", scheduleId: 10, employeeId: 20, provenanceVersion: "1",
+        }));
+        const record = createRecord({ requiredSessionCount: 3, plannedSessions });
+        const draft = createDay({ locked: false, submittedAt: null, clientSignature: null });
+        for (const [days, expectedDate] of [
+            [[], "2026-07-01"], [[createDay()], "2026-07-02"],
+            [[{ ...draft, serviceDate: new Date("2026-07-02") }], null],
+            [[{ ...draft, caseSessionIndex: 2, serviceDate: new Date("2026-07-01") }], null],
+        ] as const) {
+            const { service } = listService([{ ...record, days: [...days] }]);
+            const result = await service.getCases([bundle]);
+            expect(result.cases[0]?.sameDateContinuations).toEqual(expectedDate
+                ? [{ serviceDate: expectedDate, next: { kind: "session", sessionIndex: days.length + 1 } }] : []);
+        }
+    });
+});
 
 function createHarness(options: {
     existing?: ReturnType<typeof createDay> | null;
@@ -213,9 +275,8 @@ function createHarness(options: {
         ensureForClient,
     };
     const tokenService = {
-        lockAccessTokenForWrite,
+        currentEmployeeForWrite: options.currentEmployeeForWrite ?? currentEmployeeForWrite,
         extendExpiryForCase: options.extendExpiryForCase ?? jest.fn().mockResolvedValue(undefined),
-        ...(options.currentEmployeeForWrite ? { currentEmployeeForWrite: options.currentEmployeeForWrite } : {}),
     };
     const service = new ServiceRecordEntryService(
         prisma as unknown as PrismaService,
@@ -380,6 +441,46 @@ describe("ServiceRecordEntryService insertion marker", () => {
         expect(tx.service_record_day_archive.create).not.toHaveBeenCalled();
         expect(tx.service_record_day.delete).not.toHaveBeenCalled();
         expect(h.lifecycle.recompute).not.toHaveBeenCalled();
+    });
+
+    it("keeps insertion and row preconditions tied to the selected baby in a bundle", async () => {
+        const siblingId = "case-2";
+        const bundle = { assignmentVersion: 5, linkTokenHash: "bundle-fixture" };
+        const first = { ...context, babyId: "baby-1", bundle };
+        const second = { ...context, babyId: "baby-2", bundle, serviceRecordCaseId: siblingId };
+        const siblingRecord = { ...record, id: siblingId };
+        const siblingDay = createDay({
+            ...shiftedDraft, id: "sibling-day", serviceRecordCaseId: siblingId,
+        });
+        const owner = jest.fn().mockResolvedValue({ name: "제공자" });
+        const h = createHarness({
+            existing: siblingDay, transactionRecord: siblingRecord, currentEmployeeForWrite: owner,
+            days: submittedRows(false).slice(0, 6).map((day) => ({ ...day, serviceRecordCaseId: siblingId })),
+        });
+        h.prisma.service_record_case.findFirst.mockResolvedValue(siblingRecord);
+        h.transactionClient.admin_audit_event.count.mockResolvedValue(2);
+        const firstContext = await readContext([shiftedDraft]).service.getContext(first);
+        const siblingRead = readContext([siblingDay], 0, siblingRecord);
+        siblingRead.prisma.admin_audit_event.count.mockResolvedValue(2);
+        const secondContext = await siblingRead.service.getContext(second);
+        const originalVersion = firstContext.sessions[0]!.rowVersion;
+        const siblingVersion = secondContext.sessions[0]!.rowVersion;
+        const dto = createDto({ serviceDate: "2026-12-15" });
+
+        await expect(h.service.upsertSession(second, 7, dto, false, firstContext.insertionMarker!, originalVersion))
+            .rejects.toMatchObject(staleConflict);
+        await expect(h.service.upsertSession(second, 7, dto, true, secondContext.insertionMarker!, originalVersion))
+            .rejects.toMatchObject(rowConflict);
+        expect(h.upsert).not.toHaveBeenCalled();
+        expect(h.updateMany).not.toHaveBeenCalled();
+
+        const saved = await h.service.upsertSession(second, 7, dto, false, secondContext.insertionMarker!, siblingVersion);
+        expect(saved).toMatchObject({ id: siblingDay.id, serviceRecordCaseId: siblingId, locked: false, clientSignature: null });
+        expect(h.transactionClient.admin_audit_event.count).toHaveBeenCalledWith({
+            where: { ...markerQuery.where, targetId: siblingId },
+        });
+        expect(owner).toHaveBeenCalledTimes(3);
+        expect(owner).toHaveBeenLastCalledWith(h.transactionClient, second, siblingId);
     });
 
     it.each([7, 20])("submits the new dated row with a fresh signature and aligns schedule index %s", async (scheduleIndex) => {
@@ -707,7 +808,7 @@ function createConcurrentHarness() {
     };
     const service = new ServiceRecordEntryService(
         prisma as unknown as PrismaService,
-        {} as ServiceRecordTokenService,
+        { currentEmployeeForWrite: jest.fn().mockResolvedValue({ name: "제공자" }) } as unknown as ServiceRecordTokenService,
         lifecycle as unknown as ServiceRecordLifecycleService, createHolidayCalendarStub(),
     );
 
@@ -1793,7 +1894,7 @@ describe("ServiceRecordEntryService.saveHeader", () => {
         };
         const service = new ServiceRecordEntryService(
             prisma as unknown as PrismaService,
-            {} as ServiceRecordTokenService,
+            { currentEmployeeForWrite: jest.fn().mockResolvedValue({ name: "제공자" }) } as unknown as ServiceRecordTokenService,
             lifecycle as unknown as ServiceRecordLifecycleService, createHolidayCalendarStub(),
         );
 
@@ -2209,7 +2310,7 @@ describe("caregiver access token re-check inside the write transaction", () => {
             const lifecycle = { recompute: jest.fn().mockResolvedValue(aggregate) };
             const service = new ServiceRecordEntryService(
                 prisma as unknown as PrismaService,
-                { lockAccessTokenForWrite } as unknown as ServiceRecordTokenService,
+                { currentEmployeeForWrite } as unknown as ServiceRecordTokenService,
                 lifecycle as unknown as ServiceRecordLifecycleService,
                 createHolidayCalendarStub(),
             );
@@ -2253,7 +2354,7 @@ describe("caregiver access token re-check inside the write transaction", () => {
             const lifecycle = { recompute: jest.fn().mockResolvedValue(aggregate) };
             const service = new ServiceRecordEntryService(
                 prisma as unknown as PrismaService,
-                { lockAccessTokenForWrite } as unknown as ServiceRecordTokenService,
+                { currentEmployeeForWrite } as unknown as ServiceRecordTokenService,
                 lifecycle as unknown as ServiceRecordLifecycleService,
                 createHolidayCalendarStub(),
             );
@@ -2457,7 +2558,7 @@ describe("ServiceRecordEntryService termination window", () => {
                 .resolves.toMatchObject({ sessionIndex: index, serviceDate: new Date(date), locked: true });
             await expect(fitSpy.mock.results[index - 1]?.value).resolves.toMatchObject({ changed: false, endDate: "2026-12-08" });
         }
-        expect(currentEmployeeForWrite).toHaveBeenCalledTimes(2);
+        expect(currentEmployeeForWrite).toHaveBeenCalledTimes(4);
         expect(fitSpy).toHaveBeenCalledTimes(2);
         expect(fence.appendScheduleWriteFence).not.toHaveBeenCalled();
         expect(fitTx.client.updateMany).not.toHaveBeenCalled();
@@ -3080,6 +3181,18 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
         ]]);
         expect(warn).not.toHaveBeenCalled();
         expect(error).not.toHaveBeenCalled();
+    });
+
+    it("preserves the committed submit and skips period writes if authorization changes before fit", async () => {
+        const h = setup();
+        const recheck = jest.spyOn(h.tokenService, "currentEmployeeForWrite")
+            .mockResolvedValueOnce({ name: "제공자" }).mockResolvedValueOnce(null);
+        await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: newEndDate }), true))
+            .resolves.toMatchObject({ sessionIndex: lastSession, locked: true });
+        expect(recheck).toHaveBeenCalledTimes(2);
+        expect(h.upsert).toHaveBeenCalledTimes(1);
+        expect(h.fitInTransaction).not.toHaveBeenCalled();
+        expect(h.messages.syncEmployeeAssignmentRulesForSchedule).not.toHaveBeenCalled();
     });
 
     it.each([

@@ -125,7 +125,8 @@ export function isDayButtonDisabled({ done, open, isRecordFinalized }: DayButton
 export type ServiceRecordLinkInvalidReason = "not_found" | "unavailable";
 
 const LINK_TOKEN_PREFIX = "efl_";
-// `efl_` + base64url of 32 random bytes (43 chars, see service-record-token.service.ts persistLink).
+// Scalar links use 43 random characters after efl_. Grouped and bundle links
+// use longer prefixes and shorter payloads, with the same total width.
 const LINK_TOKEN_PATTERN = /^efl_[A-Za-z0-9_-]{43}/;
 const LINK_TOKEN_LENGTH = 47;
 

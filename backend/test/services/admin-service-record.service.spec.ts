@@ -1,5 +1,6 @@
 import { ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { AdminServiceRecordService } from "application/services/admin-service-record.service";
+import { recordLinkHash } from "application/services/service-record-link-group-source";
 import { serviceRecordSignatureFingerprint } from "application/utils/service-record-signature-fingerprint";
 import { MESSAGE_AUTOMATION_PARENT_DISABLED_REASON } from "application/services/message-automation-activation.service";
 import { MessageTriggerService } from "application/services/message-trigger.service";
@@ -421,6 +422,37 @@ describe("AdminServiceRecordService", () => {
 
         it("reports a lapsed link of an open case as active and flags it as valid until the record is complete", async () => {
             await expect(tokenOf({})).resolves.toMatchObject({ state: "active", validUntilRecordComplete: true });
+        });
+
+        it("shows a lapsed bundle member's lifetime only for the current assignment version", async () => {
+            const prisma = createPrisma();
+            const schedule = createSchedule(1, "2026-12-01");
+            const baby = { id: "baby-1", active: true };
+            const employee = { ...schedule.primaryEmployee, branchId, deletedAt: null };
+            const owner = { babyId: baby.id, scheduleId: schedule.id, version: 1, endedAt: null, employee, teamSlot: { active: true } };
+            const bundleMember = { assignmentVersion: 1, expiresAt: tokenRow.expiresAt };
+            prisma.client.findFirst.mockResolvedValue({ id: 100, fetalConfirmation: "CONFIRMED", serviceStatus: "in_progress" });
+            prisma.client_baby.findMany.mockResolvedValue([baby, { id: "baby-2", active: true }]);
+            prisma.service_record_case.findFirst.mockResolvedValue({ ...caseOpen, id: caseId, babyId: baby.id });
+            prisma.service_record_baby_assignment.findMany.mockResolvedValue([owner]);
+            prisma.employee_schedule.findFirst.mockResolvedValue({ id: schedule.id, primaryEmployee: employee });
+            prisma.employee_schedule.findMany.mockResolvedValue([{
+                ...schedule,
+                incarnationId: "current-schedule",
+                client: { ...schedule.client, endDate: caseOpen.endDate, serviceStatus: "in_progress" },
+                recordLinkBundles: [{
+                    ...tokenRow, scheduleIncarnationId: "current-schedule", employeeId: employee.id,
+                    expectedPhoneHash: recordLinkHash(employee.phone.replace(/\D/g, "")), members: [bundleMember],
+                }],
+            }]);
+            const service = new AdminServiceRecordService(
+                prisma as never, createLinkService() as never, createTriggerService() as never, createHolidayCalendarStub(),
+            );
+            const overview = () => service.getClientOverview(branchId, 100, caseId);
+            expect((await overview()).assignments[0]?.link.token).toMatchObject({ state: "active", validUntilRecordComplete: true });
+
+            owner.version++;
+            expect((await overview()).assignments[0]?.link.token).toBeNull();
         });
 
         it("reports an older link with no case id of a single-case client the same way", async () => {
