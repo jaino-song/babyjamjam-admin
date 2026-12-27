@@ -199,7 +199,9 @@ export const ServiceRecordLinkMessageForm = ({
   const legacyPreparation = currentPreparation?.kind !== "group" ? currentPreparation : null;
   const groupPreparation = currentPreparation?.kind === "group" ? currentPreparation : null;
   const serviceRecordLinkValue = groupPreparation
-    ? groupPreparation.members.map(({ serviceRecordUrl }) => serviceRecordUrl).join("\n")
+    ? groupPreparation.version === 2
+      ? groupPreparation.serviceRecordUrl
+      : groupPreparation.members.map(({ serviceRecordUrl }) => serviceRecordUrl).join("\n")
     : legacyPreparation?.serviceRecordUrl;
   const serviceRecordLinkDisplayValue = serviceRecordLinkValue
     ?? (record.pending
@@ -421,11 +423,11 @@ export const ServiceRecordLinkMessageForm = ({
       {record.eligible.length > 0 ? (
         <fieldset data-component="desktop_messages_sections_service-feedback-link-form_cases" data-slot="cases">
           <legend data-component="desktop_messages_sections_service-feedback-link-form_cases_legend" data-slot="legend">제공기록지 선택</legend>
-          {record.eligible.map(({ record: item }) => (
+          {record.eligible.map(({ record: item }, index) => (
             <label key={item.caseId} className="flex items-center gap-2" data-slot="option"
-              data-component="desktop_messages_sections_service-feedback-link-form_cases_option">
+              data-component={`desktop_messages_sections_service-feedback-link-form_cases_option-${index + 1}`}>
               <Checkbox
-                data-component="desktop_messages_sections_service-feedback-link-form_cases_option_checkbox"
+                data-component={`desktop_messages_sections_service-feedback-link-form_cases_option-${index + 1}_checkbox`}
                 data-slot="case-select"
                 checked={record.chosen.some(({ record }) => record.caseId === item.caseId)}
                 onCheckedChange={(checked) => record.toggleCase(item.caseId, checked === true)}

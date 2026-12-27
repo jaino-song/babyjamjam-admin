@@ -1,20 +1,21 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
     beginServiceRecordSendAttempt,
-    preparedServiceRecordMembers,
     resetServiceRecordHousehold,
-    serviceRecordHouseholdResetPlan,
+    serviceRecordHouseholdResetLinks,
     type ServiceRecordSendAttempt,
 } from "@babyjamjam/shared/utils";
-import type { ResetServiceRecordLinkRequest } from "@babyjamjam/shared/types/service-record";
+import type { ResetServiceRecordLinkRequest, ResetServiceRecordLinkResponse } from "@babyjamjam/shared/types/service-record";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { clientKeys } from "@/features/clients/hooks/keys";
-import { isBranchContextAligned } from "@/features/system-templates/branch-context";
+import { getActiveBranchId, isBranchContextAligned, useActiveBranchId } from "@/features/system-templates/branch-context";
 import { dashboardQueryKeys } from "@/hooks/useDashboardStats";
 
+import { isIndividualServiceRecordLink, preparedServiceRecordGroup } from "../api/service-record-link-preparation";
+import { serviceRecordHouseholdResetScope, type ServiceRecordHouseholdResetScope } from "../api/service-record-link-reset-scope";
 import { serviceRecordsApi } from "../api/service-records.api";
 import type {
     RetryServiceRecordDocumentInput,
@@ -124,20 +125,87 @@ export function useRetryServiceRecordDocument() {
     });
 }
 
-export function useResetServiceRecordHousehold() {
+export async function readServiceRecordHouseholdResetScope(clientId: number) {
+    const { data } = await serviceRecordsApi.getClientOverview(clientId);
+    return serviceRecordHouseholdResetScope(data);
+}
+
+export function useResetServiceRecordHousehold(clientId: number | null = null) {
     const queryClient = useQueryClient();
-
-    return async (clientId: number) => {
-        const { data } = await serviceRecordsApi.getClientOverview(clientId);
-        const plan = serviceRecordHouseholdResetPlan(data);
-        if (!plan.requests.length) return;
-
-        return resetServiceRecordHousehold(plan, async (scheduleId, request) => {
-            const { data } = await serviceRecordsApi.resetLink(scheduleId, request);
-            return data;
-        }).finally(() => {
-            void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(clientId) });
+    const branchId = useActiveBranchId();
+    const [loaded, setLoaded] = useState<{ clientId: number; branchId: string | null; scope?: ServiceRecordHouseholdResetScope } | null>(null);
+    const isLoaded = loaded?.clientId === clientId && loaded.branchId === branchId;
+    const review = { loading: clientId !== null && !isLoaded, scope: isLoaded ? loaded.scope : undefined };
+    useEffect(() => {
+        if (clientId === null) return;
+        let cancelled = false;
+        void readServiceRecordHouseholdResetScope(clientId).then((scope) => {
+            if (!cancelled) setLoaded({ clientId, branchId, scope });
+        }).catch(() => {
+            if (!cancelled) setLoaded({ clientId, branchId });
         });
+        return () => { cancelled = true; };
+    }, [clientId, branchId]);
+    const attempt = useRef<{
+        scope: string;
+        requests: Map<string, { key?: string; result?: ResetServiceRecordLinkResponse }>;
+    } | null>(null);
+
+    const reset = async (clientId: number, confirmed: ServiceRecordHouseholdResetScope) => {
+        if (!confirmed.plan.requests.length) return;
+        const branchId = getActiveBranchId();
+        const current = await readServiceRecordHouseholdResetScope(clientId);
+        if (getActiveBranchId() !== branchId || current.key !== confirmed.key) {
+            attempt.current = null;
+            return;
+        }
+
+        const scope = JSON.stringify([branchId, clientId, confirmed.key]);
+        const active = attempt.current?.scope === scope ? attempt.current : { scope, requests: new Map() };
+        attempt.current = active;
+
+        try {
+            const result = await resetServiceRecordHousehold(confirmed.plan, async (scheduleId, request) => {
+                const groupId = `${scheduleId}:${"employeeId" in request ? request.employeeId : "legacy"}`;
+                const previous = active.requests.get(groupId);
+                if (previous?.result) return previous.result;
+                const multi = "members" in request && request.members.length > 1;
+                const key = multi ? previous?.key ?? crypto.randomUUID() : undefined;
+                active.requests.set(groupId, { key });
+                const { data } = key
+                    ? await serviceRecordsApi.resetLink(scheduleId, request, key)
+                    : await serviceRecordsApi.resetLink(scheduleId, request);
+
+                const target = confirmed.plan.requests.find((item) => item.request === request);
+                const links = serviceRecordHouseholdResetLinks(data, request, target?.ranksByCaseId, target?.labelsByCaseId);
+                if (!links) throw new Error("Unexpected service record reset target");
+                if (data.kind === "group" && data.version === 2) {
+                    const group = confirmed.groups.find((item) => item.scheduleId === scheduleId
+                        && "employeeId" in item.request && "employeeId" in request && item.request.employeeId === request.employeeId);
+                    if (!group?.babies || data.members.some(({ caseId, babyId }) =>
+                        !group.babies?.some((baby) => baby.caseId === caseId && baby.babyId === babyId))) {
+                        throw new Error("Unexpected service record reset target");
+                    }
+                } else if (links.some(({ url }) => !isIndividualServiceRecordLink(url))
+                    || new Set(links.map(({ url }) => url)).size !== links.length) {
+                    throw new Error("Unexpected service record reset target");
+                }
+                active.requests.set(groupId, { result: data });
+                return data;
+            });
+            attempt.current = null;
+            return result;
+        } finally {
+            void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(clientId) });
+        }
+    };
+    return {
+        reset,
+        review,
+        discard: () => {
+            attempt.current = null;
+            setLoaded(null);
+        },
     };
 }
 
@@ -158,10 +226,10 @@ export function useSendServiceRecordLink() {
                 const { data } = await serviceRecordsApi.prepareLink(scheduleId, {
                     employeeId: target.employeeId, caseIds: target.members.map((member) => member.caseId),
                 });
-                const members = preparedServiceRecordMembers(data, target.employeeId, target.members);
-                if (!members) throw new Error("제공기록지 배정이 변경되었어요.");
+                const group = preparedServiceRecordGroup(data, target.employeeId, target.members);
+                if (!group) throw new Error("제공기록지 배정이 변경되었어요.");
                 return send((requestId) => serviceRecordsApi.sendLink(scheduleId, {
-                    employeeId: target.employeeId, members, requestId,
+                    employeeId: target.employeeId, ...group, requestId,
                 })).then(({ data }) => data);
             }
             sendAttempt.current = null;

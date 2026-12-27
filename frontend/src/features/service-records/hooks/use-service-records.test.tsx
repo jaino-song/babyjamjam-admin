@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AxiosError, AxiosHeaders } from "axios";
 
 import { api } from "@/lib/api/client";
-import { useResetServiceRecordHousehold, useSendServiceRecordLink } from "./use-service-records";
+import { readServiceRecordHouseholdResetScope, useResetServiceRecordHousehold, useSendServiceRecordLink } from "./use-service-records";
 
 jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 
@@ -85,7 +85,7 @@ describe("useResetServiceRecordHousehold", () => {
             <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
         );
         const { result } = renderHook(useResetServiceRecordHousehold, { wrapper });
-        return { reset: result.current, invalidate };
+        return { reset: result.current.reset, invalidate };
     }
 
     beforeEach(() => {
@@ -96,7 +96,7 @@ describe("useResetServiceRecordHousehold", () => {
     it("invalidates the overview prefix after both caregivers finish when the second reset fails", async () => {
         const firstTarget = { caseId: "first", assignmentVersion: 3 };
         const secondTarget = { caseId: "second", assignmentVersion: 7 };
-        get.mockResolvedValueOnce({
+        get.mockResolvedValue({
             data: {
                 assignments: [],
                 cases: [firstTarget, secondTarget].map(({ caseId, assignmentVersion }, index) => ({
@@ -118,9 +118,10 @@ describe("useResetServiceRecordHousehold", () => {
         post.mockReturnValueOnce(firstResponse).mockRejectedValueOnce(failure);
         const { reset, invalidate } = renderReset();
 
+        const scope = await readServiceRecordHouseholdResetScope(clientId);
         let rejection!: Promise<void>;
         await act(async () => {
-            rejection = expect(reset(clientId)).rejects.toBe(failure);
+            rejection = expect(reset(clientId, scope)).rejects.toBe(failure);
         });
 
         const resetPath = "/admin/service-records/schedules/51/reset-link";
@@ -139,18 +140,79 @@ describe("useResetServiceRecordHousehold", () => {
         get.mockResolvedValueOnce({ data: { assignments: [], cases: [] } });
         const { reset, invalidate } = renderReset();
 
-        await expect(reset(clientId)).resolves.toBeUndefined();
+        const scope = await readServiceRecordHouseholdResetScope(clientId);
+        await expect(reset(clientId, scope)).resolves.toBeUndefined();
         expect(post).not.toHaveBeenCalled();
         expect(invalidate).not.toHaveBeenCalled();
     });
 
     it("does not invalidate the overview when the overview read fails", async () => {
         const failure = new Error("overview read failed");
-        get.mockRejectedValueOnce(failure);
+        get.mockResolvedValueOnce({ data: { assignments: [{
+            scheduleId: 51, employee: { id: 30 }, replaced: false,
+        }] } }).mockRejectedValueOnce(failure);
         const { reset, invalidate } = renderReset();
+        const scope = await readServiceRecordHouseholdResetScope(clientId);
 
-        await expect(reset(clientId)).rejects.toBe(failure);
+        await expect(reset(clientId, scope)).rejects.toBe(failure);
         expect(post).not.toHaveBeenCalled();
         expect(invalidate).not.toHaveBeenCalled();
     });
+    const token = `efl_bundle__${"A".repeat(35)}`;
+    const serviceRecordUrl = `https://desktop.test/service-record/${token}`;
+    const cases = [1, 2].map((rank) => ({
+        caseId: `10000000-0000-4000-8000-00000000000${rank}`,
+        babyId: `20000000-0000-4000-8000-00000000000${rank}`, rank, babyCount: 2, retired: false,
+        assignees: [{ id: 31, name: "관리사" }],
+        linkAssignments: [{ scheduleId: 51, employeeId: 31, assignmentVersion: rank }],
+    }));
+    const bundle = {
+        kind: "group", version: 2, employeeId: 31,
+        bundleId: "30000000-0000-4000-8000-000000000001", serviceRecordUrl,
+        members: cases.map(({ caseId, babyId, rank }) =>
+            ({ caseId, babyId, activeRank: rank, serviceRecordUrl, assignmentVersion: rank })),
+    };
+
+    it("reuses the multi reset key after a lost response and rotates it after a confirmed reset", async () => {
+        get.mockResolvedValue({ data: { assignments: [], cases } });
+        post.mockRejectedValueOnce(new Error("Network Error")).mockResolvedValue({ data: bundle });
+        const scope = await readServiceRecordHouseholdResetScope(clientId);
+        const { reset } = renderReset();
+
+        await expect(reset(clientId, scope)).rejects.toThrow("Network Error");
+        await expect(reset(clientId, scope)).resolves.toMatchObject({
+            links: [{ url: serviceRecordUrl, activeRank: 1 }, { url: serviceRecordUrl, activeRank: 2 }],
+        });
+        await expect(reset(clientId, scope)).resolves.toBeDefined();
+
+        const header = (index: number) => post.mock.calls[index][2]?.headers?.["Idempotency-Key"];
+        expect(header(0)).toEqual(expect.stringMatching(/^[\da-f-]{36}$/));
+        expect(header(1)).toBe(header(0));
+        expect(header(2)).toEqual(expect.stringMatching(/^[\da-f-]{36}$/));
+        expect(header(2)).not.toBe(header(0));
+    });
+
+    it("rejects a v2 reset response that has the right cases but different credentials", async () => {
+        get.mockResolvedValue({ data: { assignments: [], cases } });
+        post.mockResolvedValueOnce({ data: {
+            ...bundle, members: [bundle.members[0], { ...bundle.members[1], serviceRecordUrl: "https://desktop.test/other" }],
+        } });
+        const scope = await readServiceRecordHouseholdResetScope(clientId);
+        const { reset } = renderReset();
+
+        await expect(reset(clientId, scope)).rejects.toThrow("Unexpected service record reset target");
+        expect(post).toHaveBeenCalledTimes(1);
+    });
+
+    it("requires fresh confirmation after replacement and sends no mutation against the stale scope", async () => {
+        const replaced = { ...cases[1], linkAssignments: [{ scheduleId: 51, employeeId: 32, assignmentVersion: 7 }] };
+        get.mockResolvedValueOnce({ data: { assignments: [], cases } })
+            .mockResolvedValueOnce({ data: { assignments: [], cases: [cases[0], replaced] } });
+        const scope = await readServiceRecordHouseholdResetScope(clientId);
+        const { reset } = renderReset();
+
+        await expect(reset(clientId, scope)).resolves.toBeUndefined();
+        expect(post).not.toHaveBeenCalled();
+    });
+
 });
