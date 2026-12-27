@@ -9,10 +9,12 @@ import type {
 
 import { api } from "@/lib/api/client";
 import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
+import { toast } from "@/hooks/use-toast";
 import type { Client } from "@/lib/client/types";
 import { ClientDetailContent } from "../client-detail";
 
 jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
+jest.mock("@/hooks/use-toast", () => ({ toast: jest.fn() }));
 jest.mock("next/navigation", () => ({
     usePathname: () => "/clients",
     useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn() }),
@@ -295,6 +297,34 @@ it("requires a new confirmation after a multi-reset scope changes", async () => 
     expect(await screen.findByRole("button", { name: "링크 복사" })).toBeInTheDocument();
     expect(post.mock.calls[1][1]).toEqual({ employeeId: 31, members: [{ ...groupMembers[0], assignmentVersion: 4 }, groupMembers[1]] });
     expect(post.mock.calls[1][2]?.headers?.["Idempotency-Key"]).not.toBe(post.mock.calls[0][2]?.headers?.["Idempotency-Key"]);
+});
+
+it.each(["babyId", "activeRank"] as const)("refuses a v2 send preview with swapped %s values", async (field) => {
+    const user = userEvent.setup();
+    const scheduled: ServiceRecordOverview = {
+        ...second,
+        assignments: [{ ...assignment, link: { ...assignment.link, status: "scheduled", sentCount: 0 } }],
+    };
+    const [firstMember, secondMember] = bundlePreview.members;
+    // Keep the response in rank order so only the mapping to cases is wrong.
+    const members = [
+        { ...firstMember, [field]: secondMember[field] },
+        { ...secondMember, [field]: firstMember[field] },
+    ].sort((a, b) => a.activeRank - b.activeRank);
+    const post = jest.mocked(api.post);
+    post.mockReset().mockResolvedValueOnce({ data: { ...bundlePreview, members } });
+    jest.mocked(api.get).mockImplementation(async (path) => ({ data: path === secondPath ? scheduled : summary }));
+    renderServiceRecords();
+
+    await user.click(await screen.findByRole("button", { name: /둘째 · 테스트 관리사/ }));
+    await user.click(await screen.findByRole("button", { name: "첫째 아기" }));
+    await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
+
+    await waitFor(() => expect(toast).toHaveBeenCalledWith({
+        variant: "destructive", description: "제공기록지 배정이 변경되었어요.",
+    }));
+    expect(screen.queryByRole("dialog", { name: "제공기록지 메시지를 발송하시겠습니까?" })).not.toBeInTheDocument();
+    expect(post.mock.calls).toEqual([[`${schedulePath}/prepare-link`, { employeeId: employee.id, caseIds }]]);
 });
 
 it.each([false, true])("previews a v2 resend once and refuses it after replacement (%s)", async (replaceFirst) => {
