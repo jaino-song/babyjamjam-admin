@@ -50,6 +50,7 @@ export type ReviewStepProps = Pick<
      * Replaces the submit button inside the sticky bar (SRW:1020-1023). Required: the
      * admin wizard always passes it, so SRW's fallback button (SRW:1024) is not built.
      */
+    babyLabel?: string | null;
     adminSessionAction: NonNullable<ServiceRecordWizardSlots["adminSessionAction"]>;
 };
 
@@ -96,6 +97,7 @@ function ReviewFieldRow({
 export function ReviewStep({
     "data-component": root,
     context,
+    babyLabel,
     day,
     draft,
     editing,
@@ -195,7 +197,7 @@ export function ReviewStep({
                             key={section.id}
                             data-component={`${reviewComponent}_section`}
                             titleId={`${reviewComponent}_section_${section.id}-title`}
-                            title={section.title}
+                            title={section.id === "baby" ? babyLabel ?? section.title : section.title}
                             tone={section.tone === "finish" ? "etc" : section.tone}
                             // SRW:418 - the edit buttons are absent (not disabled) unless editing and not read-only.
                             onEdit={editing && !readOnly ? () => onEditSection(sectionIndex) : undefined}

@@ -336,15 +336,16 @@ test("기본정보 저장 실패 시 입력값을 보존하고 다음 단계로 
 
 test("switching first to second and back keeps each baby draft", async ({ page, context }) => {
   const babies = [
-    { token: "qa-first-baby", rank: 1, title: "첫째 아기 제공기록지" },
-    { token: "qa-second-baby", rank: 2, title: "둘째 아기 제공기록지" },
+    { token: "qa-first-baby", rank: 1, ordinal: "첫째", babyName: "이아기" },
+    { token: "qa-second-baby", rank: 2, ordinal: "둘째", babyName: "이애기" },
   ] as const;
   const cookieName = "service_record_access";
   const apiPath = (token: string) => `/api/service-record/${token}`;
   const verified = new Set<string>();
+  const savedHeaders = new Map<string, typeof header>();
 
   await mockShellRequests(page);
-  for (const { token, rank } of babies) {
+  for (const { token, rank, babyName } of babies) {
     const path = apiPath(token);
     await page.route(`**${path}/link`, route => route.fulfill({ json: { valid: true } }));
     await page.route(`**${path}/verify`, async route => {
@@ -365,10 +366,19 @@ test("switching first to second and back keeps each baby draft", async ({ page, 
       expect(scopedCookies).toEqual([`${cookieName}=fixture-${rank}`]);
       await route.fulfill({
         json: {
-          header, babyId: token, babyRank: rank, babyCount: 2, totalSessions: 2, startDate: todayKst,
+          header: savedHeaders.get(token) ?? null,
+          babyId: `baby-${rank}`, babyRank: rank, babyCount: 2, totalSessions: 2, startDate: todayKst,
           sessions: [{ sessionIndex: 1, serviceDate: todayKst, locked: false, answers: { meals_meal: rank } }],
         },
       });
+    });
+    await page.route(`**${path}/header`, async route => {
+      expect(await route.request().headerValue("cookie")).toContain(`${cookieName}=fixture-${rank}`);
+      const submittedHeader = { ...header, babyName };
+      expect(route.request().method()).toBe("PUT");
+      expect(route.request().postDataJSON()).toEqual(submittedHeader);
+      savedHeaders.set(token, submittedHeader);
+      await route.fulfill({ json: { ok: true } });
     });
   }
 
@@ -376,12 +386,26 @@ test("switching first to second and back keeps each baby draft", async ({ page, 
   const meal = page.getByLabel("식사", { exact: true });
   async function openDraft(baby: typeof babies[number], needsVerification: boolean) {
     await page.goto(`/service-record/${baby.token}`);
-    const title = page.getByRole("heading", { name: baby.title });
+    const title = page.getByRole("heading", { name: `${baby.ordinal}(${baby.babyName}) 제공기록지` });
     if (needsVerification) {
       await expect(phoneInput).toBeVisible();
       await expect(title).toHaveCount(0);
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("산모·신생아 건강관리 서비스 제공기록지");
+      await expect(page.getByText(/첫째\(이아기\)|둘째\(이애기\)/)).toHaveCount(0);
       await phoneInput.fill("01000009001");
       await page.getByRole("button", { name: "확인하기" }).click();
+      await dismissServiceRecordGuide(page);
+      const unnamed = `${baby.ordinal} 아기`;
+      await expect(page.getByRole("heading", { name: `${unnamed} 제공기록지` })).toBeVisible();
+      await page.getByLabel("산모 성명", { exact: true }).fill(header.momName);
+      await page.getByLabel("산모 생년월일", { exact: true }).fill(header.momBirth);
+      await page.getByLabel(`${unnamed} 성명`, { exact: true }).fill(baby.babyName);
+      await page.getByLabel(`${unnamed} 출생일자`, { exact: true }).fill(header.babyBirth);
+      await page.getByLabel(`${unnamed} 몸무게 (kg)`, { exact: true }).fill(header.babyWeight);
+      await expect(title).toHaveCount(0);
+      await page.getByRole("button", { name: "다음", exact: true }).click();
+      await expect(title).toBeVisible();
+      await page.reload();
     }
     await expect(title).toBeVisible();
     await expect(phoneInput).toHaveCount(0);

@@ -1059,9 +1059,13 @@ test("second case direct deep link retains the selected record after browser ref
     const evidence = await installMocks(page);
     const firstId = "b5817ff5-219d-434a-93d1-6d735b856f44";
     const secondId = "c5817ff5-219d-434a-93d1-6d735b856f44";
+    const firstName = "이아기";
+    const initialSecondName = "김별";
+    const savedSecondName = "이애기";
+    let persistedSecondName = initialSecondName;
     const cases = [firstId, secondId].map((caseId, index) => ({
         caseId, babyId: caseId, rank: index + 1, babyCount: 2, legacyName: null,
-        retired: false, status: "IN_PROGRESS", assignees: [{ id: 501, name: "QA-제공인력" }],
+        babyName: index === 0 ? firstName : initialSecondName, retired: false, status: "IN_PROGRESS", assignees: [{ id: 501, name: "QA-제공인력" }],
         totalSessions: plannedDates.length, submittedSessions: 1,
     }));
     const reads: string[] = [];
@@ -1069,38 +1073,82 @@ test("second case direct deep link retains the selected record after browser ref
         (url) => url.pathname.startsWith(`/api/admin/service-records/client/${CLIENT_ID}/`),
         async (route) => {
             const url = new URL(route.request().url());
-            expect(route.request().method()).toBe("GET");
             expect(url.searchParams.getAll("caseId")).toEqual([secondId]);
+            if (route.request().method() === "POST" && url.pathname.endsWith("/draft")) {
+                return route.fallback();
+            }
+            expect(route.request().method()).toBe("GET");
             reads.push(url.pathname);
             if (url.pathname.endsWith("/draft")) {
-                await json(route, 200, makeEmptyDraftState());
+                await json(route, 200, evidence.state);
                 return;
             }
             expect(url.pathname).toMatch(/\/editor$/);
             const overview = makeOverview();
-            const record = overview.record as { sessions: ReturnType<typeof makeSession>[] };
+            const record = overview.record as { header: Record<string, unknown>; sessions: ReturnType<typeof makeSession>[] };
             await json(route, 200, {
                 ...overview, cases,
-                record: { ...record, id: secondId, sessions: record.sessions.map((day) => ({
-                    ...day, ...(day.sessionIndex === 1 ? { clientSignature: "data:image/png;base64,synthetic-second-signature" } : {}),
-                })) },
+                record: {
+                    ...record, id: secondId, header: { ...record.header, babyName: persistedSecondName },
+                    sessions: record.sessions.map((day) => ({
+                        ...day, ...(day.sessionIndex === 1 ? { clientSignature: "data:image/png;base64,synthetic-second-signature" } : {}),
+                    })),
+                },
             });
         },
     );
+    await page.route(`**/api/admin/service-records/drafts/${DRAFT_ID}/confirm`, async (route) => {
+        expect(route.request().method()).toBe("POST");
+        const draft = evidence.state.draft;
+        expect(draft?.changes.header?.babyName).toBe(savedSecondName);
+        const result = { ...confirmResponse(evidence.state, false), caseId: secondId };
+        persistedSecondName = savedSecondName;
+        evidence.state.draft = null;
+        evidence.state.sourceCaseVersion = 8;
+        evidence.state.sourceFingerprint = CONFIRMED_FINGERPRINT;
+        await json(route, 200, result);
+    });
     const draftReadCount = () => reads.filter((path) => path.endsWith("/draft")).length;
+    const editorReadCount = () => reads.filter((path) => path.endsWith("/editor")).length;
+    const activeChild = page.locator('[data-slot="selected-case"]');
     const url = `/service-record-admin/${CLIENT_ID}?caseId=${secondId}`;
     await page.goto(url, { waitUntil: "domcontentloaded" });
-    await expect(page.getByText("둘째", { exact: true })).toBeVisible();
-    await openDay(page, 1);
-    await expect(page.getByRole("img", { name: "산모 서명" })).toHaveAttribute("src", /synthetic-second-signature/);
+    await expect(activeChild).toHaveText(`둘째(${initialSecondName})`);
+    await page.getByRole("button", { name: "기본정보 수정", exact: true }).click();
+    const nameField = page.getByRole("textbox", { name: `둘째(${initialSecondName}) 성명` });
+    await expect(nameField).toHaveValue(initialSecondName);
+    await nameField.fill(savedSecondName);
+    await expect(nameField).toHaveAccessibleName(`둘째(${initialSecondName}) 성명`);
+    await page.getByRole("button", { name: "수정 확인", exact: true }).click();
+    await expect(activeChild).toHaveText(`둘째(${initialSecondName})`);
+    await page.getByRole("button", { name: "수정 확정", exact: true }).click();
+    const preview = page.getByRole("dialog", { name: `둘째(${initialSecondName}) 수정 내용 확인` });
+    await expect(preview.getByText(`둘째(${initialSecondName}) 성명`, { exact: true })).toBeVisible();
+    await preview.getByRole("button", { name: "수정 확정", exact: true }).click();
+    await expect(activeChild).toHaveText(`둘째(${savedSecondName})`);
+    await expect(page.getByRole("button", { name: "기본정보 수정", exact: true })).toBeEnabled();
+
     const beforeRefreshDraftReads = draftReadCount();
-    expect(beforeRefreshDraftReads).toBeGreaterThanOrEqual(2);
+    const beforeRefreshEditorReads = editorReadCount();
+    expect(beforeRefreshEditorReads).toBeGreaterThanOrEqual(2);
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page).toHaveURL(new RegExp(`caseId=${secondId}$`));
-    await expect(page.getByText("둘째", { exact: true })).toBeVisible();
+    await expect(activeChild).toHaveText(`둘째(${savedSecondName})`);
+    await page.getByRole("button", { name: "기본정보 수정", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: `둘째(${savedSecondName}) 성명` })).toHaveValue(savedSecondName);
+    await expect(page.getByRole("textbox", { name: `둘째(${savedSecondName}) 출생일자` })).toBeVisible();
+    await expect(page.getByRole("textbox", { name: `둘째(${savedSecondName}) 몸무게 (kg)` })).toBeVisible();
+    await expect(page.getByText(`첫째(${firstName})`, { exact: false })).toHaveCount(0);
+    await page.getByRole("button", { name: "이전", exact: true }).click();
     await openDay(page, 1);
     await expect(page.getByRole("img", { name: "산모 서명" })).toHaveAttribute("src", /synthetic-second-signature/);
-    expect(reads.filter((path) => path.endsWith("/editor"))).toHaveLength(2);
+    const babyReview = page.getByRole("region", { name: `둘째(${savedSecondName})` });
+    await expect(babyReview).toBeVisible();
+    await babyReview.getByRole("button", { name: `둘째(${savedSecondName}) 수정` }).click();
+    await expect(page.locator('[data-component="desktop_service-record-admin_wizard_body_day-title"]'))
+        .toHaveText(`둘째(${savedSecondName}) 기록`);
+    await expect(page.getByText(`첫째(${firstName})`, { exact: false })).toHaveCount(0);
+    expect(editorReadCount() - beforeRefreshEditorReads).toBe(1);
     expect(draftReadCount() - beforeRefreshDraftReads).toBeGreaterThanOrEqual(2);
     evidence.assertSafe();
 });

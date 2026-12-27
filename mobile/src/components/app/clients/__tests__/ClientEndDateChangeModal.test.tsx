@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
+    AdminServiceRecordCaseSummary,
     ClientEndDateChangePreview,
     ServiceRecordEditPreviewHouseholdRecord,
     ServiceRecordEditPreviewView,
@@ -51,12 +52,13 @@ function record(caseId: string, babyName: string | null, edited: boolean, remove
     return { record: { caseId, babyName }, edited, removedSessionIndexes, sessionCount, period, fingerprint: caseId, assignmentPeriods: [], storesPlan: true };
 }
 
-function show(answer: ClientEndDateChangePreview | null, loading = false) {
+function show(answer: ClientEndDateChangePreview | null, loading = false, cases?: AdminServiceRecordCaseSummary[]) {
     const onConfirm = jest.fn();
     const onDismiss = jest.fn();
     const { unmount } = render(<ClientEndDateChangeModal
         data-component={dc}
         pending={answer ? { endDate: answer.period.after.endDate ?? after.endDate, answer } : null}
+        cases={cases}
         loading={loading}
         onConfirm={onConfirm}
         onDismiss={onDismiss}
@@ -138,6 +140,22 @@ describe("ClientEndDateChangeModal", () => {
         expectChange("sibling-third-session-count", "다른 아기 기록지 · 회차 수", "20회", "18회");
         expect(screen.getByText("다른 아기 기록지 · 15회차, 19–20회차 삭제")).toHaveAttribute("data-slot", "sibling-third-removed");
         expect(screen.queryByText(/첫째 기록지|넷째 기록지/)).not.toBeInTheDocument();
+    });
+
+    it("labels changed sessions by the preview's case IDs", () => {
+        const cases = [
+            { caseId: "other", rank: 2, babyName: "이애기" },
+            { caseId: "edited", rank: 1, babyName: "이아기" },
+        ].map((item) => ({
+            ...item, babyId: `baby-${item.rank}`, babyCount: 2, legacyName: null, retired: false,
+            status: "IN_PROGRESS", assignees: [], totalSessions: 20, submittedSessions: 0,
+        }));
+        show({ ...trim, preview: { ...trim.preview!, household: {
+            client: period, schedules: [], records: [record("edited", null, true, [19, 20]), record("other", null, false, [19, 20])],
+        } } }, false, cases);
+
+        expect(screen.getByText("첫째(이아기) 기록지 · 19회차 04.29(수) 삭제")).toBeInTheDocument();
+        expect(screen.getByText("둘째(이애기) 기록지 · 19–20회차 삭제")).toBeInTheDocument();
     });
 
     it("lists changed service days and amounts after the session count", () => {

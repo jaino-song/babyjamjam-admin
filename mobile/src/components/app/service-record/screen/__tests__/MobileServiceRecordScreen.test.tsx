@@ -82,6 +82,66 @@ describe("MobileServiceRecordScreen", () => {
     beforeEach(() => { jest.useFakeTimers(); jest.setSystemTime(new Date("2026-09-21T00:00:00Z")); });
     afterEach(() => jest.useRealTimers());
 
+    it("uses saved identity in the verified header, fields, day and review", () => {
+        const context = { ...makeProps().context!, babyId: "baby-2", babyRank: 2, babyCount: 2, header: { babyName: " 이애기 " } };
+        const props = makeProps({ context, header: { babyName: "입력 중" } });
+        const { rerender } = render(<MobileServiceRecordScreen {...props} screen="service" />);
+
+        expect(screen.getByRole("heading", { name: "둘째(이애기) 제공기록지" })).toBeInTheDocument();
+        expect(screen.getByLabelText("둘째(이애기) 성명")).toHaveValue("입력 중");
+        expect(screen.getByLabelText("둘째(이애기) 출생일자")).toBeInTheDocument();
+        expect(screen.getByLabelText("둘째(이애기) 몸무게 (kg)")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "다음" }));
+        expect(screen.getByText("둘째(이애기) 출생일자를 입력해 주세요")).toBeInTheDocument();
+
+        rerender(<MobileServiceRecordScreen {...props} screen="day" pageIdx={1} />);
+        expect(q("top-bar")).toHaveTextContent("1회차 · 둘째(이애기) 기록 (2/4)");
+        expect(q("body_day-title")).toHaveTextContent("둘째(이애기) 기록");
+        rerender(<MobileServiceRecordScreen {...props} screen="day" pageIdx={3} />);
+        expect(screen.getByText("둘째(이애기)", { exact: true })).toBeInTheDocument();
+    });
+
+    it.each(["phone", "invalid", "loading", "load-failed"] as const)("hides a saved name on %s", (step) => {
+        const context = { ...makeProps().context!, babyId: "baby-1", babyRank: 1, babyCount: 2, header: { babyName: "이아기" } };
+        render(<MobileServiceRecordScreen {...makeProps({ screen: step, context })} />);
+        expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("산모·신생아 건강관리 서비스 제공기록지");
+        expect(document.body).not.toHaveTextContent("이아기");
+    });
+
+    it("closes the open guide when verification is required again", () => {
+        const context = { ...makeProps().context!, babyId: "baby-1", babyRank: 1, babyCount: 2, header: { babyName: "저장된이름" } };
+        const props = makeProps({ context });
+        const { rerender } = render(<MobileServiceRecordScreen {...props} />);
+        fireEvent.click(screen.getByRole("button", { name: "사용방법" }));
+        const guide = screen.getByRole("dialog", { name: "제공기록지 작성 가이드" });
+        expect(guide).not.toHaveTextContent("저장된이름");
+        rerender(<MobileServiceRecordScreen {...props} screen="phone" />);
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("uses the shared seventh-child wording and falls back for unverifiable identity", () => {
+        const context = { ...makeProps().context!, babyId: "baby-7", babyRank: 7, babyCount: 7, header: {} };
+        const props = makeProps({ context, screen: "service" });
+        const { rerender } = render(<MobileServiceRecordScreen {...props} />);
+        expect(screen.getByRole("heading", { name: "일곱째 아기 제공기록지" })).toBeInTheDocument();
+        expect(screen.getByLabelText("일곱째 아기 성명")).toBeInTheDocument();
+        rerender(<MobileServiceRecordScreen {...props} context={{ ...context, babyCount: 1 }} />);
+        expect(screen.getByLabelText("신생아 성명")).toBeInTheDocument();
+    });
+
+    it("uses the unnamed first child on first entry until the saved header arrives", () => {
+        const context = { ...makeProps().context!, babyId: "baby-1", babyRank: 1, babyCount: 2, header: null };
+        const props = makeProps({ context, screen: "service", header: { babyName: "이아기" } });
+        const { rerender } = render(<MobileServiceRecordScreen {...props} />);
+        fireEvent.click(screen.getByRole("button", { name: "건너뛰기" }));
+
+        expect(screen.getByRole("heading", { name: "첫째 아기 제공기록지" })).toBeInTheDocument();
+        expect(screen.getByLabelText("첫째 아기 성명")).toHaveValue("이아기");
+        rerender(<MobileServiceRecordScreen {...props} context={{ ...context, header: { babyName: "이아기" } }} />);
+        expect(screen.getByRole("heading", { name: "첫째(이아기) 제공기록지" })).toBeInTheDocument();
+        expect(screen.getByLabelText("첫째(이아기) 성명")).toHaveValue("이아기");
+    });
+
     describe("status screens and the header", () => {
         it("shows a loading status with placeholder shapes and an indeterminate header bar", () => {
             render(<MobileServiceRecordScreen {...makeProps({ screen: "loading", context: null })} />);

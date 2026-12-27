@@ -225,6 +225,73 @@ describe("AdminServiceRecordService", () => {
         });
     });
 
+    describe("case summary baby names", () => {
+        const first = { ...persistedCase, babyId: "baby-first", babyName: " 이아기 ", _count: { days: 0 } };
+        const second = { ...first, id: "33333333-3333-4333-8333-333333333333", babyId: "baby-second", babyName: "이애기" };
+        const retired = { ...first, id: "retired-case", babyId: "baby-retired", babyName: "보관 이름" };
+        const legacy = { ...first, id: "legacy-case", babyId: null, babyName: "기존 이름" };
+        const caseRows = [second, retired, first, legacy];
+
+        function setup(fetalConfirmation: string, activeCount = 2) {
+            const prisma = createPrisma();
+            prisma.client.findFirst.mockResolvedValue({ id: 100, fetalConfirmation });
+            prisma.client_baby.findMany.mockResolvedValue([
+                { id: retired.babyId, ordinal: 1, active: false },
+                { id: first.babyId, ordinal: 2, active: true },
+                { id: second.babyId, ordinal: 4, active: activeCount === 2 },
+            ]);
+            const service = new AdminServiceRecordService(
+                prisma as never, createLinkService() as never, createTriggerService() as never, createHolidayCalendarStub(),
+            );
+            return { service, prisma };
+        }
+
+        it("lists each active child's own persisted name by active rank in an ambiguous overview", async () => {
+            const { service, prisma } = setup("CONFIRMED");
+            prisma.service_record_case.findMany.mockResolvedValueOnce([second, first]).mockResolvedValueOnce(caseRows);
+            const overview = await service.getClientOverview(branchId, 100);
+
+            expect(overview.record).toBeNull();
+            expect(overview.assignments).toEqual([]);
+            expect(overview.cases).toMatchObject([
+                { caseId: first.id, babyId: first.babyId, rank: 1, babyCount: 2, babyName: "이아기" },
+                { caseId: second.id, babyId: second.babyId, rank: 2, babyCount: 2, babyName: "이애기" },
+                { caseId: retired.id, rank: null, retired: true },
+                { caseId: legacy.id, rank: null, legacyName: "기존 이름" },
+            ]);
+            expect(overview.cases?.[2]).not.toHaveProperty("babyName");
+            expect(overview.cases?.[3]).not.toHaveProperty("babyName");
+            expect(prisma.service_record_case.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+                where: { branchId, clientId: 100, client: { branchId, deletedAt: null } },
+            }));
+        });
+
+        it("keeps the editor's selected record and the summary names bound to their case IDs", async () => {
+            const { service, prisma } = setup("CONFIRMED");
+            prisma.service_record_case.findMany.mockResolvedValueOnce([second]).mockResolvedValueOnce(caseRows);
+            prisma.service_record_case.findFirst.mockResolvedValue(second);
+
+            const editor = await service.getClientEditor(branchId, 100, second.id);
+
+            expect(editor.record).toMatchObject({ id: second.id, header: { babyName: "이애기" } });
+            expect(editor.cases?.find(({ caseId }) => caseId === first.id)).toHaveProperty("babyName", "이아기");
+            expect(editor.cases?.find(({ caseId }) => caseId === second.id)).toHaveProperty("babyName", "이애기");
+        });
+
+        it.each([
+            ["UNCONFIRMED", 2, null], ["CONFIRMED", 1, 1],
+        ])("omits the summary name for %s with %s active babies", async (confirmation, activeCount, babyCount) => {
+            const { service, prisma } = setup(confirmation, activeCount);
+            prisma.service_record_case.findMany.mockResolvedValue([first]);
+            prisma.service_record_case.findFirst.mockResolvedValue(first);
+
+            const { cases } = await service.getClientOverview(branchId, 100);
+
+            expect(cases).toMatchObject([{ caseId: first.id, rank: 1, babyCount }]);
+            expect(cases?.[0]).not.toHaveProperty("babyName");
+        });
+    });
+
     describe("planned end date in the overview", () => {
         const plannedVector = (...dates: string[]) => dates.map((serviceDate, index) => ({
             sessionIndex: index + 1, serviceDate, originalDate: serviceDate,
@@ -311,6 +378,73 @@ describe("AdminServiceRecordService", () => {
         } finally {
             jest.useRealTimers();
         }
+    });
+
+    describe("link state while the record is open", () => {
+        const lapsedNow = "2026-12-20T00:00:00.000Z";
+        const caseOpen = {
+            id: "case-1", status: "IN_PROGRESS", completedAt: null, finalizedAt: null, babyId: null,
+            startDate: new Date("2026-12-01T00:00:00.000Z"), endDate: new Date("2026-12-10T00:00:00.000Z"),
+            requiredSessionCount: 5, days: [],
+        };
+        const tokenRow = {
+            createdAt: new Date("2026-12-01T00:00:00.000Z"), verifiedAt: null as Date | null, revokedAt: null as Date | null, active: true,
+            lockedAt: null as Date | null, failedAttempts: 0,
+            serviceRecordCaseId: "case-1" as string | null, expiresAt: new Date("2026-12-18T15:00:00.000Z"),
+        };
+
+        beforeEach(() => jest.useFakeTimers().setSystemTime(new Date(lapsedNow)));
+        afterEach(() => jest.useRealTimers());
+
+        async function tokenOf(
+            { token = {}, record = {}, client = {} }: {
+                token?: Partial<typeof tokenRow>; record?: Record<string, unknown>; client?: Record<string, unknown>;
+            },
+        ) {
+            const prisma = createPrisma();
+            const schedule = createSchedule(1, "2026-12-01");
+            Object.assign(schedule, {
+                client: { ...schedule.client, endDate: new Date("2026-12-10T00:00:00.000Z"), serviceStatus: "in_progress", ...client },
+                serviceRecordTokens: [{ ...tokenRow, ...token }],
+            });
+            prisma.employee_schedule.findMany.mockResolvedValue([schedule]);
+            prisma.service_record_case.findFirst.mockResolvedValue({ ...caseOpen, ...record });
+            const service = new AdminServiceRecordService(
+                prisma as unknown as PrismaService,
+                createLinkService() as unknown as ServiceRecordLinkService,
+                createTriggerService() as unknown as MessageTriggerService, createHolidayCalendarStub(),
+            );
+            const overview = await service.getClientOverview(branchId, 100);
+            return overview.assignments[0]?.link.token;
+        }
+
+        it("reports a lapsed link of an open case as active and flags it as valid until the record is complete", async () => {
+            await expect(tokenOf({})).resolves.toMatchObject({ state: "active", validUntilRecordComplete: true });
+        });
+
+        it("reports an older link with no case id of a single-case client the same way", async () => {
+            await expect(tokenOf({ token: { serviceRecordCaseId: null } }))
+                .resolves.toMatchObject({ state: "active", validUntilRecordComplete: true });
+        });
+
+        it("does not flag a link whose clock has not run out", async () => {
+            await expect(tokenOf({ token: { expiresAt: new Date("2026-12-30T00:00:00.000Z") } }))
+                .resolves.toMatchObject({ state: "active", validUntilRecordComplete: false });
+        });
+
+        it.each<[string, Parameters<typeof tokenOf>[0], string]>([
+            ["the case is complete", { record: { completedAt: new Date("2026-12-19T00:00:00.000Z") } }, "expired"],
+            ["the case is finalized", { record: { status: "DOCUMENTS_CREATED" } }, "expired"],
+            ["the case is held for review", { record: { status: "TERMINATED_REVIEW_REQUIRED" } }, "expired"],
+            ["the client is terminated", { client: { serviceStatus: "terminated" } }, "expired"],
+            ["the client's end date is before the rule start", { client: { endDate: new Date("2026-11-30T00:00:00.000Z") } }, "expired"],
+            ["the token is revoked", { token: { revokedAt: new Date("2026-12-10T00:00:00.000Z") } }, "revoked"],
+            ["the token is inactive", { token: { active: false } }, "revoked"],
+            ["the token is locked", { token: { lockedAt: new Date("2026-12-10T00:00:00.000Z") } }, "active"],
+            ["the phone-check attempts are spent", { token: { failedAttempts: 5 } }, "active"],
+        ])("does not flag the link when %s", async (_label, input, state) => {
+            await expect(tokenOf(input)).resolves.toMatchObject({ state, validUntilRecordComplete: false });
+        });
     });
 
     // A stored N is shown as is (the lifecycle ensure path caps it when the

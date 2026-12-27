@@ -44,6 +44,12 @@ import {
     ServiceRecordLinkGroupService, type RecordLinkPrepareSelection, type RecordLinkSelection, type RecordLinkSendSelection,
 } from "./service-record-link-group.service";
 import { ServiceRecordLinkService } from "./service-record-link.service";
+import {
+    SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS,
+    keepsServiceRecordTokenAlive,
+    serviceRecordTokenLifeFacts,
+    type ServiceRecordTokenLifeFacts,
+} from "./service-record-token.service";
 import { MessageTriggerService } from "./message-trigger.service";
 import { ServiceRecordSecurityEventService } from "./service-record-security-event.service";
 import {
@@ -285,6 +291,7 @@ export class AdminServiceRecordService {
             readClientRecordCompletionLatch(this.prisma, scope),
         ]);
         const activeBabies = babies.filter(({ active }) => active);
+        const babyCount = client.fetalConfirmation === "CONFIRMED" ? activeBabies.length : null;
         const canUseCurrentSchedule = Boolean(currentSchedule) && !completionLatch && client.serviceStatus !== "terminated";
         const isWritable = (record: Pick<typeof caseRows[number], "status" | "completedAt" | "finalizedAt">) =>
             !record.completedAt && !record.finalizedAt && !IMMUTABLE_FINALIZATION_STATUSES.has(record.status)
@@ -295,6 +302,7 @@ export class AdminServiceRecordService {
             ? await readBackfilledScalarHousehold(this.prisma, scope) : null;
         const cases: AdminServiceRecordCaseSummary[] = caseRows.map((record) => {
             const rank = activeBabies.findIndex(({ id }) => id === record.babyId) + 1;
+            const babyName = babyCount !== null && babyCount > 1 && rank > 0 ? record.babyName?.trim() : null;
             const owners = activeOwners.filter(({ babyId }) => babyId === record.babyId);
             const assignees = owners.map(({ employee }) => ({ id: employee.id, name: employee.name }));
             const currentOwners = owners.filter(({ scheduleId }) => scheduleId === currentSchedule?.id);
@@ -308,7 +316,8 @@ export class AdminServiceRecordService {
                 : [];
             return {
                 caseId: record.id, babyId: record.babyId, rank: rank || null,
-                babyCount: client.fetalConfirmation === "CONFIRMED" ? activeBabies.length : null,
+                babyCount,
+                ...(babyName ? { babyName } : {}),
                 legacyName: record.babyId === null ? record.babyName : null,
                 retired: record.babyId !== null && rank === 0,
                 status: record.status,
@@ -436,6 +445,16 @@ export class AdminServiceRecordService {
                 signatureDocByScheduleId.get(schedule.id) ?? null,
                 includeSignatures,
                 calendar,
+                (token) => {
+                    // A token with no case id is tied to the household's single case; with more, no case is guessed.
+                    const tokenCase = token.serviceRecordCaseId
+                        ? caseRows.find(({ id }) => id === token.serviceRecordCaseId)
+                        : caseRows.length === 1 && activeBabies.length <= 1 ? caseRows[0] : undefined;
+                    return tokenCase ? serviceRecordTokenLifeFacts(
+                        { ...tokenCase, baby: { active: activeBabies.some(({ id }) => id === tokenCase.babyId) } },
+                        schedule.client,
+                    ) : null;
+                },
             )),
             ...(scheduleProjection ? { scheduleProjection } : {}),
             ...unboundVisitSummary,
@@ -829,6 +848,7 @@ export class AdminServiceRecordService {
         signatureDoc: AdminServiceRecordSignatureDocDto | null,
         includeSignatures: boolean,
         calendar: KrBusinessDayCalendar,
+        tokenLifeFacts: (token: ScheduleForOverview["serviceRecordTokens"][number]) => ServiceRecordTokenLifeFacts | null = () => null,
     ): AdminServiceRecordAssignmentDto {
         const employee = schedule.recordEmployee ?? schedule.primaryEmployee;
         return {
@@ -837,7 +857,7 @@ export class AdminServiceRecordService {
             endDate: schedule.endDate,
             replaced: schedule.replaced,
             employee: { id: employee.id, name: employee.name, phone: employee.phone },
-            link: this.deriveLink(jobs, logs, schedule.serviceRecordTokens[0] ?? null),
+            link: this.deriveLink(jobs, logs, schedule.serviceRecordTokens[0] ?? null, tokenLifeFacts),
             header: schedule.serviceRecord ? this.mapHeader(schedule.serviceRecord) : null,
             totalSessions: servicePeriodSessionCount(
                 schedule.client.startDate ?? schedule.startDate,
@@ -865,6 +885,7 @@ export class AdminServiceRecordService {
         jobs: ServiceRecordLinkJob[],
         logs: ServiceRecordLinkLog[],
         token: ScheduleForOverview["serviceRecordTokens"][number] | null,
+        tokenLifeFacts: (token: ScheduleForOverview["serviceRecordTokens"][number]) => ServiceRecordTokenLifeFacts | null = () => null,
     ): AdminServiceRecordLinkDto {
         const sentLogs = logs
             .filter((log) => log.status === "sent")
@@ -963,22 +984,33 @@ export class AdminServiceRecordService {
             scheduledFor,
             sentCount,
             lastSentAt: sentLogs[0]?.lastAttemptAt ?? sentLogs[0]?.createdAt ?? null,
-            token: token ? this.mapToken(token) : null,
+            token: token ? this.mapToken(token, tokenLifeFacts(token)) : null,
         };
     }
 
-    private mapToken(token: ScheduleForOverview["serviceRecordTokens"][number]): AdminServiceRecordTokenDto {
+    private mapToken(
+        token: ScheduleForOverview["serviceRecordTokens"][number],
+        lifeFacts: ServiceRecordTokenLifeFacts | null,
+    ): AdminServiceRecordTokenDto {
+        const state = this.getTokenState(token, lifeFacts);
         return {
             issuedAt: token.createdAt,
             verifiedAt: token.verifiedAt,
             expiresAt: token.expiresAt,
-            state: this.getTokenState(token),
+            state,
+            // The clock has run out and the open record alone keeps a link alive that the caregiver can still use:
+            // a locked token or one with spent phone-check attempts is refused, so it is not flagged.
+            validUntilRecordComplete: state === "active" && token.expiresAt.getTime() <= Date.now()
+                && !token.lockedAt && token.failedAttempts < SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS,
         };
     }
 
-    private getTokenState(token: ScheduleForOverview["serviceRecordTokens"][number]): AdminServiceRecordTokenState {
+    private getTokenState(
+        token: ScheduleForOverview["serviceRecordTokens"][number],
+        lifeFacts: ServiceRecordTokenLifeFacts | null,
+    ): AdminServiceRecordTokenState {
         if (token.revokedAt) return "revoked";
-        if (token.expiresAt.getTime() <= Date.now()) return "expired";
+        if (token.expiresAt.getTime() <= Date.now() && !keepsServiceRecordTokenAlive(lifeFacts)) return "expired";
         if (token.active) return "active";
         return "revoked";
     }

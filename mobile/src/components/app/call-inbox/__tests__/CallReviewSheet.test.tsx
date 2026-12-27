@@ -705,12 +705,6 @@ describe("CallReviewSheet — CLIENT_UPDATE PENDING", () => {
     expect(mockConfirmMutateAsync).not.toHaveBeenCalled();
   });
 
-  it("does NOT render Phase 2 notice", () => {
-    render(<CallReviewSheet draftId="draft-1" onClose={jest.fn()} />);
-
-    expect(screen.queryByText(/Phase 2에서 제공/i)).not.toBeInTheDocument();
-  });
-
   it("enables 변경 적용 button when client is linked and proposals exist", () => {
     render(<CallReviewSheet draftId="draft-1" onClose={jest.fn()} />);
 

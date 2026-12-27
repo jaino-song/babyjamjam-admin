@@ -12,7 +12,12 @@ const validBody = { count: 1, items: [item] };
 beforeEach(() => jest.clearAllMocks());
 
 describe('listServiceRecordMissing response parsing', () => {
-  it.each([validBody, { count: 0, items: [] }])('accepts a valid body (%j)', async body => {
+  it.each([
+    validBody,
+    { count: 1, items: [{ ...item, caseId: "case-2", babyCount: 2, rank: 2, babyName: "이애기" }] },
+    { count: 1, items: [{ ...item, babyName: null }] },
+    { count: 0, items: [] },
+  ])('accepts a valid body (%j)', async body => {
     const response = { data: body, status: 200 };
     jest.mocked(api.get).mockResolvedValue(response);
     await expect(clientsApi.listServiceRecordMissing()).resolves.toEqual(response);
@@ -30,6 +35,7 @@ describe('listServiceRecordMissing response parsing', () => {
     ['infinite count', { count: Infinity, items: [] }],
     ['missing clientName', { count: 1, items: [{ clientId: 7, primaryEmployeeName: 'QA', unwrittenThroughSessionIndex: 3 }] }],
     ['non-string primaryEmployeeName', { count: 1, items: [{ ...item, primaryEmployeeName: null }] }],
+    ['non-string babyName', { count: 1, items: [{ ...item, babyName: 42 }] }],
     ['non-number session index', { count: 1, items: [{ ...item, unwrittenThroughSessionIndex: '3' }] }],
     ['null item', { count: 1, items: [null] }],
     ['null body', null],

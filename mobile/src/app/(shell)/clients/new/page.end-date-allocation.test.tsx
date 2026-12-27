@@ -72,7 +72,7 @@ jest.mock("@/features/clients/api/clients.api", () => {
   const actual = jest.requireActual("@/features/clients/api/clients.api");
   return { ...actual, clientsApi: { ...actual.clientsApi, previewEndDateChange: jest.fn() } };
 });
-jest.mock("@/hooks/useServiceRecords", () => ({}));
+jest.mock("@/hooks/useServiceRecords", () => ({ useClientServiceRecords: () => ({}) }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
 jest.mock("@/hooks/use-toast", () => ({ toast: jest.fn() }));
 jest.mock("@/hooks/use-navigation-pending", () => ({

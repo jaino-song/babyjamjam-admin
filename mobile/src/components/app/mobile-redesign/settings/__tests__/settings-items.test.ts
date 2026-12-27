@@ -159,6 +159,22 @@ describe("buildSettingsListItems", () => {
     expect(item.find((row) => row.id === QUIET_HOURS_POLICY_ITEM_ID)).toMatchObject({ unavailable: true, statusLabel: "확인 불가" });
   });
 
+  it("names the recipient of both caregiver reminder rules 담당 제공인력, in the subtitle and the detail row", () => {
+    const items = buildSettingsListItems({
+      approval: approved,
+      policies,
+      serviceRecordReminderRules: [
+        { id: "rule-reminder", templateKey: "SERVICE_RECORD_REMINDER", isActive: true },
+        { id: "rule-missed", templateKey: "SERVICE_RECORD_MISSED_DATES", isActive: false },
+      ],
+    });
+    for (const id of ["service-record-reminder", "service-record-missed-dates"]) {
+      const item = items.find((candidate) => candidate.id === id);
+      expect(item?.subtitle).toContain(" · 담당 제공인력 · SMS");
+      expect(item?.rows?.find((row) => row.id === "recipient")?.value).toBe("담당 제공인력");
+    }
+  });
+
 });
 
 describe("getAutomationPolicyIcon", () => {

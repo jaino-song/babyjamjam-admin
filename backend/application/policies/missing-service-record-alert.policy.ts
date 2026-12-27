@@ -16,11 +16,12 @@ export interface MissingServiceRecordAlert {
 
 export interface MissingServiceRecordAlertWithProgress extends MissingServiceRecordAlert {
     unwrittenThroughSessionIndex: number;
+    babyName?: string | null;
 }
 
 interface MissingServiceRecordAlertRow {
     alert: MissingServiceRecordAlert;
-    unwrittenThroughSessionIndex: number;
+    display: Pick<MissingServiceRecordAlertWithProgress, "unwrittenThroughSessionIndex" | "babyName">;
 }
 
 function validDate(value: string | null): value is string {
@@ -46,7 +47,7 @@ export function findMissingServiceRecordAlertsWithProgress(
     now: Date,
 ): MissingServiceRecordAlertWithProgress[] {
     return collectMissingServiceRecordAlerts(candidates, branchId, branchCalendar, now)
-        .map(({ alert, unwrittenThroughSessionIndex }) => ({ ...alert, unwrittenThroughSessionIndex }));
+        .map(({ alert, display }) => ({ ...alert, ...display }));
 }
 
 function collectMissingServiceRecordAlerts(
@@ -124,7 +125,10 @@ function collectMissingServiceRecordAlerts(
                     rank: candidate.rank ?? null, babyCount: candidate.babyCount ?? null, legacyName: candidate.legacyName ?? null,
                     primaryEmployeeName: active.primaryEmployeeName, scheduleId: active.scheduleId,
                 },
-                unwrittenThroughSessionIndex,
+                display: {
+                    unwrittenThroughSessionIndex,
+                    ...(candidate.babyName ? { babyName: candidate.babyName } : {}),
+                },
             });
         } catch {
             // Fail closed for invalid vectors and unsupported holiday years. No PII logs.

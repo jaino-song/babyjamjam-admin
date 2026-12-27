@@ -44,6 +44,13 @@ jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({
     }, {
       key: "CLIENT_GREETING", name: "고객 인사", description: "", allowedEventTypes: ["CLIENT_CREATED"], allowedRecipientTypes: ["CLIENT"], requiredVariables: [], providers: { sms: { templateKey: "CLIENT_GREETING" } },
     }, {
+      // Scheduled by their own services; the server catalog may list them but they are never a choice here.
+      key: "SERVICE_RECORD_LINK", name: "제공기록지 작성 링크", description: "", allowedEventTypes: ["SERVICE_START"], allowedRecipientTypes: ["PRIMARY_EMPLOYEE"], requiredVariables: [], providers: { sms: { templateKey: "SERVICE_RECORD_LINK" } },
+    }, {
+      key: "SERVICE_RECORD_REMINDER", name: "제공기록지 미작성 알림", description: "", allowedEventTypes: ["SERVICE_START", "SERVICE_END"], allowedRecipientTypes: ["PRIMARY_EMPLOYEE"], requiredVariables: [], providers: { sms: { templateKey: "SERVICE_RECORD_REMINDER" } },
+    }, {
+      key: "SERVICE_RECORD_MISSED_DATES", name: "제공기록지 미제출 날짜 안내", description: "", allowedEventTypes: ["SERVICE_START", "SERVICE_END"], allowedRecipientTypes: ["PRIMARY_EMPLOYEE"], requiredVariables: [], providers: { sms: { templateKey: "SERVICE_RECORD_MISSED_DATES" } },
+    }, {
       key: "CAREGIVER_SERVICE_START_NOTICE", name: "제공인력 시작 안내", description: "", allowedEventTypes: ["SERVICE_START"], allowedRecipientTypes: ["PRIMARY_EMPLOYEE", "SECONDARY_EMPLOYEE"], requiredVariables: [], providers: { sms: { templateKey: "CAREGIVER_SERVICE_START_NOTICE" } },
     }],
     isLoading: false,
@@ -334,6 +341,17 @@ describe("MessageTriggerEditor", () => {
     expect(screen.getByText(/배정 없음/)).toBeInTheDocument();
     expect(mockPreview).toHaveBeenCalledWith({ draft: expect.objectContaining({ recipientMode: "BOTH_EMPLOYEES", recipientTemplates: { PRIMARY_EMPLOYEE: "CAREGIVER_SERVICE_START_NOTICE", SECONDARY_EMPLOYEE: "CAREGIVER_SERVICE_START_NOTICE" } }) }, "branch-1");
     expect(createRule).not.toHaveBeenCalled();
+  });
+
+  it("never offers the caregiver link or the two missed-record reminders as a template when creating a rule", () => {
+    render(<MessageTriggerEditor data-component="mobile_messages_automation_test_editor" rule={null} onClose={jest.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "주보조모두" }));
+
+    const options = Array.from(screen.getByLabelText("주 담당 제공인력 메시지 템플릿").querySelectorAll("option")).map((option) => option.getAttribute("value"));
+    expect(options).toContain("CAREGIVER_SERVICE_START_NOTICE");
+    expect(options).not.toContain("SERVICE_RECORD_LINK");
+    expect(options).not.toContain("SERVICE_RECORD_REMINDER");
+    expect(options).not.toContain("SERVICE_RECORD_MISSED_DATES");
   });
 
   it("blocks CLIENT_CREATED provider combinations with zero preview/save calls", async () => {

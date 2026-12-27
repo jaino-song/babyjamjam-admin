@@ -1,147 +1,93 @@
+import { ListEmployeesByGradeUsecase } from "application/usecases/employee/list-employees-by-grade.usecase";
+import { ListEmployeesByOpenStatusUsecase } from "application/usecases/employee/list-employees-by-open-status.usecase";
+import { ListEmployeesByRegisteredDateRangeUsecase } from "application/usecases/employee/list-employees-by-registered-date-range.usecase";
+import { ListEmployeesByRegisteredDateUsecase } from "application/usecases/employee/list-employees-by-registered-date.usecase";
+import { ListEmployeesByWorkAreaUsecase } from "application/usecases/employee/list-employees-by-work-area.usecase";
+import { ListEmployeesOpenToNextWorkUsecase } from "application/usecases/employee/list-employees-open-to-next-work.usecase";
 import { ListEmployeesUsecase } from "application/usecases/employee/list-employees.usecase";
-import { MockEmployeeRepository, EmployeeFactory } from "../../utils";
+import type { EmployeeEntity } from "domain/entities/employee.entity";
+import type { IEmployeeRepository } from "domain/repositories/employee.repository.interface";
+import { EmployeeFactory, MockEmployeeRepository } from "../../utils";
 
-describe("ListEmployeesUsecase", () => {
-    let usecase: ListEmployeesUsecase;
-    let mockRepository: MockEmployeeRepository;
+describe("employee list use cases", () => {
     const branchId = "org-1";
+    let repository: IEmployeeRepository;
+    let employees: EmployeeEntity[];
 
     beforeEach(() => {
-        mockRepository = new MockEmployeeRepository();
-        usecase = new ListEmployeesUsecase(mockRepository);
+        repository = new MockEmployeeRepository();
+        employees = [
+            EmployeeFactory.create({ id: 2, name: "두 번째 직원" }),
+            EmployeeFactory.create({ id: 1, name: "첫 번째 직원" }),
+        ];
     });
 
-    afterEach(() => {
-        mockRepository.reset();
+    it("lists employees for the requested branch in repository order", async () => {
+        const findAll = jest.spyOn(repository, "findAll").mockResolvedValue([...employees]);
+        const usecase = new ListEmployeesUsecase(repository);
+
+        await expect(usecase.execute(branchId)).resolves.toStrictEqual(employees);
+        expect(findAll.mock.calls).toEqual([[branchId]]);
     });
 
-    describe("execute", () => {
-        // ============================================
-        // Basic Functionality
-        // ============================================
-        describe("basic functionality", () => {
-            it("should return empty array when no employees exist", async () => {
-                // Arrange - empty repository
+    it("returns an empty employee list when the repository returns no employees", async () => {
+        const findAll = jest.spyOn(repository, "findAll").mockResolvedValue([]);
+        const usecase = new ListEmployeesUsecase(repository);
 
-                // Act
-                const result = await usecase.execute(branchId);
+        await expect(usecase.execute(branchId)).resolves.toEqual([]);
+        expect(findAll.mock.calls).toEqual([[branchId]]);
+    });
 
-                // Assert
-                expect(result).toEqual([]);
-            });
+    it("forwards the branch and grade and returns the repository order", async () => {
+        const grade = "프리미엄";
+        const findByGrade = jest.spyOn(repository, "findByGrade").mockResolvedValue([...employees]);
+        const usecase = new ListEmployeesByGradeUsecase(repository);
 
-            it("should return single employee when one exists", async () => {
-                // Arrange
-                const employee = EmployeeFactory.create({ id: 1, name: "유일한 직원" });
-                mockRepository.setData([employee]);
+        await expect(usecase.execute(branchId, grade)).resolves.toStrictEqual(employees);
+        expect(findByGrade.mock.calls).toEqual([[branchId, grade]]);
+    });
 
-                // Act
-                const result = await usecase.execute(branchId);
+    it.each([true, false])("forwards the branch and open status %s and returns the repository order", async (openToNextWork) => {
+        const findByOpenToNextWork = jest.spyOn(repository, "findByOpenToNextWork").mockResolvedValue([...employees]);
+        const usecase = new ListEmployeesByOpenStatusUsecase(repository);
 
-                // Assert
-                expect(result).toHaveLength(1);
-                expect(result[0]?.name).toBe("유일한 직원");
-            });
+        await expect(usecase.execute(branchId, openToNextWork)).resolves.toStrictEqual(employees);
+        expect(findByOpenToNextWork.mock.calls).toEqual([[branchId, openToNextWork]]);
+    });
 
-            it("should return all employees when multiple exist", async () => {
-                // Arrange
-                const employees = EmployeeFactory.createMany(5);
-                mockRepository.setData(employees);
+    it("forwards the branch and registered date and returns the repository order", async () => {
+        const date = new Date("2024-02-29T03:30:00.000Z");
+        const findByRegisteredDate = jest.spyOn(repository, "findByRegisteredDate").mockResolvedValue([...employees]);
+        const usecase = new ListEmployeesByRegisteredDateUsecase(repository);
 
-                // Act
-                const result = await usecase.execute(branchId);
+        await expect(usecase.execute(branchId, date)).resolves.toStrictEqual(employees);
+        expect(findByRegisteredDate.mock.calls).toEqual([[branchId, date]]);
+    });
 
-                // Assert
-                expect(result).toHaveLength(5);
-            });
-        });
+    it("forwards the branch and both registered date bounds in order and returns the repository order", async () => {
+        const start = new Date("2024-01-31T03:00:00.000Z");
+        const end = new Date("2024-02-29T09:00:00.000Z");
+        const findByRegisteredDateRange = jest.spyOn(repository, "findByRegisteredDateRange").mockResolvedValue([...employees]);
+        const usecase = new ListEmployeesByRegisteredDateRangeUsecase(repository);
 
-        // ============================================
-        // Data Integrity
-        // ============================================
-        describe("data integrity", () => {
-            it("should return employees with all fields intact", async () => {
-                // Arrange
-                const employee = EmployeeFactory.create({
-                    id: 1,
-                    name: "풀 데이터 직원",
-                    workArea: ["인천 연수구", "인천 남동구"],
-                    phone: "010-1234-5678",
-                    grade: "특급",
-                    openToNextWork: true,
-                    registeredDate: new Date("2024-01-15"),
-                });
-                mockRepository.setData([employee]);
+        await expect(usecase.execute(branchId, start, end)).resolves.toStrictEqual(employees);
+        expect(findByRegisteredDateRange.mock.calls).toEqual([[branchId, start, end]]);
+    });
 
-                // Act
-                const result = await usecase.execute(branchId);
+    it("forwards the branch and work area and returns the repository order", async () => {
+        const workArea = "인천 연수구";
+        const findByWorkArea = jest.spyOn(repository, "findByWorkArea").mockResolvedValue([...employees]);
+        const usecase = new ListEmployeesByWorkAreaUsecase(repository);
 
-                // Assert
-                expect(result).toHaveLength(1);
-                const firstEmployee = result[0];
-                expect(firstEmployee).toBeDefined();
-                expect(firstEmployee?.id).toBe(1);
-                expect(firstEmployee?.name).toBe("풀 데이터 직원");
-                expect(firstEmployee?.workArea).toEqual(["인천 연수구", "인천 남동구"]);
-                expect(firstEmployee?.phone).toBe("010-1234-5678");
-                expect(firstEmployee?.grade).toBe("특급");
-                expect(firstEmployee?.openToNextWork).toBe(true);
-            });
+        await expect(usecase.execute(branchId, workArea)).resolves.toStrictEqual(employees);
+        expect(findByWorkArea.mock.calls).toEqual([[branchId, workArea]]);
+    });
 
-            it("should return employees with different statuses", async () => {
-                // Arrange
-                const employees = [
-                    EmployeeFactory.createAvailable({ id: 1, name: "가용 직원" }),
-                    EmployeeFactory.createUnavailable({ id: 2, name: "비가용 직원" }),
-                ];
-                mockRepository.setData(employees);
+    it("lists employees open to next work for the requested branch in repository order", async () => {
+        const findAllOpenToNextWork = jest.spyOn(repository, "findAllOpenToNextWork").mockResolvedValue([...employees]);
+        const usecase = new ListEmployeesOpenToNextWorkUsecase(repository);
 
-                // Act
-                const result = await usecase.execute(branchId);
-
-                // Assert
-                expect(result).toHaveLength(2);
-                const available = result.find(e => e.name === "가용 직원");
-                const unavailable = result.find(e => e.name === "비가용 직원");
-                expect(available?.openToNextWork).toBe(true);
-                expect(unavailable?.openToNextWork).toBe(false);
-            });
-
-            it("should return employees with different work areas", async () => {
-                // Arrange
-                const employees = [
-                    EmployeeFactory.createForArea("서울", { id: 1 }),
-                    EmployeeFactory.createForArea("부산", { id: 2 }),
-                    EmployeeFactory.createForArea("대구", { id: 3 }),
-                ];
-                mockRepository.setData(employees);
-
-                // Act
-                const result = await usecase.execute(branchId);
-
-                // Assert
-                expect(result).toHaveLength(3);
-                expect(result.map(e => e.workArea[0])).toContain("서울");
-                expect(result.map(e => e.workArea[0])).toContain("부산");
-                expect(result.map(e => e.workArea[0])).toContain("대구");
-            });
-        });
-
-        // ============================================
-        // Large Dataset
-        // ============================================
-        describe("large dataset", () => {
-            it("should handle large number of employees", async () => {
-                // Arrange
-                const employees = EmployeeFactory.createMany(100);
-                mockRepository.setData(employees);
-
-                // Act
-                const result = await usecase.execute(branchId);
-
-                // Assert
-                expect(result).toHaveLength(100);
-            });
-        });
+        await expect(usecase.execute(branchId)).resolves.toStrictEqual(employees);
+        expect(findAllOpenToNextWork.mock.calls).toEqual([[branchId]]);
     });
 });

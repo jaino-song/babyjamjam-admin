@@ -10,6 +10,7 @@ import {
     EFORMSIGN_IN_PROGRESS_STATUS_CODES,
     TERMINAL_STATUS_CODES,
     isReviewerRejectedStatus,
+    isRevokeRequestedStatus,
 } from "domain/constants/eformsign-doc-status.constants";
 import { normalizeEformsignStatusCode, isProviderReviewWorkflowStep } from "domain/utils/eformsign-status-code";
 import {
@@ -31,7 +32,7 @@ import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-
 import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
 import { EformsignDocumentMirrorService } from "./eformsign-document-mirror.service";
 import { normalizeBirthdayInput, ReceiptLinkSource, ReceiptLinkTokenService } from "./receipt-link-token.service";
-import { SmsTriggerDeliverySkipError, type ReceiptReadiness } from "./sms-trigger-payload-enricher.registry";
+import { SmsTriggerDeliverySkipError, type ReceiptContractCheck, type ReceiptReadiness } from "./sms-trigger-payload-enricher.registry";
 
 export const RECEIPT_PAGE_NUMBER = 7;
 export const RECEIPT_IMAGE_WIDTH = 1240;
@@ -59,10 +60,11 @@ export const RECEIPT_LINK_SKIP_MESSAGES: Record<ReceiptLinkSkipReason, string> =
 };
 
 /** An approved staged link that can no longer be delivered: expired, revoked, or no longer the client's current contract. */
-export function receiptLinkUnusableError(): SmsTriggerDeliverySkipError {
+export function receiptLinkUnusableError(recoveryProof?: ReceiptRecoveryProof): SmsTriggerDeliverySkipError {
     return new SmsTriggerDeliverySkipError(
         "receipt_link_unusable",
         "승인된 영수증 링크가 만료되었거나 취소되어 재시도하지 않았습니다",
+        recoveryProof,
     );
 }
 
@@ -170,11 +172,13 @@ export class ReceiptLinkIssueService {
                 throw new ReceiptLinkSkipError("no_contract_document");
             }
             const facts = await this.readBoundContract(client.id, params.branchId);
-            if (facts.kind === "invalid") throw new ReceiptLinkSkipError(facts.skipReason);
+            const refusal = contractReadProof(facts);
+            if (facts.kind === "invalid") throw new ReceiptLinkSkipError(facts.skipReason, refusal);
 
             const signed = facts.kind === "bound" && hasReceiptSignature(facts.state);
-            const unsigned = facts.kind === "bound" && provesUnsignedContract(facts);
-            if (facts.kind === "bound" && !signed && !unsigned) throw new ReceiptLinkSkipError("contract_not_signed");
+            if (facts.kind === "bound" && !signed && !provesUnsignedContract(facts)) {
+                throw new ReceiptLinkSkipError("contract_not_signed", refusal);
+            }
 
             if (!birthday) {
                 const proof = facts.kind === "absent" || hasKnownLiveStatuses(facts)
@@ -182,12 +186,8 @@ export class ReceiptLinkIssueService {
                     : undefined;
                 throw new ReceiptLinkSkipError("missing_birthday", proof);
             }
-            if (facts.kind === "absent") {
-                throw new ReceiptLinkSkipError("no_contract_document", { reason: "missing_current_contract", documentId: null });
-            }
-            if (!signed) {
-                throw new ReceiptLinkSkipError("contract_not_signed", { reason: "live_unsigned_contract", documentId: facts.doc.id });
-            }
+            if (facts.kind === "absent") throw new ReceiptLinkSkipError("no_contract_document", refusal);
+            if (!signed) throw new ReceiptLinkSkipError("contract_not_signed", refusal);
             doc = { id: facts.doc.id, documentId: facts.doc.documentId };
         } else {
             if (!birthday) throw new ReceiptLinkSkipError("missing_birthday");
@@ -207,7 +207,7 @@ export class ReceiptLinkIssueService {
         // Refresh can change the signature, binding or current contract even
         // when a readable file is returned.
         if (automatic) {
-            await this.assertBoundContractSigned(client.id, params.branchId, doc);
+            await this.assertBoundContractSigned(client.id, params.branchId, doc, { attachRecoveryProof: true });
         } else {
             await this.assertContractSigned(doc.documentId);
         }
@@ -240,12 +240,12 @@ export class ReceiptLinkIssueService {
         if (!hasReceiptSignature(await this.resolveMirrorState(documentId))) throw new ReceiptLinkSkipError("contract_not_signed");
     }
 
-    private async assertBoundContractSigned(clientId: number, branchId: string, expected: ContractDocumentRef) {
+    private async assertBoundContractSigned(clientId: number, branchId: string, expected: ContractDocumentRef,
+        { attachRecoveryProof }: { attachRecoveryProof: boolean }) {
         const facts = await this.readBoundContract(clientId, branchId);
-        if (facts.kind === "invalid") throw new ReceiptLinkSkipError(facts.skipReason);
-        if (facts.kind !== "bound" || !sameContract(facts.doc, expected) || !hasReceiptSignature(facts.state)) {
-            throw new ReceiptLinkSkipError("contract_not_signed");
-        }
+        if (facts.kind === "bound" && sameContract(facts.doc, expected) && hasReceiptSignature(facts.state)) return;
+        throw new ReceiptLinkSkipError(facts.kind === "invalid" ? facts.skipReason : "contract_not_signed",
+            attachRecoveryProof ? contractReadProof(facts, expected) : undefined);
     }
 
     private async readBoundContract(clientId: number, branchId: string, transaction?: Prisma.TransactionClient) {
@@ -253,64 +253,79 @@ export class ReceiptLinkIssueService {
             where: { clientId, serviceRecordCaseId: null, OR: [{ documentKind: "contract" }, { documentKind: null }] },
             orderBy: [{ createdDate: "desc" }, { id: "desc" }],
             select: { id: true, documentId: true, branchId: true, clientId: true, documentKind: true, serviceRecordCaseId: true,
-                templateId: true, statusType: true, expired: true, voidedAt: true, permanentPurgeRequestedAt: true,
+                templateId: true, statusType: true, voidedAt: true, permanentPurgeRequestedAt: true,
                 createdDate: true },
         }) : await this.eformsignDocRepository.findContractCandidatesByClientId(clientId);
         const doc = selectCurrentContractDocument(rows, configuredServiceRecordTemplateIds(this.configService));
         if (!doc) return { kind: "absent" as const };
         if (!Number.isSafeInteger(doc.id) || doc.id <= 0 || !doc.documentId || doc.clientId !== clientId
             || !matchesReceiptBranch(doc.branchId, branchId)) return invalidContract();
-        if (doc.voidedAt) return invalidContract("contract_voided");
-        if (doc.permanentPurgeRequestedAt) return invalidContract("no_contract_document");
-        if (doc.expired !== false) return invalidContract();
+        if (doc.voidedAt) return invalidContract("contract_voided", missingContractProof(doc.id));
+        if (doc.permanentPurgeRequestedAt) return invalidContract("no_contract_document", missingContractProof(doc.id));
+        // Ignore the step deadline (expired) and refuse ended rows even when mirror detail is stale.
+        if (isEndedContractStatus(normalizeEformsignStatusCode(doc.statusType))) {
+            return invalidContract("contract_not_signed", missingContractProof(doc.id));
+        }
 
         const state = transaction
             ? await this.mirrorRepository.findState(doc.documentId)
             : await this.resolveMirrorState(doc.documentId);
         if (!state || state.documentId !== doc.documentId || !matchesReceiptBranch(state.branchId, branchId)) return invalidContract();
-        if (state.permanentPurgeRequestedAt) return invalidContract("no_contract_document");
+        if (state.permanentPurgeRequestedAt) return invalidContract("no_contract_document", missingContractProof(doc.id));
         return { kind: "bound" as const, doc, state };
     }
 
-    private async observePendingPdf(clientId: number, branchId: string, expected: ContractDocumentRef): Promise<ReceiptRecoveryProof | undefined> {
+    /**
+     * The due receipt's PDF could not be loaded. One contract read decides what the original waits
+     * for: a current, signed contract with known live statuses waits for its PDF, whatever the
+     * mirror sync says and whether or not the file has appeared meanwhile.
+     */
+    private async observePendingPdf(clientId: number, branchId: string, expected: ExpectedContract): Promise<ReceiptRecoveryProof | undefined> {
         const facts = await this.readBoundContract(clientId, branchId);
-        if (facts.kind !== "bound" || !sameContract(facts.doc, expected) || !hasKnownLiveStatuses(facts)
-            || !hasReceiptSignature(facts.state) || !isSyncingGeneration(facts.state)) return;
-        if (await this.mirrorRepository.findFile(facts.doc.documentId, "document")) return;
-        // A successful local read of the absence must still describe the same signed generation.
-        const current = await this.readBoundContract(clientId, branchId);
-        if (current.kind !== "bound" || !sameContract(current.doc, facts.doc) || !hasKnownLiveStatuses(current)
-            || !hasReceiptSignature(current.state) || !isSyncingGeneration(current.state)
-            || current.state.detailSourceUpdatedDate!.getTime() !== facts.state.detailSourceUpdatedDate!.getTime()
-            || current.state.detailSyncedAt!.getTime() !== facts.state.detailSyncedAt!.getTime()) return;
-        return { reason: "current_contract_pdf_pending", documentId: facts.doc.id };
+        const refusal = contractReadProof(facts, expected);
+        if (refusal) return refusal;
+        return facts.kind === "bound" && sameContract(facts.doc, expected) && hasKnownLiveStatuses(facts)
+            && hasReceiptSignature(facts.state)
+            ? { reason: "current_contract_pdf_pending", documentId: facts.doc.id } : undefined;
     }
 
     /** Read only committed local evidence. The caller holds the branch and client locks. */
-    async checkRecovery(branchId: string, clientId: number, documentId: number | null,
+    async checkRecovery(branchId: string, clientId: number, check: ReceiptContractCheck,
         transaction: Prisma.TransactionClient, prepared?: ReceiptDocumentGeneration | "legacy"): Promise<ReceiptReadiness> {
         const client = await transaction.client.findFirst({ where: { id: clientId, branchId, deletedAt: null },
             select: { voucherClient: true, birthday: true } });
-        if (!client?.voucherClient) return { kind: "terminal" };
+        if (!client) return { kind: "terminal" };
+        const followsCurrent = check.kind === "waiting_original";
+        // Self-pay ends a pinned or prepared receipt. Every contract state below can still change,
+        // so the receipt waits for it.
+        if (!client.voucherClient) return { kind: followsCurrent ? "waiting" : "terminal" };
         // Include non-candidates as their next committed version could become current.
         await transaction.$queryRaw(Prisma.sql`SELECT id FROM eformsign_doc WHERE client_id = ${clientId} ORDER BY id FOR UPDATE`);
         try {
             const facts = await this.readBoundContract(clientId, branchId, transaction);
-            if (facts.kind === "invalid") return { kind: "terminal" };
-            if (facts.kind === "absent") return { kind: documentId === null && !prepared ? "waiting" : "terminal" };
+            if (facts.kind !== "bound") return { kind: "waiting" };
             const generation = prepared === "legacy" ? undefined : prepared;
-            if ((documentId !== null && facts.doc.id !== documentId) || (generation && facts.doc.id !== generation.documentId)) return { kind: "terminal" };
-            const signed = hasReceiptSignature(facts.state);
-            if (!signed && !provesUnsignedContract(facts)) return { kind: "terminal" };
-            if (!signed || !normalizeBirthdayInput(client.birthday ?? "")) return { kind: prepared ? "terminal" : "waiting" };
+            if ((!followsCurrent && facts.doc.id !== check.documentId) || (generation && facts.doc.id !== generation.documentId)) {
+                return { kind: "waiting" };
+            }
+            if (!hasReceiptSignature(facts.state) || !normalizeBirthdayInput(client.birthday ?? "")) return { kind: "waiting" };
+            if (followsCurrent && check.observedDocumentId !== null && facts.doc.id !== check.observedDocumentId) {
+                // Compare at database precision, including detached purge tombstones.
+                const [order] = await transaction.$queryRaw<{ newer: boolean }[]>`
+                    SELECT (candidate.created_date, candidate.id) > (observed.created_date, observed.id) AS newer
+                    FROM eformsign_doc candidate CROSS JOIN eformsign_doc observed
+                    WHERE candidate.id = ${facts.doc.id} AND observed.id = ${check.observedDocumentId}
+                `;
+                if (!order?.newer) return { kind: "waiting" };
+            }
             const file = await this.mirrorRepository.findFile(facts.doc.documentId, "document");
-            if (!file?.content) return { kind: !prepared && isSyncingGeneration(facts.state) ? "waiting" : "terminal" };
+            if (!file?.content) return { kind: "waiting" };
             if (generation && (file.sourceUpdatedDate?.getTime() !== generation.sourceUpdatedDate.getTime()
-                || file.sha256 !== generation.sha256)) return { kind: "terminal" };
+                || file.sha256 !== generation.sha256)) return { kind: "waiting" };
             return { kind: "ready", documentId: facts.doc.id };
         } catch (error) {
             if (!prepared) throw error;
-            return { kind: "terminal" };
+            return { kind: "waiting" };
         }
     }
 
@@ -337,10 +352,15 @@ export class ReceiptLinkIssueService {
                   expectedEformsignDocId?: number;
                   automatic?: boolean;
               },
-        recoveryTarget?: { branchId: string; clientId: number; document: ContractDocumentRef },
+        recoveryTarget?: { branchId: string; clientId: number; document: ExpectedContract },
     ): Promise<void> {
+        // The automatic receipt passes a recovery target: at its due-time preparation, and again when
+        // an already prepared one is validated. Without one a refusal carries no proof to wait on.
+        const attachRecoveryProof = recoveryTarget !== undefined;
         try {
             let documentId: string | null = typeof target === "string" ? target : null;
+            // Set only with a recovery target; attached where this contract read is refused.
+            let refusal: ReceiptRecoveryProof | undefined;
             if (typeof target === "string") {
                 const local = await this.eformsignDocRepository.findByDocumentIdUnscoped(target);
                 if (local?.document.isVoided) throw new ReceiptLinkSkipError("contract_voided");
@@ -353,7 +373,8 @@ export class ReceiptLinkIssueService {
                         throw new ReceiptLinkSkipError("no_contract_document");
                     }
                     const facts = await this.readBoundContract(client.id, target.branchId);
-                    if (facts.kind === "invalid") throw new ReceiptLinkSkipError(facts.skipReason);
+                    refusal = recoveryTarget && contractReadProof(facts, recoveryTarget.document);
+                    if (facts.kind === "invalid") throw new ReceiptLinkSkipError(facts.skipReason, refusal);
                     doc = facts.kind === "bound" ? facts.doc : null;
                 } else {
                     doc = client
@@ -368,11 +389,11 @@ export class ReceiptLinkIssueService {
                     && target.expectedEformsignDocId !== undefined
                     && doc.id !== target.expectedEformsignDocId
                 ) {
-                    throw receiptLinkUnusableError();
+                    throw receiptLinkUnusableError(refusal);
                 }
                 documentId = doc?.documentId ?? null;
             }
-            if (!documentId) throw new ReceiptLinkSkipError("no_contract_document");
+            if (!documentId) throw new ReceiptLinkSkipError("no_contract_document", refusal);
             const file: EformsignStoredDocumentFile | null =
                 await this.mirrorRepository.findFile(documentId, "document");
             if (!file?.content) throw new ReceiptLinkSkipError("pdf_unavailable", recoveryTarget
@@ -381,7 +402,8 @@ export class ReceiptLinkIssueService {
             if (typeof target !== "string" && target.automatic && target.eformsignDocId === undefined) {
                 const expectedId = target.expectedEformsignDocId;
                 if (expectedId === undefined) throw receiptLinkUnusableError();
-                await this.assertBoundContractSigned(target.clientId, target.branchId, { id: expectedId, documentId });
+                await this.assertBoundContractSigned(target.clientId, target.branchId, { id: expectedId, documentId },
+                    { attachRecoveryProof });
             } else {
                 await this.assertContractSigned(documentId);
             }
@@ -567,16 +589,66 @@ function hasReceiptSignature(state: EformsignDocumentMirrorState | null): boolea
     return isProviderReviewWorkflowStep(current ? { stepType: current.step_type, stepName: current.step_name } : null);
 }
 
-function invalidContract(skipReason: ReceiptLinkSkipReason = "contract_not_signed") {
-    return { kind: "invalid" as const, skipReason };
+function invalidContract(skipReason: ReceiptLinkSkipReason = "contract_not_signed", recoveryProof?: ReceiptRecoveryProof) {
+    return { kind: "invalid" as const, skipReason, recoveryProof };
+}
+
+function missingContractProof(documentId: number | null): ReceiptRecoveryProof {
+    return { reason: "missing_current_contract", documentId };
+}
+
+/**
+ * The one classification of a contract read while a due receipt is prepared: the proof that lets
+ * the original wait, or none. `expected` is the contract being prepared, once there is one. The
+ * wait then observes that contract whatever was read: recording another one, or none, could let a
+ * contract older than the prepared one be sent.
+ */
+function contractReadProof(
+    facts: Awaited<ReturnType<ReceiptLinkIssueService["readBoundContract"]>>,
+    expected?: ExpectedContract,
+): ReceiptRecoveryProof | undefined {
+    const proof = currentContractProof(facts, expected);
+    return proof && expected ? { ...proof, documentId: expected.id } : proof;
+}
+
+/** What the current contract, as read, leaves to wait for. */
+function currentContractProof(
+    facts: Awaited<ReturnType<ReceiptLinkIssueService["readBoundContract"]>>,
+    expected?: ExpectedContract,
+): ReceiptRecoveryProof | undefined {
+    if (facts.kind === "invalid") return facts.recoveryProof;
+    if (facts.kind === "absent") return missingContractProof(null);
+    if (!hasReceiptSignature(facts.state)) {
+        if (provesUnsignedContract(facts)) return { reason: "live_unsigned_contract", documentId: facts.doc.id };
+        return awaitsReissue(facts) ? missingContractProof(facts.doc.id) : undefined;
+    }
+    return expected && !sameContract(facts.doc, expected) ? missingContractProof(expected.id) : undefined;
+}
+
+function isEndedContractStatus(status: string): boolean {
+    return TERMINAL_STATUS_CODES.has(status) && !EFORMSIGN_COMPLETED_STATUS_CODES.has(status);
+}
+
+/** A contract neither signed nor provably unsigned that staff can still replace: ended, cancellation requested or not mirrored yet. */
+function awaitsReissue(facts: { doc: { statusType: string }; state: EformsignDocumentMirrorState }): boolean {
+    const rowStatus = normalizeEformsignStatusCode(facts.doc.statusType);
+    if (!TERMINAL_STATUS_CODES.has(rowStatus) && !EFORMSIGN_IN_PROGRESS_STATUS_CODES.has(rowStatus)
+        && !isRevokeRequestedStatus(rowStatus)) return false;
+    const detail = facts.state.detailPayload;
+    const detailStatus = normalizeEformsignStatusCode(detail?.current_status?.status_type);
+    return !detail || isRevokeRequestedStatus(rowStatus) || isRevokeRequestedStatus(detailStatus)
+        || isEndedContractStatus(detailStatus);
 }
 
 function matchesReceiptBranch(branch: string | null, expected: string): boolean {
     return branch === null || branch === expected;
 }
 
-function sameContract(actual: ContractDocumentRef, expected: ContractDocumentRef): boolean {
-    return actual.id === expected.id && actual.documentId === expected.documentId;
+/** A staged receipt link names its contract by id only. */
+type ExpectedContract = { id: number; documentId?: string };
+
+function sameContract(actual: ContractDocumentRef, expected: ExpectedContract): boolean {
+    return actual.id === expected.id && (expected.documentId === undefined || actual.documentId === expected.documentId);
 }
 
 function hasKnownLiveStatuses(facts: { doc: { statusType: string }; state: EformsignDocumentMirrorState }): boolean {
@@ -592,11 +664,6 @@ function provesUnsignedContract(facts: { doc: { statusType: string }; state: Efo
         stepType: status?.step_type ?? null,
         stepName: status?.step_name ?? null,
     });
-}
-
-function isSyncingGeneration(state: EformsignDocumentMirrorState): boolean {
-    return state.syncStatus === "syncing" && state.syncError === null && state.permanentPurgeRequestedAt === null
-        && state.detailSourceUpdatedDate !== null && state.detailSyncedAt !== null;
 }
 
 function describe(error: unknown): string {
