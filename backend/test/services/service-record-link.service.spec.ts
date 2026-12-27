@@ -854,7 +854,7 @@ describe("ServiceRecordLinkService", () => {
             const activation = createAutomationActivationService();
             const templates = { getByKeyForBranch: jest.fn().mockResolvedValue({ content: "{{serviceRecordUrl}}" }) };
             const groups = new ServiceRecordLinkGroupService(prisma as never, branchLock as never, tokens as never,
-                templates as never, config as never, activation as never);
+                templates as never, config as never, activation as never, {} as never);
             const groupSend = jest.spyOn(groups, "send");
             const service = new ServiceRecordLinkService(
                 prisma as never, tokens as never, config as never, jobs as never, logs as never,

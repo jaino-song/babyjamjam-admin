@@ -1,12 +1,14 @@
 import { GROUP_RECORD_LINK_PREFIX, readBackfilledScalarHousehold } from "application/policies/baby-record-provenance.policy";
 import { randomUUID } from "node:crypto";
 
-import { renderServiceRecordLinks } from "@babyjamjam/shared/message/service-record-links";
+import { isRecordLinkGroupSnapshotV2, renderServiceRecordLinks, SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "@babyjamjam/shared/message/service-record-links";
+import type { RecordLinkGroupSnapshot } from "@babyjamjam/shared/types/service-record";
 import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Prisma, type message_trigger_job } from "@prisma/client";
 
 import { codeOnlyProblemBody, codeOnlyProblemException } from "application/utils/problem-bodies";
+import { isBundleLinkToken } from "application/policies/service-record-link-bundle.policy";
 import { MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import {
     getServiceRecordLinkScheduledFor,
@@ -24,12 +26,13 @@ import { MessageAutomationActivationService } from "./message-automation-activat
 import { MessageAutomationBranchLockService } from "./message-automation-branch-lock.service";
 import { DEFAULT_MOBILE_SERVICE_RECORD_BASE_URL } from "./service-record-link-automation-effect-recipe";
 import {
-    canHandOverAcceptedLegacyLink, canSendRecordLinkGroup, hasSettledRecordLinkGroupCarrierOutcome,
-    readRecordLinkGroupSource, recordLinkGroupCarrierEvidence, recordLinkGroupSourceHash,
+    canHandOverAcceptedLegacyLink, canSendRecordLinkGroup, currentRecordLinkGroupHash, hasSettledRecordLinkGroupCarrierOutcome,
+    readRecordLinkGroupSource, recordLinkBundleSourceHash, recordLinkGroupCarrierEvidence, recordLinkGroupSourceHash,
     recordLinkGroupSupersededReasons, recordLinkGroupVariables,
     recordLinkHash, recordLinkPhone, RECORD_LINK_GROUP_KEY_PREFIX,
     type RecordLinkGroupMember, type RecordLinkGroupSource, unreservedRecordLinkMembers,
 } from "./service-record-link-group-source";
+import { ServiceRecordLinkBundleService, type ServiceRecordBundleLink, type ServiceRecordBundleSelection } from "./service-record-link-bundle.service";
 import { readLegacyLinkOccurrence } from "./service-record-legacy-link-occurrence";
 import { SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS, ServiceRecordTokenService } from "./service-record-token.service";
 import { SystemTemplateService } from "./system-template.service";
@@ -40,6 +43,7 @@ export interface RecordLinkSelection {
 }
 
 export interface RecordLinkSendSelection extends RecordLinkSelection {
+    version?: 1 | 2;
     members: { caseId: string; assignmentVersion: number; preparedLinkToken: string }[];
     recipientPhone?: string;
     requestId?: string;
@@ -62,6 +66,12 @@ interface ResidualReservation {
 interface RecordLinkAdmission {
     links: readonly { caseId: string; preparedLinkToken: string }[];
     previewHash?: string;
+    bundleId?: string;
+}
+
+interface RecordLinkScheduleOptions {
+    employeeId?: number;
+    supersededSourceHash?: string;
 }
 
 export interface RecordLinkAdmissionResult {
@@ -74,10 +84,15 @@ export interface RecordLinkAdmissionResult {
 
 type RecordLinkRequestJob = Pick<message_trigger_job, "id" | "dedupeKey" | "payload" | "scheduledFor" | "status">;
 const groupOf = (job: Pick<RecordLinkRequestJob, "payload">) =>
-    (job.payload as unknown as MessageTriggerJobPayload).recordLinkGroup;
+    (job.payload as unknown as MessageTriggerJobPayload | null)?.recordLinkGroup;
+
+function requestIdsOf(job: Pick<RecordLinkRequestJob, "payload">): string[] {
+    const ids = groupOf(job)?.requestIds;
+    return Array.isArray(ids) ? ids.filter(id => typeof id === "string") : [];
+}
 
 function findRequestJob(jobs: RecordLinkRequestJob[], requestId: string, requestKey?: string) {
-    const matches = jobs.filter(job => job.dedupeKey === requestKey || groupOf(job)?.requestIds?.includes(requestId));
+    const matches = jobs.filter(job => job.dedupeKey === requestKey || requestIdsOf(job).includes(requestId));
     return matches.find(job => job.status !== "canceled") ?? matches[0];
 }
 
@@ -97,6 +112,7 @@ export class ServiceRecordLinkGroupService {
         private readonly templates: SystemTemplateService,
         private readonly config: ConfigService,
         private readonly activation: MessageAutomationActivationService,
+        private readonly bundles: ServiceRecordLinkBundleService,
     ) {}
 
     private async withSource<T>(
@@ -139,20 +155,39 @@ export class ServiceRecordLinkGroupService {
                     ?? await this.tokenService.prepareLink(params, tx);
                 prepared.push(this.linkMember(member, params.expiresAt, token.linkToken));
             }
-            const { content, buttonUrl, template } = await this.preview(tx, source, members, prepared);
+            return this.prepareResponse(tx, source, members, prepared);
+        });
+    }
+
+    /** Internal multi-case composer entry point for the issuance cutover. */
+    async prepareBundle(branchId: string, scheduleId: number, input: RecordLinkPrepareSelection) {
+        return this.withSource(branchId, scheduleId, async (source, tx) => {
+            const members = await this.select(tx, source, input.employeeId, input.caseIds.map(caseId => ({ caseId })), input.recipientPhone);
+            const bundle = await this.bundles.prepare(this.bundleSelection(source, members, "manual"), tx);
+            const prepared = this.bundleLinks(bundle, members);
             return {
-                kind: "group" as const, employeeId: input.employeeId, householdBabyCount: source.householdBabyCount,
-                members: prepared, previewContent: content, buttonUrl, effectiveTemplate: template.content,
-                templateMetadata: { key: template.templateKey, id: template.id, updatedAt: template.updatedAt,
-                    requiredVariables: template.requiredVariables, customVariables: template.customVariables },
+                ...await this.prepareResponse(tx, source, members, prepared, 2),
+                version: 2 as const, bundleId: bundle.bundleId, serviceRecordUrl: serviceRecordGroupUrl(this.config, bundle.linkToken),
             };
         });
+    }
+
+    private async prepareResponse(tx: Prisma.TransactionClient, source: RecordLinkGroupSource, members: RecordLinkGroupMember[],
+        prepared: ReturnType<ServiceRecordLinkGroupService["linkMember"]>[], version?: 2) {
+        const { content, buttonUrl, template } = await this.preview(tx, source, members, prepared, version);
+        return {
+            kind: "group" as const, employeeId: members[0]!.employeeId, householdBabyCount: source.householdBabyCount,
+            members: prepared, previewContent: content, buttonUrl, effectiveTemplate: template.content,
+            templateMetadata: { key: template.templateKey, id: template.id, updatedAt: template.updatedAt,
+                requiredVariables: template.requiredVariables, customVariables: template.customVariables },
+        };
     }
 
     async reset(branchId: string, scheduleId: number, input: RecordLinkSelection) {
         return this.withSource(branchId, scheduleId, async (source, tx) => {
             const members = await this.select(tx, source, input.employeeId, input.members);
             if (source.householdBabyCount > 1) await this.retireBoundLegacyTokens(tx, source, members, false);
+            await this.bundles.revokeSubset(this.bundleSelection(source, members, "manual"), tx);
             const links = [];
             for (const member of members) {
                 const params = this.params(source, member, true);
@@ -167,12 +202,54 @@ export class ServiceRecordLinkGroupService {
         });
     }
 
+    /** Internal multi-case reset. The caller supplies a stable key for the reset operation. */
+    async resetBundle(branchId: string, scheduleId: number, input: RecordLinkSelection, resetRequestId: string) {
+        return this.withSource(branchId, scheduleId, async (source, tx) => {
+            const members = await this.select(tx, source, input.employeeId, input.members);
+            const bundle = await this.bundles.reset({ ...this.bundleSelection(source, members, "manual"), resetRequestId }, tx);
+            return {
+                kind: "group" as const, version: 2 as const, employeeId: input.employeeId, bundleId: bundle.bundleId,
+                serviceRecordUrl: serviceRecordGroupUrl(this.config, bundle.linkToken),
+                members: this.bundleLinks(bundle, members).map(({ caseId, babyId, activeRank, assignmentVersion, serviceRecordUrl, expiresAt }) =>
+                    ({ caseId, babyId, activeRank, assignmentVersion, serviceRecordUrl, expiresAt })),
+            };
+        });
+    }
+
+    /** The scalar reset also has to retire a surviving bundle member after a household shrinks. */
+    async revokeScalarResetMember(tx: Prisma.TransactionClient, branchId: string, scheduleId: number, employeeId: number, caseId?: string) {
+        const source = await readRecordLinkGroupSource(tx, branchId, scheduleId);
+        const member = source?.members[0];
+        if (source?.householdBabyCount === 1 && member?.employeeId === employeeId && (!caseId || member.caseId === caseId)) {
+            await this.bundles.revokeSubset(this.bundleSelection(source, [member], "manual"), tx);
+        }
+    }
+
     async send(branchId: string, scheduleId: number, input: RecordLinkSendSelection, actorUserId: string) {
+        const bundleToken = input.version === 2 ? input.members[0]?.preparedLinkToken : undefined;
+        if (input.version === 2
+            ? input.members.length < 2 || !isBundleLinkToken(bundleToken) || input.members.some(member => member.preparedLinkToken !== bundleToken)
+            : (input.version !== undefined && input.version !== 1)
+                || input.members.some(member => typeof member.preparedLinkToken !== "string"
+                    || member.preparedLinkToken.startsWith(SERVICE_RECORD_BUNDLE_TOKEN_PREFIX))) throw changed();
         return this.withSource(branchId, scheduleId, async (source, tx) => {
             const members = await this.select(tx, source, input.employeeId, input.members, input.recipientPhone);
             const requestId = input.requestId?.toLowerCase();
             return this.admit(tx, source, members, async () => {
-                if (!await this.releaseLegacyCredential(tx, source, members, true, requestId !== undefined)) throw changed();
+                if (!await this.releaseLegacyCredential(tx, source, members, true, requestId !== undefined, input.version)) throw changed();
+                if (bundleToken) {
+                    const selection = this.bundleSelection(source, members, "manual");
+                    if (!await this.bundles.activatePrepared({ ...selection, linkToken: bundleToken }, tx)) throw changed();
+                    const bundle = await tx.service_record_link_bundle.findFirst({
+                        where: { ...source.scope, scheduleId, employeeId: input.employeeId,
+                            scheduleIncarnationId: source.schedule.incarnationId, linkToken: bundleToken },
+                        select: { id: true },
+                    });
+                    if (!bundle) throw changed();
+                    const links = members.map(member => this.linkMember(member, this.params(source, member, true).expiresAt, bundleToken));
+                    const preview = await this.preview(tx, source, members, links, 2);
+                    return { links, bundleId: bundle.id, previewHash: recordLinkHash(preview.content) };
+                }
                 const selected = new Map(input.members.map(member => [member.caseId, member.preparedLinkToken]));
                 const links = [];
                 for (const member of members) {
@@ -183,7 +260,7 @@ export class ServiceRecordLinkGroupService {
                 }
                 const preview = await this.preview(tx, source, members, links);
                 return { links, previewHash: recordLinkHash(preview.content) };
-            }, { actorUserId, requestId });
+            }, { actorUserId, requestId, bundleToken }, undefined, bundleToken ? members : undefined);
         });
     }
 
@@ -223,8 +300,17 @@ export class ServiceRecordLinkGroupService {
         }
     }
 
-    async schedule(branchId: string, scheduleId: number,
-        options: { employeeId?: number; supersededSourceHash?: string } = {},
+    schedule(branchId: string, scheduleId: number, options: RecordLinkScheduleOptions = {}): Promise<boolean> {
+        return this.scheduleWith(branchId, scheduleId, options, "individual");
+    }
+
+    /** Internal automatic issuance entry point for the cutover. Singletons still use v1. */
+    scheduleBundle(branchId: string, scheduleId: number, options: RecordLinkScheduleOptions = {}): Promise<boolean> {
+        return this.scheduleWith(branchId, scheduleId, options, "bundle");
+    }
+
+    private async scheduleWith(branchId: string, scheduleId: number, options: RecordLinkScheduleOptions,
+        issuance: "individual" | "bundle",
     ): Promise<boolean> {
         return this.withSource(branchId, scheduleId, async (source, tx) => {
             if (!canSendRecordLinkGroup(source, false)) return false;
@@ -244,35 +330,43 @@ export class ServiceRecordLinkGroupService {
                 group.push(member);
                 groups.set(member.employeeId, group);
             }
-            for (const [employeeId, members] of groups) {
-                groups.set(employeeId, await unreservedRecordLinkMembers(tx, source, members));
+            const due = new Map<number, RecordLinkGroupMember[]>();
+            for (const [employeeId, owned] of groups) {
+                due.set(employeeId, await unreservedRecordLinkMembers(tx, source, owned));
             }
             const jobs = await tx.message_trigger_job.findMany({
                 where: { ...source.scope, employeeScheduleId: scheduleId, ruleId: SERVICE_RECORD_LINK_RULE_ID,
                     recipientEmployeeId: options.employeeId ?? { not: null }, status: { in: pendingStatuses } },
                 select: { id: true, recipientEmployeeId: true, payload: true, recordMembers: true },
             });
+            const retained = new Set<number>();
             for (const job of jobs) {
                 const payload = job.payload as unknown as MessageTriggerJobPayload;
-                const current = payload.sentByUserId
-                    ? source.members.filter(member => member.employeeId === job.recipientEmployeeId)
-                    : groups.get(job.recipientEmployeeId!) ?? [];
-                const selected = current.filter(member => job.recordMembers.some(row => row.serviceRecordCaseId === member.caseId));
-                const expected = payload.sentByUserId ? selected : current;
-                if (expected.length === job.recordMembers.length
-                    && recordLinkGroupSourceHash(source, expected) === payload.recordLinkGroup?.sourceHash) continue;
+                const proof = payload.recordLinkGroup;
+                const employeeId = job.recipientEmployeeId!;
+                const owned = groups.get(employeeId) ?? [];
+                const manual = Boolean(payload.sentByUserId);
+                const expected = manual ? source.members.filter(member => member.employeeId === employeeId
+                    && job.recordMembers.some(row => row.serviceRecordCaseId === member.caseId)) : due.get(employeeId) ?? [];
+                if (proof && expected.length === job.recordMembers.length
+                    && currentRecordLinkGroupHash(source, expected, owned, proof, manual) === proof.sourceHash) {
+                    if (!manual && (proof.version === 2 || issuance === "bundle")) retained.add(employeeId);
+                    continue;
+                }
                 await this.cancel(tx, job.id);
             }
             let admitted = false;
-            for (const members of groups.values()) {
-                if (!members.length) continue;
+            for (const [employeeId, members] of due) {
+                if (!members.length || retained.has(employeeId)) continue;
+                const owned = groups.get(employeeId)!;
+                const access = issuance === "bundle" && owned.length > 1 ? owned : undefined;
                 // A locked credential or a policy/template race can refuse a job with an otherwise
                 // current source. Dispatch recovery should not continually recreate that same job.
-                if (options.supersededSourceHash === recordLinkGroupSourceHash(source, members)) continue;
+                if (options.supersededSourceHash === recordLinkGroupSourceHash(source, members)
+                    || options.supersededSourceHash === recordLinkBundleSourceHash(source, members, owned)) continue;
                 if (!await this.releaseLegacyCredential(tx, source, members, false)) continue;
-                const result = await this.admit(tx, source, members, async () => ({
-                    links: await this.automaticLinks(tx, source, members),
-                }));
+                const result = await this.admit(tx, source, members,
+                    () => this.automaticAdmission(tx, source, members, access), undefined, undefined, access);
                 admitted ||= result.created;
             }
             return admitted;
@@ -281,7 +375,7 @@ export class ServiceRecordLinkGroupService {
 
     private async releaseLegacyCredential(
         tx: Prisma.TransactionClient, source: RecordLinkGroupSource,
-        members: RecordLinkGroupMember[], manual: boolean, hasRequestId = false,
+        members: RecordLinkGroupMember[], manual: boolean, hasRequestId = false, version: 1 | 2 = 1,
     ): Promise<boolean> {
         const { scope, schedule, householdBabyCount } = source;
         const member = members[0]!;
@@ -291,7 +385,7 @@ export class ServiceRecordLinkGroupService {
             incarnationId: schedule.incarnationId, employeeId: member.employeeId, phone }, deliberateMultiBabySend);
         if (deliberateMultiBabySend) {
             if (!legacy.settled) return false;
-            await this.retireBoundLegacyTokens(tx, source, members, true);
+            if (version === 1) await this.retireBoundLegacyTokens(tx, source, members, true);
             return true;
         }
         if (legacy.jobs.some(job => (!manual && job.canceledByUser)
@@ -355,13 +449,37 @@ export class ServiceRecordLinkGroupService {
         return prepared;
     }
 
+    private async automaticAdmission(tx: Prisma.TransactionClient, source: RecordLinkGroupSource,
+        occurrence: RecordLinkGroupMember[], access?: RecordLinkGroupMember[],
+    ): Promise<RecordLinkAdmission> {
+        if (!access) return { links: await this.automaticLinks(tx, source, occurrence) };
+        const bundle = await this.bundles.resend(this.bundleSelection(source, access, "automatic"), tx);
+        return { bundleId: bundle.bundleId, links: this.bundleLinks(bundle, access) };
+    }
+
+    private bundleSelection(source: RecordLinkGroupSource, members: RecordLinkGroupMember[],
+        mode: ServiceRecordBundleSelection["mode"],
+    ): ServiceRecordBundleSelection {
+        const member = members[0]!;
+        return {
+            ...source.scope, scheduleId: source.schedule.id, scheduleIncarnationId: source.schedule.incarnationId,
+            employeeId: member.employeeId, expectedPhone: member.employee.phone, mode,
+            members: members.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })),
+        };
+    }
+
+    private bundleLinks(bundle: ServiceRecordBundleLink, members: RecordLinkGroupMember[]) {
+        return members.map(member => this.linkMember(member,
+            bundle.members.find(item => item.caseId === member.caseId)!.expiresAt, bundle.linkToken));
+    }
+
     private async select(
         tx: Prisma.TransactionClient, source: RecordLinkGroupSource, employeeId: number,
         selection: readonly { caseId: string; assignmentVersion?: number }[], phone?: string,
     ) {
         const selectors = new Map(selection.map(member => [member.caseId, member.assignmentVersion]));
         const members = source.members.filter(member => member.employeeId === employeeId && selectors.has(member.caseId));
-        if (members.length !== selection.length) {
+        if (!members.length || members.length !== selection.length) {
             const count = await tx.service_record_case.count({ where: { ...source.scope, id: { in: [...selectors.keys()] } } });
             if (count !== selectors.size) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
             throw changed();
@@ -394,10 +512,10 @@ export class ServiceRecordLinkGroupService {
     }
 
     private async preview(tx: Prisma.TransactionClient, source: RecordLinkGroupSource, members: RecordLinkGroupMember[],
-        links: readonly { activeRank: number; serviceRecordUrl: string }[]) {
+        links: readonly { activeRank: number; serviceRecordUrl: string }[], version?: 2) {
         const template = await this.templates.getByKeyForBranch(source.scope.branchId, SystemTemplateKey.SERVICE_RECORD_LINK, tx);
         const result = renderServiceRecordLinks({
-            template: template.content, variables: recordLinkGroupVariables(source, members[0]!),
+            version, template: template.content, variables: recordLinkGroupVariables(source, members[0]!),
             householdBabyCount: source.householdBabyCount,
             members: links.map(({ activeRank, serviceRecordUrl }) => ({ activeRank, url: serviceRecordUrl })),
         });
@@ -414,17 +532,17 @@ export class ServiceRecordLinkGroupService {
     }
 
     private async admit(tx: Prisma.TransactionClient, source: RecordLinkGroupSource, members: RecordLinkGroupMember[],
-        prepareLinks: () => Promise<RecordLinkAdmission>, manual?: { actorUserId: string; requestId?: string },
-        residual?: ResidualReservation): Promise<RecordLinkAdmissionResult> {
+        prepareLinks: () => Promise<RecordLinkAdmission>, manual?: { actorUserId: string; requestId?: string; bundleToken?: string },
+        residual?: ResidualReservation, access?: RecordLinkGroupMember[]): Promise<RecordLinkAdmissionResult> {
         const member = members[0]!;
         const { scope, schedule } = source;
-        const sourceHash = recordLinkGroupSourceHash(source, members);
+        const sourceHash = access ? recordLinkBundleSourceHash(source, members, access) : recordLinkGroupSourceHash(source, members);
         const occurrence = { ...scope, employeeScheduleId: schedule.id, ruleId: SERVICE_RECORD_LINK_RULE_ID, recipientEmployeeId: member.employeeId };
         const key = `${RECORD_LINK_GROUP_KEY_PREFIX}${schedule.id}:employee:${member.employeeId}`;
         const requestId = manual?.requestId;
         const requestKey = requestId === undefined ? undefined : `${key}:manual:${requestId}`;
         // Keep the existing preparation order for automatic and legacy callers.
-        const prepared = requestId === undefined ? await prepareLinks() : undefined;
+        const prepared = requestId === undefined && !access ? await prepareLinks() : undefined;
         const jobs = await tx.message_trigger_job.findMany({
             where: occurrence,
             include: { recordMembers: true, logs: {
@@ -435,6 +553,7 @@ export class ServiceRecordLinkGroupService {
             const replay = findRequestJob(jobs, requestId, requestKey);
             if (replay) {
                 if (groupOf(replay)?.sourceHash !== sourceHash) throw changed();
+                if (manual?.bundleToken) await this.assertBundleReplay(tx, source, member.employeeId, replay, manual.bundleToken);
                 return { jobId: replay.id, scheduledFor: replay.scheduledFor, created: false };
             }
         }
@@ -448,7 +567,10 @@ export class ServiceRecordLinkGroupService {
             const unsettled = overlapping.filter(job => !hasSettledRecordLinkGroupCarrierOutcome(job));
             if (unsettled.some(job => !isExact(job))) throw changed();
             const existing = unsettled[0];
-            if (existing) return { jobId: existing.id, scheduledFor: existing.scheduledFor, created: false, status: existing.status };
+            if (existing) {
+                if (manual?.bundleToken) await this.assertBundleReplay(tx, source, member.employeeId, existing, manual.bundleToken);
+                return { jobId: existing.id, scheduledFor: existing.scheduledFor, created: false, status: existing.status };
+            }
         }
 
         // 사용자 취소는 자동 재생성을 막고, 명시적인 수동 발송은 발송 증거가 없는 경우 새 작업을 만들 수 있다.
@@ -460,6 +582,7 @@ export class ServiceRecordLinkGroupService {
                     && (job.cancelReason === null || !recordLinkGroupSupersededReasons.includes(job.cancelReason)))))
                 || (manual && (job.payload as unknown as MessageTriggerJobPayload).sentByUserId && pendingStatuses.includes(job.status)));
             if (acceptedOrPending) {
+                if (manual?.bundleToken) await this.assertBundleReplay(tx, source, member.employeeId, acceptedOrPending, manual.bundleToken);
                 return { jobId: acceptedOrPending.id, scheduledFor: acceptedOrPending.scheduledFor, created: false };
             }
         }
@@ -488,28 +611,35 @@ export class ServiceRecordLinkGroupService {
             }
             canceledJobIds.push(job.id);
             if (replacesManual) {
-                for (const id of groupOf(job)?.requestIds ?? []) requestIds.add(id);
+                for (const id of requestIdsOf(job)) requestIds.add(id);
             } else if (!isServiceRecordLinkManualDedupeKey(job.dedupeKey) && !payload.sentByUserId) replaced.push(job);
         }
 
-        const { links, previewHash } = prepared ?? await prepareLinks();
-        const tokens = await tx.service_record_token.findMany({
-            where: { branchId: scope.branchId, scheduleId: schedule.id, employeeId: member.employeeId,
-                linkTokenHash: { in: links.map(link => link.preparedLinkToken) }, active: true, revokedAt: null },
-            select: { id: true, linkTokenHash: true },
-        });
-        const proof = links.map(link => {
-            const token = tokens.find(item => item.linkTokenHash === link.preparedLinkToken);
-            if (!token) throw changed();
-            return { caseId: link.caseId, tokenId: token.id };
-        });
+        const { links, previewHash, bundleId } = prepared ?? await prepareLinks();
+        let proof: RecordLinkGroupSnapshot;
+        if (access && bundleId) {
+            const target = ({ caseId, assignmentVersion }: RecordLinkGroupMember) => ({ caseId, assignmentVersion });
+            proof = { version: 2, bundleId, sourceHash, members: members.map(target), accessMembers: access.map(target) };
+        } else {
+            if (access || bundleId) throw changed();
+            const tokens = await tx.service_record_token.findMany({
+                where: { branchId: scope.branchId, scheduleId: schedule.id, employeeId: member.employeeId,
+                    linkTokenHash: { in: links.map(link => link.preparedLinkToken) }, active: true, revokedAt: null },
+                select: { id: true, linkTokenHash: true },
+            });
+            proof = { version: 1, sourceHash, members: links.map(link => {
+                const token = tokens.find(item => item.linkTokenHash === link.preparedLinkToken);
+                if (!token) throw changed();
+                return { caseId: link.caseId, tokenId: token.id };
+            }) };
+        }
         const employeePhone = recordLinkPhone(member.employee.phone)!;
         if (requestId !== undefined) requestIds.add(requestId);
         const payload: MessageTriggerJobPayload = {
             clientId: scope.clientId, employeeId: member.employeeId, scheduleId: schedule.id,
             scheduleIncarnationId: schedule.incarnationId, memberId: `employee:${member.employeeId}`,
             recipientName: member.employee.name, recipientPhone: employeePhone, templateVariables: {},
-            recordLinkGroup: { version: 1, sourceHash, members: proof, ...(manual ? { previewHash } : {}),
+            recordLinkGroup: { ...proof, ...(manual ? { previewHash } : {}),
                 ...(requestId === undefined ? {} : { requestIds: [...requestIds] }) },
             ...(manual ? { sentByUserId: manual.actorUserId } : {}),
             ...(residual ? { residualOfManualJobId: residual.residualOfManualJobId } : {}),
@@ -549,6 +679,17 @@ export class ServiceRecordLinkGroupService {
             }
         }
         return { jobId: job.id, scheduledFor, created: true };
+    }
+
+    private async assertBundleReplay(tx: Prisma.TransactionClient, source: RecordLinkGroupSource,
+        employeeId: number, job: RecordLinkRequestJob, linkToken: string,
+    ) {
+        const proof = groupOf(job);
+        if (!isRecordLinkGroupSnapshotV2(proof) || !await tx.service_record_link_bundle.findFirst({
+            where: { ...source.scope, id: proof.bundleId, scheduleId: source.schedule.id,
+                scheduleIncarnationId: source.schedule.incarnationId, employeeId, linkToken },
+            select: { id: true },
+        })) throw changed();
     }
 
     private async retireRetries(tx: Prisma.TransactionClient, branchId: string, jobIds: string[], canceledJobIds: string[]) {

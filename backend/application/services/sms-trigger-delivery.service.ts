@@ -1277,7 +1277,7 @@ export class SmsTriggerDeliveryService {
                 await this.persistAttempt(attempt);
             } catch (logError) {
                 this.logger.warn(
-                    snapshot.standaloneLink ? "Failed to record standalone receipt delivery" : `Failed to record SMS log: ${this.formatErrorMessage(logError)}`,
+                    snapshot.standaloneLink || recordGroup ? "Failed to record confidential SMS delivery" : `Failed to record SMS log: ${this.formatErrorMessage(logError)}`,
                 );
             }
             if (snapshot.standaloneLink || recordGroup) throw new Error(errorMessage);
@@ -1359,7 +1359,8 @@ export class SmsTriggerDeliveryService {
         let message: string;
         if (groupSource) {
             const rendered = renderServiceRecordLinks({
-                template: template.content, variables: baseVariables, householdBabyCount: groupSource.householdBabyCount,
+                version: groupSource.version, template: template.content, variables: baseVariables,
+                householdBabyCount: groupSource.householdBabyCount,
                 members: groupSource.links.map(({ activeRank, linkToken }) => ({ activeRank, url: serviceRecordGroupUrl(this.groupConfig!, linkToken) })),
             });
             if (!rendered.ok) throw new Error(`제공기록지 링크 템플릿 오류 (${rendered.reason})`);
@@ -1604,7 +1605,7 @@ export class SmsTriggerDeliveryService {
             configHash: params.snapshot.configHash,
             recipientDisplay: params.snapshot.maskedReceiver,
             ...(params.job.payload.sentByUserId ? { sentByUserId: params.job.payload.sentByUserId } : {}),
-            ...(isRecordLinkGroup(params.job) ? { [RECORD_LINK_GROUP_LOG_MARKER]: "1" } : {}),
+            ...(isRecordLinkGroup(params.job) ? { [RECORD_LINK_GROUP_LOG_MARKER]: String(params.job.payload.recordLinkGroup?.version ?? 1) } : {}),
         };
         if (params.config.systemTemplateKey) {
             variables["systemTemplateKey"] = params.config.systemTemplateKey;
