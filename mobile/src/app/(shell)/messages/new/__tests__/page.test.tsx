@@ -2490,6 +2490,144 @@ describe("NewMessagePage", () => {
       expect(field("address").value).toBe("");
     });
 
+    describe("refused pick", () => {
+      const clientD: Client = { ...clientB, id: 10, name: "정하늘", phone: "" };
+      const numbers = (count: number) =>
+        Array.from({ length: count }, (_, index) => `010-0000-${String(index + 1).padStart(4, "0")}`).join(",");
+
+      beforeEach(() => {
+        mockUseAllClients.mockReturnValue({ data: [clientA, clientB, clientC, clientD], isLoading: false });
+      });
+
+      function expectNameBoxAndText(name: string) {
+        expect(nameBox()).toHaveValue("");
+        expect(body().value).toBe(`${name || "{{name}}"} 산모님 안내`);
+      }
+
+      async function expectNothingSent() {
+        fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+        await act(async () => {});
+        expect(sentRequests()).toHaveLength(0);
+      }
+
+      it("keeps the shown client's name when an earlier client is picked again", async () => {
+        await openNameOnlyWithA();
+        await pick("이수빈");
+
+        await pick("박서연");
+
+        expectNameBoxAndText("이수빈");
+        expect(receiverSlot()).toHaveTextContent("이미 추가된 수신자예요");
+        removeChip("박서연");
+        const [request] = await send(1);
+        expect(request).toMatchObject({ receiver: "010-9999-8888", message: "이수빈 산모님 안내" });
+      });
+
+      it("does not leave a removed client's name behind after she was picked twice", async () => {
+        await openNameOnlyWithA();
+        await pick("박서연");
+        expectNameBoxAndText("박서연");
+
+        removeChip("박서연");
+        await addManualRecipient("010-1234-5678");
+
+        expectNameBoxAndText("");
+        await expectNothingSent();
+      });
+
+      it("empties the name when a refused pick replaced one typed for a typed number", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await addManualRecipient("010-9999-8888");
+        typeName("홍길순");
+
+        await pick("이수빈");
+
+        expectNameBoxAndText("");
+        await expectNothingSent();
+      });
+
+      it("keeps the shown client's name when the recipient limit refuses a pick", async () => {
+        await openNameOnlyWithA();
+        await addManualRecipient(numbers(49));
+        await waitFor(() => expect(chip("010-0000-0049")).toBeInTheDocument());
+
+        await pick("이수빈");
+
+        expect(receiverSlot()).toHaveTextContent("수신자는 최대 50명까지예요");
+        expectNameBoxAndText("박서연");
+      });
+
+      it("keeps the shown client's name when a client without a number is refused", async () => {
+        await openNameOnlyWithA();
+
+        await pick("정하늘");
+
+        expect(receiverSlot()).toHaveTextContent("연락처가 없는 고객이에요");
+        expectNameBoxAndText("박서연");
+      });
+
+      it("keeps the name of a client without a number while there is no recipient", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+
+        await pick("정하늘");
+
+        expect(nameBox()).toHaveValue("정하늘");
+        expect(body().value).toBe("정하늘 산모님 안내");
+      });
+
+      it("keeps a typed name when the number field of a template without a name refuses a pick", async () => {
+        mockUseBranchTemplates.mockReturnValue([
+          { id: "t1", name: "지점 안내", content: "{{name}} 산모님 안내" },
+          { id: "t2", name: "지점 공지", content: "{{address}} 안내" },
+        ]);
+        renderPage();
+        await selectTemplate("지점 안내");
+        await addManualRecipient("010-9999-8888");
+        typeName("홍길순");
+        await selectTemplate("지점 공지");
+        const numberField = screen.getByLabelText(/휴대 전화번호/);
+        fireEvent.focus(numberField);
+        fireEvent.change(numberField, { target: { value: "이수빈" } });
+        fireEvent.click(await screen.findByText("이수빈"));
+        await waitFor(() => expect(receiverSlot()).toHaveTextContent("이미 추가된 수신자예요"));
+
+        await selectTemplate("지점 안내");
+
+        expect(nameBox()).toHaveValue("홍길순");
+        expect(body().value).toBe("홍길순 산모님 안내");
+      });
+
+      it("sends only the chip's number after the number field of a template without a name refuses a pick", async () => {
+        mockBranchTemplate("{{address}} 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        const numberField = () => screen.getByLabelText(/휴대 전화번호/) as HTMLInputElement;
+        const pickInNumberField = async (query: string) => {
+          fireEvent.focus(numberField());
+          fireEvent.change(numberField(), { target: { value: query } });
+          const row = await waitFor(() => {
+            const match = screen
+              .getAllByText("박서연")
+              .find((element) => !element.closest('[data-component$="recipient_row_chips"]'));
+            expect(match).toBeDefined();
+            return match!;
+          });
+          fireEvent.click(row);
+          fireEvent.blur(numberField());
+        };
+        await pickInNumberField("박서연");
+
+        await pickInNumberField("서연");
+        const [request] = await send(1);
+        expect(request).toMatchObject({ receiver: "010-7777-8888", message: "인천 연수구 송도대로 1 안내" });
+        expect(sentRequests()).toHaveLength(1);
+      });
+    });
+
     describe("bank account", () => {
       const ACCOUNT = "{{name}} {{bankName}} {{accNum}}";
 
@@ -2681,6 +2819,55 @@ describe("NewMessagePage", () => {
         expect(screen.getByLabelText(/산모님 성함/)).toHaveValue("홍길순");
         expect(body().value).toContain("홍길순 산모님");
         expectNothingOfA(body().value);
+      });
+
+      it.each(["no recipient yet", "a typed number only", "a removed mother"])(
+        "keeps the name box and the text the same after typing on the notice with %s",
+        async (state) => {
+          mockBranchTemplate("{{name}} 산모님 안내");
+          if (state === "a removed mother") {
+            await openPreparedForA();
+            typeName("홍");
+            removeChip("박서연");
+          } else {
+            renderPage();
+            await selectTemplate("지점 안내");
+            if (state === "a typed number only") await addManualRecipient("010-1234-5678");
+            await selectTemplate("서비스 종료 안내");
+          }
+
+          typeName("홍길순");
+          await selectTemplate("지점 안내");
+
+          expect(nameBox()).toHaveValue("홍길순");
+          expect(body().value).toBe("홍길순 산모님 안내");
+        },
+      );
+
+      it("keeps letters typed beside a picked mother out of the notice and the next text", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        await openPreparedForA();
+
+        typeName("홍");
+
+        expect(body().value).toBe(textOfA);
+        await expectSendableForA();
+        await selectTemplate("지점 안내");
+        expect(nameBox()).toHaveValue("");
+        expect(body().value).toBe("박서연 산모님 안내");
+      });
+
+      it("keeps a typed name in the box across the notice while a client chip stays", async () => {
+        await openNameOnlyWithA();
+        await addManualRecipient("010-1234-5678");
+        await waitFor(() => expect(chip("010-1234-5678")).toBeInTheDocument());
+        typeName("홍길순");
+
+        await selectTemplate("서비스 종료 안내");
+        await selectTemplate("지점 안내");
+
+        expect(nameBox()).toHaveValue("홍길순");
+        expect(body().value).toBe("홍길순 산모님 안내");
       });
     });
 

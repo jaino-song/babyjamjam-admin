@@ -868,8 +868,8 @@
         "942:10-942:24|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "2407:27-2413:28|rawUiElement",
-        "2690:23-2695:24|rawUiElement"
+        "2425:27-2431:28|rawUiElement",
+        "2708:23-2713:24|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/messages/system-templates/[templateKey]/page.tsx": {

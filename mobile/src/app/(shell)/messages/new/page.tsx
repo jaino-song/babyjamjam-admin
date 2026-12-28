@@ -1843,14 +1843,26 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return;
     }
 
+    // Choosing a row writes its name into the name box and the text before the pick can be
+    // refused, so a refusal puts back what belongs to the recipients. With none, the name
+    // stays for a number typed next.
+    const undoRefusedPick = () => {
+      if (!recipientNameVariable || recipients.length === 0) return;
+      const shown = recipients.find((item) => item.clientId !== null && item.clientId === valuesClientId);
+      setRecipientNameInputValue("");
+      setTemplateVariableValues((current) => ({ ...current, name: shown?.name ?? "" }));
+    };
+
     const normalizedPhone = normalizeKoreanPhoneDigits(client.phone);
     if (!normalizedPhone) {
       setReceiverEntryError({ text: CLIENT_WITHOUT_PHONE_SLOT_COPY, tone: "err" });
+      undoRefusedPick();
       return;
     }
 
     if (!isServiceEndNoticeSelected && recipients.length >= MAX_RECIPIENTS) {
       setReceiverEntryError({ text: RECIPIENT_LIMIT_SLOT_COPY, tone: "err" });
+      undoRefusedPick();
       return;
     }
 
@@ -1877,6 +1889,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       wasAdded = addRecipientChips([selectedRecipient]);
     }
     if (!wasAdded) {
+      undoRefusedPick();
       return;
     }
 
@@ -1967,6 +1980,10 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
   const handleTemplateSelect = (option: TemplateOption) => {
     if (option.disabled) return;
+    // Letters typed on the service-end notice beside a picked mother never reached the text.
+    if (recipientNameInputValue !== (templateVariableValues.name ?? "")) {
+      setRecipientNameInputValue("");
+    }
     setSelectedTemplateId(option.id);
     setBodyOverride(null);
     setReceiptLinkPreparation(null);
@@ -2332,7 +2349,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                         onInputValueChange={(value) => {
                           if (value !== recipientNameInputValue) clearReceiverEntryError();
                           setRecipientNameInputValue(value);
-                          if (!isServiceEndNoticeSelected) {
+                          // The notice takes a picked mother's name from her record, not from this box.
+                          if (!isServiceEndNoticeSelected || recipients.every((item) => item.clientId === null)) {
                             handleTemplateVariableChange("name", value);
                           }
                         }}
