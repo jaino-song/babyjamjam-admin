@@ -149,11 +149,14 @@ const noticeTemplate = { id: "t3", name: "공지", content: "공지드립니다.
 
 const phoneTemplate = { id: "t4", name: "연락", content: "{{name}}|{{phone}}", variables: variables(["name", "phone"]) } as MessageTemplate;
 
-// A template with a number box that the browser holds to a range.
-const countTemplate = {
+// A template with a number box that the browser holds to a range, and the same box with fewer limits.
+const counting = (limits: { min?: number; max?: number }) => ({
   id: "t5", name: "횟수", content: "{{name}} {{count}}회",
-  variables: [...variables(["name", "phone"]), { key: "count", label: "count", type: "number", required: false, min: 1, max: 10 }],
-} as MessageTemplate;
+  variables: [...variables(["name", "phone"]), { key: "count", label: "count", type: "number", required: false, ...limits }],
+}) as MessageTemplate;
+const countTemplate = counting({ min: 1, max: 10 });
+const unlimitedTemplate = counting({});
+const cappedTemplate = counting({ max: 10 });
 
 // Templates that print no name and no number: one on a number tab, one with a name field.
 const printedTemplate = { id: "t6", name: "주소", content: "{{address}} {{birthday}}", variables: variables(["address", "birthday", "phone"]) } as MessageTemplate;
@@ -170,7 +173,7 @@ type SystemTab = keyof typeof SYSTEM_FORMS;
 
 const TABLE_15 = { fullPrice: "1500000", grant: "900000", actualPrice: "600000" };
 
-type Tab = "named" | "unnamed" | "greeting" | "price" | "notice" | "phoned" | "counted" | "printed" | "silent" | SystemTab | "service-feedback-link" | "receipt-link";
+type Tab = "named" | "unnamed" | "greeting" | "price" | "notice" | "phoned" | "counted" | "unlimited" | "capped" | "printed" | "silent" | SystemTab | "service-feedback-link" | "receipt-link";
 
 // What one message to a registered client, or to a typed person, must be on each tab.
 function toClient(tab: Tab, client: Client, clientId: number | undefined = client.id) {
@@ -224,6 +227,8 @@ function MessageTab({ tab }: { tab: Tab }) {
   if (tab === "notice") return <CustomTemplateForm template={noticeTemplate} {...props} />;
   if (tab === "phoned") return <CustomTemplateForm template={phoneTemplate} {...props} />;
   if (tab === "counted") return <CustomTemplateForm template={countTemplate} {...props} />;
+  if (tab === "unlimited") return <CustomTemplateForm template={unlimitedTemplate} {...props} />;
+  if (tab === "capped") return <CustomTemplateForm template={cappedTemplate} {...props} />;
   if (tab === "printed") return <CustomTemplateForm template={printedTemplate} {...props} />;
   if (tab === "silent") return <CustomTemplateForm template={silentTemplate} {...props} />;
   if (tab !== "service-feedback-link" && tab !== "receipt-link") {
@@ -2421,6 +2426,40 @@ describe("a number her box does not take", () => {
     await count("5");
     await pressSend();
     expect(sentPayloads()).toEqual([counted(CLIENT_B, "5"), counted(CLIENT_C, "3")]);
+  });
+
+  // Staff enter the number and leave the box, which is when the browser's own check reads it as it stands.
+  const enter = async (value: string) => {
+    const box = screen.getByRole("spinbutton");
+    await act(async () => { box.focus(); });
+    await count(value);
+    await act(async () => { box.blur(); });
+    await settle();
+  };
+  const typed = (times: string) => (
+    { receiver: T1, recipientName: "홍길동", clientId: undefined, message: `홍길동 ${times}회` }
+  );
+
+  it.each(["unlimited", "capped"] as const)("takes a decimal in a box without a minimum (%s)", async (tab) => {
+    await show(tab);
+    await typePhone(T1);
+    await typeName("홍길동");
+    await enter("2.5");
+
+    expect(listed()).toEqual([pill("홍길동", T1)]);
+    await pressSend();
+    expect(sentPayloads()).toEqual([typed("2.5")]);
+  });
+
+  it.each([["counted", "2.5"], ["capped", "11"]] as const)("still refuses a number outside the limits (%s %s)", async (tab, times) => {
+    await show(tab);
+    await typePhone(T1);
+    await typeName("홍길동");
+    await enter(times);
+
+    expect(listed()).toEqual([]);
+    await pressSend();
+    nothingSent();
   });
 
   it("does not touch a number typed in a text box", async () => {

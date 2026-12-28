@@ -27,7 +27,7 @@ interface CustomTemplateFormProps {
 function isRefusedByBox({ type, min, max }: TemplateVariable, value: string) {
     if (type !== "number") return false;
     const number = Number(value);
-    const steps = number - (min ?? 0);
+    const steps = min === undefined ? 0 : number - min;
     return number < (min ?? -Infinity) || number > (max ?? Infinity) || Math.abs(steps - Math.round(steps)) > 1e-9;
 }
 
