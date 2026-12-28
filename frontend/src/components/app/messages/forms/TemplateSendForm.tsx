@@ -387,6 +387,7 @@ export function TemplateSendForm({
     setGrant,
     setName,
     setPhone,
+    setPickedPhone,
     setStartDate,
     setVoucherDuration,
     setVoucherType,
@@ -585,8 +586,14 @@ export function TemplateSendForm({
     }
   };
 
+  // 본문은 새 이름과 번호보다 한 번 늦게 올라와요. 한 번 더 그려도 그대로인 것만 발송 목록에 올려요.
+  const [settledQueueItem, setSettledQueueItem] = useState<RecipientQueueItem | null>(null);
   useEffect(() => {
-    if (!currentQueueItem) return;
+    setSettledQueueItem(currentQueueItem);
+  }, [currentQueueItem]);
+
+  useEffect(() => {
+    if (!currentQueueItem || settledQueueItem !== currentQueueItem) return;
 
     setRecipientQueue((currentQueue) => {
       const existingIndex = currentQueue.findIndex((item) => item.phone === currentQueueItem.phone);
@@ -608,7 +615,7 @@ export function TemplateSendForm({
         : { ...existingItem, message: currentQueueItem.message };
       return updated;
     });
-  }, [currentQueueItem, requiresRecipientName]);
+  }, [currentQueueItem, settledQueueItem, requiresRecipientName]);
 
   useEffect(() => {
     onSubmitStateChange?.({
@@ -621,7 +628,7 @@ export function TemplateSendForm({
   const syncClientToTemplateForm = (client: Client) => {
     setClientId(client.id);
     setName(client.name);
-    setPhone(client.phone ?? "");
+    setPickedPhone(client.phone);
     setBirthday(client.birthday ?? "");
     setAddress(client.address ?? "");
     setStartDate(client.startDate ?? "");
@@ -671,12 +678,18 @@ export function TemplateSendForm({
       return;
     }
 
-    leavePickedClient();
+    // 번호 없이 저장된 고객을 골랐으면, 번호가 다 적히기 전까지는 그 고객의 번호를 적는 중이에요.
+    const typedPhone = normalizeKoreanPhoneLookupKey(current.phone);
+    const completesPick = current.awaitsPhone
+      && (!isValidKoreanPhoneNumber(typedPhone) || normalizeKoreanPhoneLookupKey(value).startsWith(typedPhone));
     setSelectedClientId(null);
-    setPhone(value);
-    if (!requiresRecipientName) {
-      setName("");
+    if (!completesPick) {
+      leavePickedClient();
+      if (!requiresRecipientName) {
+        setName("");
+      }
     }
+    setPhone(value);
   };
 
   const handleClearRecipient = ({ clearFeedback = true }: { clearFeedback?: boolean } = {}) => {

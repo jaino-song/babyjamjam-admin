@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { t } from "@/lib/i18n/translations";
 import { useLocale } from "@/providers/LocaleProvider";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
@@ -8,6 +8,7 @@ import { useMessageFormStore } from "@/stores/message-form-store";
 import { AutoFillMsgCard } from "../templates/AutoFillMsgCard";
 import { TitleTextInputMolecule } from "./form-components/TitleTextInputMolecule";
 import { TemplateFieldGridItem } from "./form-components/TemplateFieldGrid";
+import { useMessageEdit } from "./form-components/useMessageEdit";
 import {
   TemplateMessageFormFrame,
   type TemplateMessageFormLayout,
@@ -25,7 +26,6 @@ export const ServiceInfoMessageForm = ({
   showMessageSide = true,
 }: ServiceInfoMessageFormProps) => {
   const locale = useLocale();
-  const [messageOverride, setMessageOverride] = useState<string | null>(null);
   const { name, setName } = useMessageFormStore();
   const {
     data: systemTemplate,
@@ -53,7 +53,7 @@ export const ServiceInfoMessageForm = ({
     ? renderTemplate(systemTemplate.content, { name: normalizedName })
     : "";
 
-  const generatedMessage = messageOverride ?? templateMessage;
+  const [generatedMessage, editMessage] = useMessageEdit(templateMessage);
 
   useEffect(() => {
     onPreviewMessageChange?.(generatedMessage);
@@ -65,10 +65,7 @@ export const ServiceInfoMessageForm = ({
         id="client-name"
         label={t(locale, "service-info-msg.name-label")}
         value={name}
-        onValueChange={(value) => {
-          setName(value);
-          setMessageOverride(null);
-        }}
+        onValueChange={setName}
         placeholder={t(locale, "service-info-msg.name-placeholder")}
         dataComponent="desktop_messages_sections_service-info-name-input"
       />
@@ -87,7 +84,7 @@ export const ServiceInfoMessageForm = ({
         { label: t(locale, "service-info-msg.name-label"), value: name.trim() || "-" },
       ]}
       variableItems={variableItems}
-      onMessageChange={setMessageOverride}
+      onMessageChange={editMessage}
       handleCopy={handleCopy}
       showSide={showMessageSide}
     />
