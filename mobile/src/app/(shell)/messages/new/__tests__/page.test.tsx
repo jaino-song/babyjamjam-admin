@@ -2424,6 +2424,23 @@ describe("NewMessagePage", () => {
       },
     );
 
+    it("empties the earlier client's type and period on the price template when another template's pick supplied them", async () => {
+      mockSheetTemplate();
+      renderPage();
+      await selectTemplate("서비스 안내");
+      await pick("박서연");
+      await waitFor(() => expect(body().value).toContain("A통합-2형"));
+      await selectTemplate("금액 및 계좌번호");
+
+      await pick("이수빈");
+
+      expect(body().value).toContain("이수빈");
+      expectNothingOfA(body().value);
+      expect(body().value).not.toContain("A통합");
+      expect(screen.getByRole("combobox", { name: "바우처 유형 *" })).not.toHaveTextContent("A통합");
+      expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).not.toHaveTextContent("10일");
+    });
+
     it("empties the chosen area once the price message has been sent", async () => {
       const base = mockUseSystemTemplate.getMockImplementation()!;
       mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"
@@ -2544,17 +2561,33 @@ describe("NewMessagePage", () => {
         expect(sentRequests()).toHaveLength(0);
       }
 
-      it("keeps the shown client's name when an earlier client is picked again", async () => {
+      it("gives several recipients no name when an earlier client is picked again", async () => {
         await openNameOnlyWithA();
         await pick("이수빈");
 
         await pick("박서연");
 
-        expectNameBoxAndText("이수빈");
+        // Two recipients share one text, so no client's name may stand in it.
+        expectNameBoxAndText("");
         expect(receiverSlot()).toHaveTextContent("이미 추가된 수신자예요");
+        await expectNothingSent();
+        // With one recipient left, the name is derived from her again.
         removeChip("박서연");
+        expect(body().value).toBe("이수빈 산모님 안내");
         const [request] = await send(1);
         expect(request).toMatchObject({ receiver: "010-9999-8888", message: "이수빈 산모님 안내" });
+      });
+
+      it("still sends a name typed by hand to several recipients after a refused pick", async () => {
+        await openNameOnlyWithA();
+        await pick("이수빈");
+        await pick("박서연");
+
+        typeName("홍길순");
+
+        expect(body().value).toBe("홍길순 산모님 안내");
+        const requests = await send(2);
+        expect(requests.map((request) => request.message)).toEqual(["홍길순 산모님 안내", "홍길순 산모님 안내"]);
       });
 
       it("does not leave a removed client's name behind after she was picked twice", async () => {
@@ -2582,7 +2615,7 @@ describe("NewMessagePage", () => {
         await expectNothingSent();
       });
 
-      it("keeps the shown client's name when the recipient limit refuses a pick", async () => {
+      it("gives fifty recipients no name when the recipient limit refuses a pick", async () => {
         await openNameOnlyWithA();
         await addManualRecipient(numbers(49));
         await waitFor(() => expect(chip("010-0000-0049")).toBeInTheDocument());
@@ -2590,7 +2623,8 @@ describe("NewMessagePage", () => {
         await pick("이수빈");
 
         expect(receiverSlot()).toHaveTextContent("수신자는 최대 50명까지예요");
-        expectNameBoxAndText("박서연");
+        expectNameBoxAndText("");
+        await expectNothingSent();
       });
 
       it("keeps the shown client's name when a client without a number is refused", async () => {
@@ -2934,6 +2968,32 @@ describe("NewMessagePage", () => {
         const [request] = await send(1);
 
         expect(request).toMatchObject({ receiver: "010-9999-8888", clientId: 8, recipientName: "이수빈" });
+      });
+
+      it("adds a number nobody has once, with no second entry from the search a moment later", async () => {
+        await openFreeForm();
+        await addManualRecipient("010-1234-5678");
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+
+        expect(screen.getAllByRole("button", { name: "010-1234-5678 수신자 제거" })).toHaveLength(1);
+        expect(receiverSlot()).toBeEmptyDOMElement();
+      });
+
+      it("adds a number a client has again through the manual entry row after its chip was removed", async () => {
+        await openFreeForm();
+        const numberField = () => screen.getByLabelText(/휴대 전화번호/) as HTMLInputElement;
+        fireEvent.focus(numberField());
+        fireEvent.change(numberField(), { target: { value: "010-9999-8888" } });
+        fireEvent.keyDown(numberField(), { key: "Enter" });
+        await waitFor(() => expect(chip("010-9999-8888")).toBeInTheDocument());
+        removeChip("010-9999-8888");
+        expect(chip("010-9999-8888")).not.toBeInTheDocument();
+
+        fireEvent.focus(numberField());
+        fireEvent.change(numberField(), { target: { value: "010-9999-8888" } });
+        fireEvent.click(await screen.findByText("입력한 번호 추가"));
+
+        await waitFor(() => expect(chip("010-9999-8888")).toBeInTheDocument());
       });
 
       it("does not carry the link client's id into the message after the one sent to them", async () => {

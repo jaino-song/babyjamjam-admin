@@ -2199,8 +2199,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       if (!recipientNameVariable || recipients.length === 0) return;
       const shown = recipients.find((item) => item.clientId !== null && item.clientId === valuesClientId);
       setRecipientNameInputValue("");
-      // A branch template's name is the typed name, so the typed query the pick left behind goes too.
-      setManualRecipientName(shown?.name ?? "");
+      // A branch template's name follows the recipients again: the typed query the pick left behind goes,
+      // and with several recipients there is no automatic name to put back.
+      setManualRecipientName(null);
       setTemplateVariableValues((current) => ({ ...current, name: shown?.name ?? "" }));
     };
 
@@ -2311,6 +2312,17 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         duration: clientPriceUpdates.duration
           ? true
           : replacesValues ? false : priceSelection.duration,
+      };
+    }
+    if (!clientPriceUpdates) {
+      // Another template's pick fills the voucher type and period from the client too; remember it, so
+      // the price screen does not take them for staff's own choices.
+      const wrote = (keys: readonly string[]) => selectedTemplateVariables.some((variable) =>
+        keys.includes(variable.key.replace(/[_\-\s]/g, "").toLowerCase()) && Boolean(getClientVariableValue(variable.key, client)));
+      const priceSelection = clientPriceSelectionRef.current;
+      clientPriceSelectionRef.current = {
+        type: wrote(["type", "vouchertype"]) ? true : replacesValues ? false : priceSelection.type,
+        duration: wrote(["duration", "serviceduration"]) ? true : replacesValues ? false : priceSelection.duration,
       };
     }
     setTemplateVariableValues((current) => {
@@ -2426,8 +2438,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
   // The number field of a template with a name row is the client search. It answers Enter late (after the
   // dropdown closes) for a number nobody matches, and not at all for one a client has. A complete number
-  // typed in it is added at once, as the plain number field does, unless a row is highlighted.
-  const searchEnteredNumbersRef = useRef<string[]>([]);
+  // typed in it is added at once, as the plain number field does, unless a row is highlighted. The row
+  // takes the key in the capture phase, so the search never sees this Enter and schedules no entry of its
+  // own: there is nothing to suppress, and a number removed and chosen again later is added normally.
   const handleReceiverSearchKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
     const field = event.target;
@@ -2436,23 +2449,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const phones = receiver.split(",").map((phone) => phone.trim()).filter(Boolean);
     if (phones.length === 0 || phones.some((phone) => !SINGLE_PHONE_REGEX.test(phone) || !isValidKoreanPhoneNumber(phone))) return;
     event.preventDefault();
-    const entered = receiver;
-    searchEnteredNumbersRef.current.push(entered);
-    // The search enters a number nobody matches after a short delay; a number it never enters is forgotten.
-    window.setTimeout(() => {
-      const index = searchEnteredNumbersRef.current.indexOf(entered);
-      if (index >= 0) searchEnteredNumbersRef.current.splice(index, 1);
-    }, 1000);
-    addManualRecipient(entered);
-  };
-  // The search's own late entry of a number that was just added must not add it a second time.
-  const handleReceiverSearchManualEntry = (query: string) => {
-    const index = searchEnteredNumbersRef.current.indexOf(query);
-    if (index >= 0) {
-      searchEnteredNumbersRef.current.splice(index, 1);
-      return;
-    }
-    addManualRecipient(query);
+    event.stopPropagation();
+    addManualRecipient(receiver);
   };
 
   const handleTemplateVariableChange = (key: string, value: string) => {
@@ -2965,7 +2963,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                     data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_row"
                     data-slot="messages-recipient-row"
                     className={styles.formSection}
-                    onKeyDown={handleReceiverSearchKeyDown}
+                    onKeyDownCapture={handleReceiverSearchKeyDown}
                   >
                     <FieldLabelRow
                       data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_row_receiver"
@@ -3013,7 +3011,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                         allowManualEntry
                         manualEntryLabel="입력한 번호 추가"
                         manualEntryDescription="전화번호를 입력한 뒤 Enter로 수신자에 추가합니다"
-                        onManualEntry={handleReceiverSearchManualEntry}
+                        onManualEntry={addManualRecipient}
                       />
                     )}
                     <div data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_row_chips" className={styles.recipientChips}>
