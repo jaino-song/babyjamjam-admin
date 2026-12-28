@@ -173,11 +173,14 @@ const RECEIVER_LABEL = "휴대 전화번호";
 const RECEIVER_SPEC: FieldSpec = { kind: "phone", label: RECEIVER_LABEL };
 // A problem that stops a send, and the field whose label-row slot reports it.
 interface ValidationIssue {
-  field: "template" | "receiver" | "body" | "form" | { variable: string };
+  field: "template" | "receiver" | "body" | "form" | "price-info-year" | { variable: string };
   message: string;
   /** One-line copy for that field's slot. */
   short: string;
 }
+
+// The three amounts come from one row of a year's price table.
+const PRICE_INFO_AMOUNT_KEYS = new Set(["fullPrice", "grant", "actualPrice"]);
 
 // The price-info template fills several variables from a few selects; a missing
 // one is reported on the select that sets it.
@@ -1800,15 +1803,25 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   ];
   const getScreenPosition = ({ key }: TemplateInputVariable) => screenFields.indexOf(variableSlotKey(key));
   const getDraftIssue = (draft: RecipientDraft): ValidationIssue | null => {
-    const [missingVariable] = selectedTemplateVariables
+    const missingVariables = selectedTemplateVariables
       .filter((variable) => variable.required && !draft.values[variable.key]?.trim())
       .sort((a, b) => getScreenPosition(a) - getScreenPosition(b));
+    // With no row in their table the amounts cannot come, and the chosen period is not what to
+    // fix. The year is, and it stands below every other price field.
+    const lacksTable = isPriceInfoTemplateSelected && Boolean(draft.values.type && draft.values.duration)
+      && !getPriceTableQuery(draft)?.data?.length;
+    const missingVariable = missingVariables.find(
+      (variable) => !(lacksTable && PRICE_INFO_AMOUNT_KEYS.has(variable.key)),
+    );
     if (missingVariable) {
       return {
         field: { variable: missingVariable.key },
         message: `${missingVariable.label} 입력이 필요합니다.`,
         short: "입력해 주세요",
       };
+    }
+    if (missingVariables.length > 0) {
+      return { field: "price-info-year", message: "바우처 연도를 확인해 주세요.", short: "연도를 확인해 주세요" };
     }
     const text = getText(draft);
     if (!text.trim()) return { field: "body", message: "메시지 본문을 입력해 주세요.", short: "본문을 입력해 주세요" };
@@ -2059,13 +2072,16 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       phone: formatRecipientPhone(normalizedPhone),
       initial: getRecipientInitial(client.name),
       tone: "primary",
-      draft: kept?.draft ?? getClientDraft(
-        open,
-        client,
-        selectedTemplateVariables,
-        selectedTemplate.id === PRICE_INFO_TEMPLATE_ID,
-        bankAccountInfos,
-      ),
+      // A kept draft holds what staff chose or changed; the record behind it is the new one.
+      draft: kept
+        ? { ...kept.draft, client, values: { ...kept.draft.values, name: client.name } }
+        : getClientDraft(
+          open,
+          client,
+          selectedTemplateVariables,
+          selectedTemplate.id === PRICE_INFO_TEMPLATE_ID,
+          bankAccountInfos,
+        ),
     };
     revertNaming();
     if (isServiceEndNoticeSelected) {
@@ -2823,7 +2839,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                             htmlFor="price-info-year"
                             label="바우처 연도"
                             required
-                            message={null}
+                            message={issueSlot("price-info-year")}
                           />
                           <Select
                             value={String(priceInfoVoucherYear)}

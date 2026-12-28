@@ -4282,6 +4282,167 @@ describe("NewMessagePage", () => {
         expect(nameBox()).toHaveValue("홍");
       });
 
+      // Her record changes while the screen stays open, and she is picked again on the notice.
+      async function repickOnNotice(changed: Client, name = changed.name) {
+        mockUseAllClients.mockReturnValue({ data: [changed], isLoading: false });
+        answerArrives();
+        await selectTemplate("서비스 종료 안내");
+        await pick(name);
+        await act(async () => {});
+        await selectTemplate("금액 및 계좌번호");
+      }
+      const hanNextYear: Client = {
+        ...han, startDate: `${NEXT}-03-02T00:00:00.000Z`, endDate: `${NEXT}-03-13T00:00:00.000Z`,
+      };
+
+      it("follows a new start year of the record when a mother is picked again, keeping what staff chose", async () => {
+        prepareFor(han);
+        await openPrice();
+        await pick("한봄");
+        await option("서비스 기간 *", "15일");
+        await option("지역 *", "남동구 · 농협은행 171777-52-129984");
+
+        await repickOnNotice(hanNextYear);
+
+        const text = `한봄|A통합2형|15|3,000,000/2,200,000/800,000|${NAMDONG}`;
+        expect(select("바우처 연도 *")).toHaveTextContent(`${NEXT}년`);
+        expect(body().value).toBe(text);
+        const requests = await send(1);
+        expect(summaryOf(requests)).toEqual([request(hanNextYear, text)]);
+      });
+
+      it("keeps a year chosen by hand when a mother is picked again", async () => {
+        prepareFor(han);
+        await openPrice();
+        await pick("한봄");
+        await option("바우처 연도 *", `${NEXT}년`);
+        await option("서비스 기간 *", "15일");
+
+        await repickOnNotice(han);
+
+        expect(select("바우처 연도 *")).toHaveTextContent(`${NEXT}년`);
+        expect(body().value).toBe(`한봄|A통합2형|15|3,000,000/2,200,000/800,000|${SEOGU}`);
+      });
+
+      it("takes a new name of the record when a mother is picked again, before her link is prepared", async () => {
+        mockApiPost.mockImplementation(() => new Promise(() => {}));
+        await openPrice();
+        await pick("한봄");
+
+        await repickOnNotice({ ...han, name: "한여울" });
+
+        const text = HAN.replace("한봄", "한여울");
+        expect(body().value).toBe(text);
+        const requests = await send(1);
+        expect(summaryOf(requests)).toEqual([request({ ...han, name: "한여울" }, text)]);
+      });
+
+      const slot = (id: string) => document.getElementById(`${id}-message`);
+      const expectReasonAt = (id: string) => {
+        for (const other of ["price-info-type", "price-info-duration", "price-info-bank-account", "price-info-year"]) {
+          if (other === id) expect(slot(other)).not.toBeEmptyDOMElement();
+          else expect(slot(other)).toBeEmptyDOMElement();
+        }
+      };
+
+      it.each(["has no rows", "failed", "is still loading"])(
+        "puts the reason and the focus on the year when the table of a recipient who is not shown %s",
+        async (state) => {
+          loadedYears = [NOW];
+          if (state === "is still loading") loadingYears = [NEXT];
+          if (state === "failed") {
+            const answer = mockUseVoucherPriceInfos.getMockImplementation()!;
+            mockUseVoucherPriceInfos.mockImplementation((type: string, year: number) => (
+              year === NEXT && !loadedYears.includes(NEXT)
+                ? { data: undefined, isLoading: false }
+                : answer(type, year)
+            ));
+          }
+          await openPrice();
+          await pick("정여름");
+          await pick("한봄");
+
+          await pressSend();
+
+          expect(duplicateChecks()).toHaveLength(0);
+          expect(sentRequests()).toHaveLength(0);
+          expectShown("정여름");
+          expect(select("바우처 연도 *")).toHaveFocus();
+          expect(slot("price-info-year")).toHaveTextContent("연도를 확인해 주세요");
+          expectReasonAt("price-info-year");
+
+          loadedYears = [NOW, NEXT];
+          loadingYears = [];
+          answerArrives();
+          expect(slot("price-info-year")).toBeEmptyDOMElement();
+          const requests = await send(2);
+          expect(summaryOf(requests)).toEqual([request(jung, JUNG), request(han, HAN)]);
+        },
+      );
+
+      it("asks for the account above the year when both are missing", async () => {
+        loadedYears = [NOW];
+        mockUseAllClients.mockReturnValue({ data: [{ ...jung, areaId: null }], isLoading: false });
+        await openPrice();
+        await pick("정여름");
+
+        await pressSend();
+
+        expect(sentRequests()).toHaveLength(0);
+        expect(select("지역 *")).toHaveFocus();
+        expectReasonAt("price-info-bank-account");
+      });
+
+      it("keeps the reason at the period when the table has rows but none for her period", async () => {
+        mockUseAllClients.mockReturnValue({ data: [{ ...jung, duration: 20 }], isLoading: false });
+        await openPrice();
+        await pick("정여름");
+
+        await pressSend();
+
+        expect(sentRequests()).toHaveLength(0);
+        expect(select("서비스 기간 *")).toHaveFocus();
+        expectReasonAt("price-info-duration");
+      });
+
+      it("keeps the reason at the amount field on a template that is not the price message", async () => {
+        mockBranchTemplate("{{name}}|{{type}}|{{duration}}|{{fullPrice}}");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await pick("정여름");
+
+        await pressSend();
+
+        expect(sentRequests()).toHaveLength(0);
+        expect(field("fullPrice")).toHaveFocus();
+        expect(slot("template-variable-fullPrice")).toHaveTextContent("입력해 주세요");
+      });
+
+      it.each([
+        ["voucher type", { type: null }],
+        ["period", { duration: null }],
+      ])("does not point at the year while her %s is not filled", async (_label, over) => {
+        const base = mockUseSystemTemplate.getMockImplementation()!;
+        mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"
+          ? {
+            data: {
+              id: "system-price-info", templateKey: "PRICE_INFO", name: "금액 및 계좌번호", description: "",
+              content: "{{name}}|{{fullPrice}}", requiredVariables: [], customVariables: [],
+              updatedAt: "2026-06-04T00:00:00.000Z",
+            },
+          }
+          : base(key));
+        loadedYears = [];
+        mockUseAllClients.mockReturnValue({ data: [{ ...jung, ...over }], isLoading: false });
+        await openPrice();
+        await pick("정여름");
+
+        await pressSend();
+
+        expect(sentRequests()).toHaveLength(0);
+        expectReasonAt("price-info-duration");
+      });
+
       // The server lists the price message's variables in this order.
       const serverOrderPriceTemplate = (extra: string[] = []) => {
         const base = mockUseSystemTemplate.getMockImplementation()!;
