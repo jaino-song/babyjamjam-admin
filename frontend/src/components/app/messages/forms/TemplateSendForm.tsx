@@ -1283,6 +1283,16 @@ export function TemplateSendForm({
       return;
     }
 
+    // The browser's check is passed over for empty boxes only. A wrong value, such as a number
+    // outside its range, still stops the send.
+    const wrongBox = Array.from(event.currentTarget.querySelectorAll("input")).find(
+      ({ validity }) => validity.rangeUnderflow || validity.rangeOverflow || validity.stepMismatch,
+    );
+    if (wrongBox) {
+      wrongBox.reportValidity();
+      return;
+    }
+
     if (isServiceRecordLinkDelivery) {
       await sendServiceRecordLink();
       return;
@@ -1372,8 +1382,10 @@ export function TemplateSendForm({
       data-template-id={templateId}
       className={cn("flex min-h-0 flex-col gap-4 rounded-[20px] bg-v3-dim-white p-5", className)}
       onSubmit={handleSubmit}
-      // The browser would hold the press on an empty required box and never say the reason.
-      noValidate={isHeldBack}
+      // The browser would hold the press on an empty required box. That would hide why someone is
+      // held back, and would stop a send whose text needs nothing from the box: the person on
+      // screen is complete, or nobody is on screen and the list is what goes out.
+      noValidate={isHeldBack || currentQueueItem !== null || (hasQueuedRecipients && !recipientName && !recipientPhone)}
     >
       <div data-component="desktop_messages_sections_template-send-form_header" className="flex items-start justify-between gap-4">
         <div className="min-w-0">

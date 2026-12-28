@@ -5,6 +5,8 @@
 import { randomUUID } from "node:crypto";
 import { TextDecoder } from "node:util";
 
+import { createProblemDetails } from "@babyjamjam/shared";
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
@@ -146,6 +148,12 @@ const noticeTemplate = { id: "t3", name: "공지", content: "공지드립니다.
 
 const phoneTemplate = { id: "t4", name: "연락", content: "{{name}}|{{phone}}", variables: variables(["name", "phone"]) } as MessageTemplate;
 
+// A template with a number box that the browser holds to a range.
+const countTemplate = {
+  id: "t5", name: "횟수", content: "{{name}} {{count}}회",
+  variables: [...variables(["name", "phone"]), { key: "count", label: "count", type: "number", required: false, min: 1, max: 10 }],
+} as MessageTemplate;
+
 const SYSTEM_FORMS = {
   reminder: ReminderMessageForm,
   "contract-reminder": ContractReminderMessageForm,
@@ -157,7 +165,7 @@ type SystemTab = keyof typeof SYSTEM_FORMS;
 
 const TABLE_15 = { fullPrice: "1500000", grant: "900000", actualPrice: "600000" };
 
-type Tab = "named" | "unnamed" | "greeting" | "price" | "notice" | "phoned" | SystemTab | "service-feedback-link" | "receipt-link";
+type Tab = "named" | "unnamed" | "greeting" | "price" | "notice" | "phoned" | "counted" | SystemTab | "service-feedback-link" | "receipt-link";
 
 // What one message to a registered client, or to a typed person, must be on each tab.
 function toClient(tab: Tab, client: Client, clientId: number | undefined = client.id) {
@@ -210,6 +218,7 @@ function MessageTab({ tab }: { tab: Tab }) {
   if (tab === "price") return <PriceInfoMessageForm {...props} />;
   if (tab === "notice") return <CustomTemplateForm template={noticeTemplate} {...props} />;
   if (tab === "phoned") return <CustomTemplateForm template={phoneTemplate} {...props} />;
+  if (tab === "counted") return <CustomTemplateForm template={countTemplate} {...props} />;
   if (tab !== "service-feedback-link" && tab !== "receipt-link") {
     const SystemForm = SYSTEM_FORMS[tab];
     return <SystemForm {...props} />;
@@ -2021,6 +2030,115 @@ describe("send with a person on screen who is not listed and whose text is unfin
 
     expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "전송" })).not.toBeInTheDocument();
+  });
+});
+
+describe("a press with boxes left empty", () => {
+  beforeEach(() => {
+    mockPriceRows = yearTable;
+  });
+
+  it("goes to the list once the person held back is emptied", async () => {
+    await show("named");
+    await pick(CLIENT_B);
+    await typePhone(T2);
+    await typeName("새사람");
+    await pressSend();
+    expect(screen.getByText(BLANK_REASON)).toBeInTheDocument();
+
+    await press("고객 이름 입력 지우기");
+    await typePhone("");
+    await pressSend();
+    expect(sentPayloads()).toEqual([toClient("named", CLIENT_B)]);
+  });
+
+  it("goes to the list once a picked client without amounts is cleared on the price tab", async () => {
+    const lacking = startingIn(THIS_YEAR + 5, NOT_STORED);
+    mockClients = [E, lacking];
+    await show("price");
+    await pick(E);
+    await pick(lacking);
+    await pressSend();
+    nothingSent();
+
+    await press("고객 선택 해제");
+    await pressSend();
+    expect(sentPayloads()).toEqual([priceOf(E, rate("A가1형", THIS_YEAR, "15"))]);
+  });
+
+  it("goes to the list once the number is cleared on a number tab", async () => {
+    await show("unnamed");
+    await pick(CLIENT_B);
+    await typePhone(T2);
+    await press("고객 연락처 입력 지우기");
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([toClient("unnamed", CLIENT_B)]);
+  });
+
+  it("goes again to the one who was refused, after the other was accepted", async () => {
+    const problem = createProblemDetails({ code: "VALIDATION_FAILED", requestId: "req", status: 422, outcome: "NOT_APPLIED" });
+    jest.mocked(messageDeliveryApi.sendSms).mockRejectedValueOnce({ isAxiosError: true, response: { status: 422, data: problem } });
+    await show("named");
+    await pick(CLIENT_B);
+    await pick(CLIENT_C);
+    await pressSend();
+    await waitFor(() => expect(listed()).toEqual([pill(CLIENT_B.name, CLIENT_B.phone!)]));
+
+    await pressSend();
+    expect(sentPayloads()).toEqual([CLIENT_B, CLIENT_C, CLIENT_B].map((client) => toClient("named", client)));
+  });
+
+  it("does not pass over a person who has a name and no number yet", async () => {
+    await show("named");
+    await pick(CLIENT_B);
+    await typeName("새사람");
+    await pressSend();
+
+    nothingSent();
+  });
+
+  it("does not pass over a person who has a number and no name yet", async () => {
+    await show("named");
+    await pick(CLIENT_B);
+    await typePhone(T2);
+    await editBody("안내");
+    await pressSend();
+
+    nothingSent();
+  });
+
+  it.each(["service-feedback-link", "receipt-link"] as const)("leaves the browser's check on for the %s tab", async (tab) => {
+    await show(tab);
+
+    expect(sendButton().closest("form")).not.toHaveAttribute("novalidate");
+  });
+
+  it("sends a person whose text staff completed by hand while boxes are empty", async () => {
+    await show("named");
+    await typePhone(T1);
+    await typeName("홍길동");
+    await editBody("홍길동님 안내");
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([{ receiver: T1, recipientName: "홍길동", clientId: undefined, message: "홍길동님 안내" }]);
+  });
+
+  it.each(["0", "11", "2.5"])("still stops a number the box does not take (%s)", async (wrong) => {
+    const count = async (value: string) => {
+      fireEvent.change(screen.getByRole("spinbutton"), { target: { value } });
+      await settle();
+    };
+    await show("counted");
+    await typePhone(T1);
+    await typeName("홍길동");
+    await count(wrong);
+    await pressSend();
+    nothingSent();
+
+    await count("3");
+    await pressSend();
+    expect(sentPayloads()).toEqual([{ receiver: T1, recipientName: "홍길동", clientId: undefined, message: "홍길동 3회" }]);
   });
 });
 
