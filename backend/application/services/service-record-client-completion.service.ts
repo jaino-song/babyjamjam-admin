@@ -76,9 +76,20 @@ export async function applyClientServiceRecordCompletion(
     }
     if (!completedAt || !lastServiceDate) return false;
 
+    const endDate = new Date(lastServiceDate.toISOString().slice(0, 10));
+    if (endDate < client.startDate) {
+        if (!options.backfill) {
+            logger.warn({
+                message: "Completion skipped: last counted record is before the client start date",
+                clientId,
+                errorCode: "BEFORE_START",
+            });
+        }
+        return false;
+    }
+
     options.beforeWrite?.();
     const originalEndDate = client.endDate;
-    const endDate = new Date(lastServiceDate.toISOString().slice(0, 10));
     const schedules = endDate.getTime() === originalEndDate.getTime() ? [] : await tx.employee_schedule.findMany({
         where: { ...scope, replaced: false, terminatedAt: null, endDate: originalEndDate },
         select: { id: true, startDate: true, primaryEmployeeId: true, secondaryEmployeeId: true },
