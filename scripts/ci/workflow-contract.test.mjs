@@ -441,20 +441,31 @@ test("full-flow gate invokes only the local stubbed harness with bounded runtime
 });
 
 function assertFullFlowScheduling(workflow, fileName) {
-    for (const jobId of ["message-automation-cron", "call-inbox"]) {
+    const fullFlow = jobBlock(workflow, "full-flow", fileName).join("\n");
+    assert.doesNotMatch(fullFlow, /^    (?:needs|if):/m, "full-flow starts in the first wave");
+
+    for (const jobId of ["message-automation-cron", "call-inbox", "baby-record-message-groups"]) {
         const job = jobBlock(workflow, jobId, fileName);
         assert.deepEqual(job.filter((line) => /^    needs:/.test(line)), ["    needs: full-flow"],
             `${jobId} waits only for full-flow`);
         assert.equal(jobCondition(job), "    if: always() && !cancelled()",
             `${jobId} runs after full-flow failure and skips workflow cancellation`);
     }
-    for (const jobId of ["full-flow", "baby-record-message-groups"]) {
-        const job = jobBlock(workflow, jobId, fileName).join("\n");
-        assert.doesNotMatch(job, /^    (?:needs|if):/m, `${jobId} starts in the first wave`);
-    }
+
+    const matrixJob = jobBlock(workflow, "baby-record-message-groups", fileName).join("\n");
+    const strategy = matrixJob.match(/^    strategy:\n(?:^ {6,}.*\n)*/m)?.[0];
+    assert.equal(strategy, [
+        "    strategy:",
+        "      fail-fast: false",
+        "      matrix:",
+        "        include:",
+        "          - database: throwaway_baby_send_work",
+        "          - database: throwaway_baby_bound_expiry",
+        "",
+    ].join("\n"), "baby-record message groups require both matrix entries with fail-fast disabled");
 }
 
-test("short full-flow jobs wait for the first wave and still run after prerequisite failure", async () => {
+test("four delayed full-flow jobs wait for the harness and still run after its failure", async () => {
     const fileName = "backend-full-flow-ci.yml";
     const workflow = await readWorkflow(fileName);
     assertFullFlowScheduling(workflow, fileName);
@@ -463,7 +474,13 @@ test("short full-flow jobs wait for the first wave and still run after prerequis
         ["call-inbox", (job) => job.replace("    needs: full-flow", "    needs: message-automation-cron"), /waits only for full-flow/],
         ["call-inbox", (job) => job.replace("always() && !cancelled()", "success()"), /runs after full-flow failure/],
         ["message-automation-cron", (job) => job.replace("always() && !cancelled()", "always()"), /skips workflow cancellation/],
-        ["baby-record-message-groups", (job) => job.replace("\n    name:", "\n    needs: full-flow\n    name:"), /starts in the first wave/],
+        ["full-flow", (job) => job.replace("\n    name:", "\n    if: false\n    name:"), /starts in the first wave/],
+        ["baby-record-message-groups", (job) => job.replace("    needs: full-flow\n", ""), /waits only for full-flow/],
+        ["baby-record-message-groups", (job) => job.replace("needs: full-flow", "needs: [full-flow, call-inbox]"), /waits only for full-flow/],
+        ["baby-record-message-groups", (job) => job.replace("always() && !cancelled()", "success()"), /runs after full-flow failure/],
+        ["baby-record-message-groups", (job) => job.replace("always() && !cancelled()", "always()"), /skips workflow cancellation/],
+        ["baby-record-message-groups", (job) => job.replace("fail-fast: false", "fail-fast: true"), /both matrix entries with fail-fast disabled/],
+        ["baby-record-message-groups", (job) => job.replace("          - database: throwaway_baby_bound_expiry\n", ""), /both matrix entries with fail-fast disabled/],
     ]) {
         const original = jobBlock(workflow, jobId, fileName).join("\n");
         const changed = change(original);
