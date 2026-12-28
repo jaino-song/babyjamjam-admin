@@ -2199,6 +2199,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       if (!recipientNameVariable || recipients.length === 0) return;
       const shown = recipients.find((item) => item.clientId !== null && item.clientId === valuesClientId);
       setRecipientNameInputValue("");
+      // A branch template's name is the typed name, so the typed query the pick left behind goes too.
+      setManualRecipientName(shown?.name ?? "");
       setTemplateVariableValues((current) => ({ ...current, name: shown?.name ?? "" }));
     };
 
@@ -2408,6 +2410,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       const nextValues = withoutClientValues(templateVariableValues, priceInfoArea !== "");
       // A pick empties the name box, so what it holds was typed since and stays in the text.
       if (recipientNameInputValue) nextValues.name = recipientNameInputValue;
+      // A name that followed this client goes with them; what is in the name box stays.
+      if (!isServiceEndNoticeSelected) setManualRecipientName(recipientNameInputValue);
       // A hand edit of a text rendered from values that change goes with them.
       if (selectedTemplateVariables.some(({ key }) => (templateVariableValues[key] ?? "") !== (nextValues[key] ?? ""))) {
         setBodyOverride(null);
@@ -2418,6 +2422,37 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     }
     setRecipients((current) => current.filter((item) => item.id !== recipientId));
     clearReceiverEntryError();
+  };
+
+  // The number field of a template with a name row is the client search. It answers Enter late (after the
+  // dropdown closes) for a number nobody matches, and not at all for one a client has. A complete number
+  // typed in it is added at once, as the plain number field does, unless a row is highlighted.
+  const searchEnteredNumbersRef = useRef<string[]>([]);
+  const handleReceiverSearchKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const field = event.target;
+    if (!(field instanceof HTMLInputElement) || field.id !== "receiver" || field.getAttribute("role") !== "combobox") return;
+    if (field.getAttribute("aria-activedescendant")) return;
+    const phones = receiver.split(",").map((phone) => phone.trim()).filter(Boolean);
+    if (phones.length === 0 || phones.some((phone) => !SINGLE_PHONE_REGEX.test(phone) || !isValidKoreanPhoneNumber(phone))) return;
+    event.preventDefault();
+    const entered = receiver;
+    searchEnteredNumbersRef.current.push(entered);
+    // The search enters a number nobody matches after a short delay; a number it never enters is forgotten.
+    window.setTimeout(() => {
+      const index = searchEnteredNumbersRef.current.indexOf(entered);
+      if (index >= 0) searchEnteredNumbersRef.current.splice(index, 1);
+    }, 1000);
+    addManualRecipient(entered);
+  };
+  // The search's own late entry of a number that was just added must not add it a second time.
+  const handleReceiverSearchManualEntry = (query: string) => {
+    const index = searchEnteredNumbersRef.current.indexOf(query);
+    if (index >= 0) {
+      searchEnteredNumbersRef.current.splice(index, 1);
+      return;
+    }
+    addManualRecipient(query);
   };
 
   const handleTemplateVariableChange = (key: string, value: string) => {
@@ -2930,6 +2965,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                     data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_row"
                     data-slot="messages-recipient-row"
                     className={styles.formSection}
+                    onKeyDown={handleReceiverSearchKeyDown}
                   >
                     <FieldLabelRow
                       data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_row_receiver"
@@ -2977,7 +3013,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                         allowManualEntry
                         manualEntryLabel="입력한 번호 추가"
                         manualEntryDescription="전화번호를 입력한 뒤 Enter로 수신자에 추가합니다"
-                        onManualEntry={addManualRecipient}
+                        onManualEntry={handleReceiverSearchManualEntry}
                       />
                     )}
                     <div data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_row_chips" className={styles.recipientChips}>
