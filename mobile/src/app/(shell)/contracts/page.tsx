@@ -47,9 +47,9 @@ import { useAllVoucherPriceInfos } from "@/hooks/useVoucherData";
 import { fetchAllMessageLogs } from "@/lib/messages/logs";
 import { formatDateForDisplay } from "@/lib/date/format-date-for-display";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
-import { EformsignDocument } from "@/lib/eformsign/types";
+import type { EformsignDocument, EformsignDocumentOption } from "@/lib/eformsign/types";
 import { KR_BUILTIN_CALENDAR, type KrBusinessDayCalendar } from "@/lib/date/business-days";
-import type { EformsignDocumentOption } from "@/lib/eformsign/types";
+import { invalidateContractDocumentQueries } from "@/lib/contracts/invalidate-document-queries";
 import {
   getStatusCategory,
   isContractReviewWindowOpen,
@@ -2480,15 +2480,15 @@ export default function ContractsPage() {
     requireAccessToken: false,
   });
   const refreshContractsFromEvent = useCallback(
-    (event: { documentId?: string }) => {
-      // documents() 광역 prefix가 all/paginated/status-counts 하위 키를 전부 덮는다.
-      void queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
-      void queryClient.invalidateQueries({ queryKey: ["eformsign-doc-client-names"] });
-      void queryClient.invalidateQueries({ queryKey: ["eformsign-document-detail"] });
-
-      if (event.documentId) {
-        void queryClient.invalidateQueries({ queryKey: ["eformsign-document-detail", event.documentId] });
-      }
+    () => {
+      invalidateContractDocumentQueries(
+        queryClient,
+        [
+          eformsignQueryKeys.documents(),
+          ["eformsign-doc-client-names"],
+          ["eformsign-document-detail"],
+        ],
+      );
     },
     [queryClient],
   );
