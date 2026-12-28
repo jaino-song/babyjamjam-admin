@@ -9,6 +9,12 @@ module.exports = class BackendJestReporter {
 
   onRunStart() {
     try {
+      const totalMemoryBytes = os.totalmem();
+      const memoryLimit = process.constrainedMemory?.();
+      // Node can report an out-of-range sentinel when memory is unconstrained.
+      const constrainedMemoryBytes =
+        Number.isSafeInteger(memoryLimit) && memoryLimit > 0 && memoryLimit < totalMemoryBytes
+          ? memoryLimit : null;
       emit({
         kind: 'run',
         runPid: process.pid,
@@ -16,8 +22,8 @@ module.exports = class BackendJestReporter {
         maxWorkers: this.maxWorkers,
         logicalCpuCount: os.cpus().length || null,
         availableParallelism: os.availableParallelism(),
-        totalMemoryBytes: os.totalmem(),
-        constrainedMemoryBytes: process.constrainedMemory?.() || null,
+        totalMemoryBytes,
+        constrainedMemoryBytes,
       });
     } catch {
       // Runner context is optional when an OS probe fails.

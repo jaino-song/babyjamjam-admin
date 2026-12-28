@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import telemetry from './backend-jest-telemetry.cjs';
@@ -67,28 +69,95 @@ test('reporter uses Jest runtime and emits only the normalized spec path and met
   ]);
 });
 
+test('reporter records only effective memory limits in bytes', t => {
+  const records = captureRecords(t);
+  const reporter = new Reporter({ maxWorkers: 2 }, { shard: 0 });
+  const totalMemoryBytes = 1024;
+  let limit;
+  t.mock.method(os, 'totalmem', () => totalMemoryBytes);
+  t.mock.method(process, 'constrainedMemory', () => limit);
+
+  const cases = [
+    [512, 512],
+    [2 ** 64, null],
+    [undefined, null],
+    [0, null],
+    [-1, null],
+    [0.5, null],
+    [totalMemoryBytes, null],
+    [totalMemoryBytes * 2, null],
+  ];
+  for (const [value, expected] of cases) {
+    limit = value;
+    reporter.onRunStart();
+    const record = records.pop();
+    assert.equal(record.totalMemoryBytes, totalMemoryBytes);
+    assert.equal(record.constrainedMemoryBytes, expected, `memory probe returned ${value}`);
+  }
+});
+
+test('startWorkerSample derives the slot, process identity and start time', () => {
+  const before = performance.timeOrigin + performance.now();
+  const inBand = telemetry.startWorkerSample(specPath('in-band'), process.pid, '3');
+  const after = performance.timeOrigin + performance.now();
+
+  assert.equal(inBand.inBand, true);
+  assert.equal(inBand.workerId, 3);
+  assert.equal(inBand.pid, process.pid);
+  assert.ok(inBand.sampleStartMs >= before && inBand.sampleStartMs <= after);
+
+  const runPid = process.pid + 1;
+  const worker = telemetry.startWorkerSample(specPath('worker'), runPid, '2');
+  assert.equal(worker.inBand, false);
+  assert.equal(worker.workerId, 2);
+  assert.equal(worker.runPid, runPid);
+  assert.equal(worker.pid, process.pid);
+});
+
+test('startWorkerSample skips missing and invalid worker slots', () => {
+  const workerSlot = process.env.JEST_WORKER_ID;
+  delete process.env.JEST_WORKER_ID;
+  try {
+    for (const slot of [undefined, '0', 'x']) {
+      assert.equal(telemetry.startWorkerSample(specPath('invalid-slot'), process.pid, slot), undefined);
+    }
+  } finally {
+    if (workerSlot !== undefined) process.env.JEST_WORKER_ID = workerSlot;
+  }
+});
+
 test('worker samples expose CPU deltas, memory snapshots and observable slot replacements', t => {
   const records = captureRecords(t);
   const runPid = 100;
   const cpuBefore = { user: 7, system: 8 };
   const memoryBefore = { rss: 100, heapUsed: 40 };
   t.mock.method(process, 'cpuUsage', before => {
+    if (before === undefined) return cpuBefore;
     assert.deepEqual(before, cpuBefore);
     return { user: 15, system: 16 };
   });
-  t.mock.method(process, 'memoryUsage', () => ({ rss: 150, heapUsed: 50, external: 123 }));
+  const memoryAfter = { rss: 150, heapUsed: 50, external: 123 };
+  const memoryUsage = t.mock.method(process, 'memoryUsage', () => memoryAfter);
+  const now = t.mock.method(performance, 'now', () => 100);
 
   const workers = [[1, 101], [2, 102], [1, 101], [1, 103], [1, runPid]];
-  for (const [index, [workerId, pid]] of workers.entries()) {
-    telemetry.finishWorkerSample({
-      path: `backend/domain/example-${index}.spec.ts`, runPid, workerId, pid, inBand: pid === runPid,
-      sampleStartMs: 100 + index, cpuBefore, memoryBefore,
-    });
+  const pid = Object.getOwnPropertyDescriptor(process, 'pid');
+  try {
+    for (const [index, [workerId, workerPid]] of workers.entries()) {
+      Object.defineProperty(process, 'pid', { value: workerPid });
+      now.mock.mockImplementationOnce(() => 100 + index);
+      memoryUsage.mock.mockImplementationOnce(() => memoryBefore);
+      const sample = telemetry.startWorkerSample(specPath(`example-${index}`), runPid, String(workerId));
+      telemetry.finishWorkerSample(sample);
+    }
+  } finally {
+    Object.defineProperty(process, 'pid', pid);
   }
+
   assert.equal(records.length, workers.length);
   assert.deepEqual(records[0], {
     kind: 'worker', path: 'backend/domain/example-0.spec.ts', runPid, workerId: 1, pid: 101,
-    inBand: false, sampleStartMs: 100, cpuUserUs: 15, cpuSystemUs: 16,
+    inBand: false, sampleStartMs: performance.timeOrigin + 100, cpuUserUs: 15, cpuSystemUs: 16,
     rssBytesBefore: 100, rssBytesAfter: 150, heapUsedBytesBefore: 40, heapUsedBytesAfter: 50,
   });
   assert.equal(records.at(-1).inBand, true);
