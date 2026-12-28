@@ -536,9 +536,9 @@ export function TemplateSendForm({
     trimmedMessage,
   ]);
   const hasQueuedRecipients = recipientQueue.length > 0;
-  // A valid person on screen with an unfinished text, not yet listed, would be left out without
+  // A valid person on screen whose text cannot be sent, not yet listed, would be left out without
   // a word. Send stays pressable for her and says why instead.
-  const isHeldBack = !isPreparedLinkDelivery && isRecipientValid && hasUnfilledValue
+  const isHeldBack = !isPreparedLinkDelivery && isRecipientValid && Boolean(messageValidationMessage)
     && !recipientQueue.some((item) => item.phone === recipientPhone && item.clientId === selectedClientId);
   // The same goes for someone half entered beside a list: a number that is not whole, or one
   // without the name this tab needs.
@@ -649,33 +649,35 @@ export function TemplateSendForm({
     });
   }, [currentQueueItem, settledQueueItem, requiresRecipientName]);
 
-  // 값이 덜 채워진 글은 보내지 않아요. 그 사람이 목록에 있으면 지금 글이 아니니 빼요.
+  // 값이 덜 채워졌거나 비었거나 너무 긴 글은 보내지 않아요. 그 사람이 목록에 있으면 지금 글이 아니니
+  // 빼요. 템플릿을 불러오는 동안 화면의 글은 그 사람의 글이 아니에요.
   // 목록에 올릴 때처럼, 한 번 더 그려도 그대로일 때만 빼요.
   // While staff search, or have erased the name, the text on screen is nobody's new text yet.
   const isBetweenPeople = isRecipientSearchOpen || (requiresRecipientName && !recipientName);
-  const unfilledRecipient = useMemo(
-    () => (hasUnfilledValue && recipientPhone && !isBetweenPeople
+  const hasUnsendableText = templateReady && Boolean(messageValidationMessage);
+  const unsendableRecipient = useMemo(
+    () => (hasUnsendableText && recipientPhone && !isBetweenPeople
       ? { phone: recipientPhone, clientId: selectedClientId, message: trimmedMessage }
       : null),
-    [hasUnfilledValue, isBetweenPeople, recipientPhone, selectedClientId, trimmedMessage],
+    [hasUnsendableText, isBetweenPeople, recipientPhone, selectedClientId, trimmedMessage],
   );
-  const [settledUnfilled, setSettledUnfilled] = useState(unfilledRecipient);
+  const [settledUnsendable, setSettledUnsendable] = useState(unsendableRecipient);
   useEffect(() => {
-    setSettledUnfilled(unfilledRecipient);
-  }, [unfilledRecipient]);
+    setSettledUnsendable(unsendableRecipient);
+  }, [unsendableRecipient]);
 
   useEffect(() => {
-    if (!unfilledRecipient || settledUnfilled !== unfilledRecipient) return;
+    if (!unsendableRecipient || settledUnsendable !== unsendableRecipient) return;
 
     setRecipientQueue((currentQueue) => {
       const place = currentQueue.findIndex(
-        (item) => item.phone === unfilledRecipient.phone && item.clientId === unfilledRecipient.clientId,
+        (item) => item.phone === unsendableRecipient.phone && item.clientId === unsendableRecipient.clientId,
       );
       if (place === -1) return currentQueue;
-      takenOffRef.current.set(unfilledRecipient.phone, currentQueue.slice(place + 1).map((item) => item.phone));
+      takenOffRef.current.set(unsendableRecipient.phone, currentQueue.slice(place + 1).map((item) => item.phone));
       return currentQueue.filter((_, index) => index !== place);
     });
-  }, [unfilledRecipient, settledUnfilled]);
+  }, [unsendableRecipient, settledUnsendable]);
 
   useEffect(() => {
     onSubmitStateChange?.({

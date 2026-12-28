@@ -13,6 +13,7 @@ import { useState } from "react";
 
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import type { Client } from "@/lib/client/types";
+import { MAX_BODY_LENGTH } from "@/lib/message/byte-length";
 import type { MessageTemplate } from "@/lib/template/types";
 import { eformsignApi, messageDeliveryApi } from "@/services/api";
 import { useMessageFormStore } from "@/stores/message-form-store";
@@ -682,7 +683,8 @@ describe("a text changed by hand", () => {
     expect(bodyField()).toHaveValue("");
     await send();
 
-    expect(sentPayloads()).toEqual([toClient("named", CLIENT_C), toClient("named", CLIENT_B)]);
+    expect(listed()).toEqual([pill(CLIENT_B.name, CLIENT_B.phone!)]);
+    nothingSent();
   });
 });
 
@@ -696,7 +698,8 @@ describe("a listed message is the listed person's own", () => {
 
     expect(listed()).toEqual([`${CLIENT_B.name} · ${CLIENT_B.phone}`]);
     await send();
-    expect(sentPayloads()).toEqual([toClient("named", CLIENT_B)]);
+    nothingSent();
+    expect(screen.getByText(`본문은 최대 ${MAX_BODY_LENGTH}자까지 입력할 수 있어요`)).toBeInTheDocument();
   });
 
   it("does not list C on the price tab when C's area cannot be chosen", async () => {
@@ -2486,5 +2489,156 @@ describe("the place of a person taken off for an unfinished text", () => {
     await pick(CLIENT_B);
 
     await waitFor(() => expect(listed()).toEqual([C, B]));
+  });
+});
+
+describe("a text that is empty or too long", () => {
+  const EMPTY_REASON = "메시지 본문을 입력해 주세요";
+  const LONG_REASON = `본문은 최대 ${MAX_BODY_LENGTH}자까지 입력할 수 있어요`;
+  const LONG = "가".repeat(MAX_BODY_LENGTH);
+  const B = pill(CLIENT_B.name, CLIENT_B.phone!);
+  const C = pill(CLIENT_C.name, CLIENT_C.phone!);
+  const printed = (client: Client, message = `${client.address} 안내`) => (
+    { receiver: client.phone!, recipientName: client.name, clientId: client.id, message }
+  );
+  const typed = (message: string) => ({ receiver: T2, recipientName: "새사람", clientId: undefined, message });
+  async function typeNewPerson() {
+    await typePhone(T2);
+    await typeName("새사람");
+  }
+
+  it.each(["silent", "named"] as const)("sends nothing and says why while a new person's text is empty (%s)", async (tab) => {
+    await show(tab);
+    await pick(CLIENT_B);
+    await typeNewPerson();
+    await editBody("");
+    await pressSend();
+
+    nothingSent();
+    expect(screen.getByText(EMPTY_REASON)).toBeInTheDocument();
+    await editBody("새 글");
+    expect(screen.queryByText(EMPTY_REASON)).not.toBeInTheDocument();
+    await pressSend();
+    expect(sentPayloads()).toEqual([tab === "silent" ? printed(CLIENT_B) : toClient(tab, CLIENT_B), typed("새 글")]);
+  });
+
+  it("sends nothing and says why while a new person's text is too long", async () => {
+    await show("silent");
+    await pick(CLIENT_B);
+    await typeNewPerson();
+    await fill("address", LONG);
+    await pressSend();
+
+    nothingSent();
+    expect(screen.getByText(LONG_REASON)).toBeInTheDocument();
+    await fill("address", "-");
+    await pressSend();
+    expect(sentPayloads()).toEqual([printed(CLIENT_B), typed("- 안내")]);
+  });
+
+  // The emptied sentence "홍길동 리마인드" is shown again to a namesake, and no box of hers is empty.
+  it("sends nobody else while a new person with no empty box has an empty text", async () => {
+    await show("reminder");
+    await pick(CLIENT_B);
+    await typePhone(T1);
+    await typeName("홍길동");
+    await editBody("");
+    await typePhone(T2);
+    await pressSend();
+
+    nothingSent();
+    expect(screen.getByText(EMPTY_REASON)).toBeInTheDocument();
+    expect(listed()).toEqual([B]);
+  });
+
+  it("takes a listed person off when her text is emptied, and gives back her place with the new one", async () => {
+    await show("silent");
+    await pick(CLIENT_B);
+    await pick(CLIENT_C);
+    await pick(CLIENT_B);
+    await editBody("");
+
+    expect(listed()).toEqual([C]);
+    await pressSend();
+    nothingSent();
+    expect(screen.getByText(EMPTY_REASON)).toBeInTheDocument();
+    await editBody("새 글");
+    expect(listed()).toEqual([B, C]);
+    await pressSend();
+    expect(sentPayloads()).toEqual([printed(CLIENT_B, "새 글"), printed(CLIENT_C)]);
+  });
+
+  it("takes a listed person off when her text is made too long", async () => {
+    await show("silent");
+    await pick(CLIENT_B);
+    await pick(CLIENT_C);
+    await fill("address", LONG);
+
+    expect(listed()).toEqual([B]);
+    await pressSend();
+    nothingSent();
+    expect(screen.getByText(LONG_REASON)).toBeInTheDocument();
+  });
+
+  it("does not send a typed person's earlier text once it is emptied", async () => {
+    await show("reminder");
+    await pick(CLIENT_B);
+    await typePhone(T1);
+    await typeName("홍길동");
+    await waitFor(() => expect(listed()).toEqual([B, pill("홍길동", T1)]));
+    await editBody("");
+
+    expect(listed()).toEqual([B]);
+    await pressSend();
+    nothingSent();
+    expect(screen.getByText(EMPTY_REASON)).toBeInTheDocument();
+  });
+
+  it("says why with nobody listed, and sends nothing", async () => {
+    await show("silent");
+    await typeNewPerson();
+    await editBody("");
+    await pressSend();
+
+    nothingSent();
+    expect(screen.getByText(EMPTY_REASON)).toBeInTheDocument();
+  });
+
+  it("keeps the list while the template is loading", async () => {
+    const form = (templateReady: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <TemplateSendForm
+          templateId="builtin:greeting"
+          templateName="안내"
+          message={templateReady ? "안녕하세요." : ""}
+          branchId="branch-a"
+          templateReady={templateReady}
+          requiresRecipientName={false}
+        />
+      </QueryClientProvider>
+    );
+    view = render(form(true));
+    await act(async () => { useMessageFormStore.getState().setPhone(T1); });
+    await settle();
+    expect(listed()).toEqual([T1]);
+
+    view.rerender(form(false));
+    await settle();
+
+    expect(listed()).toEqual([T1]);
+    expect(sendButton()).toBeDisabled();
+    view.rerender(form(true));
+    await settle();
+    await pressSend();
+    expect(sentPayloads()).toEqual([{ receiver: T1, recipientName: undefined, clientId: undefined, message: "안녕하세요." }]);
+  });
+
+  it("holds nobody on arriving at another tab", async () => {
+    await listTyped("reminder");
+    await show("contract-reminder");
+
+    expect(screen.queryByText(EMPTY_REASON)).not.toBeInTheDocument();
+    await pressSend();
+    expect(sentPayloads()).toEqual([{ receiver: T1, recipientName: "홍길동", clientId: undefined, message: "홍길동 계약서" }]);
   });
 });
