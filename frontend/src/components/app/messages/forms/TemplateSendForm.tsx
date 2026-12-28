@@ -43,6 +43,8 @@ import { useFieldInputStates } from "@/hooks/useFieldInputStates";
 import { toFieldMessageView } from "@/lib/forms/field-message-text";
 import { useLocale } from "@/providers/LocaleProvider";
 import { useMessageFormStore } from "@/stores/message-form-store";
+import { matchVoucherType } from "@/stores/message-voucher";
+import { useMessageVoucherAmounts } from "./form-components/useMessageVoucher";
 import { syncMessageDraftScope } from "@/stores/message-draft-scope";
 import { useActiveBranchId, isBranchContextAligned } from "@/features/system-templates/branch-context";
 import { describeReceiptLinkError } from "@/lib/receipt-link";
@@ -375,26 +377,26 @@ export function TemplateSendForm({
     employeePhone,
     voucherType,
     voucherDuration,
-    voucherYear,
     area,
-    setActualPrice,
     setAddress,
+    setAmounts,
     setArea,
     setBirthday,
     setClientId,
     setEndDate,
-    setFullPrice,
-    setGrant,
     setName,
     setPhone,
     setPickedPhone,
     setStartDate,
     setVoucherDuration,
+    setVoucherIssuanceYear,
     setVoucherType,
+    setVoucherYear,
     resetClientFields,
     resetLinkTarget,
     resetEmployeeFields,
   } = useMessageFormStore();
+  const voucherYear = useMessageVoucherAmounts();
 
   const branchContextReady = Boolean(
     isDraftScopeReady
@@ -634,11 +636,16 @@ export function TemplateSendForm({
     setAddress(client.address ?? "");
     setStartDate(client.startDate ?? "");
     setEndDate(client.endDate ?? "");
-    setFullPrice(client.fullPrice ?? "");
-    setGrant(client.grant ?? "");
-    setActualPrice(client.actualPrice ?? "");
-    setVoucherType(client.type ?? "");
+    setVoucherType(matchVoucherType(client.type ?? ""));
     setVoucherDuration(getClientDurationInDays(client));
+    // 연도는 다시 고객을 따라요. 금액은 유형·기간·연도를 담은 뒤에 담아요.
+    setVoucherYear(null);
+    setVoucherIssuanceYear(client.voucherIssuanceYear ?? null);
+    setAmounts({
+      fullPrice: client.fullPrice ?? "",
+      grant: client.grant ?? "",
+      actualPrice: client.actualPrice ?? "",
+    });
     setArea(client.areaId ?? "");
   };
 
