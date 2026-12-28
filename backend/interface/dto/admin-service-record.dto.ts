@@ -116,6 +116,8 @@ export interface AdminServiceRecordTokenDto {
     verifiedAt: Date | null;
     expiresAt: Date;
     state: AdminServiceRecordTokenState;
+    /** True only when `expiresAt` has passed and the link is alive because its record is still open ("기록지가 완성될 때까지 유효"). */
+    validUntilRecordComplete: boolean;
 }
 
 export interface AdminServiceRecordLinkDto {

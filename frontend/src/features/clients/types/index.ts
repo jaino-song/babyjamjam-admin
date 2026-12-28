@@ -26,6 +26,7 @@ export type ClientBadgeStatus =
     | "terminated"
     | "expired"
     | "completed"
+    | "recordIncomplete"
     | "signed"
     | "breastPump"
     | "careCenter";

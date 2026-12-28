@@ -23,12 +23,13 @@ describe("SYSTEM_TEMPLATE_REGISTRY", () => {
             ["PROVIDER_NOTICE", "제공인력 안내문", "provider", "제공인력 대상"],
             ["SERVICE_RECORD_LINK", "제공기록지 작성 요청", "provider", "제공인력 대상"],
             ["SERVICE_RECORD_REMINDER", "제공기록지 미작성 알림", "provider", "제공인력 대상"],
+            ["SERVICE_RECORD_MISSED_DATES", "제공기록지 미제출 날짜 안내", "provider", "제공인력 대상"],
             ["CAREGIVER_SERVICE_START_NOTICE", "제공인력 서비스 시작 안내", "provider", "제공인력 대상"],
             ["CAREGIVER_SERVICE_END_NOTICE", "제공인력 서비스 종료 안내", "provider", "제공인력 대상"],
         ]);
     });
 
-    it.each(["CONTRACT_GUIDE", "MATERNAL_NOTICE", "PROVIDER_NOTICE", "SERVICE_RECORD_REMINDER"])(
+    it.each(["CONTRACT_GUIDE", "MATERNAL_NOTICE", "PROVIDER_NOTICE"])(
         "creates %s with an empty body and no required variables", (key) => {
             expect(SYSTEM_TEMPLATE_REGISTRY[key as SystemTemplateKey]).toMatchObject({ defaultContent: "", requiredVariables: [] });
         },

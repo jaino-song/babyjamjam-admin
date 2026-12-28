@@ -31,8 +31,8 @@ import type { StandaloneReceiptRequest } from "domain/entities/standalone-receip
 export interface SmsTriggerPayloadEnricher {
     enrich(job: MessageTriggerJobEntity): Promise<void>;
     receiptSnapshotProof?(job: MessageTriggerJobEntity): { documentId: number; sourceUpdatedDate: string; sha256: string } | undefined;
-    checkRecovery?(branchId: string, clientId: number, documentId: number | null,
-        transaction: Prisma.TransactionClient, preparedJob?: MessageTriggerJobEntity): Promise<ReceiptReadiness>;
+    checkRecovery?(branchId: string, clientId: number, check: ReceiptDeliveryCheck,
+        transaction: Prisma.TransactionClient): Promise<ReceiptReadiness>;
     resolveStandaloneReceiptUrl?(job: MessageTriggerJobEntity): Promise<string>;
     deriveStandaloneReceiptHistoryUrl?(request: StandaloneReceiptRequest, issuedTokenHash: string): string | undefined;
     validateStandaloneHandoff?(job: MessageTriggerJobEntity, url: string, tx: Prisma.TransactionClient): Promise<void>;
@@ -40,7 +40,15 @@ export interface SmsTriggerPayloadEnricher {
     validateStagedSnapshot?(job: MessageTriggerJobEntity): Promise<void>;
 }
 
-export type ReceiptReadiness = { kind: "ready"; documentId: number } | { kind: "waiting" | "terminal" };
+export type ReceiptContractCheck =
+    | { kind: "waiting_original"; observedDocumentId: number | null }
+    | { kind: "pinned"; documentId: number };
+
+export type ReceiptDeliveryCheck = ReceiptContractCheck
+    | { kind: "prepared"; job: MessageTriggerJobEntity; admittedDocumentId?: number };
+
+export type ReceiptReadiness = { kind: "ready"; documentId: number }
+    | { kind: "waiting"; preparedDocumentId?: number } | { kind: "terminal" };
 
 export class SmsTriggerDeliverySkipError extends Error {
     constructor(

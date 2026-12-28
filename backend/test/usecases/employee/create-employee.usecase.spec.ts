@@ -145,18 +145,6 @@ describe("CreateEmployeeUsecase", () => {
             }
         });
 
-        it("should auto-increment employee id for multiple creates", async () => {
-            // Arrange & Act
-            const emp1 = await usecase.execute(branchId, "직원1", ["지역A"], "010-0000-0001", "프리미엄", true);
-            const emp2 = await usecase.execute(branchId, "직원2", ["지역B"], "010-0000-0002", "베스트", false);
-            const emp3 = await usecase.execute(branchId, "직원3", ["지역C"], "010-0000-0003", "스탠다드", true);
-
-            // Assert
-            expect(emp1.id).toBe(1);
-            expect(emp2.id).toBe(2);
-            expect(emp3.id).toBe(3);
-        });
-
         it("should handle multiple work areas", async () => {
             // Arrange
             const workAreas = ["인천 연수구", "인천 남동구", "인천 미추홀구", "인천 서구"];

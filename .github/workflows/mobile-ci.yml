@@ -24,6 +24,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # Pending runs in a shared group are replaced even if cancellation is off.
+  group: >-
+    ${{ github.event_name == 'pull_request' && github.run_attempt == '1'
+    && format('ci-pr-{0}-{1}', github.workflow, github.event.pull_request.number)
+    || format('ci-run-{0}-{1}-{2}', github.workflow, github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
 jobs:
   impact:
     uses: ./.github/workflows/ci-impact.yml
@@ -200,7 +208,7 @@ jobs:
       github.event_name == 'pull_request' ||
       github.event_name == 'merge_group' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/dev'))
-    needs: [verify, impact]
+    needs: impact
     # 90: the full 266-test suite against the real stack needs headroom —
     # two 60-minute runs were cancelled mid-suite before any report upload.
     timeout-minutes: 90

@@ -133,10 +133,11 @@ export class EformsignDocController {
 
     /**
      * GET /eformsign-docs/review-needed-contracts
-     * Provider-review-stage (070) contracts for the dashboard card: the branch's
-     * own plus unclaimed ones (documents often reach the review stage before any
-     * branch adopts them), with the nightly auto-finalize bookkeeping so the UI
-     * can badge 대기 / 재시도 / 수동 확인 필요.
+     * Contracts at the provider review request (070) or provider confirm step
+     * (060) for the dashboard card: the branch's own plus unclaimed ones
+     * (documents often reach a provider step before any branch adopts them),
+     * with the nightly auto-finalize bookkeeping so the UI can badge
+     * 대기 / 재시도 / 수동 확인 필요.
      */
     @Get("review-needed-contracts")
     async getReviewNeededContracts(

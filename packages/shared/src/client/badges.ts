@@ -17,6 +17,8 @@ export type ClientBadgeTone = "danger" | "success" | "primary" | "warning" | "ne
 
 export interface LegacyClientBadgeInput {
     serviceStatus?: string | null;
+    /** The service ended but the service record is not complete (shown as 기록 미완료, not 완료). */
+    serviceRecordOverdue?: boolean | null;
     documentStatus?: string | null;
     breastPump?: boolean | null;
     careCenter?: boolean | null;
@@ -40,7 +42,10 @@ const LEGACY_CLIENT_BADGE_ORDER: Record<ClientBadgeKey, number> = {
     care_center: 40,
 };
 
-function badgeStatusForServiceStatus(serviceStatus: string | null | undefined): ClientBadgeStatus {
+function badgeStatusForServiceStatus(
+    serviceStatus: string | null | undefined,
+    serviceRecordOverdue?: boolean | null,
+): ClientBadgeStatus {
     switch (serviceStatus) {
         case "pre_booking":
             return "preBooking";
@@ -50,7 +55,7 @@ function badgeStatusForServiceStatus(serviceStatus: string | null | undefined): 
         case "terminated":
             return "terminated";
         case "completed":
-            return "completed";
+            return serviceRecordOverdue ? "recordIncomplete" : "completed";
         case "waiting":
         default:
             return "pending";
@@ -92,7 +97,7 @@ export function legacyClientBadges(client: LegacyClientBadgeInput): LegacyClient
 
     badges.push(legacyBadge(
         "service_status",
-        badgeStatusForServiceStatus(client.serviceStatus),
+        badgeStatusForServiceStatus(client.serviceStatus, client.serviceRecordOverdue),
         client.serviceStatus === "replacement_requested" ? "교체 요청" : undefined,
     ));
 

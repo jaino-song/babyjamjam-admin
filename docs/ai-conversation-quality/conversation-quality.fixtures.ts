@@ -11,12 +11,6 @@
  * Minimum Threshold: 85/100
  */
 
-import { describe, it, expect, beforeAll } from 'vitest';
-
-// Import your actual implementation
-// import { detectIntent, detectEntity } from './intent-patterns';
-// import { TERMINOLOGY_MAP } from './terminology-map';
-
 // =============================================================================
 // TEST FIXTURES
 // =============================================================================
@@ -168,64 +162,6 @@ const LANGUAGE_TESTS: LanguageTestCase[] = [
   { category: 'language', input: 'Show dashboard', inputLanguage: 'en', expectedResponseLanguage: 'en' },
   { category: 'language', input: 'client 찾아줘', inputLanguage: 'mixed', expectedResponseLanguage: 'ko' }, // Prefer Korean for mixed
 ];
-
-// =============================================================================
-// TEST EXECUTION
-// =============================================================================
-
-describe('AI Conversation Quality Tests', () => {
-  describe('Intent Recognition (40%)', () => {
-    it.each(INTENT_TESTS)(
-      '$description: "$input" → $expectedTool',
-      ({ input, expectedTool }) => {
-        // TODO: Replace with actual implementation
-        // const result = detectIntent(input);
-        // expect(result?.tool).toBe(expectedTool);
-        expect(true).toBe(true); // Placeholder
-      }
-    );
-  });
-
-  describe('Synonym Handling (30%)', () => {
-    it.each(SYNONYM_TESTS)(
-      '$description: "$synonymInput" should behave like "$standardInput"',
-      ({ standardInput, synonymInput }) => {
-        // TODO: Replace with actual implementation
-        // const standardResult = detectIntent(standardInput);
-        // const synonymResult = detectIntent(synonymInput);
-        // expect(synonymResult?.tool).toBe(standardResult?.tool);
-        expect(true).toBe(true); // Placeholder
-      }
-    );
-  });
-
-  describe('Response Format (20%)', () => {
-    it.each(FORMAT_TESTS)(
-      'Response to "$input" should use $expectedFormat format',
-      ({ input, expectedFormat, formatIndicators }) => {
-        // TODO: Replace with actual implementation
-        // const response = await processMessage(input);
-        // formatIndicators.forEach(indicator => {
-        //   expect(response).toContain(indicator);
-        // });
-        expect(true).toBe(true); // Placeholder
-      }
-    );
-  });
-
-  describe('Language Consistency (10%)', () => {
-    it.each(LANGUAGE_TESTS)(
-      '$inputLanguage input "$input" should get $expectedResponseLanguage response',
-      ({ input, expectedResponseLanguage }) => {
-        // TODO: Replace with actual implementation
-        // const response = await processMessage(input);
-        // const detectedLang = detectLanguage(response);
-        // expect(detectedLang).toBe(expectedResponseLanguage);
-        expect(true).toBe(true); // Placeholder
-      }
-    );
-  });
-});
 
 // =============================================================================
 // SCORING UTILITIES

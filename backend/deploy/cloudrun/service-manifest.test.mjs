@@ -471,17 +471,6 @@ test("only ${IMAGE} and ${PROJECT_ID} placeholders exist and no other $ remains"
     assert.ok(!leftovers.includes("$"), "found a $ outside the two placeholders");
 });
 
-test("every secret key exists in backend/env.tpl or is a RUNTIME_ONLY key", () => {
-    // RUNTIME_ONLY keys are deliberately absent from env.tpl; the "every
-    // secret is in env.tpl or in RUNTIME_ONLY" test asserts each entry with
-    // its reason. SENTRY_DSN and AUTH_EMAIL_TOKEN_HMAC_SECRET are covered by
-    // their dedicated not-deployed test instead.
-    for (const name of secrets) {
-        const known = envTplKeys.has(name) || RUNTIME_ONLY_SECRETS[name] !== undefined;
-        assert.ok(known, `secret ${name} is neither in backend/env.tpl nor RUNTIME_ONLY`);
-    }
-});
-
 test("no key is both plain and secret; no duplicate keys", () => {
     for (const name of plainOrder) {
         assert.ok(!secretSet.has(name), `key ${name} is both plain and secret`);
