@@ -13,6 +13,15 @@ import { eformsignApi } from "@/services/api";
 
 import { ContractDetail } from "./page";
 
+// 문서 보기 is present (disabled) while the detail loads; it opens only once the detail settles.
+async function enabledPreviewTrigger() {
+  return waitFor(() => {
+    const trigger = screen.getByRole("button", { name: "문서 보기" });
+    expect(trigger).toBeEnabled();
+    return trigger;
+  });
+}
+
 const mockToast = jest.fn();
 
 jest.mock("@/hooks/use-toast", () => ({
@@ -116,7 +125,7 @@ describe("ContractDetail 검토완료 over an existing finalize job", () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "문서 보기" }));
+    fireEvent.click(await enabledPreviewTrigger());
     await screen.findByTestId("pdf-document");
     fireEvent.click(screen.getByRole("button", { name: "확인" }));
     await screen.findByText("제공기록지를 검토 완료 처리합니다.");

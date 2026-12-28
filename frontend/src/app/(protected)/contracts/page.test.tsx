@@ -189,6 +189,15 @@ interface MockPdfPageProps {
   pageNumber: number;
 }
 
+// 문서 보기 is present (disabled) while the detail loads; it opens only once the detail settles.
+async function enabledPreviewTrigger() {
+  return waitFor(() => {
+    const trigger = screen.getByRole("button", { name: "문서 보기" });
+    expect(trigger).toBeEnabled();
+    return trigger;
+  });
+}
+
 jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
@@ -287,7 +296,7 @@ async function renderContractDetailAndOpenPreview() {
     </QueryClientProvider>,
   );
 
-  fireEvent.click(await screen.findByRole("button", { name: "문서 보기" }));
+  fireEvent.click(await enabledPreviewTrigger());
   await screen.findByTestId("pdf-document");
 
   const sendButton = document.body.querySelector(
@@ -338,7 +347,7 @@ describe("ContractDetail manual receipt-send interaction", () => {
     expect(screen.queryByText(raw)).not.toBeInTheDocument();
   });
 
-  it("replaces detail actions with a non-interactive skeleton while loading", async () => {
+  it("keeps the 문서 보기 label disabled and holds the review slot with a skeleton while loading", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const doc = receiptDetailDocumentFixture();
     let resolveDetail: (document: EformsignDocument) => void = () => {};
@@ -354,7 +363,7 @@ describe("ContractDetail manual receipt-send interaction", () => {
     );
 
     expect(screen.getByRole("status", { name: "계약 작업 불러오는 중" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "문서 보기" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "문서 보기" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "검토 완료 확인" })).not.toBeInTheDocument();
 
     await act(async () => {
@@ -527,7 +536,7 @@ describe("ContractDetail manual receipt-send interaction", () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "문서 보기" }));
+    fireEvent.click(await enabledPreviewTrigger());
     await screen.findByTestId("pdf-document");
 
     expect(screen.queryByRole("button", { name: "영수증 문자 발송" })).toBeNull();
@@ -548,7 +557,7 @@ describe("ContractDetail manual receipt-send interaction", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByRole("button", { name: "문서 보기" })).toBeInTheDocument();
+    expect(await enabledPreviewTrigger()).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "검토하기" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "문서 보기" }));
@@ -574,7 +583,7 @@ describe("ContractDetail manual receipt-send interaction", () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "문서 보기" }));
+    fireEvent.click(await enabledPreviewTrigger());
     await screen.findByTestId("pdf-document");
 
     expect(screen.queryByRole("button", { name: "영수증 문자 발송" })).toBeNull();
@@ -1258,6 +1267,8 @@ describe("ContractDetail voided (파기됨) contract", () => {
 
   async function openMenu() {
     const trigger = screen.getByRole("button", { name: "계약 작업 더보기" });
+    // Contract actions stay locked until the current detail has arrived.
+    await waitFor(() => expect(trigger).toBeEnabled());
     fireEvent.keyDown(trigger, { key: "Enter" });
     return screen.findByRole("menu");
   }

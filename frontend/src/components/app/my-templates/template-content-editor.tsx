@@ -2,6 +2,7 @@
 
 import { forwardRef, useId, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { useLocale } from "@/providers/LocaleProvider";
 import { t } from "@/lib/i18n/translations";
@@ -33,6 +34,11 @@ export interface TemplateContentEditorProps {
     ariaInvalid?: boolean;
     error?: boolean;
     disabled?: boolean;
+    /**
+     * The content has not arrived yet. The label, editor box and footer row stay in place;
+     * the editor is locked and only its value (text, byte count) shows a skeleton.
+     */
+    pending?: boolean;
 }
 
 export const TemplateContentEditor = forwardRef<TemplateContentEditorHandle, TemplateContentEditorProps>(
@@ -53,6 +59,7 @@ export const TemplateContentEditor = forwardRef<TemplateContentEditorHandle, Tem
             ariaInvalid,
             error,
             disabled = false,
+            pending = false,
         },
         ref
     ) => {
@@ -110,12 +117,12 @@ export const TemplateContentEditor = forwardRef<TemplateContentEditorHandle, Tem
                         }}
                     >
                         <PopoverAnchor asChild>
-                            <div data-component={`${dataComponent}_content-anchor`}>
+                            <div data-component={`${dataComponent}_content-anchor`} className="relative" aria-busy={pending || undefined}>
                                 <VariableChipEditor
                                     ref={chipEditorRef}
                                     id={editorId}
                                     ariaLabelledBy={label ? labelId : undefined}
-                                    disabled={disabled}
+                                    disabled={disabled || pending}
                                     value={content}
                                     onChange={onContentChange}
                                     variables={variables}
@@ -126,6 +133,21 @@ export const TemplateContentEditor = forwardRef<TemplateContentEditorHandle, Tem
                                     ariaInvalid={ariaInvalid}
                                     error={error}
                                 />
+                                {pending ? (
+                                    <div
+                                        data-component={`${dataComponent}_content-skeleton`}
+                                        data-slot="content-editor-skeleton"
+                                        role="status"
+                                        aria-label="템플릿 내용을 불러오는 중"
+                                        className="pointer-events-none absolute inset-[2px] rounded-[10px] bg-white p-3.5"
+                                    >
+                                        <div className="flex flex-col gap-3">
+                                            <Skeleton className="h-4 w-[88%] bg-v3-dim-white" />
+                                            <Skeleton className="h-4 w-[72%] bg-v3-dim-white" />
+                                            <Skeleton className="h-4 w-[56%] bg-v3-dim-white" />
+                                        </div>
+                                    </div>
+                                ) : null}
                             </div>
                         </PopoverAnchor>
                         {activeVariable ? (
@@ -165,7 +187,9 @@ export const TemplateContentEditor = forwardRef<TemplateContentEditorHandle, Tem
                         data-component={`${dataComponent}_content-footer`}
                         className="flex justify-end text-xs text-muted-foreground"
                     >
-                        {isOverBodyLimit ? (
+                        {pending ? (
+                            <Skeleton data-component={`${dataComponent}_content-footer_skeleton`} className="h-4 w-28 bg-v3-dim-white" />
+                        ) : isOverBodyLimit ? (
                             <span className="text-destructive">
                                 {t(locale, "template-editor.body-too-long")}
                             </span>

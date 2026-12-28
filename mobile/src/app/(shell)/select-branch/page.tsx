@@ -7,7 +7,7 @@ import { Building2, Check } from "lucide-react";
 import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
 
 import { LoadingState } from "@/components/app/ui/LoadingState";
-import { ButtonLoadingContent } from "@/components/ui/button";
+import { Button, ButtonLoadingContent } from "@/components/ui/button";
 import { useInitialUser } from "@/providers/UserProvider";
 import { useLocale } from "@/providers/LocaleProvider";
 import { t } from "@/lib/i18n/translations";
@@ -78,41 +78,50 @@ export default function SelectBranchPage() {
     }
   }, []);
 
-  useEffect(() => {
-    const fetchBranches = async () => {
-      let keepLoadingForNavigation = false;
-      try {
-        const result = await getUserBranches();
+  const loadBranches = useCallback(async () => {
+    let keepLoadingForNavigation = false;
+    try {
+      const result = await getUserBranches();
 
-        if (!result.success) {
-          setError(result.error || "지점 목록을 불러오는데 실패했어요.");
-          return;
-        }
-
-        const isOwner = result.branches?.some((org) => org.role === "owner");
-        if (result.branches?.length === 1 && !isOwner) {
-          const org = result.branches[0];
-          keepLoadingForNavigation = await confirmSelectBranch(org.id);
-          return;
-        }
-
-        const fetched = result.branches || [];
-        setBranches(fetched);
-        setSelectedId((current) => current ?? fetched[0]?.id ?? null);
-      } catch (err) {
-        console.error("[Select Branch] Error fetching branches:", summarizeErrorForLog(err));
-        // Shared problem contract resolution — upstream internals are never
-        // rendered; the normalized message is already safe copy.
-        setError(normalizeApiError(err, { locale: "ko-KR", operation: "mutation" }).message);
-      } finally {
-        if (!keepLoadingForNavigation) {
-          setLoading(false);
-        }
+      if (!result.success) {
+        setError(result.error || "지점 목록을 불러오는데 실패했어요.");
+        return;
       }
-    };
 
-    fetchBranches();
+      const isOwner = result.branches?.some((org) => org.role === "owner");
+      if (result.branches?.length === 1 && !isOwner) {
+        const org = result.branches[0];
+        keepLoadingForNavigation = await confirmSelectBranch(org.id);
+        return;
+      }
+
+      const fetched = result.branches || [];
+      setBranches(fetched);
+      // Keep the prior selection only if the refreshed list still contains it.
+      setSelectedId((current) =>
+        current !== null && fetched.some((b) => b.id === current) ? current : fetched[0]?.id ?? null,
+      );
+    } catch (err) {
+      console.error("[Select Branch] Error fetching branches:", summarizeErrorForLog(err));
+      // Shared problem contract resolution — upstream internals are never
+      // rendered; the normalized message is already safe copy.
+      setError(normalizeApiError(err, { locale: "ko-KR", operation: "mutation" }).message);
+    } finally {
+      if (!keepLoadingForNavigation) {
+        setLoading(false);
+      }
+    }
   }, [confirmSelectBranch]);
+
+  useEffect(() => {
+    loadBranches();
+  }, [loadBranches]);
+
+  const handleRetry = () => {
+    setError(null);
+    setLoading(true);
+    void loadBranches();
+  };
 
   const handleLogout = async () => {
     if (isPageBusy) return;
@@ -143,14 +152,37 @@ export default function SelectBranchPage() {
   const getRoleLabel = (role: string) => t(locale, `roles.${role}`) || t(locale, "roles.unknown");
 
   if (loading) {
+    // Neutral frame: header, user row, list and actions reserve the ready
+    // chooser's exact geometry with inert, text-free placeholders, so nothing is
+    // revealed (or moved) while branches / redirects are still unknown.
     return (
-      <div
-        className="branch-page"
-        data-component={SELECT_BRANCH_BASE}
-        data-slot="select-branch-page"
-        style={{ alignItems: "center", justifyContent: "center" }}
-      >
-        <LoadingState label="지점 목록을 불러오는 중" data-component={`${SELECT_BRANCH_BASE}_loading`} />
+      <div className="branch-page" data-component={SELECT_BRANCH_BASE} data-slot="select-branch-page">
+        <div className="branch-header invisible" data-component={`${SELECT_BRANCH_BASE}_header`} data-slot="branch-header" aria-hidden="true" inert>
+          <div className="branch-title" data-component={`${SELECT_BRANCH_BASE}_header_title`} data-slot="branch-title">{"\u00a0"}</div>
+        </div>
+
+        {user && (
+          <div className="branch-user invisible" data-component={`${SELECT_BRANCH_BASE}_user`} data-slot="branch-user" aria-hidden="true" inert>
+            <div className="branch-user-avatar" data-component={`${SELECT_BRANCH_BASE}_user_avatar`} data-slot="branch-user-avatar" />
+            <div className="branch-user-info" data-component={`${SELECT_BRANCH_BASE}_user_info`} data-slot="branch-user-info">
+              <div className="branch-user-name" data-component={`${SELECT_BRANCH_BASE}_user_info_name`} data-slot="branch-user-name">{"\u00a0"}</div>
+              {user.email && (
+                <div className="branch-user-email" data-component={`${SELECT_BRANCH_BASE}_user_info_email`} data-slot="branch-user-email">{"\u00a0"}</div>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="branch-list" data-component={`${SELECT_BRANCH_BASE}_list`} data-slot="branch-list">
+          <div className="sr-only">
+            <LoadingState label="지점 목록을 불러오는 중" data-component={`${SELECT_BRANCH_BASE}_list_loading`} />
+          </div>
+        </div>
+
+        <div className="branch-actions invisible" data-component={`${SELECT_BRANCH_BASE}_actions`} data-slot="branch-actions" aria-hidden="true" inert>
+          <div className="branch-btn" data-component={`${SELECT_BRANCH_BASE}_actions_confirm`} data-slot="branch-btn">{"\u00a0"}</div>
+          <div className="logout-link" data-component={`${SELECT_BRANCH_BASE}_actions_logout`} data-slot="logout-link">{"\u00a0"}</div>
+        </div>
       </div>
     );
   }
@@ -158,20 +190,20 @@ export default function SelectBranchPage() {
   if (error) {
     return (
       <div className="branch-page" data-component={SELECT_BRANCH_BASE} data-slot="select-branch-page">
-        <div className="branch-header" data-component={`${SELECT_BRANCH_BASE}_header`}>
-          <div className="branch-title" data-component={`${SELECT_BRANCH_BASE}_header_title`}>지점 선택</div>
+        <div className="branch-header" data-component={`${SELECT_BRANCH_BASE}_header`} data-slot="branch-header">
+          <div className="branch-title" data-component={`${SELECT_BRANCH_BASE}_header_title`} data-slot="branch-title">지점 선택</div>
         </div>
         <div className="auth-server-error" role="alert" data-component={`${SELECT_BRANCH_BASE}_error`}>
           {error}
         </div>
-        <button
-          type="button"
-          className="branch-btn"
-          style={{ marginTop: "auto" }}
-          onClick={() => router.push("/login")}
-        >
-          로그인 페이지로 돌아가기
-        </button>
+        <div className="branch-actions" style={{ marginTop: "auto" }} data-component={`${SELECT_BRANCH_BASE}_error_actions`} data-slot="branch-actions">
+          <Button type="button" data-component={`${SELECT_BRANCH_BASE}_error_actions_retry`} data-slot="retry" onClick={handleRetry}>
+            다시 시도
+          </Button>
+          <Button type="button" variant="outline" data-component={`${SELECT_BRANCH_BASE}_error_actions_login`} data-slot="login" onClick={() => router.push("/login")}>
+            로그인 페이지로 돌아가기
+          </Button>
+        </div>
       </div>
     );
   }
@@ -179,8 +211,8 @@ export default function SelectBranchPage() {
   if (branches.length === 0) {
     return (
       <div className="branch-page" data-component={SELECT_BRANCH_BASE} data-slot="select-branch-page">
-        <div className="branch-header" data-component={`${SELECT_BRANCH_BASE}_header`}>
-          <div className="branch-title" data-component={`${SELECT_BRANCH_BASE}_header_title`}>접근 가능한 지점이 없습니다</div>
+        <div className="branch-header" data-component={`${SELECT_BRANCH_BASE}_header`} data-slot="branch-header">
+          <div className="branch-title" data-component={`${SELECT_BRANCH_BASE}_header_title`} data-slot="branch-title">접근 가능한 지점이 없습니다</div>
         </div>
         <div
           data-component={`${SELECT_BRANCH_BASE}_empty`}
@@ -200,13 +232,21 @@ export default function SelectBranchPage() {
           </p>
           <p style={{ fontSize: "0.74rem" }}>권한이 부여되면 이 페이지를 새로고침하세요.</p>
         </div>
-        <div className="branch-actions" data-component={`${SELECT_BRANCH_BASE}_actions`}>
-          <button type="button" className="branch-btn" onClick={() => window.location.reload()}>
+        <div className="branch-actions" data-component={`${SELECT_BRANCH_BASE}_actions`} data-slot="branch-actions">
+          <button
+            type="button"
+            className="branch-btn"
+            data-component={`${SELECT_BRANCH_BASE}_actions_refresh`}
+            data-slot="branch-btn"
+            onClick={() => window.location.reload()}
+          >
             새로고침
           </button>
           <button
             type="button"
             className={`logout-link${loggingOut ? " relative" : ""}`}
+            data-component={`${SELECT_BRANCH_BASE}_actions_logout`}
+            data-slot="logout-link"
             onClick={handleLogout}
             disabled={isPageBusy}
             aria-busy={loggingOut || undefined}
@@ -219,25 +259,26 @@ export default function SelectBranchPage() {
     );
   }
 
-  const selectedBranch = branches.find((b) => b.id === selectedId);
+  // The validated selection drives row highlight, button eligibility, label and submission.
+  const selectedBranch = branches.find((b) => b.id === selectedId) ?? branches[0];
 
   return (
     <div className="branch-page" data-component={SELECT_BRANCH_BASE} data-slot="select-branch-page">
-      <div className="branch-header" data-component={`${SELECT_BRANCH_BASE}_header`}>
-        <div className="branch-title" data-component={`${SELECT_BRANCH_BASE}_header_title`}>지점 선택</div>
+      <div className="branch-header" data-component={`${SELECT_BRANCH_BASE}_header`} data-slot="branch-header">
+        <div className="branch-title" data-component={`${SELECT_BRANCH_BASE}_header_title`} data-slot="branch-title">지점 선택</div>
       </div>
 
       {user && (
-        <div className="branch-user" data-component={`${SELECT_BRANCH_BASE}_user`}>
-          <div className="branch-user-avatar" data-component={`${SELECT_BRANCH_BASE}_user_avatar`}>
+        <div className="branch-user" data-component={`${SELECT_BRANCH_BASE}_user`} data-slot="branch-user">
+          <div className="branch-user-avatar" data-component={`${SELECT_BRANCH_BASE}_user_avatar`} data-slot="branch-user-avatar">
             {user.name?.charAt(0) || "?"}
           </div>
-          <div className="branch-user-info" data-component={`${SELECT_BRANCH_BASE}_user_info`}>
-            <div className="branch-user-name" data-component={`${SELECT_BRANCH_BASE}_user_info_name`}>
+          <div className="branch-user-info" data-component={`${SELECT_BRANCH_BASE}_user_info`} data-slot="branch-user-info">
+            <div className="branch-user-name" data-component={`${SELECT_BRANCH_BASE}_user_info_name`} data-slot="branch-user-name">
               {user.name || "사용자"}
             </div>
             {user.email && (
-              <div className="branch-user-email" data-component={`${SELECT_BRANCH_BASE}_user_info_email`}>
+              <div className="branch-user-email" data-component={`${SELECT_BRANCH_BASE}_user_info_email`} data-slot="branch-user-email">
                 {user.email}
               </div>
             )}
@@ -245,10 +286,10 @@ export default function SelectBranchPage() {
         </div>
       )}
 
-      <div className="branch-list" data-component={`${SELECT_BRANCH_BASE}_list`}>
+      <div className="branch-list" data-component={`${SELECT_BRANCH_BASE}_list`} data-slot="branch-list">
         {branches.map((branch, idx) => {
           const iconColor = BRANCH_ICON_COLORS[idx % BRANCH_ICON_COLORS.length];
-          const isSelected = branch.id === selectedId;
+          const isSelected = branch.id === selectedBranch.id;
           return (
             <button
               key={branch.id}
@@ -279,22 +320,26 @@ export default function SelectBranchPage() {
         })}
       </div>
 
-      <div className="branch-actions" data-component={`${SELECT_BRANCH_BASE}_actions`}>
+      <div className="branch-actions" data-component={`${SELECT_BRANCH_BASE}_actions`} data-slot="branch-actions">
         <button
           type="button"
           className={`branch-btn${submitting ? " relative" : ""}`}
+          data-component={`${SELECT_BRANCH_BASE}_actions_confirm`}
+          data-slot="branch-btn"
           aria-busy={submitting || undefined}
           data-loading={submitting ? "" : undefined}
-          onClick={() => selectedId && confirmSelectBranch(selectedId)}
-          disabled={!selectedId || isPageBusy}
+          onClick={() => confirmSelectBranch(selectedBranch.id)}
+          disabled={isPageBusy}
         >
           <ButtonLoadingContent loading={submitting} loadingLabel="이동 중">
-            {selectedBranch ? `${selectedBranch.name}으로 이동` : "지점을 선택하세요"}
+            {`${selectedBranch.name}으로 이동`}
           </ButtonLoadingContent>
         </button>
         <button
           type="button"
           className={`logout-link${loggingOut ? " relative" : ""}`}
+          data-component={`${SELECT_BRANCH_BASE}_actions_logout`}
+          data-slot="logout-link"
           onClick={handleLogout}
           disabled={isPageBusy}
           aria-busy={loggingOut || undefined}

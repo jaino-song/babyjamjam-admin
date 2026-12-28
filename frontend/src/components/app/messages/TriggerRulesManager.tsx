@@ -34,12 +34,15 @@ import {
   type SplitLayoutMode,
 } from "@/components/app/v3";
 import { LoadingState } from "@/components/app/ui/LoadingState";
+import { TRIGGER_RULE_PANEL_CHROME } from "./MessagesSectionChrome";
 import { useActiveBranchId, isBranchContextAligned } from "@/features/system-templates/branch-context";
 import { FormSection } from "@/components/app/ui/form-section";
 import { messagePolicyApi } from "@/services/settings";
 import type { CreateMessageTriggerRuleGroupDto, MessageTriggerRecipientMode, MessageTriggerRuleGroupPreviewResponse, MessageTriggerRuleGroupView } from "@babyjamjam/shared/types/message";
 import { Switch } from "@/components/ui/switch";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
+import { PendingValueSlot } from "@/components/app/messages/PendingValueSlot";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { TitleSelectMolecule } from "@/components/ui/title-select-molecule";
@@ -172,35 +175,21 @@ const TARGET_CLIENT_STATUS_OPTIONS = MESSAGE_TRIGGER_TARGET_CLIENT_STATUSES.map(
   label: MESSAGE_TRIGGER_TARGET_CLIENT_STATUS_LABELS[value],
 }));
 
-const RULE_STATUS_TABS = [
-  { label: "활성화", value: "active" },
-  { label: "비활성화", value: "inactive" },
-] as const;
-
-const CHANNEL_COPY: Record<
-  TriggerMessageChannel,
-  {
-    listTitle: string;
-    listSubtitle: string;
-    detailSubtitle: string;
-    emptySelection: string;
-  }
-> = {
-  sms: {
-    listTitle: "자동 전송 루틴",
-    listSubtitle: "메시지 템플릿을 자동으로 보내는 루틴만 관리합니다.",
-    detailSubtitle: "메시지 발송 시점, 수신자, 메시지 템플릿을 설정해서 자동 전송을 설정할 수 있어요.",
-    emptySelection: "왼쪽 목록에서 SMS 규칙을 선택하거나 새 규칙을 만들어 주세요.",
-  },
+const EMPTY_SELECTION_COPY: Record<TriggerMessageChannel, string> = {
+  sms: "왼쪽 목록에서 SMS 규칙을 선택하거나 새 규칙을 만들어 주세요.",
 };
-
-const TRIGGER_RULE_DETAIL_TABS = [
-  { key: "settings", label: "규칙 설정" },
-  { key: "preview", label: "미리보기" },
-] satisfies Array<{ key: TriggerRuleDetailTab; label: string }>;
 
 const TRIGGER_RULE_APPROVAL_MESSAGE =
   "메시지 발송 승인 후에 설정 가능합니다. 설정에서 메시지 발송 기능을 신청해 주세요.";
+const CLIENT_REGISTRATION_CONDITION_ON_DESCRIPTION = "전자문서로 자동 등록된 고객에게 인사 문자를 보낼지 별도로 정합니다.";
+const CLIENT_REGISTRATION_CONDITION_OFF_DESCRIPTION = "고객 자동 등록이 꺼져 있어도 미리 설정할 수 있어요. 자동 등록을 켜면 이 조건이 적용됩니다.";
+const CLIENT_REGISTRATION_CONDITION_ERROR_DESCRIPTION = "고객 자동 등록 설정을 불러오지 못했어요. 다시 시도해 주세요.";
+type ClientRegistrationDescriptionKey = "on" | "off" | "error";
+const clientRegistrationDescriptions: ReadonlyArray<{ key: ClientRegistrationDescriptionKey; text: string }> = [
+  { key: "on", text: CLIENT_REGISTRATION_CONDITION_ON_DESCRIPTION },
+  { key: "off", text: CLIENT_REGISTRATION_CONDITION_OFF_DESCRIPTION },
+  { key: "error", text: CLIENT_REGISTRATION_CONDITION_ERROR_DESCRIPTION },
+];
 const CLIENT_REGISTRATION_POLICY_QUERY_KEY = ["settings", "client-registration-policy"] as const;
 const TRIGGER_TEMPLATE_OPTION_SUFFIXES = {
   serviceRecordLink: " · 제공기록지 전용 자동화에서 관리",
@@ -483,6 +472,9 @@ export function TriggerRulesManager({
   const [statusFilter, setStatusFilter] = useState<RuleStatusFilter>("active");
   const [activeDetailTab, setActiveDetailTab] = useState<TriggerRuleDetailTab>("settings");
   const [formState, setFormState] = useState<RuleFormState>(() => getDefaultFormState());
+  // The branch:rule selection the form values were loaded for. The form is only shown or saved
+  // while this matches the current selection, so a previous rule's values never meet a new title.
+  const [formOwnerKey, setFormOwnerKey] = useState<string | null>(null);
   const [parentActivationRule, setParentActivationRule] = useState<MessageTriggerRule | null>(null);
   const [parentActivationError, setParentActivationError] = useState<string | null>(null);
   const [isParentActivationPending, setIsParentActivationPending] = useState(false);
@@ -495,8 +487,10 @@ export function TriggerRulesManager({
     group: MessageTriggerRuleGroupView;
   } | null>(null);
   const component = (suffix: string) => `${dataComponent}_${suffix}`;
+  const clientRegistrationCardPath = component("trigger-rules-client-registration-condition");
+  const clientRegistrationBodyPath = `${clientRegistrationCardPath}_body`;
+  const clientRegistrationRowPath = `${clientRegistrationBodyPath}_toggle`;
   const isCompactSplitLayout = splitLayoutMode === "compact";
-  const copy = CHANNEL_COPY[channel];
 
   const {
     data: rulesQueryData,
@@ -537,6 +531,7 @@ export function TriggerRulesManager({
     isLoading: isMessageAutomationPoliciesQueryLoading,
     isPaused: isMessageAutomationPoliciesPaused,
     isError: isMessageAutomationPoliciesError,
+    isFetching: isMessageAutomationPoliciesFetching,
     refetch: refetchMessageAutomationPolicies,
   } = useQuery<MessageAutomationPoliciesResponse>({
     queryKey: MESSAGE_AUTOMATION_POLICIES_QUERY_KEY,
@@ -558,6 +553,13 @@ export function TriggerRulesManager({
   const isClientRegistrationPolicyLoading =
     isClientRegistrationPolicyQueryLoading ||
     (isClientRegistrationPolicyPaused && clientRegistrationPolicy === undefined);
+  const activeClientRegistrationDescription: ClientRegistrationDescriptionKey | null = isClientRegistrationPolicyLoading
+    ? null
+    : isClientRegistrationPolicyError
+      ? "error"
+      : clientRegistrationPolicy?.clientAutoRegistration
+        ? "on"
+        : "off";
   const updateClientRegistrationPolicyMutation = useMutation({
     mutationFn: settingsApi.updateClientRegistrationPolicy,
     onMutate: async (patch: ClientRegistrationPolicyPatch) => {
@@ -591,6 +593,10 @@ export function TriggerRulesManager({
   // keep editing closed until it is known. (MessageApprovalGate shows the failure itself.)
   const isSenderApprovalUnknown = senderApproval === undefined && isSenderApprovalError;
   const isRuleEditingBlocked = isTriggerRulesLocked || isSenderApprovalUnknown;
+  // Until the approval answer exists (loading, paused or failed) the rule form and its delete/save
+  // actions stay closed: an answer that has not arrived is not "approved". The list toggles keep
+  // their own rules.
+  const isRuleAccessUnconfirmed = senderApproval === undefined;
   const isAdminOrOwner = messageAutomationPolicies?.canManageActivation === true;
   const triggerDispatchPolicy = messageAutomationPolicies?.policies?.find(
     (policy) => policy.id === "trigger-dispatch",
@@ -895,6 +901,7 @@ export function TriggerRulesManager({
       setGroupPreview(null); setGroupError(null);
       previousSelectedRuleRef.current = effectiveSelectedRuleId;
       setFormState(toFormState(selectedRule, isTriggerDispatchOff ? false : undefined));
+      setFormOwnerKey(`${branchId}:${selectedGroup.id}`);
       return;
     }
     setGroupDraftSource(null);
@@ -909,11 +916,14 @@ export function TriggerRulesManager({
           : { ...next, isActive: false };
       });
       previousSelectedRuleRef.current = effectiveSelectedRuleId;
+      setFormOwnerKey(`${branchId}:new`);
       return;
     }
     previousSelectedRuleRef.current = effectiveSelectedRuleId;
     setFormState(toFormState(selectedRule, isTriggerDispatchOff ? false : undefined));
+    setFormOwnerKey(effectiveSelectedRuleId ? `${branchId}:${effectiveSelectedRuleId}` : null);
   }, [
+    branchId,
     channel,
     effectiveSelectedRuleId,
     groupSelectionKey,
@@ -1007,8 +1017,37 @@ export function TriggerRulesManager({
     splitLayoutMode === "desktop" &&
     !isRuleDetailDismissed &&
     filteredRules.length > 0;
-  const isDetailLoading = isLoading || isDetailPendingSelection;
+  const isFormStaleForSelection =
+    effectiveSelectedRuleId !== null && formOwnerKey !== `${branchId}:${effectiveSelectedRuleId}`;
+  const isDetailLoading = !isTriggerRulesLocked && (
+    (isLoading && !isCompactSplitLayout) || isDetailPendingSelection || isFormStaleForSelection
+  );
+  // While the rule is loading the form frame stays in place with its values waiting; every control
+  // is locked until the rule (and the permission to change it) is known.
+  const isRuleFormLocked = isGroupEditorLocked || isDetailLoading || isRuleEditingBlocked || isRuleAccessUnconfirmed;
+  // The event/recipient/template values wait for the rule and for the template catalog.
+  const isCatalogValuePending = isDetailLoading || isTemplateCatalogLoading;
+  // While the selected group loads, the per-recipient rows come from that group (never from the
+  // previously edited rule's draft state, which is not this rule's value).
+  const roleSourceGroup = isDetailLoading ? selectedGroup : undefined;
+  const roleMode = roleSourceGroup?.recipientMode ?? recipientMode;
+  const roleEventType = roleSourceGroup?.eventType ?? formState.eventType;
+  const roleRecipients = expandRecipientMode(roleMode);
+  // The rows around the per-recipient slots (timing fields, the employee schedule note) follow the
+  // selected rule's own kind while it loads, so the rows that exist once it arrives are already in
+  // place. Without a known rule (list still loading) every timing row is held.
+  const pendingRuleSource = isDetailLoading ? selectedGroup ?? selectedRule ?? undefined : undefined;
+  const layoutOffsetType = isDetailLoading ? pendingRuleSource?.offsetType : formState.offsetType;
+  const showSendTimeRow = layoutOffsetType === undefined || layoutOffsetType !== "IMMEDIATE";
+  const showOffsetDaysRow =
+    layoutOffsetType === undefined || layoutOffsetType === "BEFORE_DAYS" || layoutOffsetType === "AFTER_DAYS";
+  const isRoleSourceKnown = !isDetailLoading || roleSourceGroup !== undefined;
   const hasVisibleDetailPanel = isDetailLoading || effectiveSelectedRuleId !== null;
+  const showDetailHeader = hasVisibleDetailPanel && !isTriggerRulesLocked;
+  const splitBase = `${dataComponent}_layout_split-layout`;
+  const listBase = `${splitBase}_track_panel_list-panel`;
+  const detailBase = `${splitBase}_track_panel_detail-panel`;
+  const policyStatusBase = `${listBase}_top-area_sub-header_policy-status`;
 
   const invalidateMessageAutomationCaches = async () => {
     await Promise.all([
@@ -1033,7 +1072,7 @@ export function TriggerRulesManager({
   };
 
   const handleCreateNew = () => {
-    if (isGroupSavePending || isRuleEditingBlocked) return;
+    if (isLoading || isGroupSavePending || isRuleEditingBlocked) return;
     if (!defaultTimeQuery.data || defaultTimeQuery.isError) { toast({ variant: "destructive", description: "새 규칙의 기본 설정을 불러온 뒤 다시 시도해 주세요." }); return; }
     if (!isTriggerDispatchAvailable) {
       void refreshMessageAutomationState();
@@ -1176,7 +1215,7 @@ export function TriggerRulesManager({
   };
 
   const handleSave = async () => {
-    if (isGroupSavePending || isRuleEditingBlocked || isSelectedSystemRule || !branchId || !isBranchContextAligned(branchId)) return;
+    if (isGroupSavePending || isRuleEditingBlocked || isRuleAccessUnconfirmed || isDetailLoading || isSelectedSystemRule || !branchId || !isBranchContextAligned(branchId)) return;
     if (!isTriggerDispatchAvailable) {
       await refreshMessageAutomationState();
       toast({ variant: "destructive", description: PARENT_DISABLED_RETRY_MESSAGE });
@@ -1227,6 +1266,7 @@ export function TriggerRulesManager({
         setRecipientMode(saved.recipientMode);
         setRecipientTemplates({ ...saved.recipientTemplates });
         setGroupPreview(null);
+        setFormOwnerKey(`${capturedBranch}:${saved.id}`);
         setSelectedRuleId(saved.id); setGroupError(null);
         toast({ variant: "success", description: "발송 규칙을 저장했어요" });
       } else if (selectedRuleId === "new" || !selectedRule) {
@@ -1256,7 +1296,7 @@ export function TriggerRulesManager({
   };
 
   const handleDelete = async () => {
-    if (isGroupSavePending || isRuleEditingBlocked || isSelectedSystemRule) return;
+    if (isGroupSavePending || isRuleEditingBlocked || isRuleAccessUnconfirmed || isDetailLoading || isSelectedSystemRule) return;
     if (!selectedRule || selectedRule.isDefault) return;
     try {
       if (selectedGroup) await groupMutations.remove.mutateAsync(selectedGroup.id);
@@ -1267,232 +1307,10 @@ export function TriggerRulesManager({
       toast({ variant: "destructive", description: "발송 규칙을 삭제하지 못했어요" });
     }
   };
-  return (
-    <section
-      data-component={dataComponent}
-      data-slot="trigger-rules"
-      className="flex h-full min-h-0 flex-1 flex-col"
-    >
-      <div
-        data-component={component("layout")}
-        data-slot="trigger-rules-layout"
-        className="flex h-full min-h-0 flex-1 flex-col"
-      >
-        {isMessageAutomationPoliciesLoading ? (
-          <LoadingState
-            label="이 지점의 메시지 자동 발송 설정을 불러오는 중"
-            data-component={component("trigger-dispatch-loading")}
-          />
-        ) : !isTriggerDispatchAvailable ? (
-          <InfoCard
-            title="메시지 자동 발송 상태"
-            description="이 지점의 메시지 자동 발송 설정을 확인할 수 없어요."
-            data-component={component("trigger-dispatch-error")}
-          >
-            <InfoRow label="상태" value="설정 정보를 불러오지 못했어요." />
-            <div className="mt-3 flex justify-end">
-              <Button
-                type="button"
-                variant="neutral"
-                size="sm"
-                onClick={() => void refreshMessageAutomationState()}
-                data-component={component("trigger-dispatch-retry")}
-              >
-                다시 시도
-              </Button>
-            </div>
-          </InfoCard>
-        ) : null}
-        <SplitLayout data-component="desktop_messages_sections_split-layout"
-          hasSelection={hasVisibleDetailPanel}
-          onBack={handleBackToRuleList}
-          onModeChange={setSplitLayoutMode}
-        >
-          <ListPanel data-component="desktop_messages_sections_split-layout_list-panel"
-            title={copy.listTitle}
-            subtitle={copy.listSubtitle}
-            tabs={RULE_STATUS_TABS.map((tab) => ({ ...tab }))}
-            activeTab={statusFilter}
-            onTabChange={isTriggerRulesLocked || isGroupSavePending ? undefined : (value) => setStatusFilter(value as RuleStatusFilter)}
-            disabled={isTriggerRulesLocked}
-            disabledOverlay={isTriggerRulesLocked ? (
-              <MessageApprovalRequiredNotice dataComponent={component("trigger-rules-disabled-copy")} />
-            ) : undefined}
-            headerActions={isLoading || isRuleEditingBlocked || isGroupSavePending ? undefined : (
-              <HeaderActionButton
-                icon={Plus}
-                label="새 규칙"
-                onClick={handleCreateNew}
-                data-component={component("trigger-rules-new")}
-              />
-            )}
-          >
-            <>
-              {isRulesRefreshFailed && !isTriggerRulesLocked ? (
-                <QueryErrorState
-                  dataComponent={component("trigger-rules-refresh-error")}
-                  size="inline"
-                  title="최신 정보를 불러오지 못했습니다"
-                  onRetry={() => void refetchMessageTriggerRules()}
-                  isRetrying={isRulesQueryFetching}
-                />
-              ) : null}
-              {(isLoading || listItems.length > 0) ? (
-                <div data-component={component("trigger-rules-list")} className="space-y-2 pb-2">
-                  <AnimatedSlotList<RuleListItem>
-                    items={listItems}
-                    isLoading={isLoading}
-                    loadingCount={5}
-                    className="space-y-2"
-                    getSlotState={({ item, isLoading: slotLoading }) => ({
-                      isActive: !slotLoading && item?.id === effectiveSelectedRuleId,
-                      isInteractive: !slotLoading && Boolean(item),
-                    })}
-                    onSlotClick={(item) => {
-                      handleRuleSelect(item.id);
-                    }}
-                    getItemKey={(item) => item.id}
-                    render={({ item, isLoading: slotLoading }) => {
-                      if (slotLoading) {
-                        return (
-                          <>
-                            <div data-component={component("trigger-rule-skeleton-icon")} className="flex h-10 w-10 items-center justify-center rounded-[14px] bg-v3-dim-white">
-                              <Skeleton className="h-4 w-4 rounded-md bg-white/70" />
-                            </div>
-                            <div data-component={component("trigger-rule-skeleton-text")} className="min-w-0 flex-1">
-                              <Skeleton className="h-4 w-32 bg-v3-dim-white" />
-                              <Skeleton className="mt-2 h-3 w-44 bg-v3-dim-white" />
-                            </div>
-                          </>
-                        );
-                      }
-
-                      if (!item) return null;
-
-                      return (
-                        <AnimatedSlotListItemContent
-                          dataComponent={component("trigger-rule")}
-                          icon={item.icon}
-                          title={item.title}
-                          subtitle={item.subtitle}
-                          status={
-                            <Switch
-                              aria-label={`${item.title} 활성화`}
-                              checked={item.active}
-                              disabled={
-                                isRuleEditingBlocked ||
-                                item.rule.isLockedByGlobal === true ||
-                                isGroupSavePending ||
-                                updateMutation.isPending ||
-                                branchActivationMutation.isPending ||
-                                parentActivationMutation.isPending ||
-                                isParentActivationPending ||
-                                !isTriggerDispatchAvailable ||
-                                (isTriggerDispatchOff && !isAdminOrOwner)
-                              }
-                              onClick={(event) => event.stopPropagation()}
-                              onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); }}
-                              onCheckedChange={(checked) => {
-                                void handleRuleActiveToggle(item.rule, checked);
-                              }}
-                              className="ml-auto shrink-0"
-                            />
-                          }
-                        />
-                      );
-                    }}
-                  />
-                </div>
-              ) : isTriggerRulesLocked ? null : isRulesLoadFailed ? (
-                <QueryErrorState
-                  dataComponent={component("trigger-rules-load-error")}
-                  size="panel"
-                  onRetry={() => void refetchMessageTriggerRules()}
-                  isRetrying={isRulesQueryFetching}
-                />
-              ) : (
-                <ListEmptyState
-                  message={statusFilter === "active" ? "활성화된 발송 규칙이 없습니다." : "비활성화된 발송 규칙이 없습니다."}
-                />
-              )}
-            </>
-          </ListPanel>
-
-          {isTriggerRulesLocked ? (
-            <DetailPanel data-component="desktop_messages_sections_split-layout_detail-panel"
-              overlay={(
-                <ListEmptyState
-                  icon={BellRing}
-                  message={TRIGGER_RULE_APPROVAL_MESSAGE}
-                  className="flex-none min-h-0"
-                />
-              )}
-            >
-              {null}
-            </DetailPanel>
-          ) : effectiveSelectedRuleId === null && !isDetailLoading ? (
-            <DetailPanel data-component="desktop_messages_sections_split-layout_detail-panel-2"
-              overlay={(
-                <ListEmptyState
-                  icon={BellRing}
-                  message={copy.emptySelection}
-                  className="flex-none min-h-0"
-                />
-              )}
-            >
-              {null}
-            </DetailPanel>
-          ) : (
-            <DetailPanel data-component="desktop_messages_sections_split-layout_detail-panel-3"
-              isLoading={isDetailLoading}
-              title={effectiveSelectedRuleId === "new"
-                ? "새 발송 규칙"
-                : selectedRule
-                  ? selectedRule.name
-                  : "발송 규칙"}
-              subtitle={isSelectedSystemRule
-                ? "내용은 고정되어 있지만 이 지점에서 발송 여부를 켜고 끌 수 있는 시스템 루틴입니다."
-                : copy.detailSubtitle}
-              tabs={
-                <DetailTabs
-                  tabs={TRIGGER_RULE_DETAIL_TABS}
-                  activeTab={activeDetailTab}
-                  onTabChange={(key) => setActiveDetailTab(key as TriggerRuleDetailTab)}
-                />
-              }
-              footer={isSelectedSystemRule ? undefined : (
-                <>
-                  {(isDetailLoading || selectedRule) && !selectedRule?.isDefault ? (
-                    <Button
-                      type="button"
-                      variant="negative-outline"
-                      size="sm"
-                      width="sm"
-                      onClick={handleDelete}
-                      disabled={isGroupSavePending || isDetailLoading || isRuleEditingBlocked || deleteMutation.isPending}
-                      data-component={component("trigger-rules-delete")}
-                    >
-                      삭제
-                    </Button>
-                  ) : (
-                    <span aria-hidden="true" className="w-1/4" />
-                  )}
-                  <Button
-                    type="button"
-                    variant="positive"
-                    size="sm"
-                    width="sm"
-                    onClick={handleSave}
-                    loading={isSaving}
-                    loadingLabel="저장 중"
-                    disabled={!hasChanges || isSaving || (isGroupEditor && !isGroupMappingValid) || isRuleEditingBlocked || !hasTemplateCatalog || unsupportedRequiredCustomVariables.length > 0 || !isTriggerDispatchAvailable}
-                    data-component={component("trigger-rules-save")}
-                  >
-                    저장
-                  </Button>
-                </>
-              )}
-            >
+  // One tree for both the loading and the loaded detail: the DetailPanel renders it either way
+  // (loadingContent === children), so the frame's DOM persists and only the values change.
+  const detailBody = (
+hasVisibleDetailPanel && !isTriggerRulesLocked ? (
               <DetailTabPanels
                 insetPanels
                 activeTab={activeDetailTab}
@@ -1511,28 +1329,39 @@ export function TriggerRulesManager({
                         className="py-0"
                         stepContentClassName="justify-start gap-4"
                       >
-                        <TitleTextInputMolecule
-                          id="trigger-rule-name"
-                          label="규칙 이름"
-                          value={formState.name}
-                          disabled={isSelectedSystemRule || isGroupEditorLocked}
-                          onValueChange={(value) =>
-                            setFormState((current) => ({ ...current, name: value }))
-                          }
-                          placeholder="예: 서비스 시작 7일 전 고객 안내"
-                          dataComponent={component("trigger-rules-name")}
-                        />
+                        <PendingValueSlot
+                          pending={isDetailLoading}
+                          label="규칙 이름을 불러오는 중"
+                          dataComponent={component("trigger-rules-name-slot")}
+                        >
+                          <TitleTextInputMolecule
+                            id="trigger-rule-name"
+                            label="규칙 이름"
+                            value={isDetailLoading ? "" : formState.name}
+                            disabled={isSelectedSystemRule || isRuleFormLocked}
+                            onValueChange={(value) =>
+                              setFormState((current) => ({ ...current, name: value }))
+                            }
+                            placeholder={isDetailLoading ? undefined : "예: 서비스 시작 7일 전 고객 안내"}
+                            dataComponent={component("trigger-rules-name")}
+                          />
+                        </PendingValueSlot>
 
-                        {hasTemplateCatalog && !selectedReminderRulePresentation ? (
+                        {(hasTemplateCatalog || isCatalogValuePending) && !selectedReminderRulePresentation ? (
+                          <PendingValueSlot
+                            pending={isCatalogValuePending}
+                            label="이벤트 기준을 불러오는 중"
+                            dataComponent={component("trigger-rules-event-slot")}
+                          >
                           <TitleSelectMolecule
                             id="trigger-rule-event"
                             label="이벤트 기준"
-                            value={formState.eventType}
+                            value={isCatalogValuePending ? "" : formState.eventType}
                             options={eventOptions.map((option) => ({
                               label: option.label,
                               value: option.value,
                             }))}
-                            disabled={isSelectedDedicatedRule || isGroupEditorLocked}
+                            disabled={isSelectedDedicatedRule || isRuleFormLocked || isCatalogValuePending}
                             onValueChange={(value) => {
                               const nextEventType = value as TriggerEventType;
                               const nextRecipient =
@@ -1550,6 +1379,7 @@ export function TriggerRulesManager({
                             dataComponent={component("trigger-rules-event")}
                             triggerDataComponent={component("trigger-rules-event-select")}
                           />
+                          </PendingValueSlot>
                         ) : null}
 
                         {selectedReminderRulePresentation ? (
@@ -1564,12 +1394,17 @@ export function TriggerRulesManager({
                             triggerDataComponent={component("trigger-rules-reminder-timing-select")}
                           />
                         ) : (
+                        <PendingValueSlot
+                          pending={isDetailLoading}
+                          label="발송 시점을 불러오는 중"
+                          dataComponent={component("trigger-rules-offset-slot")}
+                        >
                         <TitleSelectMolecule
                           id="trigger-rule-offset"
                           label="발송 시점"
-                          value={formState.offsetType}
+                          value={isDetailLoading ? "" : formState.offsetType}
                           options={OFFSET_OPTIONS[formState.eventType]}
-                          disabled={isSelectedDedicatedRule || isGroupEditorLocked}
+                          disabled={isSelectedDedicatedRule || isRuleFormLocked}
                           onValueChange={(value) => {
                             const nextOffsetType = value as TriggerOffsetType;
 
@@ -1585,20 +1420,7 @@ export function TriggerRulesManager({
                           dataComponent={component("trigger-rules-offset")}
                           triggerDataComponent={component("trigger-rules-offset-select")}
                         />
-                        )}
-
-                        {formState.offsetType !== "IMMEDIATE" && !selectedReminderRulePresentation && (
-                          <TitleTextInputMolecule
-                            id="trigger-rule-send-time"
-                            label="발송 시각 (한국 시간)"
-                            type="time"
-                            step={60}
-                            value={formState.sendTime ?? "09:00"}
-                            disabled={isSelectedSystemRule || isGroupEditorLocked}
-                            onValueChange={(sendTime) => setFormState((current) => ({ ...current, sendTime }))}
-                            dataComponent={component("trigger-rules-send-time")}
-                            inputDataComponent={component("trigger-rules-send-time_input")}
-                          />
+                        </PendingValueSlot>
                         )}
 
                         {selectedReminderRulePresentation ? (
@@ -1612,13 +1434,18 @@ export function TriggerRulesManager({
                             dataComponent={component("trigger-rules-reminder-recipient")}
                             triggerDataComponent={component("trigger-rules-reminder-recipient-select")}
                           />
-                        ) : hasTemplateCatalog ? (
+                        ) : hasTemplateCatalog || isCatalogValuePending ? (
+                          <PendingValueSlot
+                            pending={isCatalogValuePending}
+                            label="수신 대상을 불러오는 중"
+                            dataComponent={component("trigger-rules-recipient-slot")}
+                          >
                           <TitleSelectMolecule
                             id="trigger-rule-recipient"
                             label="수신 대상"
-                            value={isGroupEditor ? recipientMode : formState.recipientType}
+                            value={isCatalogValuePending ? "" : isGroupEditor ? recipientMode : formState.recipientType}
                             options={recipientOptions}
-                            disabled={isSelectedDedicatedRule || isGroupEditorLocked}
+                            disabled={isSelectedDedicatedRule || isRuleFormLocked || isCatalogValuePending}
                             onValueChange={(value) => {
                               if (isGroupEditor) { const mode = value as MessageTriggerRecipientMode; setRecipientMode(mode); setRecipientTemplates({}); setFormState((current) => ({ ...current, recipientType: expandRecipientMode(mode)[0] })); }
                               else setFormState((current) => ({ ...current, recipientType: value as TriggerRecipientType }));
@@ -1626,21 +1453,20 @@ export function TriggerRulesManager({
                             dataComponent={component("trigger-rules-recipient")}
                             triggerDataComponent={component("trigger-rules-recipient-select")}
                           />
+                          </PendingValueSlot>
                         ) : null}
 
-                        {isGroupEditor ? <FormSection title="대상별 발송 템플릿" data-component={component("trigger-rules-role-templates")}>
-                          {recipientMode !== "CLIENT" && ["SERVICE_START", "SERVICE_END"].includes(formState.eventType) ? <p>제공인력 발송은 배정 일정 기준입니다.</p> : null}
-                          {expandedRecipients.map((role) => <TitleSelectMolecule key={role} id={`trigger-template-${role}`} label={`${role === "CLIENT" ? "고객" : role === "PRIMARY_EMPLOYEE" ? "주제공인력" : "보조제공인력"} 템플릿`} value={recipientTemplates[role] ?? ""} disabled={isGroupEditorLocked} options={deriveAvailableTemplates(automaticChannelTemplates, formState.eventType, role).map((template) => ({ value: template.key, label: template.name }))} onValueChange={(value) => setRecipientTemplates((current) => ({ ...current, [role]: value as TriggerTemplateKey }))} dataComponent={component(`trigger-rules-template-${role}`)} />)}
-                          {!isGroupMappingValid ? <p role="alert">각 수신 대상의 발송 템플릿을 선택해 주세요.</p> : null}
-                          {groupError ? <p role="alert">{groupError}</p> : null}
-                        </FormSection> : null}
-
+                        <PendingValueSlot
+                          pending={isDetailLoading}
+                          label="대상 고객 상태를 불러오는 중"
+                          dataComponent={component("trigger-rules-target-client-status-slot")}
+                        >
                         <TitleSelectMolecule
                           id="trigger-rule-target-client-status"
                           label="대상 고객 상태"
-                          value={formState.targetClientStatus}
+                          value={isDetailLoading ? "" : formState.targetClientStatus}
                           options={TARGET_CLIENT_STATUS_OPTIONS}
-                          disabled={isSelectedSystemRule || isGroupEditorLocked}
+                          disabled={isSelectedSystemRule || isRuleFormLocked}
                           onValueChange={(value) =>
                             setFormState((current) => ({
                               ...current,
@@ -1650,6 +1476,7 @@ export function TriggerRulesManager({
                           dataComponent={component("trigger-rules-target-client-status")}
                           triggerDataComponent={component("trigger-rules-target-client-status-select")}
                         />
+                        </PendingValueSlot>
 
                         <InfoCard
                           title="실패 시 재전송"
@@ -1661,36 +1488,24 @@ export function TriggerRulesManager({
                             data-component={component("trigger-rules-retry-on-failure-toggle")}
                             label="실패 시 재전송"
                             value={(
-                              <Switch
-                                aria-label="실패 시 재전송"
-                                checked={formState.retryOnFailure ?? DEFAULT_MESSAGE_TRIGGER_RETRY_ON_FAILURE}
-                                disabled={isSelectedSystemRule || isGroupEditorLocked}
-                                onCheckedChange={(checked) =>
-                                  setFormState((current) => ({ ...current, retryOnFailure: checked }))
-                                }
-                              />
+                              <PendingValueSlot
+                                variant="inline"
+                                pending={isDetailLoading}
+                                label="재전송 설정을 불러오는 중"
+                                dataComponent={component("trigger-rules-retry-on-failure-slot")}
+                              >
+                                <Switch
+                                  aria-label="실패 시 재전송"
+                                  checked={isDetailLoading ? false : formState.retryOnFailure ?? DEFAULT_MESSAGE_TRIGGER_RETRY_ON_FAILURE}
+                                  disabled={isSelectedSystemRule || isRuleFormLocked}
+                                  onCheckedChange={(checked) =>
+                                    setFormState((current) => ({ ...current, retryOnFailure: checked }))
+                                  }
+                                />
+                              </PendingValueSlot>
                             )}
                           />
                         </InfoCard>
-
-                        {(formState.offsetType === "BEFORE_DAYS" ||
-                          formState.offsetType === "AFTER_DAYS") && (
-                          <TitleTextInputMolecule
-                            id="trigger-rule-offset-days"
-                            label="기준 일수"
-                            type="number"
-                            min={1}
-                            value={formState.offsetDays || 1}
-                            disabled={isGroupEditorLocked}
-                            onValueChange={(value) =>
-                              setFormState((current) => ({
-                                ...current,
-                                offsetDays: Math.max(Number(value || 1), 1),
-                              }))
-                            }
-                            dataComponent={component("trigger-rules-offset-days")}
-                          />
-                        )}
 
                         {isTemplateCatalogFailed ? (
                           <QueryErrorState
@@ -1701,16 +1516,16 @@ export function TriggerRulesManager({
                             isRetrying={templateQuery.isFetching}
                             className="md:col-span-2"
                           />
-                        ) : isTemplateCatalogLoading ? (
-                          <LoadingState
-                            data-component={component("trigger-rules-template-catalog-loading")}
-                            label="템플릿 정보를 불러오는 중"
-                          />
                         ) : (
+                          <PendingValueSlot
+                            pending={isCatalogValuePending}
+                            label={isDetailLoading ? "발송 템플릿을 불러오는 중" : "템플릿 정보를 불러오는 중"}
+                            dataComponent={component("trigger-rules-template-slot")}
+                          >
                           <TitleSelectMolecule
                             id="trigger-rule-template"
                             label="발송 템플릿"
-                            value={isGroupEditor ? commonTemplateKey : formState.templateKey}
+                            value={isCatalogValuePending ? "" : isGroupEditor ? commonTemplateKey : formState.templateKey}
                             options={visibleTemplates
                               .filter((template) => !isServiceRecordReminderRuleTemplateKey(template.key)
                                 || template.key === selectedRule?.templateKey)
@@ -1722,7 +1537,7 @@ export function TriggerRulesManager({
                               ),
                               value: template.key,
                             }))}
-                            disabled={isSelectedDedicatedRule || isGroupEditorLocked}
+                            disabled={isSelectedDedicatedRule || isRuleFormLocked || isTemplateCatalogLoading}
                             onValueChange={(value) => {
                               setFormState((current) => ({ ...current, templateKey: value as TriggerTemplateKey }));
                               if (isGroupEditor) setRecipientTemplates((current) => ({ ...current, ...Object.fromEntries(expandedRecipients.filter((role) => deriveAvailableTemplates(automaticChannelTemplates, formState.eventType, role).some((template) => template.key === value)).map((role) => [role, value as TriggerTemplateKey])) }));
@@ -1730,31 +1545,116 @@ export function TriggerRulesManager({
                             dataComponent={component("trigger-rules-template")}
                             triggerDataComponent={component("trigger-rules-template-select")}
                           />
+                          </PendingValueSlot>
                         )}
 
-                        {isClientGreetingRule ? (
+                        {/* Timing fields follow the common fields so a rule whose kind has none (IMMEDIATE) never
+                            shifts what is above them; they stay mounted with their labels while a rule loads. */}
+                        {showSendTimeRow && !selectedReminderRulePresentation ? (
+                          <PendingValueSlot
+                            pending={isDetailLoading}
+                            label="발송 시각을 불러오는 중"
+                            dataComponent={component("trigger-rules-send-time-slot")}
+                          >
+                            <TitleTextInputMolecule
+                              id="trigger-rule-send-time"
+                              label="발송 시각 (한국 시간)"
+                              type="time"
+                              step={60}
+                              value={isDetailLoading ? "" : formState.sendTime ?? "09:00"}
+                              disabled={isSelectedSystemRule || isRuleFormLocked}
+                              onValueChange={(sendTime) => setFormState((current) => ({ ...current, sendTime }))}
+                              dataComponent={component("trigger-rules-send-time-slot_field")}
+                              inputDataComponent={component("trigger-rules-send-time-slot_field_input")}
+                            />
+                          </PendingValueSlot>
+                        ) : null}
+
+                        {showOffsetDaysRow ? (
+                          <PendingValueSlot
+                            pending={isDetailLoading}
+                            label="기준 일수를 불러오는 중"
+                            dataComponent={component("trigger-rules-offset-days-slot")}
+                          >
+                            <TitleTextInputMolecule
+                              id="trigger-rule-offset-days"
+                              label="기준 일수"
+                              type="number"
+                              min={1}
+                              value={isDetailLoading ? "" : formState.offsetDays || 1}
+                              disabled={isRuleFormLocked}
+                              onValueChange={(value) =>
+                                setFormState((current) => ({
+                                  ...current,
+                                  offsetDays: Math.max(Number(value || 1), 1),
+                                }))
+                              }
+                              dataComponent={component("trigger-rules-offset-days-slot_field")}
+                              inputDataComponent={component("trigger-rules-offset-days-slot_field_input")}
+                            />
+                          </PendingValueSlot>
+                        ) : null}
+
+                        {/* Group-only section sits after every common field and timing field, so its arrival never
+                            shifts a field above it; while the rule loads its rows wait behind skeletons. */}
+                        {isGroupEditor ? <FormSection title="대상별 발송 템플릿" data-component={component("trigger-rules-role-templates")}>
+                          {isRoleSourceKnown && roleMode !== "CLIENT" && ["SERVICE_START", "SERVICE_END"].includes(roleEventType) ? <p>제공인력 발송은 배정 일정 기준입니다.</p> : null}
+                          {roleRecipients.map((role) => {
+                            const roleSlot = `${component("trigger-rules-role-templates")}_body_${role.toLowerCase().replaceAll("_", "-")}`;
+                            return (
+                            <PendingValueSlot
+                              key={role}
+                              pending={isCatalogValuePending}
+                              label="대상별 발송 템플릿을 불러오는 중"
+                              dataComponent={roleSlot}
+                            >
+                              <TitleSelectMolecule
+                                id={`trigger-template-${role}`}
+                                label={`${role === "CLIENT" ? "고객" : role === "PRIMARY_EMPLOYEE" ? "주제공인력" : "보조제공인력"} 템플릿`}
+                                value={isCatalogValuePending ? "" : recipientTemplates[role] ?? ""}
+                                disabled={isRuleFormLocked || isCatalogValuePending}
+                                options={deriveAvailableTemplates(automaticChannelTemplates, roleEventType, role).map((template) => ({ value: template.key, label: template.name }))}
+                                onValueChange={(value) => setRecipientTemplates((current) => ({ ...current, [role]: value as TriggerTemplateKey }))}
+                                dataComponent={`${roleSlot}_field`}
+                              />
+                            </PendingValueSlot>
+                            );
+                          })}
+                          {!isDetailLoading && !isGroupMappingValid ? <p role="alert">각 수신 대상의 발송 템플릿을 선택해 주세요.</p> : null}
+                          {!isDetailLoading && groupError ? <p role="alert">{groupError}</p> : null}
+                        </FormSection> : null}
+
+                        {!isDetailLoading && isClientGreetingRule ? (
                           <InfoCard
                             title="추가 발송 조건"
-                            description={isClientRegistrationPolicyLoading
-                              ? undefined
-                              : isClientRegistrationPolicyError
-                                ? "고객 자동 등록 설정을 불러오지 못했어요. 다시 시도해 주세요."
-                                : clientRegistrationPolicy?.clientAutoRegistration
-                                  ? "전자문서로 자동 등록된 고객에게 인사 문자를 보낼지 별도로 정합니다."
-                                  : "고객 자동 등록이 꺼져 있어도 미리 설정할 수 있어요. 자동 등록을 켜면 이 조건이 적용됩니다."}
-                            data-component={component("trigger-rules-client-registration-condition")}
+                            description={(
+                              // Every possible line shares one grid cell, so the cell is always as tall as the longest
+                              // line at the current width; only the line for the current state is shown, and the rest
+                              // stay hidden from sight and from assistive tech. No state change reflows the card.
+                              <span
+                                data-component={`${clientRegistrationCardPath}_head_caption_lines`}
+                                className="grid"
+                              >
+                                {clientRegistrationDescriptions.map(({ key, text }) => (
+                                  <span
+                                    key={key}
+                                    data-line={key}
+                                    aria-hidden={key === activeClientRegistrationDescription ? undefined : true}
+                                    className={`col-start-1 row-start-1${key === activeClientRegistrationDescription ? "" : " invisible"}`}
+                                  >
+                                    {text}
+                                  </span>
+                                ))}
+                              </span>
+                            )}
+                            data-component={clientRegistrationCardPath}
                             className="md:col-span-2"
                           >
                             <div className="-mt-1">
-                              {isClientRegistrationPolicyLoading ? (
-                                <LoadingState
-                                  data-component={component("trigger-rules-client-registration-condition-loading")}
-                                  label="고객 자동 등록 설정을 불러오는 중"
-                                />
-                              ) : isClientRegistrationPolicyError ? (
+                              {!isClientRegistrationPolicyLoading && isClientRegistrationPolicyError ? (
                                 <>
                                   <InfoRow
-                                    data-component={component("trigger-rules-client-registration-condition-error")}
+                                    data-component={`${clientRegistrationBodyPath}_error`}
                                     label="상태"
                                     value="설정 정보를 불러오지 못했어요."
                                   />
@@ -1764,7 +1664,7 @@ export function TriggerRulesManager({
                                       variant="neutral"
                                       size="sm"
                                       onClick={() => void refetchClientRegistrationPolicy()}
-                                      data-component={component("trigger-rules-client-registration-condition-retry")}
+                                      data-component={`${clientRegistrationBodyPath}_retry`}
                                     >
                                       다시 시도
                                     </Button>
@@ -1772,17 +1672,29 @@ export function TriggerRulesManager({
                                 </>
                               ) : (
                                 <InfoRow
-                                  data-component={component("trigger-rules-client-registration-condition-toggle")}
+                                  data-component={clientRegistrationRowPath}
                                   label="전자문서 자동 등록 고객에게도 발송"
                                   value={(
-                                    <Switch
-                                      aria-label="전자문서 자동 등록 고객에게도 발송"
-                                      checked={clientRegistrationPolicy?.greetingOnAutoRegistration === true}
-                                      disabled={isGroupEditorLocked || clientRegistrationPolicy === undefined || updateClientRegistrationPolicyMutation.isPending}
-                                      onCheckedChange={(checked) => {
-                                        updateClientRegistrationPolicyMutation.mutate({ greetingOnAutoRegistration: checked });
-                                      }}
-                                    />
+                                    <PendingValueSlot
+                                      variant="inline"
+                                      pending={isClientRegistrationPolicyLoading}
+                                      label="고객 자동 등록 설정을 불러오는 중"
+                                      dataComponent={`${clientRegistrationRowPath}_value_slot`}
+                                    >
+                                      <Switch
+                                        aria-label="전자문서 자동 등록 고객에게도 발송"
+                                        // While the policy loads the switch only holds its place: it is out of the
+                                        // accessibility tree and focus order, and the slot's status exposes "loading".
+                                        aria-hidden={isClientRegistrationPolicyLoading ? true : undefined}
+                                        tabIndex={isClientRegistrationPolicyLoading ? -1 : undefined}
+                                        checked={isClientRegistrationPolicyLoading ? false : clientRegistrationPolicy?.greetingOnAutoRegistration === true}
+                                        disabled={isRuleFormLocked || isClientRegistrationPolicyLoading || clientRegistrationPolicy === undefined || updateClientRegistrationPolicyMutation.isPending}
+                                        onCheckedChange={(checked) => {
+                                          if (isRuleFormLocked || isClientRegistrationPolicyLoading) return;
+                                          updateClientRegistrationPolicyMutation.mutate({ greetingOnAutoRegistration: checked });
+                                        }}
+                                      />
+                                    </PendingValueSlot>
                                   )}
                                 />
                               )}
@@ -1790,7 +1702,7 @@ export function TriggerRulesManager({
                           </InfoCard>
                         ) : null}
 
-                        {hasTemplateCatalog ? (
+                        {!isDetailLoading && hasTemplateCatalog ? (
                           <InfoCard
                             title="필수 자동 입력 정보"
                             description={requiredTemplateVariables.length > 0
@@ -1853,7 +1765,16 @@ export function TriggerRulesManager({
                   {
                     key: "preview",
                     className: "flex min-h-0 justify-center",
-                    children: isGroupEditor ? (
+                    children: isDetailLoading ? (
+                      <div
+                        data-component={component("trigger-rules-preview-pending")}
+                        role="status"
+                        aria-label="발송 규칙 미리보기를 불러오는 중"
+                        className="flex h-full min-h-0 w-full justify-center"
+                      >
+                        <Skeleton className="h-full min-h-[320px] w-[min(100%,280px)] rounded-[24px] bg-v3-dim-white" />
+                      </div>
+                    ) : isGroupEditor ? (
                       <FormSection title="실제 수신자 미리보기" description="현재 지점의 고객과 배정 일정을 기준으로 초안을 확인합니다. 발송이나 예약을 만들지 않습니다." data-component={component("trigger-rules-server-preview")}>
                         <Button data-component={component("trigger-rules-server-preview_action")} type="button" variant="neutral" disabled={isGroupEditorLocked || isRuleEditingBlocked || !validGroupPreview || groupMutations.preview.isPending} onClick={() => void handleGroupPreview()}>수신자 미리보기</Button>
                         {!isGroupMappingValid ? <p role="alert">각 수신 대상의 발송 템플릿을 선택해 주세요.</p> : null}
@@ -1888,8 +1809,249 @@ export function TriggerRulesManager({
                   },
                 ]}
               />
-            </DetailPanel>
-          )}
+              ) : null
+  );
+
+  return (
+    <section
+      data-component={dataComponent}
+      data-slot="trigger-rules"
+      className="flex h-full min-h-0 flex-1 flex-col"
+    >
+      <div
+        data-component={component("layout")}
+        data-slot="trigger-rules-layout"
+        className="flex h-full min-h-0 flex-1 flex-col"
+      >
+        <SplitLayout data-component={splitBase}
+          hasSelection={hasVisibleDetailPanel}
+          onBack={handleBackToRuleList}
+          onModeChange={setSplitLayoutMode}
+        >
+          <ListPanel data-component={listBase}
+            {...TRIGGER_RULE_PANEL_CHROME.list}
+            activeTab={statusFilter}
+            onTabChange={isTriggerRulesLocked || isGroupSavePending ? undefined : (value) => setStatusFilter(value as RuleStatusFilter)}
+            disabled={isTriggerRulesLocked}
+            disabledOverlay={isTriggerRulesLocked ? (
+              <MessageApprovalRequiredNotice dataComponent={component("trigger-rules-disabled-copy")} />
+            ) : undefined}
+            headerActions={(
+              <fieldset
+                className="min-w-0"
+                disabled={isLoading || isRuleEditingBlocked || isGroupSavePending || !isTriggerDispatchAvailable}
+              >
+                <HeaderActionButton
+                  icon={Plus}
+                  label="새 규칙"
+                  onClick={handleCreateNew}
+                  data-component={`${listBase}_top-area_header_actions_new-rule`}
+                  className="disabled:cursor-default disabled:opacity-60"
+                />
+              </fieldset>
+            )}
+            subHeader={(
+              <div
+                data-component={policyStatusBase}
+                data-slot="policy-status"
+                className={TRIGGER_RULE_PANEL_CHROME.policyStatusClassName}
+              >
+                <span data-component={`${policyStatusBase}_label`}>자동 발송</span>
+                {isMessageAutomationPoliciesLoading ? (
+                  <LoadingState
+                    inline
+                    label="이 지점의 메시지 자동 발송 설정을 불러오는 중"
+                    data-component={`${policyStatusBase}_progress`}
+                  />
+                ) : !isTriggerDispatchAvailable ? (
+                  <>
+                    <span role="alert" data-component={`${policyStatusBase}_error`}>
+                      설정 정보를 불러오지 못했어요.
+                    </span>
+                    <Button
+                      type="button"
+                      variant="neutral"
+                      size="sm"
+                      className="shrink-0"
+                      loading={isMessageAutomationPoliciesFetching}
+                      loadingLabel="다시 시도 중"
+                      onClick={() => void refreshMessageAutomationState()}
+                      data-component={`${policyStatusBase}_retry`}
+                    >
+                      다시 시도
+                    </Button>
+                  </>
+                ) : (
+                  <span role="status" data-component={`${policyStatusBase}_result`}>
+                    {isTriggerDispatchOff ? "꺼짐" : "켜짐"}
+                  </span>
+                )}
+              </div>
+            )}
+          >
+            <>
+              {isRulesRefreshFailed && !isTriggerRulesLocked ? (
+                <QueryErrorState
+                  dataComponent={component("trigger-rules-refresh-error")}
+                  size="inline"
+                  title="최신 정보를 불러오지 못했습니다"
+                  onRetry={() => void refetchMessageTriggerRules()}
+                  isRetrying={isRulesQueryFetching}
+                />
+              ) : null}
+              {/* Both frames stay mounted at one size for loading, empty, failed and any number of rules. */}
+              <div data-component={`${listBase}_content_rules`} className="relative pb-2">
+                <AnimatedSlotList<RuleListItem>
+                  data-component={`${listBase}_content_rules_slots`}
+                  itemDataComponent={`${listBase}_content_rules_slots_rule`}
+                  items={listItems}
+                  isLoading={isLoading}
+                  loadingCount={TRIGGER_RULE_PANEL_CHROME.loadingCount}
+                  // Rows past the frame overflow it into the panel's scroll area. The trailing pseudo-element adds the 8px
+                  // gap after the last of them that the wrapper's padding gives a row sitting inside the frame.
+                  className={cn(
+                    "space-y-2",
+                    TRIGGER_RULE_PANEL_CHROME.slotsFrameClassName,
+                    listItems.length > TRIGGER_RULE_PANEL_CHROME.loadingCount && "after:shrink-0",
+                  )}
+                  slotClassName="shrink-0"
+                  getSlotState={({ item, isLoading: slotLoading }) => ({
+                    isActive: !slotLoading && item?.id === effectiveSelectedRuleId,
+                    isInteractive: !slotLoading && Boolean(item),
+                  })}
+                  onSlotClick={(item) => {
+                    handleRuleSelect(item.id);
+                  }}
+                  render={({ item }) => {
+                    if (!item) return null;
+
+                    return (
+                      <AnimatedSlotListItemContent
+                        data-component={`${listBase}_content_rules_slots_rule`}
+                        icon={item.icon}
+                        title={item.title}
+                        subtitle={item.subtitle}
+                        status={
+                          <Switch
+                            aria-label={`${item.title} 활성화`}
+                            checked={item.active}
+                            disabled={
+                              isRuleEditingBlocked ||
+                              item.rule.isLockedByGlobal === true ||
+                              isGroupSavePending ||
+                              updateMutation.isPending ||
+                              branchActivationMutation.isPending ||
+                              parentActivationMutation.isPending ||
+                              isParentActivationPending ||
+                              !isTriggerDispatchAvailable ||
+                              (isTriggerDispatchOff && !isAdminOrOwner)
+                            }
+                            onClick={(event) => event.stopPropagation()}
+                            onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); }}
+                            onCheckedChange={(checked) => {
+                              void handleRuleActiveToggle(item.rule, checked);
+                            }}
+                            className="ml-auto shrink-0"
+                          />
+                        }
+                      />
+                    );
+                  }}
+                />
+                {!isLoading && listItems.length === 0 && !isTriggerRulesLocked ? (
+                  <div data-slot="rules-state" className="absolute inset-x-0 top-0 bottom-2 flex items-center justify-center">
+                    {isRulesLoadFailed ? (
+                      <QueryErrorState
+                        dataComponent={component("trigger-rules-load-error")}
+                        size="panel"
+                        onRetry={() => void refetchMessageTriggerRules()}
+                        isRetrying={isRulesQueryFetching}
+                      />
+                    ) : (
+                      <ListEmptyState
+                        message={statusFilter === "active" ? "활성화된 발송 규칙이 없습니다." : "비활성화된 발송 규칙이 없습니다."}
+                      />
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            </>
+          </ListPanel>
+
+          <DetailPanel
+              data-component={detailBase}
+              overlay={isTriggerRulesLocked || !hasVisibleDetailPanel ? (
+                <ListEmptyState
+                  icon={BellRing}
+                  message={isTriggerRulesLocked ? TRIGGER_RULE_APPROVAL_MESSAGE : EMPTY_SELECTION_COPY[channel]}
+                  className="flex-none min-h-0"
+                />
+              ) : undefined}
+              isLoading={isDetailLoading}
+              loadingContent={detailBody}
+              title={!showDetailHeader ? undefined : effectiveSelectedRuleId === "new"
+                ? "새 발송 규칙"
+                : selectedRule
+                  ? selectedRule.name
+                  : TRIGGER_RULE_PANEL_CHROME.detail.title}
+              subtitle={!showDetailHeader ? undefined : isSelectedSystemRule
+                ? "내용은 고정되어 있지만 이 지점에서 발송 여부를 켜고 끌 수 있는 시스템 루틴입니다."
+                : TRIGGER_RULE_PANEL_CHROME.detail.subtitle}
+              tabs={showDetailHeader ? (
+                <DetailTabs
+                  tabs={TRIGGER_RULE_PANEL_CHROME.detail.tabs}
+                  activeTab={activeDetailTab}
+                  onTabChange={(key) => setActiveDetailTab(key as TriggerRuleDetailTab)}
+                />
+              ) : undefined}
+              footer={!hasVisibleDetailPanel || isTriggerRulesLocked ? undefined : isSelectedSystemRule ? (
+                // A system rule has nothing to save or delete, but the footer keeps its height so the panel
+                // does not resize when the rule arrives.
+                <div
+                  data-component={component("trigger-rules-footer-placeholder")}
+                  aria-hidden="true"
+                  className="invisible flex w-full items-center justify-between"
+                >
+                  <span className="w-1/4" />
+                  <Button type="button" variant="positive" size="sm" width="sm" tabIndex={-1} disabled>
+                    저장
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  {(isDetailLoading || selectedRule) && !selectedRule?.isDefault ? (
+                    <Button
+                      type="button"
+                      variant="negative-outline"
+                      size="sm"
+                      width="sm"
+                      onClick={handleDelete}
+                      disabled={isGroupSavePending || isDetailLoading || isRuleAccessUnconfirmed || isRuleEditingBlocked || deleteMutation.isPending}
+                      data-component={component("trigger-rules-delete")}
+                    >
+                      삭제
+                    </Button>
+                  ) : (
+                    <span aria-hidden="true" className="w-1/4" />
+                  )}
+                  <Button
+                    type="button"
+                    variant="positive"
+                    size="sm"
+                    width="sm"
+                    onClick={handleSave}
+                    loading={isSaving}
+                    loadingLabel="저장 중"
+                    disabled={isDetailLoading || isRuleAccessUnconfirmed || !hasChanges || isSaving || (isGroupEditor && !isGroupMappingValid) || isRuleEditingBlocked || !hasTemplateCatalog || unsupportedRequiredCustomVariables.length > 0 || !isTriggerDispatchAvailable}
+                    data-component={component("trigger-rules-save")}
+                  >
+                    저장
+                  </Button>
+                </>
+              )}
+            >
+              {detailBody}
+          </DetailPanel>
         </SplitLayout>
         <TwoButtonModal
           open={parentActivationRule !== null}

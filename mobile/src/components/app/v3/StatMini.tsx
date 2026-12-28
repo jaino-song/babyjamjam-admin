@@ -52,53 +52,48 @@ export function StatMini({
   const animationStyle = animationDelay ? { animationDelay } : undefined;
 
   if (variant === "compact") {
+    // Keep one typography line and let the label determine the content width.
+    const valueStyle = { blockSize: "1lh", contain: "inline-size" };
+
     return (
       <div
         data-component={dataComponent}
         data-slot="stat-mini"
-        className={cn(
-          "mini-stat",
-          !isLoading && "animate-v3-pop-up",
-          isLoading && "mini-stat-skeleton",
-        )}
-        style={animationStyle}
+        data-source-component="StatMini"
+        className={cn("mini-stat", isLoading && "mini-stat-skeleton")}
       >
-        {isLoading ? (
-          <>
-            <Skeleton data-slot="stat-mini-icon" className="mini-stat-icon bg-v3-dim-white" />
-            <div data-slot="stat-mini-skeleton-text" className="mini-stat-skeleton-text">
+        <div
+          data-component={`${dataComponent}_icon`}
+          data-slot="mini-stat-icon"
+          className={`mini-stat-icon ${colorVariant.bg} ${colorVariant.text}`}
+        >
+          <Icon className="h-[18px] w-[18px]" strokeWidth={2.5} />
+        </div>
+        <div data-component={`${dataComponent}_content`} data-slot="stat-mini-content">
+          <div
+            data-component={`${dataComponent}_content_value`}
+            data-slot="stat-mini-value"
+            className={cn("mini-stat-num whitespace-nowrap", urgent && "urgent")}
+            style={valueStyle}
+            aria-busy={isLoading || undefined}
+          >
+            {isLoading ? (
               <Skeleton
-                data-slot="stat-mini-value"
-                className="mini-stat-skeleton-num bg-v3-dim-white"
+                data-component={`${dataComponent}_content_value_skeleton`}
+                data-slot="mini-stat-skeleton-num"
+                className="mini-stat-skeleton-num"
+                aria-hidden="true"
               />
-              <Skeleton
-                data-slot="stat-mini-label"
-                className="mini-stat-skeleton-label bg-v3-dim-white"
-              />
-            </div>
-          </>
-        ) : (
-          <>
-            <div
-              data-component={`${dataComponent}_icon`}
-              data-slot="stat-mini-icon"
-              className={`mini-stat-icon ${colorVariant.bg} ${colorVariant.text}`}
-            >
-              <Icon className="h-[18px] w-[18px]" strokeWidth={2.5} />
-            </div>
-            <div data-slot="stat-mini-content">
-              <div
-                data-slot="stat-mini-value"
-                className={cn("mini-stat-num", urgent && "urgent")}
-              >
-                {value}
-              </div>
-              <div data-slot="stat-mini-label" className="mini-stat-label">
-                {label}
-              </div>
-            </div>
-          </>
-        )}
+            ) : value}
+          </div>
+          <div
+            data-component={`${dataComponent}_content_label`}
+            data-slot="stat-mini-label"
+            className="mini-stat-label"
+          >
+            {label}
+          </div>
+        </div>
       </div>
     );
   }

@@ -335,7 +335,7 @@ export default function ClientsPage() {
                       data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_header_count-skeleton"
                     />
                   )
-                  : isError && allClients.length === 0 ? null : `${displayedClientCount}명`
+                  : isError && allClients.length === 0 ? "—" : `${displayedClientCount}명`
               }
               actionLabel="+ 추가"
               actionHref="/clients/new"
@@ -406,14 +406,13 @@ export default function ClientsPage() {
                     key={section.key}
                     data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_body_section"
                   >
-                    {section.rows.map((c, idx) => {
+                    {section.rows.map((c) => {
                       const g = groupForClient(c);
                       const badges = getMobileClientBadges(c);
                       const avatarTone = badges[0]?.tone ?? g.badgeTone;
                       return (
                       <ListItemRow
                         key={c.id}
-                        style={{ animationDelay: `${Math.min(idx, 4) * 40}ms` }}
                         data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_body_section_row"
                         left={
                           <div

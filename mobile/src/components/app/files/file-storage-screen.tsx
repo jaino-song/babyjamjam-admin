@@ -461,9 +461,14 @@ export function FileStorageScreen() {
         count: hasDocumentsData ? String(searchFilteredDocs.length) : UNKNOWN_COUNT,
       },
     ];
-    for (const [categoryId, docs] of groupedAll.entries()) {
+    const categoryIds = new Set([...categoryLookup.keys(), ...groupedAll.keys()]);
+    for (const categoryId of categoryIds) {
       const label = categoryLookup.get(categoryId) ?? "기타";
-      items.push({ label, count: String(docs.length) });
+      const count = groupedAll.get(categoryId)?.length ?? 0;
+      items.push({
+        label,
+        count: hasDocumentsData ? String(count) : UNKNOWN_COUNT,
+      });
     }
     return items;
   }, [groupedAll, searchFilteredDocs.length, categoryLookup, hasDocumentsData]);
@@ -550,11 +555,18 @@ export function FileStorageScreen() {
             )}
             {isDocumentsLoading ? (
               <div
+                className="list-rows-loading"
+                data-slot="list-rows-loading"
                 role="status"
                 aria-label="파일 로딩 중"
                 data-component="mobile_files_detail-sheet_stack_list-page_content_list-card_body_loading-status"
               >
-                <ListRowsSkeleton data-component="mobile_files_detail-sheet_stack_list-page_content_list-card_body_loading" />
+                <ListRowsSkeleton
+                  data-component="mobile_files_detail-sheet_stack_list-page_content_list-card_body_loading"
+                  left={<span className="file-icon skeleton-base" data-slot="file-icon" />}
+                  metaClassName="file-meta"
+                  groupHeader
+                />
               </div>
             ) : isDocumentsLoadFailed ? (
               <QueryErrorState
@@ -591,14 +603,13 @@ export function FileStorageScreen() {
                   >
                     {section.title}
                   </div>
-                  {section.docs.map((doc, idx) => {
+                  {section.docs.map((doc) => {
                     const kind = fileKindFromMime(doc.mimeType);
                     const extLabel = fileExtensionLabel(doc.name, doc.mimeType);
                     return (
                       <ListItemRow
                         key={doc.id}
                         data-component="mobile_files_detail-sheet_stack_list-page_content_list-card_body_section_row"
-                        style={{ animationDelay: `${Math.min(idx, 4) * 40}ms` }}
                         left={<FileKindIcon kind={kind} />}
                         name={doc.name}
                         metaClassName="file-meta"

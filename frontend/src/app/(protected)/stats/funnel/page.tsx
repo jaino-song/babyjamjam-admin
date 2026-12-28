@@ -8,9 +8,9 @@ import {
   StatsSourceEmpty,
   StatsSourceNotice,
 } from "@/components/app/stats/StatsPeriodSelector";
-import { Skeleton } from "@/components/ui/skeleton";
 import { StatsQueryError } from "@/features/stats/StatsQueryError";
 import { loadPostHogStat } from "@/features/stats/load-posthog-stat";
+import { StatsMetricFailure } from "@/features/stats/StatsMetricFailure";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { ROLES } from "@/lib/constants/roles";
 import {
@@ -89,7 +89,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
         />
       </Block>
 
-      {hasPostHogError && <StatsQueryError dataComponent="desktop_stats-funnel_page_query-error" />}
+      <StatsQueryError failed={hasPostHogError} dataComponent="desktop_stats-funnel_page_query-error" />
 
       <StatsPeriodSelector
         basePath="/stats/funnel"
@@ -110,7 +110,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
           className="grid grid-cols-2 lg:grid-cols-4 gap-3"
         >
           <KpiCard
-            isLoading={posthogConfigured && navSummary === null}
+            isFailed={posthogConfigured && navSummary === null}
             iconEmoji="📄"
             label="활성 페이지"
             value={posthogConfigured && navSummary ? navSummary.activePages : "—"}
@@ -121,7 +121,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
             }
           />
           <KpiCard
-            isLoading={posthogConfigured && navSummary === null}
+            isFailed={posthogConfigured && navSummary === null}
             iconEmoji="👁"
             label={`총 조회수 (${statsPeriodLabel(period)})`}
             value={posthogConfigured && navSummary ? navSummary.totalPv.toLocaleString("ko-KR") : "—"}
@@ -131,7 +131,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
             }
           />
           <KpiCard
-            isLoading={posthogConfigured && navSummary === null}
+            isFailed={posthogConfigured && navSummary === null}
             iconEmoji="∅"
             label="평균 조회수/페이지"
             value={posthogConfigured && navSummary ? navSummary.avgPvPerPage.toFixed(1) : "—"}
@@ -141,7 +141,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
             }
           />
           <KpiCard
-            isLoading={posthogConfigured && navSummary === null}
+            isFailed={posthogConfigured && navSummary === null}
             iconEmoji="↩"
             label="평균 이탈률"
             value={posthogConfigured && navSummary ? navSummary.avgBouncePct.toFixed(1) : "—"}
@@ -174,14 +174,14 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
             </span>
             <div className="ml-auto text-[0.7rem] text-v3-text-muted">
               {!posthogConfigured ? "—" : pages === null ? (
-                <Skeleton data-component="desktop_stats-funnel_page_pages_card_total_skeleton" className="h-4 w-20" />
+                <StatsMetricFailure variant="inline" dataComponent="desktop_stats-funnel_page_pages_card_total_failure" />
               ) : `총 ${pages.length}개 페이지`}
             </div>
           </header>
           {!posthogConfigured ? (
             <StatsSourceEmpty source="PostHog" dataComponent="desktop_stats-funnel_page_pages-unavailable" />
           ) : pages === null ? (
-            <Skeleton data-component="desktop_stats-funnel_page_pages_card_skeleton" className="h-32 w-full" />
+            <StatsMetricFailure variant="block" dataComponent="desktop_stats-funnel_page_pages_card_failure" />
           ) : pages.length === 0 ? (
             <p className="text-center py-8 text-[0.85rem] text-v3-text-muted">
               {statsPeriodLabel(period)} 트래픽이 없어요.
@@ -258,7 +258,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
           {!posthogConfigured ? (
             <StatsSourceEmpty source="PostHog" dataComponent="desktop_stats-funnel_page_entry-unavailable" />
           ) : entryPages === null ? (
-            <Skeleton data-component="desktop_stats-funnel_page_entry-exit_entry-card_skeleton" className="h-32 w-full" />
+            <StatsMetricFailure variant="block" dataComponent="desktop_stats-funnel_page_entry-exit_entry-card_failure" />
           ) : entryPages.length === 0 ? (
             <p className="text-center py-6 text-[0.85rem] text-v3-text-muted">
               세션 데이터가 아직 없어요.
@@ -307,7 +307,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
           {!posthogConfigured ? (
             <StatsSourceEmpty source="PostHog" dataComponent="desktop_stats-funnel_page_exit-unavailable" />
           ) : exitPages === null ? (
-            <Skeleton data-component="desktop_stats-funnel_page_entry-exit_exit-card_skeleton" className="h-32 w-full" />
+            <StatsMetricFailure variant="block" dataComponent="desktop_stats-funnel_page_entry-exit_exit-card_failure" />
           ) : exitPages.length === 0 ? (
             <p className="text-center py-6 text-[0.85rem] text-v3-text-muted">
               세션 데이터가 아직 없어요.
@@ -357,14 +357,14 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
             </span>
             <div className="ml-auto text-[0.7rem] text-v3-text-muted">
               {!posthogConfigured ? "—" : transitions === null ? (
-                <Skeleton data-component="desktop_stats-funnel_page_transitions_card_total_skeleton" className="h-4 w-20" />
+                <StatsMetricFailure variant="inline" dataComponent="desktop_stats-funnel_page_transitions_card_total_failure" />
               ) : `상위 ${transitions.length}개`}
             </div>
           </header>
           {!posthogConfigured ? (
             <StatsSourceEmpty source="PostHog" dataComponent="desktop_stats-funnel_page_transitions-unavailable" />
           ) : transitions === null ? (
-            <Skeleton data-component="desktop_stats-funnel_page_transitions_card_skeleton" className="h-32 w-full" />
+            <StatsMetricFailure variant="block" dataComponent="desktop_stats-funnel_page_transitions_card_failure" />
           ) : transitions.length === 0 ? (
             <p className="text-center py-8 text-[0.85rem] text-v3-text-muted">
               연속된 페이지뷰 데이터가 아직 없어요. (한 방문에서 페이지를 2개 이상 발생해야 표시됩니다)
@@ -424,7 +424,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
             </span>
             <div className="ml-auto text-[0.7rem] text-v3-text-muted">
               {!posthogConfigured ? "—" : conversionFunnel === null ? (
-                <Skeleton data-component="desktop_stats-funnel_page_conversion_card_rate_skeleton" className="h-4 w-20" />
+                <StatsMetricFailure variant="inline" dataComponent="desktop_stats-funnel_page_conversion_card_rate_failure" />
               ) : (
                 <>
                   전환율{" "}
@@ -438,7 +438,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
           {!posthogConfigured ? (
             <StatsSourceEmpty source="PostHog" dataComponent="desktop_stats-funnel_page_conversion-unavailable" />
           ) : conversionFunnel === null ? (
-            <Skeleton data-component="desktop_stats-funnel_page_conversion_card_body_skeleton" className="h-32 w-full" />
+            <StatsMetricFailure variant="block" dataComponent="desktop_stats-funnel_page_conversion_card_body_failure" />
           ) : (
             <FunnelBars
               dataComponent="desktop_stats-funnel_page_conversion_card_body_bars"

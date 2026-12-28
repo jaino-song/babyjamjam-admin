@@ -8,6 +8,10 @@ const mockDetail = jest.fn();
 const mockListRefetch = jest.fn();
 const mockDetailRefetch = jest.fn();
 
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
+  usePathname: () => "/messages/templates",
+}));
 jest.mock("@/features/message-templates/hooks/use-message-templates", () => ({
   useMessageTemplates: () => mockList(),
   useDeleteMessageTemplate: () => ({ mutateAsync: jest.fn(), isPending: false }),
@@ -49,6 +53,42 @@ beforeEach(() => {
 });
 
 describe("template list load states", () => {
+  it("keeps both header links mounted with scaled widths as list and detail data arrive", () => {
+    mockList.mockReturnValue(query(undefined, "loading", mockListRefetch));
+    mockDetail.mockReturnValue(query(undefined, "loading", mockDetailRefetch));
+    const { rerender } = render(<TemplatesPage />);
+    const createLink = screen.getByRole("link", { name: "새 템플릿" });
+    const backLink = screen.getByRole("link", { name: "돌아가기" });
+    const subtitleText = "새로 만든 템플릿은 모두 지점 템플릿으로 저장됩니다.";
+    const subtitle = screen.getByText(subtitleText);
+
+    expect(createLink).toHaveAttribute("href", "/messages/templates/new");
+    expect(backLink).toHaveAttribute("href", "/messages");
+    expect(createLink).toHaveClass("w-[calc(84px*var(--glint-ui-scale,1))]");
+    expect(backLink).toHaveClass("w-[calc(80px*var(--glint-ui-scale,1))]");
+    for (const link of [createLink, backLink]) {
+      expect(link).toHaveClass(
+        "shrink-0",
+        "justify-center",
+        "whitespace-nowrap",
+        "px-[calc(9px*var(--glint-ui-scale,1))]",
+      );
+      expect(link.querySelector("svg")).toBeInTheDocument();
+    }
+
+    mockList.mockReturnValue(query([template], "success", mockListRefetch));
+    rerender(<TemplatesPage />);
+    selectTemplate();
+    expect(screen.getByRole("link", { name: "새 템플릿" })).toBe(createLink);
+    expect(screen.getByRole("link", { name: "돌아가기" })).toBe(backLink);
+
+    mockDetail.mockReturnValue(query(template, "success", mockDetailRefetch));
+    rerender(<TemplatesPage />);
+    expect(screen.getByRole("link", { name: "새 템플릿" })).toBe(createLink);
+    expect(screen.getByRole("link", { name: "돌아가기" })).toBe(backLink);
+    expect(screen.getByText(subtitleText)).toBe(subtitle);
+  });
+
   it("retries a failed first load through the clickable panel overlay", () => {
     mockList.mockReturnValue(query(undefined, "failed", mockListRefetch));
     render(<TemplatesPage />);

@@ -13,6 +13,7 @@ export function ListCardLoadMore({
   return (
     <div
       className="list-card-load-more"
+      data-slot="list-card-load-more"
       data-component={dataComponent}
       data-source-component={SOURCE_COMPONENT}
     >

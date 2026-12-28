@@ -4,6 +4,10 @@ import { FileStoragePage } from "../file-storage-page";
 import type { Document } from "@/hooks/use-documents";
 import type { DocumentCategory } from "@/hooks/use-document-categories";
 
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
+  usePathname: () => "/files",
+}));
 jest.mock("next/dynamic", () => ({ __esModule: true, default: () => () => null }));
 jest.mock("@/hooks/use-documents", () => ({
   useDocuments: () => mockDocuments,
@@ -55,7 +59,7 @@ function expectDetailHierarchy(container: HTMLElement) {
 }
 
 function statValues(container: HTMLElement) {
-  return Array.from(container.querySelectorAll('[data-slot="stat-mini-value"]'), node => node.textContent);
+  return Array.from(container.querySelectorAll('[data-component^="desktop_files_page_stats_item-"] [data-slot="stat-mini-value"]'), node => node.textContent);
 }
 
 function expectNoEmptyText() {
@@ -99,25 +103,44 @@ describe("FileStoragePage query load states", () => {
     rerender(<FileStoragePage />);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expectNoEmptyText();
-    expect(container.querySelector('[data-component="desktop_files_page_split-layout_track_panel_detail-skeleton"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-component="desktop_files_page_split-layout_track_panel_detail-skeleton"]')).not.toBeInTheDocument();
+    expect(screen.getByText("파일을 선택하면 상세 정보가 표시됩니다")).toBeInTheDocument();
     expectDetailHierarchy(container);
   });
 
-  it.each([ ["loading", loading], ["paused", paused] ])("uses list and detail skeletons with unknown stats while %s", async (_name, state) => {
+  it.each([ ["loading", loading], ["paused", paused] ])("uses list skeletons and the selection prompt with pending stats while %s", async (_name, state) => {
     mockDocuments = { ...query<Document[]>(undefined), ...state };
     mockCategories = { ...query<DocumentCategory[]>(undefined), ...state };
     const { container } = await renderPage();
     expectNoEmptyText();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(statValues(container)).toEqual(["—", "—"]);
+    expect(statValues(container)).toEqual(["", ""]);
+    expect(screen.getByText("전체 파일")).toBeInTheDocument();
+    expect(screen.getByText("카테고리")).toBeInTheDocument();
     const list = container.querySelector('[data-slot="animated-slot-list"]');
     expect(list?.children).toHaveLength(4);
     expect(list?.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(8);
-    const skeleton = container.querySelector('[data-component="desktop_files_page_split-layout_track_panel_detail-skeleton"]');
-    expect(skeleton).toBeInTheDocument();
-    expect(skeleton?.getAttribute("data-component")).toMatch(/^(desktop|mobile)_[a-z0-9]+(?:-[a-z0-9]+)*(?:_[a-z0-9]+(?:-[a-z0-9]+)*){1,}$/);
-    expect(skeleton?.getAttribute("data-component")).toMatch(/^desktop_files_page_/);
+    expect(container.querySelector('[data-panel="detail"] [data-slot="skeleton"]')).not.toBeInTheDocument();
+    expect(screen.getByText("파일을 선택하면 상세 정보가 표시됩니다")).toBeInTheDocument();
     expectDetailHierarchy(container);
+  });
+
+  it("keeps the same selection prompt through partial and final loading with no selection", async () => {
+    mockDocuments = { ...query<Document[]>(undefined), ...loading };
+    mockCategories = { ...query<DocumentCategory[]>(undefined), ...loading };
+    const { container, rerender } = await renderPage();
+    const prompt = screen.getByText("파일을 선택하면 상세 정보가 표시됩니다");
+    const shell = container.querySelector('[data-slot="split-layout"]');
+    const jobs = screen.getByRole("button", { name: "전자문서 처리중 작업 보기" });
+    expect(container.querySelector('[data-panel="detail"] [data-slot="skeleton"]')).not.toBeInTheDocument();
+    mockCategories = query([]);
+    rerender(<FileStoragePage />);
+    expect(screen.getByText(prompt.textContent!)).toBe(prompt);
+    mockDocuments = query([document]);
+    rerender(<FileStoragePage />);
+    expect(container.querySelector('[data-slot="split-layout"]')).toBe(shell);
+    expect(screen.getByText(prompt.textContent!)).toBe(prompt);
+    expect(screen.getByRole("button", { name: "전자문서 처리중 작업 보기" })).toBe(jobs);
   });
 
   it("scopes the stats to their page owner", async () => {
@@ -196,7 +219,8 @@ describe("FileStoragePage query load states", () => {
     mockCategories = { ...query<DocumentCategory[]>(undefined), ...state };
     const { container } = await renderPage();
     expect(screen.getByText(document.name)).toBeInTheDocument();
-    expect(statValues(container)).toEqual(["1", "—"]);
+    const categoryValue = "isError" in state && state.isError ? "—" : "";
+    expect(statValues(container)).toEqual(["1", categoryValue]);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -205,6 +229,31 @@ describe("FileStoragePage query load states", () => {
     const { container } = await renderPage();
     expect(statValues(container)).toEqual(["0", "1"]);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps the selected detail panel for loading, failure recovery and cached refresh", async () => {
+    mockDocuments = query([{ ...document, description: "선택한 파일 설명" }]);
+    const { container, rerender } = await renderPage();
+    fireEvent.click(screen.getByText(document.name));
+    const detail = container.querySelector('[data-panel="detail"]') as HTMLElement;
+    expect(within(detail).getByText("선택한 파일 설명")).toBeInTheDocument();
+
+    mockDocuments = { ...mockDocuments, ...failed };
+    rerender(<FileStoragePage />);
+    expect(within(detail).getByText("선택한 파일 설명")).toBeInTheDocument();
+    expect(within(detail).queryByRole("alert")).not.toBeInTheDocument();
+
+    mockDocuments = { ...query<Document[]>(undefined), ...loading };
+    rerender(<FileStoragePage />);
+    expect(detail.querySelector('[data-slot="skeleton"]')).toBeInTheDocument();
+    expect(within(detail).queryByText("파일을 선택하면 상세 정보가 표시됩니다")).not.toBeInTheDocument();
+
+    mockDocuments = { ...query<Document[]>(undefined), ...failed };
+    rerender(<FileStoragePage />);
+    const error = within(detail).getByRole("alert");
+    expect(error).toHaveTextContent("선택한 문서를 불러오지 못했습니다");
+    fireEvent.click(within(error).getByRole("button", { name: "다시 시도" }));
+    expect(mockDocuments.refetch).toHaveBeenCalledTimes(1);
   });
 
   it.each([false, true])("keeps the full selected detail path with canManage=%s", async (canManage) => {

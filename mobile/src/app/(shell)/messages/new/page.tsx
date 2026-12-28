@@ -6,8 +6,8 @@ import {
   isMutationFailureMessage,
   type NormalizedApiError,
 } from "@babyjamjam/shared";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQueryClient, type QueryState } from "@tanstack/react-query";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { X } from "lucide-react";
@@ -34,6 +34,7 @@ import { thanksMsgTemplate } from "@/components/app/messages/templates/messageTe
 import { contractReminderMsgTemplate } from "@/components/app/messages/templates/messageTemplate/contractReminderMsg";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Select,
   SelectContent,
@@ -46,9 +47,11 @@ import {
 import { useSystemTemplate, useSystemTemplates } from "@/features/system-templates/hooks";
 import type { CustomVariable, TemplateVariable } from "@/features/system-templates/types";
 import { useBankAccountInfos, useVoucherPriceInfos, type BankAccountInfo } from "@/hooks";
+import { voucherQueryKeys, type VoucherPriceInfo } from "@/hooks/useVoucherData";
 import { useAllClients } from "@/hooks/useClients";
 import { useFieldMessages } from "@/hooks/use-field-messages";
-import { useMessageTemplates } from "@/hooks/use-message-templates";
+import { templateQueryKeys, useMessageTemplates } from "@/hooks/use-message-templates";
+import type { MessageTemplate } from "@/lib/template/types";
 import type { Client } from "@/lib/client/types";
 import { api } from "@/lib/api/client";
 import { invalidateMessageViews } from "@/lib/messages/invalidate-message-views";
@@ -199,12 +202,80 @@ const CUSTOM_TEMPLATE_OPTION: TemplateOption = {
   variables: [],
 };
 
+const PRICE_AMOUNT_KEYS = ["fullPrice", "grant", "actualPrice"] as const;
+type PriceAmountKey = (typeof PRICE_AMOUNT_KEYS)[number];
+// Every figure a lookup refresh can replace in a draft.
+const REFRESHED_FIGURE_KEYS = ["bankName", "accNum", ...PRICE_AMOUNT_KEYS] as const;
+type RefreshedFigureKey = (typeof REFRESHED_FIGURE_KEYS)[number];
+// Where each figure in the draft came from: only list-sourced ones follow a refreshed list, a
+// client's own saved amounts stay as they are. Tracked per figure, because a client may carry only some.
+type PriceSources = Readonly<Record<PriceAmountKey, "list" | "client" | null>>;
+const NO_PRICE_SOURCES: PriceSources = { fullPrice: null, grant: null, actualPrice: null };
+const LIST_PRICE_SOURCES: PriceSources = { fullPrice: "list", grant: "list", actualPrice: "list" };
+
+type BankQueryState = QueryState<BankAccountInfo[]>;
+type VoucherQueryState = QueryState<VoucherPriceInfo[]>;
+
+// What a price-info request was approved against: the figures it carries, where each came from, and the
+// exact lookup states it was built from. A send that resumes later (paused offline, or after a duplicate
+// check) is held to this, not to whatever the form shows by then.
+type PriceSnapshot = Readonly<{
+  area: string;
+  type: string;
+  year: number;
+  duration: string;
+  bankName: string;
+  accNum: string;
+  fullPrice: string;
+  grant: string;
+  actualPrice: string;
+  sources: PriceSources;
+  bankState: BankQueryState | undefined;
+  voucherState: VoucherQueryState | undefined;
+}>;
+
 type SmsSubmission = {
   requests: SendMessageDeliverySmsRequest[];
   accepted: Map<string, SendResponse>;
   fingerprint: string;
   branchId: string;
+  priceSnapshot: PriceSnapshot | null;
 };
+
+// A figure of the draft that a refreshed lookup replaced. Account numbers are compared without their
+// separators, so a body that was only reformatted still counts as holding the old one.
+type StaleBodyValue = Readonly<{ value: string; account: boolean }>;
+const ACCOUNT_SEPARATORS = "\\-\u2010-\u2015\u2212.";
+const ACCOUNT_UNIT_PATTERNS = [
+  new RegExp(`\\d+(?:[${ACCOUNT_SEPARATORS}]\\d+)*`, "g"),
+  new RegExp(`\\d+(?:(?:[ \\t]*[${ACCOUNT_SEPARATORS}][ \\t]*|[ \\t]+)\\d+)*`, "g"),
+];
+
+function accountDigits(value: string) {
+  return value.replace(/\D/g, "");
+}
+
+function sameStaleBodyValue(a: StaleBodyValue, b: StaleBodyValue) {
+  if (a.value === b.value) return true;
+  if (!a.account || !b.account) return false;
+  const digits = accountDigits(a.value);
+  return digits !== "" && digits === accountDigits(b.value);
+}
+
+function bodyHoldsStaleValue(body: string, stale: StaleBodyValue) {
+  if (body.includes(stale.value)) return true;
+  if (!stale.account) return false;
+  const digits = accountDigits(stale.value);
+  if (!digits) return false;
+  // Whole number units only: digits elsewhere in the text are never joined into an account.
+  return ACCOUNT_UNIT_PATTERNS.some((pattern) => (body.match(pattern) ?? []).some((unit) => accountDigits(unit) === digits));
+}
+
+function withoutDuplicateDecision(request: SendMessageDeliverySmsRequest): SendMessageDeliverySmsRequest {
+  const { duplicateDecision, ...rest } = request;
+  void duplicateDecision;
+  return rest;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -430,6 +501,28 @@ function createIdempotencyKey(): string {
 }
 
 const BRANCH_TEMPLATE_READINESS_MESSAGE = "지점 기본 템플릿을 불러오는 중이라 발송할 수 없습니다.";
+const BRANCH_TEMPLATE_LIST_FAILED_MESSAGE = "지점 템플릿 목록을 새로 불러오지 못해 발송할 수 없습니다. 다시 시도해 주세요.";
+
+// Raised by the send mutation itself when the branch-template list is no longer current at the
+// moment of dispatch. Nothing was sent, so it must not be treated as an API outcome.
+class BranchTemplateListNotCurrentError extends Error {
+  constructor() {
+    super(BRANCH_TEMPLATE_LIST_FAILED_MESSAGE);
+    this.name = "BranchTemplateListNotCurrentError";
+  }
+}
+
+const PRICE_INPUTS_NOT_CURRENT_MESSAGE = "지역·서비스 기간 정보를 새로 확인하지 못해 발송할 수 없습니다. 다시 시도해 주세요.";
+const PRICE_BODY_REVIEW_MESSAGE = "계좌나 금액이 새로 바뀌었어요. 본문을 확인해 주세요.";
+
+// Raised right before dispatch when the price lookups no longer match what the draft was built from.
+// Nothing was sent, so it is handled like the branch-template case above.
+class PriceInputsNotCurrentError extends Error {
+  constructor() {
+    super(PRICE_INPUTS_NOT_CURRENT_MESSAGE);
+    this.name = "PriceInputsNotCurrentError";
+  }
+}
 
 const NAME_FALLBACK_VARIABLES: TemplateInputVariable[] = [
   { key: "name", label: "산모명", required: true, type: "string" },
@@ -456,6 +549,8 @@ const PRICE_INFO_SELECT_CONTROLLED_KEYS = new Set([
   "accNum",
 ]);
 const DEFAULT_PRICE_INFO_YEAR = new Date().getFullYear();
+const NO_PRICE_OPTIONS_BANK: BankAccountInfo[] = [];
+const NO_PRICE_OPTIONS_VOUCHER: NonNullable<ReturnType<typeof useVoucherPriceInfos>["data"]> = [];
 
 function resolveSelectedTemplateDeliveryMode(templateId: string): SystemTemplateDeliveryMode {
   if (!(SYSTEM_TEMPLATE_KEYS as readonly string[]).includes(templateId)) {
@@ -967,6 +1062,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   // dropdown (which leaves that text alone) must clear them explicitly.
   const clearReceiverEntryError = () => setReceiverEntry(null);
   const [recipientNameInputValue, setRecipientNameInputValue] = useState("");
+  // The name a person typed (or cleared) in the name field, for a branch template. `null` means the
+  // name follows the current recipient, so it can never outlive the recipient it came from.
+  const [manualRecipientName, setManualRecipientName] = useState<string | null>(null);
   const [recipients, setRecipients] = useState<RecipientChip[]>(() => initialRecipient ? [initialRecipient] : []);
 
   const [bodyOverride, setBodyOverride] = useState<string | null>(initialBody.trim() ? initialBody : null);
@@ -1042,6 +1140,10 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   // Counts service-end picks: the same mother picked again has her link prepared again.
   const [receiptLinkPick, setReceiptLinkPick] = useState(0);
   const ignoreNextPriceInfoSelectChangeRef = useRef(false);
+  const priceSourceRef = useRef<PriceSources>(NO_PRICE_SOURCES);
+  // Figures a refreshed lookup replaced while the body held hand-edited text: that text is kept, and
+  // the body must be reviewed until none of the old figures remain in it.
+  const [staleBodyValues, setStaleBodyValues] = useState<readonly StaleBodyValue[]>([]);
 
   const {
     isLoading: isSenderApprovalLoading,
@@ -1080,11 +1182,42 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     : null;
   const showUserTemplatesError = isUserTemplatesError && Boolean(userTemplatesNormalizedError) && !userTemplatesNormalizedError?.suppress;
 
-  const { data: bankAccountInfos = [], isLoading: isBankAccountInfosLoading } = useBankAccountInfos();
-  const { data: voucherPriceInfos = [], isLoading: isVoucherPriceInfosLoading } = useVoucherPriceInfos(
+  // A branch template's name is the typed name, or else the name of the one saved client who is the
+  // only recipient. It is derived from the current recipients on every render, never copied.
+  const automaticRecipientName = recipients.length === 1 && recipients[0]?.clientId != null
+    ? recipients[0].name
+    : "";
+  const effectiveRecipientName = manualRecipientName ?? automaticRecipientName;
+  const branchTemplateVariableValues = useMemo<Record<string, string>>(
+    () => ({ ...templateVariableValues, name: effectiveRecipientName }),
+    [effectiveRecipientName, templateVariableValues],
+  );
+
+  const bankAccountQuery = useBankAccountInfos();
+  const voucherPriceQuery = useVoucherPriceInfos(
     selectedTemplateId === PRICE_INFO_TEMPLATE_ID ? templateVariableValues.type ?? "" : "",
     priceInfoVoucherYear,
   );
+  // A failed lookup shows no stale rows; a retry counts as loading again until it settles.
+  const bankAccountInfos = bankAccountQuery.isError ? NO_PRICE_OPTIONS_BANK : bankAccountQuery.data ?? NO_PRICE_OPTIONS_BANK;
+  const voucherPriceInfos = voucherPriceQuery.isError ? NO_PRICE_OPTIONS_VOUCHER : voucherPriceQuery.data ?? NO_PRICE_OPTIONS_VOUCHER;
+  const isBankAccountInfosLoading = Boolean(bankAccountQuery.isLoading || (bankAccountQuery.isError && bankAccountQuery.isFetching));
+  const isVoucherPriceInfosLoading = Boolean(voucherPriceQuery.isLoading || (voucherPriceQuery.isError && voucherPriceQuery.isFetching));
+  const isBankAccountInfosFailed = Boolean(bankAccountQuery.isError) && !isBankAccountInfosLoading;
+  const isVoucherPriceInfosFailed = Boolean(voucherPriceQuery.isError) && !isVoucherPriceInfosLoading;
+  const isBankAccountInfosEmpty = !isBankAccountInfosLoading && !isBankAccountInfosFailed
+    && bankAccountInfos.length === 0 && Boolean(bankAccountQuery.data);
+  const isVoucherPriceInfosEmpty = !isVoucherPriceInfosLoading && !isVoucherPriceInfosFailed
+    && Boolean(templateVariableValues.type) && Boolean(voucherPriceQuery.data) && voucherPriceInfos.length === 0;
+  // A refresh that failed (or is being retried) leaves the earlier choice without a trustworthy source,
+  // and a refreshed list may no longer contain it: neither may be sent.
+  const isBankAccountInfosRetrying = Boolean(bankAccountQuery.isError) && isBankAccountInfosLoading;
+  const isVoucherPriceInfosRetrying = Boolean(voucherPriceQuery.isError) && isVoucherPriceInfosLoading;
+  const isPriceInfoAreaStale = Boolean(priceInfoArea) && !isBankAccountInfosLoading && !isBankAccountInfosFailed
+    && bankAccountInfos.length > 0 && !bankAccountInfos.some((bankAccount) => bankAccount.area === priceInfoArea);
+  const isPriceInfoDurationStale = Boolean(templateVariableValues.duration) && !isVoucherPriceInfosLoading
+    && !isVoucherPriceInfosFailed && voucherPriceInfos.length > 0
+    && !voucherPriceInfos.some((voucher) => voucher.duration === templateVariableValues.duration);
 
   const templateOptions = useMemo<TemplateOption[]>(() => {
     const greetingVariables = normalizeTemplateVariables(
@@ -1268,7 +1401,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       body: renderTemplateWithValues(
         template.content,
         normalizeTemplateVariables([], [], template.content),
-        templateVariableValues,
+        branchTemplateVariableValues,
         template.id,
       ),
       variables: normalizeTemplateVariables([], [], template.content),
@@ -1308,6 +1441,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       CUSTOM_TEMPLATE_OPTION,
     ];
   }, [
+    branchTemplateVariableValues,
     greetingSystemTemplate,
     systemTemplatesQuery.data,
     infoSystemTemplate,
@@ -1354,14 +1488,61 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       data: serviceEndNoticeSystemTemplate,
     },
   }[selectedTemplateId];
-  const isUnsupportedTemplate = selectedTemplateId !== CUSTOM_TEMPLATE_ID && (
+  // A deep link (?template=<id>) can name a branch template whose list has not arrived yet. Until
+  // the list answers, the choice is still being resolved: it is neither "직접 작성" nor unsupported.
+  const isTemplateAwaitingList = selectedTemplateId !== CUSTOM_TEMPLATE_ID
+    && !selectedSystemTemplateQuery
+    && selectedTemplate === CUSTOM_TEMPLATE_OPTION
+    && !(SYSTEM_TEMPLATE_KEYS as readonly string[]).includes(selectedTemplateId)
+    && userTemplates === undefined
+    && !isUserTemplatesError;
+  const isUnsupportedTemplate = selectedTemplateId !== CUSTOM_TEMPLATE_ID && !isTemplateAwaitingList && (
     (!selectedSystemTemplateQuery && selectedTemplate === CUSTOM_TEMPLATE_OPTION) || Boolean(selectedTemplate.disabled)
   );
+  // A named choice the list does not resolve (missing id, or a list that failed) is not "직접 작성":
+  // the selector shows its own placeholder instead of the custom option.
+  const isTemplateUnresolved = selectedTemplateId !== CUSTOM_TEMPLATE_ID
+    && !isTemplateAwaitingList
+    && !selectedSystemTemplateQuery
+    && selectedTemplate === CUSTOM_TEMPLATE_OPTION;
+  // A branch template that came from a cached list is only sendable while that list is current:
+  // a failed or in-flight refresh keeps the choice visible but locks sending.
+  const isBranchTemplateSelected = selectedTemplate.templateRef?.kind === "branch";
+  const isBranchListFailed = isBranchTemplateSelected && isUserTemplatesError;
+  const isBranchListRefreshing = isBranchTemplateSelected && !isBranchListFailed && isUserTemplatesFetching;
+  // The name row and the variable rows of a branch template are not known while its list loads, and a
+  // refresh of a cached list can add them at any time. Their space and the receiver control are kept
+  // for as long as a branch template is chosen, so nothing above the body moves or remounts.
+  const reservesTemplateFields = selectedTemplateId !== CUSTOM_TEMPLATE_ID
+    && !selectedSystemTemplateQuery
+    && !(SYSTEM_TEMPLATE_KEYS as readonly string[]).includes(selectedTemplateId);
   const templateReadinessError = isUnsupportedTemplate
     ? "이 템플릿은 직접 발송할 수 없습니다."
-    : selectedSystemTemplateQuery && !isBranchTemplateReady(selectedSystemTemplateQuery)
-      ? BRANCH_TEMPLATE_READINESS_MESSAGE
-      : null;
+    : isBranchListFailed
+      ? BRANCH_TEMPLATE_LIST_FAILED_MESSAGE
+      : isTemplateAwaitingList
+        || isBranchListRefreshing
+        || (selectedSystemTemplateQuery && !isBranchTemplateReady(selectedSystemTemplateQuery))
+        ? BRANCH_TEMPLATE_READINESS_MESSAGE
+        : null;
+  // Duplicate-check completion and confirmation approval run after the submit-time check, so they
+  // read the current readiness through a ref instead of the render that started them.
+  const templateReadinessErrorRef = useRef(templateReadinessError);
+  templateReadinessErrorRef.current = templateReadinessError;
+  // The render-time value above lags a query state change until React commits it. This reads the
+  // cache itself, synchronously, so a failed or refreshing list blocks a branch-template send even
+  // before the error has rendered. A branch ref is sendable only while the list is a settled
+  // success that still contains its id.
+  const isBranchTemplateListCurrent = (requests: ReadonlyArray<{ templateRef?: MessageDeliverySmsTemplateRef }>) => {
+    // Non-branch sends never depend on the branch list, so its cache is not read for them.
+    if (!requests.some(({ templateRef }) => templateRef?.kind === "branch")) return true;
+    const state = queryClient.getQueryState<MessageTemplate[]>(templateQueryKeys.lists());
+    return requests.every(({ templateRef }) => templateRef?.kind !== "branch" || (
+      state?.status === "success"
+      && state.fetchStatus === "idle"
+      && Boolean(state.data?.some((template) => String(template.id) === templateRef.id))
+    ));
+  };
   const selectedTemplateVariables = selectedTemplate.variables;
   const recipientNameVariable = selectedTemplateVariables.find((variable) => variable.key === "name");
   // Delivery is derived from the shared system-template contract. In
@@ -1372,7 +1553,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const locale = useLocale();
   // Only the plain phone input is checked as a phone while typing; the client
   // search box also takes names, so it reports problems only when Enter adds a number.
-  const isReceiverPhoneInput = Boolean(recipientNameVariable) && !isServiceEndNoticeSelected;
+  const isReceiverPhoneInput = Boolean(recipientNameVariable) && !isServiceEndNoticeSelected && !reservesTemplateFields;
   const receiverMessages = useFieldMessages<"receiver">({
     values: { receiver },
     // A list ("010-…,010-…") or country-code number is checked by Enter, not as one local number.
@@ -1395,6 +1576,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     );
   }, [selectedTemplate.id, selectedTemplateVariables]);
   const body = bodyOverride ?? selectedTemplate.body;
+  // The body the template would fill in is not known yet; anything already written stays as it is.
+  const isBodyAwaitingTemplate = isTemplateAwaitingList && bodyOverride === null;
   // The server takes a client's id only with their stored number, which is what their chip carries.
   const payloadClientId = recipients.length === 1 ? recipients[0]?.clientId ?? null : null;
   const payloadRecipientName = useMemo(() => {
@@ -1551,6 +1734,137 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     return { fullPrice, grant, actualPrice, bankName, accNum };
   }, [isPriceInfoTemplateSelected, templateVariableValues]);
 
+  // The price lists decide what a send may contain. A failed, retrying, empty or outdated lookup stops
+  // the send and keeps its own explanation, ahead of the generic "required" notice.
+  const priceLookupIssue = useMemo((): ValidationIssue | null => {
+    if (!isPriceInfoTemplateSelected) return null;
+    if (isVoucherPriceInfosRetrying) {
+      return { field: { variable: "duration" }, message: "서비스 기간을 불러오는 중이에요. 잠시 후 다시 시도해 주세요.", short: "불러오는 중이에요" };
+    }
+    if (isVoucherPriceInfosFailed) {
+      return { field: { variable: "duration" }, message: "서비스 기간을 불러오지 못했어요. 다시 시도해 주세요.", short: "불러오지 못했어요" };
+    }
+    if (isVoucherPriceInfosEmpty) {
+      return { field: { variable: "duration" }, message: "선택할 서비스 기간이 없어요.", short: "선택할 기간이 없어요" };
+    }
+    if (isPriceInfoDurationStale) {
+      return { field: { variable: "duration" }, message: "서비스 기간을 다시 선택해 주세요.", short: "다시 선택해 주세요" };
+    }
+    if (isBankAccountInfosRetrying) {
+      return { field: { variable: "bankAccount" }, message: "지역을 불러오는 중이에요. 잠시 후 다시 시도해 주세요.", short: "불러오는 중이에요" };
+    }
+    if (isBankAccountInfosFailed) {
+      return { field: { variable: "bankAccount" }, message: "지역을 불러오지 못했어요. 다시 시도해 주세요.", short: "불러오지 못했어요" };
+    }
+    if (isBankAccountInfosEmpty) {
+      return { field: { variable: "bankAccount" }, message: "등록된 지역이 없어요.", short: "등록된 지역이 없어요" };
+    }
+    if (isPriceInfoAreaStale) {
+      return { field: { variable: "bankAccount" }, message: "지역을 다시 선택해 주세요.", short: "다시 선택해 주세요" };
+    }
+    return null;
+  }, [
+    isBankAccountInfosEmpty,
+    isBankAccountInfosFailed,
+    isBankAccountInfosRetrying,
+    isPriceInfoAreaStale,
+    isPriceInfoDurationStale,
+    isPriceInfoTemplateSelected,
+    isVoucherPriceInfosEmpty,
+    isVoucherPriceInfosFailed,
+    isVoucherPriceInfosRetrying,
+  ]);
+  // Duplicate-check completion and approval read this through a ref, like the template readiness.
+  const priceLookupIssueRef = useRef(priceLookupIssue);
+  priceLookupIssueRef.current = priceLookupIssue;
+  const priceBodyIssue = useMemo((): ValidationIssue | null => (
+    isPriceInfoTemplateSelected && bodyOverride !== null && staleBodyValues.some((stale) => bodyHoldsStaleValue(bodyOverride, stale))
+      ? { field: "body", message: PRICE_BODY_REVIEW_MESSAGE, short: "본문을 확인해 주세요" }
+      : null
+  ), [bodyOverride, isPriceInfoTemplateSelected, staleBodyValues]);
+  const priceBodyIssueRef = useRef(priceBodyIssue);
+  priceBodyIssueRef.current = priceBodyIssue;
+  useEffect(() => {
+    if (bodyOverride === null && staleBodyValues.length > 0) setStaleBodyValues([]);
+  }, [bodyOverride, staleBodyValues]);
+  // What a send would use, read synchronously by the send steps instead of the last render.
+  const priceSendInputsRef = useRef({
+    active: false, area: "", type: "", year: priceInfoVoucherYear, duration: "",
+    bankName: "", accNum: "", fullPrice: "", grant: "", actualPrice: "",
+  });
+  priceSendInputsRef.current = {
+    active: isPriceInfoTemplateSelected,
+    area: priceInfoArea,
+    type: templateVariableValues.type ?? "",
+    year: priceInfoVoucherYear,
+    duration: templateVariableValues.duration ?? "",
+    bankName: templateVariableValues.bankName ?? "",
+    accNum: templateVariableValues.accNum ?? "",
+    fullPrice: templateVariableValues.fullPrice ?? "",
+    grant: templateVariableValues.grant ?? "",
+    actualPrice: templateVariableValues.actualPrice ?? "",
+  };
+  // Reads the lookup cache itself, like isBranchTemplateListCurrent: a lookup that failed or is
+  // refreshing, or a refreshed list that no longer matches the chosen region or period, stops a send
+  // before the render has caught up. An absent cache entry is no evidence of a problem.
+  const arePriceInputsCurrent = (input: Omit<PriceSnapshot, "sources" | "bankState" | "voucherState">, sources: PriceSources) => {
+    if (input.area) {
+      const bank = queryClient.getQueryState<BankAccountInfo[]>(voucherQueryKeys.bankAccountInfos);
+      if (bank) {
+        if (bank.status !== "success" || bank.fetchStatus !== "idle") return false;
+        const selected = bank.data?.find((bankAccount) => bankAccount.area === input.area);
+        if (!selected || (selected.bankName ?? "") !== input.bankName || (selected.accNum ?? "") !== input.accNum) return false;
+      }
+    }
+    if (input.type) {
+      const voucher = queryClient.getQueryState<VoucherPriceInfo[]>(voucherQueryKeys.voucherPriceInfos(input.type, input.year));
+      if (voucher) {
+        if (voucher.status !== "success" || voucher.fetchStatus !== "idle") return false;
+        if (input.duration) {
+          const selected = voucher.data?.find((row) => row.duration === input.duration);
+          if (!selected) return false;
+          if (PRICE_AMOUNT_KEYS.some((key) => sources[key] === "list" && formatCurrencyVariable(selected[key]) !== input[key])) return false;
+        }
+      }
+    }
+    return true;
+  };
+  const isPriceLookupCurrent = () => {
+    const input = priceSendInputsRef.current;
+    return !input.active || arePriceInputsCurrent(input, priceSourceRef.current);
+  };
+  // The lookup states a request is built from, captured when it is approved for sending.
+  const capturePriceSnapshot = (): PriceSnapshot | null => {
+    const input = priceSendInputsRef.current;
+    if (!input.active) return null;
+    return {
+      area: input.area,
+      type: input.type,
+      year: input.year,
+      duration: input.duration,
+      bankName: input.bankName,
+      accNum: input.accNum,
+      fullPrice: input.fullPrice,
+      grant: input.grant,
+      actualPrice: input.actualPrice,
+      sources: priceSourceRef.current,
+      bankState: input.area ? queryClient.getQueryState<BankAccountInfo[]>(voucherQueryKeys.bankAccountInfos) : undefined,
+      voucherState: input.type
+        ? queryClient.getQueryState<VoucherPriceInfo[]>(voucherQueryKeys.voucherPriceInfos(input.type, input.year))
+        : undefined,
+    };
+  };
+  // A request resumed later is checked against the states it was approved with, not the current form:
+  // any refresh, failure or refetch of those lookups since then means its figures are no longer vouched for.
+  const isPriceSnapshotCurrent = (snapshot: PriceSnapshot | null) => {
+    if (!snapshot) return true;
+    if (snapshot.area && queryClient.getQueryState<BankAccountInfo[]>(voucherQueryKeys.bankAccountInfos) !== snapshot.bankState) return false;
+    if (snapshot.type
+      && queryClient.getQueryState<VoucherPriceInfo[]>(voucherQueryKeys.voucherPriceInfos(snapshot.type, snapshot.year)) !== snapshot.voucherState) return false;
+    return arePriceInputsCurrent(snapshot, snapshot.sources);
+  };
+  const isPriceSendBlocked = () => Boolean(priceLookupIssueRef.current || priceBodyIssueRef.current) || !isPriceLookupCurrent();
+
   // The first thing that stops a send, and the field it belongs to. Each field
   // shows its own problem in its label-row slot (`short` is the one-line copy
   // for that slot); only "form" problems have no field to sit in.
@@ -1563,7 +1877,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       };
     }
     if (templateReadinessError) {
-      return { field: "template", message: templateReadinessError, short: isUnsupportedTemplate ? templateReadinessError : "템플릿을 불러오는 중이에요" };
+      return { field: "template", message: templateReadinessError, short: isUnsupportedTemplate ? templateReadinessError : isBranchListFailed ? "템플릿을 새로 불러오지 못했어요" : "템플릿을 불러오는 중이에요" };
     }
     if (!receiverPayload) {
       return { field: "receiver", message: RECIPIENT_REQUIRED_MESSAGE, short: "수신자를 추가해 주세요" };
@@ -1610,8 +1924,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         short: "영수증 링크를 준비하고 있어요",
       };
     }
+    if (priceLookupIssue) return priceLookupIssue;
     const missingVariable = selectedTemplateVariables.find(
-      (variable) => variable.required && !templateVariableValues[variable.key]?.trim(),
+      (variable) => variable.required && !(isBranchTemplateSelected ? branchTemplateVariableValues : templateVariableValues)[variable.key]?.trim(),
     );
     if (missingVariable) {
       return {
@@ -1620,6 +1935,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         short: "입력해 주세요",
       };
     }
+    if (priceBodyIssue) return priceBodyIssue;
     if (!body.trim()) return { field: "body", message: "메시지 본문을 입력해 주세요.", short: "본문을 입력해 주세요" };
     if (body.length > MAX_BODY) {
       return {
@@ -1631,9 +1947,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     return null;
   }, [
     body,
+    branchTemplateVariableValues,
+    isBranchListFailed,
+    isBranchTemplateSelected,
     isReceiptLinkPreparing,
     isServiceEndNoticeSelected,
     isUnsupportedTemplate,
+    priceBodyIssue,
+    priceLookupIssue,
     receiptLinkPreparation,
     receiptLinkPreparationError,
     receiverPayload,
@@ -1704,6 +2025,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         const key = payload.idempotencyKey!;
         const accepted = submission.accepted.get(key);
         if (accepted) return accepted;
+        // Final defense: checked synchronously right before the POST, with no await in between.
+        if (!isBranchTemplateListCurrent([payload])) throw new BranchTemplateListNotCurrentError();
+        if (!isPriceSnapshotCurrent(submission.priceSnapshot)) throw new PriceInputsNotCurrentError();
         const { data } = await api.post<unknown>("/message-deliveries/sms", payload, {
           params: { expectedBranchId: submission.branchId },
         });
@@ -1741,16 +2065,27 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       if (submission && currentDraftRef.current !== submission.fingerprint) return;
       setReceiver("");
       setRecipientNameInputValue("");
+      setManualRecipientName(null);
       setRecipients([]);
       setTemplateVariableValues({});
       setValuesClientId(null);
       setPriceInfoArea("");
       setBodyOverride(null);
+      priceSourceRef.current = NO_PRICE_SOURCES;
       submissionRef.current = null;
       recipientRequestKeys.current.clear();
       setReceiptLinkPreparation(null);
     },
     onError: async (err, submission) => {
+      if (err instanceof BranchTemplateListNotCurrentError || err instanceof PriceInputsNotCurrentError) {
+        // Nothing was dispatched: keep the draft, the idempotency keys and any accepted requests, and
+        // leave the outcome and retry locks untouched so a refreshed list can be resubmitted.
+        setDuplicateConfirmation(null);
+        setSuccessMessage(null);
+        setSubmitAttempted(true);
+        setErrorMessage(err instanceof PriceInputsNotCurrentError ? PRICE_INPUTS_NOT_CURRENT_MESSAGE : BRANCH_TEMPLATE_LIST_FAILED_MESSAGE);
+        return;
+      }
       const normalized = normalizeApiError(err, { operation: "mutation", locale: "ko-KR" });
       const canReplayBatch = submission !== null && submission.requests.length > 1;
       const recheckDuplicates = submission !== null && needsDuplicateRecheck(err, normalized);
@@ -1795,6 +2130,16 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         return { key: payload.idempotencyKey!, check: response.data };
       }));
       if (currentDraftRef.current !== submission.fingerprint) return;
+      // The list went stale or failed while the check ran: keep the draft and do not dispatch.
+      if (
+        templateReadinessErrorRef.current || isPriceSendBlocked() || !isPriceSnapshotCurrent(submission.priceSnapshot)
+        || !isBranchTemplateListCurrent(submission.requests)
+      ) {
+        setDuplicateConfirmation(null);
+        setSubmitAttempted(true);
+        if (!priceLookupIssueRef.current && !priceBodyIssueRef.current && !isPriceSnapshotCurrent(submission.priceSnapshot)) setErrorMessage(PRICE_INPUTS_NOT_CURRENT_MESSAGE);
+        return;
+      }
       setSendError(null);
       setSendRetryFingerprint(null);
       if (requireConfirmation || checks.some(({ check }) => check.matchIds.length > 0)) {
@@ -1910,6 +2255,32 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         setPriceInfoArea(client.areaId);
       }
     }
+    // A picked client puts the name back to following the current recipient.
+    setManualRecipientName(null);
+    // Each figure keeps its own source: only what the client actually fills becomes the client's. A client who
+    // changes the voucher type or period leaves the earlier figures without a source, so they are cleared and,
+    // while a period stands, taken from the list again.
+    const clientPriceUpdates = selectedTemplate.id === PRICE_INFO_TEMPLATE_ID
+      ? getClientPriceInfoVariableUpdates(client, bankAccountInfos)
+      : null;
+    const isPriceSelectionChanged = Boolean(clientPriceUpdates && (
+      (clientPriceUpdates.type && clientPriceUpdates.type !== templateVariableValues.type)
+      || (clientPriceUpdates.duration && clientPriceUpdates.duration !== templateVariableValues.duration)
+    ));
+    const clearedPriceKeys: PriceAmountKey[] = [];
+    if (clientPriceUpdates) {
+      const nextSources = { ...priceSourceRef.current };
+      const nextDuration = clientPriceUpdates.duration || templateVariableValues.duration;
+      PRICE_AMOUNT_KEYS.forEach((key) => {
+        if (clientPriceUpdates[key]) {
+          nextSources[key] = "client";
+        } else if (isPriceSelectionChanged) {
+          nextSources[key] = nextDuration ? "list" : null;
+          clearedPriceKeys.push(key);
+        }
+      });
+      priceSourceRef.current = nextSources;
+    }
     setTemplateVariableValues((current) => {
       const nextValues = replacesValues
         ? withoutClientValues(current, priceInfoArea !== "")
@@ -1924,8 +2295,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         }
       });
 
-      if (selectedTemplate.id === PRICE_INFO_TEMPLATE_ID) {
-        Object.entries(getClientPriceInfoVariableUpdates(client, bankAccountInfos)).forEach(([key, value]) => {
+      if (clientPriceUpdates) {
+        clearedPriceKeys.forEach((key) => { nextValues[key] = ""; });
+        Object.entries(clientPriceUpdates).forEach(([key, value]) => {
           if (value) {
             nextValues[key] = value;
           }
@@ -1934,7 +2306,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
       return nextValues;
     });
-    setBodyOverride(null);
+    // Nothing the template would fill in is known yet, so what the person has typed stays theirs.
+    if (!isTemplateAwaitingList) setBodyOverride(null);
   };
 
   const addManualRecipient = (rawQuery: string) => {
@@ -2039,8 +2412,92 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     setBodyOverride(null);
   };
 
+  // A refreshed lookup replaced figures the draft already holds. A generated body follows them; text the
+  // user wrote stays, and any old figure still in it keeps the send closed until the body is reviewed.
+  // `previous` holds the figures being replaced and `updates` their new values. Lookups can refresh in the
+  // same commit, before the state of the first one has rendered, so the figures that are valid now are
+  // tracked in a ref that every refresh in the commit updates in turn.
+  const currentFiguresRef = useRef<Partial<Record<RefreshedFigureKey, string>>>({});
+  useEffect(() => {
+    currentFiguresRef.current = Object.fromEntries(REFRESHED_FIGURE_KEYS.map((key) => [key, templateVariableValues[key]]));
+  });
+  const followRefreshedFigures = useCallback((previous: Readonly<Record<string, string | undefined>>, updates: Readonly<Record<string, string | undefined>>) => {
+    const next = { ...currentFiguresRef.current };
+    Object.entries(updates).forEach(([key, value]) => { next[key as RefreshedFigureKey] = value; });
+    currentFiguresRef.current = next;
+    if (bodyOverride === null) return;
+    const toValues = (figures: Readonly<Record<string, string | undefined>>) => Object.entries(figures)
+      .filter((entry): entry is [string, string] => Boolean(entry[1]))
+      .map(([key, value]): StaleBodyValue => ({ value, account: key === "accNum" }));
+    const valid = toValues(next);
+    const isValid = (stale: StaleBodyValue) => valid.some((value) => sameStaleBodyValue(value, stale));
+    setStaleBodyValues((current) => {
+      const kept: StaleBodyValue[] = [];
+      [...current, ...toValues(previous)].forEach((stale) => {
+        if (!isValid(stale) && !kept.some((value) => sameStaleBodyValue(value, stale))) kept.push(stale);
+      });
+      return kept.length === current.length && kept.every((value, index) => value === current[index]) ? current : kept;
+    });
+  }, [bodyOverride]);
+  // A recovered lookup can carry newer figures for the area or period already chosen.
+  useEffect(() => {
+    if (!isPriceInfoTemplateSelected || isBankAccountInfosLoading || isBankAccountInfosFailed || !priceInfoArea) return;
+    const selected = bankAccountInfos.find((bankAccount) => bankAccount.area === priceInfoArea);
+    if (!selected) return;
+    const bankName = selected.bankName ?? "";
+    const accNum = selected.accNum ?? "";
+    if (templateVariableValues.bankName === bankName && templateVariableValues.accNum === accNum) return;
+    setTemplateVariableValues((current) => ({ ...current, bankName, accNum }));
+    followRefreshedFigures(
+      { bankName: templateVariableValues.bankName, accNum: templateVariableValues.accNum },
+      { bankName, accNum },
+    );
+  }, [
+    bankAccountInfos,
+    followRefreshedFigures,
+    isBankAccountInfosFailed,
+    isBankAccountInfosLoading,
+    isPriceInfoTemplateSelected,
+    priceInfoArea,
+    templateVariableValues.accNum,
+    templateVariableValues.actualPrice,
+    templateVariableValues.bankName,
+    templateVariableValues.fullPrice,
+    templateVariableValues.grant,
+  ]);
+  useEffect(() => {
+    const duration = templateVariableValues.duration;
+    // A client's own saved amounts are not the schedule's: only figures taken from the list follow it.
+    const sources = priceSourceRef.current;
+    if (!PRICE_AMOUNT_KEYS.some((key) => sources[key] === "list")) return;
+    if (!isPriceInfoTemplateSelected || isVoucherPriceInfosLoading || isVoucherPriceInfosFailed || !duration) return;
+    const selected = voucherPriceInfos.find((voucher) => voucher.duration === duration);
+    if (!selected) return;
+    const updates: Partial<Record<PriceAmountKey, string>> = {};
+    PRICE_AMOUNT_KEYS.forEach((key) => {
+      if (sources[key] !== "list") return;
+      const value = formatCurrencyVariable(selected[key]);
+      if (templateVariableValues[key] !== value) updates[key] = value;
+    });
+    const changedKeys = PRICE_AMOUNT_KEYS.filter((key) => updates[key] !== undefined);
+    if (changedKeys.length === 0) return;
+    setTemplateVariableValues((current) => ({ ...current, ...updates }));
+    followRefreshedFigures(
+      Object.fromEntries(changedKeys.map((key) => [key, templateVariableValues[key]])),
+      updates,
+    );
+  }, [
+    followRefreshedFigures,
+    isPriceInfoTemplateSelected,
+    isVoucherPriceInfosFailed,
+    isVoucherPriceInfosLoading,
+    templateVariableValues,
+    voucherPriceInfos,
+  ]);
+
   const handlePriceInfoYearChange = (value: string) => {
     setPriceInfoVoucherYear(Number(value));
+    priceSourceRef.current = NO_PRICE_SOURCES;
     updateTemplateVariables({
       duration: "",
       weeks: "",
@@ -2059,6 +2516,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return;
     }
 
+    priceSourceRef.current = NO_PRICE_SOURCES;
     updateTemplateVariables({
       type: value,
       duration: "",
@@ -2080,6 +2538,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
     const selectedVoucher = voucherPriceInfos.find((voucher) => voucher.duration === value);
 
+    priceSourceRef.current = LIST_PRICE_SOURCES;
     updateTemplateVariables({
       duration: value,
       weeks: String(Math.floor(Number(value) / 5)),
@@ -2176,13 +2635,35 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         accepted: new Map(),
         fingerprint: sendPayloadFingerprint,
         branchId,
+        priceSnapshot: null,
       };
     }
 
+    if (!isBranchTemplateListCurrent(submissionRef.current!.requests)) {
+      setSubmitAttempted(true);
+      return;
+    }
+
+    if (!isPriceLookupCurrent()) {
+      setSubmitAttempted(true);
+      setErrorMessage(PRICE_INPUTS_NOT_CURRENT_MESSAGE);
+      return;
+    }
+
+    // Every explicit send is vouched for by the lookup states it passed just now. A resubmission of the
+    // same draft keeps its idempotency keys and accepted requests, but takes the new snapshot and never
+    // reuses an earlier duplicate approval.
+    const approved = submissionRef.current!;
+    const submission: SmsSubmission = {
+      ...approved,
+      requests: approved.requests.map(withoutDuplicateDecision),
+      priceSnapshot: capturePriceSnapshot(),
+    };
+    submissionRef.current = submission;
     setErrorMessage(null);
     setSuccessMessage(null);
     inFlightRef.current = true;
-    void checkDuplicates(submissionRef.current!);
+    void checkDuplicates(submission);
   };
 
   const visibleErrorMessage = (errorMessage ? getUserErrorMessage(errorMessage) : null)
@@ -2217,6 +2698,15 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         onApprove={() => {
           const confirmation = duplicateConfirmation;
           if (!confirmation || confirmation.submission.fingerprint !== currentDraftRef.current || inFlightRef.current) return;
+          if (
+            templateReadinessErrorRef.current || isPriceSendBlocked() || !isPriceSnapshotCurrent(confirmation.submission.priceSnapshot)
+            || !isBranchTemplateListCurrent(confirmation.submission.requests)
+          ) {
+            setDuplicateConfirmation(null);
+            setSubmitAttempted(true);
+            if (!priceLookupIssueRef.current && !priceBodyIssueRef.current && !isPriceSnapshotCurrent(confirmation.submission.priceSnapshot)) setErrorMessage(PRICE_INPUTS_NOT_CURRENT_MESSAGE);
+            return;
+          }
           const decisions = new Map(confirmation.checks.map(({ key, check: { checkedAt, matchIds, payloadHash } }) =>
             [key, { confirmed: true as const, checkedAt, matchIds, payloadHash }]));
           const submission = {
@@ -2296,7 +2786,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                       message={templateSlot}
                     />
                     <Select
-                      value={selectedTemplate.id}
+                      value={isTemplateAwaitingList || isTemplateUnresolved ? "" : selectedTemplate.id}
                       onValueChange={(value) => {
                         const option = templateOptions.find((template) => template.id === value);
                         if (option) handleTemplateSelect(option);
@@ -2307,9 +2797,25 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                         data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_template_row_select"
                         aria-invalid={templateSlot ? true : undefined}
                         aria-describedby={fieldMessageId("template-select")}
+                        aria-busy={isTemplateAwaitingList || undefined}
                         className={styles.templateSelectTrigger}
                       >
-                        <SelectValue placeholder="템플릿 선택" />
+                        {isTemplateAwaitingList ? (
+                          <>
+                            <span data-slot="select-value" className={styles.templateNamePending} aria-hidden="true">
+                              <Skeleton className="h-4 w-32" />
+                            </span>
+                            <LoadingState
+                              inline
+                              size="sm"
+                              label="템플릿을 불러오는 중"
+                              className="sr-only"
+                              data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_template_row_select_loading"
+                            />
+                          </>
+                        ) : (
+                          <SelectValue placeholder="템플릿 선택" />
+                        )}
                       </SelectTrigger>
                       <SelectContent
                         className={styles.templateSelectContent}
@@ -2351,6 +2857,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                           setRecipientNameInputValue(value);
                           // The notice takes a picked mother's name from her record, not from this box.
                           if (!isServiceEndNoticeSelected || recipients.every((item) => item.clientId === null)) {
+                            setManualRecipientName(value);
                             handleTemplateVariableChange("name", value);
                           }
                         }}
@@ -2358,6 +2865,28 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                         label=""
                         ariaDescribedBy={fieldMessageId("recipient-name")}
                       />
+                    </div>
+                  ) : reservesTemplateFields ? (
+                    <div
+                      data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_name-slot"
+                      data-slot="template-name-slot"
+                      aria-hidden="true"
+                      className={styles.formSection}
+                    >
+                      <FieldLabelRow
+                        data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_name-slot"
+                        htmlFor="recipient-name-slot"
+                        label=""
+                        message={null}
+                        messageId="recipient-name-slot-message"
+                      />
+                      <div
+                        data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_name-slot_control"
+                        data-slot="template-name-slot-control"
+                        className={styles.nameSlotControl}
+                      >
+                        {isTemplateAwaitingList || isBranchListRefreshing ? <Skeleton className={styles.nameSlotSkeleton} /> : null}
+                      </div>
                     </div>
                   ) : null}
 
@@ -2383,7 +2912,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                         placeholder="산모님을 선택해 주세요"
                         data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_row_input"
                       />
-                    ) : recipientNameVariable ? (
+                    ) : recipientNameVariable && !reservesTemplateFields ? (
                       <Input
                         id="receiver"
                         type="tel"
@@ -2437,8 +2966,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                   </div>
                 </div>
 
-                {renderedTemplateVariables.length > 0 || isPriceInfoTemplateSelected ? (
-                  <div data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables" className={styles.formCardSection}>
+                {reservesTemplateFields || renderedTemplateVariables.length > 0 || isPriceInfoTemplateSelected ? (
+                  <div
+                    data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables"
+                    data-slot={reservesTemplateFields ? "template-fields-viewport" : undefined}
+                    className={reservesTemplateFields ? styles.templateFieldsViewport : styles.formCardSection}
+                  >
                     {renderedTemplateVariables.map((variable) => {
                       const inputId = getVariableInputId(variable.key);
                       return (
@@ -2532,45 +3065,66 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                             htmlFor="price-info-duration"
                             label="서비스 기간"
                             required
-                            message={issueSlot("duration")}
+                            message={issueSlot("duration")
+                              ?? (isVoucherPriceInfosFailed
+                                ? { text: "불러오지 못했어요", tone: "err" }
+                                : isVoucherPriceInfosEmpty
+                                  ? { text: "선택할 기간이 없어요", tone: "muted" }
+                                  : null)}
                           />
-                          <Select
-                            value={templateVariableValues.duration ?? ""}
-                            onValueChange={handlePriceInfoDurationChange}
-                            disabled={!templateVariableValues.type || voucherPriceInfos.length === 0}
+                          <div
+                            data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_duration-frame"
+                            data-slot="price-info-select-frame"
+                            className={styles.selectFrame}
                           >
-                            <SelectTrigger
-                              data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_duration-select"
-                              id="price-info-duration"
-                              aria-describedby={fieldMessageId("price-info-duration")}
-                              className={styles.variableSelectTrigger}
+                            <Select
+                              value={templateVariableValues.duration ?? ""}
+                              onValueChange={handlePriceInfoDurationChange}
+                              disabled={!templateVariableValues.type || voucherPriceInfos.length === 0}
                             >
-                              {templateVariableValues.duration ? (
-                                <span data-slot="select-value">{templateVariableValues.duration}일</span>
-                              ) : (
-                                <SelectValue
-                                  placeholder={
-                                    isVoucherPriceInfosLoading ? "" : "서비스 기간"
-                                  }
-                                />
-                              )}
-                              {isVoucherPriceInfosLoading ? (
-                                <LoadingState
-                                  inline
-                                  size="sm"
-                                  label="서비스 기간을 불러오는 중"
-                                  data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_duration-select_loading"
-                                />
-                              ) : null}
-                            </SelectTrigger>
-                            <SelectContent className={styles.templateSelectContent}>
-                              {voucherPriceInfos.map((voucher) => (
-                                <SelectItem key={voucher.id} value={voucher.duration}>
-                                  {voucher.duration}일
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                              <SelectTrigger
+                                data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_duration-frame_select"
+                                id="price-info-duration"
+                                aria-describedby={fieldMessageId("price-info-duration")}
+                                className={styles.variableSelectTrigger}
+                              >
+                                {templateVariableValues.duration ? (
+                                  <span data-slot="select-value">{templateVariableValues.duration}일</span>
+                                ) : (
+                                  <SelectValue placeholder="서비스 기간" />
+                                )}
+                                {isVoucherPriceInfosLoading ? (
+                                  <LoadingState
+                                    inline
+                                    size="sm"
+                                    label="서비스 기간을 불러오는 중"
+                                    data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_duration-frame_select_loading"
+                                  />
+                                ) : null}
+                              </SelectTrigger>
+                              <SelectContent className={styles.templateSelectContent}>
+                                {voucherPriceInfos.map((voucher) => (
+                                  <SelectItem key={voucher.id} value={voucher.duration}>
+                                    {voucher.duration}일
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            {isVoucherPriceInfosFailed ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_duration-frame_retry"
+                                data-slot="price-info-select-retry"
+                                className={styles.selectRetry}
+                                aria-label="서비스 기간 다시 불러오기"
+                                onClick={() => void voucherPriceQuery.refetch?.()}
+                              >
+                                다시 시도
+                              </Button>
+                            ) : null}
+                          </div>
                         </div>
 
                         <div
@@ -2583,45 +3137,71 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                             htmlFor="price-info-bank-account"
                             label="지역"
                             required
-                            message={issueSlot("bankAccount")}
+                            message={issueSlot("bankAccount")
+                              ?? (isBankAccountInfosFailed
+                                ? { text: "불러오지 못했어요", tone: "err" }
+                                : isBankAccountInfosEmpty
+                                  ? { text: "등록된 지역이 없어요", tone: "muted" }
+                                  : null)}
                           />
-                          <Select
-                            value={priceInfoArea}
-                            onValueChange={handlePriceInfoAreaChange}
-                            disabled={isBankAccountInfosLoading || bankAccountInfos.length === 0}
+                          <div
+                            data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_bank-account-frame"
+                            data-slot="price-info-select-frame"
+                            className={styles.selectFrame}
                           >
-                            <SelectTrigger
-                              data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_bank-account-select"
-                              id="price-info-bank-account"
-                              aria-describedby={fieldMessageId("price-info-bank-account")}
-                              className={styles.variableSelectTrigger}
+                            <Select
+                              value={priceInfoArea}
+                              onValueChange={handlePriceInfoAreaChange}
+                              disabled={isBankAccountInfosLoading || bankAccountInfos.length === 0}
                             >
-                              {priceInfoArea ? (
-                                <span data-slot="select-value">{getBankAccountDisplayLabel(priceInfoArea, bankAccountInfos)}</span>
-                              ) : (
-                                <SelectValue
-                                  placeholder={
-                                    isBankAccountInfosLoading ? "" : "지역"
-                                  }
-                                />
-                              )}
-                              {isBankAccountInfosLoading ? (
-                                <LoadingState
-                                  inline
-                                  size="sm"
-                                  label="지역을 불러오는 중"
-                                  data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_bank-account-select_loading"
-                                />
-                              ) : null}
-                            </SelectTrigger>
-                            <SelectContent className={styles.templateSelectContent}>
-                              {bankAccountInfos.map((bankAccount) => (
-                                <SelectItem key={bankAccount.area} value={bankAccount.area}>
-                                  {getBankAccountDisplayLabel(bankAccount.area, bankAccountInfos)}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                              <SelectTrigger
+                                data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_bank-account-frame_select"
+                                id="price-info-bank-account"
+                                aria-describedby={fieldMessageId("price-info-bank-account")}
+                                className={styles.variableSelectTrigger}
+                              >
+                                {priceInfoArea ? (
+                                  // A chosen area waits for its account details; an unchosen one keeps its name.
+                                  <span data-slot="select-value">
+                                    {isBankAccountInfosLoading
+                                      ? <Skeleton className="h-4 w-28" />
+                                      : getBankAccountDisplayLabel(priceInfoArea, bankAccountInfos)}
+                                  </span>
+                                ) : (
+                                  <SelectValue placeholder="지역" />
+                                )}
+                                {isBankAccountInfosLoading ? (
+                                  <LoadingState
+                                    inline
+                                    size="sm"
+                                    label="지역을 불러오는 중"
+                                    data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_bank-account-frame_select_loading"
+                                  />
+                                ) : null}
+                              </SelectTrigger>
+                              <SelectContent className={styles.templateSelectContent}>
+                                {bankAccountInfos.map((bankAccount) => (
+                                  <SelectItem key={bankAccount.area} value={bankAccount.area}>
+                                    {getBankAccountDisplayLabel(bankAccount.area, bankAccountInfos)}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            {isBankAccountInfosFailed ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_bank-account-frame_retry"
+                                data-slot="price-info-select-retry"
+                                className={styles.selectRetry}
+                                aria-label="지역 다시 불러오기"
+                                onClick={() => void bankAccountQuery.refetch?.()}
+                              >
+                                다시 시도
+                              </Button>
+                            ) : null}
+                          </div>
                         </div>
 
                         <div
@@ -2708,23 +3288,41 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                       <button
                         type="button"
                         data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_message-body_row_header_copy"
-                        className="list-action ml-auto justify-end"
+                        className="list-action ml-auto justify-end" disabled={isBodyAwaitingTemplate}
                         onClick={() => void navigator.clipboard.writeText(body)}
                       >
                         복사
                       </button>
                     </div>
-                    <MsgField
-                      data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_message-body_row_field"
-                      inputId="body"
-                      ariaLabel="메시지 본문"
-                      ariaDescribedBy={fieldMessageId("body")}
-                      value={body}
-                      maxLength={MAX_BODY}
-                      onChange={setBodyOverride}
-                      className={styles.messageField}
-                      textareaClassName={styles.messageFieldTextarea}
-                    />
+                    <div
+                      data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_message-body_row_frame"
+                      data-slot="message-body-frame"
+                      className={styles.messageFieldFrame}
+                    >
+                      <MsgField
+                        data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_message-body_row_frame_field"
+                        inputId="body"
+                        ariaLabel="메시지 본문"
+                        ariaDescribedBy={fieldMessageId("body")}
+                        value={body}
+                        maxLength={MAX_BODY}
+                        onChange={setBodyOverride}
+                        className={styles.messageField}
+                        textareaClassName={styles.messageFieldTextarea}
+                      />
+                      {isBodyAwaitingTemplate ? (
+                        <div
+                          data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_message-body_row_frame_pending"
+                          data-slot="message-body-pending"
+                          aria-hidden="true"
+                          className={styles.messageFieldPending}
+                        >
+                          <Skeleton className="h-3 w-4/5" />
+                          <Skeleton className="h-3 w-full" />
+                          <Skeleton className="h-3 w-3/5" />
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
               </div>

@@ -836,7 +836,7 @@ test.describe("Mobile contracts list rows", () => {
 
     // The list card keeps the hydrated geometry without the class too: redesign.css
     // gives the first paint the same shell offsets through
-    // `body:has([data-slot="list-content"])`.
+    // `body:has([data-slot="contracts-list-content"])`.
     expect(afterHydrationClass.card).toEqual(beforeHydrationClass.card);
   });
 
@@ -944,7 +944,7 @@ test.describe("Mobile contracts list rows", () => {
           frames.push({
             classWithoutList:
               document.body.classList.contains("mobile-contracts-route")
-              && !document.querySelector('[data-slot="list-content"]'),
+              && !document.querySelector('[data-slot="contracts-list-content"]'),
             blockTop,
           });
           requestAnimationFrame(sample);

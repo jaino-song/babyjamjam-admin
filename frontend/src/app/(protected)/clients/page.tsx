@@ -1,7 +1,15 @@
 "use client";
 
 import type { ServiceRecordHouseholdResetResult } from "@babyjamjam/shared/utils";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type MouseEvent,
+} from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDebounce } from "use-debounce";
@@ -71,7 +79,6 @@ import { useLocale } from "@/providers/LocaleProvider";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 import { canManageBranchFromAuthQuery } from "@/lib/auth/branch-role-policy";
 import { t } from "@/lib/i18n/translations";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -111,6 +118,11 @@ const CLIENT_SECTIONS = [
 ] as const;
 
 type ClientSectionId = (typeof CLIENT_SECTIONS)[number]["id"];
+
+interface ClientCreateEntry {
+    action: HTMLButtonElement;
+    scrollPositions: Array<{ element: HTMLElement; top: number; left: number }>;
+}
 
 type PendingCreateDiscardAction =
     | { type: "filter"; filter: ClientListTab }
@@ -318,6 +330,10 @@ export default function ClientsPage() {
     const deleteClient = useDeleteClient();
     const previousBranchIdRef = useRef<string | null | undefined>(undefined);
     const createdClientSelectionRef = useRef<Client | null>(null);
+    const clientDetailRef = useRef<HTMLDivElement>(null);
+    const createEntryRef = useRef<ClientCreateEntry | null>(null);
+    const restoreCreateEntryRef = useRef<ClientCreateEntry | null>(null);
+    const discardCloseFocusRef = useRef<HTMLButtonElement | null>(null);
 
     const effectiveClientIdParam = urlSelectionSuppressed ? null : clientIdParam;
     const effectiveOpenClientForm = urlSelectionSuppressed ? false : shouldOpenClientFormFromUrl;
@@ -374,6 +390,18 @@ export default function ClientsPage() {
         && activeSelectedClient === null;
     const panelFormClient = formDialogOpen ? null : editingClient;
     const shouldShowClientFormPanel = isCreatingClient || effectiveOpenClientForm || panelFormClient !== null;
+    useLayoutEffect(() => {
+        const entry = restoreCreateEntryRef.current;
+        if (shouldShowClientFormPanel || !entry) return;
+
+        restoreCreateEntryRef.current = null;
+        for (const { element, top, left } of entry.scrollPositions) {
+            element.scrollTop = top;
+            element.scrollLeft = left;
+        }
+        entry.action.focus({ preventScroll: true });
+    }, [shouldShowClientFormPanel]);
+
     const receiptClientId = activeSection === "list" && !shouldShowClientFormPanel
         ? activeSelectedClient?.id ?? null
         : null;
@@ -398,6 +426,8 @@ export default function ClientsPage() {
         setFormDialogOpen(false);
         setTabRequest(null);
         createdClientSelectionRef.current = null;
+        createEntryRef.current = null;
+        restoreCreateEntryRef.current = null;
         setSelectedClient(null);
         setIsCreatingClient(false);
         setClientFormActiveStep(0);
@@ -444,21 +474,31 @@ export default function ClientsPage() {
         applySectionChange(nextSection);
     };
 
-    const handleAddNew = () => {
+    const handleAddNew = (event?: MouseEvent<HTMLButtonElement>) => {
         if (formDialogOpen || pendingCreateDiscard !== null) return;
         if (shouldShowClientFormPanel) return;
 
-        setActiveSection("list");
-        clearClientSelectionSources();
-        setEditingClient(null);
-        setIsCreateFormDirty(false);
-        setPendingCreateDiscard(null);
+        const action = event?.currentTarget;
+        if (action) {
+            const listScroll = action
+                .closest('[data-slot="list-panel"]')
+                ?.querySelector<HTMLElement>('[data-slot="list-panel-content"]');
+            const detailScroll = clientDetailRef.current
+                ?.querySelector<HTMLElement>('[data-slot="detail-panel-scroll-content"]');
+            const scrollPositions = [listScroll, detailScroll].flatMap(element =>
+                element ? [{ element, top: element.scrollTop, left: element.scrollLeft }] : [],
+            );
+            createEntryRef.current = { action, scrollPositions };
+        }
+        pendingEditReadRef.current = null;
+        setClientFormActiveStep(0);
         setIsCreatingClient(true);
     };
 
     const handleSelectServiceRecordMissingClient = (clientId: number, caseId?: string): boolean => {
         if (formDialogOpen || pendingCreateDiscard !== null) return false;
         if (shouldShowClientFormPanel && isCreateFormDirty) return false;
+        createEntryRef.current = null;
         pendingEditReadRef.current = null;
         setEditingClient(null);
         setActiveSection("list");
@@ -619,8 +659,10 @@ export default function ClientsPage() {
                 return;
             }
 
-            handleClientFormPanelClose();
-            return;
+            if (!isCreatingClient) {
+                handleClientFormPanelClose();
+                return;
+            }
         }
 
         clearClientSelectionSources();
@@ -681,11 +723,18 @@ export default function ClientsPage() {
         }
 
         if (panelFormClient) return;
+        if (isCreatingClient) {
+            restoreCreateEntryRef.current = createEntryRef.current;
+            createEntryRef.current = null;
+            return;
+        }
         clearClientSelectionSources();
     };
 
     const handleClientFormPanelSuccess = (client: Client) => {
         createdClientSelectionRef.current = client;
+        createEntryRef.current = null;
+        setTabRequest(null);
         setIsCreatingClient(false);
         setSelectedClient(client);
         setClientFormActiveStep(0);
@@ -709,7 +758,8 @@ export default function ClientsPage() {
             return;
         }
 
-        if (panelFormClient && action.type === "close") {
+        if (action.type === "close") {
+            discardCloseFocusRef.current = createEntryRef.current?.action ?? null;
             handleClientFormPanelClose();
             return;
         }
@@ -736,9 +786,12 @@ export default function ClientsPage() {
     const isDirectoryInitialError = isSearchSettled && directory.isInitialError;
     const isDirectoryRefreshError = isSearchSettled && directory.hasStaleData;
     // The matched count only: "89명" for the whole branch, "검색 결과 8명" while a search is applied.
-    const listScopeSubtitle = matchedTotal !== null && !isDirectoryInitialError
+    const knownListCount = matchedTotal !== null && !isDirectoryInitialError
         ? debouncedSearchQuery ? `검색 결과 ${matchedTotal}명` : `${matchedTotal}명`
         : undefined;
+    const isListCountLoading = knownListCount === undefined && isDirectoryInitialLoading
+        && !isDirectoryUnavailable && !isDirectoryInitialError;
+    const listScopeSubtitle = knownListCount ?? (isListCountLoading ? undefined : "—");
     const listSubHeader = isDirectoryRefreshError ? (
         <StaleDataNotice
             dataComponent="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_cached-data-error"
@@ -767,7 +820,7 @@ export default function ClientsPage() {
                 </Alert>
             ) : null}
             <StatsBar
-                name="desktop_clients_page" density="responsive-square" showDocumentJobs="whenActive"
+                name="desktop_clients_page" density="responsive-square" showDocumentJobs="always"
                 isLoading={isSummaryInitialLoading}
                 trailing={<ServiceRecordMissingStatMini name="desktop_clients_page" density="responsive-square" onSelectClient={handleSelectServiceRecordMissingClient} />}
                 items={[
@@ -798,7 +851,7 @@ export default function ClientsPage() {
                     {activeSection === "list" ? (
                         <section
                             data-component="desktop_clients_page_sections_section-content_list-section"
-                            className="flex min-h-0 flex-1 flex-col"
+                            className="flex min-h-0 flex-1 flex-col [&_[data-slot=split-layout-panel]]:animate-none"
                         >
                             <SplitLayout data-component="desktop_clients_page_sections_section-content_list-section_split-layout"
                                 hasSelection={shouldShowClientFormPanel || !!activeSelectedClient || isDeepLinkedClientLoadFailed}
@@ -807,6 +860,7 @@ export default function ClientsPage() {
                 <ListPanel data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel"
                     title="고객 목록"
                     subtitle={listScopeSubtitle}
+                    isSubtitleLoading={isListCountLoading}
                     tabs={FILTER_CHIPS}
                     activeTab={activeFilter}
                     onTabChange={handleFilterChange}
@@ -821,7 +875,7 @@ export default function ClientsPage() {
                             label={t(locale, "clients.add")}
                             onClick={handleAddNew}
                             data-testid="add-client-button"
-                            data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_header_add"
+                            data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_top-area_header_actions_add"
                             className={
                                 shouldShowClientFormPanel
                                     ? "max-w-full shrink-0 whitespace-nowrap bg-v3-primary text-white hover:bg-v3-primary"
@@ -871,6 +925,7 @@ export default function ClientsPage() {
 	                                    fetchingMoreCount={3}
 	                                    className="space-y-2"
 	                                    itemVariant="card"
+	                                    slotClassName="animate-none!"
 	                                    getSlotState={({ item, isLoading }) => ({
 	                                        isActive: !isLoading && item?.id === activeSelectedClient?.id,
 	                                        isInteractive: !isLoading && Boolean(item),
@@ -879,22 +934,7 @@ export default function ClientsPage() {
 	                                    hasMore={Boolean(directory.hasNextPage && !directory.isNextPageError)}
 	                                    onLoadMore={() => void directory.fetchNextPage()}
 	                                    isFetchingMore={directory.isFetchingNextPage}
-	                                    render={({ item, isLoading }) => {
-	                                        const client = item;
-	                                        if (isLoading) {
-	                                            return (
-	                                                <>
-	                                                    <div data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_avatar-skeleton" className="flex h-[calc(44px*var(--glint-ui-scale,1))] w-[calc(44px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[14px] bg-v3-dim-white shadow-md">
-	                                                        <Skeleton className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))] rounded-md bg-white/70" />
-	                                                    </div>
-	                                                    <div data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_info-skeleton" className="flex-1 min-w-0">
-	                                                        <Skeleton className="h-[calc(16px*var(--glint-ui-scale,1))] w-[calc(112px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
-	                                                        <Skeleton className="mt-[calc(6px*var(--glint-ui-scale,1))] h-[calc(12px*var(--glint-ui-scale,1))] w-[calc(192px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
-	                                                    </div>
-	                                                    <Skeleton className="h-[calc(24px*var(--glint-ui-scale,1))] w-[calc(56px*var(--glint-ui-scale,1))] rounded-full bg-v3-dim-white" />
-	                                                </>
-	                                            );
-	                                        }
+	                                    render={({ item: client }) => {
 	                                        if (!client) return null;
 	                                        const clientBadges = getClientBadges(client);
 	                                        const sortedClientBadges = prioritizeClientBadges(clientBadges);
@@ -952,6 +992,7 @@ export default function ClientsPage() {
 	                        </div>
 	                </ListPanel>
 
+                <>
                 {shouldShowClientFormPanel ? (
                     <ClientFormPanel
                         data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-panel_form-panel"
@@ -983,11 +1024,15 @@ export default function ClientsPage() {
                             </DetailPanel>
                         )}
                     />
-                ) : activeSelectedClient ? (
+                ) : null}
+                {/* Preserve the detail tab and its selected record case during in-place creation. */}
+                {activeSelectedClient && (!shouldShowClientFormPanel || isCreatingClient) ? (
                     <div
-                        key={`clients-detail-${activeSelectedClient.id}`}
+                        key={activeSelectedClient.id}
+                        ref={clientDetailRef}
                         data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection"
-                        className="h-full min-h-0 animate-v3-slide-up"
+                        className="h-full min-h-0"
+                        hidden={shouldShowClientFormPanel}
                     >
                         <ClientDetailPanel
                             client={activeSelectedClient}
@@ -1088,7 +1133,7 @@ export default function ClientsPage() {
                             }
                         />
                     </div>
-                ) : isDeepLinkedClientLoadFailed ? (
+                ) : !shouldShowClientFormPanel && isDeepLinkedClientLoadFailed ? (
                     <QueryErrorState
                         dataComponent="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_load-error"
                         size="panel"
@@ -1096,12 +1141,13 @@ export default function ClientsPage() {
                         onRetry={() => void refetchClientFromParam()}
                         isRetrying={isClientFromParamFetching}
                     />
-                ) : (
+                ) : !shouldShowClientFormPanel ? (
                     <EmptyState
                         icon={Users}
                         message="고객을 선택하면 상세 정보가 표시됩니다"
                     />
-                )}
+                ) : null}
+                </>
                             </SplitLayout>
                         </section>
                     ) : (
@@ -1215,6 +1261,13 @@ export default function ClientsPage() {
                 title="작성 중인 고객 정보를 버리시겠습니까?"
                 description="입력한 내용은 저장되지 않습니다."
                 approvalLabel="버리기"
+                onCloseAutoFocus={(event) => {
+                    const action = discardCloseFocusRef.current;
+                    discardCloseFocusRef.current = null;
+                    if (!action?.isConnected) return;
+                    event.preventDefault();
+                    action.focus({ preventScroll: true });
+                }}
                 onApprove={handleDiscardCreateDraft}
             />
 

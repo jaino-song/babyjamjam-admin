@@ -58,10 +58,8 @@ export function MessagesTriggersPage(): ReactElement {
   );
   const selectedGroup = rulesQuery.data?.groups.find((group) => group.id === selectedItemId);
   const isCreating = selectedItemId === NEW_RULE_ITEM_ID;
-  const authoritySettled = !authUserQuery.isPending
-    && !authUserQuery.isLoading
-    && !authUserQuery.isFetching
-    && !authUserQuery.isError;
+  const isAuthPending = authUserQuery.isPending || authUserQuery.isLoading || authUserQuery.isFetching;
+  const authoritySettled = !isAuthPending && !authUserQuery.isError;
   const canRenderAuthorizedDetail = canManage || (
     canManageBranch(authUserQuery.data)
     && !authUserQuery.isPending
@@ -173,11 +171,11 @@ export function MessagesTriggersPage(): ReactElement {
                 onCreate={() => openItem(NEW_RULE_ITEM_ID)}
                 onEdit={(rule) => openItem(rule.id)}
                 onEditGroup={(group) => openItem(group.id)}
-                beforeItems={canManage ? (
+                automationSettings={canManage ? (
                   <ClientRegistrationPolicySettings
-                    data-component={`${AUTOMATION_LIST_BASE}_client-registration-policy`}
+                    data-component={`${AUTOMATION_LIST_BASE}_items_settings_client-registration-policy`}
                   />
-                ) : undefined}
+                ) : isAuthPending ? "loading" : undefined}
               />
             )}
             detail={detail}

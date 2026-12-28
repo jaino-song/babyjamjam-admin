@@ -107,6 +107,7 @@ import {
   type EformsignStatusCategoryParam,
   type EformsignStatusSignal,
 } from "@/services/api";
+import { ContractListLoadingRows } from "@/components/app/mobile-redesign/ListCardBody";
 import {
   Badge,
   ListCard,
@@ -291,28 +292,6 @@ const CONTRACT_EVENT_TYPE_KEYS = [
 ] as const;
 
 type UnknownRecord = Record<string, unknown>;
-
-function ContractListLoadingRows() {
-  return (
-    <>
-      {Array.from({ length: CONTRACT_LIST_INITIAL_VISIBLE_COUNT }).map((_, index) => (
-        <div
-          className="contracts-loading-row"
-          data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_loading-row"
-          aria-hidden="true"
-          key={`contracts-loading-row-${index}`}
-        >
-          <span className="contracts-loading-avatar skeleton-base" />
-          <span className="contracts-loading-text">
-            <span className="contracts-loading-name skeleton-base" />
-            <span className="contracts-loading-meta skeleton-base" />
-          </span>
-          <span className="contracts-loading-badge skeleton-base" />
-        </div>
-      ))}
-    </>
-  );
-}
 
 const CATEGORY_BY_DISPLAY_STATUS: Record<string, ContractCategory> = {
   pending: "drafting",
@@ -2884,7 +2863,12 @@ export default function ContractsPage() {
   const totalDocs = totalRows;
   const activeSectionLabel = activeSection === "maternal-contracts" ? "산모 계약서" : activeSection === "service-records" ? "제공기록지" : "자동화";
   const listCount = activeSection === "automations" ? undefined : isContractsLoading ? (
-    <span className="contracts-count-placeholder skeleton-base" aria-label="계약서 불러오는 중" />
+    <span
+      className="contracts-count-placeholder skeleton-base"
+      data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_header_count-placeholder"
+      data-slot="contracts-count-placeholder"
+      aria-label="계약서 불러오는 중"
+    />
   ) : isListLoadFailed ? (
     "—"
   ) : (
@@ -2902,9 +2886,9 @@ export default function ContractsPage() {
       }}
       list={
         <div
-          className="shell-content flex-col gap-[calc(8px*var(--glint-ui-scale,1))]"
+          className="shell-content contracts-list-content flex-col gap-[calc(8px*var(--glint-ui-scale,1))]"
           data-component="mobile_contracts_detail-sheet_stack_list-page_content"
-          data-slot="list-content"
+          data-slot="contracts-list-content"
         >
           <MobileSectionNav
             data-component="mobile_contracts_detail-sheet_stack_list-page_content_section-nav"
@@ -2931,18 +2915,15 @@ export default function ContractsPage() {
             activeFilter={activeFilter}
             onFilterChange={(label) => setActiveFilter(label as FilterKey)}
             scrollRef={activeSection === "automations" ? undefined : scrollContainerRef}
-            loadMore={
-              activeSection === "automations" ? false : isContractsLoading ? (
-                <div
-                  className="contracts-load-more-placeholder skeleton-base"
-                  data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_load-more_placeholder"
-                  aria-hidden="true"
-                />
-              ) : (
-                isInitialLoad && hasMore
-              )
-            }
-            onLoadMore={loadMore}
+            loadMore={activeSection === "automations" ? false : isContractsLoading ? (
+              <div
+                className="contracts-load-more-placeholder skeleton-base"
+                data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_load-more_placeholder"
+                data-slot="contracts-load-more-placeholder"
+                aria-hidden="true"
+              />
+            ) : isInitialLoad && hasMore}
+            onLoadMore={activeSection === "automations" ? undefined : loadMore}
             isLoadingMore={isFetchingNextPage}
             beforeScroll={activeSection === "automations" ? undefined : (
               <>
@@ -2984,7 +2965,11 @@ export default function ContractsPage() {
                 onEdit={() => setIsAutomationEditorOpen(true)}
               />
             ) : isContractsLoading ? (
-              <ContractListLoadingRows />
+              <ContractListLoadingRows
+                data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_loading-row"
+                rowCount={CONTRACT_LIST_INITIAL_VISIBLE_COUNT}
+                serviceRecords={activeSection === "service-records"}
+              />
             ) : isListLoadFailed ? (
               <QueryErrorState
                 dataComponent="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_load-error"
@@ -3011,7 +2996,7 @@ export default function ContractsPage() {
               <>
                 {visibleSections.map((section) => (
                 <div className="section-block" key={section.key}>
-                  {section.docs.map((doc, idx) => {
+                  {section.docs.map((doc) => {
                     const cat = categorize(doc, calendar);
                     const tones = categoryTones(cat);
                     const meta = progressLabel(doc, calendar);
@@ -3035,6 +3020,7 @@ export default function ContractsPage() {
                     return (
                       <ListItemRow
                         key={doc.id}
+                        className={isServiceRecordRow ? "service-record-list-item" : undefined}
                         data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_row"
                         left={
                           <div
@@ -3051,7 +3037,6 @@ export default function ContractsPage() {
                           </div>
                         }
                         name={name}
-                        style={{ animationDelay: `${Math.min(idx, 4) * 40}ms` }}
                         meta={
                           isServiceRecordRow ? (
                             <>

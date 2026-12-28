@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
+import { templateQueryKeys } from "@/hooks/use-message-templates";
 import NewMessagePage from "../page";
 
 const mockApiPost = jest.fn();
@@ -123,6 +124,7 @@ jest.mock("@/features/system-templates/hooks", () => ({
 }));
 
 jest.mock("@/hooks/use-message-templates", () => ({
+  ...jest.requireActual("@/hooks/use-message-templates"),
   useMessageTemplates: () => mockUseMessageTemplates(),
 }));
 
@@ -241,11 +243,22 @@ describe("messages/new branch template readiness", () => {
     expect(mockDuplicateCheck).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { data: undefined, isLoading: true, isError: false },
-    { data: undefined, isLoading: false, isError: true },
-  ])("shows a recoverable explanation for a user-template deep link while its list is unavailable (%j)", (query) => {
-    mockUseMessageTemplates.mockReturnValue(query);
+  it("waits, instead of calling the choice unsupported, for a user-template deep link while its list is loading", () => {
+    mockUseMessageTemplates.mockReturnValue({ data: undefined, isLoading: true, isError: false });
+    mockSearchParams = new URLSearchParams({ template: "branch-template-1", body: "supplied custom body" });
+    renderPage();
+    expect(screen.getByRole("button", { name: "즉시 발송" })).toBeEnabled();
+    submitForm();
+    expect(document.getElementById("template-select-message")).toHaveTextContent("템플릿을 불러오는 중이에요");
+    expect(document.getElementById("template-select-message")).not.toHaveTextContent("직접 발송할 수 없습니다");
+    // What was supplied with the link stays; only the template's own name and body wait.
+    expect(screen.getByLabelText("메시지 본문")).toHaveValue("supplied custom body");
+    expect(mockApiPost).not.toHaveBeenCalled();
+    expect(mockDuplicateCheck).not.toHaveBeenCalled();
+  });
+
+  it("shows a recoverable explanation for a user-template deep link after its list failed", () => {
+    mockUseMessageTemplates.mockReturnValue({ data: undefined, isLoading: false, isError: true });
     mockSearchParams = new URLSearchParams({ template: "branch-template-1", body: "supplied custom body" });
     renderPage();
     expect(screen.getByRole("button", { name: "즉시 발송" })).toBeEnabled();
@@ -396,5 +409,27 @@ describe("messages/new branch template readiness", () => {
         { params: { expectedBranchId: "branch-a" } },
       );
     });
+  });
+
+  it("does not read the branch template list cache when no request uses a branch template", async () => {
+    const getQueryState = jest.spyOn(QueryClient.prototype, "getQueryState");
+    try {
+      mockSearchParams = new URLSearchParams({ template: "__custom__", body: "직접 작성한 본문" });
+      renderPage();
+
+      await addManualRecipient();
+      fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+
+      await waitFor(() => {
+        expect(mockApiPost).toHaveBeenCalledWith(
+          "/message-deliveries/sms",
+          expect.objectContaining({ message: "직접 작성한 본문" }),
+          { params: { expectedBranchId: "branch-a" } },
+        );
+      });
+      expect(getQueryState).not.toHaveBeenCalledWith(templateQueryKeys.lists());
+    } finally {
+      getQueryState.mockRestore();
+    }
   });
 });

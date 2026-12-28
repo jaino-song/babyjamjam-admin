@@ -9,6 +9,7 @@ export type ContractReviewAction = "finalize" | "preview";
 interface ContractReviewActionButtonProps {
   "data-component": string;
   action: ContractReviewAction;
+  disabled?: boolean;
   onFinalize: () => void;
   onPreview: () => void;
 }
@@ -16,6 +17,7 @@ interface ContractReviewActionButtonProps {
 export function ContractReviewActionButton({
   "data-component": dataComponent,
   action,
+  disabled,
   onFinalize,
   onPreview,
 }: ContractReviewActionButtonProps) {
@@ -28,6 +30,7 @@ export function ContractReviewActionButton({
       data-component={dataComponent}
       data-review-action={action}
       className="w-[calc(176px*var(--glint-ui-scale,1))]"
+      disabled={disabled}
       onClick={opensPreview ? onPreview : onFinalize}
     >
       {opensPreview ? (

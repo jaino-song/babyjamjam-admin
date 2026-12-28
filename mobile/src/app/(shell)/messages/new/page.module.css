@@ -29,6 +29,11 @@
   overflow: hidden;
 }
 
+.messagesContent {
+  /* Reserve the outer scroll gutter before template fields can cause overflow. */
+  scrollbar-gutter: stable;
+}
+
 .msgScroll {
   display: flex;
   min-height: 0;
@@ -69,6 +74,30 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.nameSlotControl {
+  height: 44px;
+}
+
+.nameSlotSkeleton {
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+}
+
+/* A deep-linked template's variable rows are unknown until it loads: this fixed viewport keeps the
+   body where it is when they arrive, and scrolls inside itself if there are more than it shows. */
+.templateFieldsViewport {
+  box-sizing: border-box;
+  display: flex;
+  height: 152px;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 16px;
+  margin: -2px;
+  padding: 2px;
+  overflow-y: auto;
 }
 
 .formSectionHeader {
@@ -299,6 +328,26 @@
   text-align: right;
 }
 
+.templateNamePending {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.messageFieldFrame {
+  position: relative;
+}
+
+/* Waiting lines sit inside the real field, over its empty first lines; the field keeps its size. */
+.messageFieldPending {
+  position: absolute;
+  inset: 12px 14px auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+
 .messageField {
   border-radius: 12px;
   background: hsl(var(--v3-dim-white));
@@ -329,4 +378,20 @@
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* The retry control sits inside the select's own frame, so a failure adds no height. */
+.selectFrame {
+  position: relative;
+}
+
+.selectRetry {
+  position: absolute;
+  top: 50%;
+  right: 36px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 0.72rem;
+  transform: translateY(-50%);
 }

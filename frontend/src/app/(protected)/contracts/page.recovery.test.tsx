@@ -253,7 +253,10 @@ describe("ContractsPage iframe recovery entry", () => {
     ));
     const page = renderPage();
     fireEvent.click(await screen.findByText(candidateDocument.document_name));
-    fireEvent.keyDown(await screen.findByRole("button", { name: "계약 작업 더보기" }), { key: "ArrowDown" });
+    const moreMenu = await screen.findByRole("button", { name: "계약 작업 더보기" });
+    // Contract actions stay locked until the current detail has arrived.
+    await waitFor(() => expect(moreMenu).toBeEnabled());
+    fireEvent.keyDown(moreMenu, { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "고객 등록" }));
     expect(await screen.findByRole("dialog", { name: "고객 등록" })).toHaveTextContent("등록 후보 고객");
 
@@ -265,7 +268,7 @@ describe("ContractsPage iframe recovery entry", () => {
     const detail = document.querySelector<HTMLElement>('[data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout_detail-panel-document"]');
     expect(detail).toBeInTheDocument();
     if (!detail) throw new Error("Expected the recovered contract detail panel");
-    expect(within(detail).getByText(targetDocument.document_name)).toBeVisible();
+    expect(within(detail).getByRole("heading", { name: targetDocument.document_name })).toBeVisible();
     expect(within(detail).queryByText(candidateDocument.document_name)).not.toBeInTheDocument();
     expect(openRecovery).not.toHaveBeenCalled();
     expect(eformsignApi.resolveDocumentJob).not.toHaveBeenCalled();

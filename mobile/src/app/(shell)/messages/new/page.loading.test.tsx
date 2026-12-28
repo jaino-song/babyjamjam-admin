@@ -168,21 +168,26 @@ beforeEach(() => {
   mockUseSystemTemplate.mockImplementation((key: string) => templateQueries[key]);
 });
 
-it("shows named inline Spinners with empty select placeholders until price and bank options load", () => {
+it("keeps the item names and shows only named inline Spinners until price and bank options load", () => {
   const view = renderPage();
-  for (const label of ["서비스 기간을 불러오는 중", "지역을 불러오는 중"]) {
+  for (const [label, name] of [["서비스 기간을 불러오는 중", "서비스 기간"], ["지역을 불러오는 중", "지역"]]) {
     const status = screen.getByRole("status", { name: label });
     expect(status).toHaveAttribute("data-slot", "loading-state");
     expect(status.tagName).toBe("SPAN");
     expect(status).toHaveClass("inline-flex");
     expect(status.querySelector('[data-slot="spinner"]')).toHaveAttribute("aria-hidden", "true");
     expect(screen.getByText(label)).toHaveClass("sr-only");
-    expect(status.closest('[role="combobox"]')).toBeDisabled();
+    const trigger = status.closest('[role="combobox"]');
+    expect(trigger).toBeDisabled();
+    // The unchosen item keeps its own name; it is not blanked while its choices load.
+    expect(trigger).toHaveTextContent(name);
   }
   expect(screen.queryByText("불러오는 중")).not.toBeInTheDocument();
   mockOptionsLoading = false;
   view.rerender(<QueryClientProvider client={new QueryClient()}><NewMessagePage /></QueryClientProvider>);
   expect(screen.queryByRole("status", { name: /불러오는 중/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).toHaveTextContent("서비스 기간");
+  expect(screen.getByRole("combobox", { name: "지역 *" })).toHaveTextContent("지역");
 });
 
 it("keeps the chip X at 18px and extends its hit area to 44px", async () => {

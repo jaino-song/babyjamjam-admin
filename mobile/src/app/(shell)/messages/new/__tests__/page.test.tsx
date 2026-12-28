@@ -4,6 +4,7 @@ import { createProblemDetails } from "@babyjamjam/shared";
 
 import NewMessagePage from "../page";
 import { api } from "@/lib/api/client";
+import { templateQueryKeys } from "@/hooks/use-message-templates";
 import type { Client } from "@/lib/client/types";
 
 const FORM_CARD_CONTENT =
@@ -96,6 +97,7 @@ jest.mock("@/hooks/useGetAuthUser", () => ({
 }));
 
 jest.mock("@/hooks/use-message-templates", () => ({
+  ...jest.requireActual("@/hooks/use-message-templates"),
   useMessageTemplates: () => ({ data: mockUseBranchTemplates() }),
 }));
 
@@ -139,6 +141,8 @@ function renderPage() {
       queries: { retry: false },
     },
   });
+  // The page also checks the real list cache right before it sends, so it holds what the mocked hook returns.
+  queryClient.setQueryData(templateQueryKeys.lists(), mockUseBranchTemplates());
 
   return render(
     <QueryClientProvider client={queryClient}>
@@ -1282,7 +1286,7 @@ describe("NewMessagePage", () => {
     expect(screen.getByText("새 메시지")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "즉시 발송" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "전송하기" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "메세지 제작" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "메시지 제작" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "설정" })).toBeEnabled();
     expect(container.querySelector('[data-loading="true"]')).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "전송하기" }));
@@ -1858,6 +1862,36 @@ describe("NewMessagePage", () => {
       expect(recipientNameInput).toHaveValue("");
       expect(screen.queryByRole("button", { name: "박서연 수신자 제거" })).not.toBeInTheDocument();
     });
+  });
+
+  it("keeps a selected client's saved amounts when the schedule lists a different price for the same period", async () => {
+    mockUseAllClients.mockReturnValue({
+      data: [{ ...mockClients[0], fullPrice: "2296000", grant: "1834000", actualPrice: "462000" }],
+      isLoading: false,
+    });
+    renderPage();
+
+    await openTemplateSelect();
+    fireEvent.click(screen.getByRole("option", { name: "금액 및 계좌번호" }));
+    const recipientNameInput = screen.getByLabelText(/산모님 성함/);
+    fireEvent.focus(recipientNameInput);
+    fireEvent.change(recipientNameInput, { target: { value: "박서연" } });
+    fireEvent.click(await screen.findByText("박서연"));
+
+    // The schedule for the client's type and period is 2,196,000 / 1,734,000: it must not replace the saved figures.
+    await waitFor(() => {
+      expect(screen.getByRole("combobox", { name: "바우처 유형 *" })).toHaveTextContent("A통합-2형");
+      expect((screen.getByLabelText("메시지 본문") as HTMLTextAreaElement).value).toContain("2,296,000원");
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const bodyValue = (screen.getByLabelText("메시지 본문") as HTMLTextAreaElement).value;
+    expect(bodyValue).toContain("2,296,000원");
+    expect(bodyValue).not.toContain("2,196,000원");
+
+    // Choosing the period from the list is a deliberate pick of the schedule's figures.
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "서비스 기간 *" }), { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "15일" }));
+    expect((screen.getByLabelText("메시지 본문") as HTMLTextAreaElement).value).toContain("2,848,000원");
   });
 
   it("prefills service information variables from a selected client recipient", async () => {
