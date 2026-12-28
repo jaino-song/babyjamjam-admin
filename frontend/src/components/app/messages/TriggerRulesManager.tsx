@@ -1347,6 +1347,25 @@ hasVisibleDetailPanel && !isTriggerRulesLocked ? (
                           />
                         </PendingValueSlot>
 
+                        {(hasTemplateCatalog || isCatalogValuePending) && selectedReminderRulePresentation ? (
+                          // A reminder has no event row; its place stays so selecting it after the form loaded
+                          // as another rule moves nothing. Nothing in it is readable or reachable.
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none invisible"
+                            data-component={component("trigger-rules-reminder-event-space")}
+                          >
+                            <TitleSelectMolecule
+                              id="trigger-rule-reminder-event-space"
+                              label={"\u00a0"}
+                              value=""
+                              options={[]}
+                              disabled
+                              onValueChange={() => undefined}
+                            />
+                          </div>
+                        ) : null}
+
                         {(hasTemplateCatalog || isCatalogValuePending) && !selectedReminderRulePresentation ? (
                           <PendingValueSlot
                             pending={isCatalogValuePending}
@@ -1550,6 +1569,24 @@ hasVisibleDetailPanel && !isTriggerRulesLocked ? (
 
                         {/* Timing fields follow the common fields so a rule whose kind has none (IMMEDIATE) never
                             shifts what is above them; they stay mounted with their labels while a rule loads. */}
+                        {showSendTimeRow && selectedReminderRulePresentation ? (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none invisible"
+                            data-component={component("trigger-rules-reminder-send-time-space")}
+                          >
+                            <TitleTextInputMolecule
+                              id="trigger-rule-reminder-send-time-space"
+                              label={"\u00a0"}
+                              type="time"
+                              value=""
+                              disabled
+                              tabIndex={-1}
+                              onValueChange={() => undefined}
+                            />
+                          </div>
+                        ) : null}
+
                         {showSendTimeRow && !selectedReminderRulePresentation ? (
                           <PendingValueSlot
                             pending={isDetailLoading}

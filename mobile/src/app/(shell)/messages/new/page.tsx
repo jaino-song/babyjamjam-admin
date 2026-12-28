@@ -1141,6 +1141,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const [receiptLinkPick, setReceiptLinkPick] = useState(0);
   const ignoreNextPriceInfoSelectChangeRef = useRef(false);
   const priceSourceRef = useRef<PriceSources>(NO_PRICE_SOURCES);
+  // Whether the voucher type and period on screen came from the picked client rather than from staff.
+  // Staff's own choices are not another client's data and survive the next pick.
+  const clientPriceSelectionRef = useRef({ type: false, duration: false });
   // Figures a refreshed lookup replaced while the body held hand-edited text: that text is kept, and
   // the body must be reviewed until none of the old figures remain in it.
   const [staleBodyValues, setStaleBodyValues] = useState<readonly StaleBodyValue[]>([]);
@@ -2072,6 +2075,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       setPriceInfoArea("");
       setBodyOverride(null);
       priceSourceRef.current = NO_PRICE_SOURCES;
+      clientPriceSelectionRef.current = { type: false, duration: false };
       submissionRef.current = null;
       recipientRequestKeys.current.clear();
       setReceiptLinkPreparation(null);
@@ -2268,23 +2272,52 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       || (clientPriceUpdates.duration && clientPriceUpdates.duration !== templateVariableValues.duration)
     ));
     const clearedPriceKeys: PriceAmountKey[] = [];
+    // What staff chose on the price screen stays through a pick that replaces the earlier client's values:
+    // the type and period unless the earlier client supplied them, and the amounts taken from the list.
+    const keptPriceKeys: string[] = [];
+    if (clientPriceUpdates && replacesValues) {
+      // The periods and amounts belong to the type, so they go with it.
+      const priceSelection = clientPriceSelectionRef.current;
+      if (!priceSelection.type) {
+        keptPriceKeys.push("type");
+        if (!priceSelection.duration) {
+          keptPriceKeys.push("duration", "weeks");
+          PRICE_AMOUNT_KEYS.forEach((key) => {
+            if (priceSourceRef.current[key] === "list") keptPriceKeys.push(key);
+          });
+        }
+      }
+    }
     if (clientPriceUpdates) {
       const nextSources = { ...priceSourceRef.current };
-      const nextDuration = clientPriceUpdates.duration || templateVariableValues.duration;
+      const priceSelection = clientPriceSelectionRef.current;
+      const nextDuration = clientPriceUpdates.duration
+        || (replacesValues && (priceSelection.type || priceSelection.duration) ? "" : templateVariableValues.duration);
       PRICE_AMOUNT_KEYS.forEach((key) => {
         if (clientPriceUpdates[key]) {
           nextSources[key] = "client";
-        } else if (isPriceSelectionChanged) {
+        } else if (isPriceSelectionChanged || (replacesValues && nextSources[key] === "client")) {
           nextSources[key] = nextDuration ? "list" : null;
           clearedPriceKeys.push(key);
         }
       });
       priceSourceRef.current = nextSources;
+      clientPriceSelectionRef.current = {
+        type: clientPriceUpdates.type
+          ? true
+          : replacesValues ? false : priceSelection.type,
+        duration: clientPriceUpdates.duration
+          ? true
+          : replacesValues ? false : priceSelection.duration,
+      };
     }
     setTemplateVariableValues((current) => {
       const nextValues = replacesValues
         ? withoutClientValues(current, priceInfoArea !== "")
         : { ...current };
+      keptPriceKeys.forEach((key) => {
+        if (current[key]) nextValues[key] = current[key];
+      });
 
       selectedTemplateVariables.forEach((variable) => {
         const value = selectedTemplate.id === PRICE_INFO_TEMPLATE_ID
@@ -2498,6 +2531,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const handlePriceInfoYearChange = (value: string) => {
     setPriceInfoVoucherYear(Number(value));
     priceSourceRef.current = NO_PRICE_SOURCES;
+    clientPriceSelectionRef.current = { type: clientPriceSelectionRef.current.type, duration: false };
     updateTemplateVariables({
       duration: "",
       weeks: "",
@@ -2517,6 +2551,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     }
 
     priceSourceRef.current = NO_PRICE_SOURCES;
+    clientPriceSelectionRef.current = { type: false, duration: false };
     updateTemplateVariables({
       type: value,
       duration: "",
@@ -2539,6 +2574,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const selectedVoucher = voucherPriceInfos.find((voucher) => voucher.duration === value);
 
     priceSourceRef.current = LIST_PRICE_SOURCES;
+    clientPriceSelectionRef.current = { type: clientPriceSelectionRef.current.type, duration: false };
     updateTemplateVariables({
       duration: value,
       weeks: String(Math.floor(Number(value) / 5)),

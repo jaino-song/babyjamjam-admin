@@ -1594,6 +1594,33 @@ describe("TriggerRulesManager", () => {
       expect(screen.queryByRole("button", { name: "저장" })).not.toBeInTheDocument();
     });
 
+    it("keeps the event and send-time rows' places for a reminder, hidden and unreachable, so the fields below do not move", async () => {
+      renderReminderRules();
+
+      fireEvent.click(screen.getByText("제공기록지 미작성 알림"));
+      await screen.findByLabelText("규칙 이름");
+
+      const form = screen.getByLabelText("규칙 이름").closest("form") ?? document.body;
+      const spaces = Array.from(form.querySelectorAll<HTMLElement>('[data-component$="trigger-rules-reminder-event-space"], [data-component$="trigger-rules-reminder-send-time-space"]'));
+      expect(spaces).toHaveLength(2);
+      spaces.forEach((space) => {
+        expect(space).toHaveAttribute("aria-hidden", "true");
+        expect(space).toHaveClass("invisible");
+      });
+      // The rows sit where the nominal ones would: event right after the name, send time after the template.
+      const order = Array.from(form.querySelectorAll<HTMLElement>("[data-component]"))
+        .filter((element) => /trigger-rules-(name-slot|reminder-event-space|reminder-timing|reminder-recipient|template-slot|reminder-send-time-space)$/.test(element.getAttribute("data-component") ?? ""))
+        .map((element) => element.getAttribute("data-component")!.replace(/^.*_(?=trigger-rules-)/, ""));
+      expect(order).toEqual([
+        "trigger-rules-name-slot",
+        "trigger-rules-reminder-event-space",
+        "trigger-rules-reminder-timing",
+        "trigger-rules-reminder-recipient",
+        "trigger-rules-template-slot",
+        "trigger-rules-reminder-send-time-space",
+      ]);
+    });
+
     it("never offers either reminder template when staff create a rule", () => {
       renderReminderRules();
 
