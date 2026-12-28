@@ -123,15 +123,16 @@ function stepsWithoutReplayPgGate(steps,label) {
   assert.equal(steps.filter(step=>step.name===replayPgStep.name || step.run===replayPgStep.run).length,1,`${label}: exactly one replay test step`);
   return steps.filter((_,index)=>index!==anchor+1);
 }
-// The backend tsc peaks near Node's default ~2 GB heap (OOM in run 41173922396), so the
-// backend 'Type check' step raises it. Asserts that exact env and returns the steps without
-// it, so the caller can still compare every step exactly against the pinned base.
-const typeCheckHeapEnv = {NODE_OPTIONS:'--max-old-space-size=4096'};
-function stepsWithoutTypeCheckHeap(steps,label) {
-  const index=steps.findIndex(s=>s.name==='Type check');
-  assert.ok(index>=0,`${label}: Type check step exists`);
-  assert.deepEqual(steps[index].env,typeCheckHeapEnv,`${label}: Type check raises the Node heap`);
-  const copy=structuredClone(steps);delete copy[index].env;return copy;
+// Guard the CI project and heap before comparing the required step against the pinned base.
+const backendTypeCheckCommand = 'pnpm --filter ./backend run type-check';
+function backendTypeCheckAtBase(steps, label) {
+  const matches = steps.filter(step => step.name === 'Type check');
+  assert.equal(matches.length, 1, `${label}: exactly one Type check step`);
+  const [step] = matches;
+  const {env, run, ...otherFields} = step;
+  assert.deepEqual(env, {NODE_OPTIONS: '--max-old-space-size=4096'}, `${label}: Type check raises the Node heap`);
+  assert.equal(run, `${backendTypeCheckCommand} --project tsconfig.ci.json`, `${label}: Type check uses the additive CI project`);
+  return steps.map(candidate => candidate === step ? {...otherFields, run: backendTypeCheckCommand} : candidate);
 }
 // Preview Cloud Run concurrency was raised from 8 to 16: two admin tabs' long-lived realtime
 // requests filled 8 slots on the single instance and starved every other request (QA
@@ -362,7 +363,7 @@ for(const app of apps) test(`${app}: parsed executable graph and stable gate`,()
     if(app==='backend' && step.uses?.startsWith('actions/checkout@')) {const copy=structuredClone(step);delete copy.with['fetch-depth'];return copy;}
     return step;
   });
-  assert.deepEqual(app==='backend'?stepsWithoutTypeCheckHeap(stepsWithoutStandbyContractTests(stepsWithoutAuthorityPgGates(stepsWithoutReplayPgGate(appSteps,file),file),file),file):appSteps,app==='backend'?withStateIntegrityRealDatabaseStep(previousSteps):previousSteps,'preserve all existing application checks');
+  assert.deepEqual(app==='backend'?backendTypeCheckAtBase(stepsWithoutStandbyContractTests(stepsWithoutAuthorityPgGates(stepsWithoutReplayPgGate(appSteps,file),file),file),file):appSteps,app==='backend'?withStateIntegrityRealDatabaseStep(previousSteps):previousSteps,'preserve all existing application checks');
   if(app==='backend') {assertBackendJobChanges(parse(old(file)).jobs,j,file,['impact','checks','unit','real-database']);assert.equal(j.checks.steps[0].with['fetch-depth'],0);}
   const visited=new Set(),active=new Set();
   function visit(id) {assert.ok(j[id],`missing dependency ${id}`);assert.equal(active.has(id),false,`cycle at ${id}`);if(visited.has(id))return;active.add(id);for(const parent of needs(j[id]))visit(parent);active.delete(id);visited.add(id);}
@@ -580,7 +581,8 @@ test('backend full events select every suite and PR-only skips require a valid s
     assert.equal(run.status, 0, run.stderr);
   }
   for (const env of [
-    {...full, CHECKS_RESULT:'skipped'}, {...full, SCOPE_RESULT:'skipped'},
+    {...full, CHECKS_RESULT:'failure'}, {...full, CHECKS_RESULT:'skipped'}, {...full, SCOPE_RESULT:'skipped'},
+    {...related, CHECKS_RESULT:'failure'}, {...related, CHECKS_RESULT:'cancelled'}, {...related, CHECKS_RESULT:'skipped'},
     {...related, SCOPE_RESULT:'failure'}, {...related, SCOPE_RESULT:'cancelled'}, {...related, SCOPE_RESULT:''},
     {...full, UNIT_RESULT:'failure'}, {...full, UNIT_RESULT:'cancelled'}, {...full, UNIT_RESULT:'skipped'},
     {...full, DATABASE_RESULT:'failure'}, {...full, DATABASE_RESULT:'cancelled'}, {...full, DATABASE_RESULT:'skipped'},
@@ -612,7 +614,38 @@ function dispatchedCommands(result, status = 0) {
   assert.equal(result.status, status, result.stderr);
   return result.stdout.trim().split('\n').map(line => JSON.parse(line));
 }
-test('backend unit step uses exactly one Jest filter for full mode and preserves related mode', t => {
+function assertBackendCiTsconfig(config, trackedSpecs) {
+  const {files, ...settings} = config;
+  assert.deepEqual(settings, {
+    extends: './tsconfig.json',
+    include: ['**/*'],
+  }, 'CI type-check preserves the implicit include and inherits compiler options and exclusions');
+  assert.ok(Array.isArray(files), 'CI type-check files must be an array');
+  assert.deepEqual([...files].sort(), [...trackedSpecs].sort(), 'CI type-check explicitly lists every tracked backend script spec');
+}
+test('backend CI type-check extends the original project and covers all tracked script specs', () => {
+  const baseConfig = JSON.parse(readFileSync(resolve(root, 'backend/tsconfig.json'), 'utf8'));
+  assert.equal(baseConfig.files, undefined, 'original project has no explicit file list to carry over');
+  assert.equal(baseConfig.include, undefined, 'original project relies on the implicit include');
+  assert.deepEqual(baseConfig.exclude, ['scripts', 'dist'], 'CI inherits the original project exclusions');
+  const {scripts} = JSON.parse(readFileSync(resolve(root, 'backend/package.json'), 'utf8'));
+  assert.equal(scripts['type-check'], 'prisma generate && tsc --noEmit');
+
+  const config = JSON.parse(readFileSync(resolve(root, 'backend/tsconfig.ci.json'), 'utf8'));
+  const trackedSpecs = execFileSync('git', ['ls-files', '-z', '--', 'backend/scripts'], {cwd: root, encoding: 'utf8'})
+    .split('\0')
+    .filter(path => path.endsWith('.spec.ts'))
+    .map(path => path.slice('backend/'.length));
+  assertBackendCiTsconfig(config, trackedSpecs);
+  assert.throws(() => assertBackendCiTsconfig({...config, compilerOptions: {noCheck: true}}, trackedSpecs),
+    /inherits compiler options and exclusions/);
+
+  const unlistedSpec = 'scripts/tenant/x.spec.ts';
+  const extendedSpecs = new Set([...trackedSpecs, unlistedSpec]);
+  const incompleteConfig = {...config, files: config.files.filter(file => file !== unlistedSpec)};
+  assert.throws(() => assertBackendCiTsconfig(incompleteConfig, extendedSpecs), /explicitly lists every tracked backend script spec/);
+});
+test('backend unit step uses isolated ts-jest in full and related modes and keeps one full-mode filter', t => {
   const step = parse(read('backend-ci.yml')).jobs.unit.steps.at(-1);
   assert.deepEqual(step.env, {
     CI: true,
@@ -626,6 +659,9 @@ test('backend unit step uses exactly one Jest filter for full mode and preserves
   });
   const unitCommand = [
     'pnpm', '--filter', './backend', 'test',
+    `--transform=${JSON.stringify({
+      '^.+\\.(t|j)s$': ['ts-jest', {tsconfig: {isolatedModules: true}}],
+    })}`,
     '--testPathIgnorePatterns=/node_modules/',
     '--testPathIgnorePatterns=/dist/',
     '--testPathIgnorePatterns=<rootDir>/test/e2e/',
@@ -894,7 +930,7 @@ test('backend installs declared compiler before executing CI impact contracts; o
   const previous = parse(before);
   assertBackendJobChanges(previous.jobs, workflow.jobs, 'backend-ci.yml', ['unit','real-database']);
   const previousChecks = stepsWithoutReplayPgGate(backendStepsAtBase(workflow.jobs,previous.jobs.checks.steps),'backend-ci.yml');
-  assert.deepEqual(stepsWithoutStandbyContractTests(stepsWithoutTypeCheckHeap(stepsWithoutAuthorityPgGates(previousChecks,'backend-ci.yml'),'backend-ci.yml'),'backend-ci.yml').filter(s => s.name !== 'CI impact routing contracts'), withStateIntegrityRealDatabaseStep(previous.jobs.checks.steps.filter(s => s.name !== 'CI impact routing contracts')));
+  assert.deepEqual(stepsWithoutStandbyContractTests(backendTypeCheckAtBase(stepsWithoutAuthorityPgGates(previousChecks,'backend-ci.yml'),'backend-ci.yml'),'backend-ci.yml').filter(s => s.name !== 'CI impact routing contracts'), withStateIntegrityRealDatabaseStep(previous.jobs.checks.steps.filter(s => s.name !== 'CI impact routing contracts')));
   const currentVerify = structuredClone(workflow.jobs.verify);
   assert.equal(currentVerify.steps.pop().name, 'Require every selected backend test lane');
   assert.deepEqual({...currentVerify, needs: previous.jobs.verify.needs}, previous.jobs.verify);
