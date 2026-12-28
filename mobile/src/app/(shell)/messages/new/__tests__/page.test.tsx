@@ -2225,14 +2225,14 @@ describe("NewMessagePage", () => {
     const B_SHEET = { name: "이수빈", phone: "010-9999-8888" };
 
     // A template whose variables may all stay empty except the name, so a text with gaps can be sent.
-    function mockSheetTemplate() {
+    function mockSheetTemplate(keys: readonly string[] = SHEET) {
       const base = mockUseSystemTemplate.getMockImplementation()!;
       mockUseSystemTemplate.mockImplementation((key: string) => key === "SERVICE_INFO"
         ? {
           data: {
             id: "system-service-info", templateKey: "SERVICE_INFO", name: "서비스 안내", description: "",
-            content: SHEET_CONTENT,
-            requiredVariables: SHEET.map((variable) => ({
+            content: keys.map((variable) => `${variable}={{${variable}}}`).join("\n"),
+            requiredVariables: keys.map((variable) => ({
               key: variable, label: `변수 ${variable}`, type: "string", required: variable === "name",
             })),
             customVariables: [], updatedAt: "2026-06-04T00:00:00.000Z",
@@ -2469,6 +2469,164 @@ describe("NewMessagePage", () => {
         expect(body().value).not.toContain("2,196,000");
       },
     );
+
+    describe("figures of the price template after a pick that replaces the client", () => {
+      // Picked after A: a voucher type with no period and no saved amounts, and a client with all of them.
+      const clientD: Client = { ...clientB, id: 11, name: "한유진", phone: "01055556666", type: "B통합-1형" };
+      const clientE: Client = {
+        ...clientD, id: 12, name: "오지안", phone: "01044445555", duration: 15,
+        fullPrice: "3000000", grant: "2000000", actualPrice: "1000000",
+      };
+      const BRANCH_KEYS = ["name", "type", "voucherType", "duration", "weeks", "fullPrice", "grant", "actualPrice"];
+      const type = () => screen.getByRole("combobox", { name: "바우처 유형 *" });
+      const period = () => screen.getByRole("combobox", { name: "서비스 기간 *" });
+
+      beforeEach(() => {
+        mockUseAllClients.mockReturnValue({ data: [clientA, clientB, clientC, clientD, clientE], isLoading: false });
+      });
+
+      async function openBranchWithA() {
+        mockSheetTemplate(BRANCH_KEYS);
+        renderPage();
+        await selectTemplate("서비스 안내");
+        await pick("박서연");
+        await waitFor(() => expect(body().value).toContain("weeks=2"));
+      }
+
+      async function choose(combobox: HTMLElement, option: string) {
+        fireEvent.keyDown(combobox, { key: "ArrowDown" });
+        fireEvent.click(await screen.findByRole("option", { name: option }));
+      }
+
+      it("derives the weeks of the price message from the period staff kept, not the earlier client's", async () => {
+        await openBranchWithA();
+        fireEvent.change(field("voucherType"), { target: { value: "B통합-1형" } });
+        fireEvent.change(field("duration"), { target: { value: "15" } });
+        await selectTemplate("금액 및 계좌번호");
+
+        await pick("이수빈");
+
+        expect(period()).toHaveTextContent("15일");
+        expect(body().value).toContain("평일기준 15일");
+        expect(body().value).toContain("3주");
+        expect(body().value).not.toContain("2주");
+        // The type the client put under its own name is not unlocked by editing the alias beside it.
+        expect(type()).not.toHaveTextContent("A통합");
+      });
+
+      it("keeps a figure the earlier client filled out of the message when staff typed another key", async () => {
+        await openBranchWithA();
+        fireEvent.change(field("type"), { target: { value: "B통합-1형" } });
+        await selectTemplate("금액 및 계좌번호");
+
+        await pick("이수빈");
+
+        expect(type()).toHaveTextContent("B통합-1형");
+        expect(period()).not.toHaveTextContent("10일");
+        expect(body().value).not.toContain("2주");
+        expect(body().value).not.toContain("2,196,000");
+      });
+
+      it("takes the amounts of a period staff typed from the list of the type the new client has", async () => {
+        await openBranchWithA();
+        fireEvent.change(field("duration"), { target: { value: "15" } });
+        await selectTemplate("금액 및 계좌번호");
+
+        await pick("한유진");
+
+        expect(type()).toHaveTextContent("B통합-1형");
+        expect(period()).toHaveTextContent("15일");
+        await waitFor(() => expect(body().value).toContain("2,848,000원"));
+        expect(body().value).toContain("3주");
+        expect(body().value).not.toContain("2,196,000");
+        expect(body().value).not.toContain("1,734,000");
+      });
+
+      it("takes the amounts from the list when staff chose both type and period by hand", async () => {
+        await openBranchWithA();
+        fireEvent.change(field("type"), { target: { value: "B통합-1형" } });
+        fireEvent.change(field("duration"), { target: { value: "15" } });
+        await selectTemplate("금액 및 계좌번호");
+
+        await pick("이수빈");
+
+        await waitFor(() => expect(body().value).toContain("2,848,000원"));
+        expect(body().value).toContain("734,000원");
+        expect(body().value).not.toContain("2,196,000");
+      });
+
+      it("takes the amounts from the list when the period was chosen on the price screen and the new client brings the type", async () => {
+        renderPage();
+        await selectTemplate("금액 및 계좌번호");
+        await pick("박서연");
+        await waitFor(() => expect(body().value).toContain("2,196,000원"));
+        await choose(period(), "15일");
+        await waitFor(() => expect(body().value).toContain("2,848,000원"));
+
+        await pick("한유진");
+
+        expect(type()).toHaveTextContent("B통합-1형");
+        expect(period()).toHaveTextContent("15일");
+        await waitFor(() => expect(body().value).toContain("2,848,000원"));
+        expect(body().value).toContain("3주");
+        expect(body().value).not.toContain("2주");
+      });
+
+      it("keeps the amounts a new client has saved over the list", async () => {
+        await openBranchWithA();
+        fireEvent.change(field("duration"), { target: { value: "10" } });
+        await selectTemplate("금액 및 계좌번호");
+
+        await pick("오지안");
+
+        expect(period()).toHaveTextContent("15일");
+        expect(body().value).toContain("3,000,000원");
+        expect(body().value).toContain("1,000,000원");
+        expect(body().value).not.toContain("2,848,000");
+        expect(body().value).not.toContain("2,196,000");
+      });
+
+      it("shows no weeks or amounts for a period staff cleared", async () => {
+        await openBranchWithA();
+        fireEvent.change(field("duration"), { target: { value: "" } });
+        await selectTemplate("금액 및 계좌번호");
+
+        await pick("한유진");
+
+        expect(period()).not.toHaveTextContent("일");
+        expect(body().value).not.toContain("2주");
+        expect(body().value).not.toContain("2,196,000");
+        expect(body().value).not.toContain("2,848,000");
+      });
+
+      it("leaves no period, weeks or amounts of the earlier client after the price year changed", async () => {
+        renderPage();
+        await selectTemplate("금액 및 계좌번호");
+        await pick("박서연");
+        await waitFor(() => expect(body().value).toContain("2,196,000원"));
+        await choose(screen.getByRole("combobox", { name: "바우처 연도 *" }), `${new Date().getFullYear() + 1}년`);
+
+        await pick("한유진");
+
+        expect(type()).toHaveTextContent("B통합-1형");
+        expect(period()).not.toHaveTextContent("일");
+        expect(body().value).not.toContain("2주");
+        expect(body().value).not.toContain("2,196,000");
+      });
+
+      it("keeps the weeks of a client's own period when the type alone changed on the price screen", async () => {
+        renderPage();
+        await selectTemplate("금액 및 계좌번호");
+        await pick("박서연");
+        await waitFor(() => expect(body().value).toContain("2주"));
+
+        await pick("오지안");
+
+        expect(period()).toHaveTextContent("15일");
+        expect(body().value).toContain("3주");
+        expect(body().value).not.toContain("2주");
+      });
+    });
 
     it("empties the chosen area once the price message has been sent", async () => {
       const base = mockUseSystemTemplate.getMockImplementation()!;

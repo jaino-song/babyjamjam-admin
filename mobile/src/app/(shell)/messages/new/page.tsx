@@ -210,6 +210,7 @@ type RefreshedFigureKey = (typeof REFRESHED_FIGURE_KEYS)[number];
 // Where each figure in the draft came from: only list-sourced ones follow a refreshed list, a
 // client's own saved amounts stay as they are. Tracked per figure, because a client may carry only some.
 type PriceSources = Readonly<Record<PriceAmountKey, "list" | "client" | null>>;
+const NO_CLIENT_VALUE_KEYS: ReadonlySet<string> = new Set();
 const NO_PRICE_SOURCES: PriceSources = { fullPrice: null, grant: null, actualPrice: null };
 const LIST_PRICE_SOURCES: PriceSources = { fullPrice: "list", grant: "list", actualPrice: "list" };
 
@@ -762,6 +763,19 @@ function formatCurrencyVariable(value: string | null | undefined) {
   return Number.isNaN(amount) ? trimmed : amount.toLocaleString("ko-KR");
 }
 
+const normalizeVariableKey = (key: string) => key.replace(/[_\-\s]/g, "").toLowerCase();
+const isVoucherTypeKey = (key: string) => ["type", "vouchertype"].includes(normalizeVariableKey(key));
+const isServiceDurationKey = (key: string) => ["duration", "serviceduration"].includes(normalizeVariableKey(key));
+const isServiceWeeksKey = (key: string) => ["weeks", "serviceweeks"].includes(normalizeVariableKey(key));
+
+// Weeks follow from a duration in whole days that is canonical (digits only, no leading zero); any other
+// duration has no weeks.
+function weeksOfDuration(duration: string | undefined) {
+  if (!duration || !/^[1-9]\d*$/.test(duration)) return "";
+  const weeks = Math.floor(Number(duration) / 5);
+  return weeks >= 1 ? String(weeks) : "";
+}
+
 function parseTemplateNumber(value: string | undefined) {
   const parsed = Number.parseInt(value?.replace(/[^0-9]/g, "") ?? "", 10);
 
@@ -1141,9 +1155,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const [receiptLinkPick, setReceiptLinkPick] = useState(0);
   const ignoreNextPriceInfoSelectChangeRef = useRef(false);
   const priceSourceRef = useRef<PriceSources>(NO_PRICE_SOURCES);
-  // Whether the voucher type and period on screen came from the picked client rather than from staff.
-  // Staff's own choices are not another client's data and survive the next pick.
-  const clientPriceSelectionRef = useRef({ type: false, duration: false });
+  // The keys whose stored value was filled from the picked client, each by the exact key it is stored under.
+  // Whatever staff chose or typed is not another client's data and survives the next pick.
+  const clientValueKeysRef = useRef<ReadonlySet<string>>(NO_CLIENT_VALUE_KEYS);
+  const releaseClientValueKeys = (keys: readonly string[]) => {
+    clientValueKeysRef.current = new Set([...clientValueKeysRef.current].filter((key) => !keys.includes(key)));
+  };
   // Figures a refreshed lookup replaced while the body held hand-edited text: that text is kept, and
   // the body must be reviewed until none of the old figures remain in it.
   const [staleBodyValues, setStaleBodyValues] = useState<readonly StaleBodyValue[]>([]);
@@ -2075,7 +2092,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       setPriceInfoArea("");
       setBodyOverride(null);
       priceSourceRef.current = NO_PRICE_SOURCES;
-      clientPriceSelectionRef.current = { type: false, duration: false };
+      clientValueKeysRef.current = NO_CLIENT_VALUE_KEYS;
       submissionRef.current = null;
       recipientRequestKeys.current.clear();
       setReceiptLinkPreparation(null);
@@ -2270,72 +2287,77 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const clientPriceUpdates = selectedTemplate.id === PRICE_INFO_TEMPLATE_ID
       ? getClientPriceInfoVariableUpdates(client, bankAccountInfos)
       : null;
-    const isPriceSelectionChanged = Boolean(clientPriceUpdates && (
-      (clientPriceUpdates.type && clientPriceUpdates.type !== templateVariableValues.type)
-      || (clientPriceUpdates.duration && clientPriceUpdates.duration !== templateVariableValues.duration)
-    ));
+    // What stays of the earlier values is decided by the exact key each is stored under: a value staff chose
+    // or typed stays through a pick that replaces the client, one the earlier client filled does not.
+    const ownedKeys = clientValueKeysRef.current;
+    const staysThroughPick = (key: string) => !replacesValues || !ownedKeys.has(key);
+    // The type and the period that survive the pick, and the weeks that follow from that period.
+    const effectiveType = clientPriceUpdates
+      ? clientPriceUpdates.type || (staysThroughPick("type") ? templateVariableValues.type ?? "" : "")
+      : "";
+    const effectiveDuration = clientPriceUpdates
+      ? clientPriceUpdates.duration || (staysThroughPick("duration") ? templateVariableValues.duration ?? "" : "")
+      : "";
+    const effectiveWeeks = weeksOfDuration(effectiveDuration);
+    const weeksKeys = clientPriceUpdates
+      ? ["weeks", ...Object.keys(templateVariableValues).filter((key) => key !== "weeks" && isServiceWeeksKey(key))]
+      : [];
     const clearedPriceKeys: PriceAmountKey[] = [];
-    // What staff chose or typed stays through a pick that replaces the earlier client's values, each of the
-    // type and the period on its own: a figure stays unless the earlier client supplied it. The amounts
-    // taken from the list stay with a period that stays.
-    const keptPriceKeys = new Set<string>();
-    if (clientPriceUpdates && replacesValues) {
-      const priceSelection = clientPriceSelectionRef.current;
-      if (!priceSelection.type) keptPriceKeys.add("type");
-      if (!priceSelection.duration) {
-        keptPriceKeys.add("duration");
-        keptPriceKeys.add("weeks");
-        PRICE_AMOUNT_KEYS.forEach((key) => {
-          if (priceSourceRef.current[key] === "list") keptPriceKeys.add(key);
-        });
-      }
-    }
+    const keptAmountKeys = new Set<PriceAmountKey>();
     if (clientPriceUpdates) {
+      // Each amount is the client's own, or taken from the list for the pair that survives. Amounts that
+      // belonged to another pair or another client are cleared; a list amount of an unchanged pair stays.
       const nextSources = { ...priceSourceRef.current };
-      const priceSelection = clientPriceSelectionRef.current;
-      const nextDuration = clientPriceUpdates.duration
-        || (replacesValues && (priceSelection.type || priceSelection.duration) ? "" : templateVariableValues.duration);
+      const isPairChanged = effectiveType !== (templateVariableValues.type ?? "")
+        || effectiveDuration !== (templateVariableValues.duration ?? "");
       PRICE_AMOUNT_KEYS.forEach((key) => {
         if (clientPriceUpdates[key]) {
           nextSources[key] = "client";
-        } else if (isPriceSelectionChanged || (replacesValues && nextSources[key] === "client")) {
-          nextSources[key] = nextDuration ? "list" : null;
+          return;
+        }
+        const isEarlierClients = priceSourceRef.current[key] === "client" || ownedKeys.has(key);
+        if (isPairChanged || (replacesValues && isEarlierClients)) {
+          nextSources[key] = effectiveDuration ? "list" : null;
           clearedPriceKeys.push(key);
+        } else if (replacesValues) {
+          nextSources[key] = effectiveDuration ? "list" : null;
+          if (priceSourceRef.current[key] === "list") keptAmountKeys.add(key);
         }
       });
       priceSourceRef.current = nextSources;
-      clientPriceSelectionRef.current = {
-        type: clientPriceUpdates.type
-          ? true
-          : replacesValues ? false : priceSelection.type,
-        duration: clientPriceUpdates.duration
-          ? true
-          : replacesValues ? false : priceSelection.duration,
-      };
     }
-    if (!clientPriceUpdates) {
-      // Another template's pick fills the voucher type and period from the client too; remember it, so
-      // the price screen does not take them for staff's own choices.
-      const wrote = (keys: readonly string[]) => selectedTemplateVariables.some((variable) =>
-        keys.includes(variable.key.replace(/[_\-\s]/g, "").toLowerCase()) && Boolean(getClientVariableValue(variable.key, client)));
-      const priceSelection = clientPriceSelectionRef.current;
-      clientPriceSelectionRef.current = {
-        type: wrote(["type", "vouchertype"]) ? true : replacesValues ? false : priceSelection.type,
-        duration: wrote(["duration", "serviceduration"]) ? true : replacesValues ? false : priceSelection.duration,
-      };
+    // The keys this pick fills from the client are the client's; with the client replaced, nothing else is.
+    const filledKeys = new Set<string>();
+    selectedTemplateVariables.forEach((variable) => {
+      const value = selectedTemplate.id === PRICE_INFO_TEMPLATE_ID
+        ? getClientPriceInfoVariableValue(variable.key, client)
+        : getClientVariableValue(variable.key, client);
+      if (value) filledKeys.add(variable.key);
+    });
+    if (clientPriceUpdates) {
+      Object.entries(clientPriceUpdates).forEach(([key, value]) => { if (value) filledKeys.add(key); });
+      // Weeks come from the period that survives: the client's only if the client supplied it.
+      weeksKeys.forEach((key) => filledKeys.delete(key));
+      if (clientPriceUpdates.duration) weeksKeys.forEach((key) => filledKeys.add(key));
+    } else {
+      // Another template's pick fills the amounts from the client too: they are no longer the list's.
+      PRICE_AMOUNT_KEYS.forEach((key) => {
+        if (filledKeys.has(key)) priceSourceRef.current = { ...priceSourceRef.current, [key]: "client" };
+        else if (replacesValues) priceSourceRef.current = { ...priceSourceRef.current, [key]: null };
+      });
     }
+    clientValueKeysRef.current = new Set([...(replacesValues ? [] : ownedKeys), ...filledKeys]);
     setTemplateVariableValues((current) => {
       const nextValues = replacesValues
         ? withoutClientValues(current, priceInfoArea !== "")
         : { ...current };
-      Object.keys(current).forEach((key) => {
-        const normalized = key.replace(/[_\-\s]/g, "").toLowerCase();
-        const kept = keptPriceKeys.has(key)
-          || (normalized === "vouchertype" && keptPriceKeys.has("type"))
-          || (normalized === "serviceduration" && keptPriceKeys.has("duration"))
-          || (normalized === "serviceweeks" && keptPriceKeys.has("weeks"));
-        if (kept && current[key]) nextValues[key] = current[key];
-      });
+      if (clientPriceUpdates && replacesValues) {
+        Object.keys(current).forEach((key) => {
+          if (!current[key]) return;
+          const isStaffsFigure = (isVoucherTypeKey(key) || isServiceDurationKey(key)) && !ownedKeys.has(key);
+          if (isStaffsFigure || keptAmountKeys.has(key as PriceAmountKey)) nextValues[key] = current[key];
+        });
+      }
 
       selectedTemplateVariables.forEach((variable) => {
         const value = selectedTemplate.id === PRICE_INFO_TEMPLATE_ID
@@ -2353,6 +2375,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
             nextValues[key] = value;
           }
         });
+        // Whatever name the weeks are stored under, they follow the period that survives, never an earlier one.
+        if (replacesValues || effectiveDuration) weeksKeys.forEach((key) => { nextValues[key] = effectiveWeeks; });
       }
 
       return nextValues;
@@ -2433,6 +2457,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         setBodyOverride(null);
       }
       setTemplateVariableValues(nextValues);
+      clientValueKeysRef.current = NO_CLIENT_VALUE_KEYS;
       setValuesClientId(null);
       setPriceInfoArea("");
     }
@@ -2458,14 +2483,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   };
 
   const handleTemplateVariableChange = (key: string, value: string) => {
-    // A figure staff type over is theirs from now on, not the picked client's, whichever name the template
-    // gives it.
-    const normalizedKey = key.replace(/[_\-\s]/g, "").toLowerCase();
-    if (["type", "vouchertype"].includes(normalizedKey)) {
-      clientPriceSelectionRef.current = { ...clientPriceSelectionRef.current, type: false };
-    } else if (["duration", "serviceduration", "weeks", "serviceweeks"].includes(normalizedKey)) {
-      clientPriceSelectionRef.current = { ...clientPriceSelectionRef.current, duration: false };
-    }
+    // What staff type over is theirs from now on, not the picked client's. Only the key they typed in is
+    // released: another key holding the client's figure under a different name stays the client's.
+    releaseClientValueKeys([key]);
     setTemplateVariableValues((current) => ({
       ...current,
       [key]: value,
@@ -2559,6 +2579,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     });
     const changedKeys = PRICE_AMOUNT_KEYS.filter((key) => updates[key] !== undefined);
     if (changedKeys.length === 0) return;
+    releaseClientValueKeys(changedKeys);
     setTemplateVariableValues((current) => ({ ...current, ...updates }));
     followRefreshedFigures(
       Object.fromEntries(changedKeys.map((key) => [key, templateVariableValues[key]])),
@@ -2576,7 +2597,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const handlePriceInfoYearChange = (value: string) => {
     setPriceInfoVoucherYear(Number(value));
     priceSourceRef.current = NO_PRICE_SOURCES;
-    clientPriceSelectionRef.current = { type: clientPriceSelectionRef.current.type, duration: false };
+    releaseClientValueKeys(["duration", "weeks", ...PRICE_AMOUNT_KEYS]);
     updateTemplateVariables({
       duration: "",
       weeks: "",
@@ -2596,7 +2617,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     }
 
     priceSourceRef.current = NO_PRICE_SOURCES;
-    clientPriceSelectionRef.current = { type: false, duration: false };
+    releaseClientValueKeys(["type", "duration", "weeks", ...PRICE_AMOUNT_KEYS]);
     updateTemplateVariables({
       type: value,
       duration: "",
@@ -2619,7 +2640,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const selectedVoucher = voucherPriceInfos.find((voucher) => voucher.duration === value);
 
     priceSourceRef.current = LIST_PRICE_SOURCES;
-    clientPriceSelectionRef.current = { type: clientPriceSelectionRef.current.type, duration: false };
+    releaseClientValueKeys(["duration", "weeks", ...PRICE_AMOUNT_KEYS]);
     updateTemplateVariables({
       duration: value,
       weeks: String(Math.floor(Number(value) / 5)),
