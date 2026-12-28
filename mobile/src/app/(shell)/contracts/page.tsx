@@ -1108,7 +1108,12 @@ function buildClientPrefillFromContract(
 
 function contractEndDateInputValue(
   doc: EformsignDocument,
+  clientEndDate: string | null | undefined,
 ): string {
+  // 서명 뒤에 종료일이 바뀔 수 있어, 계약서에 적힌 날짜보다 고객의 최종 종료일을 먼저 쓴다.
+  const finalEndDate = normalizeDateToYymmdd(clientEndDate ?? "");
+  if (finalEndDate) return finalEndDate;
+
   const clientPrefill = buildClientPrefillFromContract(doc);
   if (clientPrefill.endDate) return clientPrefill.endDate;
 
@@ -2220,7 +2225,7 @@ export default function ContractsPage() {
       finalizeDoc?.id,
       doc.id,
       finalizeEndDateInput,
-      contractEndDateInputValue(doc),
+      contractEndDateInputValue(doc, documentClientSummaryById.get(doc.id)?.clientEndDate),
     ));
     setIsServiceRecordFinalizeConfirmOpen(false);
     setIsFinalizeDialogOpen(true);
@@ -2769,7 +2774,7 @@ export default function ContractsPage() {
         finalizeDoc?.id,
         documentId,
         finalizeEndDateInput,
-        contractEndDateInputValue(targetDocument),
+        contractEndDateInputValue(targetDocument, documentClientSummaryById.get(documentId)?.clientEndDate),
       ));
       setFinalizeErrorHint(null);
       setIsServiceRecordFinalizeConfirmOpen(false);
@@ -2779,7 +2784,7 @@ export default function ContractsPage() {
         if (input instanceof HTMLElement) input.focus();
       }, 0);
     },
-    [displayDocuments, finalizeDoc?.id, finalizeEndDateInput, selectedDetailDoc, serviceRecordTemplateIds],
+    [displayDocuments, documentClientSummaryById, finalizeDoc?.id, finalizeEndDateInput, selectedDetailDoc, serviceRecordTemplateIds],
   );
 
   // 섹션·검색·삭제 필터는 서버가 페이지 slice 이전에 적용한다.

@@ -29,6 +29,7 @@ function contract(overrides: Partial<ReviewStageContract> = {}): ReviewStageCont
         autoFinalizeLastError: null,
         clientEndDate: null,
         clientRecordCompletion: "none",
+        isCurrentContract: false,
         ...overrides,
     };
 }
@@ -156,6 +157,18 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining("Reused"));
         expect(repository.recordAutoFinalizeFailure).not.toHaveBeenCalled();
         expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
+    });
+
+    it("prefills the client's final end date on the client's current contract only", async () => {
+        const moved = isoDateInKorea(new Date(Date.now() - 2 * 24 * 60 * 60 * 1000));
+        const current = contract({ documentId: "doc-current", clientEndDate: moved, isCurrentContract: true });
+        const older = contract({ documentId: "doc-older", clientEndDate: moved, isCurrentContract: false });
+        repository.findReviewStageContracts.mockResolvedValue([current, older]);
+
+        await service.autoFinalizeDueContracts();
+
+        expect(documentJobService.enqueueFinalizeDocument.mock.calls.map(([input]) => [input.documentId, input.prefillEndDate]))
+            .toEqual([["doc-current", moved], ["doc-older", older.contractEndDate]]);
     });
 
     it("holds a contract whose client record is open: no job, no attempt, no notification, retried next night", async () => {

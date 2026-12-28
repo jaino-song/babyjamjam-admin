@@ -16,6 +16,7 @@ const mockStatusCounts = jest.fn();
 const mockNotice = jest.fn();
 const mockDeleteDocument = jest.fn();
 const mockGetDocument = jest.fn();
+const mockGetDocumentClientNames = jest.fn();
 
 jest.mock("@/components/app/contracts/contract-link-confirmations-notice", () => ({
   ContractLinkConfirmationsNotice: (props: { "data-component": string; branchId: string | null }) => {
@@ -85,7 +86,7 @@ jest.mock("@/services/api", () => {
       ...actual.eformsignApi,
       getServiceRecordTemplateId: (...args: unknown[]) => mockServiceRecordTemplateId(...args),
       getStatusCounts: (...args: unknown[]) => mockStatusCounts(...args),
-      getDocumentClientNames: () => Promise.resolve([]),
+      getDocumentClientNames: () => mockGetDocumentClientNames(),
       getDocument: (...args: unknown[]) => mockGetDocument(...args),
     },
   };
@@ -135,6 +136,7 @@ beforeEach(() => {
   });
   mockServiceRecordTemplateId.mockResolvedValue({ templateId: "svc-template", templateIds: ["svc-template"] });
   mockStatusCounts.mockResolvedValue({ documents: [] });
+  mockGetDocumentClientNames.mockResolvedValue([]);
   mockUseInfiniteContracts.mockReturnValue(listState());
 });
 
@@ -204,6 +206,45 @@ it("opens the contract delete modal with the full warning and question in one pa
   expect(await screen.findByRole("dialog", { name: "계약서 삭제" })).toHaveAccessibleDescription(
     "전자문서가 취소되어 수신자가 더 이상 서명할 수 없어요. 복구할 수 없어요. 계약서를 삭제할까요?",
   );
+});
+
+it.each([
+  ["the client's final end date", "2026-12-21", "261221"],
+  ["the contract's own date when the server sends no client end date", null, "261218"],
+])("opens the review dialog with %s", async (_label, clientEndDate, expected) => {
+  const document = {
+    id: "doc-review",
+    document_number: "DOC-2",
+    document_name: "검토할 계약서",
+    template: { id: "contract-template", name: "산모 계약서" },
+    created_date: Date.UTC(2026, 11, 8),
+    updated_date: Date.UTC(2026, 11, 22),
+    fields: [
+      { id: "이용자 성명", value: "검토대상 고객" },
+      { id: "계약 종료 년도", value: "26" },
+      { id: "계약 종료 월", value: "12" },
+      { id: "계약 종료 일", value: "18" },
+    ],
+    display_status: "review",
+    current_status: { status_type: "070", step_type: "06", step_name: "검토자 1", step_recipients: [] },
+  };
+  mockGetDocumentClientNames.mockResolvedValue([{
+    documentId: "doc-review", clientId: 1, clientName: "검토대상 고객", clientPhone: null, providerName: null, clientEndDate,
+  }]);
+  mockUseInfiniteContracts.mockReturnValue(listState({
+    documents: [document],
+    data: { pages: [{ documents: [document], total_rows: 1 }] },
+    totalRows: 1,
+  }));
+  mockGetDocument.mockResolvedValue(document);
+  mountPage();
+  await settle();
+  const user = userEvent.setup();
+  await user.click(screen.getByText("검토대상 고객"));
+  await user.click(await screen.findByRole("button", { name: "검토하기" }));
+
+  await screen.findByText("계약을 완료 처리하기 전에 서비스 종료일을 확인해주세요.");
+  expect(window.document.getElementById("mobile_contracts_finalize-dialog_end-date-field_input")).toHaveValue(expected);
 });
 
 describe("ContractsPage mutation error alert", () => {

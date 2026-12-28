@@ -707,6 +707,36 @@ describe("SbEformsignDocRepository", () => {
         });
     });
 
+    it("marks only the client's current contract, and never promotes an older one over a voided newest", async () => {
+        const row = (documentId: string, clientId: number | null) => ({
+            ...legacyRow, documentId, clientId, statusType: "070", branchId: null,
+            client: clientId === null ? null : { endDate: new Date("2026-12-21T00:00:00.000Z") },
+        });
+        eformsignDocModel.findMany
+            .mockResolvedValueOnce([row("newest", 55), row("older", 55), row("behind-voided", 56), row("unlinked", null)])
+            .mockResolvedValueOnce([
+                { clientId: 56, documentId: "voided", documentKind: "contract", serviceRecordCaseId: null, templateId: null },
+                { clientId: 55, documentId: "newest", documentKind: "contract", serviceRecordCaseId: null, templateId: null },
+                { clientId: 55, documentId: "older", documentKind: "contract", serviceRecordCaseId: null, templateId: null },
+                { clientId: 56, documentId: "behind-voided", documentKind: "contract", serviceRecordCaseId: null, templateId: null },
+            ]);
+
+        const docs = await repository.findReviewStageContracts();
+
+        expect(docs.map((doc) => [doc.documentId, doc.isCurrentContract])).toEqual([
+            ["newest", true], ["older", false], ["behind-voided", false], ["unlinked", false],
+        ]);
+        // The rule needs the database order and must see voided and purge-requested rows.
+        expect(eformsignDocModel.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            where: {
+                clientId: { in: [55, 56] },
+                serviceRecordCaseId: null,
+                OR: [{ documentKind: "contract" }, { documentKind: null }],
+            },
+            orderBy: [{ createdDate: "desc" }, { id: "desc" }],
+        }));
+    });
+
     it("passes through the stored expiry flag on review-stage contracts", async () => {
         eformsignDocModel.findMany.mockResolvedValue([
             { ...legacyRow, documentId: "expired", statusType: "070", expired: true },
@@ -3101,8 +3131,8 @@ describe("SbEformsignDocRepository", () => {
 
     it("does not expose foreign client names or phones from an existing document reference", async () => {
         const clients = [
-            { id: 55, branchId: "branch-1", name: "Local client", phone: "01011111111" },
-            { id: 99, branchId: "branch-2", name: "Foreign client", phone: "01099999999" },
+            { id: 55, branchId: "branch-1", name: "Local client", phone: "01011111111", endDate: new Date("2026-12-21T00:00:00.000Z") },
+            { id: 99, branchId: "branch-2", name: "Foreign client", phone: "01099999999", endDate: new Date("2026-12-22T00:00:00.000Z") },
         ];
         const clientFindMany = jest.fn(async ({ where }: { where: { branchId?: string; id: { in: number[] } } }) =>
             clients.filter((client) => where.id.in.includes(client.id)
@@ -3123,12 +3153,12 @@ describe("SbEformsignDocRepository", () => {
         const result = await repository.findClientNamesByBranch("branch-1");
 
         expect(result).toEqual([
-            { documentId: "doc-55", clientId: 55, clientName: "Local client", clientPhone: "01011111111", providerName: null },
-            { documentId: "doc-99", clientId: 99, clientName: "삭제된 고객", clientPhone: null, providerName: null },
+            { documentId: "doc-55", clientId: 55, clientName: "Local client", clientPhone: "01011111111", providerName: null, clientEndDate: "2026-12-21" },
+            { documentId: "doc-99", clientId: 99, clientName: "삭제된 고객", clientPhone: null, providerName: null, clientEndDate: null },
         ]);
         expect(clientFindMany).toHaveBeenCalledWith({
             where: { branchId: "branch-1", id: { in: [55, 99] } },
-            select: { id: true, name: true, phone: true },
+            select: { id: true, name: true, phone: true, endDate: true },
         });
     });
 
@@ -3174,6 +3204,7 @@ describe("SbEformsignDocRepository", () => {
                 clientName: "정다라",
                 clientPhone: "01000006621",
                 providerName: null,
+                clientEndDate: null,
             },
         ]);
     });
@@ -3205,6 +3236,7 @@ describe("SbEformsignDocRepository", () => {
                 clientName: "보존된 산모명",
                 clientPhone: null,
                 providerName: null,
+                clientEndDate: null,
             },
         ]);
         expect(clientFindMany).not.toHaveBeenCalled();
