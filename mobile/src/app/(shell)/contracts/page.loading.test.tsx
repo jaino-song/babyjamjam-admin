@@ -47,7 +47,7 @@ function renderFinalizeDialog(busy: boolean, handleFinalizeSubmit = jest.fn(), c
   render(evaluate<React.ReactElement>(finalize, {
     cn, isFinalizeSubmitting: busy, handleFinalizeSubmit, closeFinalizeDialog,
     CONTRACT_FINALIZE_END_DATE_INPUT_ID: "mobile_contracts_finalize-dialog_end-date",
-    finalizeEndDateInput: "261130", finalizeErrorHint: null, setFinalizeEndDateInput: jest.fn(),
+    finalizeEndDateInput: "261130", isFinalizeEndDatePending: false, finalizeErrorHint: null, setFinalizeEndDateEdit: jest.fn(),
   }));
 }
 
