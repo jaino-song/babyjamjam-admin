@@ -865,11 +865,11 @@
     },
     "mobile/src/app/(shell)/messages/new/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "945:10-945:24|pageLocalComponent"
+        "942:10-942:24|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "2410:27-2416:28|rawUiElement",
-        "2693:23-2698:24|rawUiElement"
+        "2407:27-2413:28|rawUiElement",
+        "2690:23-2695:24|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/messages/system-templates/[templateKey]/page.tsx": {

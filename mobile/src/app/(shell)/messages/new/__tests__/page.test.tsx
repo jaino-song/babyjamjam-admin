@@ -2412,6 +2412,153 @@ describe("NewMessagePage", () => {
       expect(screen.getByRole("combobox", { name: "지역 *" })).not.toHaveTextContent("서구");
     });
 
+    const nameBox = () => screen.getByLabelText(/산모님 성함/) as HTMLInputElement;
+    const typeName = (value: string) => fireEvent.change(nameBox(), { target: { value } });
+    const mockBranchTemplate = (content: string) =>
+      mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content }]);
+
+    async function openNameOnlyWithA() {
+      mockBranchTemplate("{{name}} 산모님 안내");
+      renderPage();
+      await selectTemplate("지점 안내");
+      await pick("박서연");
+      await waitFor(() => expect(body().value).toBe("박서연 산모님 안내"));
+    }
+
+    it("keeps the name in the box in the text when the picked client is removed", async () => {
+      await openNameOnlyWithA();
+      typeName("홍길순");
+      await addManualRecipient("010-1234-5678");
+
+      removeChip("박서연");
+
+      expect(nameBox()).toHaveValue("홍길순");
+      expect(body().value).toBe("홍길순 산모님 안내");
+      const [request] = await send(1);
+      expect(request).toMatchObject({ receiver: "010-1234-5678", message: "홍길순 산모님 안내" });
+    });
+
+    it("empties the name when the picked client is removed and the box is empty", async () => {
+      await openNameOnlyWithA();
+
+      removeChip("박서연");
+
+      expect(nameBox()).toHaveValue("");
+      expect(body().value).toBe("{{name}} 산모님 안내");
+    });
+
+    it("keeps a hand edit when the removal leaves the text's values as they were", async () => {
+      await openNameOnlyWithA();
+      typeName("홍길순");
+      fireEvent.change(body(), { target: { value: "홍길순 산모님 안내\n덧붙인 말" } });
+
+      removeChip("박서연");
+
+      expect(body().value).toBe("홍길순 산모님 안내\n덧붙인 말");
+    });
+
+    it("empties what was typed for a client whose chip is removed after the shown client's", async () => {
+      mockSheetTemplate();
+      renderPage();
+      await selectTemplate("서비스 안내");
+      await pick("박서연");
+      await pick("이수빈");
+      removeChip("이수빈");
+      typeName("박서연");
+      fireEvent.change(field("address"), { target: { value: "인천 연수구 송도대로 1" } });
+
+      removeChip("박서연");
+      await addManualRecipient("010-1234-5678");
+
+      expect(field("address").value).toBe("");
+      // The name box still shows what was typed, so the text keeps it too.
+      expect(nameBox()).toHaveValue("박서연");
+      expect(body().value).toBe(sheetText({ name: "박서연" }));
+    });
+
+    it("empties a hand-typed value when the client sent to last is picked again", async () => {
+      mockSheetTemplate();
+      renderPage();
+      await selectTemplate("서비스 안내");
+      await pick("이수빈");
+      await send(1);
+      await waitFor(() => expect(chip("이수빈")).not.toBeInTheDocument());
+      fireEvent.change(field("address"), { target: { value: "직접 입력한 주소" } });
+
+      await pick("이수빈");
+
+      expect(field("address").value).toBe("");
+    });
+
+    describe("bank account", () => {
+      const ACCOUNT = "{{name}} {{bankName}} {{accNum}}";
+
+      async function typeAccount() {
+        await selectTemplate("지점 안내");
+        fireEvent.change(field("bankName"), { target: { value: "국민은행" } });
+        fireEvent.change(field("accNum"), { target: { value: "111-22-333" } });
+      }
+
+      function expectAccount(bankName: string, accNum: string) {
+        expect(field("bankName").value).toBe(bankName);
+        expect(field("accNum").value).toBe(accNum);
+      }
+
+      beforeEach(() => mockBranchTemplate(ACCOUNT));
+
+      it("keeps an account staff typed when a client is picked and removed", async () => {
+        renderPage();
+        await typeAccount();
+
+        await pick("박서연");
+        expectAccount("국민은행", "111-22-333");
+        removeChip("박서연");
+
+        expectAccount("국민은행", "111-22-333");
+      });
+
+      it.each(["picked over", "removed"])(
+        "empties an account filled from a client's area once that client is %s",
+        async (mode) => {
+          renderPage();
+          await selectTemplate("금액 및 계좌번호");
+          await pick("박서연");
+          await waitFor(() => expect(body().value).toContain("351-1268-7728-43"));
+          await selectTemplate("지점 안내");
+          expectAccount("농협은행", "351-1268-7728-43");
+
+          if (mode === "removed") removeChip("박서연");
+          else await pick("이수빈");
+
+          expectAccount("", "");
+        },
+      );
+
+      it("keeps an account typed after a price message was sent", async () => {
+        const base = mockUseSystemTemplate.getMockImplementation()!;
+        mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"
+          ? {
+            data: {
+              id: "system-price-info", templateKey: "PRICE_INFO", name: "금액 및 계좌번호", description: "",
+              content: "{{name}} {{fullPrice}}원 {{bankName}} {{accNum}}",
+              requiredVariables: [], customVariables: [], updatedAt: "2026-06-04T00:00:00.000Z",
+            },
+          }
+          : base(key));
+        renderPage();
+        await selectTemplate("금액 및 계좌번호");
+        await pick("박서연");
+        await waitFor(() => expect(body().value).toContain("2,196,000원"));
+        await send(1);
+        await waitFor(() => expect(chip("박서연")).not.toBeInTheDocument());
+        await typeAccount();
+
+        await pick("이수빈");
+
+        expectAccount("국민은행", "111-22-333");
+      });
+    });
+
     describe("service end notice", () => {
       const preparations = new Map<number, (value: unknown) => void>();
       const preparation = (client: Client, receipt: string) => ({
@@ -2476,10 +2623,22 @@ describe("NewMessagePage", () => {
         await act(async () => preparations.get(7)!(preparation(clientA, "receipt-7")));
         await waitFor(() => expect(body().value).toBe(textOfA));
 
+        await pick("박서연");
+        expect(body().value).toBe(textOfA);
         removeChip("박서연");
 
         expectNothingOfA(body().value);
       });
+
+      const prepareCalls = () => mockApiPost.mock.calls.filter(([url]) => url === "/receipt-links/prepare");
+
+      async function expectSendableForA() {
+        await waitFor(() => expect(receiverSlot()).toBeEmptyDOMElement());
+        fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+        await waitFor(() => expect(mockApiPost).toHaveBeenCalledWith("/receipt-links/send", {
+          documentId: "doc-7", clientId: 7, recipientPhone: "01077778888",
+        }));
+      }
 
       it("keeps the receipt link when the same mother is picked again", async () => {
         await openPreparedForA();
@@ -2487,6 +2646,41 @@ describe("NewMessagePage", () => {
         await pick("박서연");
 
         expect(body().value).toBe(textOfA);
+        await waitFor(() => expect(prepareCalls()).toHaveLength(2));
+        await act(async () => preparations.get(7)!(preparation(clientA, "receipt-7")));
+        await expectSendableForA();
+      });
+
+      it("prepares again when the same mother is picked after a failed preparation", async () => {
+        let attempts = 0;
+        mockApiPost.mockImplementation((url: string) => {
+          if (url !== "/receipt-links/prepare") return Promise.resolve({ data: { jobId: "job-7" } });
+          attempts += 1;
+          return attempts === 1
+            ? Promise.reject(new Error("refused"))
+            : Promise.resolve(preparation(clientA, "receipt-7"));
+        });
+        renderPage();
+        await selectTemplate("서비스 종료 안내");
+        await pick("박서연");
+        await waitFor(() => expect(attempts).toBe(1));
+        await act(async () => {});
+
+        await pick("박서연");
+
+        await waitFor(() => expect(body().value).toBe(textOfA));
+        await expectSendableForA();
+      });
+
+      it("shows the name typed after the pick when the mother is removed", async () => {
+        await openPreparedForA();
+        fireEvent.change(screen.getByLabelText(/산모님 성함/), { target: { value: "홍길순" } });
+
+        removeChip("박서연");
+
+        expect(screen.getByLabelText(/산모님 성함/)).toHaveValue("홍길순");
+        expect(body().value).toContain("홍길순 산모님");
+        expectNothingOfA(body().value);
       });
     });
 
@@ -2553,15 +2747,55 @@ describe("NewMessagePage", () => {
         expect(body().value).toContain("최다온");
       });
 
-      it("keeps the link client's id for a number typed because the record has no phone", async () => {
+      it("sends no client id with a number typed for a link client who has no stored phone", async () => {
         mockUseAllClients.mockReturnValue({ data: [{ ...clientA, phone: "" }], isLoading: false });
         await openFreeForm();
         await addManualRecipient("010-1234-5678");
 
         const [request] = await send(1);
 
-        expect(request).toMatchObject({ receiver: "010-1234-5678", clientId: 7 });
+        expect(request).toMatchObject({ receiver: "010-1234-5678" });
+        expect(request).not.toHaveProperty("clientId");
       });
+
+      it("sends no client id when a typed number joins the link client", async () => {
+        await openFreeForm();
+        await addManualRecipient("010-1234-5678");
+        // The free-form search field adds a typed number a moment after Enter.
+        await waitFor(() => expect(chip("010-1234-5678")).toBeInTheDocument());
+
+        const [request] = await send(1);
+
+        expect(request).toMatchObject({ receiver: "010-7777-8888,010-1234-5678" });
+        expect(request).not.toHaveProperty("clientId");
+      });
+
+      it.each(["loaded", "arriving late"])(
+        "keeps what was typed for the link client, %s, when she is picked again",
+        async (arrival) => {
+          mockSearchParams = new URLSearchParams({ clientId: "7", template: "SERVICE_INFO" });
+          mockSheetTemplate();
+          mockApiPost.mockRejectedValue(new Error("refused"));
+          if (arrival === "arriving late") mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+          const { rerender } = renderPage();
+          mockUseAllClients.mockReturnValue({ data: [clientA], isLoading: false });
+          rerender(
+            <QueryClientProvider client={new QueryClient()}>
+              <NewMessagePage />
+            </QueryClientProvider>,
+          );
+          await waitFor(() => expect(chip("박서연")).toBeInTheDocument());
+          fireEvent.change(field("address"), { target: { value: "직접 고친 주소" } });
+          await selectTemplate("서비스 종료 안내");
+          await waitFor(() => expect(mockApiPost).toHaveBeenCalledWith("/receipt-links/prepare", { clientId: 7 }));
+          await act(async () => {});
+
+          await pick("박서연");
+          await selectTemplate("서비스 안내");
+
+          expect(field("address").value).toBe("직접 고친 주소");
+        },
+      );
 
       it("drops the name of a link client that resolved late once its chip is removed", async () => {
         mockSearchParams = new URLSearchParams({ clientId: "7", template: "SERVICE_INFO" });
