@@ -2278,11 +2278,11 @@ describe("NewMessagePage", () => {
 
       await pick("이수빈");
 
-      expect(body().value).toBe(sheetText({ ...B_SHEET, memo: "직접 입력한 메모" }));
+      expect(body().value).toBe(sheetText(B_SHEET));
       const [request] = await send(1);
       expect(request).toMatchObject({ receiver: "010-9999-8888", clientId: 8, recipientName: "이수빈" });
       expectNothingOfA(JSON.stringify(request));
-      expect(request!.message).toBe(sheetText({ ...B_SHEET, memo: "직접 입력한 메모" }));
+      expect(request!.message).toBe(sheetText(B_SHEET));
     });
 
     it("empties what the next picked client does not have while the earlier chip stays", async () => {
@@ -2301,7 +2301,7 @@ describe("NewMessagePage", () => {
       removeChip("박서연");
       await addManualRecipient("010-1234-5678");
 
-      expect(body().value).toBe(sheetText({ memo: "직접 입력한 메모" }));
+      expect(body().value).toBe(sheetText({}));
       expect(screen.getByRole("button", { name: "즉시 발송" })).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
       // The name is still required, so nothing goes out.
@@ -2323,7 +2323,7 @@ describe("NewMessagePage", () => {
       expect(body().value).toBe(sheetText(cSheet));
     });
 
-    it("keeps what staff typed when a typed number is removed and no client was picked", async () => {
+    it("drops what staff typed on a typed number's chip when it is removed", async () => {
       mockSheetTemplate();
       renderPage();
       await selectTemplate("서비스 안내");
@@ -2331,7 +2331,7 @@ describe("NewMessagePage", () => {
       fireEvent.change(field("address"), { target: { value: "직접 입력한 주소" } });
       removeChip("010-1234-5678");
 
-      expect(field("address").value).toBe("직접 입력한 주소");
+      expect(field("address").value).toBe("");
     });
 
     it("drops a hand edit of the removed client's text", async () => {
@@ -2340,7 +2340,7 @@ describe("NewMessagePage", () => {
 
       removeChip("박서연");
 
-      expect(body().value).toBe(sheetText({ memo: "직접 입력한 메모" }));
+      expect(body().value).toBe(sheetText({}));
     });
 
     it("keeps a free-form text staff wrote when a client chip is removed", async () => {
@@ -3041,7 +3041,7 @@ describe("NewMessagePage", () => {
 
       beforeEach(() => mockBranchTemplate(ACCOUNT));
 
-      it("keeps an account staff typed when a client is picked and removed", async () => {
+      it("drops an account typed before a pick together with that client's chip", async () => {
         renderPage();
         await typeAccount();
 
@@ -3049,7 +3049,7 @@ describe("NewMessagePage", () => {
         expectAccount("국민은행", "111-22-333");
         removeChip("박서연");
 
-        expectAccount("국민은행", "111-22-333");
+        expectAccount("", "");
       });
 
       it.each(["picked over", "removed"])(
@@ -4162,6 +4162,159 @@ describe("NewMessagePage", () => {
         await pick("박서연");
 
         expect(body().value).toBe("박서연|{{memo}}");
+      });
+
+      const clientD: Client = { ...clientB, id: 10, name: "정하늘", phone: "01055556666" };
+
+      it.each(["a typed number", "a client"])(
+        "lets nothing entered on the removed chip of %s reach the next client",
+        async (kind) => {
+          mockSheetTemplate();
+          mockUseAllClients.mockReturnValue({ data: [clientB, clientD], isLoading: false });
+          renderPage();
+          await selectTemplate("서비스 안내");
+          if (kind === "a typed number") {
+            await addNumber("010-1234-5678");
+            type("홍길순");
+          } else {
+            await pick("정하늘");
+          }
+          fireEvent.change(field("address"), { target: { value: "홍길순네 주소" } });
+          fireEvent.change(field("memo"), { target: { value: "홍길순 메모" } });
+
+          removeChip(kind === "a typed number" ? "홍길순" : "정하늘");
+          await pick("이수빈");
+
+          expect(body().value).toBe(sheetText(B_SHEET));
+          const [request] = await send(1);
+          expect(request).toMatchObject({ clientId: 8, message: sheetText(B_SHEET) });
+        },
+      );
+
+      it("lets no type or period chosen on a removed number chip price the next client", async () => {
+        await openPrice();
+        await addNumber("010-1234-5678");
+        await option("바우처 유형 *", "A통합-2형");
+        await option("서비스 기간 *", "15일");
+
+        removeChip("010-1234-5678");
+        await pick("서겨울");
+        await pressSend();
+
+        expect(body().value).not.toContain("2,848,000");
+        expect(duplicateChecks()).toHaveLength(0);
+        expect(sentRequests()).toHaveLength(0);
+        expect(document.getElementById("price-info-type-message")).toHaveTextContent("입력해 주세요");
+      });
+
+      it("keeps a changed period and its amounts when the mother is picked again on the service end notice", async () => {
+        prepareFor(yoon);
+        await openPrice();
+        await pick("윤가을");
+        await option("서비스 기간 *", "10일");
+        const tenDays = `윤가을|A통합2형|10|2,196,000/1,734,000/462,000|${SEOGU}`;
+        expect(body().value).toBe(tenDays);
+
+        await selectTemplate("서비스 종료 안내");
+        await pick("윤가을");
+        await act(async () => {});
+        await selectTemplate("금액 및 계좌번호");
+
+        expect(body().value).toBe(tenDays);
+        const requests = await send(1);
+        expect(summaryOf(requests)).toEqual([request(yoon, tenDays)]);
+      });
+
+      it.each(["a tap", "a refused send", "a removal"])(
+        "empties the name box when %s shows a number chip without a name",
+        async (path) => {
+          mockBranchTemplate("{{name}} 산모님 안내");
+          renderPage();
+          await selectTemplate("지점 안내");
+          await addNumber("010-1234-5678");
+          await pick("한봄");
+          type("홍");
+
+          if (path === "a tap") choose("010-1234-5678");
+          else if (path === "a removal") removeChip("한봄");
+          else await pressSend();
+
+          expectShown("010-1234-5678");
+          expect(nameBox()).toHaveValue("");
+          expect(body().value).toBe("{{name}} 산모님 안내");
+          expect(sentRequests()).toHaveLength(0);
+        },
+      );
+
+      it.each(["a tap", "a removal"])(
+        "keeps letters typed for a next recipient when %s shows a chip that has a name",
+        async (path) => {
+          mockBranchTemplate("{{name}} 산모님 안내");
+          renderPage();
+          await selectTemplate("지점 안내");
+          await addNumber("010-1234-5678");
+          type("김하나");
+          // Another number takes the box, so the first one keeps its name.
+          await addNumber("010-9999-0000");
+          await pick("한봄");
+          await pick("정여름");
+          type("홍");
+
+          if (path === "a tap") choose("김하나");
+          else removeChip("정여름");
+
+          expect(nameBox()).toHaveValue("홍");
+        },
+      );
+
+      it("keeps letters typed for a next recipient when a chip that is not shown is removed", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await pick("한봄");
+        await addNumber("010-1234-5678");
+        await pick("정여름");
+        type("홍");
+
+        removeChip("한봄");
+
+        expectShown("정여름");
+        expect(nameBox()).toHaveValue("홍");
+      });
+
+      // The server lists the price message's variables in this order.
+      const serverOrderPriceTemplate = (extra: string[] = []) => {
+        const base = mockUseSystemTemplate.getMockImplementation()!;
+        const keys = ["name", "weeks", "duration", "type", "fullPrice", "grant", "actualPrice", "accNum"];
+        const toVariable = (variable: string) => ({ key: variable, label: variable, type: "string", required: true });
+        mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"
+          ? {
+            data: {
+              id: "system-price-info", templateKey: "PRICE_INFO", name: "금액 및 계좌번호", description: "",
+              content: [CONTENT, ...extra.map((variable) => `{{${variable}}}`)].join("|"),
+              requiredVariables: keys.map(toVariable),
+              customVariables: extra.map(toVariable), updatedAt: "2026-06-04T00:00:00.000Z",
+            },
+          }
+          : base(key));
+      };
+
+      it.each([
+        ["the voucher type", [], () => select("바우처 유형 *"), "price-info-type-message"],
+        ["a field above the voucher type", ["memo"], () => field("memo"), "template-variable-memo-message"],
+      ])("puts the reason and the focus on %s when it is the first empty field on screen", async (
+        _label, extra, target, messageId,
+      ) => {
+        serverOrderPriceTemplate(extra);
+        await openPrice();
+        await pick("서겨울");
+
+        await pressSend();
+
+        expect(sentRequests()).toHaveLength(0);
+        expect(target()).toHaveFocus();
+        expect(document.getElementById(messageId)).toHaveTextContent("입력해 주세요");
+        expect(document.getElementById("price-info-duration-message")).toBeEmptyDOMElement();
       });
 
       const prepareFor = (client: Client) => mockApiPost.mockImplementation((url: string) => Promise.resolve(

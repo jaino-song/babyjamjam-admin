@@ -763,35 +763,6 @@ function getClientVariableValue(key: string, client: Client) {
   return "";
 }
 
-// The template values that belong to one client, by every name getClientVariableValue answers to,
-// plus the receipt link made for them.
-const CLIENT_VARIABLE_KEYS = new Set([
-  "name", "clientname", "mothername", "momname",
-  "phone", "clientphone", "recipientphone",
-  "address", "clientaddress",
-  "servicedate", "startdate", "servicestartdate",
-  "duedate", "birthduedate",
-  "enddate", "serviceenddate",
-  "birthday", "birthdate",
-  "type", "vouchertype",
-  "duration", "serviceduration",
-  "weeks", "serviceweeks",
-  "fullprice", "totalprice",
-  "grant", "governmentgrant",
-  "actualprice", "ownprice", "copayment",
-  "primaryemployee", "primaryemployeename", "employee", "employeename",
-  "secondaryemployee", "secondaryemployeename",
-  "receipturl",
-]);
-// Filled from the account of an area. Without one, they are what staff typed.
-const AREA_ACCOUNT_KEYS = new Set(["area", "bankName", "accNum"]);
-
-function withoutClientValues(values: Record<string, string>, filledFromArea: boolean) {
-  return Object.fromEntries(Object.entries(values).filter(([key]) =>
-    !CLIENT_VARIABLE_KEYS.has(key.replace(/[_\-\s]/g, "").toLowerCase())
-    && !(filledFromArea && AREA_ACCOUNT_KEYS.has(key))));
-}
-
 function getClientPriceInfoVariableValue(key: string, client: Client) {
   const normalizedKey = key.replace(/[_\-\s]/g, "").toLowerCase();
 
@@ -915,16 +886,10 @@ function getClientDraft(
   };
 }
 
-// What stays on the screen once the last chip is gone: what was typed, never a client's values.
-function getLeftoverDraft(chip: RecipientChip, boxText: string): RecipientDraft {
-  const { draft } = chip;
-  const kept = chip.clientId === null
-    ? Object.fromEntries(Object.entries(draft.values).filter(([key]) => key !== "name"))
-    : withoutClientValues(draft.values, draft.area !== "");
-  const values: Record<string, string> = boxText ? { ...kept, name: boxText } : kept;
-  return chip.clientId === null
-    ? { ...draft, values, chosenYear: null, text: null }
-    : { ...EMPTY_DRAFT, values };
+// Nothing entered for a chip outlives it. With no chip the name box is the name field again, so
+// what it holds is the name.
+function getLeftoverDraft(boxText: string): RecipientDraft {
+  return boxText ? { ...EMPTY_DRAFT, values: { name: boxText } } : EMPTY_DRAFT;
 }
 
 // A number chip is called by the name typed for it, a client chip by the client's.
@@ -1126,9 +1091,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       text: draft.text ?? naming.text,
     }));
   };
+  // Letters left in the box would read as the name of a shown number that has none.
+  const emptyBoxBeside = (chip: RecipientChip | undefined) => {
+    if (chip && !chip.draft.values.name?.trim()) setRecipientNameInputValue("");
+  };
   const chooseChip = (chipId: string) => {
     if (chipId === shownChip?.id) return;
     commitNaming();
+    emptyBoxBeside(recipients.find((item) => item.id === chipId));
     setShownId(chipId);
   };
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -1266,7 +1236,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const isVoucherPriceInfosLoading = priceTableQueries[0]?.isLoading ?? false;
   if (isPriceInfoChosen) {
     const fill = (draft: RecipientDraft) => withTableAmounts(draft, getPriceTableQuery(draft)?.data ?? []);
-    // With chips the open draft is empty and stays as it is.
+    // With chips the open draft holds no amounts and stays as it is.
     const open = fill(openDraft);
     const chips = recipients.map((item) => {
       const draft = fill(item.draft);
@@ -1820,10 +1790,19 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     serviceEndSelectionKey,
     templateReadinessError,
   ]);
+  const variableSlotKey = (key: string): string =>
+    (selectedTemplate.id === PRICE_INFO_TEMPLATE_ID ? PRICE_INFO_ROW_BY_VARIABLE[key] : undefined) ?? key;
+  // The fields that show a problem, top to bottom as they stand on the screen.
+  const screenFields = [
+    ...(recipientNameVariable && !isServiceEndNoticeSelected ? ["name"] : []),
+    ...renderedTemplateVariables.map((variable) => variable.key),
+    ...(selectedTemplate.id === PRICE_INFO_TEMPLATE_ID ? ["type", "duration", "bankAccount"] : []),
+  ];
+  const getScreenPosition = ({ key }: TemplateInputVariable) => screenFields.indexOf(variableSlotKey(key));
   const getDraftIssue = (draft: RecipientDraft): ValidationIssue | null => {
-    const missingVariable = selectedTemplateVariables.find(
-      (variable) => variable.required && !draft.values[variable.key]?.trim(),
-    );
+    const [missingVariable] = selectedTemplateVariables
+      .filter((variable) => variable.required && !draft.values[variable.key]?.trim())
+      .sort((a, b) => getScreenPosition(a) - getScreenPosition(b));
     if (missingVariable) {
       return {
         field: { variable: missingVariable.key },
@@ -1853,16 +1832,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   // A service-end notice shows its problems as soon as they exist (its form is
   // otherwise read-only); every other template waits for a blocked send.
   const showValidationIssues = isServiceEndNoticeSelected || submitAttempted;
-  const variableSlotKey = (key: string): string =>
-    (selectedTemplate.id === PRICE_INFO_TEMPLATE_ID ? PRICE_INFO_ROW_BY_VARIABLE[key] : undefined) ?? key;
-  const renderedVariableKeys = new Set<string>([
-    ...renderedTemplateVariables.map((variable) => variable.key),
-    ...(recipientNameVariable && !isServiceEndNoticeSelected ? ["name"] : []),
-    ...(selectedTemplate.id === PRICE_INFO_TEMPLATE_ID ? ["type", "duration", "bankAccount"] : []),
-  ]);
   const hasSlot = ({ field }: ValidationIssue) => (typeof field === "string"
     ? field !== "form"
-    : renderedVariableKeys.has(variableSlotKey(field.variable)));
+    : screenFields.includes(variableSlotKey(field.variable)));
   const issueHasSlot = validationIssue === null || hasSlot(validationIssue);
   // The slot message for `field`: a field name, or a rendered template-variable key.
   const issueSlot = (field: string): SlotMessage | null => {
@@ -2087,8 +2059,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       phone: formatRecipientPhone(normalizedPhone),
       initial: getRecipientInitial(client.name),
       tone: "primary",
-      draft: getClientDraft(
-        kept?.draft ?? open,
+      draft: kept?.draft ?? getClientDraft(
+        open,
         client,
         selectedTemplateVariables,
         selectedTemplate.id === PRICE_INFO_TEMPLATE_ID,
@@ -2202,17 +2174,18 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       setIsReceiptLinkPreparing(false);
     }
     const index = recipients.findIndex((item) => item.id === recipientId);
-    const removed = recipients[index]!;
     // What the box holds for the removed chip's name goes with it.
     const wasNamedByBox = namingRef.current?.chipId === recipientId;
     if (wasNamedByBox) commitNaming();
     const boxText = wasNamedByBox ? "" : recipientNameInputValue;
     const remaining = recipients.filter((item) => item.id !== recipientId);
-    setRoster((current) => {
-      const chips = current.chips.filter((item) => item.id !== recipientId);
-      return { chips, open: chips.length > 0 ? current.open : getLeftoverDraft(removed, boxText) };
-    });
+    // The open draft matters once no chip is left; before that a pick overrides its name.
+    setRoster((current) => ({
+      chips: current.chips.filter((item) => item.id !== recipientId),
+      open: getLeftoverDraft(boxText),
+    }));
     const neighbour = remaining[index] ?? remaining[index - 1];
+    if (shownChip?.id === recipientId) emptyBoxBeside(neighbour);
     setShownId((shownChip?.id === recipientId ? neighbour?.id : shownChip?.id) ?? null);
     clearReceiverEntryError();
   };
