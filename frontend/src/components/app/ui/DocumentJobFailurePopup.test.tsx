@@ -146,6 +146,24 @@ describe("DocumentJobFailurePopupStack toaster clearance", () => {
     expect(stack()).not.toHaveClass("overflow-y-auto");
   });
 
+  it("remeasures overflow when the cards grow inside an unchanged viewport", () => {
+    const viewportHeight = 247;
+    jest.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(viewportHeight);
+    const cardsHeight = jest.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(viewportHeight);
+
+    render(<DocumentJobFailurePopupStack data-component="desktop_test_stack" items={items} />);
+
+    expect(stack()).not.toHaveAttribute("tabindex");
+
+    const cards = stack().children[0];
+    const grownCardsHeight = 360;
+    cardsHeight.mockReturnValue(grownCardsHeight);
+    act(() => trigger(grownCardsHeight, cards));
+
+    expect(stack()).toHaveAttribute("tabindex", "0");
+    expect(stack()).toHaveClass("overflow-y-auto");
+  });
+
   it("falls back when ResizeObserver is unavailable", () => {
     // @ts-expect-error jsdom without ResizeObserver
     delete global.ResizeObserver;
