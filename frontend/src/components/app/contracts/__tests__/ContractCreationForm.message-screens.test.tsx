@@ -204,9 +204,9 @@ async function useMessageScreens() {
   const sendButton = screen.getByRole("button", { name: /즉시 발송/ });
   await waitFor(() => expect(sendButton).toBeEnabled());
   await act(async () => { fireEvent.click(sendButton); });
-  // The number typed on the other tab is still queued next to B, as the message tabs share their fields.
+  // Picking B on the link tab emptied the number typed earlier, so only B, picked again here, is sent to.
   await waitFor(() => expect(jest.mocked(messageDeliveryApi.sendSms).mock.calls.slice(sendsBefore))
-    .toEqual(expect.arrayContaining([[expect.objectContaining({ clientId: 603, recipientName: "정하늘" }), "branch-a"]])));
+    .toEqual([[expect.objectContaining({ clientId: 603, recipientName: "정하늘", receiver: CLIENT_B.phone }), "branch-a"]]));
   await waitFor(() => expect(phoneField()).toHaveValue(""));
   sent.unmount();
 
