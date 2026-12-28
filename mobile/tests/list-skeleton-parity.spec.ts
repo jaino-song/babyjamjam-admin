@@ -166,7 +166,8 @@ test.describe("list skeleton parity", () => {
     await expect(rowPlaceholders.first()).toBeVisible({ timeout: 60_000 });
     await expect(rowPlaceholders).toHaveCount(6);
     expect(await page.evaluate(() => document.body.classList.contains("mobile-prices-route"))).toBe(false);
-    await settle(page);
+    // Do not settle here: every route chunk is held, so only the server shell
+    // exists and awaiting load-dependent promises would block before the release.
 
     releaseHydration();
     // Measure with the route's hydrated shell styles on both sides of the data gate.
