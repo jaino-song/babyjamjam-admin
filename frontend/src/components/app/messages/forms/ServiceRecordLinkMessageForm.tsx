@@ -39,6 +39,8 @@ interface ServiceRecordLinkMessageFormProps {
   mode?: "service-feedback-link" | "receipt-link";
 }
 
+// 영수증 링크의 전화번호 칸은 보여 주기만 해요. 저장된 번호를 다시 쓰지 않아요.
+const keepShownPhone = () => {};
 const ALIGNED_AUTOCOMPLETE_CLASS_NAME =
   "grid gap-[calc(7px*var(--glint-ui-scale,1))] space-y-0";
 
@@ -60,9 +62,9 @@ export const ServiceRecordLinkMessageForm = ({
     employeeId,
     employeeName,
     employeePhone,
-    setClientId,
+    setLinkTarget,
     setName: setClientName,
-    setPhone: setClientPhone,
+    setLinkPhone,
     resetClientFields,
     setEmployeeSelection,
     setEmployeePhone,
@@ -163,7 +165,10 @@ export const ServiceRecordLinkMessageForm = ({
         // The prepare response is authoritative. Keep the send form's visible
         // identity aligned with the exact payload that will be sent.
         setClientName(prepared.clientName);
-        setClientPhone(prepared.recipientPhone);
+        // 같은 번호면 그대로 둬요. 메시지 화면에서 고른 받는 사람 번호가 링크용으로 바뀌면 안 돼요.
+        if (normalizeKoreanPhoneLookupKey(useMessageFormStore.getState().phone) !== prepared.recipientPhone) {
+          setLinkPhone(prepared.recipientPhone);
+        }
         setReceiptPreparationError(null);
       })
       .catch((error) => {
@@ -190,7 +195,7 @@ export const ServiceRecordLinkMessageForm = ({
     receiptPreparationAttempt,
     receiptSelectionKey,
     setClientName,
-    setClientPhone,
+    setLinkPhone,
   ]);
 
   const resolvedEmployeeName = employeeName.trim() || "{{employeeName}}";
@@ -304,15 +309,11 @@ export const ServiceRecordLinkMessageForm = ({
     setPreparedReceiptLink(null);
     setReceiptPreparationError(null);
     // 여기서 고르는 고객은 링크 대상이지 메시지 받는 사람이 아니에요. 템플릿 화면이 같은 값을 쓰니
-    // 앞 사람의 값은 모두 비우고, 전화번호는 화면에 보여 주는 영수증 링크에서만 채워요.
+    // 앞 사람의 값은 모두 비우고, 전화번호는 링크용으로만 담아요.
     resetClientFields();
     if (!client || nextClientId === null) return;
 
-    setClientId(nextClientId);
-    setClientName(client.name);
-    if (mode === "receipt-link") {
-      setClientPhone(client.phone ?? "");
-    }
+    setLinkTarget(nextClientId, client.name, client.phone);
   };
 
   const handleClientManualNameChange = (value: string) => {
@@ -344,7 +345,7 @@ export const ServiceRecordLinkMessageForm = ({
       <TemplateFieldGridItem dataComponent="desktop_messages_sections_service-end-notice-client-phone-field">
         <ContactInput
           phone={clientPhone}
-          setPhone={setClientPhone}
+          setPhone={keepShownPhone}
           label="산모님 전화번호"
           placeholder="010-0000-0000"
           required

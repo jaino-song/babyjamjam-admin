@@ -84,8 +84,6 @@ const messageFor = (client: Client, name = client.name) => [
   name, client.address, client.birthday, client.startDate, client.endDate, client.fullPrice, client.grant,
   client.actualPrice, client.type, String(client.duration), client.areaId,
 ].join("|");
-// The details template for a recipient with no details: a value that is empty keeps its placeholder.
-const messageWithoutDetails = (name: string) => [name, ...PRINTED.slice(1).map((key) => `{{${key}}}`)].join("|");
 // A template tab that prints only the name, so it can be sent with no client details.
 const nameOnlyTemplate: MessageTemplate = {
   id: "t2", name: "인사", content: "{{name}}님, 안녕하세요.",
@@ -240,7 +238,6 @@ const EARLIER = [
   "nothing",
   "a client picked on a template tab",
   "a typed number",
-  // The details of the picked client stay, with no client selected any more.
   "a number typed over a picked client",
 ] as const;
 type Earlier = (typeof EARLIER)[number];
@@ -285,35 +282,26 @@ const NEXT_STEPS = {
 } as const;
 
 type Expected = Record<keyof typeof NEXT_STEPS, object[]>;
-const NAME_WITHOUT_PHONE = (name: string): Expected => ({
+// A typed name stays with a number typed after it.
+const TYPED_NAME = (name: string): Expected => ({
   "nothing else is done": [],
   "C is searched and picked": [pickedC],
   "a new name is typed": [],
   "a number is typed": [greeting(NEW_PHONE, name)],
 });
+// Nothing of a picked or cleared client goes on to a template tab.
 const EMPTY_FIELDS: Expected = {
   "nothing else is done": [],
   "C is searched and picked": [pickedC],
   "a new name is typed": [],
   "a number is typed": [],
 };
-// The receipt tab shows B's number and keeps it, so a template tab queues it. Typing over
-// the name there relabels that number: the template tab's own behaviour, left as it was.
-const RECEIPT_PICK: Expected = {
-  "nothing else is done": [greeting(CLIENT_B.phone!, CLIENT_B.name)],
-  "C is searched and picked": [
-    { receiver: CLIENT_B.phone, recipientName: CLIENT_C.name, clientId: undefined, message: messageWithoutDetails(CLIENT_C.name) },
-    pickedC,
-  ],
-  "a new name is typed": [greeting(CLIENT_B.phone!, "새이름")],
-  "a number is typed": [greeting(CLIENT_B.phone!, CLIENT_B.name), greeting(NEW_PHONE, CLIENT_B.name)],
-};
 
 const LINK_ORDERS = [
-  { linkTab: "service-feedback-link", action: "B is picked", expected: NAME_WITHOUT_PHONE(CLIENT_B.name) },
-  { linkTab: "service-feedback-link", action: "another name is typed", expected: NAME_WITHOUT_PHONE("다른산모") },
+  { linkTab: "service-feedback-link", action: "B is picked", expected: EMPTY_FIELDS },
+  { linkTab: "service-feedback-link", action: "another name is typed", expected: TYPED_NAME("다른산모") },
   { linkTab: "service-feedback-link", action: "the client is cleared", expected: EMPTY_FIELDS },
-  { linkTab: "receipt-link", action: "B is picked", expected: RECEIPT_PICK },
+  { linkTab: "receipt-link", action: "B is picked", expected: EMPTY_FIELDS },
   { linkTab: "receipt-link", action: "the client is cleared", expected: EMPTY_FIELDS },
 ] as const;
 
