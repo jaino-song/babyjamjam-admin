@@ -5,9 +5,8 @@ describe("getClientDisplayLabel", () => {
         ["A통합-1형", "A통합1형"],
         ["조리원", "산후조리원"],
         ["조리원 이용", "산후조리원"],
-    ])("normalizes %s for display without changing source data", (source, expected) => {
+    ])("normalizes %s for display", (source, expected) => {
         expect(getClientDisplayLabel(source)).toBe(expected);
-        expect(source).not.toBe(expected);
     });
 
     it("preserves labels that do not need display normalization", () => {

@@ -175,6 +175,74 @@ describe("ClientServiceRecordsTab", () => {
         jest.restoreAllMocks();
     });
 
+    it("uses the selected record's saved name in both the picker and basic information", () => {
+        const cases = ["이아기", "이전이름"].map((babyName, index) => ({
+            caseId: `case-${index + 1}`, babyId: `baby-${index + 1}`, rank: index + 1, babyCount: 2,
+            babyName, legacyName: null, retired: false, status: "IN_PROGRESS",
+            assignees: [], totalSessions: 6, submittedSessions: 0,
+        }));
+        const header = {
+            momName: null, momBirth: null, babyName: " 이애기 ", babyBirth: null,
+            deliveryType: null, babyWeight: "3.2", createdAt: "2026-08-10", updatedAt: "2026-08-10",
+        };
+        const props = {
+            "data-component": TEST_COMPONENT, clientId: 42, selectedCaseId: "case-2", isLoading: false, isError: false,
+            householdOverview: { cases, assignments: [] }, onSelectCase: jest.fn(),
+        };
+        const overview = { cases, assignments: [], record: { ...createCaseRecord("case-2"), header } };
+        const { rerender } = render(<ClientServiceRecordsTab {...props} isLoading />);
+        expect(screen.getByText("둘째(이전이름) 성명")).toBeVisible();
+        expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
+
+        rerender(<ClientServiceRecordsTab {...props} overview={overview} />);
+        expect(screen.getByRole("button", { name: /둘째\(이애기\)/, pressed: true })).toBeVisible();
+        expect(screen.getByText("둘째(이애기) 성명")).toBeVisible();
+        expect(screen.getByText("둘째(이애기) 출생일자")).toBeVisible();
+        expect(screen.getByText("둘째(이애기) 몸무게")).toBeVisible();
+        expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
+
+        rerender(<ClientServiceRecordsTab {...props} overview={{
+            ...overview, record: { ...overview.record, header: { ...header, babyName: null } },
+        }} />);
+        expect(screen.getByRole("button", { name: /^둘째 ·/, pressed: true })).toBeVisible();
+        expect(screen.getByText("둘째 아기 성명")).toBeVisible();
+        expect(screen.queryByText(/이전이름/)).not.toBeInTheDocument();
+
+        rerender(<ClientServiceRecordsTab {...props} overview={{
+            ...overview, record: { ...overview.record, id: "case-1", header: { ...header, babyName: "이아기" } },
+        }} />);
+        expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
+        expect(screen.queryByText("이아기", { exact: true })).not.toBeInTheDocument();
+    });
+
+    it.each([
+        { rank: 2, babyCount: 2, babyName: " 이애기 ", title: "둘째(이애기) 기록" },
+        { rank: 2, babyCount: 2, babyName: null, title: "둘째 아기 기록" },
+        { rank: 1, babyCount: 1, babyName: "이애기", title: "신생아 기록" },
+    ])("renders $title in both recorded and unwritten session details", ({ rank, babyCount, babyName, title }) => {
+        const record = {
+            ...createCaseRecord("case-2", [createSession(1)]),
+            startDate: "2026-07-01", endDate: "2026-07-02", totalSessions: 2,
+            header: {
+                momName: null, momBirth: null, babyName, babyBirth: null,
+                deliveryType: null, babyWeight: null, createdAt: "2026-07-01", updatedAt: "2026-07-01",
+            },
+        };
+        const cases = [{
+            caseId: record.id, babyId: "baby-2", rank, babyCount,
+            babyName, legacyName: null, retired: false, status: "IN_PROGRESS",
+            assignees: [], totalSessions: 2, submittedSessions: 0,
+        }];
+        render(<ClientServiceRecordsTab data-component={TEST_COMPONENT} clientId={42}
+            selectedCaseId={record.id} overview={{ cases, assignments: [], record }} isLoading={false} isError={false} />);
+
+        expect(screen.getByText(title)).toBeVisible();
+        fireEvent.click(screen.getByRole("button", { name: /2회차/ }));
+        const sectionTitles = screen.getAllByText(title);
+        expect(sectionTitles).toHaveLength(2);
+        sectionTitles.forEach((sectionTitle) => expect(sectionTitle).toBeVisible());
+    });
+
     describe("sibling case actions", () => {
         const clientId = 100;
         const secondCaseId = "case-second";
@@ -2296,5 +2364,58 @@ describe("ClientServiceRecordsTab", () => {
                 `[data-component="${TEST_COMPONENT}_overview-grid_header-card_head"] [data-component="${TEST_COMPONENT}_overview-grid_header-card_body_caption"]`,
             ),
         ).not.toBeInTheDocument();
+    });
+
+    describe("link validity until the record is complete", () => {
+        function assignmentWithToken(validUntilRecordComplete?: boolean) {
+            const assignment = createAssignment(1, "sent");
+            assignment.link.token = {
+                ...assignment.link.token!,
+                // The link's date has passed, but the server keeps it active until the record is complete.
+                expiresAt: "2026-06-01T20:00:00+09:00",
+                ...(validUntilRecordComplete === undefined ? {} : { validUntilRecordComplete }),
+            };
+            return assignment;
+        }
+        function renderCard(layout: "desktop" | "mobile", assignment: ServiceRecordAssignment) {
+            return render(<ClientServiceRecordsTab data-component={TEST_COMPONENT}
+                layout={layout} clientId={100} isLoading={false} isError={false}
+                overview={{ assignments: [assignment] }} />);
+        }
+        const linkRowSelector = `[data-component="${TEST_COMPONENT}_overview-grid_link-card_row"]`;
+
+        it("adds the 링크 유효 row to the desktop link card only when validUntilRecordComplete is true", () => {
+            const { container } = renderCard("desktop", assignmentWithToken(true));
+
+            const rows = container.querySelectorAll(linkRowSelector);
+            expect(rows).toHaveLength(5);
+            const validRow = screen.getByText("링크 유효").closest(linkRowSelector);
+            expect(validRow).toHaveTextContent("기록지가 완성될 때까지 유효");
+            expect(rows[4]).toBe(validRow);
+            // The buttons stay.
+            expect(screen.getByRole("button", { name: "메시지 재전송" })).toBeInTheDocument();
+        });
+
+        it.each([
+            ["false", false],
+            ["absent", undefined],
+        ])("keeps the desktop link card unchanged when the value is %s", (_name, value) => {
+            const { container } = renderCard("desktop", assignmentWithToken(value));
+
+            expect(container.querySelectorAll(linkRowSelector)).toHaveLength(4);
+            expect(screen.queryByText("링크 유효")).not.toBeInTheDocument();
+            expect(screen.queryByText("기록지가 완성될 때까지 유효")).not.toBeInTheDocument();
+        });
+
+        it("replaces the past expiry date with 링크 유효 in the mobile layout and keeps 링크 만료 otherwise", () => {
+            const { unmount } = renderCard("mobile", assignmentWithToken(true));
+            expect(screen.getByText("링크 유효").closest("div")).toHaveTextContent("기록지가 완성될 때까지 유효");
+            expect(screen.queryByText("링크 만료")).not.toBeInTheDocument();
+            unmount();
+
+            renderCard("mobile", assignmentWithToken(false));
+            expect(screen.getByText("링크 만료").closest("div")).toHaveTextContent("2026.06.01 20:00");
+            expect(screen.queryByText("링크 유효")).not.toBeInTheDocument();
+        });
     });
 });

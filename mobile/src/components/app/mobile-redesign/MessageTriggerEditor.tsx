@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS,
   DEFAULT_MESSAGE_TRIGGER_RETRY_ON_FAILURE,
   DEFAULT_MESSAGE_TRIGGER_TARGET_CLIENT_STATUS,
   MESSAGE_TRIGGER_TARGET_CLIENT_STATUSES,
@@ -172,7 +173,9 @@ export function MessageTriggerEditor({
     eventType: form.eventType,
   });
   const templates = useMemo(
-    () => (templatesQuery.data ?? []).filter((template) => template.providers.sms && template.allowedEventTypes.includes(form.eventType)),
+    // Only templates the generic rule engine can fill are a choice: the caregiver link and the two
+    // missed-record reminders are scheduled by their own services and are never created here.
+    () => (templatesQuery.data ?? []).filter((template) => template.providers.sms && CONFIGURABLE_SMS_TRIGGER_TEMPLATE_KEYS.includes(template.key) && template.allowedEventTypes.includes(form.eventType)),
     [form.eventType, templatesQuery.data],
   );
   const isPending = groupPending || updateMutation.isPending || deleteMutation.isPending;

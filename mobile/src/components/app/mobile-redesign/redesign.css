@@ -2485,6 +2485,15 @@ body.mobile-all-route .menu-row {
   font-size: 0.7rem;
 }
 
+[data-slot="client-service-records"] :is(.info-card-title, .info-row-label, .info-row-value) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-slot="client-service-records"] .info-row-label {
+  flex-shrink: 1;
+}
+
 [data-slot="client-service-records"] .service-record-card-title-row .service-record-progress-row {
   display: flex;
   align-items: center;

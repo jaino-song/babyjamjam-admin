@@ -18,6 +18,7 @@ import { OptionButtonGroup, ServiceRecordItemLabel, StickyActionBar } from "@/co
 import { FormGrid } from "@/components/app/ui/form-section";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { serviceRecordHeaderLabel } from "@/features/service-records/utils/case-selection";
 
 import type { HeaderFieldState } from "./headerFieldState";
 import {
@@ -62,6 +63,7 @@ export type ServiceInfoStepProps = Pick<
     context: NonNullable<ServiceRecordWizardProps["context"]>;
     /** The header fields' interaction state, owned by the screen root so it outlives this step (SRW:522-526, :534). */
     fieldState: HeaderFieldState;
+    babyLabel?: string | null;
     /** Replaces the save button inside the sticky bar (SRW:806-808). */
     adminHeaderAction?: ServiceRecordWizardSlots["adminHeaderAction"];
 };
@@ -85,6 +87,7 @@ export function ServiceInfoStep({
     onDeliveryTypeChange,
     onSaveHeader,
     fieldState,
+    babyLabel,
     adminHeaderAction,
 }: ServiceInfoStepProps) {
     const child = (suffix: string) => `${root}_${suffix}`;
@@ -198,6 +201,7 @@ export function ServiceInfoStep({
                         }
                         const field = HEADER_FIELDS.find((candidate) => candidate.k === key);
                         if (!field) return null;
+                        const label = serviceRecordHeaderLabel(key, field.label, babyLabel, true);
                         const inputComponent = key === "babyWeight"
                             ? child("body_field-2_baby-weight-input")
                             : child(`body_field_${HEADER_FIELD_COMPONENT_SUFFIX[key]}-input`);
@@ -206,7 +210,7 @@ export function ServiceInfoStep({
                                 <ServiceRecordItemLabel
                                     data-component={`${inputComponent}_label-row`}
                                     labelId={labelId}
-                                    label={field.label}
+                                    label={label}
                                     htmlFor={inputId}
                                     messageId={slotId}
                                     message={message}

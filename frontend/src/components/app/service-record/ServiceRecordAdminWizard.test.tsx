@@ -470,17 +470,25 @@ describe("ServiceRecordAdminWizard", () => {
     });
 
     it("shows an existing signature and allows a supplemental assignment to be selected", () => {
-        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={overview} />);
+        const cases = [{
+            caseId: "case-1", babyId: "baby-1", rank: 1, babyCount: 2,
+            babyName: header.babyName, legacyName: null, retired: false, status: "COMPLETED",
+            assignees: [], totalSessions: 3, submittedSessions: 1,
+        }];
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={{ ...overview, cases }} />);
         const supplemental = screen.getByRole("button", { name: /1회차 · 배정 #7/ });
         fireEvent.click(supplemental);
         expect(container).toHaveTextContent("2026.07.12");
         expect(container.querySelector('[data-slot="old-value"]')).toBeNull();
         expect(container.querySelector('[data-component$="_body_submitted-badge"]')).not.toHaveTextContent("수정중");
         expect(screen.getByRole("img", { name: "산모 서명" })).toHaveAttribute("src", "data:image/png;base64,supplemental-signature");
+        expect(screen.getByRole("region", { name: "신생아" })).toBeVisible();
+        expect(container).not.toHaveTextContent("첫째(김아기)");
 
         fireEvent.click(container.querySelector('[data-component="desktop_service-record-admin_wizard_body_day-back"]')!);
         fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
         expect(screen.getByRole("img", { name: "산모 서명" })).toHaveAttribute("src", "data:image/png;base64,stored-signature");
+        expect(screen.getByRole("region", { name: "첫째(김아기)" })).toBeVisible();
     });
 
     it("uses the authoritative 1..N schedule projection for unwritten future days without creating rows", () => {
@@ -957,6 +965,41 @@ describe("per-session administrator editing", () => {
         expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", {
             sessions: [{ sessionIndex: 1, answers: { meals_meal: "4" } }],
         });
+    });
+
+    it("uses the saved name of the selected twin for field errors and across day pages", () => {
+        const record = { ...sessionOverview.record!, id: "case-2", header: { ...header, babyName: "이애기" } };
+        const cases = ["이아기", "이전이름"].map((babyName, index) => ({
+            caseId: `case-${index + 1}`, babyId: `baby-${index + 1}`, rank: index + 1, babyCount: 2,
+            babyName, legacyName: null, retired: false, status: "IN_PROGRESS",
+            assignees: [], totalSessions: 3, submittedSessions: 1,
+        }));
+        const { container } = render(<ServiceRecordAdminWizard
+            clientId="42" selectedCaseId="case-2" overview={{ ...sessionOverview, record, cases }}
+            initialDraftState={{ ...makeDraftState(), draft: null }}
+        />);
+        fireEvent.click(screen.getByRole("button", { name: "기본정보 수정" }));
+        const input = screen.getByRole("textbox", { name: "둘째(이애기) 성명" });
+        expect(input).toHaveValue("이애기");
+        fireEvent.change(input, { target: { value: "새 이름" } });
+        expect(input).toHaveAccessibleDescription("띄어쓰기 없이 입력해 주세요");
+        expect(input).toHaveAttribute("aria-invalid", "true");
+        fireEvent.change(input, { target: { value: "이애기" } });
+        fireEvent.click(screen.getByRole("button", { name: "이전" }));
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+
+        const crumbs = () => container.querySelector('[data-component$="_top-bar_meta-row_crumbs"]');
+        expect(screen.getByRole("region", { name: "둘째(이애기)" })).toBeVisible();
+        expect(crumbs()).toHaveTextContent(/^1회차 · 기록 내용 확인 \(4\/4\)$/);
+        for (const [editLabel, title] of [["산모 수정", "산모 기록"], ["서비스 기록 수정", "서비스 기록"]]) {
+            fireEvent.click(screen.getByRole("button", { name: editLabel }));
+            expect(crumbs()).toHaveTextContent(`둘째(이애기) 1회차 · ${title}`);
+            fireEvent.click(screen.getByRole("button", { name: "다음" }));
+        }
+        fireEvent.click(screen.getByRole("button", { name: "둘째(이애기) 수정" }));
+        expect(crumbs()).toHaveTextContent(/^1회차 · 둘째\(이애기\) 기록 \(2\/4\)$/);
+        expect(container.querySelector('[data-component$="_body_day-title"]')).toHaveTextContent("둘째(이애기) 기록");
+        expect(screen.queryByText(/첫째\(이아기\)|이전이름/)).not.toBeInTheDocument();
     });
 
     it("keeps 수정 확인 in this tab: no draft call, back on the overview, 수정 확정 and 수정 취소 appear, no ribbon", async () => {

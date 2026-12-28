@@ -1,7 +1,7 @@
 import { api } from "@/lib/api/client";
 import { clientsApi } from "./clients.api";
 
-jest.mock("@/lib/api/client", () => ({ api: { patch: jest.fn() } }));
+jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn(), patch: jest.fn() } }));
 
 describe("clientsApi.confirmBooking", () => {
   it("patches the confirmation endpoint without booking data and returns the response", async () => {
@@ -26,5 +26,16 @@ describe("clientsApi.terminateService", () => {
     await expect(clientsApi.terminateService(75, { confirmTermination: true, reason: "Requested" })).resolves.toBe(response);
 
     expect(api.patch).toHaveBeenCalledWith("/clients/75/terminate", { confirmTermination: true, reason: "Requested" });
+  });
+});
+
+describe("clientsApi.list", () => {
+  it("sends tab=record_incomplete for the 기록 미완료 tab", async () => {
+    const response = { data: { data: [], total: 0, page: 1, limit: 20, totalPages: 0 } };
+    jest.mocked(api.get).mockResolvedValueOnce(response);
+
+    await expect(clientsApi.list({ page: 1, limit: 20, tab: "record_incomplete" })).resolves.toBe(response);
+
+    expect(api.get).toHaveBeenCalledWith("/clients?page=1&limit=20&tab=record_incomplete");
   });
 });

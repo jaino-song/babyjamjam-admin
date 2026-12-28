@@ -1,17 +1,21 @@
 "use client";
 
 import { formatShortDate } from "@babyjamjam/service-record-ui";
-import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
+import type { AdminServiceRecordCaseSummary, ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
 
 import { weekdayIndex } from "@/components/app/holidays/holiday-format";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
 import { InfoRow } from "@/components/app/v3/InfoRow";
+import { useClientServiceRecords } from "@/hooks/useServiceRecords";
+import { activeServiceRecordBabyLabel } from "@/lib/service-records/baby-display";
 import { formatPrice } from "./SessionCutValue";
 import type { PendingClientEndDateChange } from "./use-client-end-date-change";
 
 interface ClientEndDateChangeModalProps {
     "data-component": string;
     pending: PendingClientEndDateChange | null;
+    cases?: readonly AdminServiceRecordCaseSummary[];
+    overviewClientId?: number;
     loading?: boolean;
     onConfirm(): void;
     onDismiss(): void;
@@ -44,7 +48,7 @@ function formatSessionRanges(indexes: readonly number[]): string {
     return ranges.map(({ start, end }) => `${start === end ? start : `${start}–${end}`}회차`).join(", ");
 }
 
-function getRows(answer: ClientEndDateChangePreview): Row[] {
+function getRows(answer: ClientEndDateChangePreview, cases: readonly AdminServiceRecordCaseSummary[]): Row[] {
     const { before, after } = answer.period;
     if (answer.kind === "SLIDE") {
         return [
@@ -86,15 +90,19 @@ function getRows(answer: ClientEndDateChangePreview): Row[] {
 
     if (preview?.removedSessionIndexes?.length) {
         const dates = new Map(preview.before.sessions.map(({ sessionIndex, serviceDate }) => [sessionIndex, serviceDate]));
+        const editedCaseId = preview.household?.records.find(({ edited }) => edited)?.record.caseId;
+        const babyLabel = editedCaseId ? activeServiceRecordBabyLabel(cases.find(({ caseId }) => caseId === editedCaseId)) : null;
         for (const index of [...preview.removedSessionIndexes].sort((a, b) => a - b)) {
-            rows.push({ slot: `removed-session-${index}`, text: `${index}회차 ${formatRemovedDate(dates.get(index))} 삭제` });
+            const text = `${index}회차 ${formatRemovedDate(dates.get(index))} 삭제`;
+            rows.push({ slot: `removed-session-${index}`, text: babyLabel ? `${babyLabel} 기록지 · ${text}` : text });
         }
     }
 
     for (const sibling of preview?.household?.records ?? []) {
         if (sibling.edited !== false || !sibling.removedSessionIndexes?.length) continue;
         const { caseId, babyName } = sibling.record;
-        const label = `${babyName?.trim() || "다른 아기"} 기록지`;
+        const identity = activeServiceRecordBabyLabel(cases.find((record) => record.caseId === caseId));
+        const label = `${identity ?? (babyName?.trim() || "다른 아기")} 기록지`;
         if (sibling.sessionCount) {
             rows.push({
                 slot: `sibling-${caseId}-session-count`, label: `${label} · 회차 수`,
@@ -109,9 +117,22 @@ function getRows(answer: ClientEndDateChangePreview): Row[] {
     return rows;
 }
 
-export function ClientEndDateChangeModal({
+export function ClientEndDateChangeModal({ overviewClientId, ...props }: ClientEndDateChangeModalProps) {
+    if (overviewClientId && props.pending?.answer.preview?.household) {
+        return <ClientEndDateChangeWithOverview {...props} clientId={overviewClientId} />;
+    }
+    return <ClientEndDateChangeContent {...props} />;
+}
+
+function ClientEndDateChangeWithOverview({ clientId, ...props }: ClientEndDateChangeModalProps & { clientId: number }) {
+    const { data, isPlaceholderData } = useClientServiceRecords(clientId);
+    return <ClientEndDateChangeContent {...props} cases={isPlaceholderData ? undefined : data?.cases} />;
+}
+
+function ClientEndDateChangeContent({
     "data-component": dataComponent,
     pending,
+    cases = [],
     loading,
     onConfirm,
     onDismiss,
@@ -137,10 +158,10 @@ export function ClientEndDateChangeModal({
             onOpenChange={(open) => { if (!open && !loading) onDismiss(); }}
         >
             <div data-component={rowsComponent} data-slot="rows" className="max-h-[50dvh] overflow-y-auto">
-                {getRows(answer).map((row) => {
+                {getRows(answer, cases).map((row) => {
                     const rowComponent = `${rowsComponent}_${row.slot}`;
                     if ("text" in row) {
-                        return <p key={row.slot} data-component={rowComponent} data-slot={row.slot}>{row.text}</p>;
+                        return <p key={row.slot} data-component={rowComponent} data-slot={row.slot} className="[overflow-wrap:anywhere]">{row.text}</p>;
                     }
                     return (
                         <div key={row.slot} data-component={rowComponent} data-slot={row.slot}>

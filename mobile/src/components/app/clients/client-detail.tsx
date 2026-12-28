@@ -3,6 +3,7 @@
 import {
   resetServiceRecordHousehold,
   serviceRecordHouseholdResetPlan,
+  serviceRecordResetResultBabyLabel,
   serviceRecordResetTarget,
   serviceRecordResetUrl,
   type ServiceRecordHouseholdResetResult,
@@ -470,12 +471,23 @@ export const GROUPS: ClientGroup[] = [
     counter: "명",
   },
   {
+    // 기록 미완료: ended, but the service record is not complete. It is a display state of a
+    // `completed` client (serviceRecordOverdue), so 완료 excludes it and each client sits in one chip.
+    key: "record_incomplete",
+    title: "기록 미완료",
+    badge: "기록 미완료",
+    badgeTone: "orange",
+    badgeMini: "orange",
+    match: (c) => c.serviceStatus === "completed" && c.serviceRecordOverdue === true,
+    counter: "명",
+  },
+  {
     key: "completed",
     title: "완료",
     badge: "완료",
     badgeTone: "green",
     badgeMini: "green",
-    match: (c) => c.serviceStatus === "completed",
+    match: (c) => c.serviceStatus === "completed" && c.serviceRecordOverdue !== true,
     counter: "명",
   },
 ];
@@ -824,7 +836,17 @@ export function ClientDetailContent({
   const [resetLinkTarget, setResetLinkTarget] = useState<{ clientId: number; selection?: ServiceRecordLinkResetSelection } | null>(null);
   const [recordScheduleSheetOpen, setRecordScheduleSheetOpen] = useState(false);
   const locale = useLocale();
-  const [resetLinkResult, setResetLinkResult] = useState<string | ServiceRecordHouseholdResetResult | null>(null);
+  const [resetLinkResult, setResetLinkResult] = useState<{
+    clientId: number;
+    url?: string;
+    babyLabel?: string | null;
+    household?: ServiceRecordHouseholdResetResult;
+  } | null>(null);
+  const resetResult = resetLinkResult?.clientId === client.id ? resetLinkResult : null;
+  const resetBabyLabel = resetLinkTarget?.clientId === client.id ? resetLinkTarget.selection?.babyLabel : null;
+  const resetLinkQuestion = resetBabyLabel
+    ? `${resetBabyLabel} 제공기록지 링크를 재설정하시겠습니까?`
+    : "제공기록지 링크를 재설정하시겠습니까?";
   const [isResettingLink, setIsResettingLink] = useState(false);
   const receipt = useSendClientReceipt(client.id);
   const confirmBookingMutation = useConfirmBooking();
@@ -849,7 +871,7 @@ export function ClientDetailContent({
           void queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(client.id) });
         });
         setResetLinkTarget(null);
-        setResetLinkResult(result);
+        setResetLinkResult({ clientId: client.id, household: result });
         return;
       }
 
@@ -864,7 +886,8 @@ export function ClientDetailContent({
       const url = serviceRecordResetUrl(reset, target.request);
       if (!url) throw new Error("Unexpected service record reset target");
       setResetLinkTarget(null);
-      setResetLinkResult(url);
+      const selectedCase = overview.cases?.find(({ caseId }) => caseId === selection.caseId);
+      setResetLinkResult({ clientId: client.id, url, babyLabel: serviceRecordResetResultBabyLabel(reset, selectedCase) });
       if (selection.refresh) selection.refresh();
       else void serviceRecordsQuery.refetch();
     } catch {
@@ -932,7 +955,7 @@ export function ClientDetailContent({
     && client.serviceStatus !== "terminated"
     && client.serviceStatus !== "replacement_requested";
   const isBookingDateMissing = !client.startDate || !client.endDate;
-  const group = GROUPS.find((g) => g.match(client)) ?? GROUPS[1];
+  const group = GROUPS.find((g) => g.match(client)) ?? GROUPS.find((g) => g.key === "active") ?? GROUPS[0];
   const clientBadges = getMobileClientBadges(client);
   const detailAvatarTone = clientBadges[0]?.tone ?? group.badgeTone;
   const contractCard = contractCardStatus(client, contractDocument);
@@ -1334,9 +1357,9 @@ export function ClientDetailContent({
           }
         }}
         data-component={`${dataComponent}_reset-link-approval-modal`}
-        title="제공기록지 링크를 재설정하시겠습니까?"
+        title={resetLinkQuestion}
         description={resetLinkTarget?.selection
-          ? "기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. 제공기록지 링크를 재설정하시겠습니까?"
+          ? `기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. ${resetLinkQuestion}`
           : "아기마다 재설정할 수 있는 제공기록지 링크를 모두 재설정해요. 메시지는 발송되지 않아요."}
         isDescriptionVisuallyHidden={false}
         approvalLabel="링크 재설정"
@@ -1364,9 +1387,10 @@ export function ClientDetailContent({
 
       <ServiceRecordLinkResetResultModal
         data-component={`${dataComponent}_reset-link-result-modal`}
-        open={resetLinkResult !== null}
-        serviceRecordUrl={typeof resetLinkResult === "string" ? resetLinkResult : undefined}
-        household={typeof resetLinkResult === "string" ? undefined : resetLinkResult}
+        open={resetResult !== null}
+        serviceRecordUrl={resetResult?.url}
+        household={resetResult?.household}
+        babyLabel={resetResult?.babyLabel}
         onClose={() => setResetLinkResult(null)}
         onCopy={(serviceRecordUrl) => void handleCopyResetServiceRecordLink(serviceRecordUrl)}
       />

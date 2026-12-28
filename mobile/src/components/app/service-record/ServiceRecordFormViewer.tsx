@@ -17,6 +17,7 @@ export interface ServiceRecordFormViewerProps {
     onClose: () => void;
     clientId: number;
     caseId: string;
+    babyLabel?: string | null;
 }
 
 type FormState =
@@ -37,7 +38,7 @@ function formFileName(date: Date) {
 }
 
 export function ServiceRecordFormViewer({
-    "data-component": root, open, onClose, clientId, caseId,
+    "data-component": root, open, onClose, clientId, caseId, babyLabel,
 }: ServiceRecordFormViewerProps) {
     const openerRef = useRef<Element | null>(null);
     const currentController = useRef<AbortController | null>(null);
@@ -118,7 +119,7 @@ export function ServiceRecordFormViewer({
                     data-slot="form-toolbar"
                     className="shrink-0 pt-[max(1rem,env(safe-area-inset-top))]"
                 >
-                    <SheetTitle data-component={`${root}_toolbar_title`}>제공기록지 양식</SheetTitle>
+                    <SheetTitle data-component={`${root}_toolbar_title`} className="[overflow-wrap:anywhere]">{babyLabel ? `${babyLabel} 제공기록지 양식` : "제공기록지 양식"}</SheetTitle>
                     <div className="flex justify-end gap-2">
                         <Button
                             type="button"

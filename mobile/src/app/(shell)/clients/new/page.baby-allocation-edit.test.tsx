@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createProblemDetails } from "@babyjamjam/shared";
+import type { ServiceRecordOverview } from "@babyjamjam/shared/types/service-record";
 
 import { isClientAllocationBodyTooLarge } from "@/components/app/clients/client-baby-allocation";
 import { clientQueryKeys } from "@/hooks/useClients";
@@ -14,6 +15,7 @@ import { useClientWizardStore as store } from "@/stores/client-wizard-store";
 import NewClientPage from "./page";
 
 const mockUpdateClient = jest.fn();
+const mockServiceRecordOverview = jest.fn<{ data?: ServiceRecordOverview }, [number | null]>();
 const mockPush = jest.fn();
 const mockSearchParams = new URLSearchParams("clientId=7");
 const mockEmployees = [
@@ -69,7 +71,9 @@ jest.mock("@/hooks/useVoucherData", () => {
   };
 });
 jest.mock("@/hooks/useBusinessDayCalendar");
-jest.mock("@/hooks/useServiceRecords", () => ({}));
+jest.mock("@/hooks/useServiceRecords", () => ({
+  useClientServiceRecords: (clientId: number | null) => mockServiceRecordOverview(clientId),
+}));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
 jest.mock("@/hooks/use-toast", () => ({ toast: jest.fn() }));
 jest.mock("@/hooks/use-navigation-pending", () => ({
@@ -220,6 +224,7 @@ function rejectAllocation(pointer: string) {
 }
 
 beforeEach(() => {
+  mockServiceRecordOverview.mockReset().mockReturnValue({});
   store.getState().reset();
   get.mockReset();
   getYears.mockReset().mockResolvedValue({ data: mockYears });
@@ -247,6 +252,24 @@ it("hydrates fetal type, extra providers and owners from a confirmed client", as
   expect(screen.getByLabelText("첫째 기록지")).toHaveValue("주 제공인력 · 박주");
   expect(screen.getByLabelText("둘째 기록지")).toHaveValue("3");
   expect(screen.getByLabelText("다섯째 기록지")).toHaveValue("2");
+});
+
+it("labels current owners from the matching client and baby IDs", async () => {
+  const [first, second] = twins;
+  mockServiceRecordOverview.mockImplementation((clientId) => ({
+    data: clientId === 7 ? { assignments: [], cases: [
+      { caseId: "case-2", babyId: second.babyId, rank: 2, babyName: "이애기", retired: false },
+      { caseId: "case-retired", babyId: first.babyId, rank: null, babyName: "이전 이름", retired: true },
+      { caseId: "case-1", babyId: first.babyId, rank: 1, babyName: " 이아기 ", retired: false },
+    ].map((entry) => ({ ...entry, babyCount: 2, legacyName: null, status: "IN_PROGRESS", assignees: [], totalSessions: 10, submittedSessions: 0 })) } : undefined,
+  }));
+  await open(confirmed());
+  go(1);
+
+  expect(mockServiceRecordOverview).toHaveBeenCalledWith(7);
+  expect(screen.getByLabelText("첫째(이아기) 기록지")).toHaveValue("주 제공인력 · 박주");
+  expect(screen.getByRole("combobox", { name: "둘째(이애기) 기록지 담당자" })).toHaveValue("1");
+  expect(screen.queryByText(/이전 이름/)).not.toBeInTheDocument();
 });
 
 it("hydrates only from data fetched after mount", async () => {

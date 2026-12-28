@@ -12,6 +12,7 @@ function isServiceRecordMissingClients(value: unknown): value is ServiceRecordMi
     && value.items.every(item => isRecord(item)
       && typeof item.clientId === 'number'
       && typeof item.clientName === 'string'
+      && (item.babyName == null || typeof item.babyName === 'string')
       && typeof item.primaryEmployeeName === 'string'
       && typeof item.unwrittenThroughSessionIndex === 'number');
 }

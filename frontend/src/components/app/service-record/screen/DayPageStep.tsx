@@ -25,6 +25,7 @@ import {
     SERVICE_DATE_READONLY_LABEL,
     SERVICE_DATE_READONLY_LABEL_ID,
     dailyFieldComponent,
+    dayPageTitle,
 } from "./ids";
 
 const HEAD_SOURCE_COMPONENT = "DayPageHead";
@@ -145,7 +146,7 @@ export function DayPageHead({
                 </div>
             )}
             <div data-slot="day-title-row" className="flex flex-wrap items-center justify-between gap-[calc(8px*var(--glint-ui-scale,1))]">
-                <div data-component={child("body_day-title")} className={titleBadge ? "text-[calc(20px*var(--glint-ui-scale,1))] leading-[calc(28px*var(--glint-ui-scale,1))] font-bold text-v3-dark" : "text-[calc(17px*var(--glint-ui-scale,1))] font-extrabold text-v3-dark"}>{title}</div>
+                <div data-component={child("body_day-title")} className={titleBadge ? "text-[calc(20px*var(--glint-ui-scale,1))] leading-[calc(28px*var(--glint-ui-scale,1))] font-bold text-v3-dark" : "min-w-0 [overflow-wrap:anywhere] text-[calc(17px*var(--glint-ui-scale,1))] font-extrabold text-v3-dark"}>{title}</div>
                 {titleBadge}
             </div>
             {children}
@@ -172,6 +173,7 @@ export type DayPageStepProps = Pick<
     | "onOpenServiceDateEditor"
 > & {
     adminEditedSessionIndexes?: ReadonlySet<number>;
+    babyLabel?: string | null;
     serviceDateDisplay?: ServiceRecordWizardSlots["serviceDateDisplay"];
     serviceDateEditor?: ServiceRecordWizardSlots["serviceDateEditor"];
 };
@@ -187,6 +189,7 @@ export type DayPageStepProps = Pick<
 export function DayPageStep({
     "data-component": root,
     context,
+    babyLabel,
     day,
     pageIdx,
     draft,
@@ -228,7 +231,7 @@ export function DayPageStep({
                     onBack={onBack}
                     onOpenServiceDateEditor={onOpenServiceDateEditor}
                     currentServiceDate={currentServiceDate}
-                    title={currentDayPage.title}
+                    title={dayPageTitle(currentDayPage, babyLabel)}
                     serviceDateDisplay={serviceDateDisplay}
                     serviceDateEditor={serviceDateEditor}
                 />
