@@ -36,4 +36,20 @@ describe("ContractAutomationEditor", () => {
     fireEvent.click(save);
     await waitFor(() => expect(updateConfig.mock.calls[0]?.[0]).toEqual({ enabled: true, graceDays: 7, maxAttempts: 3 }));
   });
+
+  it("keeps a change made as soon as the settings appear", async () => {
+    // Runs right after the commit that shows the form, before React flushes passive effects.
+    const observer = new MutationObserver(() => {
+      const select = screen.queryByLabelText("실행 시점");
+      if (!select) return;
+      observer.disconnect();
+      fireEvent.change(select, { target: { value: "7" } });
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    renderEditor();
+
+    const select = await screen.findByLabelText("실행 시점");
+    await waitFor(() => expect(select).toHaveValue("7"));
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+  });
 });
