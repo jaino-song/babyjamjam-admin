@@ -195,6 +195,31 @@ it("replaces an in-flight first status count read when the document stream catch
   expect(queryClient.getQueryData(COUNTS_KEY)).toEqual({ documents: SIGNALS });
 });
 
+it("keeps cached data invalidated when an older inactive document read resolves", async () => {
+  const queryKey = ["eformsign-documents", "all"];
+  const cached = { documents: ROWS };
+  let resolveOldRead: (value: typeof cached) => void = () => undefined;
+  const oldRead = new Promise<typeof cached>((resolve) => { resolveOldRead = resolve; });
+  queryClient.setQueryData(queryKey, cached);
+  const queryFn = jest.fn(() => oldRead);
+  const pending = queryClient.fetchQuery({ queryKey, queryFn }).catch(() => undefined);
+  expect(queryFn).toHaveBeenCalledTimes(1);
+  expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+
+  mockUseInfiniteContracts.mockReturnValue(listState(SUCCESS_ROWS()));
+  mountPage();
+
+  await act(async () => {
+    jest.mocked(useEformsignDocumentEvents).mock.lastCall?.[0].onDocsChanged({});
+    resolveOldRead({ documents: [] });
+    await pending;
+  });
+
+  expect(queryClient.getQueryData(queryKey)).toEqual(cached);
+  expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+  expect(queryFn).toHaveBeenCalledTimes(1);
+});
+
 it("refreshes an active document detail once for a matching stream event", async () => {
   const queryKey = ["eformsign-document-detail", ROWS[0].id];
   const queryFn = jest.fn().mockResolvedValue(ROWS[0]);

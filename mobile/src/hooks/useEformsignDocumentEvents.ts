@@ -45,6 +45,10 @@ function isDocumentHidden(): boolean {
   return document.visibilityState === "hidden";
 }
 
+function isOffline(): boolean {
+  return !navigator.onLine;
+}
+
 export function useEformsignDocumentEvents({
   enabled,
   onDocsChanged,
@@ -63,11 +67,13 @@ export function useEformsignDocumentEvents({
     let reconnectTimer: number | null = null;
     let invalidateTimer: number | null = null;
     let pendingEvent: EformsignDocsChangedEvent | undefined;
-    let needsCatchUp = isDocumentHidden();
+    let needsCatchUp = isDocumentHidden() || isOffline();
     let lastDeliveredEventKey: string | null = null;
     let lastDeliveredAt = 0;
     let disposed = false;
     let bootstrapController: AbortController | null = null;
+
+    const canSync = () => !disposed && !isDocumentHidden() && !isOffline();
 
     const clearReconnectTimer = () => {
       if (!reconnectTimer) return;
@@ -90,7 +96,7 @@ export function useEformsignDocumentEvents({
     };
 
     const scheduleReconnect = () => {
-      if (disposed || reconnectTimer || isDocumentHidden()) return;
+      if (!canSync() || reconnectTimer) return;
       reconnectTimer = window.setTimeout(() => {
         reconnectTimer = null;
         void connect();
@@ -98,12 +104,20 @@ export function useEformsignDocumentEvents({
     };
 
     const scheduleInvalidation = (currentSource: EventSource) => {
+      if (!canSync()) {
+        needsCatchUp = true;
+        return;
+      }
       // Coalesce events that arrive just after open without delaying catch-up indefinitely.
       if (needsCatchUp && invalidateTimer !== null) return;
       clearInvalidateTimer();
       invalidateTimer = window.setTimeout(() => {
         invalidateTimer = null;
         if (source !== currentSource) return;
+        if (!canSync()) {
+          needsCatchUp = true;
+          return;
+        }
 
         const catchUp = needsCatchUp;
         const payload = pendingEvent;
@@ -125,7 +139,7 @@ export function useEformsignDocumentEvents({
     };
 
     async function connect() {
-      if (disposed || source || bootstrapController || isDocumentHidden()) return;
+      if (!canSync() || source || bootstrapController) return;
 
       const controller = new AbortController();
       bootstrapController = controller;
@@ -134,7 +148,7 @@ export function useEformsignDocumentEvents({
         const currentSource = await openAuthenticatedEventSource(EFORM_DOC_EVENTS_URL, {
           signal: controller.signal,
         });
-        if (disposed || controller.signal.aborted || isDocumentHidden()) {
+        if (!canSync() || controller.signal.aborted) {
           currentSource.close();
           return;
         }
@@ -166,26 +180,46 @@ export function useEformsignDocumentEvents({
       }
     }
 
-    const handleVisibilityChange = () => {
+    const suspend = () => {
+      needsCatchUp = true;
+      clearReconnectTimer();
+      clearInvalidateTimer();
+      pendingEvent = undefined;
+      bootstrapController?.abort();
+      bootstrapController = null;
+    };
+
+    const resume = () => {
+      if (!canSync()) return;
       clearReconnectTimer();
 
+      // The browser may leave the stream OPEN throughout an offline gap.
+      if (source?.readyState === EventSource.OPEN && needsCatchUp) {
+        scheduleInvalidation(source);
+      }
+      void connect();
+    };
+
+    const handleVisibilityChange = () => {
       if (isDocumentHidden()) {
-        needsCatchUp = true;
-        bootstrapController?.abort();
-        bootstrapController = null;
+        suspend();
         closeSource();
         return;
       }
 
-      void connect();
+      resume();
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("offline", suspend);
+    window.addEventListener("online", resume);
     void connect();
 
     return () => {
       disposed = true;
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("offline", suspend);
+      window.removeEventListener("online", resume);
       clearReconnectTimer();
       bootstrapController?.abort();
       closeSource();

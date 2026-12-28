@@ -47,9 +47,9 @@ import { useAllVoucherPriceInfos } from "@/hooks/useVoucherData";
 import { fetchAllMessageLogs } from "@/lib/messages/logs";
 import { formatDateForDisplay } from "@/lib/date/format-date-for-display";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
-import { EformsignDocument } from "@/lib/eformsign/types";
+import type { EformsignDocument, EformsignDocumentOption } from "@/lib/eformsign/types";
 import { KR_BUILTIN_CALENDAR, type KrBusinessDayCalendar } from "@/lib/date/business-days";
-import type { EformsignDocumentOption } from "@/lib/eformsign/types";
+import { invalidateContractDocumentQueries } from "@/lib/contracts/invalidate-document-queries";
 import {
   getStatusCategory,
   isContractReviewWindowOpen,
@@ -2476,21 +2476,14 @@ export default function ContractsPage() {
   });
   const refreshContractsFromEvent = useCallback(
     () => {
-      // documents() 광역 prefix가 all/paginated/status-counts 하위 키를 전부 덮는다.
-      const queryKeys = [
-        eformsignQueryKeys.documents(),
-        ["eformsign-doc-client-names"],
-        ["eformsign-document-detail"],
-      ];
-      for (const queryKey of queryKeys) {
-        // Invalidation reuses cold in-flight reads and only refetches active queries.
-        void queryClient.cancelQueries({
-          queryKey,
-          predicate: (query) => query.state.fetchStatus !== "idle" &&
-            (query.state.data === undefined || !query.isActive()),
-        });
-        void queryClient.invalidateQueries({ queryKey });
-      }
+      invalidateContractDocumentQueries(
+        queryClient,
+        [
+          eformsignQueryKeys.documents(),
+          ["eformsign-doc-client-names"],
+          ["eformsign-document-detail"],
+        ],
+      );
     },
     [queryClient],
   );
