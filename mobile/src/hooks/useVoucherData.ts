@@ -104,14 +104,24 @@ export function useBankAccountInfos() {
   });
 }
 
-export function useVoucherPriceInfos(type: string, year?: number) {
-  return useQuery<VoucherPriceInfo[]>({
+// One type's table for one year.
+function voucherPriceTableQuery(type: string, year?: number) {
+  return {
     queryKey: voucherQueryKeys.voucherPriceInfos(type, year),
     queryFn: () => fetchVoucherPriceRows(type, year),
     enabled: !!type,
     staleTime: Infinity,
     gcTime: 1000 * 60 * 60 * 24, // 24 hours
-  });
+  };
+}
+
+export function useVoucherPriceInfos(type: string, year?: number) {
+  return useQuery<VoucherPriceInfo[]>(voucherPriceTableQuery(type, year));
+}
+
+/** Several tables at once, in the order asked, each cached like `useVoucherPriceInfos`. */
+export function useVoucherPriceTables(tables: readonly { type: string; year: number }[]) {
+  return useQueries({ queries: tables.map(({ type, year }) => voucherPriceTableQuery(type, year)) });
 }
 
 export function useAllVoucherPriceInfos(year?: number) {
