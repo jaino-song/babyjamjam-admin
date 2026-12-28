@@ -287,7 +287,7 @@ async function chooseVoucher() {
   await choose("지역", /시험구/);
 }
 
-const bodyField = () => document.querySelector<HTMLTextAreaElement>('[data-component="desktop_messages_sections_msg-field"]')!;
+const bodyField = () => document.querySelector<HTMLTextAreaElement>('[data-component="desktop_messages_sections_generated-msg-detail-content_body_field"]')!;
 // Staff change the text of the message by hand.
 async function editBody(value: string) {
   fireEvent.change(bodyField(), { target: { value } });
