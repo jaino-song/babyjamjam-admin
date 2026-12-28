@@ -123,11 +123,6 @@ interface TemplateSendFormProps {
   templateReady?: boolean;
 }
 
-function getClientDurationInDays(client: Client) {
-  if (client.duration == null) return "";
-  return String(client.duration);
-}
-
 function usesInlinePhoneRecipientLayout(templateId: string) {
   return templateId === "builtin:greeting" || templateId === "builtin:info";
 }
@@ -374,19 +369,10 @@ export function TemplateSendForm({
     voucherDuration,
     voucherYear,
     area,
-    setActualPrice,
-    setAddress,
-    setArea,
-    setBirthday,
     setClientId,
-    setEndDate,
-    setFullPrice,
-    setGrant,
     setName,
     setPhone,
-    setStartDate,
-    setVoucherDuration,
-    setVoucherType,
+    pickClient,
     resetClientFields,
     resetEmployeeFields,
   } = useMessageFormStore();
@@ -612,22 +598,6 @@ export function TemplateSendForm({
     });
   }, [isSending, isSubmitDisabled, onSubmitStateChange, resolvedFormId]);
 
-  const syncClientToTemplateForm = (client: Client) => {
-    setClientId(client.id);
-    setName(client.name);
-    setPhone(client.phone ?? "");
-    setBirthday(client.birthday ?? "");
-    setAddress(client.address ?? "");
-    setStartDate(client.startDate ?? "");
-    setEndDate(client.endDate ?? "");
-    setFullPrice(client.fullPrice ?? "");
-    setGrant(client.grant ?? "");
-    setActualPrice(client.actualPrice ?? "");
-    setVoucherType(client.type ?? "");
-    setVoucherDuration(getClientDurationInDays(client));
-    setArea(client.areaId ?? "");
-  };
-
   const handleRecipientChange = (clientId: number | null, client: Client | null) => {
     acceptedCurrentPhoneRef.current = null;
     setSelectedClientId(clientId);
@@ -638,7 +608,7 @@ export function TemplateSendForm({
       return;
     }
 
-    syncClientToTemplateForm(client);
+    pickClient(client);
   };
 
   const handleManualRecipientNameChange = (value: string) => {

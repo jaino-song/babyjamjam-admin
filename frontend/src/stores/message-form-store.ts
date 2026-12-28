@@ -1,5 +1,7 @@
 import { create } from "zustand";
 
+import type { Client } from "@/lib/client/types";
+
 interface MessageFormStore {
     clientId: number | null;
     name: string;
@@ -25,6 +27,7 @@ interface MessageFormStore {
     setPhone: (phone: string) => void;
     setBirthday: (birthday: string) => void;
     setAddress: (address: string) => void;
+    pickClient: (client: Client) => void;
     resetClientFields: () => void;
     setEmployeeName: (employeeName: string) => void;
     setEmployeePhone: (employeePhone: string) => void;
@@ -44,17 +47,13 @@ interface MessageFormStore {
     resetAll: () => void;
 }
 
-const INITIAL_STATE = {
+// 고객 한 사람의 값이에요. 고객을 고르면 모두 그 고객의 값이 되고, 지우면 함께 비워요.
+const NO_CLIENT = {
     clientId: null,
     name: "",
     phone: "",
     birthday: "",
     address: "",
-    employeeId: null,
-    employeeName: "",
-    employeePhone: "",
-    employee2Name: "",
-    employee2Phone: "",
     startDate: "",
     endDate: "",
     fullPrice: "",
@@ -62,8 +61,17 @@ const INITIAL_STATE = {
     actualPrice: "",
     voucherType: "",
     voucherDuration: "",
-    voucherYear: new Date().getFullYear(),
     area: "",
+};
+
+const INITIAL_STATE = {
+    ...NO_CLIENT,
+    employeeId: null,
+    employeeName: "",
+    employeePhone: "",
+    employee2Name: "",
+    employee2Phone: "",
+    voucherYear: new Date().getFullYear(),
 };
 
 // 메시지 화면들이 탭을 옮겨 다니며 함께 쓰는 입력값이에요. 계약서 초안(form-store)과는 따로예요.
@@ -74,7 +82,22 @@ export const useMessageFormStore = create<MessageFormStore>((set) => ({
     setPhone: (phone) => set({ phone }),
     setBirthday: (birthday) => set({ birthday }),
     setAddress: (address) => set({ address }),
-    resetClientFields: () => set({ clientId: null, name: "", phone: "", birthday: "", address: "" }),
+    pickClient: (client) => set({
+        clientId: client.id,
+        name: client.name,
+        phone: client.phone ?? "",
+        birthday: client.birthday ?? "",
+        address: client.address ?? "",
+        startDate: client.startDate ?? "",
+        endDate: client.endDate ?? "",
+        fullPrice: client.fullPrice ?? "",
+        grant: client.grant ?? "",
+        actualPrice: client.actualPrice ?? "",
+        voucherType: client.type ?? "",
+        voucherDuration: client.duration == null ? "" : String(client.duration),
+        area: client.areaId ?? "",
+    }),
+    resetClientFields: () => set({ ...NO_CLIENT }),
     setEmployeeName: (employeeName) => set({ employeeName }),
     setEmployeePhone: (employeePhone) => set({ employeePhone }),
     setEmployeeSelection: (employeeId, employeeName, employeePhone) => set({ employeeId, employeeName, employeePhone }),

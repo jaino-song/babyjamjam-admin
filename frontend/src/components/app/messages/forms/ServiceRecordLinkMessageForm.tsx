@@ -60,9 +60,10 @@ export const ServiceRecordLinkMessageForm = ({
     employeeId,
     employeeName,
     employeePhone,
-    setClientId,
     setName: setClientName,
     setPhone: setClientPhone,
+    pickClient,
+    resetClientFields,
     setEmployeeSelection,
     setEmployeePhone,
     resetEmployeeFields,
@@ -302,27 +303,21 @@ export const ServiceRecordLinkMessageForm = ({
     record.clearSelection();
     setPreparedReceiptLink(null);
     setReceiptPreparationError(null);
+    // 이 화면에 전화번호가 안 보여도, 템플릿 화면이 그대로 쓰니 다른 사람의 값이 남으면 안 돼요.
     if (!client || nextClientId === null) {
-      setClientId(null);
-      if (mode === "receipt-link") {
-        setClientName("");
-        setClientPhone("");
-      }
+      resetClientFields();
       return;
     }
 
-    setClientId(nextClientId);
-    setClientName(client.name);
-    if (mode === "receipt-link") {
-      setClientPhone(client.phone ?? "");
-    }
+    // id는 선택 결과가 알려 준 값을 써요.
+    pickClient({ ...client, id: nextClientId });
   };
 
   const handleClientManualNameChange = (value: string) => {
     record.clearSelection();
     setPreparedReceiptLink(null);
     setReceiptPreparationError(null);
-    setClientId(null);
+    resetClientFields();
     setClientName(value);
   };
 
