@@ -30,7 +30,7 @@ import { ThanksMessageForm } from "../ThanksMessageForm";
 let mockClients: Client[] = [];
 let mockPriceTableArrived = true;
 // Unless a case brings its own table, every year and type answers with the same rows.
-let mockPriceRows: ((type: string, year: number) => unknown[]) | null = null;
+let mockPriceRows: ((type: string, year: number) => unknown[] | undefined) | null = null;
 let mockVoucherYears: number[] | undefined;
 
 jest.mock("@/hooks/useClients", () => ({
@@ -51,7 +51,8 @@ jest.mock("@/hooks", () => {
     useBankAccountInfos: () => ({ data: banks }),
     useAvailableClientAreas: () => ({ data: areas }),
     useVoucherPriceInfos: (type: string, year: number) => ({
-      data: type && mockPriceTableArrived ? mockPriceRows?.(type, year) ?? prices : none,
+      // A query with no type is off, and one that has not arrived or has failed has no data.
+      data: !type ? undefined : mockPriceTableArrived ? (mockPriceRows ? mockPriceRows(type, year) : prices) : none,
       isLoading: false,
     }),
     useVoucherYears: () => ({ data: mockVoucherYears }),
@@ -65,6 +66,11 @@ jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
 jest.mock("@/features/system-templates/hooks", () => {
   const contents: Record<string, string> = {
     GREETING: "안녕하세요.",
+    REMINDER: "{{name}} 리마인드",
+    CONTRACT_REMINDER: "{{name}} 계약서",
+    SURVEY: "{{name}} 설문",
+    THANKS: "{{name}} 예약",
+    SERVICE_INFO: "{{name}} 안내",
     PRICE_INFO: "{{name}}|{{type}}|{{duration}}|{{fullPrice}}|{{grant}}|{{actualPrice}}",
   };
   const answers = new Map<string, unknown>();
@@ -129,8 +135,8 @@ const detailsOf = (client: Client) => [
   client.address, client.birthday, client.startDate, client.endDate, client.fullPrice, client.grant,
   client.actualPrice, client.type, String(client.duration), client.areaId,
 ];
-// An empty value keeps its placeholder.
-const NO_DETAILS = PRINTED.map((key) => `{{${key}}}`);
+// A text with an unfilled value is not sent, so staff put a dash in every field left blank.
+const DASHES = PRINTED.map(() => "-");
 const won = (amount: string | null | undefined) => Number(amount).toLocaleString("ko-KR");
 const priceMessage = (name: string, type: string, duration: string, amounts: string[]) =>
   [name, type, duration, ...amounts.map(won)].join("|");
@@ -165,8 +171,8 @@ function toClient(tab: Tab, client: Client, clientId: number | undefined = clien
   };
 }
 function toTyped(tab: Tab, receiver: string, name: string) {
-  if (tab === "named") return { receiver, recipientName: name, clientId: undefined, message: [name, ...NO_DETAILS].join("|") };
-  if (tab === "unnamed") return { receiver, recipientName: undefined, clientId: undefined, message: NO_DETAILS.join("|") };
+  if (tab === "named") return { receiver, recipientName: name, clientId: undefined, message: [name, ...DASHES].join("|") };
+  if (tab === "unnamed") return { receiver, recipientName: undefined, clientId: undefined, message: DASHES.join("|") };
   if (tab === "greeting") return { receiver, recipientName: undefined, clientId: undefined, message: "안녕하세요." };
   return {
     receiver, recipientName: name, clientId: undefined,
@@ -286,8 +292,16 @@ async function choose(placeholder: string, option: RegExp | number) {
   fireEvent.click(typeof option === "number" ? options[option] : screen.getByRole("option", { name: option }));
   await settle();
 }
-// The price tab needs a voucher before anyone can be listed.
+// Only the blank fields, so a value left over from another person would still show.
+async function fillBlanks() {
+  for (const field of PRINTED) {
+    const input = screen.getByRole<HTMLInputElement>("textbox", { name: new RegExp(`^${field}`) });
+    if (!input.value) await fill(field, "-");
+  }
+}
+// The price tab needs a voucher, and a custom template its values, before anyone can be listed.
 async function chooseVoucher() {
+  if (currentTab === "named" || currentTab === "unnamed") return fillBlanks();
   if (currentTab !== "price") return;
   await choose("바우처 유형", 0);
   await choose("서비스 기간", /^5일$/);
@@ -1007,6 +1021,8 @@ describe("a picked client without a number", () => {
 
 describe.each(["unnamed", "greeting"] as const)("on a tab where the number is searched (%s)", (tab) => {
   beforeEach(() => show(tab));
+  // The greeting has nothing to fill in.
+  const filled = () => (tab === "unnamed" ? fillBlanks() : Promise.resolve());
 
   it("keeps B's message when C is searched and picked after B", async () => {
     await pick(CLIENT_B);
@@ -1021,12 +1037,14 @@ describe.each(["unnamed", "greeting"] as const)("on a tab where the number is se
     await typePhone(T2);
 
     expect(useMessageFormStore.getState()).toMatchObject({ clientId: null, name: "", address: "", fullPrice: "" });
+    await filled();
     await send();
     expect(sentPayloads()).toEqual([toClient(tab, CLIENT_B), toTyped(tab, T2, "")]);
   });
 
   it("keeps a typed number's own message when C is searched and picked", async () => {
     await typePhone(T1);
+    await filled();
     await pick(CLIENT_C);
     await send();
 
@@ -1034,6 +1052,7 @@ describe.each(["unnamed", "greeting"] as const)("on a tab where the number is se
   });
 
   it("does not list a number that is only searched for", async () => {
+    await filled();
     await openSearch();
     await typeInSearch(T1);
 
@@ -1044,6 +1063,7 @@ describe.each(["unnamed", "greeting"] as const)("on a tab where the number is se
 
   it("keeps two typed numbers", async () => {
     await typePhone(T1);
+    await filled();
     await typePhone(T2);
     await send();
 
@@ -1068,6 +1088,7 @@ describe("after a tab change", () => {
     await pick(CLIENT_B);
     await show("unnamed");
     await typePhone(T2);
+    await fillBlanks();
     await send();
 
     expect(sentPayloads()).toEqual([{ ...toClient("unnamed", CLIENT_B), clientId: undefined }, toTyped("unnamed", T2, "")]);
@@ -1094,6 +1115,7 @@ describe("after B is picked on the receipt link tab", () => {
   it("gives a number typed on a template tab nothing of B", async () => {
     await show("unnamed");
     await typePhone(T2);
+    await fillBlanks();
     await send();
 
     expect(sentPayloads()).toEqual([toTyped("unnamed", T2, "")]);
@@ -1401,7 +1423,6 @@ describe("amounts after the voucher changes on a custom template tab", () => {
     ["type", [["voucherType", "B가1형"]], "B가1형", "15", THIS_YEAR],
     ["type spelled another way", [["voucherType", "B가-1형"]], "B가1형", "15", THIS_YEAR],
     ["period", [["voucherDuration", "10"]], "A가1형", "10", THIS_YEAR],
-    ["start date's year", [["startDate", `${NEXT_YEAR}-05-03`]], "A가1형", "15", NEXT_YEAR],
   ] as const)("are the new voucher's after the %s changes", async (_, edits, type, duration, year) => {
     for (const [field, value] of edits) await fill(field, value);
     const amounts = rate(type, year, duration);
@@ -1415,7 +1436,6 @@ describe("amounts after the voucher changes on a custom template tab", () => {
   it.each([
     ["type", "voucherType", "B가1형", "B가1형", "15", THIS_YEAR],
     ["period", "voucherDuration", "10", "A가1형", "10", THIS_YEAR],
-    ["start date", "startDate", `${NEXT_YEAR}-05-03`, "A가1형", "15", NEXT_YEAR],
   ] as const)("are the new voucher's on the price tab after the %s changes", async (_, field, value, type, duration, year) => {
     await fill(field, value);
     await show("price");
@@ -1426,7 +1446,6 @@ describe("amounts after the voucher changes on a custom template tab", () => {
   it.each([
     ["a period the table has no row for", "voucherDuration", "7"],
     ["a type nobody sells", "voucherType", "Z가9형"],
-    ["a year with no table", "startDate", `${THIS_YEAR + 5}-05-03`],
   ])("are emptied for %s", async (_, field, value) => {
     await fill(field, value);
 
@@ -1558,5 +1577,270 @@ describe("a stored voucher type spelled another way", () => {
     await pick(client);
 
     expect(useMessageFormStore.getState()).toMatchObject({ voucherType: "", voucherDuration: "", fullPrice: "" });
+  });
+});
+
+const [TABLE_FULL, TABLE_GRANT, TABLE_ACTUAL] = rate("A가1형", THIS_YEAR, "15") as [string, string, string];
+const tableClient = startingIn(THIS_YEAR, { fullPrice: TABLE_FULL, grant: TABLE_GRANT, actualPrice: TABLE_ACTUAL });
+const ownClient = startingIn(THIS_YEAR);
+const BLANK_REASON = "아직 채워지지 않은 값이 있어요. 빈 칸을 입력해 주세요";
+const AMOUNT_REASON = "바우처 금액을 확인해 주세요";
+const moveTo = (year: number) => fill("startDate", `${year}-05-03`);
+// Pressing send on what is there, without waiting for the button.
+async function pressSend() {
+  await act(async () => { fireEvent.submit(sendButton().closest("form")!); });
+  await settle();
+}
+// Anything that draws the form again lets it see a table that came in.
+async function redraw() {
+  await act(async () => { useMessageFormStore.getState().setEmployee2Name("다시"); });
+  await settle();
+}
+
+describe("amounts after the service dates move to another year", () => {
+  const moved = { startDate: `${NEXT_YEAR}-05-03` };
+  async function pickOnNamed(client: Client) {
+    mockClients = [client];
+    await show("named");
+    await pick(client);
+  }
+  beforeEach(() => {
+    mockPriceRows = yearTable;
+  });
+
+  it("are the new year's when all three were the old year's table amounts", async () => {
+    await pickOnNamed(tableClient);
+    await moveTo(NEXT_YEAR);
+    await send();
+
+    expect(sentPayloads()).toEqual([
+      customOf(tableClient, { ...moved, ...amountValues(rate("A가1형", NEXT_YEAR, "15")) }),
+    ]);
+  });
+
+  it("are the new year's when the stored table amounts have commas", async () => {
+    const [fullPrice, grant, actualPrice] = [TABLE_FULL, TABLE_GRANT, TABLE_ACTUAL].map(won);
+    await pickOnNamed(startingIn(THIS_YEAR, { fullPrice, grant, actualPrice }));
+    await moveTo(NEXT_YEAR);
+
+    expect(storedAmounts()).toEqual(rate("A가1형", NEXT_YEAR, "15"));
+  });
+
+  it("are the new year's on the price tab too", async () => {
+    await pickOnNamed(tableClient);
+    await moveTo(NEXT_YEAR);
+    await show("price");
+
+    expect(bodyField()).toHaveValue(priceMessage(tableClient.name, "A가1형", "15", rate("A가1형", NEXT_YEAR, "15")));
+  });
+
+  it("stay as they are when she has her own, on both tabs", async () => {
+    await pickOnNamed(ownClient);
+    await moveTo(NEXT_YEAR);
+    expect(bodyField()).toHaveValue(customOf(ownClient, moved).message);
+    await show("price");
+
+    expect(bodyField()).toHaveValue(priceMessage(ownClient.name, "A가1형", "15", HER_OWN));
+    await show("named");
+    await send();
+    expect(sentPayloads()).toEqual([{ ...customOf(ownClient, moved), clientId: undefined }]);
+  });
+
+  it("stay all three when staff changed one by hand", async () => {
+    await pickOnNamed(tableClient);
+    await fill("grant", "123000");
+    await moveTo(NEXT_YEAR);
+
+    expect(storedAmounts()).toEqual([TABLE_FULL, "123000", TABLE_ACTUAL]);
+  });
+
+  it("stay as they are when she has only some of them", async () => {
+    await pickOnNamed(startingIn(THIS_YEAR, { grant: null }));
+    await moveTo(NEXT_YEAR);
+    await show("price");
+
+    expect(storedAmounts()).toEqual(["900000", "", "250000"]);
+    expect(listed()).toEqual([]);
+  });
+
+  it.each([["table", tableClient], ["own", ownClient]] as const)("are restored for her %s amounts when the date moves back", async (_, client) => {
+    await pickOnNamed(client);
+    await moveTo(NEXT_YEAR);
+    await moveTo(THIS_YEAR);
+
+    expect(storedAmounts()).toEqual([client.fullPrice, client.grant, client.actualPrice]);
+  });
+
+  it("stay as they are for a type the table does not know", async () => {
+    await pickOnNamed(startingIn(THIS_YEAR, { type: "Z가9형" }));
+    await moveTo(NEXT_YEAR);
+
+    expect(storedAmounts()).toEqual(HER_OWN);
+  });
+
+  it("are emptied when the new year has no table", async () => {
+    await pickOnNamed(tableClient);
+    await moveTo(THIS_YEAR + 5);
+
+    expect(storedAmounts()).toEqual(["", "", ""]);
+  });
+
+  it("follow a changed type to its table, also after the date moved", async () => {
+    await pickOnNamed(ownClient);
+    await moveTo(NEXT_YEAR);
+    await fill("voucherType", "B가1형");
+
+    expect(storedAmounts()).toEqual(rate("B가1형", NEXT_YEAR, "15"));
+  });
+
+  it("are the old year's table amounts to compare with, also when the old year had none of its own", async () => {
+    // Her year has no table, so the amounts staff saw were this year's.
+    const client = startingIn(THIS_YEAR + 5, { fullPrice: TABLE_FULL, grant: TABLE_GRANT, actualPrice: TABLE_ACTUAL });
+    mockVoucherYears = [THIS_YEAR - 1, THIS_YEAR, NEXT_YEAR];
+    await pickOnNamed(client);
+    await moveTo(NEXT_YEAR);
+
+    expect(storedAmounts()).toEqual(rate("A가1형", NEXT_YEAR, "15"));
+  });
+
+  it.each([
+    ["old", THIS_YEAR, "table", tableClient, rate("A가1형", NEXT_YEAR, "15")],
+    ["old", THIS_YEAR, "own", ownClient, HER_OWN],
+    ["new", NEXT_YEAR, "table", tableClient, rate("A가1형", NEXT_YEAR, "15")],
+  ] as const)("are neither listed nor sent until the %s year's table is in (%i, her %s amounts)", async (_, late, __, client, amounts) => {
+    await pickOnNamed(client);
+    await waitFor(() => expect(listed()).toHaveLength(1));
+    let arrived = false;
+    mockPriceRows = (type, year) => (year === late && !arrived ? undefined : yearTable(type, year));
+    await moveTo(NEXT_YEAR);
+
+    expect(storedAmounts()).toEqual(["", "", ""]);
+    expect(listed()).toEqual([]);
+    await pressSend();
+    expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
+    arrived = true;
+    await redraw();
+
+    expect(storedAmounts()).toEqual(amounts);
+    await send();
+    expect(sentPayloads()).toEqual([customOf(client, { ...moved, ...amountValues([...amounts]) })]);
+  });
+
+  it("can be typed when the old year's table does not load", async () => {
+    await pickOnNamed(ownClient);
+    mockPriceRows = (type, year) => (year === THIS_YEAR ? undefined : yearTable(type, year));
+    await moveTo(NEXT_YEAR);
+    await pressSend();
+    expect(screen.getByText(BLANK_REASON)).toBeInTheDocument();
+
+    for (const [field, amount] of [["fullPrice", "111"], ["grant", "222"], ["actualPrice", "333"]] as const) {
+      await fill(field, amount);
+    }
+    await send();
+    expect(sentPayloads()).toEqual([customOf(ownClient, { ...moved, ...amountValues(["111", "222", "333"]) })]);
+  });
+});
+
+describe("a text with an unfilled value", () => {
+  beforeEach(() => {
+    mockPriceRows = yearTable;
+  });
+
+  it("is neither listed nor sent, and send says why", async () => {
+    await show("named");
+    await typePhone(T1);
+    await typeName("홍길동");
+
+    expect(listed()).toEqual([]);
+    expect(sendButton()).toBeDisabled();
+    await pressSend();
+    expect(screen.getByText(BLANK_REASON)).toBeInTheDocument();
+    expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
+  });
+
+  it("asks for the amounts to be checked on the price tab", async () => {
+    const client = startingIn(THIS_YEAR + 5, NOT_STORED);
+    mockClients = [client];
+    await show("price");
+    await pick(client);
+
+    expect(listed()).toEqual([]);
+    await pressSend();
+    expect(screen.getByText(AMOUNT_REASON)).toBeInTheDocument();
+    expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
+  });
+
+  it("asks for the blank on the price tab when the amounts are there", async () => {
+    mockClients = [ownClient];
+    await show("price");
+    await pick(ownClient);
+    await editBody("{{빈칸}} 안내");
+    await pressSend();
+
+    expect(screen.getByText(BLANK_REASON)).toBeInTheDocument();
+    expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
+  });
+
+  it("takes its person off the list, and back on once it is complete", async () => {
+    mockClients = [ownClient, E];
+    await show("price");
+    await pick(E);
+    await pick(ownClient);
+    await waitFor(() => expect(listed()).toHaveLength(2));
+    await choosePrice(1, /^B가-1형$/);
+
+    expect(listed()).toEqual([`${E.name} · ${E.phone}`]);
+    await choosePrice(2, /^10일$/);
+    await send();
+    expect(sentPayloads()).toEqual([
+      priceOf(E, rate("A가1형", THIS_YEAR, "15")),
+      priceOf(ownClient, rate("B가1형", THIS_YEAR, "10"), "B가1형", "10"),
+    ]);
+  });
+
+  it("takes its person off a custom template's list when her amounts are emptied", async () => {
+    mockClients = [ownClient];
+    await show("named");
+    await pick(ownClient);
+    await waitFor(() => expect(listed()).toHaveLength(1));
+    await fill("voucherDuration", "7");
+
+    expect(listed()).toEqual([]);
+  });
+
+  it("leaves a listed person alone when it is another person's on her number", async () => {
+    await show("named");
+    await pick(CLIENT_B);
+    await typePhone(T2);
+    await typePhone(CLIENT_B.phone!);
+    await typeName("새사람");
+
+    expect(listed()).toEqual([`${CLIENT_B.name} · ${CLIENT_B.phone}`]);
+  });
+
+  it("does not move a listed person while the form catches up with a pick", async () => {
+    mockClients = [CLIENT_B, CLIENT_C];
+    await show("named");
+    await pick(CLIENT_B);
+    await pick(CLIENT_C);
+    await typePhone(T2);
+    await typeName("새사람");
+    await pick(CLIENT_B);
+
+    expect(listed()).toEqual([CLIENT_B, CLIENT_C].map((client) => `${client.name} · ${client.phone}`));
+  });
+
+  it("is not sent for either of two clients picked before the years arrived", async () => {
+    const early = startingIn(THIS_YEAR + 2, { id: 704, name: "표나린", phone: "010-7000-0004", ...NOT_STORED });
+    const later = startingIn(THIS_YEAR + 2, { id: 705, name: "차소담", phone: "010-7000-0005", ...NOT_STORED });
+    mockClients = [early, later];
+    await show("price");
+    await pick(early);
+    await pick(later);
+    expect(listed()).toEqual([]);
+    await yearsArrive([NEXT_YEAR]);
+    await send();
+
+    expect(sentPayloads()).toEqual([priceOf(later, rate("A가1형", NEXT_YEAR, "15"))]);
   });
 });

@@ -32,6 +32,7 @@ import {
   isValidKoreanPhoneNumber,
   normalizeKoreanPhoneLookupKey,
 } from "@/lib/phone";
+import { extractVariables } from "@/lib/template-utils";
 import {
   getLmsTitle,
   getTextByteLength,
@@ -371,6 +372,9 @@ export function TemplateSendForm({
     clientId,
     name,
     phone,
+    fullPrice,
+    grant,
+    actualPrice,
     isLinkPhone,
     employeeId,
     employeeName,
@@ -485,11 +489,16 @@ export function TemplateSendForm({
           || normalizeKoreanPhoneLookupKey(receiptLinkPreparation.recipientPhone) !== recipientPhone
           ? "산모 정보가 변경되었습니다. 산모를 다시 선택해 영수증 링크를 준비해 주세요"
           : null;
+  const hasUnfilledValue = extractVariables(trimmedMessage).length > 0;
   const messageValidationMessage = !trimmedMessage
     ? "메시지 본문을 입력해 주세요"
     : isBodyTooLong
       ? `본문은 최대 ${MAX_BODY_LENGTH}자까지 입력할 수 있어요`
-      : null;
+      : hasUnfilledValue
+        ? requiresPriceInfoFields && !(fullPrice && grant && actualPrice)
+          ? "바우처 금액을 확인해 주세요"
+          : "아직 채워지지 않은 값이 있어요. 빈 칸을 입력해 주세요"
+        : null;
   const templateValidationMessage = !templateReady
     ? "지점 기본 템플릿을 불러오는 중이라 발송할 수 없습니다."
     : null;
@@ -619,6 +628,30 @@ export function TemplateSendForm({
       return updated;
     });
   }, [currentQueueItem, settledQueueItem, requiresRecipientName]);
+
+  // 값이 덜 채워진 글은 보내지 않아요. 그 사람이 목록에 있으면 지금 글이 아니니 빼요.
+  // 목록에 올릴 때처럼, 한 번 더 그려도 그대로일 때만 빼요.
+  const unfilledRecipient = useMemo(
+    () => (hasUnfilledValue && recipientPhone
+      ? { phone: recipientPhone, clientId: selectedClientId, message: trimmedMessage }
+      : null),
+    [hasUnfilledValue, recipientPhone, selectedClientId, trimmedMessage],
+  );
+  const [settledUnfilled, setSettledUnfilled] = useState(unfilledRecipient);
+  useEffect(() => {
+    setSettledUnfilled(unfilledRecipient);
+  }, [unfilledRecipient]);
+
+  useEffect(() => {
+    if (!unfilledRecipient || settledUnfilled !== unfilledRecipient) return;
+
+    setRecipientQueue((currentQueue) => {
+      const kept = currentQueue.filter(
+        (item) => item.phone !== unfilledRecipient.phone || item.clientId !== unfilledRecipient.clientId,
+      );
+      return kept.length === currentQueue.length ? currentQueue : kept;
+    });
+  }, [unfilledRecipient, settledUnfilled]);
 
   useEffect(() => {
     onSubmitStateChange?.({

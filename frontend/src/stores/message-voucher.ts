@@ -33,7 +33,38 @@ export function messageVoucherYear(state: VoucherYearSource, availableYears: rea
     });
 }
 
-/** 금액이 딸린 유형·기간·연도예요. 늦게 오는 연도 목록에는 흔들리지 않아요. */
-export function messageVoucherKey(state: VoucherYearSource & { voucherType: string; voucherDuration: string }): string {
-    return [matchVoucherType(state.voucherType), state.voucherDuration, messageVoucherYear(state, [])].join("|");
+type VoucherSource = VoucherYearSource & { voucherType: string; voucherDuration: string };
+
+export interface VoucherAmounts {
+    fullPrice: string;
+    grant: string;
+    actualPrice: string;
+}
+
+/** 담아 둔 금액과 그 금액의 유형·기간·연도예요. */
+export type KeptAmounts = VoucherAmounts & { type: string; duration: string; year: number };
+
+// 금액이 딸린 유형·기간·연도예요. 늦게 오는 연도 목록에는 흔들리지 않아요.
+export function messageVoucher(state: VoucherSource) {
+    return {
+        type: matchVoucherType(state.voucherType),
+        duration: state.voucherDuration,
+        year: messageVoucherYear(state, []),
+    };
+}
+
+/** 금액을 담은 뒤에 유형·기간·연도가 바뀌었어요. */
+export function isAmountsStale(state: VoucherSource & { amountsOf: KeptAmounts | null }): boolean {
+    if (!state.amountsOf) return false;
+    const { type, duration, year } = messageVoucher(state);
+    return state.amountsOf.type !== type || state.amountsOf.duration !== duration || state.amountsOf.year !== year;
+}
+
+const digits = (amount: string | null) => (amount ?? "").replace(/,/g, "").trim();
+
+// 이용자 정보 창과 같은 비교예요. 쉼표는 빼고, 세 금액이 모두 있고 같아야 해요.
+export function isTableAmounts(amounts: VoucherAmounts, row: Record<keyof VoucherAmounts, string | null>): boolean {
+    return (["fullPrice", "grant", "actualPrice"] as const).every(
+        (field) => digits(row[field]) !== "" && digits(amounts[field]) !== "" && Number(digits(row[field])) === Number(digits(amounts[field])),
+    );
 }

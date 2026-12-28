@@ -1,12 +1,6 @@
 import { create } from "zustand";
 
-import { messageVoucherKey } from "./message-voucher";
-
-interface VoucherAmounts {
-    fullPrice: string;
-    grant: string;
-    actualPrice: string;
-}
+import { messageVoucher, type KeptAmounts, type VoucherAmounts } from "./message-voucher";
 
 interface MessageFormStore {
     clientId: number | null;
@@ -37,7 +31,7 @@ interface MessageFormStore {
     /** 고른 고객에게 저장된 바우처 연도예요. */
     voucherIssuanceYear: number | null;
     /** 마지막으로 담은 금액과, 그 금액의 유형·기간·연도예요. */
-    amountsOf: (VoucherAmounts & { voucher: string }) | null;
+    amountsOf: KeptAmounts | null;
     area: string;
     setClientId: (clientId: number | null) => void;
     setName: (name: string) => void;
@@ -107,7 +101,7 @@ const INITIAL_STATE = {
 function keepAmounts(state: MessageFormStore, amounts: Partial<VoucherAmounts>) {
     const next = { fullPrice: state.fullPrice, grant: state.grant, actualPrice: state.actualPrice, ...amounts };
     const belongs = state.voucherType && state.voucherDuration && (next.fullPrice || next.grant || next.actualPrice);
-    return { ...amounts, amountsOf: belongs ? { ...next, voucher: messageVoucherKey(state) } : null };
+    return { ...amounts, amountsOf: belongs ? { ...next, ...messageVoucher(state) } : null };
 }
 
 // 메시지 화면들이 탭을 옮겨 다니며 함께 쓰는 입력값이에요. 계약서 초안(form-store)과는 따로예요.
