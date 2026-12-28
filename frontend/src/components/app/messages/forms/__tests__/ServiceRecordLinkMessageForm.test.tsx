@@ -6,7 +6,7 @@ import { AxiosHeaders } from "axios";
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
 import { eformsignApi } from "@/services/api";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import type { ReceiptLinkPreparation } from "../form-components/TemplateMessageFormLayout";
 
 import { ServiceRecordLinkMessageForm } from "../ServiceRecordLinkMessageForm";
@@ -197,7 +197,7 @@ afterAll(() => { globalThis.TextDecoder = originalTextDecoder; });
 describe("ServiceRecordLinkMessageForm", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    useFormStore.getState().resetAll();
+    useMessageFormStore.getState().resetAll();
     jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValue({
       data: {
         assignments: [{
@@ -452,7 +452,7 @@ describe("ServiceRecordLinkMessageForm", () => {
     });
 
     expect(screen.getByRole("textbox", { name: /관리사님 전화번호/ })).toHaveValue("010-3333-4444");
-    expect(useFormStore.getState()).toMatchObject({
+    expect(useMessageFormStore.getState()).toMatchObject({
       employeeId: null,
       employeeName: "수동관리사",
       employeePhone: "010-3333-4444",
@@ -565,12 +565,12 @@ describe("ServiceRecordLinkMessageForm", () => {
     );
 
     await act(async () => {
-      useFormStore.setState({ clientId: 20, name: "A 산모", phone: "010-1111-1111" });
+      useMessageFormStore.setState({ clientId: 20, name: "A 산모", phone: "010-1111-1111" });
     });
     await waitFor(() => expect(eformsignApi.prepareReceiptLink).toHaveBeenCalledWith(20));
 
     await act(async () => {
-      useFormStore.setState({ clientId: 21, name: "B 산모", phone: "010-2222-2222" });
+      useMessageFormStore.setState({ clientId: 21, name: "B 산모", phone: "010-2222-2222" });
     });
     await waitFor(() => expect(eformsignApi.prepareReceiptLink).toHaveBeenCalledWith(21));
 

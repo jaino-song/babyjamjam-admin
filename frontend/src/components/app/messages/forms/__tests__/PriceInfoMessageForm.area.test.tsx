@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 
 import { useAvailableClientAreas, useBankAccountInfos } from "@/hooks";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 
 import { PriceInfoMessageForm } from "../PriceInfoMessageForm";
 
@@ -71,7 +71,7 @@ describe("PriceInfoMessageForm area select", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     act(() => {
-      useFormStore.setState({ area: "", name: "홍길동" });
+      useMessageFormStore.setState({ area: "", name: "홍길동" });
     });
     mockedUseBankAccountInfos.mockReturnValue({ data: BANK_ACCOUNT_INFOS } as never);
     mockedUseSystemTemplate.mockReturnValue({
@@ -126,6 +126,6 @@ describe("PriceInfoMessageForm area select", () => {
     await waitFor(() =>
       expect(screen.getByTestId("generated-message")).toHaveTextContent("QA테스트은행 000-0000-0000"),
     );
-    expect(useFormStore.getState().area).toBe("QaDev");
+    expect(useMessageFormStore.getState().area).toBe("QaDev");
   });
 });

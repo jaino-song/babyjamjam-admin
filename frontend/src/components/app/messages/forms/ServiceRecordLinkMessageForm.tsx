@@ -21,7 +21,7 @@ import {
 } from "@/lib/phone";
 import { useLocale } from "@/providers/LocaleProvider";
 import { renderTemplate } from "@/lib/template-utils";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { AutoFillMsgCard } from "../templates/AutoFillMsgCard";
 import { ContactInput } from "./form-components/ContactInput";
 import { TemplateFieldGridItem } from "./form-components/TemplateFieldGrid";
@@ -63,11 +63,11 @@ export const ServiceRecordLinkMessageForm = ({
     setClientId,
     setName: setClientName,
     setPhone: setClientPhone,
+    resetClientFields,
     setEmployeeSelection,
-    setIsEmployeeManualEntry,
     setEmployeePhone,
     resetEmployeeFields,
-  } = useFormStore();
+  } = useMessageFormStore();
   const {
     data: systemTemplate,
     isError: isSystemTemplateError,
@@ -282,7 +282,6 @@ export const ServiceRecordLinkMessageForm = ({
 
     setRegisteredEmployee({ id: nextEmployeeId, phone: employee.phone });
     setEmployeeSelection(nextEmployeeId, employee.name, employee.phone);
-    setIsEmployeeManualEntry(false);
   };
 
   const handleEmployeeManualNameChange = (value: string) => {
@@ -295,7 +294,6 @@ export const ServiceRecordLinkMessageForm = ({
     }
 
     setEmployeeSelection(null, nextName, employeePhone);
-    setIsEmployeeManualEntry(true);
   };
 
   const handleClientChange = (
@@ -305,14 +303,10 @@ export const ServiceRecordLinkMessageForm = ({
     record.clearSelection();
     setPreparedReceiptLink(null);
     setReceiptPreparationError(null);
-    if (!client || nextClientId === null) {
-      setClientId(null);
-      if (mode === "receipt-link") {
-        setClientName("");
-        setClientPhone("");
-      }
-      return;
-    }
+    // 여기서 고르는 고객은 링크 대상이지 메시지 받는 사람이 아니에요. 템플릿 화면이 같은 값을 쓰니
+    // 앞 사람의 값은 모두 비우고, 전화번호는 화면에 보여 주는 영수증 링크에서만 채워요.
+    resetClientFields();
+    if (!client || nextClientId === null) return;
 
     setClientId(nextClientId);
     setClientName(client.name);
@@ -325,7 +319,7 @@ export const ServiceRecordLinkMessageForm = ({
     record.clearSelection();
     setPreparedReceiptLink(null);
     setReceiptPreparationError(null);
-    setClientId(null);
+    resetClientFields();
     setClientName(value);
   };
 

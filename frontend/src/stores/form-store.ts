@@ -40,10 +40,16 @@ interface FormStore {
     voucherDuration: string;
     voucherYear: number;
     area: string;
+    // 지금 지역이 고객 정보에서 온 것인지. 직원이 고른 지역이면 false예요.
+    isAreaFromClient: boolean;
     // 지금 화면의 계약 초안을 구분하는 값. 초안이 바뀌면 달라져요.
     draftToken: number;
     // 직원이 직접 버린 초안의 draftToken 목록. resetAll이 지우지 않아요.
     discardedDraftTokens: readonly number[];
+    // 지금 초안을 작성하는 지점. resetAll과 discardDraft가 지우지 않아요.
+    draftBranchId: string | null;
+    // 초안이 다른 지점의 것이면 비우고, 이 지점의 것으로 기록해요. 지점을 모르면 그대로 둬요.
+    scopeDraftToBranch: (branchId: string | null) => void;
     // Client selection setters
     // 고객 id가 다른 값이 되거나 id 없이 쓰면 keptEndDateInputs를 지워요.
     setClientId: (clientId: number | null) => void;
@@ -58,11 +64,9 @@ interface FormStore {
     setDueDate: (dueDate: string) => void;
     setBirthDate: (birthDate: string) => void;
     setAddress: (address: string) => void;
-    resetClientFields: () => void;
     // Employee 1 selection setters
     setEmployeeId: (employeeId: number | null) => void;
     setIsEmployeeManualEntry: (isEmployeeManualEntry: boolean) => void;
-    setEmployeeName: (employeeName: string) => void;
     setEmployeePhone: (employeePhone: string) => void;
     setEmployeeSelection: (employeeId: number | null, employeeName: string, employeePhone: string) => void;
     resetEmployeeFields: () => void;
@@ -70,7 +74,6 @@ interface FormStore {
     setShowEmployee2: (showEmployee2: boolean) => void;
     setEmployee2Id: (employee2Id: number | null) => void;
     setIsEmployee2ManualEntry: (isEmployee2ManualEntry: boolean) => void;
-    setEmployee2Name: (employee2Name: string) => void;
     setEmployee2Phone: (employee2Phone: string) => void;
     setEmployee2Selection: (employee2Id: number | null, employee2Name: string, employee2Phone: string) => void;
     resetEmployee2Fields: () => void;
@@ -90,6 +93,7 @@ interface FormStore {
     setVoucherDuration: (voucherDuration: string) => void;
     setVoucherYear: (voucherYear: number) => void;
     setArea: (area: string) => void;
+    setClientArea: (area: string) => void;
     // 필드는 그대로 두고 새 초안으로 구분해요 (다른 고객 선택).
     startNewDraft: () => void;
     // 직원이 작성 중인 초안을 직접 버려요 (취소, 새로 작성). 초기화하면서 버린 초안으로 남겨요.
@@ -133,6 +137,7 @@ const INITIAL_STATE = {
     voucherDuration: "",
     voucherYear: currentYear,
     area: "",
+    isAreaFromClient: false,
 };
 
 export const useFormStore = create<FormStore>((set) => {
@@ -140,6 +145,12 @@ export const useFormStore = create<FormStore>((set) => {
         ...INITIAL_STATE,
         draftToken: 0,
         discardedDraftTokens: [],
+        draftBranchId: null,
+        scopeDraftToBranch: (branchId: string | null) => set((state) => {
+            if (!branchId || branchId === state.draftBranchId) return state;
+            if (state.draftBranchId === null) return { draftBranchId: branchId };
+            return { ...INITIAL_STATE, draftToken: state.draftToken + 1, draftBranchId: branchId };
+        }),
         // Client selection setters
         // 지키는 종료일은 다른 고객에게 넘기지 않아요. id 없이 쓰는 고객은 직접 입력한 다른 사람일 수 있어요.
         setClientId: (clientId: number | null) => set((state) => ({
@@ -162,23 +173,9 @@ export const useFormStore = create<FormStore>((set) => {
         setDueDate: (dueDate: string) => set({ dueDate }),
         setBirthDate: (birthDate: string) => set({ birthDate }),
         setAddress: (address: string) => set({ address }),
-        resetClientFields: () => set({
-            keptEndDateInputs: null,
-            amountFillPending: false,
-            clientId: null,
-            formAttachedClientId: null,
-            isManualEntry: false,
-            name: "",
-            phone: "",
-            birthday: "",
-            dueDate: "",
-            birthDate: "",
-            address: "",
-        }),
         // Employee 1 selection setters
         setEmployeeId: (employeeId: number | null) => set({ employeeId }),
         setIsEmployeeManualEntry: (isEmployeeManualEntry: boolean) => set({ isEmployeeManualEntry }),
-        setEmployeeName: (employeeName: string) => set({ employeeName }),
         setEmployeePhone: (employeePhone: string) => set({ employeePhone }),
         // Batch update to prevent intermediate render states
         setEmployeeSelection: (employeeId: number | null, employeeName: string, employeePhone: string) => set({
@@ -196,7 +193,6 @@ export const useFormStore = create<FormStore>((set) => {
         setShowEmployee2: (showEmployee2: boolean) => set({ showEmployee2 }),
         setEmployee2Id: (employee2Id: number | null) => set({ employee2Id }),
         setIsEmployee2ManualEntry: (isEmployee2ManualEntry: boolean) => set({ isEmployee2ManualEntry }),
-        setEmployee2Name: (employee2Name: string) => set({ employee2Name }),
         setEmployee2Phone: (employee2Phone: string) => set({ employee2Phone }),
         // Batch update to prevent intermediate render states
         setEmployee2Selection: (employee2Id: number | null, employee2Name: string, employee2Phone: string) => set({
@@ -226,7 +222,8 @@ export const useFormStore = create<FormStore>((set) => {
         setVoucherType: (voucherType: string) => set({ voucherType, amountFillPending: false }),
         setVoucherDuration: (voucherDuration: string) => set({ voucherDuration, amountFillPending: false }),
         setVoucherYear: (voucherYear: number) => set({ voucherYear }),
-        setArea: (area: string) => set({ area }),
+        setArea: (area: string) => set({ area, isAreaFromClient: false }),
+        setClientArea: (area: string) => set({ area, isAreaFromClient: true }),
         startNewDraft: () => set((state) => ({
             draftToken: state.draftToken + 1,
             registeredClientId: null,
