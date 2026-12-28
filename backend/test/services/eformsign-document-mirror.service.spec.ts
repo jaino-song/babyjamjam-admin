@@ -1,7 +1,10 @@
+import { Logger } from "@nestjs/common";
+
 import {
     EformsignDocumentMirrorService,
     EformsignStoredFileIntegrityError,
     redactCredentialFields,
+    type SyncEformsignDocumentResult,
 } from "application/services/eformsign-document-mirror.service";
 import { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
 import {
@@ -78,17 +81,11 @@ describe("EformsignDocumentMirrorService", () => {
         jest.restoreAllMocks();
     });
 
-    it("publishes a branch-scoped change after a requested mirror sync converges", async () => {
-        const repository = {
-            findState: jest.fn().mockResolvedValue({ branchId: "branch-1" }),
-        };
+    function createChangePublicationTest() {
+        const repository = { findState: jest.fn(), findDocumentScope: jest.fn() };
         const eventBus = { emit: jest.fn() };
         const service = new EformsignDocumentMirrorService(
-            {
-                getAccessToken: jest.fn().mockResolvedValue({
-                    oauth_token: { access_token: "vendor-token" },
-                }),
-            } as never,
+            {} as never,
             createBoundary() as never,
             repository as never,
             {} as never,
@@ -98,87 +95,86 @@ describe("EformsignDocumentMirrorService", () => {
             undefined,
             eventBus as never,
         );
-        jest.spyOn(service, "syncDocumentWithToken").mockResolvedValue({
+        const result: SyncEformsignDocumentResult = {
             status: "synced",
             documentId: "doc-1",
             sourceUpdatedDate: new Date(UPDATED_AT),
             storedFileTypes: ["document", "audit_trail"],
             missingFileTypes: [],
+        };
+        const sync = jest.spyOn(service, "syncDocumentWithToken").mockResolvedValue(result);
+        const syncAndPublish = () => service.syncDocument(result.documentId, TEST_PRINCIPAL, {
+            force: true,
+            suppressOutboundAutomation: true,
+            strictCompletionReconciliation: true,
+            publishChangeReason: "mirror:finalize",
+        });
+        return { repository, eventBus, result, sync, syncAndPublish };
+    }
+
+    it("publishes with a fresh scope lookup after a requested mirror sync converges", async () => {
+        const { repository, eventBus, result, sync, syncAndPublish } = createChangePublicationTest();
+        let branchId = TEST_PRINCIPAL.branchId;
+        const lookup = async (documentId: string) => ({ documentId, branchId });
+        repository.findState.mockImplementation(lookup);
+        repository.findDocumentScope.mockImplementation(lookup);
+        sync.mockImplementation(async () => {
+            await Promise.resolve();
+            branchId = "branch-after-sync";
+            return result;
         });
 
-        await expect(service.syncDocument("doc-1", TEST_PRINCIPAL, {
-            publishChangeReason: "mirror:finalize",
-        })).resolves.toEqual(expect.objectContaining({ status: "synced" }));
+        await expect(syncAndPublish()).resolves.toEqual(result);
 
+        expect(repository.findState).toHaveBeenCalledTimes(0);
+        expect(repository.findDocumentScope).toHaveBeenCalledTimes(1);
+        expect(repository.findDocumentScope).toHaveBeenCalledWith(result.documentId);
+        const [lookupOrder] = repository.findDocumentScope.mock.invocationCallOrder;
+        expect(sync.mock.invocationCallOrder[0]).toBeLessThan(lookupOrder!);
+        expect(lookupOrder).toBeLessThan(eventBus.emit.mock.invocationCallOrder[0]!);
+        expect(eventBus.emit).toHaveBeenCalledTimes(1);
         expect(eventBus.emit).toHaveBeenCalledWith({
-            branchId: "branch-1",
-            documentId: "doc-1",
+            branchId: "branch-after-sync",
+            documentId: result.documentId,
             reason: "mirror:finalize",
         });
     });
 
-    it("preserves a converged mirror when change publication lookup fails", async () => {
-        const service = new EformsignDocumentMirrorService(
-            {
-                getAccessToken: jest.fn().mockResolvedValue({
-                    oauth_token: { access_token: "vendor-token" },
-                }),
-            } as never,
-            createBoundary() as never,
-            {
-                findState: jest.fn().mockRejectedValue(new Error("branch lookup unavailable")),
-            } as never,
-            {} as never,
-            {} as never,
-            {} as never,
-            undefined,
-            undefined,
-            { emit: jest.fn() } as never,
-        );
-        jest.spyOn(service, "syncDocumentWithToken").mockResolvedValue({
-            status: "synced",
-            documentId: "doc-1",
-            sourceUpdatedDate: new Date(UPDATED_AT),
-            storedFileTypes: ["document", "audit_trail"],
-            missingFileTypes: [],
-        });
+    it("warns and preserves the converged mirror when change publication lookup fails", async () => {
+        const { repository, eventBus, result, syncAndPublish } = createChangePublicationTest();
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        repository.findDocumentScope.mockRejectedValue(new Error("branch lookup unavailable"));
 
-        await expect(service.syncDocument("doc-1", TEST_PRINCIPAL, {
-            publishChangeReason: "mirror:finalize",
-        })).resolves.toEqual(expect.objectContaining({ status: "synced" }));
+        await expect(syncAndPublish()).resolves.toEqual(result);
+
+        expect(eventBus.emit).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(
+            `Failed to publish eformsign document change for ${result.documentId}: branch lookup unavailable`,
+        );
     });
 
-    it("does not publish an unscoped change when the mirrored document has no branch", async () => {
-        const eventBus = { emit: jest.fn() };
-        const service = new EformsignDocumentMirrorService(
-            {
-                getAccessToken: jest.fn().mockResolvedValue({
-                    oauth_token: { access_token: "vendor-token" },
-                }),
-            } as never,
-            createBoundary() as never,
-            {
-                findState: jest.fn().mockResolvedValue({ branchId: null }),
-            } as never,
-            {} as never,
-            {} as never,
-            {} as never,
-            undefined,
-            undefined,
-            eventBus as never,
-        );
-        jest.spyOn(service, "syncDocumentWithToken").mockResolvedValue({
-            status: "synced",
-            documentId: "doc-1",
-            sourceUpdatedDate: new Date(UPDATED_AT),
-            storedFileTypes: ["document", "audit_trail"],
-            missingFileTypes: [],
-        });
+    it.each([
+        { scenario: "the mirrored document has no branch", scope: { documentId: "doc-1", branchId: null } },
+        { scenario: "the mirrored document is missing", scope: null },
+    ])("does not publish when $scenario", async ({ scope }) => {
+        const { repository, eventBus, result, syncAndPublish } = createChangePublicationTest();
+        repository.findDocumentScope.mockResolvedValue(scope);
 
-        await expect(service.syncDocument("doc-1", TEST_PRINCIPAL, {
-            publishChangeReason: "mirror:finalize",
-        })).resolves.toEqual(expect.objectContaining({ status: "synced" }));
+        await expect(syncAndPublish()).resolves.toEqual(result);
 
+        expect(repository.findDocumentScope).toHaveBeenCalledWith(result.documentId);
+        expect(eventBus.emit).not.toHaveBeenCalled();
+    });
+
+    it("does not read the document scope or publish when mirror sync fails", async () => {
+        const { repository, eventBus, sync, syncAndPublish } = createChangePublicationTest();
+        const error = new Error("mirror sync failed");
+        sync.mockRejectedValue(error);
+
+        await expect(syncAndPublish()).rejects.toBe(error);
+
+        expect(repository.findDocumentScope).not.toHaveBeenCalled();
         expect(eventBus.emit).not.toHaveBeenCalled();
     });
 
@@ -275,7 +271,6 @@ describe("EformsignDocumentMirrorService", () => {
             permanentPurgeRequestedAt: new Date(UPDATED_AT + 1),
         });
         await expect(service.isDocumentReady("doc-1")).resolves.toBe(false);
-        await expect(service.getStoredDetail("doc-1")).resolves.toBeNull();
 
         repository.findState.mockResolvedValue({
             ...readyState,
@@ -285,6 +280,76 @@ describe("EformsignDocumentMirrorService", () => {
             })),
         });
         await expect(service.isDocumentReady("doc-1")).resolves.toBe(false);
+    });
+
+    describe("getStoredDetail", () => {
+        const storedDetail = {
+            documentId: "doc-1",
+            branchId: "branch-1",
+            detailPayload: richDetail(),
+            permanentPurgeRequestedAt: null,
+        };
+        const repository = {
+            findState: jest.fn(),
+            findStoredDetailState: jest.fn(),
+        };
+        let service: EformsignDocumentMirrorService;
+
+        beforeEach(() => {
+            repository.findState.mockReset();
+            repository.findStoredDetailState.mockReset();
+            service = new EformsignDocumentMirrorService(
+                {} as never,
+                createBoundary() as never,
+                repository as never,
+                {} as never,
+                {} as never,
+                {} as never,
+            );
+        });
+
+        afterEach(() => {
+            expect(repository.findState).toHaveBeenCalledTimes(0);
+            expect(repository.findStoredDetailState).toHaveBeenCalledTimes(1);
+            expect(repository.findStoredDetailState).toHaveBeenCalledWith("doc-1");
+        });
+
+        it("suppresses a non-null payload while permanent purge is pending", async () => {
+            repository.findStoredDetailState.mockResolvedValue({
+                ...storedDetail,
+                permanentPurgeRequestedAt: new Date(UPDATED_AT + 1),
+            });
+
+            await expect(service.getStoredDetail("doc-1")).resolves.toBeNull();
+        });
+
+        it("returns the same payload object when no permanent purge is pending", async () => {
+            repository.findStoredDetailState.mockResolvedValue(storedDetail);
+
+            await expect(service.getStoredDetail("doc-1")).resolves.toBe(storedDetail.detailPayload);
+        });
+
+        it("returns null when the detail payload is null", async () => {
+            repository.findStoredDetailState.mockResolvedValue({
+                ...storedDetail,
+                detailPayload: null,
+            });
+
+            await expect(service.getStoredDetail("doc-1")).resolves.toBeNull();
+        });
+
+        it("returns null when the document row is missing", async () => {
+            repository.findStoredDetailState.mockResolvedValue(null);
+
+            await expect(service.getStoredDetail("doc-1")).resolves.toBeNull();
+        });
+
+        it("propagates the same repository error", async () => {
+            const error = new Error("Stored detail read failed");
+            repository.findStoredDetailState.mockRejectedValue(error);
+
+            await expect(service.getStoredDetail("doc-1")).rejects.toBe(error);
+        });
     });
 
     it("persists every non-secret detail value and both PDF files", async () => {

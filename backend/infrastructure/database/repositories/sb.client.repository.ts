@@ -34,7 +34,7 @@ import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-
 import { getPrismaErrorCode, markPrismaTransactionBudgetExceeded } from "infrastructure/database/prisma-error.utils";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
-import { loadLatchedClientIds } from "../utils/client-service-record-completion-latch";
+import { loadLatchedClientIds, loadLatchedClientTargets } from "../utils/client-service-record-completion-latch";
 import { loadClientRecordCompletion } from "../utils/client-record-completion.loader";
 import {
     hasColumn,
@@ -191,6 +191,7 @@ export class SbClientRepository implements IClientRepository {
                 select: {
                     id: true, branchId: true, name: true, duration: true, startDate: true, endDate: true,
                     serviceStatus: true, allowSaturdayService: true, allowSundayService: true, allowHolidayService: true,
+                    fetalConfirmation: true,
                 },
             });
             if (clients.length === 0) break;
@@ -211,7 +212,6 @@ export class SbClientRepository implements IClientRepository {
                     select: {
                         id: true, branchId: true, clientId: true, startDate: true, endDate: true,
                         replaced: true, terminatedAt: true, primaryEmployeeId: true, secondaryEmployeeId: true,
-                        primaryEmployee: { select: { name: true } },
                     },
                 })),
                 this.prismaService.client_baby.findMany({
@@ -252,10 +252,13 @@ export class SbClientRepository implements IClientRepository {
             for (const record of records) {
                 const client = record.clientId === null ? undefined : clientsById.get(record.clientId);
                 if (!client) continue;
+                const { fetalConfirmation, ...sourceClient } = client;
                 const caseAssignments = recordAssignments.filter(({ serviceRecordCaseId }) => serviceRecordCaseId === record.id);
                 if (caseAssignments.length === 0) continue;
                 const familyBabies = babies.filter(({ clientId }) => clientId === client.id);
                 const rank = familyBabies.findIndex((baby) => baby.id === record.babyId) + 1;
+                const babyName = fetalConfirmation === "CONFIRMED" && familyBabies.length > 1 && rank > 0
+                    ? record.babyName?.trim() : null;
                 const sourceDays = daysByCase.get(record.id) ?? [];
                 const ownedScheduleIds = new Set(caseAssignments.map(({ scheduleId }) => scheduleId));
                 const singleton = records.filter(({ clientId }) => clientId === client.id).length === 1 && familyBabies.length <= 1;
@@ -270,12 +273,13 @@ export class SbClientRepository implements IClientRepository {
                 candidates.push({
                     rank: rank || null,
                     babyCount: familyBabies.length || null,
+                    ...(babyName ? { babyName } : {}),
                     legacyName: record.babyId === null ? record.babyName : null,
                     source: {
                         caseId: record.id, caseVersion: record.version, requiredSessionCount: record.requiredSessionCount,
                         startDate: alertDate(record.startDate), endDate: alertDate(record.endDate),
                         plannedSessions: alertProjectionJson(record.plannedSessions),
-                        client: { ...client, startDate: alertDate(client.startDate), endDate: alertDate(client.endDate) },
+                        client: { ...sourceClient, startDate: alertDate(client.startDate), endDate: alertDate(client.endDate) },
                         sessions: sourceDays.map((day) => ({
                             sessionIndex: day.caseSessionIndex ?? day.sessionIndex, serviceDate: alertDate(day.serviceDate) ?? "",
                             scheduleId: day.scheduleId, employeeId: day.employeeId,
@@ -495,7 +499,8 @@ export class SbClientRepository implements IClientRepository {
         try {
             const select = await this.getClientSelect();
             const { clients, total, recordCompletion } = await this.prismaService.$transaction(async (transaction) => {
-                const latchIds = tab === "all" ? [] : await loadLatchedClientIds(transaction, branchid);
+                const latchTargets = tab === "all" ? undefined : await loadLatchedClientTargets(transaction, branchid);
+                const latchIds = latchTargets?.map(Number) ?? [];
                 const baseWhere = buildClientListWhere(branchid, specialSearch ? undefined : search, tab, ranges.todayStart, latchIds);
                 const where = matchingIds === undefined ? baseWhere : this.withClientIds(baseWhere, matchingIds);
                 const [clients, total] = await Promise.all([
@@ -508,7 +513,12 @@ export class SbClientRepository implements IClientRepository {
                     }),
                     transaction.client.count({ where }),
                 ]);
-                const recordCompletion = await loadClientRecordCompletion(transaction, branchid, clients.map(({ id }) => id));
+                const recordCompletion = await loadClientRecordCompletion(
+                    transaction,
+                    branchid,
+                    clients.map(({ id }) => id),
+                    latchTargets === undefined ? undefined : new Set(latchTargets),
+                );
                 return { clients, total, recordCompletion };
             }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 
@@ -601,8 +611,7 @@ export class SbClientRepository implements IClientRepository {
             };
         };
 
-        const [total, tabCounts, thisMonth, nextMonth, serviceEnd] = await Promise.all([
-            this.prismaService.client.count({ where: baseWhere }),
+        const [tabCounts, thisMonth, nextMonth, serviceEnd] = await Promise.all([
             Promise.all(
                 CLIENT_LIST_TAB_VALUES.map(async (tab) => [
                     tab,
@@ -644,7 +653,7 @@ export class SbClientRepository implements IClientRepository {
 
         const byTab = Object.fromEntries(tabCounts) as Record<ClientListTab, number>;
         return {
-            total,
+            total: byTab.all,
             byTab,
             dueDate: {
                 thisMonth,

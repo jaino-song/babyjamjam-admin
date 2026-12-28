@@ -328,6 +328,39 @@ describe("SmsRetryService", () => {
             expect(source).toEqual(before);
         });
 
+    describe("a draft retired before anything was sent", () => {
+        const retiredLog = (state: "prepared" | "rejected") => {
+            const source = createSmsRetryLog();
+            source.providerAcceptanceState = state;
+            source.variables = { ...source.variables, supersededTriggerJobId: "retired-job-id" };
+            return source;
+        };
+
+        it("refuses a manual resend without writes or a provider call", async () => {
+            const source = retiredLog("prepared");
+            logRepository.findByIdInBranch.mockResolvedValue(source);
+
+            await expect(service.retryById(source.branchId!, source.id)).rejects.toMatchObject({ status: 409 });
+
+            expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+            expect(logRepository.update).not.toHaveBeenCalled();
+            expect(aligoService.sendSms).not.toHaveBeenCalled();
+        });
+
+        it.each(["prepared without the marker", "rejected with the marker"] as const)(
+            "does not refuse a log that is %s", async kind => {
+                const source = retiredLog(kind === "prepared without the marker" ? "prepared" : "rejected");
+                if (kind === "prepared without the marker") delete source.variables["supersededTriggerJobId"];
+                logRepository.findByIdInBranch.mockResolvedValue(source);
+                const retry = jest.spyOn(service, "retry").mockResolvedValue(source);
+
+                await service.retryById(source.branchId!, source.id);
+
+                expect(retry).toHaveBeenCalledWith(source, "manual");
+            },
+        );
+    });
+
     describe("manual retry duplicate guards", () => {
         it("returns 409 without sending when transactional family admission loses after the fast-path read", async () => {
             const source = createSmsRetryLog();

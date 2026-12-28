@@ -28,6 +28,9 @@ import {
     UpsertEformsignDocByDocumentIdOptions,
     UpsertUnassignedEformsignDocOptions,
 } from "domain/repositories/eformsign-doc.repository.interface";
+import { isProviderReviewWorkflowStep } from "domain/utils/eformsign-status-code";
+import { clientCalendarDate, type ClientRecordCompletion } from "domain/value-objects/service-status.vo";
+import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 import {
     EFORMSIGN_DOC_DOMAIN_READ_SELECT,
     readWithEformsignDocCompat,
@@ -185,6 +188,7 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
         try {
             const doc = await this.prismaService.eformsign_doc.findUnique({
                 where: { documentId },
+                select: { ...EFORMSIGN_DOC_DOMAIN_READ_SELECT, branchId: true },
             });
             return doc ? toUnscopedResult(documentId, doc) : null;
         } catch (error) {
@@ -575,11 +579,23 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
         "doc_request_reviewer",
     ];
 
+    // Customer signing and provider confirmation share status 060, so the step decides.
+    private static readonly PROVIDER_CONFIRM_STATUS_STORAGE_VALUES = [
+        "060",
+        "60",
+        "doc_request_participant",
+    ];
+
     async findReviewStageContracts(): Promise<ReviewStageContract[]> {
         const docs = await this.prismaService.eformsign_doc.findMany({
             where: {
                 documentKind: EFORMSIGN_DOCUMENT_KIND.CONTRACT,
-                statusType: { in: SbEformsignDocRepository.REVIEW_STAGE_STATUS_STORAGE_VALUES },
+                statusType: {
+                    in: [
+                        ...SbEformsignDocRepository.REVIEW_STAGE_STATUS_STORAGE_VALUES,
+                        ...SbEformsignDocRepository.PROVIDER_CONFIRM_STATUS_STORAGE_VALUES,
+                    ],
+                },
                 permanentPurgeRequestedAt: null,
                 voidedAt: null,
                 // A deleted (tombstoned) client's contract must never reach the
@@ -589,7 +605,12 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
             select: {
                 documentId: true,
                 branchId: true,
+                clientId: true,
+                client: { select: { endDate: true } },
                 customerName: true,
+                statusType: true,
+                stepName: true,
+                expired: true,
                 stepRecipientName: true,
                 detailPayload: true,
                 autoFinalizeAttempts: true,
@@ -598,7 +619,40 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
             },
         });
 
-        return docs.map((doc) => {
+        const providerStageDocs = docs.filter((doc) => {
+            if (SbEformsignDocRepository.REVIEW_STAGE_STATUS_STORAGE_VALUES.includes(doc.statusType)) {
+                return true;
+            }
+            if (!SbEformsignDocRepository.PROVIDER_CONFIRM_STATUS_STORAGE_VALUES.includes(doc.statusType)) {
+                return false;
+            }
+            // The webhook keeps stored step columns when eformsign sends blanks.
+            // A stale type 06 would make the helper accept a 060 customer step before checking its name.
+            return isProviderReviewWorkflowStep({ stepType: null, stepName: doc.stepName });
+        });
+
+        // The record-completion fact is read per branch, as the client list does,
+        // so a client's open case in another branch can never hold this contract.
+        const clientIdsByBranch = new Map<string, number[]>();
+        for (const doc of providerStageDocs) {
+            if (!doc.branchId || typeof doc.clientId !== "number") continue;
+            const ids = clientIdsByBranch.get(doc.branchId);
+            if (ids) ids.push(doc.clientId);
+            else clientIdsByBranch.set(doc.branchId, [doc.clientId]);
+        }
+        const completionByBranch = new Map<string, Map<number, ClientRecordCompletion>>();
+        for (const [branchId, clientIds] of clientIdsByBranch) {
+            completionByBranch.set(
+                branchId,
+                await loadClientRecordCompletion(this.prismaService, branchId, clientIds),
+            );
+        }
+
+        return providerStageDocs.map((doc) => {
+            const clientRecordCompletion: ClientRecordCompletion =
+                doc.branchId && typeof doc.clientId === "number"
+                    ? completionByBranch.get(doc.branchId)?.get(doc.clientId) ?? "none"
+                    : "none";
             const endDate =
                 doc.detailPayload && typeof doc.detailPayload === "object"
                     ? extractEformsignContractEndDate(
@@ -614,9 +668,12 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                     // "수신자" is the adoption-time fallback sentinel, not a real name.
                     || (recipientName && recipientName !== "수신자" ? recipientName : null),
                 contractEndDate: endDate ? endDate.toISOString().slice(0, 10) : null,
+                expired: doc.expired,
                 autoFinalizeAttempts: doc.autoFinalizeAttempts,
                 autoFinalizeLastAttemptAt: doc.autoFinalizeLastAttemptAt,
                 autoFinalizeLastError: doc.autoFinalizeLastError,
+                clientEndDate: doc.client?.endDate ? clientCalendarDate(doc.client.endDate) : null,
+                clientRecordCompletion,
             };
         });
     }

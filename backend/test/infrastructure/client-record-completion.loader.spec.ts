@@ -4,14 +4,20 @@ describe("loadClientRecordCompletion", () => {
     const completedAt = new Date("2026-12-05T03:00:00.000Z");
     const findMany = jest.fn();
     const db = { service_record_case: { findMany } } as unknown as ClientRecordCompletionDb;
+    const findLatches = jest.fn();
+    const dbWithAudit = {
+        service_record_case: { findMany }, admin_audit_event: { findMany: findLatches },
+    } as unknown as ClientRecordCompletionDb;
 
     beforeEach(() => {
         findMany.mockReset();
+        findLatches.mockReset().mockResolvedValue([]);
     });
 
     it("does not query when there are no requested clients", async () => {
-        expect(await loadClientRecordCompletion(db, "b1", [])).toEqual(new Map());
+        expect(await loadClientRecordCompletion(dbWithAudit, "b1", [])).toEqual(new Map());
         expect(findMany).not.toHaveBeenCalled();
+        expect(findLatches).toHaveBeenCalledTimes(0);
     });
 
     it("loads countable cases once for unique client ids and omits clients without cases", async () => {
@@ -44,6 +50,51 @@ describe("loadClientRecordCompletion", () => {
         ]);
 
         expect(await loadClientRecordCompletion(db, "b1", [9])).toEqual(new Map([[9, "complete"]]));
+    });
+
+    it.each([
+        {
+            label: "noncanonical targets",
+            targets: new Set(["007", "7.0", "001", "83"]),
+            expected: new Map([[7, "incomplete"], [9, "complete"]]),
+        },
+        {
+            label: "a canonical target alongside noncanonical targets",
+            targets: new Set(["007", "7.0", "7", "001", "83"]),
+            expected: new Map([[7, "latched"], [9, "complete"]]),
+        },
+        {
+            label: "a known empty set",
+            targets: new Set<string>(),
+            expected: new Map([[7, "incomplete"], [9, "complete"]]),
+        },
+    ])("uses $label without reading the audit model for requested clients", async ({ targets, expected }) => {
+        findMany.mockResolvedValue([
+            { clientId: 7, completedAt: null, status: "IN_PROGRESS" },
+            { clientId: 9, completedAt, status: "READY_TO_FINALIZE" },
+        ]);
+
+        const completion = await loadClientRecordCompletion(dbWithAudit, "b1", [7, 9, 1], targets);
+
+        expect(findLatches).toHaveBeenCalledTimes(0);
+        expect(completion).toEqual(expected);
+    });
+
+    it("reads latches for the requested clients when the preload is absent", async () => {
+        findMany.mockResolvedValue([{ clientId: 7, completedAt: null, status: "IN_PROGRESS" }]);
+        findLatches.mockResolvedValue([{ targetId: "7" }]);
+
+        const completion = await loadClientRecordCompletion(dbWithAudit, "b1", [7, 7, 9]);
+
+        expect(completion).toEqual(new Map([[7, "latched"]]));
+        expect(findLatches).toHaveBeenCalledTimes(1);
+        expect(findLatches).toHaveBeenCalledWith({
+            where: {
+                branchId: "b1", action: "client.service_record_completion", targetType: "client",
+                targetId: { in: ["7", "9"] },
+            },
+            select: { targetId: true },
+        });
     });
 });
 
