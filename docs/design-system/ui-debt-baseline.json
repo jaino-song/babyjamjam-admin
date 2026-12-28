@@ -684,8 +684,8 @@
         "1037:10-1037:24|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "3024:27-3030:28|rawUiElement",
-        "3358:23-3363:24|rawUiElement"
+        "3036:27-3042:28|rawUiElement",
+        "3370:23-3375:24|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/notification/page.tsx": {
