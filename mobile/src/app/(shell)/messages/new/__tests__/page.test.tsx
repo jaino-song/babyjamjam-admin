@@ -2441,6 +2441,35 @@ describe("NewMessagePage", () => {
       expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).not.toHaveTextContent("10일");
     });
 
+    it.each([
+      ["type and period", { type: "B통합-1형", duration: "15" }, "B통합-1형", "15일"],
+      ["type alone", { type: "B통합-1형" }, "B통합-1형", null],
+      ["period alone", { duration: "15" }, null, "15일"],
+    ])(
+      "keeps what staff typed over the earlier client's %s through a pick on the price template",
+      async (_label, edits, keptType, keptPeriod) => {
+        mockSheetTemplate();
+        renderPage();
+        await selectTemplate("서비스 안내");
+        await pick("박서연");
+        await waitFor(() => expect(body().value).toContain("A통합-2형"));
+        Object.entries(edits).forEach(([key, value]) => fireEvent.change(field(key), { target: { value } }));
+        await selectTemplate("금액 및 계좌번호");
+
+        await pick("이수빈");
+
+        expect(body().value).toContain("이수빈");
+        const type = screen.getByRole("combobox", { name: "바우처 유형 *" });
+        const period = screen.getByRole("combobox", { name: "서비스 기간 *" });
+        if (keptType) expect(type).toHaveTextContent(keptType);
+        else expect(type).not.toHaveTextContent("A통합");
+        if (keptPeriod) expect(period).toHaveTextContent(keptPeriod);
+        else expect(period).not.toHaveTextContent("10일");
+        expect(type).not.toHaveTextContent("A통합-2형");
+        expect(body().value).not.toContain("2,196,000");
+      },
+    );
+
     it("empties the chosen area once the price message has been sent", async () => {
       const base = mockUseSystemTemplate.getMockImplementation()!;
       mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"

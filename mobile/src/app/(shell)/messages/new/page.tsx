@@ -2275,20 +2275,19 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       || (clientPriceUpdates.duration && clientPriceUpdates.duration !== templateVariableValues.duration)
     ));
     const clearedPriceKeys: PriceAmountKey[] = [];
-    // What staff chose on the price screen stays through a pick that replaces the earlier client's values:
-    // the type and period unless the earlier client supplied them, and the amounts taken from the list.
-    const keptPriceKeys: string[] = [];
+    // What staff chose or typed stays through a pick that replaces the earlier client's values, each of the
+    // type and the period on its own: a figure stays unless the earlier client supplied it. The amounts
+    // taken from the list stay with a period that stays.
+    const keptPriceKeys = new Set<string>();
     if (clientPriceUpdates && replacesValues) {
-      // The periods and amounts belong to the type, so they go with it.
       const priceSelection = clientPriceSelectionRef.current;
-      if (!priceSelection.type) {
-        keptPriceKeys.push("type");
-        if (!priceSelection.duration) {
-          keptPriceKeys.push("duration", "weeks");
-          PRICE_AMOUNT_KEYS.forEach((key) => {
-            if (priceSourceRef.current[key] === "list") keptPriceKeys.push(key);
-          });
-        }
+      if (!priceSelection.type) keptPriceKeys.add("type");
+      if (!priceSelection.duration) {
+        keptPriceKeys.add("duration");
+        keptPriceKeys.add("weeks");
+        PRICE_AMOUNT_KEYS.forEach((key) => {
+          if (priceSourceRef.current[key] === "list") keptPriceKeys.add(key);
+        });
       }
     }
     if (clientPriceUpdates) {
@@ -2329,8 +2328,13 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       const nextValues = replacesValues
         ? withoutClientValues(current, priceInfoArea !== "")
         : { ...current };
-      keptPriceKeys.forEach((key) => {
-        if (current[key]) nextValues[key] = current[key];
+      Object.keys(current).forEach((key) => {
+        const normalized = key.replace(/[_\-\s]/g, "").toLowerCase();
+        const kept = keptPriceKeys.has(key)
+          || (normalized === "vouchertype" && keptPriceKeys.has("type"))
+          || (normalized === "serviceduration" && keptPriceKeys.has("duration"))
+          || (normalized === "serviceweeks" && keptPriceKeys.has("weeks"));
+        if (kept && current[key]) nextValues[key] = current[key];
       });
 
       selectedTemplateVariables.forEach((variable) => {
@@ -2454,6 +2458,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   };
 
   const handleTemplateVariableChange = (key: string, value: string) => {
+    // A figure staff type over is theirs from now on, not the picked client's, whichever name the template
+    // gives it.
+    const normalizedKey = key.replace(/[_\-\s]/g, "").toLowerCase();
+    if (["type", "vouchertype"].includes(normalizedKey)) {
+      clientPriceSelectionRef.current = { ...clientPriceSelectionRef.current, type: false };
+    } else if (["duration", "serviceduration", "weeks", "serviceweeks"].includes(normalizedKey)) {
+      clientPriceSelectionRef.current = { ...clientPriceSelectionRef.current, duration: false };
+    }
     setTemplateVariableValues((current) => ({
       ...current,
       [key]: value,
