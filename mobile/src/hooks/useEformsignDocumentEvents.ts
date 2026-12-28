@@ -62,10 +62,11 @@ export function useEformsignDocumentEvents({
     let source: EventSource | null = null;
     let reconnectTimer: number | null = null;
     let invalidateTimer: number | null = null;
+    let pendingEvent: EformsignDocsChangedEvent | undefined;
+    let needsCatchUp = isDocumentHidden();
     let lastDeliveredEventKey: string | null = null;
     let lastDeliveredAt = 0;
     let disposed = false;
-    let connecting = false;
     let bootstrapController: AbortController | null = null;
 
     const clearReconnectTimer = () => {
@@ -81,66 +82,84 @@ export function useEformsignDocumentEvents({
     };
 
     const closeSource = () => {
-      source?.close();
+      const currentSource = source;
       source = null;
+      clearInvalidateTimer();
+      pendingEvent = undefined;
+      currentSource?.close();
     };
 
     const scheduleReconnect = () => {
-      if (disposed || reconnectTimer || document.visibilityState === "hidden") return;
+      if (disposed || reconnectTimer || isDocumentHidden()) return;
       reconnectTimer = window.setTimeout(() => {
         reconnectTimer = null;
         void connect();
       }, RECONNECT_DELAY_MS);
     };
 
-    const handleDocsChanged = (event: Event) => {
-      const payload = parseDocsChangedEvent(event);
+    const scheduleInvalidation = (currentSource: EventSource) => {
+      // Coalesce events that arrive just after open without delaying catch-up indefinitely.
+      if (needsCatchUp && invalidateTimer !== null) return;
       clearInvalidateTimer();
       invalidateTimer = window.setTimeout(() => {
         invalidateTimer = null;
-        const eventKey = getDocsChangedEventKey(payload);
-        const now = Date.now();
-        if (
-          lastDeliveredEventKey === eventKey &&
-          now - lastDeliveredAt < DUPLICATE_EVENT_SUPPRESSION_MS
-        ) {
+        if (source !== currentSource) return;
+
+        const catchUp = needsCatchUp;
+        const payload = pendingEvent;
+        needsCatchUp = false;
+        pendingEvent = undefined;
+
+        if (payload) {
+          const eventKey = getDocsChangedEventKey(payload);
+          const now = Date.now();
+          const duplicate = lastDeliveredEventKey === eventKey &&
+            now - lastDeliveredAt < DUPLICATE_EVENT_SUPPRESSION_MS;
+          lastDeliveredEventKey = eventKey;
           lastDeliveredAt = now;
-          return;
+          if (!catchUp && duplicate) return;
         }
 
-        lastDeliveredEventKey = eventKey;
-        lastDeliveredAt = now;
-        onDocsChangedRef.current(payload);
+        onDocsChangedRef.current(payload ?? {});
       }, INVALIDATE_DEBOUNCE_MS);
     };
 
     async function connect() {
-      if (disposed || source || connecting || isDocumentHidden()) return;
+      if (disposed || source || bootstrapController || isDocumentHidden()) return;
 
-      connecting = true;
       const controller = new AbortController();
       bootstrapController = controller;
 
       try {
-        source = await openAuthenticatedEventSource(EFORM_DOC_EVENTS_URL, {
+        const currentSource = await openAuthenticatedEventSource(EFORM_DOC_EVENTS_URL, {
           signal: controller.signal,
         });
         if (disposed || controller.signal.aborted || isDocumentHidden()) {
-          closeSource();
+          currentSource.close();
           return;
         }
-        source.addEventListener("docs-changed", handleDocsChanged);
-        source.addEventListener("error", () => {
+        source = currentSource;
+        currentSource.addEventListener("open", () => {
+          if (source === currentSource && needsCatchUp) scheduleInvalidation(currentSource);
+        });
+        currentSource.addEventListener("docs-changed", (event) => {
+          if (source !== currentSource) return;
+          pendingEvent = parseDocsChangedEvent(event);
+          scheduleInvalidation(currentSource);
+        });
+        currentSource.addEventListener("error", () => {
+          if (source !== currentSource) return;
+          needsCatchUp = true;
           closeSource();
           scheduleReconnect();
         });
       } catch {
-        source = null;
         if (!disposed && !controller.signal.aborted) {
+          needsCatchUp = true;
+          closeSource();
           scheduleReconnect();
         }
       } finally {
-        connecting = false;
         if (bootstrapController === controller) {
           bootstrapController = null;
         }
@@ -150,8 +169,10 @@ export function useEformsignDocumentEvents({
     const handleVisibilityChange = () => {
       clearReconnectTimer();
 
-      if (document.visibilityState === "hidden") {
+      if (isDocumentHidden()) {
+        needsCatchUp = true;
         bootstrapController?.abort();
+        bootstrapController = null;
         closeSource();
         return;
       }
@@ -166,7 +187,6 @@ export function useEformsignDocumentEvents({
       disposed = true;
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       clearReconnectTimer();
-      clearInvalidateTimer();
       bootstrapController?.abort();
       closeSource();
     };

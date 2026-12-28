@@ -87,6 +87,12 @@ describe("useEformsignDocumentEvents", () => {
     expect(MockEventSource.instances[0]?.url).toBe("/api/eformsign-docs/events");
 
     act(() => {
+      MockEventSource.instances[0]?.dispatch("open");
+      jest.advanceTimersByTime(300);
+    });
+    expect(onDocsChanged).not.toHaveBeenCalled();
+
+    act(() => {
       MockEventSource.instances[0]?.dispatch(
         "docs-changed",
         JSON.stringify({ documentId: "doc-1", reason: "doc:complete" }),
@@ -151,15 +157,18 @@ describe("useEformsignDocumentEvents", () => {
     });
   });
 
-  it("closes while hidden and reconnects when visible again", async () => {
+  it("closes while hidden and refreshes once the visible stream opens", async () => {
+    const onDocsChanged = jest.fn();
     renderHook(() =>
-      useEformsignDocumentEvents({ enabled: true, onDocsChanged: jest.fn() }),
+      useEformsignDocumentEvents({ enabled: true, onDocsChanged }),
     );
     await flushConnection();
 
     const firstSource = MockEventSource.instances[0];
 
     act(() => {
+      firstSource?.dispatch("open");
+      firstSource?.dispatch("docs-changed", JSON.stringify({ documentId: "queued-before-hide" }));
       setVisibilityState("hidden");
     });
 
@@ -172,15 +181,37 @@ describe("useEformsignDocumentEvents", () => {
 
     expect(MockEventSource.instances).toHaveLength(2);
     expect(MockEventSource.instances[1]?.closed).toBe(false);
+
+    act(() => {
+      firstSource?.dispatch("open");
+      firstSource?.dispatch("error");
+      firstSource?.dispatch("docs-changed", JSON.stringify({ documentId: "stale" }));
+      jest.advanceTimersByTime(300);
+    });
+    expect(MockEventSource.instances[1]?.closed).toBe(false);
+    expect(onDocsChanged).not.toHaveBeenCalled();
+
+    act(() => {
+      const stream = MockEventSource.instances[1];
+      stream?.dispatch("open");
+      stream?.dispatch("docs-changed", JSON.stringify({ documentId: "doc-1" }));
+      jest.advanceTimersByTime(300);
+      stream?.dispatch("docs-changed", JSON.stringify({ documentId: "doc-1" }));
+      jest.advanceTimersByTime(300);
+    });
+    expect(onDocsChanged).toHaveBeenCalledTimes(1);
+    expect(onDocsChanged).toHaveBeenCalledWith({ documentId: "doc-1" });
   });
 
-  it("uses controlled backoff after stream errors", async () => {
+  it("uses controlled backoff and refreshes only once on a successful reopen", async () => {
+    const onDocsChanged = jest.fn();
     const { unmount } = renderHook(() =>
-      useEformsignDocumentEvents({ enabled: true, onDocsChanged: jest.fn() }),
+      useEformsignDocumentEvents({ enabled: true, onDocsChanged }),
     );
     await flushConnection();
 
     act(() => {
+      MockEventSource.instances[0]?.dispatch("open");
       MockEventSource.instances[0]?.dispatch("error");
       jest.advanceTimersByTime(29_999);
     });
@@ -194,9 +225,79 @@ describe("useEformsignDocumentEvents", () => {
     await flushConnection();
 
     expect(MockEventSource.instances).toHaveLength(2);
+    expect(onDocsChanged).not.toHaveBeenCalled();
+
+    act(() => {
+      MockEventSource.instances[1]?.dispatch("open");
+      jest.advanceTimersByTime(300);
+      MockEventSource.instances[1]?.dispatch("open");
+      jest.advanceTimersByTime(300);
+    });
+    expect(onDocsChanged).toHaveBeenCalledTimes(1);
+    expect(onDocsChanged).toHaveBeenCalledWith({});
 
     unmount();
     expect(MockEventSource.instances[1]?.closed).toBe(true);
+
+    act(() => {
+      MockEventSource.instances[1]?.dispatch("docs-changed");
+      jest.advanceTimersByTime(300);
+    });
+    expect(onDocsChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["bootstrap", "stream"])("catches up after the first %s attempt fails", async (failure) => {
+    if (failure === "bootstrap") {
+      mockOpenAuthenticatedEventSource.mockRejectedValueOnce(new Error("offline"));
+    }
+    const onDocsChanged = jest.fn();
+    renderHook(() => useEformsignDocumentEvents({ enabled: true, onDocsChanged }));
+    await flushConnection();
+
+    act(() => {
+      if (failure === "stream") MockEventSource.instances[0]?.dispatch("error");
+      jest.advanceTimersByTime(30_000);
+    });
+    await flushConnection();
+    expect(mockOpenAuthenticatedEventSource).toHaveBeenCalledTimes(2);
+    expect(onDocsChanged).not.toHaveBeenCalled();
+
+    act(() => {
+      MockEventSource.instances.at(-1)?.dispatch("open");
+      jest.advanceTimersByTime(300);
+    });
+
+    expect(onDocsChanged).toHaveBeenCalledTimes(1);
+    expect(onDocsChanged).toHaveBeenCalledWith({});
+  });
+
+  it("restarts on wake while the abandoned bootstrap is still settling", async () => {
+    let resolveAbandoned: ((source: EventSource) => void) | undefined;
+    mockOpenAuthenticatedEventSource.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveAbandoned = resolve;
+    }));
+    const onDocsChanged = jest.fn();
+    renderHook(() => useEformsignDocumentEvents({ enabled: true, onDocsChanged }));
+
+    act(() => {
+      setVisibilityState("hidden");
+      setVisibilityState("visible");
+    });
+    await flushConnection();
+    expect(mockOpenAuthenticatedEventSource).toHaveBeenCalledTimes(2);
+
+    const abandoned = new MockEventSource("/api/eformsign-docs/events");
+    await act(async () => {
+      resolveAbandoned?.(abandoned as unknown as EventSource);
+    });
+    act(() => {
+      abandoned.dispatch("open");
+      MockEventSource.instances[0]?.dispatch("open");
+      jest.advanceTimersByTime(300);
+    });
+    expect(abandoned.closed).toBe(true);
+    expect(MockEventSource.instances[0]?.closed).toBe(false);
+    expect(onDocsChanged).toHaveBeenCalledTimes(1);
   });
 
   it("does not open a stream when EventSource is unavailable", () => {
