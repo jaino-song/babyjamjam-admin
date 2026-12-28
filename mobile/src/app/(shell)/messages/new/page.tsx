@@ -45,7 +45,7 @@ import {
 } from "@/components/ui/select";
 import { useSystemTemplate, useSystemTemplates } from "@/features/system-templates/hooks";
 import type { CustomVariable, TemplateVariable } from "@/features/system-templates/types";
-import { useBankAccountInfos, useVoucherPriceInfos, type BankAccountInfo } from "@/hooks";
+import { useBankAccountInfos, useVoucherPriceInfos, useVoucherYears, type BankAccountInfo } from "@/hooks";
 import { useAllClients } from "@/hooks/useClients";
 import { useFieldMessages } from "@/hooks/use-field-messages";
 import { useMessageTemplates } from "@/hooks/use-message-templates";
@@ -53,6 +53,7 @@ import type { Client } from "@/lib/client/types";
 import { api } from "@/lib/api/client";
 import { invalidateMessageViews } from "@/lib/messages/invalidate-message-views";
 import { normalizeIsoDate, yymmddToIso } from "@/lib/contracts/date-input";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import {
   formatKoreanPhoneNumber,
   isValidKoreanPhoneNumber,
@@ -975,7 +976,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     if (initialClient) values.name = initialClient.name;
     return values;
   });
-  const [priceInfoVoucherYear, setPriceInfoVoucherYear] = useState(DEFAULT_PRICE_INFO_YEAR);
+  // The year staff chose by hand, and the client whose service dates give the year otherwise.
+  const [priceYear, setPriceYear] = useState<{ chosen: number | null; client: Client | null }>(
+    { chosen: null, client: null },
+  );
+  // Set when the amounts on the price message come from the price table, not from a client's record.
+  const [amountsFromTable, setAmountsFromTable] = useState(false);
   const [priceInfoArea, setPriceInfoArea] = useState("");
   // Whose values the template variables hold.
   const [valuesClientId, setValuesClientId] = useState<number | null>(null);
@@ -1032,6 +1038,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     queueMicrotask(() => {
       setTemplateVariableValues((prev) => (prev.name ? prev : { ...prev, name: initialClient.name }));
       setValuesClientId((current) => current ?? initialClient.id);
+      setPriceYear((current) => (current.client ? current : { chosen: null, client: initialClient }));
     });
   }, [initialClient]);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -1081,10 +1088,34 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const showUserTemplatesError = isUserTemplatesError && Boolean(userTemplatesNormalizedError) && !userTemplatesNormalizedError?.suppress;
 
   const { data: bankAccountInfos = [], isLoading: isBankAccountInfosLoading } = useBankAccountInfos();
+  const { data: voucherYears } = useVoucherYears();
+  // The price year follows the service start date, also when the price years answer after the pick.
+  const priceInfoVoucherYear = priceYear.chosen ?? (priceYear.client
+    ? resolveVoucherLookupYear({
+      startDate: normalizeIsoDate(priceYear.client.startDate),
+      endDate: normalizeIsoDate(priceYear.client.endDate),
+      availableYears: voucherYears ?? [],
+    })
+    : DEFAULT_PRICE_INFO_YEAR);
   const { data: voucherPriceInfos = [], isLoading: isVoucherPriceInfosLoading } = useVoucherPriceInfos(
     selectedTemplateId === PRICE_INFO_TEMPLATE_ID ? templateVariableValues.type ?? "" : "",
     priceInfoVoucherYear,
   );
+  // Table amounts are all three of one row or all empty, so a late table or a corrected year
+  // refills them and no stored or earlier amount stays beside them.
+  if (amountsFromTable && selectedTemplateId === PRICE_INFO_TEMPLATE_ID) {
+    const row = voucherPriceInfos.find((voucher) => voucher.duration === templateVariableValues.duration);
+    const amounts = {
+      fullPrice: formatCurrencyVariable(row?.fullPrice),
+      grant: formatCurrencyVariable(row?.grant),
+      actualPrice: formatCurrencyVariable(row?.actualPrice),
+    };
+    if (Object.entries(amounts).some(([key, value]) => (templateVariableValues[key] ?? "") !== value)) {
+      setTemplateVariableValues((current) => ({ ...current, ...amounts }));
+      // A hand edit of the text was made beside the earlier amounts.
+      setBodyOverride(null);
+    }
+  }
 
   const templateOptions = useMemo<TemplateOption[]>(() => {
     const greetingVariables = normalizeTemplateVariables(
@@ -1745,6 +1776,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       setTemplateVariableValues({});
       setValuesClientId(null);
       setPriceInfoArea("");
+      setPriceYear((current) => ({ ...current, client: null }));
+      setAmountsFromTable(false);
       setBodyOverride(null);
       submissionRef.current = null;
       recipientRequestKeys.current.clear();
@@ -1843,11 +1876,18 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return;
     }
 
-    // Choosing a row writes its name into the name box and the text before the pick can be
+    // Choosing a row writes its name into the search field and the text before the pick can be
     // refused, so a refusal puts back what belongs to the recipients. With none, the name
-    // stays for a number typed next.
-    const undoRefusedPick = () => {
-      if (!recipientNameVariable || recipients.length === 0) return;
+    // box keeps it for a number typed next.
+    const refusePick = (copy: string) => {
+      if (!recipientNameVariable) {
+        // Here the number field was searched: it is emptied, and the message belongs to it empty.
+        setReceiver("");
+        setReceiverEntry({ message: { text: copy, tone: "err" }, receiver: "" });
+        return;
+      }
+      setReceiverEntryError({ text: copy, tone: "err" });
+      if (recipients.length === 0) return;
       const shown = recipients.find((item) => item.clientId !== null && item.clientId === valuesClientId);
       setRecipientNameInputValue("");
       setTemplateVariableValues((current) => ({ ...current, name: shown?.name ?? "" }));
@@ -1855,14 +1895,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
     const normalizedPhone = normalizeKoreanPhoneDigits(client.phone);
     if (!normalizedPhone) {
-      setReceiverEntryError({ text: CLIENT_WITHOUT_PHONE_SLOT_COPY, tone: "err" });
-      undoRefusedPick();
+      refusePick(CLIENT_WITHOUT_PHONE_SLOT_COPY);
       return;
     }
 
     if (!isServiceEndNoticeSelected && recipients.length >= MAX_RECIPIENTS) {
-      setReceiverEntryError({ text: RECIPIENT_LIMIT_SLOT_COPY, tone: "err" });
-      undoRefusedPick();
+      refusePick(RECIPIENT_LIMIT_SLOT_COPY);
       return;
     }
 
@@ -1889,7 +1927,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       wasAdded = addRecipientChips([selectedRecipient]);
     }
     if (!wasAdded) {
-      undoRefusedPick();
+      refusePick(DUPLICATE_RECIPIENT_SLOT_COPY);
       return;
     }
 
@@ -1897,6 +1935,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     // Another client's values never outlive the pick: what this one lacks stays empty.
     const replacesValues = client.id !== valuesClientId;
     setValuesClientId(client.id);
+    setPriceYear({ chosen: null, client });
+    setAmountsFromTable(![client.fullPrice, client.grant, client.actualPrice].every((amount) => amount?.trim()));
     if (replacesValues) setPriceInfoArea("");
     if (selectedTemplate.id === PRICE_INFO_TEMPLATE_ID) {
       ignoreNextPriceInfoSelectChangeRef.current = true;
@@ -2009,6 +2049,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       setTemplateVariableValues(nextValues);
       setValuesClientId(null);
       setPriceInfoArea("");
+      setPriceYear((current) => ({ ...current, client: null }));
+      setAmountsFromTable(false);
     }
     setRecipients((current) => current.filter((item) => item.id !== recipientId));
     clearReceiverEntryError();
@@ -2040,7 +2082,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   };
 
   const handlePriceInfoYearChange = (value: string) => {
-    setPriceInfoVoucherYear(Number(value));
+    // The select reports an empty value when the year changes without a choice.
+    if (!value) return;
+    setPriceYear((current) => ({ ...current, chosen: Number(value) }));
     updateTemplateVariables({
       duration: "",
       weeks: "",
@@ -2078,14 +2122,10 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return;
     }
 
-    const selectedVoucher = voucherPriceInfos.find((voucher) => voucher.duration === value);
-
+    setAmountsFromTable(true);
     updateTemplateVariables({
       duration: value,
       weeks: String(Math.floor(Number(value) / 5)),
-      fullPrice: formatCurrencyVariable(selectedVoucher?.fullPrice),
-      grant: formatCurrencyVariable(selectedVoucher?.grant),
-      actualPrice: formatCurrencyVariable(selectedVoucher?.actualPrice),
     });
   };
 

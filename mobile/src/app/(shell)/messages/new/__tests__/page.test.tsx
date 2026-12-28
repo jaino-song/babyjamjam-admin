@@ -20,6 +20,7 @@ const mockUseBranchTemplates = jest.fn();
 const mockGetMessageSenderApproval = jest.fn();
 const mockUseBankAccountInfos = jest.fn();
 const mockUseVoucherPriceInfos = jest.fn();
+const mockUseVoucherYears = jest.fn();
 const mockUseMessagesPermissionGuard = jest.fn();
 const mockClipboardWriteText = jest.fn();
 let mockSearchParams = new URLSearchParams();
@@ -111,6 +112,7 @@ jest.mock("@/hooks/useClients", () => ({
 jest.mock("@/hooks", () => ({
   useBankAccountInfos: () => mockUseBankAccountInfos(),
   useVoucherPriceInfos: (type: string, year?: number) => mockUseVoucherPriceInfos(type, year),
+  useVoucherYears: () => mockUseVoucherYears(),
 }));
 
 jest.mock("@/lib/api/client", () => ({
@@ -277,6 +279,8 @@ describe("NewMessagePage", () => {
       ],
       isLoading: false,
     });
+    mockUseVoucherYears.mockReset();
+    mockUseVoucherYears.mockReturnValue({ data: undefined });
     mockUseVoucherPriceInfos.mockReset();
     mockUseVoucherPriceInfos.mockImplementation((type: string) => ({
       data: type
@@ -2386,7 +2390,9 @@ describe("NewMessagePage", () => {
         expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).not.toHaveTextContent("10일");
         expect(screen.getByRole("combobox", { name: "지역 *" })).not.toHaveTextContent("서구");
         expect(screen.queryByText("2,196,000")).not.toBeInTheDocument();
-        expect(screen.getByRole("combobox", { name: "바우처 연도 *" })).toHaveTextContent(`${year}년`);
+        // The next client has no service dates, so her pick gives this year, not the earlier choice.
+        expect(screen.getByRole("combobox", { name: "바우처 연도 *" }))
+          .toHaveTextContent(`${new Date().getFullYear()}년`);
       },
     );
 
@@ -2625,6 +2631,390 @@ describe("NewMessagePage", () => {
         const [request] = await send(1);
         expect(request).toMatchObject({ receiver: "010-7777-8888", message: "인천 연수구 송도대로 1 안내" });
         expect(sentRequests()).toHaveLength(1);
+      });
+    });
+
+    describe("price year of the service start", () => {
+      // Years are relative to today: the default year of the screen is the calendar year.
+      const NOW = new Date().getFullYear();
+      const NEXT = NOW + 1;
+      const LAST = NOW - 1;
+      const TABLE: Record<number, Record<string, [string, string, string]>> = {
+        [LAST]: { "10": ["2100000", "1600000", "500000"], "15": ["3100000", "2600000", "500000"] },
+        [NOW]: { "10": ["2196000", "1734000", "462000"], "15": ["2848000", "2114000", "734000"] },
+        [NEXT]: { "10": ["2300000", "1800000", "500000"], "15": ["3000000", "2200000", "800000"] },
+      };
+      const AMOUNTS: Record<number, string> = {
+        [LAST]: "2,100,000/1,600,000/500,000",
+        [NOW]: "2,196,000/1,734,000/462,000",
+        [NEXT]: "2,300,000/1,800,000/500,000",
+      };
+      const STORED = "2,000,000/1,500,000/500,000";
+      const NONE = "{{fullPrice}}/{{grant}}/{{actualPrice}}";
+      const CONTENT = "{{name}}|{{fullPrice}}/{{grant}}/{{actualPrice}}";
+      let loadedYears: number[] = [];
+
+      // Dates arrive from the client list as full timestamps.
+      const priced = (over: Partial<Client>): Client => ({
+        ...clientA,
+        startDate: `${NEXT}-03-02T00:00:00.000Z`,
+        endDate: `${NEXT}-03-13T00:00:00.000Z`,
+        fullPrice: null,
+        grant: null,
+        actualPrice: null,
+        ...over,
+      });
+      const noneStored = priced({ id: 21, name: "한봄", phone: "01021210000" });
+      const oneStored = priced({
+        id: 22, name: "정여름", phone: "01022220000", fullPrice: "9,999,000",
+        startDate: `${NOW}-03-02T00:00:00.000Z`, endDate: `${NOW}-03-13T00:00:00.000Z`,
+      });
+      const allStored = priced({
+        id: 23, name: "윤가을", phone: "01023230000",
+        fullPrice: "2,000,000", grant: "1,500,000", actualPrice: "500,000",
+      });
+      const noRow = priced({ id: 24, name: "서겨울", phone: "01024240000", duration: 20, grant: "1,000" });
+      const endOnly = priced({ id: 25, name: "문하늘", phone: "01025250000", startDate: null });
+      const overNewYear = priced({
+        id: 26, name: "강나루", phone: "01026260000",
+        startDate: `${NOW}-12-28T00:00:00.000Z`, endDate: `${NEXT}-01-08T00:00:00.000Z`,
+      });
+
+      beforeEach(() => {
+        loadedYears = [LAST, NOW, NEXT];
+        mockUseAllClients.mockReturnValue({
+          data: [noneStored, oneStored, allStored, noRow, endOnly, overNewYear],
+          isLoading: false,
+        });
+        mockUseVoucherPriceInfos.mockImplementation((type: string, year: number) => ({
+          data: type && loadedYears.includes(year)
+            ? Object.entries(TABLE[year] ?? {}).map(([duration, [fullPrice, grant, actualPrice]]) => (
+              { id: Number(duration), type, duration, fullPrice, grant, actualPrice, year }
+            ))
+            : [],
+          isLoading: false,
+        }));
+        const base = mockUseSystemTemplate.getMockImplementation()!;
+        mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"
+          ? {
+            data: {
+              id: "system-price-info", templateKey: "PRICE_INFO", name: "금액 및 계좌번호", description: "",
+              content: CONTENT,
+              requiredVariables: ["name", "type", "duration", "fullPrice", "grant", "actualPrice"].map((variable) => (
+                { key: variable, label: variable, type: "string", required: true }
+              )),
+              customVariables: [], updatedAt: "2026-06-04T00:00:00.000Z",
+            },
+          }
+          : base(key));
+      });
+
+      const yearSelect = () => screen.getByRole("combobox", { name: "바우처 연도 *" });
+      const expectYear = (year: number) => expect(yearSelect()).toHaveTextContent(`${year}년`);
+      const choose = async (label: RegExp | string, option: string) => {
+        fireEvent.keyDown(screen.getByRole("combobox", { name: label }), { key: "ArrowDown" });
+        fireEvent.click(await screen.findByRole("option", { name: option }));
+      };
+      const chooseYear = (year: number) => choose("바우처 연도 *", `${year}년`);
+      const chooseVoucher = async () => {
+        await choose("바우처 유형 *", "A통합-2형");
+        await choose("서비스 기간 *", "10일");
+      };
+
+      let view: ReturnType<typeof renderPage>;
+      async function openPrice() {
+        view = renderPage();
+        await selectTemplate("금액 및 계좌번호");
+      }
+      const answerArrives = () => view.rerender(
+        <QueryClientProvider client={new QueryClient()}>
+          <NewMessagePage />
+        </QueryClientProvider>,
+      );
+
+      async function expectSent(name: string, amounts: string) {
+        expect(body().value).toBe(`${name}|${amounts}`);
+        const [request] = await send(1);
+        expect(request!.message).toBe(`${name}|${amounts}`);
+      }
+
+      async function expectRefused(text: string) {
+        expect(body().value).toBe(text);
+        fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+        await act(async () => {});
+        expect(sentRequests()).toHaveLength(0);
+      }
+
+      it.each([
+        ["no stored amount", noneStored, NEXT, AMOUNTS[NEXT]!],
+        ["one stored amount", oneStored, NOW, AMOUNTS[NOW]!],
+        ["all stored amounts", allStored, NEXT, STORED],
+        ["an end date only", endOnly, NEXT, AMOUNTS[NEXT]!],
+        ["a service that ends in the following year", overNewYear, NOW, AMOUNTS[NOW]!],
+      ] as const)("prices a client with %s for the year of her service", async (_label, client, year, amounts) => {
+        await openPrice();
+
+        await pick(client.name);
+
+        expectYear(year);
+        await expectSent(client.name, amounts);
+      });
+
+      it("fills all three amounts when the price table arrives after the pick", async () => {
+        loadedYears = [];
+        await openPrice();
+        await pick("정여름");
+        expect(body().value).toBe(`정여름|${NONE}`);
+
+        loadedYears = [NOW];
+        answerArrives();
+
+        await expectSent("정여름", AMOUNTS[NOW]!);
+      });
+
+      it("sends nothing when the table has no row for a client with a missing amount", async () => {
+        await openPrice();
+
+        await pick("서겨울");
+
+        await expectRefused(`서겨울|${NONE}`);
+      });
+
+      it("corrects the year and the amounts when the years arrive after the pick", async () => {
+        await openPrice();
+        await pick("한봄");
+        expect(body().value).toBe(`한봄|${AMOUNTS[NEXT]}`);
+
+        mockUseVoucherYears.mockReturnValue({ data: [LAST, NOW] });
+        answerArrives();
+
+        expectYear(NOW);
+        await expectSent("한봄", AMOUNTS[NOW]!);
+      });
+
+      it("keeps a year staff chose after the pick when the years arrive", async () => {
+        await openPrice();
+        await pick("한봄");
+        await chooseYear(NOW);
+        await chooseYear(LAST);
+        await choose("서비스 기간 *", "10일");
+
+        mockUseVoucherYears.mockReturnValue({ data: [LAST, NOW, NEXT] });
+        answerArrives();
+
+        expectYear(LAST);
+        await expectSent("한봄", AMOUNTS[LAST]!);
+      });
+
+      it("replaces a year staff chose before the pick", async () => {
+        await openPrice();
+        await chooseYear(LAST);
+
+        await pick("한봄");
+
+        expectYear(NEXT);
+        await expectSent("한봄", AMOUNTS[NEXT]!);
+      });
+
+      it("returns her year to this year when she is removed", async () => {
+        await openPrice();
+        await pick("한봄");
+
+        removeChip("한봄");
+
+        expectYear(NOW);
+        await addManualRecipient("010-1234-5678");
+        fireEvent.change(screen.getByLabelText(/산모님 성함/), { target: { value: "홍길순" } });
+        await chooseVoucher();
+        await expectSent("홍길순", AMOUNTS[NOW]!);
+      });
+
+      it("keeps a year staff chose with no client when a later removal empties values", async () => {
+        await openPrice();
+        await pick("한봄");
+        await pick("윤가을");
+        removeChip("윤가을");
+        await chooseYear(LAST);
+
+        removeChip("한봄");
+
+        expectYear(LAST);
+      });
+
+      it("returns her year to this year after the message is sent", async () => {
+        await openPrice();
+        await pick("한봄");
+
+        await send(1);
+
+        await waitFor(() => expect(chip("한봄")).not.toBeInTheDocument());
+        expectYear(NOW);
+      });
+
+      it.each(["on opening", "once the list arrives"])("takes the year of the client in the link %s", async (mode) => {
+        mockSearchParams = new URLSearchParams({ clientId: "21", template: "PRICE_INFO" });
+        if (mode === "once the list arrives") {
+          mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+        }
+        view = renderPage();
+        if (mode === "once the list arrives") {
+          mockUseAllClients.mockReturnValue({ data: [noneStored], isLoading: false });
+          answerArrives();
+        }
+        await waitFor(() => expectYear(NEXT));
+        await chooseVoucher();
+        await expectSent("한봄", AMOUNTS[NEXT]!);
+      });
+
+      it("moves amounts chosen for the link client to the year that arrives", async () => {
+        mockSearchParams = new URLSearchParams({ clientId: "21", template: "PRICE_INFO" });
+        view = renderPage();
+        await waitFor(() => expectYear(NEXT));
+        await chooseVoucher();
+        expect(body().value).toBe(`한봄|${AMOUNTS[NEXT]}`);
+
+        mockUseVoucherYears.mockReturnValue({ data: [LAST, NOW] });
+        answerArrives();
+
+        expectYear(NOW);
+        await expectSent("한봄", AMOUNTS[NOW]!);
+      });
+
+      it("drops a hand edit made while the price table was on its way", async () => {
+        loadedYears = [];
+        await openPrice();
+        await pick("한봄");
+        fireEvent.change(body(), { target: { value: `한봄|${NONE} 직접 덧붙임` } });
+
+        loadedYears = [NEXT];
+        answerArrives();
+
+        await expectSent("한봄", AMOUNTS[NEXT]!);
+      });
+
+      it("prices from the table a client who was picked on another template", async () => {
+        mockBranchTemplate("{{name}} {{type}} {{duration}} {{fullPrice}}");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await pick("정여름");
+        await pick("한봄");
+
+        await selectTemplate("금액 및 계좌번호");
+
+        expectYear(NEXT);
+        await waitFor(() => expect(body().value).toBe(`한봄|${AMOUNTS[NEXT]}`));
+      });
+
+      it("keeps the picked client's year when the link client turns up later", async () => {
+        mockSearchParams = new URLSearchParams({ clientId: "21", template: "PRICE_INFO" });
+        mockUseAllClients.mockReturnValue({ data: [oneStored], isLoading: false });
+        view = renderPage();
+        await pick("정여름");
+        expectYear(NOW);
+
+        mockUseAllClients.mockReturnValue({ data: [oneStored, noneStored], isLoading: false });
+        answerArrives();
+        await waitFor(() => expect(chip("한봄")).toBeInTheDocument());
+
+        expectYear(NOW);
+      });
+
+      it("takes the link client's year over one chosen before the client list arrived", async () => {
+        mockSearchParams = new URLSearchParams({ clientId: "21", template: "PRICE_INFO" });
+        mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+        view = renderPage();
+        await chooseYear(LAST);
+
+        mockUseAllClients.mockReturnValue({ data: [noneStored], isLoading: false });
+        answerArrives();
+
+        await waitFor(() => expectYear(NEXT));
+      });
+
+      it("keeps the next client's stored amounts after a client priced from the table", async () => {
+        await openPrice();
+        await pick("한봄");
+
+        await pick("윤가을");
+
+        expect(body().value).toBe(`윤가을|${STORED}`);
+      });
+
+      it.each(["removed", "sent to"])(
+        "keeps amounts staff typed after a table-priced client was %s",
+        async (mode) => {
+          mockBranchTemplate("{{name}}|{{fullPrice}}/{{grant}}/{{actualPrice}}");
+          await openPrice();
+          await pick("한봄");
+          if (mode === "removed") {
+            removeChip("한봄");
+          } else {
+            await send(1);
+            await waitFor(() => expect(chip("한봄")).not.toBeInTheDocument());
+          }
+          await selectTemplate("지점 안내");
+          fireEvent.change(field("fullPrice"), { target: { value: "1" } });
+
+          await selectTemplate("금액 및 계좌번호");
+          await selectTemplate("지점 안내");
+
+          expect(field("fullPrice").value).toBe("1");
+        },
+      );
+
+      it("leaves a stored amount on a template that is not the price message", async () => {
+        mockBranchTemplate("{{name}} {{fullPrice}}");
+        renderPage();
+        await selectTemplate("지점 안내");
+
+        await pick("정여름");
+
+        expect(body().value).toBe("정여름 9,999,000");
+      });
+    });
+
+    describe("refused pick in the number field of a template without a name", () => {
+      const numbers = (count: number) =>
+        Array.from({ length: count }, (_, index) => `010-0000-${String(index + 1).padStart(4, "0")}`).join(",");
+      const numberField = () => screen.getByLabelText(/휴대 전화번호/) as HTMLInputElement;
+
+      async function pickInNumberField(name: string, typed: string) {
+        fireEvent.focus(numberField());
+        fireEvent.change(numberField(), { target: { value: typed } });
+        const row = await waitFor(() => {
+          const match = screen
+            .getAllByText(name)
+            .find((element) => !element.closest('[data-component$="recipient_row_chips"]'));
+          expect(match).toBeDefined();
+          return match!;
+        });
+        fireEvent.click(row);
+        fireEvent.blur(numberField());
+      }
+
+      it.each([
+        ["already added", "박서연", "서연", "이미 추가된 수신자예요"],
+        ["over the limit", "이수빈", "수빈", "수신자는 최대 50명까지예요"],
+        ["without a number", "정하늘", "하늘", "연락처가 없는 고객이에요"],
+        ["without a number and no recipient", "정하늘", "하늘", "연락처가 없는 고객이에요"],
+      ])("says why and holds nothing of a client %s", async (state, name, typed, message) => {
+        mockUseAllClients.mockReturnValue({
+          data: [clientA, clientB, { ...clientB, id: 10, name: "정하늘", phone: "" }],
+          isLoading: false,
+        });
+        mockBranchTemplate("{{address}} 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        if (state !== "without a number and no recipient") await pickInNumberField("박서연", "박서연");
+        if (state === "over the limit") {
+          await addManualRecipient(numbers(49));
+          await waitFor(() => expect(chip("010-0000-0049")).toBeInTheDocument());
+        }
+
+        await pickInNumberField(name, typed);
+
+        expect(receiverSlot()).toHaveTextContent(message);
+        expect(numberField()).toHaveValue("");
       });
     });
 
