@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { api } from "@/lib/api/client";
 import { useClientPhoneDuplicateCheck } from "../useClientPhoneDuplicateCheck";
 
@@ -9,6 +9,10 @@ jest.mock("@/lib/api/client", () => ({
 }));
 
 const mockApiGet = api.get as jest.MockedFunction<typeof api.get>;
+
+// The mocked request is already settled, so act() can flush it without a time
+// limit. waitFor() would race its 1s timeout against a busy CI worker.
+const flushPhoneCheck = () => act(async () => {});
 
 describe("useClientPhoneDuplicateCheck", () => {
   beforeEach(() => {
@@ -22,9 +26,9 @@ describe("useClientPhoneDuplicateCheck", () => {
       useClientPhoneDuplicateCheck({ phone: "010-0000-6621" }),
     );
 
-    await waitFor(() => {
-      expect(result.current.lastCheckedPhoneDigits).toBe("01000006621");
-    });
+    await flushPhoneCheck();
+
+    expect(result.current.lastCheckedPhoneDigits).toBe("01000006621");
 
     expect(mockApiGet).toHaveBeenCalledWith("/clients/check-phone", {
       params: { phone: "01000006621" },
@@ -41,9 +45,9 @@ describe("useClientPhoneDuplicateCheck", () => {
       useClientPhoneDuplicateCheck({ phone: "010-1234-5678" }),
     );
 
-    await waitFor(() => {
-      expect(result.current.isPhoneCheckReady).toBe(true);
-    });
+    await flushPhoneCheck();
+
+    expect(result.current.isPhoneCheckReady).toBe(true);
 
     expect(result.current.isPhoneDuplicate).toBe(false);
     expect(result.current.hasPhoneDuplicateCheckFailed).toBe(false);
