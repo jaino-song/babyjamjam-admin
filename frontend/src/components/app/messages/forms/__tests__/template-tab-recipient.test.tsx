@@ -38,8 +38,12 @@ jest.mock("@/hooks", () => {
   const banks = ["QaDev", "연수", "부평"].map((area) => ({ area, bankName: "시험은행", accNum: "000-0000" }));
   const areas = [{ id: "QaDev", name: "QaDev", koreanName: "시험구" }];
   const none: unknown[] = [];
-  // A price table with a period none of the clients has, so their own amounts stay.
-  const prices = [{ id: 1, duration: "5", fullPrice: "700000", grant: "400000", actualPrice: "300000" }];
+  // A real table has a row for every period, with amounts other than a client's own.
+  const prices = [
+    { id: 1, duration: "5", fullPrice: "700000", grant: "400000", actualPrice: "300000" },
+    { id: 2, duration: "15", fullPrice: "1500000", grant: "900000", actualPrice: "600000" },
+    { id: 3, duration: "20", fullPrice: "2000000", grant: "1200000", actualPrice: "800000" },
+  ];
   return {
     useBankAccountInfos: () => ({ data: banks }),
     useAvailableClientAreas: () => ({ data: areas }),
@@ -127,6 +131,8 @@ const priceMessage = (name: string, type: string, duration: string, amounts: str
 // A template without any personal value: the number is searched.
 const noticeTemplate = { id: "t3", name: "공지", content: "공지드립니다.", variables: variables(["phone"]) } as MessageTemplate;
 
+const phoneTemplate = { id: "t4", name: "연락", content: "{{name}}|{{phone}}", variables: variables(["name", "phone"]) } as MessageTemplate;
+
 const SYSTEM_FORMS = {
   reminder: ReminderMessageForm,
   "contract-reminder": ContractReminderMessageForm,
@@ -136,7 +142,9 @@ const SYSTEM_FORMS = {
 };
 type SystemTab = keyof typeof SYSTEM_FORMS;
 
-type Tab = "named" | "unnamed" | "greeting" | "price" | "notice" | SystemTab | "service-feedback-link" | "receipt-link";
+const TABLE_15 = { fullPrice: "1500000", grant: "900000", actualPrice: "600000" };
+
+type Tab = "named" | "unnamed" | "greeting" | "price" | "notice" | "phoned" | SystemTab | "service-feedback-link" | "receipt-link";
 
 // What one message to a registered client, or to a typed person, must be on each tab.
 function toClient(tab: Tab, client: Client, clientId: number | undefined = client.id) {
@@ -188,6 +196,7 @@ function MessageTab({ tab }: { tab: Tab }) {
   if (tab === "greeting") return <GreetingMessageForm {...props} />;
   if (tab === "price") return <PriceInfoMessageForm {...props} />;
   if (tab === "notice") return <CustomTemplateForm template={noticeTemplate} {...props} />;
+  if (tab === "phoned") return <CustomTemplateForm template={phoneTemplate} {...props} />;
   if (tab !== "service-feedback-link" && tab !== "receipt-link") {
     const SystemForm = SYSTEM_FORMS[tab];
     return <SystemForm {...props} />;
@@ -227,12 +236,23 @@ async function closeSearch() {
   fireEvent.keyDown(searchBox(), { key: "Escape" });
   await settle();
 }
+// A client's own row in the list: by number, since two clients can share a name.
+const optionOf = (client: Client) => screen.getByRole("option", {
+  name: new RegExp(client.phone ? client.phone.replace(/-/g, "").split("").join("-?") : client.name),
+});
 // Staff type a search one stroke at a time and choose from the list.
 async function pick(client: Client) {
   await openSearch();
   const query = pickerLabel(currentTab) === "산모님 성함" ? client.name : client.phone!;
   for (const length of [1, Math.ceil(query.length / 2), query.length]) await typeInSearch(query.slice(0, length));
-  fireEvent.click(screen.getByRole("option", { name: new RegExp(client.name) }));
+  fireEvent.click(optionOf(client));
+  await settle();
+}
+// The search opens on the current name, so another client of that name is listed beside her
+// and can be chosen without typing anything.
+async function pickNamesake(client: Client) {
+  await openSearch();
+  fireEvent.click(optionOf(client));
   await settle();
 }
 async function typeName(value: string) {
@@ -263,7 +283,7 @@ async function choose(placeholder: string, option: RegExp | number) {
 async function chooseVoucher() {
   if (currentTab !== "price") return;
   await choose("바우처 유형", 0);
-  await choose("서비스 기간", /5일/);
+  await choose("서비스 기간", /^5일$/);
   await choose("지역", /시험구/);
 }
 
@@ -271,6 +291,13 @@ const bodyField = () => document.querySelector<HTMLTextAreaElement>('[data-compo
 // Staff change the text of the message by hand.
 async function editBody(value: string) {
   fireEvent.change(bodyField(), { target: { value } });
+  await settle();
+}
+
+// The price table's answer comes in; anything that draws the form again lets it see it.
+async function priceTableArrives() {
+  mockPriceTableArrived = true;
+  await act(async () => { useMessageFormStore.getState().setBirthday("1990-01-01"); });
   await settle();
 }
 
@@ -571,20 +598,28 @@ describe("a text changed by hand", () => {
     expect(sentPayloads()).toEqual([toClient("named", CLIENT_C)]);
   });
 
-  it("is replaced by the new text when the price table arrives after it", async () => {
-    const fiveDays: Client = { ...CLIENT_C, id: 613, name: "문가람", phone: "010-7777-1111", type: "A가1형", duration: 5 };
-    mockClients = [...mockClients, fiveDays];
+  it("is replaced by the new text when a late price table fills a missing amount", async () => {
+    const partial: Client = { ...CLIENT_B, id: 613, name: "문가람", phone: "010-7777-1111", grant: null };
+    mockClients = [...mockClients, partial];
     mockPriceTableArrived = false;
     await show("price");
-    await pick(fiveDays);
+    await pick(partial);
     await editBody("먼저 쓴 글");
-    mockPriceTableArrived = true;
-    // Anything that draws the form again lets it see the table.
-    await act(async () => { useMessageFormStore.getState().setBirthday("1990-01-01"); });
-    await settle();
+    await priceTableArrives();
     await send();
 
-    expect(sentPayloads()).toEqual([toClient("price", { ...fiveDays, fullPrice: "700000", grant: "400000", actualPrice: "300000" })]);
+    expect(sentPayloads()).toEqual([toClient("price", { ...partial, ...TABLE_15 })]);
+  });
+
+  it("stays when a late price table finds all three amounts stored", async () => {
+    mockPriceTableArrived = false;
+    await show("price");
+    await pick(CLIENT_B);
+    await editBody("먼저 쓴 글");
+    await priceTableArrives();
+    await send();
+
+    expect(sentPayloads()).toEqual([{ ...toClient("price", CLIENT_B), message: "먼저 쓴 글" }]);
   });
 
   it("stays for every recipient when the text has no personal value", async () => {
@@ -644,7 +679,7 @@ describe("a listed message is the listed person's own", () => {
 
   // The box must be empty for staff to choose; a box still showing the earlier value takes no choice.
   it.each([
-    ["서비스 기간", { duration: null }, /5일/, { duration: 5, fullPrice: "700000", grant: "400000", actualPrice: "300000" }],
+    ["서비스 기간", { duration: null }, /^5일$/, { duration: 5, fullPrice: "700000", grant: "400000", actualPrice: "300000" }],
     ["지역", { areaId: null }, /시험구/, {}],
   ] as const)("shows no earlier %s for a client without one, and takes the choice", async (field, missing, option, chosen) => {
     const incomplete: Client = { ...CLIENT_C, id: 616, name: "문가람", phone: "010-7777-1111", ...missing };
@@ -662,16 +697,6 @@ describe("a listed message is the listed person's own", () => {
     expect(sentPayloads()[1]).toEqual(toClient("price", { ...incomplete, duration: CLIENT_C.duration, areaId: CLIENT_C.areaId, ...chosen }));
   });
 
-  it("uses the price table's amounts for a period the table has", async () => {
-    const fiveDays: Client = { ...CLIENT_C, id: 613, name: "문가람", phone: "010-7777-1111", type: "A가1형", duration: 5 };
-    mockClients = [...mockClients, fiveDays];
-    await show("price");
-    await pick(fiveDays);
-    await send();
-
-    expect(sentPayloads()).toEqual([toClient("price", { ...fiveDays, fullPrice: "700000", grant: "400000", actualPrice: "300000" })]);
-  });
-
   it("keeps a client's own amounts when the type and period stay the same", async () => {
     const sameVoucher: Client = { ...CLIENT_B, id: 615, name: "유나래", phone: "010-2222-1111", fullPrice: "800000" };
     mockClients = [...mockClients, sameVoucher];
@@ -681,6 +706,188 @@ describe("a listed message is the listed person's own", () => {
     await send();
 
     expect(sentPayloads()).toEqual([toClient("price", CLIENT_B), toClient("price", sameVoucher)]);
+  });
+});
+
+// B's type and period, so picking one after the other changes neither.
+const LIKE_B: Client = { ...CLIENT_B, id: 617, name: "유나래", phone: "010-2222-1111", fullPrice: "800000", grant: "510000" };
+
+describe("the amounts of a picked client on the price tab", () => {
+  beforeEach(async () => {
+    mockClients = [...mockClients, LIKE_B];
+    await show("price");
+  });
+
+  it.each([
+    ["one amount", { grant: null }],
+    ["two amounts", { fullPrice: null, actualPrice: null }],
+  ] as const)("are all the table's with %s missing", async (_, missing) => {
+    const partial: Client = { ...LIKE_B, id: 618, name: "문가람", phone: "010-7777-1111", ...missing };
+    mockClients = [...mockClients, partial];
+    await show("price");
+    await pick(CLIENT_B);
+    await pick(partial);
+    expect(bodyField()).toHaveValue(toClient("price", { ...partial, ...TABLE_15 }).message);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("price", CLIENT_B), toClient("price", { ...partial, ...TABLE_15 })]);
+  });
+
+  it("are all the table's when a namesake with a missing amount is chosen straight from the list", async () => {
+    const partial: Client = { ...LIKE_B, id: 618, name: CLIENT_B.name, phone: "010-7777-1111", grant: null };
+    mockClients = [...mockClients, partial];
+    await show("price");
+    await pick(CLIENT_B);
+    await pickNamesake(partial);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("price", CLIENT_B), toClient("price", { ...partial, ...TABLE_15 })]);
+  });
+
+  it("are her own when one of them is zero", async () => {
+    const free: Client = { ...LIKE_B, id: 619, name: "문가람", phone: "010-7777-1111", grant: "0" };
+    mockClients = [...mockClients, free];
+    await show("price");
+    await pick(free);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("price", free)]);
+  });
+
+  // The price boxes in the order they show: type, period, area, year.
+  const change = async (box: number, option: RegExp | number) => {
+    fireEvent.click(screen.getAllByRole("combobox")[box]!);
+    const options = screen.getAllByRole("option");
+    fireEvent.click(typeof option === "number" ? options[option]! : screen.getByRole("option", { name: option }));
+    await settle();
+  };
+
+  it.each([
+    ["period", async () => change(2, /^5일$/), "5", { fullPrice: "700000", grant: "400000", actualPrice: "300000" }],
+    ["type", async () => { await change(1, 1); await change(2, /^15일$/); }, "15", null],
+    ["year", async () => { await change(4, 2); await change(2, /^15일$/); }, "15", null],
+  ] as const)("give way to the table's when staff change the %s", async (_, act_, duration, amounts) => {
+    await pick(CLIENT_B);
+    await act_();
+    const expected = {
+      ...toClient("price", CLIENT_B),
+      message: priceMessage(
+        CLIENT_B.name, useMessageFormStore.getState().voucherType, duration,
+        Object.values(amounts ?? TABLE_15),
+      ),
+    };
+    expect(bodyField()).toHaveValue(expected.message);
+    await send();
+
+    expect(sentPayloads()).toEqual([expected]);
+  });
+
+  it("are her own again when she is picked after another choice", async () => {
+    await pick(CLIENT_B);
+    await change(2, /^5일$/);
+    await pick(LIKE_B);
+    await pick(CLIENT_B);
+    expect(bodyField()).toHaveValue(toClient("price", CLIENT_B).message);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("price", CLIENT_B), toClient("price", LIKE_B)]);
+  });
+});
+
+describe("a link-tab client on a template tab", () => {
+  const chosen = () => {
+    const { voucherType, voucherDuration, area } = useMessageFormStore.getState();
+    return { voucherType, voucherDuration, area };
+  };
+
+  describe.each(["service-feedback-link", "receipt-link"] as const)("picked on the %s tab and not sent", (linkTab) => {
+    beforeEach(async () => {
+      await show(linkTab);
+      await pick(CLIENT_B);
+    });
+
+    it.each(["name", "number"] as const)("leaves the price choices when a new %s is typed first", async (first) => {
+      await show("price");
+      await chooseVoucher();
+      const choices = chosen();
+      if (first === "name") await typeName("새사람");
+      await typePhone(T2);
+      if (first === "number") await typeName("새사람");
+
+      expect(chosen()).toEqual(choices);
+      expect(useMessageFormStore.getState().clientId).toBeNull();
+      await send();
+      expect(sentPayloads()).toEqual([toTyped("price", T2, "새사람")]);
+    });
+
+    it("leaves a value staff typed for the template", async () => {
+      await show("named");
+      fireEvent.change(screen.getByRole("textbox", { name: /^address/ }), { target: { value: "인천시 서구" } });
+      await settle();
+      await typeName("새사람");
+
+      expect(useMessageFormStore.getState()).toMatchObject({ clientId: null, address: "인천시 서구" });
+    });
+
+    it("gives a template that prints the number none of hers", async () => {
+      await show("phoned");
+
+      expect(bodyField()).toHaveValue(`${CLIENT_B.name}|{{phone}}`);
+      expect(document.body.textContent).not.toContain(CLIENT_B.phone);
+      await typePhone(T2);
+      await typeName("새사람");
+      await send();
+      expect(sentPayloads()).toEqual([{ receiver: T2, recipientName: "새사람", clientId: undefined, message: `새사람|${T2}` }]);
+    });
+  });
+
+  it("is forgotten once she is cleared there", async () => {
+    await show("service-feedback-link");
+    await pick(CLIENT_B);
+    fireEvent.click(screen.getByRole("button", { name: "고객 선택 해제" }));
+    await settle();
+    await show("named");
+    await typeName("새사람");
+    await typePhone(T2);
+
+    expect(useMessageFormStore.getState().name).toBe("새사람");
+  });
+
+  it("leaves a name typed there after her to the template tab", async () => {
+    await show("service-feedback-link");
+    await pick(CLIENT_B);
+    await typeName("새사람");
+    await show("named");
+    await typePhone(T2);
+
+    expect(useMessageFormStore.getState().name).toBe("새사람");
+  });
+
+  it("is not who a later template-tab pick is", async () => {
+    const namesake: Client = { ...CLIENT_C, id: 621, name: CLIENT_B.name, phone: "010-7777-1111" };
+    mockClients = [...mockClients, namesake];
+    await show("service-feedback-link");
+    await pick(CLIENT_B);
+    await show("named");
+    await pickNamesake(namesake);
+    await typePhone(T2);
+
+    expect(useMessageFormStore.getState()).toMatchObject({ clientId: null, name: "", address: "", voucherType: "" });
+  });
+
+  it("is not a template-tab pick whose receipt link answers another number", async () => {
+    jest.mocked(eformsignApi.prepareReceiptLink).mockImplementationOnce(async (clientId) => ({
+      clientId, clientName: CLIENT_B.name, recipientPhone: "01077778888",
+      documentId: "doc-603", receiptUrl: "https://mobile.test/receipt/603", expiresAt: "2027-07-20T00:00:00.000Z",
+    }));
+    await show("named");
+    await pick(CLIENT_B);
+    await show("receipt-link");
+    expect(screen.getByRole("textbox", { name: /산모님 전화번호/ })).toHaveValue("010-7777-8888");
+    await show("named");
+    await typePhone(T2);
+
+    expect(useMessageFormStore.getState()).toMatchObject({ clientId: null, name: "", address: "", voucherType: "" });
   });
 });
 

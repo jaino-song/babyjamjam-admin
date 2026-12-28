@@ -73,6 +73,8 @@ export const CustomTemplateForm = ({
 
     const getVariableValue = (key: string): string => {
         const storeKey = FORM_STORE_MAPPING[key];
+        // 링크 화면에서 고른 고객의 번호는 메시지 화면에서는 비어 있어요.
+        if (storeKey === "phone" && formStore.isLinkPhone) return "";
         if (storeKey && typeof formStore[storeKey] === "string") {
             return formStore[storeKey] as string;
         }

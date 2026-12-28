@@ -392,6 +392,7 @@ export function TemplateSendForm({
     setVoucherDuration,
     setVoucherType,
     resetClientFields,
+    resetLinkTarget,
     resetEmployeeFields,
   } = useMessageFormStore();
 
@@ -641,9 +642,12 @@ export function TemplateSendForm({
     setArea(client.areaId ?? "");
   };
 
-  // 고른 고객 위에 다른 이름이나 번호를 쓰면 그 고객의 값은 모두 비워요.
+  // 고른 고객 위에 다른 이름이나 번호를 쓰면 그 고객의 값은 모두 비워요. 링크 화면에서 고른 고객은
+  // 이름 말고는 넘긴 값이 없으니 그것만 비우고, 화면에서 고른 값은 남겨요.
   const leavePickedClient = () => {
-    if (useMessageFormStore.getState().clientId !== null) resetClientFields();
+    const { clientId: pickedId, isLinkTarget } = useMessageFormStore.getState();
+    if (isLinkTarget) resetLinkTarget();
+    else if (pickedId !== null) resetClientFields();
   };
 
   // 고른 고객을 지우거나 덮어쓸 때의 값 정리는 아래 입력 처리에서 해요.

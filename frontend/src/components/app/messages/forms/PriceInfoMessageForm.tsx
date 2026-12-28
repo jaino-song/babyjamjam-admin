@@ -180,13 +180,14 @@ export const PriceInfoMessageForm = ({
     setArea(value ?? "");
   };
 
-  // The table's amounts replace a client's own ones when the period or the table changes.
+  // A choice writes the table's amounts itself. Here the table only fills in for a missing one,
+  // so a picked client's own stored amounts stay.
   useEffect(() => {
-    if (!voucherDuration) return;
+    if (!voucherDuration || (fullPrice && grant && actualPrice)) return;
 
     const selectedVoucher = voucherPriceInfos.find(v => v.duration === voucherDuration);
     if (selectedVoucher) setVoucherAmounts(getVoucherAmounts(selectedVoucher));
-  }, [voucherDuration, voucherPriceInfos, setVoucherAmounts]);
+  }, [voucherDuration, voucherPriceInfos, fullPrice, grant, actualPrice, setVoucherAmounts]);
 
   const handleDurationTooltipOpen = (open: boolean) => {
     if (!formData.type && open) {

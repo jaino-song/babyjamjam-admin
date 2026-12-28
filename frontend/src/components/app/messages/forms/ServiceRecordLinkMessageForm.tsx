@@ -62,7 +62,7 @@ export const ServiceRecordLinkMessageForm = ({
     employeeId,
     employeeName,
     employeePhone,
-    setClientId,
+    setLinkTarget,
     setName: setClientName,
     setLinkPhone,
     resetClientFields,
@@ -313,9 +313,7 @@ export const ServiceRecordLinkMessageForm = ({
     resetClientFields();
     if (!client || nextClientId === null) return;
 
-    setClientId(nextClientId);
-    setClientName(client.name);
-    setLinkPhone(client.phone ?? "");
+    setLinkTarget(nextClientId, client.name, client.phone);
   };
 
   const handleClientManualNameChange = (value: string) => {
