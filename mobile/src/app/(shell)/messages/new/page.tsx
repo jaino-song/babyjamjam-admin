@@ -179,9 +179,6 @@ interface ValidationIssue {
   short: string;
 }
 
-// The three amounts come from one row of a year's price table.
-const PRICE_INFO_AMOUNT_KEYS = new Set(["fullPrice", "grant", "actualPrice"]);
-
 // The price-info template fills several variables from a few selects; a missing
 // one is reported on the select that sets it.
 const PRICE_INFO_ROW_BY_VARIABLE: Readonly<Record<string, "type" | "duration" | "bankAccount">> = {
@@ -1806,12 +1803,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const missingVariables = selectedTemplateVariables
       .filter((variable) => variable.required && !draft.values[variable.key]?.trim())
       .sort((a, b) => getScreenPosition(a) - getScreenPosition(b));
-    // With no row in their table the amounts cannot come, and the chosen period is not what to
-    // fix. The year is, and it stands below every other price field.
-    const lacksTable = isPriceInfoTemplateSelected && Boolean(draft.values.type && draft.values.duration)
+    // With no row in their table the period cannot be chosen, nor can what comes with it. The
+    // year is what to fix, and it stands below every other price field.
+    const lacksTable = isPriceInfoTemplateSelected && Boolean(draft.values.type)
       && !getPriceTableQuery(draft)?.data?.length;
     const missingVariable = missingVariables.find(
-      (variable) => !(lacksTable && PRICE_INFO_AMOUNT_KEYS.has(variable.key)),
+      (variable) => !(lacksTable && PRICE_INFO_ROW_BY_VARIABLE[variable.key] === "duration"),
     );
     if (missingVariable) {
       return {

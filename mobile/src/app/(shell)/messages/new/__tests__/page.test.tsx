@@ -4419,9 +4419,9 @@ describe("NewMessagePage", () => {
       });
 
       it.each([
-        ["voucher type", { type: null }],
-        ["period", { duration: null }],
-      ])("does not point at the year while her %s is not filled", async (_label, over) => {
+        ["duration", "voucher type", { type: null }],
+        ["year", "period", { duration: null }],
+      ])("puts the reason at the %s when there is no table and her %s is empty", async (slotName, _label, over) => {
         const base = mockUseSystemTemplate.getMockImplementation()!;
         mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"
           ? {
@@ -4440,7 +4440,34 @@ describe("NewMessagePage", () => {
         await pressSend();
 
         expect(sentRequests()).toHaveLength(0);
+        expectReasonAt(`price-info-${slotName}`);
+      });
+
+      it("names the year while a year chosen by hand has no table, and the period once it has one", async () => {
+        loadedYears = [NOW];
+        mockUseAllClients.mockReturnValue({
+          data: [{ ...jung, startDate: han.startDate, endDate: han.endDate }], isLoading: false,
+        });
+        await openPrice();
+        await pick("정여름");
+        await option("바우처 연도 *", `${NEXT}년`);
+
+        await pressSend();
+
+        expect(sentRequests()).toHaveLength(0);
+        expect(select("서비스 기간 *")).toBeDisabled();
+        expect(select("바우처 연도 *")).toHaveFocus();
+        expect(slot("price-info-year")).toHaveTextContent("연도를 확인해 주세요");
+        expectReasonAt("price-info-year");
+
+        await option("바우처 연도 *", `${NOW}년`);
+
+        expect(select("서비스 기간 *")).toBeEnabled();
+        expect(slot("price-info-duration")).toHaveTextContent("입력해 주세요");
         expectReasonAt("price-info-duration");
+        await pressSend();
+        expect(select("서비스 기간 *")).toHaveFocus();
+        expect(sentRequests()).toHaveLength(0);
       });
 
       // The server lists the price message's variables in this order.
