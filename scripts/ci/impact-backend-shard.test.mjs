@@ -31,9 +31,8 @@ function legacyShards(names, count) {
 }
 
 function getShards(mode, names, root) {
-  const count = mode === 'unit' ? 4 : 2;
   const paths = names.map(name => join(root, name));
-  return Array.from({length: count}, (_, index) => {
+  return Array.from({length: 2}, (_, index) => {
     const {filtered} = selectShard(paths, {mode, root, shard: String(index + 1)});
     assert.ok(filtered.length > 0);
     return filtered.map(path => relative(root, path).split(sep).join('/')).sort();
@@ -44,14 +43,16 @@ function loads(shards, weight) {
   return shards.map(shard => shard.reduce((sum, name) => sum + weight(name), 0));
 }
 
-test('unit sharding balances file-size skew across four shards and covers new and renamed specs', t => {
+test('unit sharding balances file-size skew across two shards and covers new and renamed specs', t => {
   const names = Array.from({length: 40}, (_, index) => `test/suite-${index}.spec.ts`);
-  const large = new Set(legacyShards(names, 5)[0].slice(0, 6));
+  const baseline = legacyShards(names, 2);
+  // Concentrate the large specs in one shard of the legacy partition.
+  const large = new Set(baseline[0].slice(0, 6));
   const entries = names.map(name => [name, large.has(name) ? 128 * 1024 : 0]);
   const root = filesAt(t, entries);
   const shards = getShards('unit', names, root);
   const weight = name => large.has(name) ? 32 : 8;
-  assert.ok(Math.max(...loads(shards, weight)) < Math.max(...loads(legacyShards(names, 5), weight)));
+  assert.ok(Math.max(...loads(shards, weight)) < Math.max(...loads(baseline, weight)));
   assert.deepEqual(shards.flat().sort(), [...names].sort());
 
   const changedEntries = [
@@ -64,23 +65,21 @@ test('unit sharding balances file-size skew across four shards and covers new an
   assert.deepEqual(getShards('unit', [...changedNames].reverse(), filesAt(t, changedEntries)), changedShards);
 });
 
-test('unit sharding caps the file-size contribution at 24 KiB', t => {
+test('unit sharding caps the file-size contribution at 24 KiB and breaks ties deterministically', t => {
   const entries = [
-    ['a-large.spec.ts', 128 * 1024],
-    ['b-at-cap.spec.ts', 24 * 1024],
+    ['a-small.spec.ts', 0],
+    ['b-large.spec.ts', 128 * 1024],
     ['c-at-cap.spec.ts', 24 * 1024],
     ['d-at-cap.spec.ts', 24 * 1024],
-    ['e-small.spec.ts', 0],
+    ['e-at-cap.spec.ts', 24 * 1024],
   ];
   const root = filesAt(t, entries);
   const names = entries.map(([name]) => name);
 
-  // The first four files tie at weight 32, so the small spec goes to shard 1.
-  assert.deepEqual(getShards('unit', names, root), [
-    ['a-large.spec.ts', 'e-small.spec.ts'],
-    ['b-at-cap.spec.ts'],
-    ['c-at-cap.spec.ts'],
-    ['d-at-cap.spec.ts'],
+  // The four largest files tie at weight 32, so the small spec goes to shard 1.
+  assert.deepEqual(getShards('unit', names.reverse(), root), [
+    ['a-small.spec.ts', 'b-large.spec.ts', 'd-at-cap.spec.ts'],
+    ['c-at-cap.spec.ts', 'e-at-cap.spec.ts'],
   ]);
 });
 
@@ -107,8 +106,7 @@ test('shard selection rejects invalid modes, indices, duplicates and empty assig
   const paths = entries.map(([name]) => join(root, name));
   for (const mode of ['unit', 'real-database']) {
     const select = (shard, tests = paths) => selectShard(tests, {mode, shard, root});
-    const tooHigh = mode === 'unit' ? '5' : '3';
-    for (const shard of [undefined, '', '0', '01', '-1', '1/2', '1\n', '2.5', 1, tooHigh]) {
+    for (const shard of [undefined, '', '0', '01', '-1', '1/2', '1\n', '2.5', 1, '3', '4', '5']) {
       assert.throws(() => select(shard), /Invalid backend shard/);
     }
     assert.throws(() => select('1', [...paths, paths[0]]), /Duplicate backend test path/);

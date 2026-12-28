@@ -15,7 +15,7 @@ PRs using the protected base helper. It emits full scope on non-PR backend runs,
 including merge queues. The shard jobs require successful scope, and the
 required check verifies the scope outcome and the results of the selected jobs.
 
-Full backend CI uses four unit jobs and two real-database jobs. Each Jest
+Full backend CI uses two unit jobs and two real-database jobs. Each Jest
 filter partitions the paths Jest discovers with that job's existing selectors.
 The filter assigns the heaviest file first to the shard with the lowest total
 weight. Ties use the backend-relative path and the lowest shard number. This
