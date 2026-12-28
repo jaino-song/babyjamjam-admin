@@ -2475,14 +2475,21 @@ export default function ContractsPage() {
     requireAccessToken: false,
   });
   const refreshContractsFromEvent = useCallback(
-    (event: { documentId?: string }) => {
+    () => {
       // documents() 광역 prefix가 all/paginated/status-counts 하위 키를 전부 덮는다.
-      void queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
-      void queryClient.invalidateQueries({ queryKey: ["eformsign-doc-client-names"] });
-      void queryClient.invalidateQueries({ queryKey: ["eformsign-document-detail"] });
-
-      if (event.documentId) {
-        void queryClient.invalidateQueries({ queryKey: ["eformsign-document-detail", event.documentId] });
+      const queryKeys = [
+        eformsignQueryKeys.documents(),
+        ["eformsign-doc-client-names"],
+        ["eformsign-document-detail"],
+      ];
+      for (const queryKey of queryKeys) {
+        // Invalidation reuses cold in-flight reads and only refetches active queries.
+        void queryClient.cancelQueries({
+          queryKey,
+          predicate: (query) => query.state.fetchStatus !== "idle" &&
+            (query.state.data === undefined || !query.isActive()),
+        });
+        void queryClient.invalidateQueries({ queryKey });
       }
     },
     [queryClient],
