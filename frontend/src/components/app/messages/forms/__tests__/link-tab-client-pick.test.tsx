@@ -316,7 +316,13 @@ describe.each(LINK_ORDERS)("after $action on the $linkTab tab", ({ linkTab, acti
 
       await NEXT_STEPS[step].act();
       if (expected[step].length > 0) await send();
-      else {
+      else if (step === "a number is typed") {
+        // A number without its name keeps send pressable, so staff hear why. Nothing goes out.
+        await settle();
+        fireEvent.click(sendButton());
+        await settle();
+        expect(screen.getByText("산모님 성함을 입력하거나 기존 고객을 선택해 주세요")).toBeInTheDocument();
+      } else {
         await settle();
         expect(sendButton()).toBeDisabled();
       }

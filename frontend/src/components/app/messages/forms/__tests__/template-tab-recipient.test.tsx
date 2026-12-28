@@ -1583,12 +1583,12 @@ describe("a stored voucher type spelled another way", () => {
 const [TABLE_FULL, TABLE_GRANT, TABLE_ACTUAL] = rate("A가1형", THIS_YEAR, "15") as [string, string, string];
 const tableClient = startingIn(THIS_YEAR, { fullPrice: TABLE_FULL, grant: TABLE_GRANT, actualPrice: TABLE_ACTUAL });
 const ownClient = startingIn(THIS_YEAR);
-const BLANK_REASON = "아직 채워지지 않은 값이 있어요. 빈 칸을 입력해 주세요";
-const AMOUNT_REASON = "바우처 금액을 확인해 주세요";
+const BLANK_REASON = "아직 채워지지 않은 값이 있어요. 빈 칸을 입력하거나 본문을 고쳐 주세요";
+const AMOUNT_REASON = "바우처 금액이 비어 있어요. 유형·기간·연도를 확인하거나 본문을 고쳐 주세요";
 const moveTo = (year: number) => fill("startDate", `${year}-05-03`);
-// Pressing send on what is there, without waiting for the button.
+// A press on the button itself: a grey button and the browser's own checks hold it as they do for staff.
 async function pressSend() {
-  await act(async () => { fireEvent.submit(sendButton().closest("form")!); });
+  await act(async () => { fireEvent.click(sendButton()); });
   await settle();
 }
 // Anything that draws the form again lets it see a table that came in.
@@ -1752,7 +1752,7 @@ describe("a text with an unfilled value", () => {
     await typeName("홍길동");
 
     expect(listed()).toEqual([]);
-    expect(sendButton()).toBeDisabled();
+    expect(sendButton()).toBeEnabled();
     await pressSend();
     expect(screen.getByText(BLANK_REASON)).toBeInTheDocument();
     expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
@@ -1816,6 +1816,9 @@ describe("a text with an unfilled value", () => {
     await typeName("새사람");
 
     expect(listed()).toEqual([`${CLIENT_B.name} · ${CLIENT_B.phone}`]);
+    await pressSend();
+    expect(screen.getByText(BLANK_REASON)).toBeInTheDocument();
+    expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
   });
 
   it("does not move a listed person while the form catches up with a pick", async () => {
@@ -1842,5 +1845,239 @@ describe("a text with an unfilled value", () => {
     await send();
 
     expect(sentPayloads()).toEqual([priceOf(later, rate("A가1형", NEXT_YEAR, "15"))]);
+  });
+});
+
+const pill = (name: string, phone: string) => `${name} · ${phone}`;
+const nothingSent = () => {
+  expect(messageDeliveryApi.checkSmsDuplicate).not.toHaveBeenCalled();
+  expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
+};
+async function press(name: string) {
+  fireEvent.click(screen.getByRole("button", { name }));
+  await settle();
+}
+// A typed person with her values in, on the list.
+async function listTyped(tab: Tab) {
+  await show(tab);
+  await typePhone(T1);
+  if (!searchesNumber(tab)) await typeName("홍길동");
+  await chooseVoucher();
+  await waitFor(() => expect(listed()).toEqual([pill(searchesNumber(tab) ? "" : "홍길동", T1).replace(/^ · /, "")]));
+}
+const typedOn = (tab: Tab) => (tab === "reminder"
+  ? { receiver: T1, recipientName: "홍길동", clientId: undefined, message: "홍길동 리마인드" }
+  : toTyped(tab, T1, searchesNumber(tab) ? "" : "홍길동"));
+const clientOn = (tab: Tab) => (tab === "reminder"
+  ? { receiver: CLIENT_C.phone!, recipientName: CLIENT_C.name, clientId: CLIENT_C.id, message: `${CLIENT_C.name} 리마인드` }
+  : toClient(tab, CLIENT_C));
+
+describe("a listed typed person while staff search for the next one", () => {
+  it.each(["named", "price", "reminder"] as const)("stays listed while her name is erased letter by letter (%s)", async (tab) => {
+    await listTyped(tab);
+    const typed = typedOn(tab);
+    await openSearch();
+    for (const value of ["홍길", "홍", "", "최", "최다", "최다온"]) await typeInSearch(value);
+    fireEvent.click(optionOf(CLIENT_C));
+    await settle();
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([typed, clientOn(tab)]);
+  });
+
+  it.each(["named", "price", "reminder"] as const)("stays listed after her name is cleared (%s)", async (tab) => {
+    await listTyped(tab);
+    const typed = typedOn(tab);
+    await press("고객 이름 입력 지우기");
+    await pick(CLIENT_C);
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([typed, clientOn(tab)]);
+  });
+
+  it("is sent when send is pressed with her name cleared and nobody else there", async () => {
+    await listTyped("named");
+    const typed = typedOn("named");
+    await press("고객 이름 입력 지우기");
+    expect(sendButton()).toBeEnabled();
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([typed]);
+  });
+
+  it("stays listed while another number is typed into the number search", async () => {
+    await listTyped("unnamed");
+    const typed = typedOn("unnamed");
+    const digits = T1.replace(/-/g, "");
+    await openSearch();
+    for (const value of [digits.slice(0, 10), digits.slice(0, 3), "", "010", "0103333", CLIENT_C.phone!]) {
+      await typeInSearch(value);
+    }
+    fireEvent.click(optionOf(CLIENT_C));
+    await settle();
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([typed, clientOn("unnamed")]);
+  });
+
+  // Leaving the picked client empties the boxes while her number is back in the search.
+  it("stays listed when her number is typed again after a client was picked", async () => {
+    await listTyped("unnamed");
+    const typed = typedOn("unnamed");
+    await pick(CLIENT_B);
+    await openSearch();
+    await typeInSearch(T1.replace(/-/g, ""));
+    await typeInSearch(CLIENT_C.phone!);
+    fireEvent.click(optionOf(CLIENT_C));
+    await settle();
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([typed, toClient("unnamed", CLIENT_B), clientOn("unnamed")]);
+  });
+
+  it("stays listed once when her number is typed again in the number search", async () => {
+    await listTyped("unnamed");
+    const typed = typedOn("unnamed");
+    await openSearch();
+    await typeInSearch("");
+    await typeInSearch(T1.replace(/-/g, ""));
+    await closeSearch();
+    await chooseVoucher();
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([typed]);
+  });
+});
+
+describe("send with a person on screen who is not listed and whose text is unfinished", () => {
+  beforeEach(() => {
+    mockPriceRows = yearTable;
+  });
+
+  it("sends nothing to anyone, says why, and sends both once the blanks are filled", async () => {
+    await show("named");
+    await pick(CLIENT_B);
+    await typePhone(T2);
+    await typeName("새사람");
+
+    expect(sendButton()).toBeEnabled();
+    await pressSend();
+    expect(screen.getByText(BLANK_REASON)).toBeInTheDocument();
+    nothingSent();
+    expect(listed()).toEqual([pill(CLIENT_B.name, CLIENT_B.phone!)]);
+
+    await fillBlanks();
+    expect(screen.queryByText(BLANK_REASON)).not.toBeInTheDocument();
+    await pressSend();
+    expect(sentPayloads()).toEqual([toClient("named", CLIENT_B), toTyped("named", T2, "새사람")]);
+  });
+
+  it("says the amounts are empty for a client picked after a complete one", async () => {
+    mockClients = [E, startingIn(THIS_YEAR + 5, NOT_STORED)];
+    await show("price");
+    await pick(E);
+    await pick(mockClients[1]!);
+
+    await pressSend();
+    expect(screen.getByText(AMOUNT_REASON)).toBeInTheDocument();
+    nothingSent();
+  });
+
+  it.each([
+    ["named", "산모님 성함을 입력하거나 기존 고객을 선택해 주세요"],
+    ["price", "바우처 유형을 선택해 주세요"],
+  ] as const)("shows the first reason in the alert (%s)", async (tab, reason) => {
+    await show(tab);
+    await typePhone(T1);
+    if (tab === "price") await typeName("홍길동");
+
+    await pressSend();
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    nothingSent();
+  });
+
+  it("leaves the button grey while the number is not complete", async () => {
+    await show("named");
+    await typePhone("010-12");
+    await typeName("홍길동");
+
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it("sends nothing when the text loses a value while the duplicate dialog is open", async () => {
+    jest.mocked(messageDeliveryApi.checkSmsDuplicate).mockResolvedValue({
+      checkedAt: "2026-11-06T12:00:00.000Z", matchIds: [501], latestSentAt: "2026-11-06T11:30:00.000Z", payloadHash: "a".repeat(64),
+    });
+    await show("named");
+    await typePhone(T1);
+    await typeName("홍길동");
+    await fillBlanks();
+    await pressSend();
+    const confirm = screen.getByRole("button", { name: "전송" });
+
+    await editBody("{{빈칸}} 안내");
+    fireEvent.click(confirm);
+    await settle();
+
+    expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "전송" })).not.toBeInTheDocument();
+  });
+});
+
+describe("the place of a person taken off for an unfinished text", () => {
+  const B = pill(CLIENT_B.name, CLIENT_B.phone!);
+  const C = pill(CLIENT_C.name, CLIENT_C.phone!);
+  const D = pill(CLIENT_D.name, "010-2222-3333");
+  // Her values are emptied, which takes her off the list.
+  async function takeOff(client: Client) {
+    await pick(client);
+    await fill("address", "");
+    expect(listed()).not.toContain(pill(client.name, client.phone!));
+  }
+  beforeEach(async () => {
+    await show("named");
+    await pick(CLIENT_B);
+    await pick(CLIENT_C);
+  });
+
+  it("is hers again once the text is complete", async () => {
+    await takeOff(CLIENT_B);
+    await pick(CLIENT_B);
+
+    await waitFor(() => expect(listed()).toEqual([B, C]));
+  });
+
+  it("is kept when two are taken off and the first returns first", async () => {
+    await pick(CLIENT_D);
+    await takeOff(CLIENT_B);
+    await takeOff(CLIENT_C);
+    await pick(CLIENT_B);
+    await waitFor(() => expect(listed()).toEqual([B, D]));
+    await pick(CLIENT_C);
+
+    await waitFor(() => expect(listed()).toEqual([B, C, D]));
+  });
+
+  it("is forgotten when staff remove her", async () => {
+    await takeOff(CLIENT_B);
+    await pick(CLIENT_B);
+    await waitFor(() => expect(listed()).toEqual([B, C]));
+    fireEvent.click(screen.getAllByRole("button", { name: "수신자 제거" })[0]!);
+    await settle();
+    await pick(CLIENT_B);
+
+    await waitFor(() => expect(listed()).toEqual([C, B]));
+  });
+
+  it("is forgotten once the list has been sent", async () => {
+    await takeOff(CLIENT_B);
+    await pick(CLIENT_B);
+    await waitFor(() => expect(listed()).toEqual([B, C]));
+    await pressSend();
+    await waitFor(() => expect(listed()).toEqual([]));
+    await pick(CLIENT_C);
+    await pick(CLIENT_B);
+
+    await waitFor(() => expect(listed()).toEqual([C, B]));
   });
 });
