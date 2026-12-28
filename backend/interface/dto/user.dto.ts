@@ -1,14 +1,20 @@
+import { Transform } from "class-transformer";
 import {
     ArrayNotEmpty,
     ArrayUnique,
     IsArray,
     IsBoolean,
+    IsEmail,
     IsIn,
     IsOptional,
     IsString,
     IsUUID,
     ValidateIf,
 } from "class-validator";
+import { Email } from "domain/value-objects/email.vo";
+
+const normalizeEmail = ({ value }: { value: unknown }): unknown =>
+    typeof value === "string" ? Email.normalize(value) : value;
 
 export class CreateUserDto {
     @IsString()
@@ -18,7 +24,8 @@ export class CreateUserDto {
     @IsOptional()
     name?: string;
 
-    @IsString()
+    @Transform(normalizeEmail)
+    @IsEmail()
     @IsOptional()
     email?: string;
 
@@ -32,7 +39,8 @@ export class UpdateUserDto {
     @IsOptional()
     name?: string | null;
 
-    @IsString()
+    @Transform(normalizeEmail)
+    @IsEmail()
     @IsOptional()
     email?: string | null;
 

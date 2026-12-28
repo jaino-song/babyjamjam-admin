@@ -77,6 +77,27 @@ describe("AuthService approval and token hardening", () => {
         expect(prisma.user_branch.create).not.toHaveBeenCalled();
     });
 
+    it("looks up and stores a mixed-case email in lower case for sign-up, login, reset and resend", async () => {
+        jest.spyOn(service, "hashPassword").mockResolvedValue("hash");
+        jest.spyOn(service, "sendVerificationEmail").mockResolvedValue();
+        prisma.user.findUnique.mockResolvedValue(null);
+        prisma.user.create.mockResolvedValue({ id: "user-1", email: "mixed@example.com" });
+        const mixed = "Mixed@Example.COM";
+
+        await service.registerWithEmail(mixed, "Password1!", "New", "010", "1990-01-01");
+        await service.validateEmailPassword(mixed, "Password1!");
+        await service.requestPasswordReset(mixed);
+        await service.resendVerificationEmail(mixed);
+
+        expect(prisma.user.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({ email: "mixed@example.com" }),
+        });
+        const lookedUpEmails = prisma.user.findUnique.mock.calls
+            .map(([query]) => query.where.email)
+            .filter((value) => value !== undefined);
+        expect(lookedUpEmails).toEqual(Array(4).fill("mixed@example.com"));
+    });
+
     it("rejects a pending user before issuing login tokens", async () => {
         jest.spyOn(service, "verifyPassword").mockResolvedValue(true);
         prisma.user.findUnique.mockResolvedValue({

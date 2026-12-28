@@ -6,7 +6,15 @@ export class Email {
     private readonly value: string;
 
     private constructor(value: string) {
-        this.value = value.toLowerCase().trim();
+        this.value = value;
+    }
+
+    /**
+     * 저장·조회에 쓰는 표준 형태(앞뒤 공백 제거 + 소문자)로 바꿉니다. 형식은 검사하지 않습니다.
+     * 로그인과 중복 확인이 소문자 정확 일치로 조회하므로, user.email을 쓰는 곳은 이 형태로 저장해야 합니다.
+     */
+    static normalize(value: string): string {
+        return value.trim().toLowerCase();
     }
 
     /**
@@ -17,12 +25,12 @@ export class Email {
     static create(value: string | null | undefined): Email | null {
         if (!value) return null;
 
-        const trimmed = value.trim().toLowerCase();
-        if (!Email.isValid(trimmed)) {
+        const normalized = Email.normalize(value);
+        if (!Email.isValid(normalized)) {
             return null;
         }
 
-        return new Email(trimmed);
+        return new Email(normalized);
     }
 
     /**

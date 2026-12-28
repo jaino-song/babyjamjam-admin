@@ -2201,6 +2201,19 @@ describe("UserService", () => {
             expect(prismaService.user.update).not.toHaveBeenCalled();
         });
 
+        it("stores an updated email trimmed and lower-cased so exact-match login lookups find it", async () => {
+            const current = { id: "user_1", role: "user", name: "A", profileImage: null };
+            prismaService.user.findUnique.mockResolvedValue(current);
+            prismaService.user.update.mockResolvedValue(current);
+
+            await service.update("user_1", { email: "  Updated.User@Example.COM ", actor });
+
+            expect(prismaService.user.update).toHaveBeenCalledWith({
+                where: { id: "user_1" },
+                data: { email: "updated.user@example.com" },
+            });
+        });
+
         it("does not audit unrelated profile-only updates as a role change", async () => {
             prismaService.user.findUnique.mockResolvedValue({
                 id: "user_1", role: "admin", name: "Old", profileImage: null,

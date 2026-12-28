@@ -2,6 +2,7 @@ import { ForbiddenException, Inject, Injectable, NotFoundException } from "@nest
 import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
 import { IUserRepository, USER_REPOSITORY } from "domain/repositories/user.repository.interface";
 import { UserEntity } from "domain/entities/user.entity";
+import { Email } from "domain/value-objects/email.vo";
 
 export type UpdateUserParams = {
     name?: string | null;
@@ -39,7 +40,7 @@ export class UpdateUserUsecase {
             user.name = updates.name;
         }
         if (updates.email !== undefined) {
-            user.email = updates.email;
+            user.email = updates.email === null ? null : Email.normalize(updates.email);
         }
         if (updates.profileImage !== undefined) {
             user.profileImage = updates.profileImage;
