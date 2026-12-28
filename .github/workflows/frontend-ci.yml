@@ -46,8 +46,9 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
-        lane: [static, build, jest-1, jest-2]
+        lane: [jest-1, jest-2, static, build]
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

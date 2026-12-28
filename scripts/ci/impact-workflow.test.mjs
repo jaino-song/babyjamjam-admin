@@ -302,7 +302,8 @@ function frontendStepsAtBase(checks, previousSteps) {
   const {steps, strategy, ...job} = checks;
   assert.deepEqual(strategy, {
     'fail-fast': false,
-    matrix: {lane: ['static', 'build', 'jest-1', 'jest-2']},
+    'max-parallel': 3,
+    matrix: {lane: ['jest-1', 'jest-2', 'static', 'build']},
   }, 'frontend checks require the exact four-lane matrix');
   assert.deepEqual(job, {
     name: 'frontend application checks (${{ matrix.lane }})',
@@ -385,6 +386,9 @@ test('frontend checks reject matrix, shard, setup and gate regressions', async t
     ['missing matrix lane', job => job.strategy.matrix.lane.pop(), /exact four-lane matrix/],
     ['excluded matrix lane', job => { job.strategy.matrix.exclude = [{lane: 'jest-2'}]; }, /exact four-lane matrix/],
     ['fail-fast enabled', job => { job.strategy['fail-fast'] = true; }, /exact four-lane matrix/],
+    ['missing parallel limit', job => { delete job.strategy['max-parallel']; }, /exact four-lane matrix/],
+    ['four simultaneous lanes', job => { job.strategy['max-parallel'] = 4; }, /exact four-lane matrix/],
+    ['build offered before Jest', job => { job.strategy.matrix.lane = ['build', 'jest-1', 'jest-2', 'static']; }, /exact four-lane matrix/],
     ['job continue-on-error', job => { job['continue-on-error'] = true; }, /failure behavior/],
     ['missing first Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (1/2)'); }, /first Jest shard/],
     ['missing second Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (2/2)'); }, /require Jest shard 2\/2/],
@@ -434,6 +438,10 @@ for (const [file, ids] of Object.entries({
 })) test(`${file}: slow checkout changes only the designated shallow steps`, () => {
   const current = read(file);
   const before = execFileSync('git', ['show', `${shallowCheckoutBase}:.github/workflows/${file}`], {cwd: root, encoding: 'utf8'});
+  const expected = file === 'backend-full-flow-ci.yml'
+    ? before.replace('  baby-record-message-groups:\n',
+      '  baby-record-message-groups:\n    needs: full-flow\n    if: always() && !cancelled()\n')
+    : before;
   const assertSnapshot = text => {
     const projected = ids.reduce(shallowCheckoutAtBase, text);
     if (file === 'backend-ci.yml') {
@@ -443,7 +451,7 @@ for (const [file, ids] of Object.entries({
         assert.equal(projected.split(key).length, before.split(key).length, `${key} outside auth-e2e`);
       }
     } else {
-      assert.equal(projected, before, `${file} workflow snapshot`);
+      assert.equal(projected, expected, `${file} workflow snapshot`);
     }
   };
   assertSnapshot(current);
