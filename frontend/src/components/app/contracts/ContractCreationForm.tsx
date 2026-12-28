@@ -11,6 +11,7 @@ import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n/translations";
 import { useFormStore } from "@/stores/form-store";
+import { useActiveBranchId } from "@/features/system-templates/branch-context";
 import { useLocale } from "@/providers/LocaleProvider";
 import { Button } from "@/components/ui/button";
 import { Input, V3_INPUT_CONTROL_CLASS_NAME } from "@/components/ui/input";
@@ -36,7 +37,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useCallback, useState, useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useState, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { useEnqueueEformsignDocumentCreation } from "@/hooks/useEformsignDocumentJobs";
 import type { ContractDataDto } from "@/backend/application/dto/contract.dto";
@@ -546,7 +547,7 @@ function draftStillNamesCustomer(sent: { name: string; phone: string }): boolean
 }
 
 // 지금 초안의 고객이 이 실행이 맡은 고객과 다른지. 고객 없이 시작한 실행에게, 같은 초안의 다른 제출이 등록하거나 다시 써서 붙인 고객은 다른 고객이 아니에요.
-// 직원이나 메시지 화면이 setClientId로 고객을 다시 쓰면, 같은 id여도 formAttachedClientId가 지워져요.
+// 직원이 setClientId로 고객을 다시 쓰면, 같은 id여도 formAttachedClientId가 지워져요.
 function draftHoldsOtherClient(runClientId: number | null): boolean {
   const { clientId, formAttachedClientId } = useFormStore.getState();
   if (clientId === runClientId) return false;
@@ -565,7 +566,7 @@ function getContractCalendarYears(startDate: string, endDate: string): number[] 
   return [...years];
 }
 
-export const ContractCreationForm = ({
+const ContractCreationFormBody = ({
   onClose,
   onSuccess,
   onSessionStateChange,
@@ -639,6 +640,18 @@ export const ContractCreationForm = ({
       isFormMountedRef.current = false;
     };
   }, []);
+  // 다른 지점의 초안으로 바뀌어 이 화면이 사라졌는지. 그 뒤의 진행 상태는 이 화면을 둔 쪽에 알리지 않아요.
+  const isLeftForOtherBranchRef = useRef(false);
+  const draftBranchIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    isLeftForOtherBranchRef.current = false;
+    return () => {
+      isLeftForOtherBranchRef.current = useFormStore.getState().draftBranchId !== draftBranchIdRef.current;
+    };
+  }, []);
+  const reportSubmissionState = (submitting: boolean) => {
+    if (!isLeftForOtherBranchRef.current) onSubmissionStateChange?.(submitting);
+  };
   const [submitError, setSubmitError] = useState<string | null>(null);
   const creationRequestRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const hadUncertainEnqueueRef = useRef(false);
@@ -705,6 +718,7 @@ export const ContractCreationForm = ({
     voucherDuration,
     voucherYear,
     area,
+    draftBranchId,
     setClientId,
     setClientIdKeepingEndDate,
     setRegisteredClientId,
@@ -734,10 +748,12 @@ export const ContractCreationForm = ({
     setVoucherDuration,
     setVoucherYear,
     setArea,
+    setClientArea,
     startNewDraft,
     discardDraft,
     resetAll,
   } = useFormStore();
+  draftBranchIdRef.current = draftBranchId;
   const { data: clients, isLoading: isClientsLoading } = useAllClients();
   const selectedClient = clients?.find((client) => client.id === clientId);
   const initialClientSelected = Boolean(initialClient && initialClient.id === clientId);
@@ -820,6 +836,10 @@ export const ContractCreationForm = ({
   applyAutoEndDateRef.current = applyAutoEndDate;
 
   useEffect(() => {
+    // 이 렌더 뒤에 초안의 시작일·기간이 이미 바뀌었으면(StrictMode는 화면을 열 때 effect를 첫 값으로 다시 실행해요),
+    // 바뀐 값의 렌더에서 정해요. 지난 값으로 지키는 종료일을 버리거나 계산하지 않아요.
+    const draft = useFormStore.getState();
+    if (draft.startDate !== startDate || draft.voucherDuration !== voucherDuration) return;
     const kept = keptEndDateInputsRef.current;
     if (kept) {
       if (kept.startDate === startDate && kept.voucherDuration === voucherDuration) {
@@ -1115,6 +1135,9 @@ export const ContractCreationForm = ({
     }
     resetEmployeeFields();
     resetEmployee2Fields();
+    // 지역은 계약서 템플릿도 정해요. 지역이 없는 고객에게 앞 고객에게서 온 지역은 넘기지 않고, 직원이 고른 지역은 남겨요.
+    if (client?.areaId) setClientArea(client.areaId);
+    else if (useFormStore.getState().isAreaFromClient) setArea("");
 
     if (client) {
       voucherAmountsFromClientRef.current = true;
@@ -1199,7 +1222,6 @@ export const ContractCreationForm = ({
     resetCreationSession();
 
     handleClientSelect(initialClient.id, initialClient);
-    setArea(initialClient.areaId ?? "");
   }, [initialClient]);
 
   useEffect(() => {
@@ -1286,10 +1308,10 @@ export const ContractCreationForm = ({
       return;
     }
     isSubmittingRef.current = true;
-    onSubmissionStateChange?.(true);
+    reportSubmissionState(true);
     // 이 실행이 보낸 고객과 초안의 고객이 달라졌는지. store의 draftToken은 다시 연 폼의 제출도 함께 쓰므로 여기서만 기억해요.
     let customerChanged = false;
-    // 이 실행이 맡은 고객 id. 이 실행이 고객을 붙이거나 떼면 따라 바뀌어요. 메시지 화면은 draftToken을 바꾸지 않고 다른 고객을 써요.
+    // 이 실행이 맡은 고객 id. 이 실행이 고객을 붙이거나 떼면 따라 바뀌어요.
     let runClientId = clientId;
     const isReplaced = (): boolean =>
       customerChanged || isDraftReplaced(draftToken) || draftHoldsOtherClient(runClientId);
@@ -1652,7 +1674,7 @@ export const ContractCreationForm = ({
       }
     } finally {
       isSubmittingRef.current = false;
-      onSubmissionStateChange?.(false);
+      reportSubmissionState(false);
     }
   };
 
@@ -1947,12 +1969,12 @@ export const ContractCreationForm = ({
       return;
     }
     isSubmittingRef.current = true;
-    onSubmissionStateChange?.(true);
+    reportSubmissionState(true);
     const draftToken = useFormStore.getState().draftToken;
     try {
       const fresh = await refreshForSave();
       // 달력을 확인하는 동안 초안이 바뀌었으면 아무것도 저장하거나 보내지 않아요.
-      // 메시지 화면이 다른 고객을 쓴 초안과, 이름·연락처가 달라진 새 고객 초안도 다른 초안이에요.
+      // 고객 id가 달라진 초안과, 이름·연락처가 달라진 새 고객 초안도 다른 초안이에요.
       if (
         isDraftReplaced(draftToken)
         || draftHoldsOtherClient(clientId)
@@ -1988,7 +2010,7 @@ export const ContractCreationForm = ({
       }
     } finally {
       isSubmittingRef.current = false;
-      onSubmissionStateChange?.(false);
+      reportSubmissionState(false);
     }
     setActiveStep(CONTRACT_CREATION_PROCESSING_STEP_INDEX);
     void handleContractCreation(draftToken);
@@ -2732,4 +2754,28 @@ export const ContractCreationForm = ({
       />
     </>
   );
+};
+
+// 계약 초안은 작성한 지점의 것이에요. 다른 탭에서 지점을 바꾸면 resetAuthorityState 없이 지점이 바뀌어요.
+export const ContractCreationForm = (props: ContractCreationFormProps = {}) => {
+  const branchId = useActiveBranchId();
+  const isOtherBranchDraft = useFormStore((state) => (
+    branchId !== null && state.draftBranchId !== null && state.draftBranchId !== branchId
+  ));
+  // 화면에 있는 동안 지점이 바뀌면, 이전 지점에서 받은 고객은 다시 채우지 않아요.
+  const [openedBranchId, setOpenedBranchId] = useState(branchId);
+  if (openedBranchId === null && branchId !== null) setOpenedBranchId(branchId);
+  const { onActiveStepChange, onSubmissionStateChange } = props;
+  useLayoutEffect(() => {
+    const previousBranchId = useFormStore.getState().draftBranchId;
+    useFormStore.getState().scopeDraftToBranch(branchId);
+    if (previousBranchId === null || useFormStore.getState().draftBranchId === previousBranchId) return;
+    // 이전 지점 초안의 단계와 진행 상태가 이 화면을 둔 쪽에 남지 않게 해요.
+    onActiveStepChange?.(0);
+    onSubmissionStateChange?.(false);
+  }, [branchId, onActiveStepChange, onSubmissionStateChange]);
+  // 다른 지점의 초안을 비우기 전에는 그리지 않아, 화면이 따로 들고 있던 입력값도 함께 사라져요.
+  if (isOtherBranchDraft) return null;
+  const hasLeftBranch = openedBranchId !== null && openedBranchId !== branchId;
+  return <ContractCreationFormBody {...props} initialClient={hasLeftBranch ? undefined : props.initialClient} />;
 };

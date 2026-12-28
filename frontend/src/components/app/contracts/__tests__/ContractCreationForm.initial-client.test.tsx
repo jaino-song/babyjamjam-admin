@@ -616,6 +616,25 @@ describe("ContractCreationForm — initialClient mode", () => {
     expect(selectClient(savedB)).toHaveValue("2026-11-22");
   });
 
+  // A development server runs the opening effects twice, the second time with the values of the first render.
+  it.each([
+    ["an empty draft", {}],
+    ["an unfinished draft that starts the same day", { startDate: "2026-08-05", voucherDuration: "10" }],
+  ])("keeps the stored end date of the client the form was opened from under StrictMode over %s", (_draft, left) => {
+    const stored = { ...clientA, endDate: "2026-09-04" };
+    useFormStore.setState(left);
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ContractCreationForm initialClient={stored} activeStep={CONTRACT_INFO_STEP_INDEX} />
+      </QueryClientProvider>,
+      { wrapper: StrictMode },
+    );
+
+    expect(screen.getByLabelText("계약 종료일")).toHaveValue("2026-09-04");
+    expect(useFormStore.getState().endDate).toBe("2026-09-04");
+  });
+
   it("re-applies cleanly for a different initialClient after unmount+remount, with no residue from the previous client", () => {
     const { unmount } = renderWithProviders(<ContractCreationForm initialClient={clientA} />);
     expect(useFormStore.getState().birthDate).toBe(clientA.birthDate);

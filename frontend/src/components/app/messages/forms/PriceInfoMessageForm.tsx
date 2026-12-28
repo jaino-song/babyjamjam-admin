@@ -5,7 +5,7 @@ import { AutoFillMsgCard } from "../templates/AutoFillMsgCard";
 import bankAccountJSON from "../templates/json/bank-account.json";
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { t } from "@/lib/i18n/translations";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { useLocale } from "@/providers/LocaleProvider";
 import {
   useAvailableClientAreas,
@@ -142,7 +142,7 @@ export const PriceInfoMessageForm = ({
     setGrant,
     setVoucherYear,
     setArea,
-  } = useFormStore();
+  } = useMessageFormStore();
 
   const [formData, setFormData] = useState<PriceInfoFormData>({
     name: name,

@@ -42,7 +42,7 @@ import { cn } from "@/lib/utils";
 import { useFieldInputStates } from "@/hooks/useFieldInputStates";
 import { toFieldMessageView } from "@/lib/forms/field-message-text";
 import { useLocale } from "@/providers/LocaleProvider";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { syncMessageDraftScope } from "@/stores/message-draft-scope";
 import { useActiveBranchId, isBranchContextAligned } from "@/features/system-templates/branch-context";
 import { describeReceiptLinkError } from "@/lib/receipt-link";
@@ -379,7 +379,6 @@ export function TemplateSendForm({
     setArea,
     setBirthday,
     setClientId,
-    setDueDate,
     setEndDate,
     setFullPrice,
     setGrant,
@@ -390,7 +389,7 @@ export function TemplateSendForm({
     setVoucherType,
     resetClientFields,
     resetEmployeeFields,
-  } = useFormStore();
+  } = useMessageFormStore();
 
   const branchContextReady = Boolean(
     isDraftScopeReady
@@ -618,7 +617,6 @@ export function TemplateSendForm({
     setName(client.name);
     setPhone(client.phone ?? "");
     setBirthday(client.birthday ?? "");
-    setDueDate(client.dueDate ?? "");
     setAddress(client.address ?? "");
     setStartDate(client.startDate ?? "");
     setEndDate(client.endDate ?? "");
@@ -1050,7 +1048,7 @@ export function TemplateSendForm({
     }
 
     const preparation = serviceRecordLinkPreparation;
-    const current = useFormStore.getState();
+    const current = useMessageFormStore.getState();
     if (current.clientId !== clientId || current.employeeId !== employeeId) return;
     if (preparation.kind === "group" && preparation.employeeId !== employeeId) return;
     serviceSendInFlight.current = true;
