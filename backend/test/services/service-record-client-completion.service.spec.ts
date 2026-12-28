@@ -1,7 +1,7 @@
 import { ConflictException, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { EMPLOYEE_SCHEDULE_OVERLAP_CODE } from "application/policies/employee-schedule-invariants.policy";
-import { applyClientServiceRecordCompletion } from "application/services/service-record-client-completion.service";
+import { applyClientServiceRecordCompletion, isClientCompletionBeforeStart } from "application/services/service-record-client-completion.service";
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
 import { refreshTokenExpiry } from "application/services/service-record-schedule-realignment.service";
 import { ServiceRecordTokenService } from "application/services/service-record-token.service";
@@ -200,6 +200,34 @@ describe("client service-record completion", () => {
         expect(f.client.endDate).toEqual(at("2026-11-20"));
         expect(f.client.serviceStatus).toBe("completed");
         expect(f.tx.admin_audit_event.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("detects only count-complete records before the start date without writing or warning", async () => {
+        const before = setup({ session: "2026-11-18", priorCompletion: true });
+        const onStart = setup({ session: "2026-11-20", priorCompletion: true });
+        const missingDay = setup({ session: "2026-11-18", priorCompletion: true });
+        missingDay.first.requiredSessionCount = 2;
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        try {
+            await expect(isClientCompletionBeforeStart(before.tx as never, scope)).resolves.toBe(true);
+            await expect(isClientCompletionBeforeStart(onStart.tx as never, scope)).resolves.toBe(false);
+            await expect(isClientCompletionBeforeStart(missingDay.tx as never, scope)).resolves.toBe(false);
+
+            for (const { tx, fence } of [before, onStart, missingDay]) {
+                expect(tx.admin_audit_event.create).not.toHaveBeenCalled();
+                expect(tx.client.updateMany).not.toHaveBeenCalled();
+                expect(tx.employee_schedule.updateMany).not.toHaveBeenCalled();
+                expect(tx.service_record_case.updateMany).not.toHaveBeenCalled();
+                expect(tx.service_record_assignment.updateMany).not.toHaveBeenCalled();
+                expect(tx.service_record_token.updateMany).not.toHaveBeenCalled();
+                expect(tx.message_trigger_job.updateMany).not.toHaveBeenCalled();
+                expect(tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+                expect(fence.appendScheduleWriteFence).not.toHaveBeenCalled();
+            }
+            expect(warn).not.toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
     });
 
     it("repeatedly skips backfill before the client start date without a BEFORE_START warning", async () => {

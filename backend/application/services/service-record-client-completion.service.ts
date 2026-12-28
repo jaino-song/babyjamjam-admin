@@ -33,23 +33,18 @@ export function isCountedServiceRecordDay(
         && (!record.endDate || date <= record.endDate.getTime() + CAREGIVER_DATE_WINDOW_DAYS * DAY_MS);
 }
 
-/** The caller owns the client write lock. All changes roll back with the submission. */
-export async function applyClientServiceRecordCompletion(
+async function evaluateClientCompletion(
     tx: Prisma.TransactionClient,
     scope: { branchId: string; clientId: number },
-    appliedAt: Date,
-    fence?: AgentAutomationRecordStoreService,
-    options: { backfill?: boolean; beforeWrite?: () => void } = {},
-): Promise<boolean> {
-    if (!tx.admin_audit_event?.findFirst || await readClientRecordCompletionLatch(tx, scope)) return false;
-
+    backfill?: boolean,
+) {
     const { branchId, clientId } = scope;
     const client = await tx.client.findFirst({
         where: { branchId, id: clientId, deletedAt: null },
         select: { startDate: true, endDate: true, serviceStatus: true, bookingConfirmedAt: true },
     });
     if (!client?.startDate || !client.endDate || !client.bookingConfirmedAt
-        || isManualStatus(client.serviceStatus) || !clientRecordCompletionRuleApplies(client.endDate)) return false;
+        || isManualStatus(client.serviceStatus) || !clientRecordCompletionRuleApplies(client.endDate)) return null;
 
     const records = await tx.service_record_case.findMany({
         where: { ...scope, ...countableServiceRecordCaseWhere() },
@@ -66,18 +61,52 @@ export async function applyClientServiceRecordCompletion(
     for (const record of records) {
         const { requiredSessionCount: required } = record;
         if (!record.completedAt || required === null || required <= 0
-            || (options.backfill && (record.finalizedAt || FINALIZED_SERVICE_RECORD_CASE_STATUSES.some((status) => status === record.status)))) return false;
+            || (backfill && (record.finalizedAt || FINALIZED_SERVICE_RECORD_CASE_STATUSES.some((status) => status === record.status)))) return null;
         const days = record.days.filter((day) => isCountedServiceRecordDay(day, record, required));
-        if (days.length !== required) return false;
+        if (days.length !== required) return null;
         if (!completedAt || record.completedAt > completedAt) completedAt = record.completedAt;
         for (const { serviceDate } of days) {
             if (!lastServiceDate || serviceDate > lastServiceDate) lastServiceDate = serviceDate;
         }
     }
-    if (!completedAt || !lastServiceDate) return false;
+    if (!completedAt || !lastServiceDate) return null;
 
     const endDate = new Date(lastServiceDate.toISOString().slice(0, 10));
-    if (endDate < client.startDate) {
+    return {
+        client: { startDate: client.startDate, endDate: client.endDate, serviceStatus: client.serviceStatus },
+        completedAt,
+        endDate,
+    };
+}
+
+function completionBeforeStart({ client, endDate }: { client: { startDate: Date }; endDate: Date }): boolean {
+    return endDate < client.startDate;
+}
+
+export async function isClientCompletionBeforeStart(
+    db: Prisma.TransactionClient,
+    scope: { branchId: string; clientId: number },
+): Promise<boolean> {
+    const completion = await evaluateClientCompletion(db, scope);
+    return completion !== null && completionBeforeStart(completion);
+}
+
+/** The caller owns the client write lock. All changes roll back with the submission. */
+export async function applyClientServiceRecordCompletion(
+    tx: Prisma.TransactionClient,
+    scope: { branchId: string; clientId: number },
+    appliedAt: Date,
+    fence?: AgentAutomationRecordStoreService,
+    options: { backfill?: boolean; beforeWrite?: () => void } = {},
+): Promise<boolean> {
+    if (!tx.admin_audit_event?.findFirst || await readClientRecordCompletionLatch(tx, scope)) return false;
+
+    const completion = await evaluateClientCompletion(tx, scope, options.backfill);
+    if (!completion) return false;
+
+    const { branchId, clientId } = scope;
+    const { client, completedAt, endDate } = completion;
+    if (completionBeforeStart(completion)) {
         if (!options.backfill) {
             logger.warn({
                 message: "Completion skipped: last counted record is before the client start date",
