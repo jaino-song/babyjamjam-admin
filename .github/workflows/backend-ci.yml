@@ -129,7 +129,7 @@ jobs:
         # tsc on the backend peaks near Node's default ~2 GB heap and has OOM'd on CI (run 41173922396).
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-        run: pnpm --filter ./backend run type-check
+        run: pnpm --filter ./backend run type-check --project tsconfig.ci.json
 
       - name: Build
         run: pnpm --filter ./backend run build
@@ -240,6 +240,9 @@ jobs:
 
           const args = [
             '--filter', './backend', 'test',
+            `--transform=${JSON.stringify({
+              '^.+\\.(t|j)s$': ['ts-jest', { tsconfig: { isolatedModules: true } }],
+            })}`,
             '--testPathIgnorePatterns=/node_modules/',
             '--testPathIgnorePatterns=/dist/',
             '--testPathIgnorePatterns=<rootDir>/test/e2e/',
