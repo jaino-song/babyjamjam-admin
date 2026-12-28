@@ -154,6 +154,10 @@ const countTemplate = {
   variables: [...variables(["name", "phone"]), { key: "count", label: "count", type: "number", required: false, min: 1, max: 10 }],
 } as MessageTemplate;
 
+// Templates that print no name and no number: one on a number tab, one with a name field.
+const printedTemplate = { id: "t6", name: "주소", content: "{{address}} {{birthday}}", variables: variables(["address", "birthday", "phone"]) } as MessageTemplate;
+const silentTemplate = { id: "t7", name: "주소 안내", content: "{{address}} 안내", variables: variables(["name", "address", "phone"]) } as MessageTemplate;
+
 const SYSTEM_FORMS = {
   reminder: ReminderMessageForm,
   "contract-reminder": ContractReminderMessageForm,
@@ -165,7 +169,7 @@ type SystemTab = keyof typeof SYSTEM_FORMS;
 
 const TABLE_15 = { fullPrice: "1500000", grant: "900000", actualPrice: "600000" };
 
-type Tab = "named" | "unnamed" | "greeting" | "price" | "notice" | "phoned" | "counted" | SystemTab | "service-feedback-link" | "receipt-link";
+type Tab = "named" | "unnamed" | "greeting" | "price" | "notice" | "phoned" | "counted" | "printed" | "silent" | SystemTab | "service-feedback-link" | "receipt-link";
 
 // What one message to a registered client, or to a typed person, must be on each tab.
 function toClient(tab: Tab, client: Client, clientId: number | undefined = client.id) {
@@ -219,6 +223,8 @@ function MessageTab({ tab }: { tab: Tab }) {
   if (tab === "notice") return <CustomTemplateForm template={noticeTemplate} {...props} />;
   if (tab === "phoned") return <CustomTemplateForm template={phoneTemplate} {...props} />;
   if (tab === "counted") return <CustomTemplateForm template={countTemplate} {...props} />;
+  if (tab === "printed") return <CustomTemplateForm template={printedTemplate} {...props} />;
+  if (tab === "silent") return <CustomTemplateForm template={silentTemplate} {...props} />;
   if (tab !== "service-feedback-link" && tab !== "receipt-link") {
     const SystemForm = SYSTEM_FORMS[tab];
     return <SystemForm {...props} />;
@@ -236,7 +242,7 @@ async function openTab(tab: Tab) {
   await settle();
 }
 
-const searchesNumber = (tab: Tab) => tab === "unnamed" || tab === "greeting" || tab === "notice";
+const searchesNumber = (tab: Tab) => tab === "unnamed" || tab === "greeting" || tab === "notice" || tab === "printed";
 const hasNameField = (tab: Tab) => tab === "named" || tab === "price";
 const pickerLabel = (tab: Tab) => (searchesNumber(tab) ? "휴대 전화번호" : "산모님 성함");
 let currentTab: Tab = "named";
@@ -2005,6 +2011,14 @@ describe("send with a person on screen who is not listed and whose text is unfin
     nothingSent();
   });
 
+  it("marks the name box when nobody is listed yet", async () => {
+    await show("named");
+    await typePhone(T1);
+    await pressSend();
+
+    expect(screen.getByText("산모님 성함을 입력해 주세요")).toBeInTheDocument();
+  });
+
   it("leaves the button grey while the number is not complete", async () => {
     await show("named");
     await typePhone("010-12");
@@ -2062,6 +2076,8 @@ describe("a press with boxes left empty", () => {
     nothingSent();
 
     await press("고객 선택 해제");
+    // The form emptied her, so neither her name box nor her number box is marked.
+    expect(fieldsAtFault()).toBe(0);
     await pressSend();
     expect(sentPayloads()).toEqual([priceOf(E, rate("A가1형", THIS_YEAR, "15"))]);
   });
@@ -2133,12 +2149,285 @@ describe("a press with boxes left empty", () => {
     await typePhone(T1);
     await typeName("홍길동");
     await count(wrong);
+    expect(listed()).toEqual([]);
+    // The browser's own note on the box is what staff get, not a line about a blank.
+    const noted = jest.fn();
+    screen.getByRole("spinbutton").addEventListener("invalid", noted);
     await pressSend();
+    expect(noted).toHaveBeenCalled();
+    expect(screen.queryByText(BLANK_REASON)).not.toBeInTheDocument();
     nothingSent();
 
     await count("3");
     await pressSend();
     expect(sentPayloads()).toEqual([{ receiver: T1, recipientName: "홍길동", clientId: undefined, message: "홍길동 3회" }]);
+  });
+});
+
+const HAND = "홍길동님 안내";
+const byHand = (receiver: string, message: string = HAND, recipientName?: string) => (
+  { receiver, recipientName, clientId: undefined, message }
+);
+const fieldsAtFault = () => document.querySelectorAll('[aria-invalid="true"]').length;
+
+describe("a text written by hand over a sentence with a value missing", () => {
+  const SENTENCE = "{{address}} {{birthday}}";
+
+  it("does not go on to the next number", async () => {
+    await show("printed");
+    await typePhone(T1);
+    await editBody(HAND);
+    await pressSend();
+    await typePhone(T2);
+
+    expect(bodyField().value).toBe(SENTENCE);
+    await pressSend();
+    expect(screen.getByText(BLANK_REASON)).toBeInTheDocument();
+    expect(sentPayloads()).toEqual([byHand(T1)]);
+  });
+
+  it("stays hers when a client was picked in between, and comes back with her", async () => {
+    await show("printed");
+    await typePhone(T1);
+    await editBody(HAND);
+    await pick(CLIENT_B);
+    await typePhone(T2);
+
+    expect(bodyField().value).toBe(SENTENCE);
+    await pressSend();
+    expect(screen.getByText(BLANK_REASON)).toBeInTheDocument();
+    nothingSent();
+    await typePhone(T1);
+    expect(bodyField().value).toBe(HAND);
+  });
+
+  it("is anyone's when it was written before anyone was on screen", async () => {
+    await show("printed");
+    await editBody(HAND);
+    await typePhone(T1);
+    await typePhone(T2);
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([byHand(T1), byHand(T2)]);
+  });
+
+  it("is kept when a name comes on screen after it was written for anyone", async () => {
+    await show("silent");
+    await editBody(HAND);
+    await typeName("홍길동");
+
+    expect(bodyField().value).toBe(HAND);
+  });
+
+  it("goes on to the next number when the sentence has nothing missing", async () => {
+    await show("printed");
+    await fill("address", "-");
+    await fill("birthday", "-");
+    await editBody(HAND);
+    await typePhone(T1);
+    await typePhone(T2);
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([byHand(T1), byHand(T2)]);
+  });
+
+  it("goes on to the next name when the sentence has nothing missing", async () => {
+    await show("silent");
+    await fill("address", "-");
+    await typeName("홍길동");
+    await editBody(HAND);
+    await typeName("김영희");
+
+    expect(bodyField().value).toBe(HAND);
+  });
+
+  it("stays with the name it was written for while the number is typed", async () => {
+    await show("silent");
+    await typeName("홍길동");
+    await editBody(HAND);
+    await typeName("김영희");
+    expect(bodyField().value).toBe("{{address}} 안내");
+    await typeName("홍길동");
+    await typePhone(T1);
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([byHand(T1, HAND, "홍길동")]);
+  });
+
+  it("ignores a name the number tab does not show", async () => {
+    await show("named");
+    await typeName("홍길동");
+    await show("printed");
+    await editBody(HAND);
+    await typePhone(T1);
+
+    expect(bodyField().value).toBe(HAND);
+  });
+
+  it("ignores the number a link tab holds, which this tab does not show", async () => {
+    await show("receipt-link");
+    await pick(CLIENT_B);
+    await show("printed");
+    await editBody(HAND);
+    await typePhone(T1);
+
+    expect(bodyField().value).toBe(HAND);
+  });
+});
+
+describe("send with others listed and a person half entered", () => {
+  const NAME_MISSING = "산모님 성함을 입력해 주세요";
+
+  it.each(["unnamed", "greeting"] as const)("sends nothing while her number is partial, and both once it is whole (%s)", async (tab) => {
+    await show(tab);
+    await pick(CLIENT_B);
+    await typePhone("01044");
+    if (tab === "unnamed") await fillBlanks();
+    await pressSend();
+
+    nothingSent();
+    expect(screen.getByRole("combobox", { name: "휴대 전화번호" })).toHaveAttribute("aria-invalid", "true");
+    await typePhone(T2);
+    expect(fieldsAtFault()).toBe(0);
+    await pressSend();
+    expect(sentPayloads()).toEqual([toClient(tab, CLIENT_B), toTyped(tab, T2, "")]);
+  });
+
+  const printedFor = (receiver: string, recipientName: string, message: string, clientId?: number) => (
+    { receiver, recipientName, clientId, message }
+  );
+  const listedB = () => printedFor(CLIENT_B.phone!, CLIENT_B.name, `${CLIENT_B.address} 안내`, CLIENT_B.id);
+
+  it("sends nothing while her name is missing from a finished text, and both once it is there", async () => {
+    await show("silent");
+    await pick(CLIENT_B);
+    await typePhone(T2);
+    await fill("address", "-");
+    await pressSend();
+
+    nothingSent();
+    expect(screen.getByText(NAME_MISSING)).toBeInTheDocument();
+    await typeName("새사람");
+    expect(screen.queryByText(NAME_MISSING)).not.toBeInTheDocument();
+    await pressSend();
+    expect(sentPayloads()).toEqual([listedB(), printedFor(T2, "새사람", "- 안내")]);
+  });
+
+  it("says why also while her boxes are empty", async () => {
+    await show("silent");
+    await pick(CLIENT_B);
+    await typePhone(T2);
+    await editBody("안내");
+    await pressSend();
+
+    nothingSent();
+    expect(screen.getByText(NAME_MISSING)).toBeInTheDocument();
+  });
+
+  it("drops the field messages once she is emptied, and sends the list", async () => {
+    await show("named");
+    await pick(CLIENT_B);
+    await typePhone(T2);
+    await fillBlanks();
+    await pressSend();
+    await typePhone("");
+
+    expect(screen.queryByText(NAME_MISSING)).not.toBeInTheDocument();
+    await pressSend();
+    expect(sentPayloads()).toEqual([toClient("named", CLIENT_B)]);
+  });
+
+  it("is not set off by letters typed in the number search", async () => {
+    await show("unnamed");
+    await pick(CLIENT_B);
+    await typePhone("홍길동");
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([toClient("unnamed", CLIENT_B)]);
+  });
+
+  it("is not a listed person whose name was erased", async () => {
+    await show("named");
+    await pick(CLIENT_B);
+    await typePhone(T1);
+    await typeName("홍길동");
+    await fillBlanks();
+    await press("고객 이름 입력 지우기");
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([toClient("named", CLIENT_B), toTyped("named", T1, "홍길동")]);
+  });
+
+  it("leaves a gap other than the name or number to the browser's check", async () => {
+    mockPriceRows = yearTable;
+    mockClients = [E];
+    await show("price");
+    await pick(E);
+    await typePhone(T1);
+    await typeName("홍길동");
+    await editBody(HAND);
+    await pressSend();
+
+    nothingSent();
+    expect(screen.queryByText("바우처 유형을 선택해 주세요")).not.toBeInTheDocument();
+  });
+});
+
+describe("a number her box does not take", () => {
+  const count = async (value: string) => {
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value } });
+    await settle();
+  };
+  const counted = (client: Client, times: string) => (
+    { receiver: client.phone!, recipientName: client.name, clientId: client.id, message: `${client.name} ${times}회` }
+  );
+
+  beforeEach(() => show("counted"));
+
+  it("is not kept in a listed text after she is cleared", async () => {
+    await pick(CLIENT_B);
+    await count("11");
+    expect(listed()).toEqual([]);
+    await pressSend();
+    await press("고객 선택 해제");
+    await count("");
+    await pressSend();
+
+    nothingSent();
+  });
+
+  it("is not sent for the one it was typed for after another is picked", async () => {
+    await typePhone(T1);
+    await typeName("홍길동");
+    await count("11");
+    await pick(CLIENT_B);
+    await count("3");
+    await pressSend();
+
+    expect(sentPayloads()).toEqual([counted(CLIENT_B, "3")]);
+  });
+
+  it("takes her off the list until it is corrected, and she returns to her place", async () => {
+    await pick(CLIENT_B);
+    await count("3");
+    await pick(CLIENT_C);
+    await pick(CLIENT_B);
+    await count("11");
+
+    expect(listed()).toEqual([pill(CLIENT_C.name, CLIENT_C.phone!)]);
+    await count("5");
+    await pressSend();
+    expect(sentPayloads()).toEqual([counted(CLIENT_B, "5"), counted(CLIENT_C, "3")]);
+  });
+
+  it("does not touch a number typed in a text box", async () => {
+    await show("named");
+    await typePhone(T1);
+    await typeName("홍길동");
+    await fillBlanks();
+    await fill("address", "2.5");
+
+    await waitFor(() => expect(listed()).toHaveLength(1));
   });
 });
 

@@ -540,6 +540,11 @@ export function TemplateSendForm({
   // a word. Send stays pressable for her and says why instead.
   const isHeldBack = !isPreparedLinkDelivery && isRecipientValid && hasUnfilledValue
     && !recipientQueue.some((item) => item.phone === recipientPhone && item.clientId === selectedClientId);
+  // The same goes for someone half entered beside a list: a number that is not whole, or one
+  // without the name this tab needs.
+  const isHalfEntered = hasQueuedRecipients && Boolean(recipientPhone && recipientValidationMessage)
+    && !recipientQueue.some((item) => item.phone === recipientPhone);
+  const staysPressable = isHeldBack || isHalfEntered;
   const validationMessage = templateValidationMessage
     ?? (!branchContextReady
       ? "지점이 변경되어 발송할 수 없습니다. 현재 지점에서 수신자를 다시 입력해 주세요."
@@ -547,12 +552,12 @@ export function TemplateSendForm({
         ? serviceRecordValidationMessage
         : isReceiptLinkDelivery
           ? receiptLinkValidationMessage
-        : hasQueuedRecipients && !isHeldBack
+        : hasQueuedRecipients && !staysPressable
           ? null
           : recipientValidationMessage ?? templateFieldValidationMessage ?? messageValidationMessage);
   const isSubmitDisabled = !branchContextReady
     || !templateReady
-    || (Boolean(validationMessage) && !isHeldBack)
+    || (Boolean(validationMessage) && !staysPressable)
     || (isServiceRecordLinkDelivery && !serviceRecordLinkPreparation)
     || (isReceiptLinkDelivery && !receiptLinkPreparation)
     || isSending
@@ -811,6 +816,10 @@ export function TemplateSendForm({
     </div>
   ) : null;
 
+  // A refused send marks the name and number boxes. With recipients already queued, that is only while
+  // someone is half entered: once she is complete or emptied there is nothing to mark.
+  const showsRefusal = rejectedSubmitCount > 0 && (!hasQueuedRecipients || isHalfEntered);
+
   // The phone field of the autocomplete layouts shows its own problems in its
   // label row instead of the top alert (recipients already queued make it optional).
   const phoneSlotMessage: ClientAutocompleteLabelMessage | null = (() => {
@@ -831,7 +840,7 @@ export function TemplateSendForm({
 
   // The recipient name field explains a missing name in its own label row too.
   const recipientNameMessage: ClientAutocompleteLabelMessage | null =
-    requiresRecipientName && !recipientName && rejectedSubmitCount > 0
+    requiresRecipientName && !recipientName && showsRefusal
       ? { tone: "error", text: "산모님 성함을 입력해 주세요" }
       : null;
 
@@ -1271,6 +1280,16 @@ export function TemplateSendForm({
       return;
     }
 
+    // The browser's check is passed over for empty boxes only. A wrong value, such as a number
+    // outside its range, still stops the send.
+    const wrongBox = Array.from(event.currentTarget.querySelectorAll("input")).find(
+      ({ validity }) => validity.rangeUnderflow || validity.rangeOverflow || validity.stepMismatch,
+    );
+    if (wrongBox) {
+      wrongBox.reportValidity();
+      return;
+    }
+
     if (validationMessage) {
       setRejectedSubmitCount((count) => count + 1);
       // A recipient name or phone problem is explained by that field's own message;
@@ -1280,16 +1299,6 @@ export function TemplateSendForm({
       if (isPreparedLinkDelivery) {
         toast({ variant: "destructive", description: validationMessage });
       }
-      return;
-    }
-
-    // The browser's check is passed over for empty boxes only. A wrong value, such as a number
-    // outside its range, still stops the send.
-    const wrongBox = Array.from(event.currentTarget.querySelectorAll("input")).find(
-      ({ validity }) => validity.rangeUnderflow || validity.rangeOverflow || validity.stepMismatch,
-    );
-    if (wrongBox) {
-      wrongBox.reportValidity();
       return;
     }
 
@@ -1383,9 +1392,9 @@ export function TemplateSendForm({
       className={cn("flex min-h-0 flex-col gap-4 rounded-[20px] bg-v3-dim-white p-5", className)}
       onSubmit={handleSubmit}
       // The browser would hold the press on an empty required box. That would hide why someone is
-      // held back, and would stop a send whose text needs nothing from the box: the person on
+      // left out, and would stop a send whose text needs nothing from the box: the person on
       // screen is complete, or nobody is on screen and the list is what goes out.
-      noValidate={isHeldBack || currentQueueItem !== null || (hasQueuedRecipients && !recipientName && !recipientPhone)}
+      noValidate={staysPressable || currentQueueItem !== null || (hasQueuedRecipients && !recipientName && !recipientPhone)}
     >
       <div data-component="desktop_messages_sections_template-send-form_header" className="flex items-start justify-between gap-4">
         <div className="min-w-0">
@@ -1449,7 +1458,7 @@ export function TemplateSendForm({
                     label="휴대 전화번호"
                     placeholder="010-1234-5678"
                     required
-                    submitted={rejectedSubmitCount > 0}
+                    submitted={showsRefusal}
                   />
                 </TemplateFieldGridItem>
               </>
