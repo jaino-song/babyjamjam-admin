@@ -1,7 +1,5 @@
 import { create } from "zustand";
 
-import type { Client } from "@/lib/client/types";
-
 interface MessageFormStore {
     clientId: number | null;
     name: string;
@@ -27,7 +25,6 @@ interface MessageFormStore {
     setPhone: (phone: string) => void;
     setBirthday: (birthday: string) => void;
     setAddress: (address: string) => void;
-    pickClient: (client: Client) => void;
     resetClientFields: () => void;
     setEmployeeName: (employeeName: string) => void;
     setEmployeePhone: (employeePhone: string) => void;
@@ -47,7 +44,7 @@ interface MessageFormStore {
     resetAll: () => void;
 }
 
-// 고객 한 사람의 값이에요. 고객을 고르면 모두 그 고객의 값이 되고, 지우면 함께 비워요.
+// 고객 한 사람의 값이에요. 고객을 지울 때 함께 비워요.
 const NO_CLIENT = {
     clientId: null,
     name: "",
@@ -82,21 +79,6 @@ export const useMessageFormStore = create<MessageFormStore>((set) => ({
     setPhone: (phone) => set({ phone }),
     setBirthday: (birthday) => set({ birthday }),
     setAddress: (address) => set({ address }),
-    pickClient: (client) => set({
-        clientId: client.id,
-        name: client.name,
-        phone: client.phone ?? "",
-        birthday: client.birthday ?? "",
-        address: client.address ?? "",
-        startDate: client.startDate ?? "",
-        endDate: client.endDate ?? "",
-        fullPrice: client.fullPrice ?? "",
-        grant: client.grant ?? "",
-        actualPrice: client.actualPrice ?? "",
-        voucherType: client.type ?? "",
-        voucherDuration: client.duration == null ? "" : String(client.duration),
-        area: client.areaId ?? "",
-    }),
     resetClientFields: () => set({ ...NO_CLIENT }),
     setEmployeeName: (employeeName) => set({ employeeName }),
     setEmployeePhone: (employeePhone) => set({ employeePhone }),

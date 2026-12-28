@@ -204,7 +204,7 @@ async function useMessageScreens() {
   const sendButton = screen.getByRole("button", { name: /즉시 발송/ });
   await waitFor(() => expect(sendButton).toBeEnabled());
   await act(async () => { fireEvent.click(sendButton); });
-  // Picking B on the link tab replaced the number typed earlier, so only B is sent to.
+  // Picking B on the link tab emptied the number typed earlier, so only B, picked again here, is sent to.
   await waitFor(() => expect(jest.mocked(messageDeliveryApi.sendSms).mock.calls.slice(sendsBefore))
     .toEqual([[expect.objectContaining({ clientId: 603, recipientName: "정하늘", receiver: CLIENT_B.phone }), "branch-a"]]));
   await waitFor(() => expect(phoneField()).toHaveValue(""));

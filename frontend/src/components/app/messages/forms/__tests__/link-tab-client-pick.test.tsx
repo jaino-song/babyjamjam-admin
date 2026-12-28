@@ -65,6 +65,11 @@ const CLIENT_B: Client = {
   startDate: "2027-05-03", endDate: "2027-05-21", areaId: "연수",
 };
 const CLIENT_WITHOUT_PHONE: Client = { ...CLIENT_B, id: 605, name: "한소리", phone: null };
+const CLIENT_C: Client = {
+  ...CLIENT_A, id: 607, name: "최다온", birthday: "1995-05-15", address: "인천시 부평구", phone: "010-3333-4444",
+  type: "C가1형", duration: 20, fullPrice: "800000", grant: "500000", actualPrice: "200000",
+  startDate: "2027-07-05", endDate: "2027-07-30", areaId: "부평",
+};
 const TYPED_PHONE = "010-9999-8888";
 
 // Every client field a template can print.
@@ -79,6 +84,8 @@ const messageFor = (client: Client, name = client.name) => [
   name, client.address, client.birthday, client.startDate, client.endDate, client.fullPrice, client.grant,
   client.actualPrice, client.type, String(client.duration), client.areaId,
 ].join("|");
+// The details template for a recipient with no details: a value that is empty keeps its placeholder.
+const messageWithoutDetails = (name: string) => [name, ...PRINTED.slice(1).map((key) => `{{${key}}}`)].join("|");
 // A template tab that prints only the name, so it can be sent with no client details.
 const nameOnlyTemplate: MessageTemplate = {
   id: "t2", name: "인사", content: "{{name}}님, 안녕하세요.",
@@ -156,7 +163,8 @@ async function pick(client: Client) {
   await settle();
 }
 
-const clearPick = () => fireEvent.click(screen.getByRole("button", { name: /고객 선택 해제|고객 이름 입력 지우기/ }));
+const CLEAR_LABEL = /고객 선택 해제|고객 이름 입력 지우기/;
+const clearPick = () => fireEvent.click(screen.getByRole("button", { name: CLEAR_LABEL }));
 const typePhone = (value: string) => fireEvent.change(phoneField(), { target: { value } });
 
 async function send() {
@@ -185,7 +193,7 @@ afterAll(() => {
 beforeEach(() => {
   jest.clearAllMocks();
   document.cookie = "selected_branch_id=branch-a; path=/";
-  mockClients = [CLIENT_A, CLIENT_B, CLIENT_WITHOUT_PHONE];
+  mockClients = [CLIENT_A, CLIENT_B, CLIENT_C, CLIENT_WITHOUT_PHONE];
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   useMessageFormStore.getState().resetAll();
   jest.mocked(messageDeliveryApi.checkSmsDuplicate).mockResolvedValue({
@@ -225,80 +233,122 @@ function receiptOf(clientId: number) {
   };
 }
 
-describe.each(["service-feedback-link", "receipt-link"] as const)("a client picked on the %s tab", (linkTab) => {
-  // Staff type a number for someone without a client record on a template tab.
-  async function typeRecipientOnTemplateTab() {
-    await openTab("template");
-    typeName("새고객");
-    typePhone(TYPED_PHONE);
-    await settle();
-  }
+// A link tab picks who the link is about, not who a message goes to. Whatever the
+// message fields held before it, a template tab must then behave as if they had been empty.
+const NEW_PHONE = "010-4444-2222";
+const EARLIER = [
+  "nothing",
+  "a client picked on a template tab",
+  "a typed number",
+  // The details of the picked client stay, with no client selected any more.
+  "a number typed over a picked client",
+] as const;
+type Earlier = (typeof EARLIER)[number];
 
-  it("replaces a number typed earlier, in what the template tab shows and sends", async () => {
-    await typeRecipientOnTemplateTab();
-    await openTab(linkTab);
-    await pick(CLIENT_B);
-    await openTab("template");
-
-    expect(phoneField()).toHaveValue(CLIENT_B.phone);
-    await send();
-
-    expect(sentPayloads()).toEqual([
-      { receiver: CLIENT_B.phone, recipientName: CLIENT_B.name, clientId: undefined, message: messageFor(CLIENT_B) },
-    ]);
-  });
-
-  it("replaces every value of the client picked earlier", async () => {
+async function fillEarlier(earlier: Earlier) {
+  if (earlier === "a client picked on a template tab") {
     await openTab("template");
     await pick(CLIENT_A);
-    await openTab(linkTab);
-    await pick(CLIENT_B);
-    await openTab("template");
-
-    await send();
-
-    expect(sentPayloads()).toEqual([
-      { receiver: CLIENT_B.phone, recipientName: CLIENT_B.name, clientId: undefined, message: messageFor(CLIENT_B) },
-    ]);
-  });
-
-  it("leaves the phone empty for a client without one", async () => {
-    await typeRecipientOnTemplateTab();
-    await openTab(linkTab);
-    await pick(CLIENT_WITHOUT_PHONE);
-    await openTab("template");
-
-    expect(phoneField()).toHaveValue("");
-    expect(sendButton()).toBeDisabled();
-    expect(useMessageFormStore.getState()).toMatchObject({ name: CLIENT_WITHOUT_PHONE.name, phone: "" });
-  });
-
-  async function sendGreetingToTypedRecipient() {
+  } else if (earlier === "a typed number") {
     await openTab("name-only");
     typeName("새고객");
     typePhone(TYPED_PHONE);
-    await send();
-    expect(sentPayloads().at(-1)).toEqual(
-      { receiver: TYPED_PHONE, recipientName: "새고객", clientId: undefined, message: greetingTo("새고객") },
-    );
-  }
-
-  it("leaves nothing of the client after it is cleared there", async () => {
+    await settle();
+  } else if (earlier === "a number typed over a picked client") {
     await openTab("template");
     await pick(CLIENT_A);
-    await openTab(linkTab);
-    clearPick();
-    await openTab("template");
+    typePhone(TYPED_PHONE);
+    await settle();
+  }
+}
 
-    expect(phoneField()).toHaveValue("");
-    expect(printedDetails()).toBe("");
-    await sendGreetingToTypedRecipient();
-    expect(sentPayloads()).toHaveLength(1);
+const LINK_ACTIONS = {
+  "B is picked": () => pick(CLIENT_B),
+  "another name is typed": async () => typeName("다른산모"),
+  "the client is cleared": async () => {
+    // With nothing shown there is nothing to clear until a client is picked.
+    if (!screen.queryByRole("button", { name: CLEAR_LABEL })) await pick(CLIENT_B);
+    clearPick();
+  },
+};
+
+const greeting = (receiver: string, recipientName: string) => (
+  { receiver, recipientName, clientId: undefined, message: greetingTo(recipientName) }
+);
+const pickedC = { receiver: CLIENT_C.phone, recipientName: CLIENT_C.name, clientId: CLIENT_C.id, message: messageFor(CLIENT_C) };
+
+const NEXT_STEPS = {
+  "nothing else is done": { tab: "name-only", act: async () => undefined },
+  "C is searched and picked": { tab: "template", act: () => pick(CLIENT_C) },
+  "a new name is typed": { tab: "name-only", act: async () => typeName("새이름") },
+  "a number is typed": { tab: "name-only", act: async () => typePhone(NEW_PHONE) },
+} as const;
+
+type Expected = Record<keyof typeof NEXT_STEPS, object[]>;
+const NAME_WITHOUT_PHONE = (name: string): Expected => ({
+  "nothing else is done": [],
+  "C is searched and picked": [pickedC],
+  "a new name is typed": [],
+  "a number is typed": [greeting(NEW_PHONE, name)],
+});
+const EMPTY_FIELDS: Expected = {
+  "nothing else is done": [],
+  "C is searched and picked": [pickedC],
+  "a new name is typed": [],
+  "a number is typed": [],
+};
+// The receipt tab shows B's number and keeps it, so a template tab queues it. Typing over
+// the name there relabels that number: the template tab's own behaviour, left as it was.
+const RECEIPT_PICK: Expected = {
+  "nothing else is done": [greeting(CLIENT_B.phone!, CLIENT_B.name)],
+  "C is searched and picked": [
+    { receiver: CLIENT_B.phone, recipientName: CLIENT_C.name, clientId: undefined, message: messageWithoutDetails(CLIENT_C.name) },
+    pickedC,
+  ],
+  "a new name is typed": [greeting(CLIENT_B.phone!, "새이름")],
+  "a number is typed": [greeting(CLIENT_B.phone!, CLIENT_B.name), greeting(NEW_PHONE, CLIENT_B.name)],
+};
+
+const LINK_ORDERS = [
+  { linkTab: "service-feedback-link", action: "B is picked", expected: NAME_WITHOUT_PHONE(CLIENT_B.name) },
+  { linkTab: "service-feedback-link", action: "another name is typed", expected: NAME_WITHOUT_PHONE("다른산모") },
+  { linkTab: "service-feedback-link", action: "the client is cleared", expected: EMPTY_FIELDS },
+  { linkTab: "receipt-link", action: "B is picked", expected: RECEIPT_PICK },
+  { linkTab: "receipt-link", action: "the client is cleared", expected: EMPTY_FIELDS },
+] as const;
+
+describe.each(LINK_ORDERS)("after $action on the $linkTab tab", ({ linkTab, action, expected }) => {
+  describe.each(Object.keys(NEXT_STEPS) as (keyof typeof NEXT_STEPS)[])("when %s on a template tab", (step) => {
+    it.each(EARLIER)("sends the same, with %s before", async (earlier) => {
+      await fillEarlier(earlier);
+      await openTab(linkTab);
+      await LINK_ACTIONS[action]();
+      await openTab(NEXT_STEPS[step].tab);
+      expect(printedDetails()).toBe("");
+
+      await NEXT_STEPS[step].act();
+      if (expected[step].length > 0) await send();
+      else {
+        await settle();
+        expect(sendButton()).toBeDisabled();
+      }
+
+      expect(sentPayloads()).toEqual(expected[step]);
+    });
+  });
+});
+
+describe("what a link tab leaves in the message fields", () => {
+  it("is no phone for a client without one, whatever was typed before", async () => {
+    await fillEarlier("a typed number");
+    await openTab("receipt-link");
+    await pick(CLIENT_WITHOUT_PHONE);
+
+    expect(useMessageFormStore.getState()).toMatchObject({ name: CLIENT_WITHOUT_PHONE.name, phone: "" });
   });
 
-  it("leaves nothing of a client after a link is sent", async () => {
-    await openTab("template");
-    await pick(CLIENT_A);
+  it.each(["service-feedback-link", "receipt-link"] as const)("is nothing of a client after the %s link is sent", async (linkTab) => {
+    await fillEarlier("a client picked on a template tab");
     await openTab(linkTab);
     if (linkTab === "service-feedback-link") fireEvent.click(screen.getByRole("button", { name: "관리사 선택" }));
     await pick(CLIENT_B);
@@ -307,8 +357,11 @@ describe.each(["service-feedback-link", "receipt-link"] as const)("a client pick
 
     expect(phoneField()).toHaveValue("");
     expect(printedDetails()).toBe("");
-    await sendGreetingToTypedRecipient();
-    expect(sentPayloads()).toHaveLength(1);
+    await openTab("name-only");
+    typeName("새고객");
+    typePhone(TYPED_PHONE);
+    await send();
+    expect(sentPayloads()).toEqual([greeting(TYPED_PHONE, "새고객")]);
   });
 });
 
@@ -334,18 +387,6 @@ describe("another name typed on the service-record link tab", () => {
     expect(sentPayloads()).toEqual([
       { receiver: TYPED_PHONE, recipientName: "다른산모", clientId: undefined, message: greetingTo("다른산모") },
     ]);
-  });
-
-  it("leaves no number that was typed for someone else", async () => {
-    await openTab("template");
-    typeName("새고객");
-    typePhone(TYPED_PHONE);
-    await openTab("service-feedback-link");
-    typeName("다른산모");
-    await openTab("template");
-
-    expect(phoneField()).toHaveValue("");
-    expect(sendButton()).toBeDisabled();
   });
 });
 
