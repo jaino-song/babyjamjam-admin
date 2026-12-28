@@ -6,8 +6,9 @@ import {
 } from "domain/repositories/eformsign-doc.repository.interface";
 
 /**
- * Provider-review-stage (070) contracts with their auto-finalize bookkeeping —
- * the dashboard's 검토 필요 계약서 card. Branch scoping is the caller's job:
+ * Contracts at the provider review request (070) or provider confirm step (060),
+ * with auto-finalize bookkeeping for the dashboard's 검토 필요 계약서 card.
+ * Branch scoping is the caller's job:
  * the same pool feeds the (unscoped) nightly scheduler.
  */
 @Injectable()

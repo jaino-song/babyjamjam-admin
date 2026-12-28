@@ -7,6 +7,8 @@ jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
     assertNoUnresolvedAuthorityForDocuments: jest.fn().mockResolvedValue(undefined),
 }));
 
+import type { eformsign_doc } from "@prisma/client";
+import { EformsignDocMapper } from "infrastructure/database/mapper/eformsign-doc.mapper";
 import { SbEformsignDocRepository } from "infrastructure/database/repositories/sb.eformsign-doc.repository";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import {
@@ -18,6 +20,7 @@ import {
 } from "domain/constants/eformsign-doc-status.constants";
 import { EformsignDocEntity } from "domain/entities/eformsign-doc.entity";
 import {
+    EformsignDocMappingError,
     EformsignDocOwnershipConflictError,
     EformsignDocStaleUpdateError,
 } from "domain/repositories/eformsign-doc.repository.interface";
@@ -78,13 +81,19 @@ describe("SbEformsignDocRepository", () => {
     let eformsignDocModel: ReturnType<typeof createMockPrismaEformsignDoc>;
     let repository: SbEformsignDocRepository;
     let userModel: { findMany: jest.Mock };
+    let serviceRecordCaseModel: { findMany: jest.Mock };
+    let adminAuditEventModel: { findMany: jest.Mock };
 
     beforeEach(() => {
         eformsignDocModel = createMockPrismaEformsignDoc();
         userModel = { findMany: jest.fn() };
+        serviceRecordCaseModel = { findMany: jest.fn().mockResolvedValue([]) };
+        adminAuditEventModel = { findMany: jest.fn().mockResolvedValue([]) };
         repository = new SbEformsignDocRepository({
             eformsign_doc: eformsignDocModel,
             user: userModel,
+            service_record_case: serviceRecordCaseModel,
+            admin_audit_event: adminAuditEventModel,
         } as unknown as PrismaService);
     });
 
@@ -595,16 +604,123 @@ describe("SbEformsignDocRepository", () => {
 
     it("review query excludes voided rows while keeping live review contracts", async () => {
         eformsignDocModel.findMany.mockImplementation(async ({ where }) => [
-            { documentId: "live", branchId: "branch-1", detailPayload: null, stepRecipientName: "산모", voidedAt: null },
-            { documentId: "voided", branchId: "branch-1", detailPayload: null, stepRecipientName: "산모", voidedAt: new Date() },
+            { documentId: "live", statusType: "070", branchId: "branch-1", detailPayload: null, stepRecipientName: "산모", voidedAt: null },
+            { documentId: "voided", statusType: "070", branchId: "branch-1", detailPayload: null, stepRecipientName: "산모", voidedAt: new Date() },
         ].filter((doc) => where.voidedAt === undefined || doc.voidedAt === where.voidedAt));
         const docs = await repository.findReviewStageContracts();
         expect(docs.map((doc) => doc.documentId)).toEqual(["live"]);
         expect(eformsignDocModel.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
-            documentKind: "contract", statusType: { in: ["070", "70", "doc_request_reviewer"] }, permanentPurgeRequestedAt: null, voidedAt: null,
+            documentKind: "contract",
+            statusType: { in: ["070", "70", "doc_request_reviewer", "060", "60", "doc_request_participant"] },
+            permanentPurgeRequestedAt: null,
+            voidedAt: null,
             OR: [{ clientId: null }, { client: { is: { deletedAt: null } } }],
         } }));
     });
+
+    it("keeps review requests and provider confirmations while excluding customer and unnamed participant steps", async () => {
+        eformsignDocModel.findMany.mockResolvedValue([
+            { ...legacyRow, documentId: "A", statusType: "070", stepType: "06", stepName: "검토자 1" },
+            { ...legacyRow, documentId: "B", statusType: "060", stepType: "05", stepName: "제공기관 확인" },
+            { ...legacyRow, documentId: "C", statusType: "060", stepType: "05", stepName: "이용자" },
+            { ...legacyRow, documentId: "D", statusType: "060", stepType: "05", stepName: "" },
+            { ...legacyRow, documentId: "E", statusType: "doc_request_participant", stepType: "05", stepName: "제공기관 확인" },
+            { ...legacyRow, documentId: "F", statusType: "070", stepType: "06", stepName: "" },
+            { ...legacyRow, documentId: "G", statusType: "060", stepType: "06", stepName: "이용자" },
+            { ...legacyRow, documentId: "H", statusType: "060", stepType: "06", stepName: "" },
+        ]);
+
+        const docs = await repository.findReviewStageContracts();
+
+        expect(docs.map((doc) => doc.documentId)).toEqual(["A", "B", "E", "F"]);
+    });
+
+    describe("review-stage contracts carry the client's record completion", () => {
+        const reviewRow = (overrides: Record<string, unknown>) => ({
+            ...legacyRow,
+            statusType: "070",
+            stepType: "06",
+            stepName: "검토자 1",
+            branchId: "branch-1",
+            client: { endDate: new Date("2026-12-10T00:00:00.000Z") },
+            ...overrides,
+        });
+
+        it("reports an open countable record case as incomplete, with the client's end date", async () => {
+            eformsignDocModel.findMany.mockResolvedValue([reviewRow({ documentId: "open", clientId: 55 })]);
+            serviceRecordCaseModel.findMany.mockResolvedValue([{ clientId: 55, completedAt: null, status: "COLLECTING" }]);
+
+            const docs = await repository.findReviewStageContracts();
+
+            expect(docs).toMatchObject([
+                { documentId: "open", clientEndDate: "2026-12-10", clientRecordCompletion: "incomplete" },
+            ]);
+            expect(serviceRecordCaseModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({ branchId: "branch-1", clientId: { in: [55] } }),
+            }));
+            expect(eformsignDocModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                select: expect.objectContaining({ clientId: true, client: { select: { endDate: true } } }),
+            }));
+        });
+
+        it("reports a complete record, a client without a record case, and an unlinked contract", async () => {
+            eformsignDocModel.findMany.mockResolvedValue([
+                reviewRow({ documentId: "done", clientId: 56 }),
+                reviewRow({ documentId: "no-case", clientId: 57 }),
+                reviewRow({ documentId: "unlinked", clientId: null, client: null }),
+            ]);
+            serviceRecordCaseModel.findMany.mockResolvedValue([
+                { clientId: 56, completedAt: new Date("2026-12-11T00:00:00.000Z"), status: "COMPLETED" },
+            ]);
+
+            const docs = await repository.findReviewStageContracts();
+
+            expect(docs).toMatchObject([
+                { documentId: "done", clientRecordCompletion: "complete" },
+                { documentId: "no-case", clientRecordCompletion: "none" },
+                { documentId: "unlinked", clientEndDate: null, clientRecordCompletion: "none" },
+            ]);
+        });
+
+        it("reads each branch separately and does not query when no contract has a linked client", async () => {
+            eformsignDocModel.findMany.mockResolvedValue([
+                reviewRow({ documentId: "a", clientId: 55, branchId: "branch-1" }),
+                reviewRow({ documentId: "b", clientId: 70, branchId: "branch-2" }),
+                reviewRow({ documentId: "c", clientId: 71, branchId: null }),
+            ]);
+            serviceRecordCaseModel.findMany.mockImplementation(async ({ where }) =>
+                where.branchId === "branch-2" ? [{ clientId: 70, completedAt: null, status: "COLLECTING" }] : []);
+
+            const docs = await repository.findReviewStageContracts();
+
+            expect(docs.map((doc) => [doc.documentId, doc.clientRecordCompletion])).toEqual([
+                ["a", "none"],
+                ["b", "incomplete"],
+                ["c", "none"],
+            ]);
+            expect(serviceRecordCaseModel.findMany).toHaveBeenCalledTimes(2);
+
+            serviceRecordCaseModel.findMany.mockClear();
+            eformsignDocModel.findMany.mockResolvedValue([reviewRow({ clientId: null, client: null })]);
+            await repository.findReviewStageContracts();
+            expect(serviceRecordCaseModel.findMany).not.toHaveBeenCalled();
+        });
+    });
+
+    it("passes through the stored expiry flag on review-stage contracts", async () => {
+        eformsignDocModel.findMany.mockResolvedValue([
+            { ...legacyRow, documentId: "expired", statusType: "070", expired: true },
+            { ...legacyRow, documentId: "live", statusType: "070", expired: false },
+        ]);
+
+        const docs = await repository.findReviewStageContracts();
+
+        expect(docs).toMatchObject([
+            { documentId: "expired", expired: true },
+            { documentId: "live", expired: false },
+        ]);
+    });
+
     it("excludes purge-pending rows from the headquarters list", async () => {
         eformsignDocModel.findMany.mockResolvedValue([legacyRow]);
 
@@ -787,31 +903,132 @@ describe("SbEformsignDocRepository", () => {
         expect(result?.documentKind).toBe("service_record_snapshot");
     });
 
-    it("finds a document without adding branchId to the unique where clause", async () => {
-        eformsignDocModel.findUnique.mockResolvedValue({
+    describe("findByDocumentIdUnscoped", () => {
+        const fullRow: eformsign_doc = {
             ...legacyRow,
-            branchId: null,
-            clientId: null,
-            documentKind: null,
-            employeeScheduleId: null,
+            branchId: "branch-1",
+            documentKind: "contract",
+            employeeScheduleId: 7,
             templateId: "template-1",
-            documentName: "외부 문서",
+            documentName: "테스트 문서",
             documentNumber: "DOC-001",
-            templateName: "표준 계약서",
-            customerName: "김고객",
-            creatorName: "생성자",
-            lastEditorName: "편집자",
+            templateName: "테스트 템플릿",
+            customerName: "테스트 고객",
+            customerPhone: null,
+            creatorName: "테스트 생성자",
+            lastEditorName: "테스트 편집자",
             stepRecipientTypes: "05,06",
+            autoRegisteredClient: false,
+            serviceRecordCaseId: null,
+            revisionId: null,
+            snapshotVersion: null,
+            snapshotChunkIndex: null,
+            detailPayload: { content: "synthetic detail" },
+            detailSourceUpdatedDate: null,
+            detailSyncedAt: null,
+            syncStatus: "pending",
+            syncError: null,
+            syncErrorAt: null,
+            permanentPurgeRequestedAt: null,
+            voidedAt: new Date("2026-07-02T00:00:00.000Z"),
+            voidedBy: "actor-1",
+            autoFinalizeAttempts: 0,
+            autoFinalizeLastAttemptAt: null,
+            autoFinalizeLastError: null,
+        };
+        const projectRow = (row: eformsign_doc) => async ({ select }: { select?: Record<string, boolean> }) =>
+            select
+                ? Object.fromEntries(Object.entries(row).filter(([field]) => select[field] === true))
+                : row;
+
+        it.each([
+            { label: "assigned", branchId: fullRow.branchId, clientId: fullRow.clientId },
+            { label: "unassigned", branchId: null, clientId: null },
+        ])("maps an $label row from only the domain and ownership fields", async ({ branchId, clientId }) => {
+            const row = { ...fullRow, branchId, clientId };
+            eformsignDocModel.findUnique.mockImplementation(projectRow(row));
+
+            const result = await repository.findByDocumentIdUnscoped(row.documentId);
+
+            expect(eformsignDocModel.findUnique).toHaveBeenCalledTimes(1);
+            const { where, select } = eformsignDocModel.findUnique.mock.calls[0][0];
+            expect(where).toEqual({ documentId: row.documentId });
+            // List mapper inputs independently of the repository's select constant.
+            expect(select).toEqual({
+                id: true,
+                documentId: true,
+                documentName: true,
+                documentNumber: true,
+                templateName: true,
+                customerName: true,
+                creatorName: true,
+                lastEditorName: true,
+                stepRecipientTypes: true,
+                createdDate: true,
+                updatedDate: true,
+                statusType: true,
+                statusDetail: true,
+                stepType: true,
+                stepIndex: true,
+                stepName: true,
+                stepRecipientType: true,
+                stepRecipientName: true,
+                stepRecipientSms: true,
+                expiredDate: true,
+                expired: true,
+                clientId: true,
+                documentKind: true,
+                employeeScheduleId: true,
+                templateId: true,
+                voidedAt: true,
+                voidedBy: true,
+                branchId: true,
+            });
+            expect(result).toStrictEqual({ document: EformsignDocMapper.toDomain(row), branchId });
         });
 
-        const result = await repository.findByDocumentIdUnscoped("doc-1");
+        it("returns null when the document does not exist", async () => {
+            eformsignDocModel.findUnique.mockResolvedValue(null);
 
-        expect(eformsignDocModel.findUnique).toHaveBeenCalledWith({
-            where: { documentId: "doc-1" },
+            await expect(repository.findByDocumentIdUnscoped(fullRow.documentId)).resolves.toBeNull();
+
+            expect(eformsignDocModel.findUnique).toHaveBeenCalledTimes(1);
         });
-        expect(eformsignDocModel.findUnique.mock.calls[0][0].where).not.toHaveProperty("branchId");
-        expect(result?.branchId).toBeNull();
-        expect(result?.document.documentName).toBe("외부 문서");
+
+        it.each([
+            {
+                label: "named missing void column",
+                error: Object.assign(new Error("column voided_at does not exist"), {
+                    code: "P2022",
+                    meta: { column: "eformsign_doc.voided_at" },
+                }),
+                templateId: fullRow.templateId,
+            },
+            { label: "missing column without metadata", error: pendingColumnWithoutFieldError, templateId: null },
+        ])("preserves ownership on a compatibility retry for a $label", async ({ error, templateId }) => {
+            eformsignDocModel.findUnique.mockRejectedValueOnce(error).mockImplementation(projectRow(fullRow));
+
+            const result = await repository.findByDocumentIdUnscoped(fullRow.documentId);
+
+            expect(eformsignDocModel.findUnique).toHaveBeenCalledTimes(2);
+            const { where, select } = eformsignDocModel.findUnique.mock.calls[1][0];
+            expect(where).toEqual({ documentId: fullRow.documentId });
+            expect(select.branchId).toBe(true);
+            expect(select).not.toHaveProperty("detailPayload");
+            expect(result?.branchId).toBe(fullRow.branchId);
+            expect(result?.document.templateId).toBe(templateId);
+            expect(result?.document.voidedAt).toBeNull();
+            expect(result?.document.voidedBy).toBeNull();
+        });
+
+        it("wraps a mapping failure without retrying the read", async () => {
+            eformsignDocModel.findUnique.mockImplementation(projectRow({ ...fullRow, statusType: "" }));
+
+            await expect(repository.findByDocumentIdUnscoped(fullRow.documentId))
+                .rejects.toBeInstanceOf(EformsignDocMappingError);
+
+            expect(eformsignDocModel.findUnique).toHaveBeenCalledTimes(1);
+        });
     });
 
     describe("findCompletionHealMetadata", () => {

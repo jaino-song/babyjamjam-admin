@@ -12,10 +12,25 @@ describe("evaluateAutoFinalize", () => {
         ctx: { sinceDate: string; todayKst: string; graceDays?: number; maxAttempts?: number } = context,
     ) {
         return evaluateAutoFinalize(
-            { contractEndDate, autoFinalizeAttempts: attempts },
+            { contractEndDate, autoFinalizeAttempts: attempts, expired: false },
             ctx,
         );
     }
+
+    it("excludes expired contracts and keeps otherwise identical live contracts eligible", () => {
+        const due = { contractEndDate: "2026-08-10", autoFinalizeAttempts: 0 };
+        const run = { sinceDate: "2026-08-08", todayKst: "2026-08-20" };
+
+        expect(evaluateAutoFinalize({ ...due, expired: true }, run)).toEqual({ eligible: false, reason: "expired" });
+        expect(evaluateAutoFinalize({ ...due, expired: false }, run)).toEqual({ eligible: true });
+    });
+
+    it("checks expiry before the attempt limit", () => {
+        expect(evaluateAutoFinalize(
+            { contractEndDate: "2026-08-10", autoFinalizeAttempts: 3, expired: true },
+            { sinceDate: "2026-08-08", todayKst: "2026-08-20" },
+        )).toEqual({ eligible: false, reason: "expired" });
+    });
 
     it("is due on the end date for the 17:00 KST run, with no grace period configured", () => {
         expect(verdict("2026-08-10", 0, { ...context, graceDays: 0 })).toEqual({ eligible: true });
@@ -84,6 +99,72 @@ describe("evaluateAutoFinalize", () => {
         expect(verdict("2026-08-09", 1, { ...context, maxAttempts: 1 })).toEqual({
             eligible: false,
             reason: "attempts-exhausted",
+        });
+    });
+
+    describe("client service record", () => {
+        const due = { contractEndDate: "2026-12-10", autoFinalizeAttempts: 0, expired: false };
+        const run = { sinceDate: "2026-08-08", todayKst: "2026-12-20", graceDays: 0 };
+
+        it("refuses a due contract while the client has an open record case under the completion rule", () => {
+            expect(evaluateAutoFinalize(
+                { ...due, clientEndDate: "2026-12-10", clientRecordCompletion: "incomplete" },
+                run,
+            )).toEqual({ eligible: false, reason: "client-record-incomplete" });
+        });
+
+        it("allows the contract once the record is complete", () => {
+            expect(evaluateAutoFinalize(
+                { ...due, clientEndDate: "2026-12-10", clientRecordCompletion: "complete" },
+                run,
+            )).toEqual({ eligible: true });
+        });
+
+        it("allows a client whose completion was latched", () => {
+            expect(evaluateAutoFinalize(
+                { ...due, clientEndDate: "2026-12-10", clientRecordCompletion: "latched" },
+                run,
+            )).toEqual({ eligible: true });
+        });
+
+        it("allows a client with no in-house record case, or no linked client", () => {
+            expect(evaluateAutoFinalize(
+                { ...due, clientEndDate: "2026-12-10", clientRecordCompletion: "none" },
+                run,
+            )).toEqual({ eligible: true });
+            expect(evaluateAutoFinalize(
+                { ...due, clientEndDate: null, clientRecordCompletion: "none" },
+                run,
+            )).toEqual({ eligible: true });
+            expect(evaluateAutoFinalize(due, run)).toEqual({ eligible: true });
+        });
+
+        it("allows a client whose end date is before the rule start date even with an open case", () => {
+            expect(evaluateAutoFinalize(
+                { ...due, clientEndDate: "2026-11-30", clientRecordCompletion: "incomplete" },
+                run,
+            )).toEqual({ eligible: true });
+            expect(evaluateAutoFinalize(
+                { ...due, clientEndDate: null, clientRecordCompletion: "incomplete" },
+                run,
+            )).toEqual({ eligible: true });
+        });
+
+        it("applies the rule on its first day", () => {
+            expect(evaluateAutoFinalize(
+                { ...due, clientEndDate: "2026-12-01", clientRecordCompletion: "incomplete" },
+                run,
+            )).toEqual({ eligible: false, reason: "client-record-incomplete" });
+        });
+
+        it("reports the date refusals before the record refusal", () => {
+            const open = { clientEndDate: "2026-12-10", clientRecordCompletion: "incomplete" as const };
+            expect(evaluateAutoFinalize({ ...due, ...open, expired: true }, run))
+                .toEqual({ eligible: false, reason: "expired" });
+            expect(evaluateAutoFinalize({ ...due, ...open, autoFinalizeAttempts: CONTRACT_AUTO_FINALIZE_MAX_ATTEMPTS }, run))
+                .toEqual({ eligible: false, reason: "attempts-exhausted" });
+            expect(evaluateAutoFinalize({ ...due, ...open, contractEndDate: "2026-12-25" }, run))
+                .toEqual({ eligible: false, reason: "end-date-not-passed" });
         });
     });
 });

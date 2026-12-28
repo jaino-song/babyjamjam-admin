@@ -8,6 +8,8 @@ export interface ServiceRecordToken {
     verifiedAt: string | null;
     expiresAt: string;
     state: ServiceRecordTokenState;
+    /** True when the link is past its date but stays valid until the record is complete. */
+    validUntilRecordComplete?: boolean;
 }
 
 export interface ServiceRecordLink {
@@ -602,6 +604,7 @@ export interface AdminServiceRecordCaseSummary {
     babyId: string | null;
     rank: number | null;
     babyCount: number | null;
+    babyName?: string | null;
     legacyName: string | null;
     retired: boolean;
     status: string;

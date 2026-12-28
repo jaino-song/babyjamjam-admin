@@ -245,14 +245,15 @@ describe("EformsignDocumentJobReconciliationService", () => {
         );
     });
 
-    it("completes finalization only after a completed provider status and mirror sync", async () => {
+    function finalizationAt(statusCode: string, source: EformsignDocumentJobEntity["source"]) {
         const repository = {
             markCompleted: jest.fn().mockResolvedValue(null),
-            markRequiresAttention: jest.fn(),
+            markRequiresAttention: jest.fn().mockResolvedValue(null),
         };
         const mirror = { syncDocument: jest.fn().mockResolvedValue({ status: "synced" }) };
         const finalizationJob = job({
             jobType: "finalize_document",
+            source,
             documentId: "doc-finalize",
             payload: { documentId: "doc-finalize" },
         });
@@ -261,11 +262,22 @@ describe("EformsignDocumentJobReconciliationService", () => {
             createCredentialBoundary() as never,
             { execute: jest.fn() } as never,
             {
-                execute: jest.fn().mockResolvedValue({ current_status: { status_type: "003" } }),
+                execute: jest.fn().mockResolvedValue({ current_status: { status_type: statusCode } }),
             } as never,
             { execute: jest.fn() } as never,
             mirror as never,
         );
+        return { service, finalizationJob, repository, mirror };
+    }
+
+    it.each([
+        ["staff", "003"],
+        ["auto_finalize", "003"],
+        ["auto_finalize", "050"],
+        ["auto_finalize", "072"],
+        ["staff", "062"],
+    ] as const)("completes %s finalization at %s after the mirror sync", async (source, statusCode) => {
+        const { service, finalizationJob, repository, mirror } = finalizationAt(statusCode, source);
 
         await expect(service.reconcile(finalizationJob, TEST_PRINCIPAL)).resolves.toEqual({
             status: "completed",
@@ -282,6 +294,37 @@ describe("EformsignDocumentJobReconciliationService", () => {
             "doc-finalize",
         );
     });
+
+    it("requires attention for a nightly finalization whose provider status is still 062", async () => {
+        const { service, finalizationJob, repository, mirror } = finalizationAt("062", "auto_finalize");
+
+        await expect(service.reconcile(finalizationJob, TEST_PRINCIPAL)).resolves.toMatchObject({
+            status: "requires_attention",
+            reason: "PROVIDER_STATE_UNFINISHED",
+        });
+        expect(repository.markRequiresAttention).toHaveBeenCalledWith(
+            finalizationJob.id,
+            finalizationJob.leaseToken,
+            "PROVIDER_STATE_UNFINISHED",
+        );
+        expect(repository.markCompleted).not.toHaveBeenCalled();
+        expect(mirror.syncDocument).not.toHaveBeenCalled();
+    });
+
+    it.each(["061", "080"])("requires attention for a nightly finalization that fails at %s", async (statusCode) => {
+        const { service, finalizationJob, repository } = finalizationAt(statusCode, "auto_finalize");
+
+        await expect(service.reconcile(finalizationJob, TEST_PRINCIPAL)).resolves.toMatchObject({
+            status: "requires_attention",
+            reason: "PROVIDER_TERMINAL_FAILURE",
+        });
+        expect(repository.markRequiresAttention).toHaveBeenCalledWith(
+            finalizationJob.id,
+            finalizationJob.leaseToken,
+            "PROVIDER_TERMINAL_FAILURE",
+        );
+    });
+
     // 계약-04: 071 (reviewer rejection) left the terminal set, so a finalization job that finds it is
     // "provider state unfinished" (070/072 may still follow), not a terminal failure; 080 stays terminal.
     it.each([

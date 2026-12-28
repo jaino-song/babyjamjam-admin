@@ -5,7 +5,7 @@ import { hasApprovedRecordLinkSender, lockRecordLinkSchedule } from "infrastruct
 import { isRecordLinkGroup, recordLinkHash, resolveRecordLinkGroup, RECORD_LINK_GROUP_CHANGED, RECORD_LINK_GROUP_LOG_MARKER } from "./service-record-link-group-source";
 import { serviceRecordGroupUrl } from "./service-record-link-group.service";
 import { RECEIPT_RECOVERY_PREFIX, type ReceiptRecoveryProof } from "domain/constants/receipt-job-recovery";
-import type { ReceiptReadiness } from "./sms-trigger-payload-enricher.registry";
+import type { ReceiptDeliveryCheck, ReceiptReadiness } from "./sms-trigger-payload-enricher.registry";
 import {
     isStandaloneReceiptJob, standaloneReceiptReference, STANDALONE_RECEIPT_HISTORY_PLACEHOLDER, STANDALONE_RECEIPT_LOG_REFERENCE,
     type StandaloneReceiptRequest,
@@ -46,6 +46,7 @@ import { MessageTriggerJobEntity, type MessageTriggerJobPayload } from "domain/e
 import { SmsAutomationSafeguardService, smsAutomationSafeguardReason } from "./sms-automation-safeguard.service";
 import { BranchSystemTemplateSnapshotError } from "domain/entities/branch-system-template-snapshot";
 import { SMS_DELIVERY_SNAPSHOT_VARIABLE } from "domain/constants/sms-delivery-snapshot";
+import { SERVICE_RECORD_REMINDER_LINKS_VARIABLE } from "domain/constants/service-record-reminder-message";
 import { isReservedAutomationJob } from "domain/constants/agent-automation-storage";
 import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
 import { AgentAutomationDispatchUncertainError } from "domain/errors/agent-automation-dispatch-uncertain.error";
@@ -142,6 +143,30 @@ interface ResolvedSmsTemplate {
     requiredVariableKeys: string[];
 }
 
+/** The two caregiver reminders: their links are not a record-link group and are written at send time. */
+function isServiceRecordReminderTemplate(templateKey: string): boolean {
+    return templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_REMINDER
+        || templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_MISSED_DATES;
+}
+
+/** The labelled links the reminder enricher stored for a caregiver who has several; null for one link or none. */
+function readReminderLinks(job: MessageTriggerJobEntity): { householdBabyCount: number; members: Array<{ activeRank: number; url: string }> } | null {
+    const stored = job.payload.templateVariables[SERVICE_RECORD_REMINDER_LINKS_VARIABLE];
+    if (!isServiceRecordReminderTemplate(job.templateKey) || !stored) return null;
+    try {
+        const parsed = JSON.parse(stored) as { householdBabyCount?: unknown; members?: unknown };
+        const members = Array.isArray(parsed.members) ? parsed.members : [];
+        if (!Number.isSafeInteger(parsed.householdBabyCount) || members.length < 2
+            || members.some((member) => !Number.isSafeInteger(member?.activeRank) || typeof member?.url !== "string")) return null;
+        return {
+            householdBabyCount: parsed.householdBabyCount as number,
+            members: members.map(({ activeRank, url }: { activeRank: number; url: string }) => ({ activeRank, url })),
+        };
+    } catch {
+        return null;
+    }
+}
+
 export class MissingSmsTemplateVariablesError extends Error {
     constructor(readonly variableKeys: string[]) {
         super(`SMS template is missing required values: ${variableKeys.join(", ")}`);
@@ -155,21 +180,21 @@ export class SmsTriggerDeliveryService {
 
     private readonly receiptRefusals = new WeakMap<MessageTriggerJobEntity, ReceiptRecoveryProof | null>();
     private readonly receiptProviderFences = new WeakMap<MessageTriggerJobEntity,
-        (transaction: Prisma.TransactionClient) => Promise<"allow" | "canceled" | "released" | "lost">>();
+        (transaction: Prisma.TransactionClient) => Promise<"allow" | "canceled" | "released" | "reopened" | "lost">>();
 
     receiptRefusal(job: MessageTriggerJobEntity): ReceiptRecoveryProof | null | undefined {
         return this.receiptRefusals.get(job);
     }
 
-    checkReceiptRecovery(branchId: string, clientId: number, documentId: number | null,
-        transaction: Prisma.TransactionClient, preparedJob?: MessageTriggerJobEntity): Promise<ReceiptReadiness> {
+    checkReceiptRecovery(branchId: string, clientId: number, check: ReceiptDeliveryCheck,
+        transaction: Prisma.TransactionClient): Promise<ReceiptReadiness> {
         return this.enricherRegistry?.get(MessageTriggerTemplateKey.SERVICE_END_NOTICE)?.checkRecovery?.(
-            branchId, clientId, documentId, transaction, preparedJob,
+            branchId, clientId, check, transaction,
         ) ?? Promise.resolve({ kind: "terminal" });
     }
 
     setReceiptProviderFence(job: MessageTriggerJobEntity,
-        fence: (transaction: Prisma.TransactionClient) => Promise<"allow" | "canceled" | "released" | "lost">): void {
+        fence: (transaction: Prisma.TransactionClient) => Promise<"allow" | "canceled" | "released" | "reopened" | "lost">): void {
         this.receiptProviderFences.set(job, fence);
     }
 
@@ -632,7 +657,8 @@ export class SmsTriggerDeliveryService {
             // to validate that an approved external capability is still usable.
             const hasStagedSnapshot = this.hasStagedDeliverySnapshot(job);
             const enricher = job.templateKey === MANUAL_SMS_TEMPLATE_KEY ? null : this.enricherRegistry?.get(job.templateKey) ?? null;
-            if (hasStagedSnapshot && (isStandaloneReceiptJob(job) || job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE)) {
+            if (hasStagedSnapshot && (isStandaloneReceiptJob(job) || job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
+                || isServiceRecordReminderTemplate(job.templateKey))) {
                 if (!enricher?.validateStagedSnapshot) {
                     throw new SmsTriggerDeliverySkipError(
                         "receipt_link_validation_unavailable",
@@ -711,7 +737,8 @@ export class SmsTriggerDeliveryService {
             // values against the current recipient/template contract.
             const hasStagedSnapshot = this.hasStagedDeliverySnapshot(job);
             const enricher = job.templateKey === MANUAL_SMS_TEMPLATE_KEY ? null : this.enricherRegistry?.get(job.templateKey) ?? null;
-            if (hasStagedSnapshot && (isStandaloneReceiptJob(job) || job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE)) {
+            if (hasStagedSnapshot && (isStandaloneReceiptJob(job) || job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
+                || isServiceRecordReminderTemplate(job.templateKey))) {
                 if (!enricher?.validateStagedSnapshot) {
                     throw new SmsTriggerDeliverySkipError(
                         "receipt_link_validation_unavailable",
@@ -915,7 +942,7 @@ export class SmsTriggerDeliveryService {
 
         const admission = await runSmsQuietHoursAdmission(this.quietHours, this.systemSettingService, job.branchId, snapshot.receiver,
             async (decision, transaction): Promise<
-                | { kind: "receipt-fenced"; result: "canceled" | "released" }
+                | { kind: "receipt-fenced"; result: "canceled" | "released" | "reopened" }
                 | { kind: "ready"; attempt: MessageLogEntity }
                 | { kind: "held"; hold: MessageQuietHold }
                 | { kind: "standalone-denied"; reason: string }
@@ -934,13 +961,16 @@ export class SmsTriggerDeliveryService {
                         const canceled = await transaction.message_trigger_job.findFirst({
                             where: { id: job.id, branchId: job.branchId, status: "canceled" }, select: { cancelReason: true },
                         });
-                        const draft = await transaction.message_log.updateMany({
-                            where: { id: persistedAttempt.id, branchId: job.branchId, triggerJobId: job.id,
-                                providerAcceptanceKey: persistedAttempt.providerAcceptanceKey,
-                                providerAcceptanceFingerprint: persistedAttempt.providerAcceptanceFingerprint,
-                                providerAcceptanceState: "prepared", providerCallStartedAt: null },
-                            data: { status: "failed", errorMessage: canceled?.cancelReason, nextRetryAt: null },
-                        });
+                        const where = { id: persistedAttempt.id, branchId: job.branchId, triggerJobId: job.id,
+                            providerAcceptanceKey: persistedAttempt.providerAcceptanceKey,
+                            providerAcceptanceFingerprint: persistedAttempt.providerAcceptanceFingerprint,
+                            providerAcceptanceState: "prepared", providerCallStartedAt: null };
+                        const unsent = await transaction.message_log.findFirst({ where, select: { variables: true } });
+                        const draft = await transaction.message_log.updateMany({ where, data: {
+                            status: "failed", errorMessage: canceled?.cancelReason, nextRetryAt: null,
+                            // A refused receipt's draft is outdated: with this marker retryById refuses to resend it.
+                            variables: { ...(unsent?.variables as Prisma.JsonObject), supersededTriggerJobId: job.id },
+                        } });
                         if (!canceled || draft.count !== 1) throw new AgentAutomationDispatchUncertainError();
                     }
                     if (result !== "allow") return { kind: "receipt-fenced", result };
@@ -1336,14 +1366,18 @@ export class SmsTriggerDeliveryService {
             ? { content: payload.messageBody!, version: "manual-inline-v1", hash: this.hash(payload.messageBody), requiredVariableKeys: [] }
             : usesPayloadMessage ? this.resolvePayloadTemplate(job)
             : await this.resolveSystemTemplate(config.systemTemplateKey, branchId, transaction);
-        if (!group && job.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_LINK) {
+        // A caregiver reminder carries its own link(s), written by its enricher: one link fills
+        // serviceRecordUrl, several are rendered below. It is never a record-link group.
+        const reminderLinks = readReminderLinks(job);
+        const reminderTemplate = isServiceRecordReminderTemplate(job.templateKey);
+        if ((!group && job.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_LINK) || (reminderTemplate && !reminderLinks)) {
             baseVariables["serviceRecordLinks"] = baseVariables["serviceRecordUrl"] ?? "";
         }
         const missingVariableKeys = template.requiredVariableKeys.filter(
-            (key) => !(group && ["buttonUrl", "serviceRecordUrl", "serviceRecordLinks"].includes(key))
+            (key) => !((group || reminderLinks) && ["buttonUrl", "serviceRecordUrl", "serviceRecordLinks"].includes(key))
                 && !baseVariables[key]?.trim(),
         );
-        if (!group && job.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_LINK
+        if (((!group && job.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_LINK) || (reminderTemplate && !reminderLinks))
             && !baseVariables["serviceRecordUrl"]?.trim() && !missingVariableKeys.includes("serviceRecordUrl")) {
             missingVariableKeys.push("serviceRecordUrl");
         }
@@ -1362,6 +1396,13 @@ export class SmsTriggerDeliveryService {
             if (!rendered.ok) throw new Error(`제공기록지 링크 템플릿 오류 (${rendered.reason})`);
             const previewHash = payload.recordLinkGroup?.previewHash;
             if (previewHash && previewHash !== recordLinkHash(rendered.content)) throw new SmsTriggerDeliverySkipError(RECORD_LINK_GROUP_CHANGED);
+            message = rendered.content;
+        } else if (reminderLinks) {
+            const rendered = renderServiceRecordLinks({
+                template: template.content, variables: baseVariables, householdBabyCount: reminderLinks.householdBabyCount,
+                members: reminderLinks.members,
+            });
+            if (!rendered.ok) throw new Error(`제공기록지 링크 템플릿 오류 (${rendered.reason})`);
             message = rendered.content;
         } else {
             message = usesPayloadMessage ? template.content : this.renderTemplate(template.content, baseVariables);

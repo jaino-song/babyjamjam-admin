@@ -14,6 +14,7 @@ describe("formatDateForDisplay", () => {
     // one calendar day off.
     expect(formatDateForDisplay("2026-07-16T15:30:00Z")).toBe("2026.07.17");
     expect(formatDateForDisplay("2026-07-16T15:30:00.000Z")).toBe("2026.07.17");
+    expect(formatDateForDisplay("2026-07-14T15:00:00.000Z")).toBe("2026.07.15");
   });
 
   it("preserves the calendar date from ISO timestamps that don't cross the KST day boundary", () => {

@@ -246,6 +246,9 @@ const TRIGGER_TEMPLATE_MESSAGE_FALLBACKS: Record<TriggerTemplateKey, string> = {
 
 제공기록지 링크
 {{serviceRecordUrl}}`,
+  // The two missed-record reminders are not selectable in this builder; their wording lives only in the system template.
+  SERVICE_RECORD_REMINDER: "",
+  SERVICE_RECORD_MISSED_DATES: "",
   CLIENT_GREETING: `[아이미래 인천]
 #{고객명}님, 안녕하세요.
 

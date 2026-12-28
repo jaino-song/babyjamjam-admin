@@ -31,6 +31,7 @@ describe("resolveSystemTemplateDeliveryMode", () => {
       "PROVIDER_NOTICE",
       "SERVICE_RECORD_LINK",
       "SERVICE_RECORD_REMINDER",
+      "SERVICE_RECORD_MISSED_DATES",
       "CAREGIVER_SERVICE_START_NOTICE",
       "CAREGIVER_SERVICE_END_NOTICE",
     ]);
@@ -58,6 +59,7 @@ describe("resolveSystemTemplateDeliveryMode", () => {
       "sms",
       "sms",
       "service-feedback-link",
+      "sms",
       "sms",
       "sms",
       "sms",
