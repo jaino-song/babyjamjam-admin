@@ -4,6 +4,8 @@ interface MessageFormStore {
     clientId: number | null;
     name: string;
     phone: string;
+    /** 전화번호가 링크 화면에서 고른 고객의 것이에요. 메시지 받는 사람 번호가 아니에요. */
+    isLinkPhone: boolean;
     birthday: string;
     address: string;
     employeeId: number | null;
@@ -23,6 +25,7 @@ interface MessageFormStore {
     setClientId: (clientId: number | null) => void;
     setName: (name: string) => void;
     setPhone: (phone: string) => void;
+    setLinkPhone: (phone: string) => void;
     setBirthday: (birthday: string) => void;
     setAddress: (address: string) => void;
     resetClientFields: () => void;
@@ -49,6 +52,7 @@ const NO_CLIENT = {
     clientId: null,
     name: "",
     phone: "",
+    isLinkPhone: false,
     birthday: "",
     address: "",
     startDate: "",
@@ -76,7 +80,8 @@ export const useMessageFormStore = create<MessageFormStore>((set) => ({
     ...INITIAL_STATE,
     setClientId: (clientId) => set({ clientId }),
     setName: (name) => set({ name }),
-    setPhone: (phone) => set({ phone }),
+    setPhone: (phone) => set({ phone, isLinkPhone: false }),
+    setLinkPhone: (phone) => set({ phone, isLinkPhone: true }),
     setBirthday: (birthday) => set({ birthday }),
     setAddress: (address) => set({ address }),
     resetClientFields: () => set({ ...NO_CLIENT }),
