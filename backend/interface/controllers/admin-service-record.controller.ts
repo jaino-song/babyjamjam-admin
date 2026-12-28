@@ -18,6 +18,8 @@ import {
     Sse,
     UseGuards,
 } from "@nestjs/common";
+import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "@babyjamjam/shared/message/service-record-links";
+import { isUUID } from "class-validator";
 import { Observable, filter, interval, map, merge } from "rxjs";
 import {
     AdminServiceRecordService,
@@ -25,6 +27,8 @@ import {
 } from "application/services/admin-service-record.service";
 import { ConfirmInitialNoProviderDocumentBodyDto } from "interface/dto/eformsign-document-job.dto";
 import { ServiceRecordInitialNoProviderDocumentService } from "infrastructure/eformsign/service-record-initial-no-provider-document.service";
+import { AdminServiceRecordMissingSessionService } from "application/services/admin-service-record-missing-session.service";
+import { AdminMissingSessionRequestDto } from "interface/dto/admin-service-record-missing-session.dto";
 import { AdminServiceRecordEditService } from "application/services/admin-service-record-edit.service";
 import { ServiceRecordCaseEventBus } from "application/services/service-record-case-event-bus.service";
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
@@ -107,6 +111,7 @@ export class AdminServiceRecordController {
         private readonly adminServiceRecordEditService: AdminServiceRecordEditService,
         private readonly caseEventBus: ServiceRecordCaseEventBus,
         @Optional() private readonly initialNoProviderDocument?: ServiceRecordInitialNoProviderDocumentService,
+        @Optional() private readonly missingSessionService?: AdminServiceRecordMissingSessionService,
     ) {}
 
     /**
@@ -150,6 +155,38 @@ export class AdminServiceRecordController {
         @Query(new AdminServiceRecordCaseQueryPipe()) query?: { caseId?: string },
     ) {
         return this.adminServiceRecordService.getClientOverview(tenant.branchId ?? "", clientId, ...caseArgument(query));
+    }
+
+    @Get("client/:clientId/cases/:caseId/missing-session")
+    @UseGuards(BranchManagerGuard)
+    getMissingSessionOptions(
+        @CurrentTenant() tenant: VerifiedTenantPrincipal,
+        @Param("clientId", ParseIntPipe) clientId: number,
+        @Param("caseId", ParseUUIDPipe) caseId: string,
+        @Query(new AdminServiceRecordNoQueryPipe()) _query?: Record<string, never>,
+    ) {
+        void _query;
+        if (!this.missingSessionService) throw codeOnlyProblemException("DEPENDENCY_UNAVAILABLE");
+        return this.missingSessionService.getOptions({ branchId: tenant.branchId, clientId, caseId });
+    }
+
+    @Post("client/:clientId/cases/:caseId/missing-session")
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(BranchManagerGuard)
+    previewOrInsertMissingSession(
+        @CurrentTenant() tenant: VerifiedTenantPrincipal,
+        @Param("clientId", ParseIntPipe) clientId: number,
+        @Param("caseId", ParseUUIDPipe) caseId: string,
+        @Body() body: AdminMissingSessionRequestDto,
+        @Query(new AdminServiceRecordNoQueryPipe()) _query?: Record<string, never>,
+    ) {
+        void _query;
+        if (!this.missingSessionService) throw codeOnlyProblemException("DEPENDENCY_UNAVAILABLE");
+        return this.missingSessionService.previewOrConfirm(
+            { branchId: tenant.branchId, clientId, caseId },
+            body,
+            { userId: tenant.userId, globalRole: tenant.globalRole, branchRole: tenant.branchRole },
+        );
     }
 
     @Post("client/:clientId/cases/:caseId/adopt")
@@ -381,10 +418,12 @@ export class AdminServiceRecordController {
             return this.adminServiceRecordService.sendLinkGroup(tenant.branchId ?? "", scheduleId, {
                 employeeId: body.employeeId, members: body.members.map(member => ({ ...member, caseId: member.caseId.toLowerCase() })),
                 recipientPhone: body.recipientPhone,
+                ...(body.version === undefined ? {} : { version: body.version }),
                 ...(body.requestId === undefined ? {} : { requestId: body.requestId.toLowerCase() }),
             }, tenant.userId ?? "");
         }
-        if (body?.requestId !== undefined) this.invalidLinkSelection();
+        if (body?.requestId !== undefined || body?.version !== undefined
+            || body?.preparedLinkToken?.startsWith(SERVICE_RECORD_BUNDLE_TOKEN_PREFIX)) this.invalidLinkSelection();
         return this.adminServiceRecordService.sendLinkNow(
             tenant.branchId ?? "", scheduleId, body?.preparedLinkToken, body?.recipientPhone,
             ...(tenant.userId ? [body?.caseId, tenant.userId] as const : caseArgument(body)),
@@ -398,6 +437,7 @@ export class AdminServiceRecordController {
         @Param("scheduleId", ParseIntPipe) scheduleId: number,
         @Body() body?: ResetAdminServiceRecordLinkDto,
         @Query(new AdminServiceRecordNoQueryPipe()) _query?: Record<string, never>,
+        @Headers("idempotency-key") requestId?: string | string[],
     ) {
         const actor: ServiceRecordAdminActor = {
             userId: tenant.userId,
@@ -406,9 +446,15 @@ export class AdminServiceRecordController {
         };
         if (body?.employeeId !== undefined || body?.members !== undefined) {
             if (!body.employeeId || !body.members?.length) this.invalidLinkSelection();
+            if (requestId !== undefined && (typeof requestId !== "string" || requestId.length !== 36 || !isUUID(requestId))) {
+                throw new BadRequestException(problemBody("VALIDATION_FAILED", {
+                    pointer: "/idempotency-key", code: "INVALID_FORMAT", location: "custom",
+                    detail: "Idempotency-Key에는 UUID 하나를 지정해야 합니다.",
+                }));
+            }
             return this.adminServiceRecordService.resetLinkGroup(tenant.branchId, scheduleId, {
                 employeeId: body.employeeId, members: body.members.map(member => ({ ...member, caseId: member.caseId.toLowerCase() })),
-            }, actor);
+            }, actor, requestId);
         }
         return this.adminServiceRecordService.resetLink(tenant.branchId, scheduleId, actor);
     }

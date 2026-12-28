@@ -106,6 +106,7 @@ export type DayPageStepProps = Pick<
     dateState: ServiceDateFieldState;
     onOpenDateSheet?: () => void;
     serviceDateError?: string | null;
+    sessionLocked?: boolean;
 };
 
 /**
@@ -132,6 +133,7 @@ export function DayPageStep({
     dateState,
     onOpenDateSheet,
     serviceDateError,
+    sessionLocked = false,
 }: DayPageStepProps) {
     const child = (suffix: string) => `${root}_${suffix}`;
     const { submittedPageKey, setSubmittedPageKey } = dateState;
@@ -188,7 +190,7 @@ export function DayPageStep({
                 readOnly
                 aria-haspopup="dialog"
                 placeholder={SERVICE_DATE_PLACEHOLDER}
-                disabled={isRecordFinalized}
+                disabled={isRecordFinalized || sessionLocked}
                 value={currentServiceDate}
                 onClick={onOpenDateSheet}
                 onKeyDown={(event) => {
@@ -218,25 +220,27 @@ export function DayPageStep({
                     dateField={dateField}
                     title={title ?? currentDayPage.title}
                 />
-                {currentDayPage.items.map((index) => {
-                    const item = DAILY_ITEMS[index];
-                    if (!item) return null;
-                    return (
-                        <DailyItemField
-                            key={item.key}
-                            data-component={dailyFieldComponent(root, item)}
-                            item={item}
-                            draft={draft}
-                            onFieldChange={onFieldChange}
-                            onToggleMulti={onToggleMulti}
-                            numericErrors={numericErrors}
-                            submitted={daySubmitted}
-                        />
-                    );
-                })}
+                <fieldset disabled={sessionLocked} data-slot="fields" className="contents">
+                    {currentDayPage.items.map((index) => {
+                        const item = DAILY_ITEMS[index];
+                        if (!item) return null;
+                        return (
+                            <DailyItemField
+                                key={item.key}
+                                data-component={dailyFieldComponent(root, item)}
+                                item={item}
+                                draft={draft}
+                                onFieldChange={onFieldChange}
+                                onToggleMulti={onToggleMulti}
+                                numericErrors={numericErrors}
+                                submitted={daySubmitted}
+                            />
+                        );
+                    })}
+                </fieldset>
             </div>
             <StickyActionBar data-component={child("body_nav")}>
-                <Button className="h-[46px] text-base" type="button" variant="v3" size="md" onClick={handleNextPage}>
+                <Button className="h-[46px] text-base" type="button" variant="v3" size="md" onClick={handleNextPage} disabled={sessionLocked}>
                     {editing ? SAVE_SECTION_LABEL : NEXT_LABEL}
                 </Button>
             </StickyActionBar>

@@ -199,6 +199,28 @@ it("grouped prepare and send forward only the frozen member fields", async () =>
     expect(mockPost).toHaveBeenCalledTimes(2);
 });
 
+it("forwards the v2 send version and shared prepared token, and rejects mixed tokens", async () => {
+    mockPost.mockReset().mockResolvedValue({ status: 201, data: { ok: true } });
+    const bundleToken = `efl_bundle__${"A".repeat(35)}`;
+    const request = {
+        version: 2,
+        employeeId: 31,
+        requestId: "53b70f83-178e-4a8f-a0a3-e506dc131069",
+        members: [
+            { caseId: firstCase, assignmentVersion: 3, preparedLinkToken: bundleToken },
+            { caseId: secondCase, assignmentVersion: 7, preparedLinkToken: bundleToken },
+        ],
+    };
+    expect((await sendLink(linkRequest("send", request), context)).status).toBe(201);
+    expect(mockPost).toHaveBeenCalledWith("/admin/service-records/schedules/11/send-link", request, auth);
+
+    const mixed = { ...request, members: [request.members[0], { ...request.members[1], preparedLinkToken: tokenB }] };
+    const response = await sendLink(linkRequest("send", mixed), context);
+    expect(response.status).toBe(400);
+    expect(await response.text()).not.toContain(bundleToken);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+});
+
 it("a targeted reset keeps the requested case and version", async () => {
     const member = { caseId: secondCase, assignmentVersion: 7 };
     const result = { kind: "group", employeeId: 32, members: [{ ...member, serviceRecordUrl: "https://mobile.test/second" }] };

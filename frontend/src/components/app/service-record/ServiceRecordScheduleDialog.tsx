@@ -329,7 +329,7 @@ export function ServiceRecordScheduleDialog({
             if (existing.draft?.status === "ACTIVE") {
                 await adminServiceRecordEditApi.discardDraft(existing.draft.id, existing.draft.draftVersion);
             }
-            const started = await adminServiceRecordEditApi.startDraft(id);
+            const started = await adminServiceRecordEditApi.startDraft(id, undefined, undefined, identity.sourceCaseVersion);
             const draft = started.draft;
             if (!draft || draft.status !== "ACTIVE") {
                 return { kind: "error", message: t(locale, `${TEXT}.errors.generic`) };

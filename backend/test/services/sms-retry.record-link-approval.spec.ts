@@ -90,7 +90,7 @@ describe("SmsRetryService record-link sender approval prechecks", () => {
     beforeEach(() => {
         jest.useFakeTimers().setSystemTime(new Date("2026-12-09T03:00:00Z"));
         jest.resetAllMocks();
-        jest.mocked(resolveRecordLinkGroup).mockResolvedValue({ employeeId, links: [], householdBabyCount: 1, variables: {} });
+        jest.mocked(resolveRecordLinkGroup).mockResolvedValue({ version: 1, employeeId, links: [], householdBabyCount: 1, variables: {} });
         jest.mocked(allowsLegacyServiceRecordLink).mockResolvedValue(true);
         jest.mocked(lockServiceRecordWriteSet).mockResolvedValue({ scheduleIds: [scheduleId], employeeIds: [employeeId] });
         jest.mocked(lockRecordLinkSchedule).mockResolvedValue(undefined);
@@ -169,6 +169,19 @@ describe("SmsRetryService record-link sender approval prechecks", () => {
         await expect(check()).resolves.toBe(true);
 
         expect(readAfterApproval).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps filtering the legacy retry's token on expires_at even while the record is open", async () => {
+        const { check, transaction } = setup("legacy");
+        senderApproved.mockResolvedValueOnce(true);
+        const tokenRead = jest.mocked(transaction.service_record_token.findFirst);
+        tokenRead.mockResolvedValueOnce(null);
+
+        await expect(check()).resolves.toBe(false);
+
+        expect(tokenRead).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ expiresAt: { gt: new Date("2026-12-09T03:00:00Z") } }),
+        }));
     });
 
     it("propagates the original grouped canonical delivery snapshot error after sender approval", async () => {

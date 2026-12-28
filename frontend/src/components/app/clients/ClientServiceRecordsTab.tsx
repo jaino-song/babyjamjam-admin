@@ -120,6 +120,7 @@ const SEND_LINK_DEFERRED_DESCRIPTION = "잠시 후 다시 발송돼요";
 // would queue a second SMS, so the button stays disabled until the job settles.
 const SEND_LINK_BLOCKED_HINT = "발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요.";
 const CANCELED_LINK_HINT = "자동 발송 예약이 취소되었습니다. 다시 보내려면 수동 전송하세요.";
+const LINK_VALID_UNTIL_RECORD_COMPLETE_TEXT = "기록지가 완성될 때까지 유효";
 const MISSING_RECORD_ALERT_SESSION_COUNT = 2;
 const MISSING_RECORD_ALERT_HOUR_KST = 18;
 const KOREA_UTC_OFFSET = "+09:00";
@@ -252,13 +253,21 @@ function ClientServiceRecordsTabContent({
     // assignment itself is always read from the latest overview, so a refresh that
     // moves the link to "sending" while the dialog is open is seen by the approve
     // button and the send handler.
-    const [pendingResendScheduleId, setPendingResendScheduleId] = useState<number | null>(null);
-    const pendingResendAssignment = pendingResendScheduleId === null
-        ? null
-        : assignments.find((assignment) => assignment.scheduleId === pendingResendScheduleId) ?? null;
+    const [pendingResend, setPendingResend] = useState<{
+        scheduleId: number;
+        employeeId: number;
+        caseId?: string;
+        assignmentVersion?: number;
+    } | null>(null);
+    const selectedAssignmentVersion = groupTarget?.members[0]?.assignmentVersion;
+    const pendingResendAssignment = pendingResend
+        && pendingResend.caseId === selectedCaseId && pendingResend.assignmentVersion === selectedAssignmentVersion
+        ? assignments.find((assignment) => assignment.scheduleId === pendingResend.scheduleId
+            && assignment.employee.id === pendingResend.employeeId && matchesCredential(assignment)) ?? null
+        : null;
     const isPendingResendSending = pendingResendAssignment?.link.status === "sending";
-    const latestAssignmentsRef = useRef(assignments);
-    latestAssignmentsRef.current = assignments;
+    const latestSendState = useRef({ assignments, selectedCaseId, selectedAssignmentVersion });
+    latestSendState.current = { assignments, selectedCaseId, selectedAssignmentVersion };
     const [sendingSchedule, setSendingSchedule] = useState<{
         scheduleId: number;
         isResend: boolean;
@@ -273,10 +282,12 @@ function ClientServiceRecordsTabContent({
         if (!matchesCredential(assignment) || isRefreshing) return false;
         // The caller may hold an assignment captured before the latest refresh, so the
         // send itself checks the newest status instead of trusting the click handler.
-        const latest = latestAssignmentsRef.current.find(
-            (candidate) => candidate.scheduleId === assignment.scheduleId,
+        const current = latestSendState.current;
+        if (current.selectedCaseId !== selectedCaseId || current.selectedAssignmentVersion !== selectedAssignmentVersion) return false;
+        const latest = current.assignments.find(
+            (candidate) => candidate.scheduleId === assignment.scheduleId && candidate.employee.id === assignment.employee.id,
         );
-        if (!latest || latest.link.status === "sending") return false;
+        if (!latest || latest.replaced || latest.link.status === "sending") return false;
         setSendingSchedule(getSendingState(assignment));
         try {
             const result = await sendLinkMutation.mutateAsync({
@@ -321,7 +332,12 @@ function ClientServiceRecordsTabContent({
         if (assignment.link.status === "sending") return;
         const isResend = assignment.link.status === "sent" || assignment.link.status === "failed";
         if (isResend) {
-            setPendingResendScheduleId(assignment.scheduleId);
+            setPendingResend({
+                scheduleId: assignment.scheduleId,
+                employeeId: assignment.employee.id,
+                caseId: selectedCaseId,
+                assignmentVersion: selectedAssignmentVersion,
+            });
             return;
         }
 
@@ -333,7 +349,7 @@ function ClientServiceRecordsTabContent({
 
         const sent = await sendLink(pendingResendAssignment);
         if (sent) {
-            setPendingResendScheduleId(null);
+            setPendingResend(null);
         }
     };
 
@@ -426,6 +442,8 @@ function ClientServiceRecordsTabContent({
                                             caseId: selectedCase.caseId,
                                             scheduleId: activeAssignment.scheduleId,
                                             employeeId: groupTarget.employeeId,
+                                            assignmentVersion: groupTarget.members[0]?.assignmentVersion,
+                                            employeeName: activeAssignment.employee.name,
                                             ...(babyLabel ? { babyLabel } : {}),
                                         }) : undefined}
                                     assignment={activeAssignment}
@@ -552,19 +570,21 @@ function ClientServiceRecordsTabContent({
                     retryingDocumentKey={retryingDocumentKey}
                 />}
                 <TwoButtonModal
-                    open={pendingResendAssignment !== null}
+                    open={pendingResend !== null}
                     onOpenChange={(open) => {
-                        if (!open) setPendingResendScheduleId(null);
+                        if (!open) setPendingResend(null);
                     }}
                     dataComponent={`${dataComponent}_resend-approval`}
                     title="제공기록지 메시지를 재전송하시겠습니까?"
                     description={isPendingResendSending
                         ? SEND_LINK_BLOCKED_HINT
-                        : "기존 링크가 그대로 포함된 메시지를 다시 전송합니다."}
+                        : pendingResendAssignment
+                            ? "기존 링크가 그대로 포함된 메시지를 다시 전송합니다."
+                            : "배정이 변경되었어요. 제공기록지를 다시 선택해 주세요."}
                     isDescriptionVisuallyHidden={false}
                     approvalLabel="메시지 재전송"
                     pendingLabel="메시지 재전송 중"
-                    approvalDisabled={isPendingResendSending}
+                    approvalDisabled={isPendingResendSending || !pendingResendAssignment}
                     isPending={sendLinkMutation.isPending}
                     onApprove={() => void handleResendConfirm()}
                 />
@@ -1244,6 +1264,8 @@ function LinkStatusCard({
     // "scheduled" stays sendable on purpose: it is the manual "send now" path.
     // "sending" (an in-flight job) blocks the button so staff cannot double-send.
     const expiresAt = link.token?.expiresAt ?? endDateExpiry(assignment.endDate);
+    // The link is past its date but stays usable until the record is complete (a missing value means false).
+    const validUntilRecordComplete = link.token?.validUntilRecordComplete === true;
 
     return (
         <InfoCard
@@ -1264,12 +1286,19 @@ function LinkStatusCard({
                 value={<TokenVerificationValue assignment={assignment} />}
                 isRefreshing={isRefreshing}
             />
+            {validUntilRecordComplete ? (
+                <ServiceRecordInfoRow label="링크 유효" value={LINK_VALID_UNTIL_RECORD_COMPLETE_TEXT} isRefreshing={isRefreshing} />
+            ) : null}
             </> : <>
                 <ServiceRecordInfoRow label="제공인력" value={`${employee.name} · ${formatKoreanPhoneNumber(employee.phone) || "-"}`} isRefreshing={isRefreshing} />
                 <ServiceRecordInfoRow label="최근 발송" value={formatDateTimeKo(link.lastSentAt)} isRefreshing={isRefreshing} />
                 <ServiceRecordInfoRow label="발송 이력" value={link.sentCount > 0 ? `${link.sentCount}회` : "-"} isRefreshing={isRefreshing} />
                 <ServiceRecordInfoRow label="링크 인증" value={link.token?.verifiedAt ? "전화번호 인증 완료" : "미인증"} isRefreshing={isRefreshing} />
-                <ServiceRecordInfoRow label="링크 만료" value={formatDateTimeKo(expiresAt)} isRefreshing={isRefreshing} />
+                {validUntilRecordComplete ? (
+                    <ServiceRecordInfoRow label="링크 유효" value={LINK_VALID_UNTIL_RECORD_COMPLETE_TEXT} isRefreshing={isRefreshing} />
+                ) : (
+                    <ServiceRecordInfoRow label="링크 만료" value={formatDateTimeKo(expiresAt)} isRefreshing={isRefreshing} />
+                )}
             </>}
             <div className="mt-[calc(14px*var(--glint-ui-scale,1))] flex flex-col items-end">
                 {/* Stays mounted and collapses so the button glides up instead of jumping. */}

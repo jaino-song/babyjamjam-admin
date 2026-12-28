@@ -42,7 +42,7 @@ import { cn } from "@/lib/utils";
 import { useFieldInputStates } from "@/hooks/useFieldInputStates";
 import { toFieldMessageView } from "@/lib/forms/field-message-text";
 import { useLocale } from "@/providers/LocaleProvider";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { syncMessageDraftScope } from "@/stores/message-draft-scope";
 import { useActiveBranchId, isBranchContextAligned } from "@/features/system-templates/branch-context";
 import { describeReceiptLinkError } from "@/lib/receipt-link";
@@ -324,6 +324,8 @@ export function TemplateSendForm({
   const draftScopeRef = useRef<string | null | undefined>(undefined);
   const [isDraftScopeReady, setIsDraftScopeReady] = useState(false);
   const [selectedClientId, setSelectedClientId] = useState<number | null>(null);
+  // 고객 검색이 열려 있는 동안 친 글자는 아직 검색어라 발송 목록에 올리지 않아요.
+  const [isRecipientSearchOpen, setIsRecipientSearchOpen] = useState(false);
   const [isSmsSending, setIsSmsSending] = useState(false);
   // Counts send attempts the form refused; a non-zero count makes every problem field show its message.
   const [rejectedSubmitCount, setRejectedSubmitCount] = useState(0);
@@ -367,6 +369,7 @@ export function TemplateSendForm({
     clientId,
     name,
     phone,
+    isLinkPhone,
     employeeId,
     employeeName,
     employeePhone,
@@ -379,18 +382,19 @@ export function TemplateSendForm({
     setArea,
     setBirthday,
     setClientId,
-    setDueDate,
     setEndDate,
     setFullPrice,
     setGrant,
     setName,
     setPhone,
+    setPickedPhone,
     setStartDate,
     setVoucherDuration,
     setVoucherType,
     resetClientFields,
+    resetLinkTarget,
     resetEmployeeFields,
-  } = useFormStore();
+  } = useMessageFormStore();
 
   const branchContextReady = Boolean(
     isDraftScopeReady
@@ -426,9 +430,11 @@ export function TemplateSendForm({
     : isReceiptLinkDelivery
       ? isReceiptLinkSending
       : isSmsSending;
+  // 링크 화면에서 고른 고객의 번호는 메시지 화면에서는 비어 있어요.
+  const shownPhone = isPreparedLinkDelivery || !isLinkPhone ? phone : "";
   const recipientPhone = useMemo(
-    () => normalizeKoreanPhoneLookupKey(phone),
-    [phone],
+    () => normalizeKoreanPhoneLookupKey(shownPhone),
+    [shownPhone],
   );
   const formattedRecipientPhone = recipientPhone ? formatKoreanPhoneNumber(recipientPhone) : "";
   const normalizedEmployeePhone = normalizeKoreanPhoneLookupKey(serviceRecordLinkPreparation?.recipientPhone ?? employeePhone);
@@ -486,7 +492,7 @@ export function TemplateSendForm({
     ? "지점 기본 템플릿을 불러오는 중이라 발송할 수 없습니다."
     : null;
   const currentQueueItem = useMemo<RecipientQueueItem | null>(() => {
-    if (isPreparedLinkDelivery || !templateReady || !branchContextReady) return null;
+    if (isPreparedLinkDelivery || !templateReady || !branchContextReady || isRecipientSearchOpen) return null;
     if (acceptedCurrentPhoneRef.current === recipientPhone) return null;
 
     if (recipientValidationMessage || templateFieldValidationMessage || messageValidationMessage) {
@@ -505,6 +511,7 @@ export function TemplateSendForm({
     formattedRecipientPhone,
     isPreparedLinkDelivery,
     branchContextReady,
+    isRecipientSearchOpen,
     messageValidationMessage,
     recipientName,
     recipientPhone,
@@ -580,8 +587,14 @@ export function TemplateSendForm({
     }
   };
 
+  // 본문은 새 이름과 번호보다 한 번 늦게 올라와요. 한 번 더 그려도 그대로인 것만 발송 목록에 올려요.
+  const [settledQueueItem, setSettledQueueItem] = useState<RecipientQueueItem | null>(null);
   useEffect(() => {
-    if (!currentQueueItem) return;
+    setSettledQueueItem(currentQueueItem);
+  }, [currentQueueItem]);
+
+  useEffect(() => {
+    if (!currentQueueItem || settledQueueItem !== currentQueueItem) return;
 
     setRecipientQueue((currentQueue) => {
       const existingIndex = currentQueue.findIndex((item) => item.phone === currentQueueItem.phone);
@@ -603,7 +616,7 @@ export function TemplateSendForm({
         : { ...existingItem, message: currentQueueItem.message };
       return updated;
     });
-  }, [currentQueueItem, requiresRecipientName]);
+  }, [currentQueueItem, settledQueueItem, requiresRecipientName]);
 
   useEffect(() => {
     onSubmitStateChange?.({
@@ -616,9 +629,8 @@ export function TemplateSendForm({
   const syncClientToTemplateForm = (client: Client) => {
     setClientId(client.id);
     setName(client.name);
-    setPhone(client.phone ?? "");
+    setPickedPhone(client.phone);
     setBirthday(client.birthday ?? "");
-    setDueDate(client.dueDate ?? "");
     setAddress(client.address ?? "");
     setStartDate(client.startDate ?? "");
     setEndDate(client.endDate ?? "");
@@ -630,43 +642,64 @@ export function TemplateSendForm({
     setArea(client.areaId ?? "");
   };
 
+  // 고른 고객 위에 다른 이름이나 번호를 쓰면 그 고객의 값은 모두 비워요. 링크 화면에서 고른 고객은
+  // 이름 말고는 넘긴 값이 없으니 그것만 비우고, 화면에서 고른 값은 남겨요.
+  const leavePickedClient = () => {
+    const { clientId: pickedId, isLinkTarget } = useMessageFormStore.getState();
+    if (isLinkTarget) resetLinkTarget();
+    else if (pickedId !== null) resetClientFields();
+  };
+
+  // 고른 고객을 지우거나 덮어쓸 때의 값 정리는 아래 입력 처리에서 해요.
   const handleRecipientChange = (clientId: number | null, client: Client | null) => {
     acceptedCurrentPhoneRef.current = null;
     setSelectedClientId(clientId);
     clearFeedbackUnlessSmsLocked();
 
-    if (!client) {
-      setClientId(null);
-      return;
+    if (client) {
+      syncClientToTemplateForm(client);
     }
-
-    syncClientToTemplateForm(client);
   };
 
   const handleManualRecipientNameChange = (value: string) => {
     acceptedCurrentPhoneRef.current = null;
-    setSelectedClientId(null);
-    setClientId(null);
-    setName(value);
     clearFeedbackUnlessSmsLocked();
+    if (value === useMessageFormStore.getState().name) return;
+
+    leavePickedClient();
+    setSelectedClientId(null);
+    setName(value);
   };
 
   const handlePhoneChange = (value: string) => {
-    phoneFields.onChange("phone", phone, value);
+    phoneFields.onChange("phone", shownPhone, value);
     acceptedCurrentPhoneRef.current = null;
-    setSelectedClientId(null);
-    setClientId(null);
-    setPhone(value);
-    if (!requiresRecipientName) {
-      setName("");
-    }
     clearFeedbackUnlessSmsLocked();
+    const current = useMessageFormStore.getState();
+    // 같은 번호를 다시 적은 것(하이픈 정리)은 고른 고객을 바꾸지 않아요.
+    if (!current.isLinkPhone && formatKoreanPhoneNumber(value) === formatKoreanPhoneNumber(current.phone)) {
+      setPhone(value);
+      return;
+    }
+
+    // 번호 없이 저장된 고객을 골랐으면, 번호가 다 적히기 전까지는 그 고객의 번호를 적는 중이에요.
+    const typedPhone = normalizeKoreanPhoneLookupKey(current.phone);
+    const completesPick = current.awaitsPhone
+      && (!isValidKoreanPhoneNumber(typedPhone) || normalizeKoreanPhoneLookupKey(value).startsWith(typedPhone));
+    setSelectedClientId(null);
+    if (!completesPick) {
+      leavePickedClient();
+      if (!requiresRecipientName) {
+        setName("");
+      }
+    }
+    setPhone(value);
   };
 
   const handleClearRecipient = ({ clearFeedback = true }: { clearFeedback?: boolean } = {}) => {
     acceptedCurrentPhoneRef.current = null;
     setSelectedClientId(null);
-    setClientId(null);
+    leavePickedClient();
     setName("");
     setPhone("");
     // The recipient was cleared by the form, not by the user: start the field over.
@@ -750,12 +783,13 @@ export function TemplateSendForm({
       label="휴대 전화번호"
       required
       placeholder="연락처 검색 또는 직접 입력"
-      manualValue={phone}
+      manualValue={shownPhone}
       onManualValueChange={handlePhoneChange}
       displayValueMode="phone"
       searchMode="phone"
       labelMessage={phoneSlotMessage}
       onOpenChange={(open) => {
+        setIsRecipientSearchOpen(open);
         if (open) phoneFields.onFocus("phone");
         else phoneFields.onBlur("phone", formattedRecipientPhone);
       }}
@@ -1050,7 +1084,7 @@ export function TemplateSendForm({
     }
 
     const preparation = serviceRecordLinkPreparation;
-    const current = useFormStore.getState();
+    const current = useMessageFormStore.getState();
     if (current.clientId !== clientId || current.employeeId !== employeeId) return;
     if (preparation.kind === "group" && preparation.employeeId !== employeeId) return;
     serviceSendInFlight.current = true;
@@ -1065,6 +1099,7 @@ export function TemplateSendForm({
         ? await beginServiceRecordSendAttempt(serviceRecordSendAttempt, preparation.scheduleId, preparation)(
           (requestId) => serviceRecordsApi.sendLink(preparation.scheduleId, {
             requestId,
+            ...(preparation.version === 2 && { version: 2 }),
             employeeId: preparation.employeeId,
             recipientPhone: preparation.recipientPhone,
             members: preparation.members.map(({ caseId, assignmentVersion, preparedLinkToken }) => ({
@@ -1327,13 +1362,14 @@ export function TemplateSendForm({
                     placeholder="새로 입력 또는 기존 고객 선택"
                     manualValue={name}
                     onManualValueChange={handleManualRecipientNameChange}
+                    onOpenChange={setIsRecipientSearchOpen}
                     labelMessage={recipientNameMessage}
                   />
                 </TemplateFieldGridItem>
 
                 <TemplateFieldGridItem dataComponent="desktop_messages_sections_template-send-form_phone-field">
                   <ContactInput
-                    phone={phone}
+                    phone={shownPhone}
                     setPhone={handlePhoneChange}
                     label="휴대 전화번호"
                     placeholder="010-1234-5678"

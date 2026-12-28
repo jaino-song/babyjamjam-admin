@@ -36,6 +36,13 @@ export interface InitialDocumentRegenerationProjection {
     reasonCode: string | null;
 }
 
+/** Branch-scoped failure history; ordinals are decimal strings because they are bigint. */
+export interface EformsignDocumentJobFailureHistory {
+    head: string;
+    /** Latest recorded ordinal for each id in `unresolvedJobIds` that has one. */
+    liveJobOrdinals: Record<string, string>;
+}
+
 export interface EformsignDocumentJobSummary {
     initialRegenerations?: InitialDocumentRegenerationProjection[];
     noProviderDocumentConfirmable?: InitialNoProviderDocumentProjection[];
@@ -51,6 +58,7 @@ export interface EformsignDocumentJobSummary {
     unresolvedCount: number;
     /** Ids behind `unresolvedCount`, newest `completed_at` first, at most 50. */
     unresolvedJobIds: string[];
+    failureHistory?: EformsignDocumentJobFailureHistory;
 }
 
 export interface ManualRecoveryInput {

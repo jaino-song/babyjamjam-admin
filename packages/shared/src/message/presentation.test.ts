@@ -8,9 +8,11 @@ import {
   MESSAGE_SETUP_REASON_LABEL,
   MESSAGE_RESENT_LABEL,
   MESSAGE_FAILURE_REASON_FALLBACK,
+  MESSAGE_RECEIPT_RECOVERY_REFUSED_REASON,
   formatFailedMessageReason,
   formatMessageFailureReason,
   getMessageResendBlockCard,
+  isOutdatedMessageDraft,
   normalizeMessageHistoryPresentation,
 } from "./presentation";
 
@@ -316,4 +318,50 @@ describe("failed message reason presentation", () => {
       expect(view.setupReason).toBeUndefined();
     },
   );
+});
+
+describe("refused receipt reason", () => {
+  const sentence = "발송 직전에 계약서 또는 영수증 상태가 달라져 보내지 않았습니다.";
+
+  it.each(["receipt_recovery_not_proven", "  receipt_recovery_not_proven \n"])("reads %j as a sentence", (reason) => {
+    expect(MESSAGE_RECEIPT_RECOVERY_REFUSED_REASON).toBe(sentence);
+    expect(formatMessageFailureReason(reason)).toBe(sentence);
+    expect(formatFailedMessageReason(reason)).toBe(sentence);
+  });
+
+  it("stays unchanged when the sentence is formatted again", () => {
+    const once = formatMessageFailureReason("receipt_recovery_not_proven");
+    expect(once).toBe(sentence);
+    expect(formatMessageFailureReason(once)).toBe(sentence);
+    expect(formatFailedMessageReason(once)).toBe(sentence);
+  });
+
+  it("does not translate a longer string that merely contains the token", () => {
+    expect(formatMessageFailureReason("receipt_recovery_not_proven_again")).toBe("");
+    expect(formatFailedMessageReason("receipt_recovery_not_proven_again")).toBe(MESSAGE_FAILURE_REASON_FALLBACK);
+    expect(formatMessageFailureReason("오류 receipt_recovery_not_proven")).toBe("오류");
+  });
+});
+
+describe("outdated draft", () => {
+  it.each([
+    ["the key with a job id", { supersededTriggerJobId: "job-1" }, true],
+    ["the key with an empty value", { supersededTriggerJobId: "" }, true],
+    ["the key with null", { supersededTriggerJobId: null }, true],
+    ["no key", { retryOfLogId: "1" }, false],
+    ["null variables", null, false],
+    ["undefined variables", undefined, false],
+  ])("detects %s", (_label, variables, expected) => {
+    expect(isOutdatedMessageDraft(variables)).toBe(expected);
+  });
+
+  it.each([
+    ["failed", { supersededTriggerJobId: "job-1" }, true],
+    ["failed", {}, false],
+    ["sent", { supersededTriggerJobId: "job-1" }, false],
+    ["canceled", { supersededTriggerJobId: "job-1" }, false],
+  ] as const)("normalizes a %s record with variables %j", (status, variables, expected) => {
+    const record = historyRecord({ status, variables: variables as unknown as Record<string, string> });
+    expect(normalizeMessageHistoryPresentation(record).isOutdatedDraft).toBe(expected);
+  });
 });

@@ -9,9 +9,11 @@ import { defineConfig, devices } from "@playwright/test";
  */
 const localOrigin = "http://127.0.0.1:3107";
 
+process.env.BASE_URL = localOrigin;
+
 export default defineConfig({
     testDir: "./tests",
-    testMatch: /admin-service-record-editor\.spec\.ts/,
+    testMatch: /(?:admin-service-record-editor|baby-record-group-composer|clients-service-record-link-reset)\.spec\.ts$/,
     fullyParallel: false,
     forbidOnly: true,
     retries: 0,
@@ -20,6 +22,7 @@ export default defineConfig({
     use: {
         baseURL: localOrigin,
         headless: true,
+        serviceWorkers: "block",
         trace: "retain-on-failure",
         screenshot: "only-on-failure",
         video: "off",

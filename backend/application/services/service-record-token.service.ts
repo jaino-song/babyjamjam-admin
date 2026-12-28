@@ -1,9 +1,11 @@
-import {
-    BACKFILLED_SCALAR_LINK_PREFIX, GROUP_RECORD_LINK_PREFIX, readBackfilledLinkPolicy,
-} from "application/policies/baby-record-provenance.policy";
+import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "@babyjamjam/shared/message/service-record-links";
 import { BadRequestException, ConflictException, Injectable, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { createHash, randomBytes } from "crypto";
+
+import {
+    BACKFILLED_SCALAR_LINK_PREFIX, GROUP_RECORD_LINK_PREFIX, readBackfilledLinkPolicy,
+} from "application/policies/baby-record-provenance.policy";
 import { lockClientForScheduleWrite } from "application/policies/employee-schedule-invariants.policy";
 import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { isRecordWindowOpen, readLatestTerminationState } from "infrastructure/database/utils/client-termination-latch";
@@ -14,13 +16,64 @@ import { tenantContextStore } from "infrastructure/tenant/tenant-context.store";
 import { ServiceRecordSecurityEventService } from "./service-record-security-event.service";
 import { resolveServiceRecordCaseTarget, type ServiceRecordCaseTarget } from "./service-record-case-target";
 import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
+import {
+    BUNDLE_ACCESS_TOKEN_PREFIX, bundleCaseId, isBundleLinkToken, SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS,
+    SERVICE_RECORD_PHONE_CHALLENGE_WINDOW_MS, revokeRecordBundleMembers, setRecordBundleMemberExpiry,
+} from "application/policies/service-record-link-bundle.policy";
+import { ServiceRecordLinkBundleService } from "./service-record-link-bundle.service";
 
-export const SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS = 5;
+import { isServiceRecordTokenPastLife, serviceRecordTokenLifeFacts, type ServiceRecordTokenLifeFacts } from "application/policies/service-record-token-life.policy";
+
+export { isServiceRecordTokenPastLife, keepsServiceRecordTokenAlive, serviceRecordTokenLifeFacts, type ServiceRecordTokenLifeFacts } from "application/policies/service-record-token-life.policy";
+export { SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS, SERVICE_RECORD_PHONE_CHALLENGE_WINDOW_MS };
+
+/**
+ * Read the facts of a token's case. A token with no case id (an older
+ * single-baby link) belongs to the client's single record case, resolved as
+ * `credentialScope` resolves it; no case is guessed for a household with more.
+ */
+export async function loadServiceRecordTokenLifeFacts(
+    db: Prisma.TransactionClient,
+    token: { branchId: string; scheduleId: number; serviceRecordCaseId: string | null },
+): Promise<ServiceRecordTokenLifeFacts | null> {
+    const { branchId, scheduleId } = token;
+    return tenantContextStore.run({ origin: "http", branchId }, async () => {
+        const schedule = await db.employee_schedule.findFirst({ where: { id: scheduleId, branchId }, select: { clientId: true } });
+        if (!schedule) return null;
+        const { clientId } = schedule;
+        let caseId = token.serviceRecordCaseId;
+        if (!caseId) {
+            const singleton = await resolveServiceRecordCaseTarget(db, { branchId, clientId });
+            if (singleton.kind !== "resolved") return null;
+            caseId = singleton.caseId;
+        }
+        const record = await db.service_record_case.findFirst({
+            where: { id: caseId, branchId, clientId },
+            select: {
+                status: true, completedAt: true, finalizedAt: true, babyId: true,
+                baby: { select: { active: true } },
+                client: { select: { endDate: true, serviceStatus: true } },
+            },
+        });
+        return record ? serviceRecordTokenLifeFacts(record, record.client) : null;
+    });
+}
+
+/** `isServiceRecordTokenPastLife`, reading the case state only when the clock has run out. */
+export async function isServiceRecordTokenPastLifeIn(
+    db: Prisma.TransactionClient,
+    token: { branchId: string; scheduleId: number; serviceRecordCaseId: string | null; expiresAt: Date },
+    now: number = Date.now(),
+): Promise<boolean> {
+    if (token.expiresAt.getTime() > now) return false;
+    return isServiceRecordTokenPastLife(token, await loadServiceRecordTokenLifeFacts(db, token), now);
+}
 
 /**
  * Whether a token row may still authorise a caregiver write. Shared by
  * `resolveAccess` (request guard) and the entry service's in-transaction
- * re-check so the two cannot drift apart.
+ * re-check so the two cannot drift apart. `lifeFacts` carries the record state
+ * that keeps a token alive past `expiresAt`; without it the clock decides.
  */
 export function isServiceRecordAccessTokenUsable(
     record: {
@@ -32,15 +85,15 @@ export function isServiceRecordAccessTokenUsable(
         expiresAt: Date;
     },
     now: number = Date.now(),
+    lifeFacts?: ServiceRecordTokenLifeFacts | null,
 ): boolean {
     return record.active
         && !record.revokedAt
         && Boolean(record.verifiedAt)
         && !record.lockedAt
         && record.failedAttempts < SERVICE_RECORD_PHONE_CHALLENGE_MAX_FAILED_ATTEMPTS
-        && record.expiresAt.getTime() > now;
+        && !isServiceRecordTokenPastLife(record, lifeFacts, now);
 }
-export const SERVICE_RECORD_PHONE_CHALLENGE_WINDOW_MS = 15 * 60 * 1000;
 
 /** Resolved context attached to a request after the access token is validated. */
 export interface ServiceRecordTokenContext {
@@ -55,6 +108,8 @@ export interface ServiceRecordTokenContext {
     employeeName?: string;
     /** Internal proof that the verified session did not rotate before a write. */
     accessTokenHash?: string;
+    /** Internal binding between a v2 session, the exact form link and assignment generation. */
+    bundle?: { linkTokenHash: string; assignmentVersion: number };
 }
 
 export type VerifyPhoneResult =
@@ -95,6 +150,14 @@ export async function hasConflictingUnboundCaseHistory(
     }));
 }
 
+/** Keep both unauthenticated link lookups at the existing system-scope boundary. */
+export function createServiceRecordLinkBundleService(prisma: PrismaService, securityEvents?: ServiceRecordSecurityEventService) {
+    return new ServiceRecordLinkBundleService(prisma, async (tx, linkToken) => {
+        if (!isBundleLinkToken(linkToken)) return null;
+        return runSystemScope(() => tx.service_record_link_bundle.findUnique({ where: { linkToken } }));
+    }, securityEvents);
+}
+
 /**
  * No-login per-assignment service-record access (BJJ-247).
  * Two secrets per token row:
@@ -110,6 +173,7 @@ export class ServiceRecordTokenService {
     constructor(
         private readonly prismaService: PrismaService,
         @Optional() private readonly securityEventService?: ServiceRecordSecurityEventService,
+        @Optional() private readonly bundleService?: ServiceRecordLinkBundleService,
     ) {}
 
     private hash(value: string): string {
@@ -178,7 +242,10 @@ export class ServiceRecordTokenService {
                 return null;
             }
 
-            const select = { id: true, primaryEmployeeId: true, client: { select: { serviceStatus: true, fetalConfirmation: true } } } as const;
+            const select = {
+                id: true, incarnationId: true, primaryEmployeeId: true,
+                client: { select: { serviceStatus: true, fetalConfirmation: true } },
+            } as const;
             let current = await db.employee_schedule.findFirst({
                 where: {
                     clientId, branchId, replaced: false, terminatedAt: null,
@@ -240,7 +307,7 @@ export class ServiceRecordTokenService {
             }
             const phone = this.normalizePhone(employee?.phone ?? "");
             return employee && phone ? {
-                target, clientId, employeeName: employee.name, phoneHash: this.hash(phone),
+                target, clientId, scheduleIncarnationId: current.incarnationId, employeeName: employee.name, phoneHash: this.hash(phone),
                 configured: current.client.fetalConfirmation === "CONFIRMED",
             } : null;
         });
@@ -320,6 +387,17 @@ export class ServiceRecordTokenService {
         });
     }
 
+    private async hasLockedBundleMember(
+        tx: Prisma.TransactionClient,
+        { branchId, scheduleId, employeeId }: ServiceRecordLinkTokenParams,
+        current: NonNullable<Awaited<ReturnType<ServiceRecordTokenService["currentProvider"]>>>,
+    ): Promise<boolean> {
+        if (!this.bundleService || !current.target.babyId) return false;
+        return this.bundleService.hasLockedMember(tx, {
+            branchId, clientId: current.clientId, scheduleId, scheduleIncarnationId: current.scheduleIncarnationId, employeeId,
+        }, current.target.caseId);
+    }
+
     /** A link stays with its case and employee for the lifetime of the credential. */
     async issueLink(params: ServiceRecordLinkTokenParams, transaction?: Prisma.TransactionClient): Promise<{ linkToken: string }> {
         return this.persistLink(params, true, transaction);
@@ -329,12 +407,24 @@ export class ServiceRecordTokenService {
         const persist = async (tx: Prisma.TransactionClient) => {
             const current = await this.currentProvider(params, tx, { lockCase: true, throwOnFinalized: true });
             if (!current || current.phoneHash !== this.hash(this.normalizePhone(params.expectedPhone))
-                || await readClientRecordCompletionLatch(tx, { branchId: params.branchId, clientId: current.clientId })) {
+                || await readClientRecordCompletionLatch(tx, { branchId: params.branchId, clientId: current.clientId })
+                || (!params.resetChallenge && await this.hasLockedBundleMember(tx, params, current))) {
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
 
             const historical = await this.usesBackfilledScalarCredential(tx, params, current);
             const scope = await this.credentialScope(tx, params, current);
+            if (activate && params.resetChallenge && !params.grouped && current.configured) {
+                // A shrunk household can still have an active, bound v1 group token occupying this case.
+                await tx.service_record_token.updateMany({
+                    where: {
+                        branchId: params.branchId, scheduleId: params.scheduleId, employeeId: params.employeeId,
+                        serviceRecordCaseId: current.target.caseId, revokedAt: null,
+                        linkTokenHash: { startsWith: GROUP_RECORD_LINK_PREFIX },
+                    },
+                    data: { active: false, revokedAt: new Date(), accessTokenHash: null, verifiedAt: null },
+                });
+            }
             if (params.grouped && current.configured && activate) {
                 await this.retireBackfilledScalarLinks(tx, params, current, scope, !params.resetChallenge);
             }
@@ -381,7 +471,8 @@ export class ServiceRecordTokenService {
         const reuse = async (tx: Prisma.TransactionClient) => {
             const current = await this.currentProvider(params, tx, { lockCase: true });
             if (!current || current.phoneHash !== this.hash(this.normalizePhone(params.expectedPhone))
-                || await readClientRecordCompletionLatch(tx, { branchId: params.branchId, clientId: current.clientId })) return null;
+                || await readClientRecordCompletionLatch(tx, { branchId: params.branchId, clientId: current.clientId })
+                || await this.hasLockedBundleMember(tx, params, current)) return null;
             await this.usesBackfilledScalarCredential(tx, params, current);
             const where = {
                 ...await this.credentialScope(tx, params, current),
@@ -418,13 +509,15 @@ export class ServiceRecordTokenService {
 
             const current = await this.currentProvider(params, tx, { lockCase: true });
             if (!current || current.phoneHash !== expectedPhoneHash
-                || await readClientRecordCompletionLatch(tx, { branchId: params.branchId, clientId: current.clientId })) return false;
+                || await readClientRecordCompletionLatch(tx, { branchId: params.branchId, clientId: current.clientId })
+                || await this.hasLockedBundleMember(tx, params, current)) return false;
             await this.usesBackfilledScalarCredential(tx, params, current);
             const scope = await this.credentialScope(tx, params, current);
             const record = await tx.service_record_token.findFirst({
                 where: { ...scope, id: candidate.id },
             });
-            if (!record || record.expectedPhoneHash !== expectedPhoneHash || record.expiresAt.getTime() <= Date.now()) return false;
+            if (!record || record.expectedPhoneHash !== expectedPhoneHash
+                || await isServiceRecordTokenPastLifeIn(tx, record)) return false;
 
             // Serialize activation with the active challenge without clearing a lock.
             const activeRows = await this.lockActiveRowsForAssignment(tx, record, current.target.caseId, Boolean(scope.OR));
@@ -445,9 +538,14 @@ export class ServiceRecordTokenService {
     }
 
     async resolveLink(linkToken: string) {
+        if (typeof linkToken !== "string") return null;
+        if (linkToken.startsWith(SERVICE_RECORD_BUNDLE_TOKEN_PREFIX)) {
+            return await this.bundleService?.resolveLink(linkToken) ?? null;
+        }
         const record = await this.findByLinkToken(linkToken, this.prismaService);
         const now = new Date();
-        if (!record?.active || record.revokedAt || record.expiresAt.getTime() <= now.getTime()) return null;
+        if (!record?.active || record.revokedAt
+            || await isServiceRecordTokenPastLifeIn(this.prismaService, record, now.getTime())) return null;
         const current = await this.currentProvider(record, this.prismaService, { terminationWindow: { now } });
         if (!current) return null;
         const unchangedPhone = record.expectedPhoneHash === current.phoneHash;
@@ -457,6 +555,10 @@ export class ServiceRecordTokenService {
 
     /** Does a token row exist for this exact link token (any state)? Lets the UI tell a wrong link from an unusable one. */
     async linkTokenExists(linkToken: string): Promise<boolean> {
+        if (typeof linkToken !== "string") return false;
+        if (linkToken.startsWith(SERVICE_RECORD_BUNDLE_TOKEN_PREFIX)) {
+            return await this.bundleService?.linkTokenExists(linkToken) ?? false;
+        }
         return Boolean(await this.findByLinkToken(linkToken, this.prismaService));
     }
 
@@ -557,6 +659,11 @@ export class ServiceRecordTokenService {
      * Ownership or phone changes invalidate the old access session, including before SMS reissue.
      */
     async verifyPhoneAndMintAccess(linkToken: string, phone: string): Promise<VerifyPhoneResult> {
+        if (typeof linkToken !== "string") return this.unavailable("invalid_token");
+        if (linkToken.startsWith(SERVICE_RECORD_BUNDLE_TOKEN_PREFIX)) {
+            return await this.bundleService?.verifyPhoneAndMintAccess(linkToken, phone)
+                ?? this.unavailable("invalid_token");
+        }
         const submittedPhoneHash = this.hash(this.normalizePhone(phone));
         return this.prismaService.$transaction(async (tx) => {
             const candidate = await this.findByLinkToken(linkToken, tx);
@@ -576,7 +683,7 @@ export class ServiceRecordTokenService {
                 if (!record.active || record.revokedAt
                     || record.scheduleId !== candidate.scheduleId || record.employeeId !== candidate.employeeId
                     || record.serviceRecordCaseId !== candidate.serviceRecordCaseId) return this.unavailable("invalid_token");
-                if (record.expiresAt.getTime() <= now.getTime()) return this.unavailable("expired");
+                if (await isServiceRecordTokenPastLifeIn(tx, record, now.getTime())) return this.unavailable("expired");
                 const currentPhoneHash = current.phoneHash;
                 if (record.expectedPhoneHash !== currentPhoneHash) {
                     const healed = await tx.service_record_token.update({
@@ -690,17 +797,38 @@ export class ServiceRecordTokenService {
         }));
     }
 
-    /** Resolve a usable access token to its assignment context, else null. */
-    async resolveAccess(accessToken: string): Promise<ServiceRecordTokenContext | null> {
+    /** List only currently authorized cases. V2 requires the exact form link alongside the session. */
+    async resolveAccessContexts(accessToken: string, linkToken: string): Promise<ServiceRecordTokenContext[]> {
+        if (typeof linkToken !== "string") return [];
+        if (linkToken.startsWith(SERVICE_RECORD_BUNDLE_TOKEN_PREFIX)) {
+            return await this.bundleService?.resolveAccessContexts(accessToken, linkToken) ?? [];
+        }
+        const context = await this.resolveAccess(accessToken, linkToken);
+        return context ? [context] : [];
+    }
+
+    /** V2 additionally requires an explicit case. Legacy callers may supply the session alone. */
+    async resolveAccess(accessToken: string, linkToken?: string, caseId?: string): Promise<ServiceRecordTokenContext | null> {
+        if (typeof accessToken !== "string" || (linkToken !== undefined && typeof linkToken !== "string")) return null;
+        if (linkToken?.startsWith(SERVICE_RECORD_BUNDLE_TOKEN_PREFIX)) {
+            if (!bundleCaseId.safeParse(caseId).success) return null;
+            const contexts = await this.bundleService?.resolveAccessContexts(accessToken, linkToken, caseId);
+            return contexts?.[0] ?? null;
+        }
+        if (accessToken.startsWith(BUNDLE_ACCESS_TOKEN_PREFIX)) return null;
         const record = await runSystemScope(async () => await this.prismaService.service_record_token.findUnique({
             where: { accessTokenHash: this.hash(accessToken) },
         }));
         const now = new Date();
-        if (!record || !isServiceRecordAccessTokenUsable(record, now.getTime())) {
+        if (!record || (linkToken !== undefined && record.linkTokenHash !== linkToken)
+            || !isServiceRecordAccessTokenUsable(
+                record, now.getTime(), await this.lifeFactsOfLapsed(this.prismaService, record, now.getTime()),
+            )) {
             return null;
         }
         const current = await this.currentProvider(record, this.prismaService, { terminationWindow: { now } });
-        if (!current || current.phoneHash !== record.expectedPhoneHash) return null;
+        if (!current || current.phoneHash !== record.expectedPhoneHash
+            || (caseId !== undefined && current.target.caseId !== caseId)) return null;
         return {
             tokenId: record.id,
             branchId: record.branchId,
@@ -715,11 +843,23 @@ export class ServiceRecordTokenService {
         };
     }
 
+    /** The case facts of a token whose clock has run out; not read while `expiresAt` is ahead. */
+    private async lifeFactsOfLapsed(
+        db: Prisma.TransactionClient,
+        token: { branchId: string; scheduleId: number; serviceRecordCaseId: string | null; expiresAt: Date },
+        now: number,
+    ): Promise<ServiceRecordTokenLifeFacts | null> {
+        return token.expiresAt.getTime() > now ? null : loadServiceRecordTokenLifeFacts(db, token);
+    }
+
     /** Called after the entry service has acquired the owning write set. */
     async currentEmployeeForWrite(tx: Prisma.TransactionClient, ctx: ServiceRecordTokenContext, caseId: string) {
+        if (ctx.bundle) return await this.bundleService?.currentEmployeeForWrite(tx, ctx, caseId) ?? null;
         const token = await this.lockAccessTokenForWrite(tx, ctx.tokenId);
         const now = new Date();
-        if (!token || !isServiceRecordAccessTokenUsable(token, now.getTime())
+        if (!token || !isServiceRecordAccessTokenUsable(
+                token, now.getTime(), await this.lifeFactsOfLapsed(tx, token, now.getTime()),
+            )
             || token.branchId !== ctx.branchId || token.scheduleId !== ctx.scheduleId
             || token.employeeId !== ctx.employeeId || token.accessTokenHash !== ctx.accessTokenHash) return null;
         const current = await this.currentProvider(token, tx, { terminationWindow: { now } });
@@ -735,6 +875,7 @@ export class ServiceRecordTokenService {
                 where: { scheduleId, branchId: schedule.branchId, active: true, revokedAt: null },
                 data: { expiresAt: newExpiresAt },
             });
+            await setRecordBundleMemberExpiry(db, { scheduleId, branchId: schedule.branchId }, newExpiresAt);
         };
         if (tx || typeof this.prismaService.$transaction !== "function") await write(tx ?? this.prismaService);
         else await this.prismaService.$transaction(write);
@@ -760,6 +901,10 @@ export class ServiceRecordTokenService {
                 },
                 data: { expiresAt: newExpiresAt },
             });
+            await setRecordBundleMemberExpiry(db, {
+                caseId: serviceRecordCaseId, branchId: record.branchId,
+                ...(options.onlyRaise ? { expiresAt: { lt: newExpiresAt } } : {}),
+            }, newExpiresAt);
         };
         if (tx || typeof this.prismaService.$transaction !== "function") await write(tx ?? this.prismaService);
         else await this.prismaService.$transaction(write);
@@ -779,12 +924,23 @@ export class ServiceRecordTokenService {
      * cannot see.
      */
     async revokeForSchedule(scheduleId: number, tx?: Prisma.TransactionClient): Promise<void> {
-        const db = tx ?? this.prismaService;
-        const schedule = await db.employee_schedule.findUnique({ where: { id: scheduleId }, select: { branchId: true } });
-        if (!schedule?.branchId) return;
-        await db.service_record_token.updateMany({
-            where: { scheduleId, branchId: schedule.branchId, revokedAt: null },
-            data: { active: false, revokedAt: new Date(), accessTokenHash: null, verifiedAt: null },
-        });
+        const write = async (db: Prisma.TransactionClient) => {
+            const schedule = await db.employee_schedule.findUnique({
+                where: { id: scheduleId }, select: { branchId: true, clientId: true },
+            });
+            if (!schedule?.branchId) return;
+            // A supplied transaction may already own the SMS schedule/job fence.
+            // Taking the client lock from that position would invert the send path's order.
+            if (!tx && typeof db.$queryRaw === "function" && typeof schedule.clientId === "number"
+                && !await lockClientForScheduleWrite(db, schedule.branchId, schedule.clientId)) return;
+            const now = new Date();
+            await db.service_record_token.updateMany({
+                where: { scheduleId, branchId: schedule.branchId, revokedAt: null },
+                data: { active: false, revokedAt: now, accessTokenHash: null, verifiedAt: null },
+            });
+            await revokeRecordBundleMembers(db, { scheduleId, branchId: schedule.branchId }, now);
+        };
+        if (tx || typeof this.prismaService.$transaction !== "function") await write(tx ?? this.prismaService);
+        else await this.prismaService.$transaction(write);
     }
 }

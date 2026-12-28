@@ -209,16 +209,6 @@ describe("DeleteClientUsecase", () => {
             expect(serviceRecordDayModel.count).not.toHaveBeenCalled();
         });
 
-        it("deletes the client directly when it has no electronic-document history", async () => {
-            clientModel.deleteMany.mockResolvedValue({ count: 1 });
-
-            await usecase.execute(branchId, clientId);
-
-            expect(clientModel.deleteMany).toHaveBeenCalledWith({
-                where: { id: clientId, branchId },
-            });
-        });
-
         it("reports a plain delete when the client has no history", async () => {
             clientModel.deleteMany.mockResolvedValue({ count: 1 });
 

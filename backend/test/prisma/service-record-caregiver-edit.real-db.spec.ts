@@ -55,6 +55,7 @@ describeReal("service-record caregiver edits (real PostgreSQL, tenant enforce)",
     let raw: PrismaClient;
     let extended: PrismaClient;
     let service: ServiceRecordEntryService;
+    let tokens: ServiceRecordTokenService;
     let repository: ServiceRecordEditRepository;
     let branchA: string;
     let branchB: string;
@@ -85,9 +86,10 @@ describeReal("service-record caregiver edits (real PostgreSQL, tenant enforce)",
         );
         const holidayCalendar = { forBranch: async () => calendar } as unknown as HolidayCalendarService;
         extended = new PrismaClient().$extends(tenantIsolationExtension()) as unknown as PrismaClient;
+        tokens = new ServiceRecordTokenService(extended as unknown as PrismaService);
         service = new ServiceRecordEntryService(
             extended as unknown as PrismaService,
-            { extendExpiryForCase: async () => undefined } as unknown as ServiceRecordTokenService,
+            tokens,
             { ensureForClient: async () => null, recompute: async () => null } as unknown as ServiceRecordLifecycleService,
             holidayCalendar,
         );
@@ -154,18 +156,23 @@ describeReal("service-record caregiver edits (real PostgreSQL, tenant enforce)",
                 babyWeight: "3.2",
             },
         });
-        return { employee, client, schedule, record, branchId };
+        const accessContext = await tenantContextStore.run({ origin: "http", branchId }, async () => {
+            const { linkToken } = await tokens.issueLink({
+                branchId, scheduleId: schedule.id, employeeId: employee.id, serviceRecordCaseId: record.id,
+                expectedPhone: employee.phone, expiresAt: new Date(Date.now() + 86_400_000),
+            });
+            const verified = await tokens.verifyPhoneAndMintAccess(linkToken, employee.phone);
+            if (!verified.ok) throw new Error("Caregiver edit fixture could not verify the link");
+            const ctx = await tokens.resolveAccess(verified.accessToken);
+            if (!ctx) throw new Error("Caregiver edit fixture could not resolve verified access");
+            return ctx;
+        });
+        return { employee, client, schedule, record, branchId, accessContext };
     }
 
     const save = (fixture: Fixture, sessionIndex: number, serviceDate: string, patch: Partial<UpsertSessionDto> = {}) =>
         tenantContextStore.run({ origin: "http", branchId: fixture.branchId }, async () => await service.upsertSession(
-            {
-                tokenId: "token-1",
-                branchId: fixture.branchId,
-                scheduleId: fixture.schedule.id,
-                employeeId: fixture.employee.id,
-                serviceRecordCaseId: fixture.record.id,
-            },
+            fixture.accessContext,
             sessionIndex,
             {
                 serviceDate: `${serviceDate}T00:00:00.000Z`,

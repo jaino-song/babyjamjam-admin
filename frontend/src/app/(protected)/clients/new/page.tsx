@@ -204,6 +204,11 @@ export default function NewClientPage() {
   // A failed refetch behind data that did load: keep the data, say it may be out of date.
   const isActivePriceStale = activePriceQuery.isError && activePriceQuery.data !== undefined;
 
+  // The service step says a failed lookup left the amounts empty; "등록" is pressed on the last step,
+  // so the start date field there says it too.
+  const showsPriceLoadFailure = Boolean(store.voucherClient && store.type && !pricesManuallyEdited
+    && isVoucherPriceQueryError && !voucherPriceInfos?.length);
+
   const availableDurations = useMemo(() => {
     if (!voucherPriceInfos) return [];
     const durations = [...new Set(voucherPriceInfos.map((i) => Number(i.duration)))];
@@ -238,6 +243,7 @@ export default function NewClientPage() {
   const arePriceInputsLocked = store.voucherClient
     ? !store.type || !store.duration || isPriceLoading || isVoucherPriceError
     : !store.duration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+  const isActivePriceLoading = store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading;
 
   useEffect(() => {
     if (automaticVoucherPrices) {
@@ -352,6 +358,17 @@ export default function NewClientPage() {
     }
   };
 
+  const handleDurationChange = (value: string) => {
+    setField("duration", value ? Number(value) : null);
+    setPricesManuallyEdited(false);
+    // Emptying the duration leaves no table row, so no amount is left behind.
+    if (!value) {
+      setField("fullPrice", "");
+      setField("grant", "");
+      setField("actualPrice", "");
+    }
+  };
+
   const handlePriceChange = (field: "fullPrice" | "grant" | "actualPrice", value: string) => {
     setPricesManuallyEdited(true);
     setField(field, value);
@@ -419,6 +436,10 @@ export default function NewClientPage() {
     message: resolveInputMessage(field),
     ...fields.focusProps(field, inputValueOf(field)),
   });
+
+  // Shown only while the date has no message of its own, and apart from the input's validation.
+  const priceLoadNoticeId = `${clientInputElementId("startDate")}-price-notice`;
+  const showsPriceLoadNotice = showsPriceLoadFailure && !resolveInputMessage("startDate");
 
   const validateStep = (step: number): boolean => {
     fields.setSubmitted(true);
@@ -662,10 +683,7 @@ export default function NewClientPage() {
                   id="clients-new-duration"
                   className={cn(SELECT_CLS, isDurationSelectLocked && "opacity-50")}
                   value={store.duration?.toString() || ""}
-                  onValueChange={(value) => {
-                    setField("duration", value ? Number(value) : null);
-                    setPricesManuallyEdited(false);
-                  }}
+                  onValueChange={handleDurationChange}
                   disabled={isDurationSelectLocked}
                   aria-describedby={isActivePriceFailed ? "clients-new-duration-message" : undefined}
                   options={[
@@ -673,7 +691,7 @@ export default function NewClientPage() {
                     ...durationOptions,
                   ]}
                 />
-                {(store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading) && (
+                {isActivePriceLoading && (
                   <div data-component="desktop_clients-new_service_step_grid_duration-field_duration-select-wrap_duration-loading" className="absolute right-10 top-1/2 -translate-y-1/2">
                     <LoadingState inline size="sm" label="요금 정보를 불러오는 중" data-component="desktop_clients-new_service_step_grid_duration-field_duration-select-wrap_duration-loading_duration-spinner" />
                   </div>
@@ -741,7 +759,8 @@ export default function NewClientPage() {
                 <FormTextInputWithSuffix
                   data-component="desktop_clients-new_service_step_pricing-section_pricing-grid_full-price-field_full-price-input-wrap"
                   id="clients-new-full-price"
-                  value={arePriceInputsLocked ? "" : formatPrice(prices.fullPrice)}
+                  // Locked or not, it shows what a save will send, except while that is still unknown.
+                  value={isActivePriceLoading ? "" : formatPrice(prices.fullPrice)}
                   onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                   disabled={arePriceInputsLocked}
                   className={INPUT_CLS}
@@ -880,6 +899,16 @@ export default function NewClientPage() {
                 inputMode="numeric"
                 placeholder="2026-12-01"
                 maxLength={10}
+                labelTrailing={showsPriceLoadNotice ? (
+                  <FieldMessageText
+                    id={priceLoadNoticeId}
+                    tone="error"
+                    data-component="desktop_clients-new_contract_step_grid_start-date-field_message"
+                  >
+                    {t(locale, "price-info-msg.load-failed")}
+                  </FieldMessageText>
+                ) : undefined}
+                aria-describedby={showsPriceLoadNotice ? priceLoadNoticeId : undefined}
                 {...getInputFieldProps("startDate")}
               />
             </div>

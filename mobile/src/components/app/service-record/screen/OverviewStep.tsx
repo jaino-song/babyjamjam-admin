@@ -41,6 +41,7 @@ export type OverviewStepProps = Pick<
     context: NonNullable<ServiceRecordWizardProps["context"]>;
     /** Reopens the how-to guide; the 사용방법 button is hidden without it. */
     onOpenGuide?: () => void;
+    readOnly?: boolean;
 };
 
 /**
@@ -59,6 +60,7 @@ export function OverviewStep({
     isRecordFinalized,
     onOpenDay,
     onOpenGuide,
+    readOnly = false,
 }: OverviewStepProps) {
     const [guideHintVisible, setGuideHintVisible] = useState(false);
     const guideHintChecked = useRef(false);
@@ -75,7 +77,7 @@ export function OverviewStep({
     const child = (suffix: string) => `${root}_${suffix}`;
     const { displayDateForSession } = resolvePlannedDates({ context, day, adminMode: false, draft, defaultDate });
     const nextSessionIndex = nextOpenDay();
-    const openIndexes = openDays?.() ?? [nextSessionIndex];
+    const openIndexes = readOnly ? [] : (openDays?.() ?? [nextSessionIndex]);
 
     return (
         <>
@@ -111,7 +113,7 @@ export function OverviewStep({
                     ) : null}
                 </div>
                 <p data-component={child("body_overview-help")} className="text-base text-v3-text-muted">
-                    {OVERVIEW_HELP_COPY}
+                    {readOnly ? "현재 이 기록지에 입력할 수 없어요." : OVERVIEW_HELP_COPY}
                 </p>
                 <DayCardGrid data-component={child("body_day-grid")}>
                     {Array.from({ length: context.totalSessions }, (_, index) => index + 1).map((sessionIndex) => {
@@ -137,7 +139,7 @@ export function OverviewStep({
                     })}
                 </DayCardGrid>
             </div>
-            {lockedDays.size < context.totalSessions && (
+            {!readOnly && lockedDays.size < context.totalSessions && (
                 <StickyActionBar data-component={child("body_overview-actions")}>
                     <Button
                         type="button"

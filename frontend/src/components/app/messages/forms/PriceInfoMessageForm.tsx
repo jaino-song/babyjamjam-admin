@@ -1,11 +1,11 @@
 "use client";
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useRef, useCallback, type ReactNode } from "react";
 import voucherOptions from "../templates/json/voucher.json";
 import { AutoFillMsgCard } from "../templates/AutoFillMsgCard";
 import bankAccountJSON from "../templates/json/bank-account.json";
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { t } from "@/lib/i18n/translations";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { useLocale } from "@/providers/LocaleProvider";
 import {
   useAvailableClientAreas,
@@ -31,24 +31,11 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { TemplateFieldGridItem } from "./form-components/TemplateFieldGrid";
+import { useMessageEdit } from "./form-components/useMessageEdit";
 import {
   TemplateMessageFormFrame,
   type TemplateMessageFormLayout,
 } from "./form-components/TemplateMessageFormLayout";
-
-interface PriceInfoFormData {
-  name: string;
-  weeks: number;
-  duration: string;
-  type: string;
-  voucherId: number | null;
-  fullPrice: string;
-  grant: string;
-  actualPrice: string;
-  area: string;
-  bankName: string;
-  accNum: string;
-}
 
 interface BankAccountInfo {
   area: string;
@@ -68,13 +55,8 @@ function getWeeksFromDuration(duration: string) {
   return Number.isFinite(days) ? Math.floor(days / 5) : 0;
 }
 
-function getVoucherDerivedFields(selectedVoucher: VoucherPriceInfo) {
-  const duration = selectedVoucher.duration;
-
+function getVoucherAmounts(selectedVoucher: VoucherPriceInfo) {
   return {
-    duration,
-    weeks: getWeeksFromDuration(duration),
-    voucherId: selectedVoucher.id,
     fullPrice: selectedVoucher.fullPrice?.toString() ?? "",
     grant: selectedVoucher.grant?.toString() ?? "",
     actualPrice: selectedVoucher.actualPrice?.toString() ?? "",
@@ -102,7 +84,6 @@ export const PriceInfoMessageForm = ({
   showMessageSide = true,
 }: PriceInfoMessageFormProps) => {
   const locale = useLocale();
-  const [messageOverride, setMessageOverride] = useState<string | null>(null);
   const [durationTooltipOpen, setDurationTooltipOpen] = useState<boolean>(false);
   const tooltipTimerRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -142,38 +123,7 @@ export const PriceInfoMessageForm = ({
     setGrant,
     setVoucherYear,
     setArea,
-  } = useFormStore();
-
-  const [formData, setFormData] = useState<PriceInfoFormData>({
-    name: name,
-    weeks: 0,
-    duration: voucherDuration,
-    type: voucherType,
-    voucherId: null,
-    fullPrice,
-    grant,
-    actualPrice,
-    area,
-    bankName: "",
-    accNum: "",
-  });
-
-  // Sync local state with Zustand store when store changes
-  useEffect(() => {
-    queueMicrotask(() => {
-      setFormData(prev => ({
-        ...prev,
-        name: name,
-        weeks: voucherDuration ? getWeeksFromDuration(voucherDuration) : 0,
-        duration: voucherDuration,
-        type: voucherType,
-        fullPrice,
-        grant,
-        actualPrice,
-        area,
-      }));
-    });
-  }, [name, voucherType, voucherDuration, fullPrice, grant, actualPrice, area]);
+  } = useMessageFormStore();
 
   // Bank account info query
   const { data: bankAccountInfos = [] } = useBankAccountInfos();
@@ -187,109 +137,57 @@ export const PriceInfoMessageForm = ({
     || areaId;
 
   // Voucher price info query (연도 필터 적용)
-  const { data: voucherPriceInfos = [], isLoading: isVoucherPriceInfosLoading } = useVoucherPriceInfos(formData.type, voucherYear);
+  const { data: voucherPriceInfos = [], isLoading: isVoucherPriceInfosLoading } = useVoucherPriceInfos(voucherType, voucherYear);
+
+  // 본문의 값은 모두 지금 스토어 값이에요. 따로 복사해 두면 이름과 내용이 서로 다른 때의 것이 돼요.
+  const bankAccountInfo = bankAccountInfos.find(b => b.area === area);
+  const formData = {
+    name,
+    weeks: voucherDuration ? getWeeksFromDuration(voucherDuration) : 0,
+    duration: voucherDuration,
+    type: voucherType,
+    fullPrice,
+    grant,
+    actualPrice,
+    area,
+    bankName: bankAccountInfo?.bankName ?? "",
+    accNum: bankAccountInfo?.accNum ?? "",
+  };
+
+  const setVoucherAmounts = useCallback((amounts: ReturnType<typeof getVoucherAmounts>) => {
+    setFullPrice(amounts.fullPrice);
+    setGrant(amounts.grant);
+    setActualPrice(amounts.actualPrice);
+  }, [setFullPrice, setGrant, setActualPrice]);
+  const clearVoucherAmounts = () => setVoucherAmounts({ fullPrice: "", grant: "", actualPrice: "" });
 
   // Voucher type change handler
   const handleVoucherTypeChange = (value: string) => {
-    setFormData(prev => ({
-      ...prev,
-      type: value,
-      weeks: 0,
-      duration: "",
-      voucherId: null,
-      fullPrice: "",
-      grant: "",
-      actualPrice: "",
-    }));
-    setMessageOverride(null);
-    setVoucherType(value); // Update Zustand store
+    setVoucherType(value);
     setVoucherDuration(""); // Reset duration in store when type changes
-    setFullPrice("");
-    setGrant("");
-    setActualPrice("");
+    clearVoucherAmounts();
   };
 
   const handleDurationChange = (duration: string) => {
     const selectedVoucher = voucherPriceInfos.find(v => v.duration === duration);
     if (selectedVoucher) {
-      const derivedFields = getVoucherDerivedFields(selectedVoucher);
-
-      setFormData(prev => ({
-        ...prev,
-        ...derivedFields,
-      }));
-      setMessageOverride(null);
-      // Update Zustand store
-      setVoucherDuration(derivedFields.duration);
-      setFullPrice(derivedFields.fullPrice);
-      setGrant(derivedFields.grant);
-      setActualPrice(derivedFields.actualPrice);
+      setVoucherDuration(selectedVoucher.duration);
+      setVoucherAmounts(getVoucherAmounts(selectedVoucher));
     }
   };
 
   const handleAreaChange = (value: string) => {
-    setFormData(prev => ({
-      ...prev,
-      area: value ?? "",
-      bankName: bankAccountInfos.find(b => b.area === value)?.bankName ?? "",
-      accNum: bankAccountInfos.find(b => b.area === value)?.accNum ?? "",
-    }));
-    setMessageOverride(null);
     setArea(value ?? "");
   };
 
+  // A choice writes the table's amounts itself. Here the table only fills in for a missing one,
+  // so a picked client's own stored amounts stay.
   useEffect(() => {
-    if (!formData.duration) return;
+    if (!voucherDuration || (fullPrice && grant && actualPrice)) return;
 
-    const selectedVoucher = voucherPriceInfos.find(v => v.duration === formData.duration);
-    if (!selectedVoucher) return;
-
-    const derivedFields = getVoucherDerivedFields(selectedVoucher);
-
-    queueMicrotask(() => {
-      setFormData(prev => {
-        if (
-          prev.weeks === derivedFields.weeks &&
-          prev.voucherId === derivedFields.voucherId &&
-          prev.fullPrice === derivedFields.fullPrice &&
-          prev.grant === derivedFields.grant &&
-          prev.actualPrice === derivedFields.actualPrice
-        ) {
-          return prev;
-        }
-
-        return {
-          ...prev,
-          ...derivedFields,
-        };
-      });
-
-      setFullPrice(derivedFields.fullPrice);
-      setGrant(derivedFields.grant);
-      setActualPrice(derivedFields.actualPrice);
-    });
-  }, [formData.duration, voucherPriceInfos, setFullPrice, setGrant, setActualPrice]);
-
-  useEffect(() => {
-    if (!formData.area) return;
-
-    const bankAccountInfo = bankAccountInfos.find(b => b.area === formData.area);
-    if (!bankAccountInfo) return;
-
-    queueMicrotask(() => {
-      setFormData(prev => {
-        if (prev.bankName === bankAccountInfo.bankName && prev.accNum === bankAccountInfo.accNum) {
-          return prev;
-        }
-
-        return {
-          ...prev,
-          bankName: bankAccountInfo.bankName,
-          accNum: bankAccountInfo.accNum,
-        };
-      });
-    });
-  }, [bankAccountInfos, formData.area]);
+    const selectedVoucher = voucherPriceInfos.find(v => v.duration === voucherDuration);
+    if (selectedVoucher) setVoucherAmounts(getVoucherAmounts(selectedVoucher));
+  }, [voucherDuration, voucherPriceInfos, fullPrice, grant, actualPrice, setVoucherAmounts]);
 
   const handleDurationTooltipOpen = (open: boolean) => {
     if (!formData.type && open) {
@@ -315,7 +213,7 @@ export const PriceInfoMessageForm = ({
         accNum: formData.accNum,
       })
     : "";
-  const generatedMessage = messageOverride ?? templateMessage;
+  const [generatedMessage, editMessage] = useMessageEdit(templateMessage);
 
   const handleCopy = () => {
     return navigator.clipboard.writeText(generatedMessage);
@@ -351,10 +249,7 @@ export const PriceInfoMessageForm = ({
         <TemplateFieldGridItem>
           <NameInput
             name={name}
-            setName={(value) => {
-              setName(value);
-              setMessageOverride(null);
-            }}
+            setName={setName}
             label={t(locale, "price-info-msg.name-label")}
             placeholder={t(locale, "price-info-msg.name-placeholder")}
             required
@@ -401,7 +296,7 @@ export const PriceInfoMessageForm = ({
             <TooltipTrigger asChild>
               <div tabIndex={!formData.type ? 0 : -1}>
                 <Select
-                  value={formData.duration || undefined}
+                  value={formData.duration}
                   onValueChange={handleDurationChange}
                   disabled={!formData.type || voucherPriceInfos.length === 0}
                   required
@@ -428,7 +323,7 @@ export const PriceInfoMessageForm = ({
 
       <TemplateFieldGridItem>
         <RequiredLabel>{t(locale, "price-info-msg.area-label")}</RequiredLabel>
-        <Select value={formData.area || undefined} onValueChange={handleAreaChange} required>
+        <Select value={formData.area} onValueChange={handleAreaChange} required>
           <SelectTrigger className="w-full">
             <SelectValue placeholder={t(locale, "price-info-msg.area-label")} />
           </SelectTrigger>
@@ -450,20 +345,8 @@ export const PriceInfoMessageForm = ({
           value={String(voucherYear)}
           onValueChange={(value: string) => {
             setVoucherYear(Number(value));
-            setFormData((prev) => ({
-              ...prev,
-              weeks: 0,
-              duration: "",
-              voucherId: null,
-              fullPrice: "",
-              grant: "",
-              actualPrice: "",
-            }));
-            setMessageOverride(null);
             setVoucherDuration("");
-            setFullPrice("");
-            setGrant("");
-            setActualPrice("");
+            clearVoucherAmounts();
           }}
           required
         >
@@ -492,7 +375,7 @@ export const PriceInfoMessageForm = ({
       bodyDescription={systemTemplate?.description || "요금 안내 문구와 가격 변수를 한눈에 검토할 수 있습니다."}
       metaItems={priceMetaItems}
       variableItems={priceVariableItems}
-      onMessageChange={setMessageOverride}
+      onMessageChange={editMessage}
       handleCopy={handleCopy}
       showSide={showMessageSide}
     />

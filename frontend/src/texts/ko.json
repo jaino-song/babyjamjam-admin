@@ -8,6 +8,7 @@
   },
   "common": {
     "calendar-changed-before-save": "공휴일 정보가 바뀌어 날짜를 다시 계산했어요. 확인 후 다시 저장해 주세요.",
+    "price-changed-before-save": "요금 정보가 바뀌었어요. 금액을 확인한 뒤 다시 저장해 주세요.",
     "title": "아가잼잼 관리자 앱",
     "subtitle": "아날로그에서 디지털로",
     "start": "시작하기",
@@ -194,6 +195,7 @@
     "weeks-label": "서비스 주수",
     "duration-label": "서비스 기간",
     "duration-placeholder": "일 수",
+    "load-failed": "요금 정보를 불러오지 못했어요",
     "full-price-label": "총 서비스 금액",
     "grant-price-label": "정부지원금",
     "actual-price-label": "본인부담금"

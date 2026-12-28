@@ -211,10 +211,11 @@ export const serviceRecordsApi = {
             `/admin/service-records/schedules/${scheduleId}/prepare-link`,
             request,
         ),
-    resetLink: (scheduleId: number, request: ResetServiceRecordLinkRequest = {}) =>
+    resetLink: (scheduleId: number, request: ResetServiceRecordLinkRequest = {}, idempotencyKey?: string) =>
         api.post<ResetServiceRecordLinkResponse>(
             `/admin/service-records/schedules/${scheduleId}/reset-link`,
             request,
+            ...(idempotencyKey ? [{ headers: { "Idempotency-Key": idempotencyKey } }] : []),
         ),
     sendLink: (scheduleId: number, request: SendServiceRecordLinkRequest = {}) =>
         api.post<SendServiceRecordLinkResponse>(
