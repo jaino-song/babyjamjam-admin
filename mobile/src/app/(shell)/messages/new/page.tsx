@@ -1549,6 +1549,18 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     periodBufferRef.current = next;
     setPeriodBufferState(next);
   };
+  // Whether a focused period or weeks box holds what its draft does not: the screen shows a quote
+  // that is not yet the one the draft says, until the box is left.
+  const isPeriodBufferDirty = () => {
+    const buffer = periodBufferRef.current;
+    if (!buffer) return false;
+    const draft = buffer.chipId === null
+      ? roster.open
+      : roster.chips.find((item) => item.id === buffer.chipId)?.draft;
+    return !draft || (draft.values[buffer.key] ?? "") !== buffer.text;
+  };
+  const periodDirtyRef = useRef(isPeriodBufferDirty);
+  periodDirtyRef.current = isPeriodBufferDirty;
   const takePeriodBuffer = () => {
     const taken = periodBufferRef.current;
     if (taken) setPeriodBuffer(null);
@@ -2480,7 +2492,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       // The last moment before anything is posted, also when the send waited for the connection:
       // what was captured is compared with the screen as it is now, and a quote that changed, left
       // its price year, or lost its page is not sent.
-      if (unmountedRef.current || cancelledSubmissionsRef.current.has(submission) || !isSubmissionCurrent(submission)) {
+      // A period still being typed is not finished: the quote may be about to change, so the send
+      // is taken back and asked to be checked again, never sent from what the draft says before it.
+      if (
+        unmountedRef.current
+        || cancelledSubmissionsRef.current.has(submission)
+        || !isSubmissionCurrent(submission)
+        || periodDirtyRef.current()
+      ) {
         throw new QuoteChangedSendError();
       }
       if (amountsGuardRef.current.stale) throw new StaleAmountsSendError();
@@ -2585,23 +2604,26 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
   // The one place a captured send is handed to the network layer; it may still wait there for the
   // connection, and is then held to the screen as it is when it runs and while it waits.
+  // Each attempt is its own object, so taking one back cannot touch the next one made from the same
+  // capture; the requests (and their idempotency keys) and what was accepted are shared.
   const startSend = (submission: SmsSubmission) => {
+    const attempt: SmsSubmission = { ...submission };
     inFlightRef.current = true;
-    queuedSubmissionRef.current = submission;
-    sendMutation.mutate(submission);
+    queuedSubmissionRef.current = attempt;
+    sendMutation.mutate(attempt);
   };
   // A send that waits for the connection while the quote changes is taken back at once, so
   // the pending state does not outlive it and nothing of it is posted when the connection returns.
   useEffect(() => {
     const queued = queuedSubmissionRef.current;
-    if (!queued || !sendMutation.isPaused || isSubmissionCurrent(queued)) return;
+    if (!queued || !sendMutation.isPaused || (isSubmissionCurrent(queued) && !periodDirtyRef.current())) return;
     cancelledSubmissionsRef.current.add(queued);
     queuedSubmissionRef.current = null;
     inFlightRef.current = false;
     sendMutation.reset();
     setDuplicateConfirmation(null);
     setErrorMessage(QUOTE_CHANGED_MESSAGE);
-  }, [sendPayloadFingerprint, effectiveYearKey, sendMutation.isPaused]);
+  }, [sendPayloadFingerprint, effectiveYearKey, sendMutation.isPaused, periodBuffer]);
 
   const checkDuplicates = async (submission: SmsSubmission, requireConfirmation = false) => {
     setIsDuplicateChecking(true);
@@ -2620,7 +2642,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         amountsGuardRef.current.report();
         return;
       }
-      if (!isSubmissionCurrent(submission)) {
+      if (!isSubmissionCurrent(submission) || periodDirtyRef.current()) {
         setErrorMessage(QUOTE_CHANGED_MESSAGE);
         return;
       }
@@ -3130,7 +3152,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
             amountsGuardRef.current.report();
             return;
           }
-          if (!isSubmissionCurrent(confirmation.submission)) {
+          if (!isSubmissionCurrent(confirmation.submission) || periodDirtyRef.current()) {
             setDuplicateConfirmation(null);
             setErrorMessage(QUOTE_CHANGED_MESSAGE);
             return;

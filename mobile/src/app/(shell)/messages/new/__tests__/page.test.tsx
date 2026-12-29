@@ -5047,6 +5047,128 @@ describe("NewMessagePage", () => {
                     expect(sendButton()).toBeEnabled();
                   });
 
+                  describe("a period typed in the box that has the focus", () => {
+                    const KEPT = `한봄|10|${AMOUNTS[NEXT]}`;
+                    const typeFifteen = async (user: ReturnType<typeof typist>) => {
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), "15");
+                      expect(field("duration").value).toBe("15");
+                      expect(body().value).toBe(KEPT);
+                    };
+
+                    it("does not send the queued quote when the connection returns before the box is left", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await typeFifteen(user);
+                      await reconnect();
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                      // What is on the screen is still what the box was left with: nothing moved.
+                      expect(field("duration").value).toBe("15");
+                      expect(body().value).toBe(KEPT);
+                      await user.tab();
+                      expect(body().value).toBe("한봄|15|{{fullPrice}}/{{grant}}/{{actualPrice}}");
+                      expect(sentRequests()).toHaveLength(0);
+                    });
+
+                    it("sends the original quote on a new attempt once the period is typed back to what it was", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await typeFifteen(user);
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      expect(body().value).toBe(KEPT);
+
+                      const [request] = await send(1);
+                      expect(request!.message).toBe(KEPT);
+                      expect(request!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(2);
+                    });
+
+                    it("does not send the quote the duplicate check was for if the period is being typed when it answers", async () => {
+                      const user = typist();
+                      await open();
+                      let answer!: (value: unknown) => void;
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(1));
+
+                      await typeFifteen(user);
+                      await act(async () => {
+                        answer({ data: { checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [], latestSentAt: null, payloadHash: "hash-current" } });
+                      });
+
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                    });
+                  });
+
+                  describe("after a queued send was taken back", () => {
+                    it("sends the original quote again when the amounts are put back, and checks it again", async () => {
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      typeInto("grant", "1,700,000");
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      typeInto("grant", "1,800,000");
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                      mockDuplicateCheck.mockClear();
+
+                      const [request] = await send(1);
+                      expect(request!.message).toBe(`한봄|10|${AMOUNTS[NEXT]}`);
+                      expect(request!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("sends a changed quote on a new attempt of its own after one was taken back", async () => {
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      typeInto("grant", "1,700,000");
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(sendButton()).toBeEnabled();
+                      mockDuplicateCheck.mockClear();
+
+                      const [request] = await send(1);
+                      expect(request!.message).toBe("한봄|10|2,300,000/1,700,000/500,000");
+                      expect(request!.idempotencyKey).not.toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                    });
+
+                    it("sends it when the connection returns after the quote is put back and sent again while offline", async () => {
+                      await open();
+                      await queueSend();
+
+                      typeInto("grant", "1,700,000");
+                      typeInto("grant", "1,800,000");
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(2));
+                      await act(async () => {});
+                      await reconnect();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(sentRequests()[0]!.message).toBe(`한봄|10|${AMOUNTS[NEXT]}`);
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+                  });
+
                   it("sends nothing when the page is left while the send waits", async () => {
                     await open();
                     await queueSend();
