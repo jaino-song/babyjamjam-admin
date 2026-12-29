@@ -41,6 +41,8 @@ export const CONTRACT_REVIEW_EDIT_COPY = {
     endDateLeavesWindow:
         "이 종료일로 저장하면 서명 완료로 돌아가고, 새 종료일의 검토 기간(종료일 1영업일 전부터)이 될 때까지 여기에서 다시 수정할 수 없습니다.",
     pending: "저장하고 있습니다. 최대 1분 정도 걸릴 수 있습니다.",
+    endDateCompletion:
+        "계약을 완료할 때는 고객 정보의 종료일이 들어갈 수 있으니, 고객 정보의 종료일도 같게 바꿔 주세요.",
     success: "문서를 수정했습니다.",
     successOutsideWindow: "문서를 수정했습니다. 새 종료일의 검토 기간이 될 때까지 서명 완료로 표시됩니다.",
     loadFailure: "문서 값을 불러오지 못했습니다",
@@ -148,19 +150,25 @@ export function ContractReviewEditDialog({
         if (!result.isError) setFailure(null);
     };
 
-    const renderControl = (
-        field: ContractReviewEditFieldSpec,
-        id: string,
-        error: string | undefined,
-        warning: string | undefined,
-    ) => {
+    // What saving a new end date leads to, said at the field before the save.
+    const notesFor = (key: ContractReviewEditKey) => {
+        if (key !== "contractEndDate" || !newEndDate) return [];
+        return [
+            ...(endDateLeavesWindow
+                ? [{ slot: "warning", text: CONTRACT_REVIEW_EDIT_COPY.endDateLeavesWindow }]
+                : []),
+            { slot: "completion-note", text: CONTRACT_REVIEW_EDIT_COPY.endDateCompletion },
+        ];
+    };
+
+    const renderControl = (field: ContractReviewEditFieldSpec, id: string, describedBy: string | undefined, error: boolean) => {
         const value = edits[field.key] ?? current[field.key] ?? "";
         const controlProps = {
             id,
             "data-component": `${dataComponent}_field-${field.slug}_input`,
             disabled: isSaving,
-            error: Boolean(error),
-            "aria-describedby": error ? `${id}-error` : warning ? `${id}-warning` : undefined,
+            error,
+            "aria-describedby": describedBy,
         };
 
         if (field.kind === "amount") {
@@ -277,9 +285,10 @@ export function ContractReviewEditDialog({
                         {fields.map((field) => {
                             const id = `${formId}-${field.key}`;
                             const error = errorFor(field.key);
-                            const warning = !error && field.key === "contractEndDate" && endDateLeavesWindow
-                                ? CONTRACT_REVIEW_EDIT_COPY.endDateLeavesWindow
-                                : undefined;
+                            const notes = error ? [] : notesFor(field.key);
+                            const describedBy = error
+                                ? `${id}-error`
+                                : notes.map(({ slot }) => `${id}-${slot}`).join(" ") || undefined;
                             return (
                                 <FormField
                                     key={field.key}
@@ -287,7 +296,7 @@ export function ContractReviewEditDialog({
                                     htmlFor={id}
                                     label={field.label}
                                 >
-                                    {renderControl(field, id, error, warning)}
+                                    {renderControl(field, id, describedBy, Boolean(error))}
                                     {error ? (
                                         <FieldMessageText
                                             id={`${id}-error`}
@@ -298,16 +307,17 @@ export function ContractReviewEditDialog({
                                             {error}
                                         </FieldMessageText>
                                     ) : null}
-                                    {warning ? (
+                                    {notes.map(({ slot, text }) => (
                                         <FieldMessageText
-                                            id={`${id}-warning`}
+                                            key={slot}
+                                            id={`${id}-${slot}`}
                                             tone="hint"
                                             placement="underneath"
-                                            data-component={`${dataComponent}_field-${field.slug}_warning`}
+                                            data-component={`${dataComponent}_field-${field.slug}_${slot}`}
                                         >
-                                            {warning}
+                                            {text}
                                         </FieldMessageText>
-                                    ) : null}
+                                    ))}
                                 </FormField>
                             );
                         })}

@@ -254,7 +254,7 @@ describe("an end date that leaves the review window", () => {
         type("계약 종료일", "2027-03-15");
 
         expect(warning()).toHaveTextContent(WARNING);
-        expect(input("계약 종료일").getAttribute("aria-describedby")).toBe(warning()!.id);
+        expect(input("계약 종료일").getAttribute("aria-describedby")?.split(" ")).toContain(warning()!.id);
         fireEvent.click(saveButton());
         await waitFor(() => expect(onClose).toHaveBeenCalled());
         expect(save).toHaveBeenCalledWith("doc-1", { revision: 11, changes: { contractEndDate: "2027-03-15" } });
@@ -287,6 +287,32 @@ describe("an end date that leaves the review window", () => {
         await waitFor(() => expect(byDataComponent(`${BASE}_field-contract-end-date_error`))
             .toHaveTextContent("휴일 정보가 없는 연도의 날짜라 저장할 수 없습니다."));
         expect(warning()).toBeNull();
+    });
+});
+
+// Completion writes the end date again, taken from the client record when it has one.
+describe("an end date that completion writes again", () => {
+    const note = () => byDataComponent(`${BASE}_field-contract-end-date_completion-note`);
+
+    it("says at the field that the client record must change too", async () => {
+        await openLoaded();
+        expect(note()).toBeNull();
+
+        type("계약 종료일", "2026-12-15");
+
+        expect(note()).toHaveTextContent(
+            "계약을 완료할 때는 고객 정보의 종료일이 들어갈 수 있으니, 고객 정보의 종료일도 같게 바꿔 주세요.",
+        );
+        expect(input("계약 종료일").getAttribute("aria-describedby")?.split(" ")).toContain(note()!.id);
+    });
+
+    it("says nothing about fields that completion leaves alone", async () => {
+        await openLoaded();
+
+        type("제공인력 1 성명", "새이름");
+        type("계약 시작일", "2026-12-02");
+
+        expect(document.querySelector('[data-component$="_completion-note"]')).toBeNull();
     });
 });
 
