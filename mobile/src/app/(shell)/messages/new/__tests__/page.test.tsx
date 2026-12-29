@@ -3565,6 +3565,118 @@ describe("NewMessagePage", () => {
             await waitFor(() => expect(body().value).toBe("오하늘|3주|15|3,100,000/2,300,000/800,000"));
           });
 
+          it("restores only the amounts held for the period she returns to, never the other period's", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            typeInto("fullPrice", "3,100,000");
+            typeInto("duration", "10");
+            expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+
+            typeInto("duration", "15");
+
+            expect(body().value).toBe("오하늘|15|3,100,000/{{grant}}/{{actualPrice}}");
+            await sendRefused();
+          });
+
+          it("does not bring back another year's table amounts once the year was chosen again", async () => {
+            await openDirect();
+            await selectTemplate("금액 및 계좌번호");
+            await chooseYear(NOW);
+            await choose("서비스 기간 *", "10일");
+            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${AMOUNTS[NOW]}`));
+            await selectTemplate("지점 안내");
+            typeInto("duration", "15");
+            await selectTemplate("금액 및 계좌번호");
+            await chooseYear(NEXT);
+            await choose("서비스 기간 *", "15일");
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            await selectTemplate("지점 안내");
+
+            typeInto("duration", "10");
+
+            expect(body().value).toBe(`오하늘|10|${NONE}`);
+            await sendRefused();
+          });
+
+          it("keeps amounts a record gave for its period from another period typed with the missing type", async () => {
+            mockUseAllClients.mockReturnValue({ data: [{ ...stored10, type: null }], isLoading: false });
+            await openDirect(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            expect(body().value).toBe(`오하늘|{{type}}|10|${STORED_AMOUNTS}`);
+
+            typeInto("duration", "15");
+            typeInto("type", "A가-2형");
+
+            expect(body().value).toBe(`오하늘|A가-2형|15|${NONE}`);
+            await sendRefused();
+          });
+
+          it("keeps amounts typed before the type for the type and period that come", async () => {
+            mockUseAllClients.mockReturnValue({ data: [{ ...stored10, type: null }], isLoading: false });
+            await openDirect(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+
+            typeInto("type", "A가-2형");
+
+            await expectSent("오하늘", `A가-2형|10|${STORED_AMOUNTS}`);
+          });
+
+          it("refuses an unfinished period beside amounts the price message loaded for another one", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            await selectTemplate("금액 및 계좌번호");
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            await selectTemplate("지점 안내");
+
+            typeInto("duration", "1a");
+
+            expect(body().value).toBe(`오하늘|1a|${T15}`);
+            await sendRefused();
+          });
+
+          describe("a weeks entry that is not whole weeks", () => {
+            const WEEKS = "{{name}}|{{serviceWeeks}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}";
+
+            it("leaves the period open instead of keeping the earlier one", async () => {
+              await openDirect(WEEKS);
+
+              typeInto("serviceWeeks", "3a");
+
+              expect(field("serviceDuration").value).toBe("");
+              await sendRefused();
+              await selectTemplate("금액 및 계좌번호");
+              await act(async () => {});
+              expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).not.toHaveTextContent("10일");
+              fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+              await act(async () => {});
+              expect(sentRequests()).toHaveLength(0);
+            });
+
+            it("can be fixed on the template", async () => {
+              await openDirect(WEEKS);
+              typeInto("serviceWeeks", "3a");
+              await selectTemplate("금액 및 계좌번호");
+
+              await selectTemplate("지점 안내");
+              typeInto("serviceWeeks", "3");
+              await selectTemplate("금액 및 계좌번호");
+
+              await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+              const [request] = await send(1);
+              expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+            });
+
+            it("can be fixed with the period chosen on the price message", async () => {
+              await openDirect(WEEKS);
+              typeInto("serviceWeeks", "3a");
+              await selectTemplate("금액 및 계좌번호");
+
+              await choose("서비스 기간 *", "15일");
+
+              await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+              const [request] = await send(1);
+              expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+            });
+          });
+
           it("leaves other recipients and templates without price fields alone", async () => {
             await openDirect();
             await pick("배보라");

@@ -1008,6 +1008,12 @@ function isCompleteBasis(basis: PriceBasis) {
   return normalizeVoucherTypeValue(basis.type) !== "" && WHOLE_NUMBER.test(basis.duration) && Number(basis.duration) > 0;
 }
 
+// What an incomplete basis does say (a type, a period) is what the current one says too.
+function isCompatibleBasis(partial: PriceBasis, current: PriceBasis) {
+  return (partial.type === "" || partial.type === current.type)
+    && (partial.duration === "" || isSamePeriod(partial.duration, current.duration));
+}
+
 function getAmountsOf(values: Record<string, string>) {
   return Object.fromEntries(Object.entries(values).filter(([key, value]) => isAmountKey(key) && value.trim()));
 }
@@ -1023,23 +1029,27 @@ function withPeriodEdit(draft: RecipientDraft): RecipientDraft {
   const held = draft.heldAmounts;
   const returns = held !== null && isSameBasis(held.basis, current);
   if (recorded !== null && isSameBasis(recorded, current)) return draft;
-  // Amounts typed before there was a type and period are for the first one that comes.
-  if (recorded !== null && !isCompleteBasis(recorded)) return { ...draft, amountsBasis: current };
+  // Amounts typed before there was a type and period are for the first one that comes; amounts a
+  // record gave with a part missing stay for the period it gave, not for another.
+  if (recorded !== null && !isCompleteBasis(recorded) && isCompatibleBasis(recorded, current)) {
+    return { ...draft, amountsBasis: current };
+  }
   const amounts = getAmountsOf(draft.values);
   const leaving: HeldAmounts | null = recorded !== null && Object.keys(amounts).length > 0
     ? { basis: recorded, amounts, fromTable: draft.amountsFromTable }
     : null;
+  const cleared = Object.fromEntries(Object.keys(amounts).map((key) => [key, ""]));
   if (returns) {
+    // Only what was held for this period comes back; none of the other period's amounts stay.
     return {
       ...draft,
-      values: { ...draft.values, ...held.amounts },
+      values: { ...draft.values, ...cleared, ...held.amounts },
       amountsFromTable: held.fromTable,
       amountsBasis: held.basis,
       heldAmounts: leaving,
     };
   }
   if (!leaving) return draft;
-  const cleared = Object.fromEntries(Object.keys(amounts).map((key) => [key, ""]));
   return {
     ...draft,
     values: { ...draft.values, ...cleared },
@@ -1052,8 +1062,9 @@ function withPeriodEdit(draft: RecipientDraft): RecipientDraft {
 // A period is typed as days or as weeks, and the other follows it.
 function getPeriodUpdates(role: PriceRole, value: string): Partial<Record<PriceRole, string>> {
   const trimmed = value.trim();
-  if (role === "duration" && WHOLE_NUMBER.test(trimmed)) return { weeks: getWeeksOfDuration(trimmed) };
-  if (role === "weeks" && WHOLE_NUMBER.test(trimmed)) return { duration: String(Number(trimmed) * 5) };
+  // Typing that is not yet whole days or weeks leaves the other open, not at its earlier value.
+  if (role === "duration") return { weeks: WHOLE_NUMBER.test(trimmed) ? getWeeksOfDuration(trimmed) : "" };
+  if (role === "weeks") return { duration: WHOLE_NUMBER.test(trimmed) ? String(Number(trimmed) * 5) : "" };
   return {};
 }
 
@@ -2014,7 +2025,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       && !isSameBasis(amountsBasis, getDraftPriceBasis(draft));
     return amountVariables.find((variable) => {
       const isEmpty = !draft.values[variable.key]?.trim();
-      return draft.heldAmounts ? isEmpty : unverified && !isEmpty;
+      return isEmpty ? draft.heldAmounts !== null : unverified;
     }) ?? null;
   };
   const getDraftIssue = (draft: RecipientDraft): ValidationIssue | null => {
@@ -2479,6 +2490,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     updateShownDraft((draft) => ({
       ...draft,
       chosenYear: Number(value),
+      // Amounts held from another year's table are no more the ones of this year.
+      heldAmounts: null,
       values: { ...draft.values, duration: "", weeks: "", fullPrice: "", grant: "", actualPrice: "" },
       text: null,
     }));
