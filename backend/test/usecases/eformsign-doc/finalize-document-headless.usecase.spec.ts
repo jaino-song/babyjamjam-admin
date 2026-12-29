@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { Logger } from "@nestjs/common";
 import type { EformsignDocumentWorkflowState } from "application/services/eformsign.service";
 import { FinalizeDocumentHeadlessUsecase } from "application/usecases/eformsign-doc/finalize-document-headless.usecase";
-import { EformsignOperationAlreadyRunningError } from "infrastructure/locking/eformsign-operation-lock.service";
+import {
+    EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER,
+    EformsignOperationAlreadyRunningError,
+    EformsignOperationLockService,
+} from "infrastructure/locking/eformsign-operation-lock.service";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
 
 const RECOVERY_NONE = { action: "NONE", retry: { mode: "NEVER" } } as const;
@@ -49,6 +53,34 @@ describe("FinalizeDocumentHeadlessUsecase", () => {
             recovery: RECOVERY_NONE,
         }));
         expect(credentialBoundary.withCredentials).not.toHaveBeenCalled();
+        expect(headlessService.dispatchFinalize).not.toHaveBeenCalled();
+    });
+    it.each([
+        ["a 문서 수정", EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER, true],
+        ["another finalize", undefined, undefined],
+    ])("says when the document is held by %s", async (_label, holder, heldByReviewEdit) => {
+        const headlessService = { dispatchFinalize: jest.fn() };
+        const lock = new EformsignOperationLockService(null);
+        let release: () => void = () => undefined;
+        const holding = lock.runExclusive(
+            "finalize:doc-1",
+            () => new Promise<void>((resolve) => { release = resolve; }),
+            holder,
+        );
+        const usecase = new FinalizeDocumentHeadlessUsecase(
+            {} as never,
+            headlessService as never,
+            createCredentialBoundary() as never,
+            { emit: jest.fn() } as never,
+            lock,
+        );
+
+        const result = await usecase.execute({ documentId: "doc-1" }, TEST_PRINCIPAL);
+        release();
+        await holding;
+
+        expect(result).toMatchObject({ ok: false, reason: "operation_in_progress", outcome: "NOT_APPLIED" });
+        expect((result as { heldByReviewEdit?: boolean }).heldByReviewEdit).toBe(heldByReviewEdit);
         expect(headlessService.dispatchFinalize).not.toHaveBeenCalled();
     });
     afterEach(() => {

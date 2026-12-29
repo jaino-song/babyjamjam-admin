@@ -5,6 +5,7 @@ import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 import { OutboundRecipientBlockedError } from "infrastructure/config/outbound-recipient-policy";
 import {
     EformsignOperationAlreadyRunningError,
+    EformsignOperationLockService,
     EformsignOperationLockUnavailableError,
 } from "infrastructure/locking/eformsign-operation-lock.service";
 
@@ -175,6 +176,36 @@ describe("ContractReviewEditUsecase", () => {
         });
     });
 
+    describe("the lock it shares with finalize", () => {
+        it("names itself as the holder, so a waiting finalize retries", async () => {
+            const { usecase, operationLock } = build();
+
+            await runSave(save(usecase));
+
+            expect(operationLock.runExclusive)
+                .toHaveBeenCalledWith("finalize:doc-1", expect.any(Function), "review-edit");
+        });
+
+        it("is refused while a finalize holds the document, and opens nothing", async () => {
+            const { usecase, operationLock, headlessService, eformsignClient } = build();
+            const lock = new EformsignOperationLockService(null);
+            operationLock.runExclusive.mockImplementation(lock.runExclusive.bind(lock) as never);
+            let release: () => void = () => undefined;
+            const finalize = lock.runExclusive(
+                "finalize:doc-1",
+                () => new Promise<void>((resolve) => { release = resolve; }),
+            );
+
+            const problem = await problemOf(save(usecase));
+            release();
+            await finalize;
+
+            expect(problem.code).toBe("DOCUMENT_FINALIZE_IN_PROGRESS");
+            expect(eformsignClient.getDocument).not.toHaveBeenCalled();
+            expect(headlessService.dispatchReviewTempSave).not.toHaveBeenCalled();
+        });
+    });
+
     describe("read", () => {
         it("returns the live values and the vendor revision, reading as a finalize operator", async () => {
             const { usecase, credentialBoundary } = build();
@@ -262,7 +293,7 @@ describe("ContractReviewEditUsecase", () => {
             await expect(runSave(save(usecase, { provider1Name: "박제공", serviceCost: "1000000" })))
                 .resolves.toBe("saved");
 
-            expect(operationLock.runExclusive).toHaveBeenCalledWith(`finalize:${DOCUMENT_ID}`, expect.any(Function));
+            expect(operationLock.runExclusive).toHaveBeenCalledWith(`finalize:${DOCUMENT_ID}`, expect.any(Function), "review-edit");
             expect(headlessService.dispatchReviewTempSave).toHaveBeenCalledWith({
                 documentId: DOCUMENT_ID,
                 documentOption: {

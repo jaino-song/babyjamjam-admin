@@ -45,6 +45,7 @@ import { resolveReviewStageStatusCode } from "domain/utils/eformsign-status-code
 import { EformsignHeadlessService } from "infrastructure/automation/eformsign-headless.service";
 import { OutboundRecipientBlockedError } from "infrastructure/config/outbound-recipient-policy";
 import {
+    EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER,
     EformsignOperationAlreadyRunningError,
     EformsignOperationLease,
     EformsignOperationLockService,
@@ -129,6 +130,7 @@ export class ContractReviewEditUsecase {
             await this.operationLock.runExclusive(
                 `finalize:${params.documentId}`,
                 (lease) => this.saveLocked(params, principal, lease),
+                EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER,
             );
         } catch (error) {
             if (error instanceof EformsignOperationAlreadyRunningError) refuse("DOCUMENT_FINALIZE_IN_PROGRESS");

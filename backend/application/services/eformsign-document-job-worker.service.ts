@@ -115,6 +115,16 @@ function isLockUnavailableRefusal(
         && result.outcome === "NOT_APPLIED";
 }
 
+/**
+ * A 문서 수정 holds the document. It never sends, and the lock refuses before anything of
+ * this attempt runs, so the finalize only has to wait for it.
+ */
+function isReviewEditRefusal(
+    result: DispatchHeadlessResult | FinalizeHeadlessResult,
+): boolean {
+    return "heldByReviewEdit" in result && result.heldByReviewEdit === true;
+}
+
 interface CreateDocumentJobPayload {
     clientId: number;
     contractData: ContractDataDto;
@@ -1018,7 +1028,7 @@ export class EformsignDocumentJobWorkerService {
                     !sendEvidence.step
                     && latestProgressStep !== "creating"
                     && latestProgressStep !== "sent"
-                    && isLockUnavailableRefusal(result)
+                    && (isLockUnavailableRefusal(result) || isReviewEditRefusal(result))
                 ) {
                     await this.handlePreSendFailure(job, result.reason);
                     return;

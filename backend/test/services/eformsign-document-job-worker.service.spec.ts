@@ -550,6 +550,55 @@ describe("EformsignDocumentJobWorkerService", () => {
             },
         );
 
+        // A 문서 수정 holds the same lock and never sends, so the finalize only has to wait.
+        const heldByReviewEdit = {
+            ...lockUnavailable,
+            reason: "operation_in_progress",
+            code: "DOCUMENT_FINALIZE_IN_PROGRESS",
+            heldByReviewEdit: true,
+        };
+
+        it.each(["auto_finalize", "staff"] as const)(
+            "retries a %s finalize job that meets a 문서 수정 instead of parking it",
+            async (source) => {
+                const claimed = finalizeJob({ source });
+                const { worker, repository, reconciliation } = buildWorker({
+                    repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+                    finalize: { execute: jest.fn().mockResolvedValue(heldByReviewEdit) },
+                });
+
+                await worker.processDueJobs();
+
+                expect(repository.markReconciling).not.toHaveBeenCalled();
+                expect(reconciliation.reconcile).not.toHaveBeenCalled();
+                expect(repository.scheduleRetry).toHaveBeenCalledTimes(1);
+                expect(repository.scheduleRetry.mock.calls[0]![3]).toBe("OPERATION_IN_PROGRESS");
+            },
+        );
+
+        it("still reconciles when an earlier step was sent before the 문서 수정 took the lock", async () => {
+            const claimed = finalizeJob();
+            const { worker, repository } = buildWorker({
+                repository: {
+                    claimDue: jest.fn().mockResolvedValue([claimed]),
+                    markReconciling: jest.fn().mockResolvedValue({ ...claimed, status: "reconciling", payload: null }),
+                },
+                finalize: {
+                    execute: jest.fn()
+                        .mockImplementationOnce(async ({ onProgress }) => {
+                            await onProgress?.("sent");
+                            return { ok: true, completed: false, durationMs: 1 };
+                        })
+                        .mockResolvedValue(heldByReviewEdit),
+                },
+            });
+
+            await worker.processDueJobs();
+
+            expect(repository.scheduleRetry).not.toHaveBeenCalled();
+            expect(repository.markReconciling).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "sent");
+        });
+
         it.each(["operation_lock_lost", "operation_in_progress", "uncertain_intent"])(
             "keeps reconciling a finalize manual_check result with reason %s",
             async (reason) => {

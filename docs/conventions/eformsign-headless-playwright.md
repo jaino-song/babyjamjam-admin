@@ -211,6 +211,10 @@ Rules:
 - `임시 저장` matches two elements once the menu is open, one of them hidden.
 - Both lookups need exactly one visible match. None, or more than one, ends the run without
   clicking.
+- An edit and a finalize take the same `finalize:{documentId}` lock. The edit names itself as the
+  holder, so a finalize job that meets it is retried on the pre-send schedule instead of going to
+  `requires_attention`. A holder that is another finalize, or unknown, is handled as before, and so
+  is a job that already sent an earlier step.
 - Success means every written field reads back and the document is still at the review step.
   Anything else after the save click is reported as not confirmed, never as success.
 

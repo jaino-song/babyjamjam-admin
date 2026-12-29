@@ -39,6 +39,7 @@ import {
     resolveReviewStageStatusCode,
 } from "domain/utils/eformsign-status-code";
 import {
+    EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER,
     EformsignOperationAlreadyRunningError,
     EformsignOperationLease,
     EformsignOperationLockService,
@@ -84,6 +85,8 @@ export interface FinalizeHeadlessFailure {
     durationMs: number;
     failedStep?: EformsignHeadlessProgressStep;
     dispatchIntentId?: string;
+    /** The lock is held by a 문서 수정, which never sends. Read by the job worker only. */
+    heldByReviewEdit?: true;
     /**
      * BJJ-319 phase 5-4b additive contract: every field above stays
      * byte-identical; these classify the same failure with the registered
@@ -245,6 +248,9 @@ export class FinalizeDocumentHeadlessUsecase {
                     ok: false,
                     reason: "operation_in_progress",
                     fallbackHint: "manual_check",
+                    ...(error.holder === EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER
+                        ? { heldByReviewEdit: true as const }
+                        : {}),
                     durationMs: Date.now() - start,
                     ...finalizeProblemFields("operation_in_progress"),
                 };
