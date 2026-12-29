@@ -184,7 +184,7 @@
         "387:10-387:22|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "1989:7-1996:8|rawUiElement"
+        "1994:7-2001:8|rawUiElement"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
         "1063:36-1063:208|visualTailwindInPage",
@@ -193,13 +193,13 @@
         "1108:36-1108:208|visualTailwindInPage",
         "1129:36-1129:208|visualTailwindInPage",
         "1141:36-1141:208|visualTailwindInPage",
-        "1848:31-1848:63|visualTailwindInPage",
-        "1858:33-1858:81|visualTailwindInPage",
-        "1870:31-1870:63|visualTailwindInPage",
-        "1901:29-1901:136|visualTailwindInPage",
-        "1992:19-1992:233|visualTailwindInPage",
-        "2010:25-2010:232|visualTailwindInPage",
-        "2060:25-2060:157|visualTailwindInPage",
+        "1853:31-1853:63|visualTailwindInPage",
+        "1863:33-1863:81|visualTailwindInPage",
+        "1875:31-1875:63|visualTailwindInPage",
+        "1906:29-1906:136|visualTailwindInPage",
+        "1997:19-1997:233|visualTailwindInPage",
+        "2015:25-2015:232|visualTailwindInPage",
+        "2065:25-2065:157|visualTailwindInPage",
         "412:27-423:19|visualTailwindInPage",
         "737:72-737:177|visualTailwindInPage",
         "810:27-814:18|visualTailwindInPage",
@@ -821,7 +821,7 @@
       ],
       "ui-architecture/no-raw-ui-in-pages": [
         "1874:13-1880:14|rawUiElement",
-        "3234:13-3244:15|rawUiElement"
+        "3262:13-3272:15|rawUiElement"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
         "1675:27-1675:155|visualTailwindInPage",
@@ -829,14 +829,14 @@
         "1693:27-1693:96|visualTailwindInPage",
         "1701:27-1701:96|visualTailwindInPage",
         "1713:27-1713:96|visualTailwindInPage",
-        "3225:24-3225:96|visualTailwindInPage",
-        "3231:30-3231:111|visualTailwindInPage",
-        "3237:25-3237:172|visualTailwindInPage",
-        "3246:30-3246:82|visualTailwindInPage",
-        "3292:24-3292:91|visualTailwindInPage",
-        "3293:26-3293:139|visualTailwindInPage",
-        "3300:25-3300:65|visualTailwindInPage",
-        "3308:23-3308:56|visualTailwindInPage"
+        "3253:24-3253:96|visualTailwindInPage",
+        "3259:30-3259:111|visualTailwindInPage",
+        "3265:25-3265:172|visualTailwindInPage",
+        "3274:30-3274:82|visualTailwindInPage",
+        "3320:24-3320:91|visualTailwindInPage",
+        "3321:26-3321:139|visualTailwindInPage",
+        "3328:25-3328:65|visualTailwindInPage",
+        "3336:23-3336:56|visualTailwindInPage"
       ]
     },
     "mobile/src/app/(shell)/dashboard/page.tsx": {
