@@ -9,6 +9,7 @@ import type { ProblemCode, ProblemError } from "@babyjamjam/shared/errors/proble
 
 import { isActionableContractDocument } from "application/policies/contract-action-target.policy";
 import {
+    CONTRACT_REVIEW_EDIT_FIELDS,
     contractReviewEditWasApplied,
     planContractReviewEdit,
     readContractReviewEditValues,
@@ -23,7 +24,10 @@ import {
 import { EformsignDocumentMirrorService } from "application/services/eformsign-document-mirror.service";
 import { EformsignService } from "application/services/eformsign.service";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
-import { resolveEformsignDocDisplayStatus } from "application/utils/eformsign-doc-display-status";
+import {
+    isContractReviewWindowOpen,
+    resolveEformsignDocDisplayStatus,
+} from "application/utils/eformsign-doc-display-status";
 import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
 import { codeOnlyProblemException, problemBody, uncertainProblemBody } from "application/utils/problem-bodies";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
@@ -36,6 +40,7 @@ import {
     IEformsignClientRepository,
     type EformsignApiDocumentResponse,
 } from "domain/repositories/eformsign.client.interface";
+import { UnsupportedKoreanHolidayYearError } from "domain/utils/business-days";
 import { resolveReviewStageStatusCode } from "domain/utils/eformsign-status-code";
 import { EformsignHeadlessService } from "infrastructure/automation/eformsign-headless.service";
 import { OutboundRecipientBlockedError } from "infrastructure/config/outbound-recipient-policy";
@@ -150,6 +155,7 @@ export class ContractReviewEditUsecase {
                 if (plan.writes.length === 0) {
                     invalid([{ pointer: "/changes", code: "REQUIRED", detail: "no changed value", location: "body" }]);
                 }
+                await this.assertEndDateUsable(params, plan.writes);
 
                 const documentOption = await this.buildTempSaveOption(
                     params.documentId,
@@ -200,6 +206,30 @@ export class ContractReviewEditUsecase {
             ...(contractEndDate ? { contract_end_date: contractEndDate } : {}),
         }, new Date(), await this.holidayCalendar.forBranch(branchId));
         if (displayStatus !== "review") refuse("REQUEST_CONFLICT");
+    }
+
+    /**
+     * The contract's status is computed from its end date, and that fails for a year without
+     * holiday data, so such a date is refused before anything is written.
+     */
+    private async assertEndDateUsable(
+        { branchId, changes }: ContractReviewEditSave,
+        writes: readonly VendorFieldWrite[],
+    ): Promise<void> {
+        const [endYearFieldId] = CONTRACT_REVIEW_EDIT_FIELDS.contractEndDate.ids;
+        if (!writes.some(({ id }) => id === endYearFieldId)) return;
+        const calendar = await this.holidayCalendar.forBranch(branchId);
+        try {
+            isContractReviewWindowOpen(String(changes["contractEndDate"]).trim(), new Date(), calendar);
+        } catch (error) {
+            if (!(error instanceof UnsupportedKoreanHolidayYearError)) throw error;
+            invalid([{
+                pointer: "/changes/contractEndDate",
+                code: "OUT_OF_RANGE",
+                detail: "no holiday data for this year",
+                location: "body",
+            }]);
+        }
     }
 
     private async readReviewStepDocument(

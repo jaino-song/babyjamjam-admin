@@ -1,5 +1,8 @@
 import { normalizeApiError, type ProblemError } from "@babyjamjam/shared";
+import { isContractReviewWindowOpen } from "@babyjamjam/shared/constants/eformsign-doc-status";
 
+import type { KrBusinessDayCalendar } from "@/lib/date/business-days";
+import { calendarForEndDate } from "@/lib/eformsign/status-codes";
 import type { ContractReviewEditKey, ContractReviewEditValues } from "@/services/eformsign";
 
 export type ContractReviewEditKind = "amount" | "date" | "phone" | "text";
@@ -36,6 +39,7 @@ export const CONTRACT_REVIEW_EDIT_MESSAGES = {
     text: "100자까지 입력해 주세요.",
     amountSum: "정부지원금과 본인부담금의 합이 서비스 비용과 같아야 합니다.",
     dateOrder: "계약 종료일은 계약 시작일과 같거나 뒤여야 합니다.",
+    unsupportedYear: "휴일 정보가 없는 연도의 날짜라 저장할 수 없습니다.",
     invalid: "입력한 값을 확인해 주세요.",
     stale: "문서가 그 사이에 바뀌어 저장하지 않았습니다. 다시 불러온 뒤 저장해 주세요. 입력한 내용은 남아 있습니다.",
     notEditable: "이 문서는 지금 검토 단계가 아니어서 저장하지 않았습니다.",
@@ -53,13 +57,30 @@ const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MAX_TEXT_LENGTH = 100;
 const AMOUNT_KEYS = ["serviceCost", "governmentSupport", "selfPayment"] as const;
 
-function isRealDate(value: string): boolean {
+export function isRealDate(value: string): boolean {
     const match = DATE_PATTERN.exec(value);
     if (!match) return false;
     const [, year, month, day] = match.map(Number);
     if (year < 2000 || year > 2099) return false;
     const date = new Date(Date.UTC(year, month - 1, day));
     return date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+/**
+ * True when a document ending on this date is outside the review window today, so its card
+ * reads 서명 완료 instead of 검토 필요 and cannot be edited until the window opens.
+ */
+export function contractReviewEndDateLeavesWindow(
+    endDate: string | undefined,
+    calendar: KrBusinessDayCalendar,
+    now: Date = new Date(),
+): boolean {
+    if (!endDate || !isRealDate(endDate)) return false;
+    try {
+        return !isContractReviewWindowOpen(endDate, now, calendarForEndDate(endDate, calendar));
+    } catch {
+        return false; // A year without holiday data: the server refuses to save it.
+    }
 }
 
 function formatError(kind: ContractReviewEditKind, value: string): string | null {
@@ -159,6 +180,8 @@ function serverFieldErrors(errors: readonly ProblemError[]): ContractReviewEditF
             fieldErrors[spec.key] = CONTRACT_REVIEW_EDIT_MESSAGES.amountSum;
         } else if (spec.kind === "date" && error.code === "INVALID_VALUE") {
             fieldErrors[spec.key] = CONTRACT_REVIEW_EDIT_MESSAGES.dateOrder;
+        } else if (spec.kind === "date" && error.code === "OUT_OF_RANGE") {
+            fieldErrors[spec.key] = CONTRACT_REVIEW_EDIT_MESSAGES.unsupportedYear;
         } else fieldErrors[spec.key] = CONTRACT_REVIEW_EDIT_MESSAGES[spec.kind];
     }
     return fieldErrors;

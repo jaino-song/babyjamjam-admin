@@ -13,6 +13,8 @@ jest.mock("@/hooks/use-toast", () => ({
     useToast: () => ({ toast: mockToast }),
 }));
 
+jest.mock("@/hooks/useBusinessDayCalendar");
+
 jest.mock("@/services/api", () => ({
     eformsignApi: {
         getContractReviewEdit: jest.fn(),
@@ -228,6 +230,63 @@ describe("leading and trailing spaces", () => {
             CONTRACT_REVIEW_EDIT_MESSAGES.required,
         );
         expect(save).not.toHaveBeenCalled();
+    });
+});
+
+// 검토 필요 opens one business day before the end date, so a later end date can close it again.
+describe("an end date that leaves the review window", () => {
+    const warning = () => byDataComponent(`${BASE}_field-contract-end-date_warning`);
+    const WARNING =
+        "이 종료일로 저장하면 서명 완료로 돌아가고, 새 종료일의 검토 기간(종료일 1영업일 전부터)이 될 때까지 여기에서 다시 수정할 수 없습니다.";
+
+    beforeEach(() => {
+        jest.useFakeTimers({ advanceTimers: true, now: new Date("2026-12-29T03:00:00.000Z") });
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    it("warns at the field before saving, still saves, and says what the card will show", async () => {
+        await openLoaded();
+        expect(warning()).toBeNull();
+
+        type("계약 종료일", "2027-03-15");
+
+        expect(warning()).toHaveTextContent(WARNING);
+        expect(input("계약 종료일").getAttribute("aria-describedby")).toBe(warning()!.id);
+        fireEvent.click(saveButton());
+        await waitFor(() => expect(onClose).toHaveBeenCalled());
+        expect(save).toHaveBeenCalledWith("doc-1", { revision: 11, changes: { contractEndDate: "2027-03-15" } });
+        expect(mockToast).toHaveBeenCalledWith({
+            variant: "success",
+            description: "문서를 수정했습니다. 새 종료일의 검토 기간이 될 때까지 서명 완료로 표시됩니다.",
+        });
+    });
+
+    it("says nothing when the new end date keeps the window open", async () => {
+        await openLoaded();
+
+        type("계약 종료일", "2026-12-30");
+
+        expect(warning()).toBeNull();
+        fireEvent.click(saveButton());
+        await waitFor(() => expect(onClose).toHaveBeenCalled());
+        expect(mockToast).toHaveBeenCalledWith({ variant: "success", description: "문서를 수정했습니다." });
+    });
+
+    it("shows the server's refusal of a year without holiday data at the field", async () => {
+        save.mockRejectedValue(axiosProblem("VALIDATION_FAILED", [
+            { pointer: "/changes/contractEndDate", code: "OUT_OF_RANGE", detail: "invalid", location: "body" },
+        ]));
+        await openLoaded();
+
+        type("계약 종료일", "2062-12-14");
+        fireEvent.click(saveButton());
+
+        await waitFor(() => expect(byDataComponent(`${BASE}_field-contract-end-date_error`))
+            .toHaveTextContent("휴일 정보가 없는 연도의 날짜라 저장할 수 없습니다."));
+        expect(warning()).toBeNull();
     });
 });
 

@@ -10,6 +10,7 @@ import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { useToast } from "@/hooks/use-toast";
 import { formatIsoDateInput } from "@/lib/date/format-iso-input";
 import { eformsignApi } from "@/services/api";
@@ -23,10 +24,12 @@ import {
     CONTRACT_REVIEW_EDIT_FIELD_SPECS,
     changedContractReviewValues,
     contractReviewCrossFieldErrors,
+    contractReviewEndDateLeavesWindow,
     contractReviewFormatErrors,
     describeContractReviewSaveFailure,
     formatContractReviewAmount,
     isContractReviewNotEditable,
+    isRealDate,
     type ContractReviewEditFailure,
     type ContractReviewEditFieldSpec,
 } from "./contract-review-edit";
@@ -34,9 +37,12 @@ import {
 export const CONTRACT_REVIEW_EDIT_COPY = {
     action: "문서 수정",
     title: "문서 수정",
-    notice: "저장하면 eformsign 계약서의 값이 바뀌고, 고객 서명은 그대로인 채 검토 필요 상태로 남습니다. 앱에 저장된 고객 정보는 바뀌지 않습니다.",
+    notice: "저장하면 eformsign 계약서의 값이 바뀝니다. 고객 서명은 그대로이고 계약은 완료되지 않은 채 검토 단계에 남습니다. 앱에 저장된 고객 정보는 바뀌지 않습니다.",
+    endDateLeavesWindow:
+        "이 종료일로 저장하면 서명 완료로 돌아가고, 새 종료일의 검토 기간(종료일 1영업일 전부터)이 될 때까지 여기에서 다시 수정할 수 없습니다.",
     pending: "저장하고 있습니다. 최대 1분 정도 걸릴 수 있습니다.",
     success: "문서를 수정했습니다.",
+    successOutsideWindow: "문서를 수정했습니다. 새 종료일의 검토 기간이 될 때까지 서명 완료로 표시됩니다.",
     loadFailure: "문서 값을 불러오지 못했습니다",
     loadNotEditable: "지금은 검토 단계가 아니어서 수정할 수 없습니다",
     reloadFailure: "문서를 다시 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
@@ -84,8 +90,13 @@ export function ContractReviewEditDialog({
     const saveMutation = useMutation({
         mutationFn: (payload: ContractReviewEditSavePayload) =>
             eformsignApi.saveContractReviewEdit(documentId, payload),
-        onSuccess: () => {
-            toast({ variant: "success", description: CONTRACT_REVIEW_EDIT_COPY.success });
+        onSuccess: (_result, { changes: saved }) => {
+            toast({
+                variant: "success",
+                description: contractReviewEndDateLeavesWindow(saved.contractEndDate, calendar)
+                    ? CONTRACT_REVIEW_EDIT_COPY.successOutsideWindow
+                    : CONTRACT_REVIEW_EDIT_COPY.success,
+            });
             onDocumentChanged();
             onClose();
         },
@@ -102,6 +113,11 @@ export function ContractReviewEditDialog({
     const current = snapshot.data?.values ?? {};
     const fields = CONTRACT_REVIEW_EDIT_FIELD_SPECS.filter(({ key }) => current[key] !== undefined);
     const changes = changedContractReviewValues(current, edits);
+    const newEndDate = changes.contractEndDate;
+    const newEndYear = newEndDate && isRealDate(newEndDate) ? Number(newEndDate.slice(0, 4)) : null;
+    // Display-only: the built-in calendar stands in until the branch calendar loads.
+    const { calendar } = useBusinessDayCalendar({ extraYears: newEndYear ? [newEndYear - 1, newEndYear] : [] });
+    const endDateLeavesWindow = contractReviewEndDateLeavesWindow(newEndDate, calendar);
     const formatErrors = contractReviewFormatErrors(changes);
     const crossErrors = contractReviewCrossFieldErrors(current, changes);
     const errorFor = (key: ContractReviewEditKey) =>
@@ -132,14 +148,19 @@ export function ContractReviewEditDialog({
         if (!result.isError) setFailure(null);
     };
 
-    const renderControl = (field: ContractReviewEditFieldSpec, id: string, error: string | undefined) => {
+    const renderControl = (
+        field: ContractReviewEditFieldSpec,
+        id: string,
+        error: string | undefined,
+        warning: string | undefined,
+    ) => {
         const value = edits[field.key] ?? current[field.key] ?? "";
         const controlProps = {
             id,
             "data-component": `${dataComponent}_field-${field.slug}_input`,
             disabled: isSaving,
             error: Boolean(error),
-            "aria-describedby": error ? `${id}-error` : undefined,
+            "aria-describedby": error ? `${id}-error` : warning ? `${id}-warning` : undefined,
         };
 
         if (field.kind === "amount") {
@@ -256,6 +277,9 @@ export function ContractReviewEditDialog({
                         {fields.map((field) => {
                             const id = `${formId}-${field.key}`;
                             const error = errorFor(field.key);
+                            const warning = !error && field.key === "contractEndDate" && endDateLeavesWindow
+                                ? CONTRACT_REVIEW_EDIT_COPY.endDateLeavesWindow
+                                : undefined;
                             return (
                                 <FormField
                                     key={field.key}
@@ -263,7 +287,7 @@ export function ContractReviewEditDialog({
                                     htmlFor={id}
                                     label={field.label}
                                 >
-                                    {renderControl(field, id, error)}
+                                    {renderControl(field, id, error, warning)}
                                     {error ? (
                                         <FieldMessageText
                                             id={`${id}-error`}
@@ -272,6 +296,16 @@ export function ContractReviewEditDialog({
                                             data-component={`${dataComponent}_field-${field.slug}_error`}
                                         >
                                             {error}
+                                        </FieldMessageText>
+                                    ) : null}
+                                    {warning ? (
+                                        <FieldMessageText
+                                            id={`${id}-warning`}
+                                            tone="hint"
+                                            placement="underneath"
+                                            data-component={`${dataComponent}_field-${field.slug}_warning`}
+                                        >
+                                            {warning}
                                         </FieldMessageText>
                                     ) : null}
                                 </FormField>

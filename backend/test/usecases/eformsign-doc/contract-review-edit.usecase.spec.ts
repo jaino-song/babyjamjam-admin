@@ -141,6 +141,40 @@ async function runSave(promise: Promise<unknown>) {
 }
 
 describe("ContractReviewEditUsecase", () => {
+    // The card's status is computed from the end date, and that fails for a year without
+    // holiday data, so such a date must never reach the document.
+    describe("a new end date", () => {
+        const WITH_END_DATE = { ...FIELDS, "계약 종료 년도": "26", "계약 종료 월": "12", "계약 종료 일": "14" };
+
+        it.each(["2062-12-14", "2023-12-14"])("is refused in a year without holiday data (%s)", async (endDate) => {
+            const { usecase, eformsignClient, headlessService } = build();
+            eformsignClient.getDocument.mockReset().mockResolvedValue(liveDocument({ fields: WITH_END_DATE }));
+
+            const problem = await problemOf(save(usecase, { contractEndDate: endDate }));
+
+            expect(problem).toMatchObject({
+                code: "VALIDATION_FAILED",
+                errors: [{ pointer: "/changes/contractEndDate", code: "OUT_OF_RANGE" }],
+            });
+            expect(headlessService.dispatchReviewTempSave).not.toHaveBeenCalled();
+        });
+
+        it("is written in a supported year, even before its review window opens", async () => {
+            const { usecase, eformsignClient, headlessService } = build();
+            eformsignClient.getDocument.mockReset()
+                .mockResolvedValueOnce(liveDocument({ fields: WITH_END_DATE }))
+                .mockResolvedValue(liveDocument({
+                    statusType: "001",
+                    revision: REVISION + 1,
+                    fields: { ...WITH_END_DATE, "계약 종료 년도": "27", "계약 종료 월": "12", "계약 종료 일": "15" },
+                }));
+
+            await runSave(save(usecase, { contractEndDate: "2027-12-15" }));
+
+            expect(headlessService.dispatchReviewTempSave).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe("read", () => {
         it("returns the live values and the vendor revision, reading as a finalize operator", async () => {
             const { usecase, credentialBoundary } = build();
