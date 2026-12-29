@@ -1,6 +1,7 @@
-import type { Config } from "jest";
+import { buildArgv, type Config } from "jest";
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { Script } from "node:vm";
 import ts from "typescript";
 
 import agentConfig from "../jest.agent-e2e.config";
@@ -17,6 +18,10 @@ const dedicatedLanes = [
     { name: "auth-e2e", config: authConfig },
     { name: "agent-e2e", config: agentConfig },
 ];
+const cronLane = {
+    name: "message-automation-cron",
+    paths: ["test/e2e/message-automation-cron"],
+};
 const stubLanes = [
     {
         name: "full-flow",
@@ -25,14 +30,9 @@ const stubLanes = [
             "test/e2e/service-record-link-safeguard.e2e.spec.ts",
             "test/e2e/sms-safeguard-tombstone.e2e.spec.ts",
         ],
-        trailingArgs: [],
     },
-    { name: "call-inbox", paths: ["test/e2e/call-inbox"], trailingArgs: [] },
-    {
-        name: "message-automation-cron",
-        paths: ["test/e2e/message-automation-cron"],
-        trailingArgs: ["--passWithNoTests", "...process.argv.slice(2)"],
-    },
+    { name: "call-inbox", paths: ["test/e2e/call-inbox"] },
+    cronLane,
 ];
 
 function readRunnerJestArguments(file: string) {
@@ -89,15 +89,80 @@ describe("backend Jest E2E transforms", () => {
         expect(stubConfig).toStrictEqual({ ...unitConfig, transform: e2eTransform });
     });
 
-    it.each(stubLanes)("uses the local-stub config in the $name runner's Jest invocation", ({ name, paths, trailingArgs }) => {
+    it.each(stubLanes.filter((lane) => lane !== cronLane))("uses the local-stub config in the $name runner's Jest invocation", ({ name, paths }) => {
         const script = join(backendRoot, "scripts", `run-${name}-e2e.mjs`);
         expect(readRunnerJestArguments(script)).toStrictEqual([[
             "--config", stubConfigFile,
             ...paths,
             "--testPathIgnorePatterns=/node_modules/",
             "--runInBand",
-            ...trailingArgs,
         ]]);
+    });
+});
+
+describe("message automation cron E2E runner", () => {
+    const runnerPath = join(backendRoot, "scripts", `run-${cronLane.name}-e2e.mjs`);
+    const compiledRunner = ts.transpileModule(readFileSync(runnerPath, "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const runner = new Script(`(async () => {\n${compiledRunner}\n})()`, { filename: runnerPath });
+    const authConfigFile = "jest.auth-e2e.config.ts";
+    const inlineConfig = '{"rootDir":"."}';
+
+    it.each<{ name: string; args: string[]; config?: string }>([
+        { name: "no arguments", args: [] },
+        { name: "name filter", args: ["-t", "cron smoke"] },
+        { name: "config-like option", args: ["--config-like=value"] },
+        { name: "long flag", args: ["--config", authConfigFile, "-t", "cron smoke"], config: authConfigFile },
+        { name: "long flag with equals", args: [`--config=${authConfigFile}`], config: authConfigFile },
+        { name: "short flag", args: ["-c", authConfigFile], config: authConfigFile },
+        { name: "short flag with equals", args: [`-c=${authConfigFile}`], config: authConfigFile },
+        { name: "grouped short flags", args: ["-ic", authConfigFile], config: authConfigFile },
+        { name: "grouped short flags with equals", args: [`-bic=${authConfigFile}`], config: authConfigFile },
+        { name: "attached filename parsed as an empty config", args: [`-c${authConfigFile}`], config: "" },
+        { name: "attached JSON", args: [`-c${inlineConfig}`], config: inlineConfig },
+        { name: "config after the separator", args: ["--", "--config", authConfigFile] },
+    ])("preserves Jest arguments and the database call order with $name", async ({ args, config }) => {
+        const calls: string[][] = [];
+        // Evaluate the actual runner with no host process or module loader. Every spawn is inert.
+        await runner.runInNewContext({
+            exports: {},
+            process: { argv: ["node", runnerPath, ...args], env: {} },
+            require(id: string) {
+                switch (id) {
+                    case "node:child_process":
+                        return {
+                            spawnSync(command: string, commandArgs: string[]) {
+                                calls.push([command, ...commandArgs]);
+                                return { status: 0 };
+                            },
+                        };
+                    case "jest":
+                        return { buildArgv };
+                    default:
+                        throw new Error(`Unexpected cron runner import: ${id}`);
+                }
+            },
+        });
+
+        const drop = ["dropdb", "--host", "localhost", "--username", "postgres", "--if-exists", "bjj_message_cron_e2e"];
+        expect(calls).toStrictEqual([
+            drop,
+            ["createdb", "--host", "localhost", "--username", "postgres", "bjj_message_cron_e2e"],
+            ["pnpm", "exec", "prisma", "migrate", "deploy"],
+            ["pnpm", "run", "db:seed:e2e"],
+            [
+                "pnpm", "exec", "jest",
+                ...(config === undefined ? ["--config", stubConfigFile] : []),
+                ...cronLane.paths,
+                "--testPathIgnorePatterns=/node_modules/", "--runInBand", "--passWithNoTests",
+                ...args,
+            ],
+            drop,
+        ]);
+        const jestCall = calls[4];
+        if (!jestCall) throw new Error("Missing cron Jest invocation");
+        expect((await buildArgv(jestCall.slice(3))).config).toBe(config ?? stubConfigFile);
     });
 });
 
