@@ -3,7 +3,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import type { ReactNode } from "react";
 
 import { api } from "@/lib/api/client";
-import { useAllVoucherPriceInfos, useAllVoucherPrices, useVoucherPriceInfos, useVoucherYears, voucherQueryKeys, VOUCHER_TYPES, type ContractVoucherPriceInfo } from "../useVoucherData";
+import { useAllVoucherPriceInfos, useAllVoucherPrices, useVoucherPriceInfos, useVoucherPriceTables, useVoucherYears, voucherQueryKeys, VOUCHER_TYPES, type ContractVoucherPriceInfo } from "../useVoucherData";
 
 jest.mock("@/lib/api/client", () => ({
   api: {
@@ -74,6 +74,27 @@ describe("useVoucherData contract price reads", () => {
 
     await waitFor(() => expect(result.current.data).toEqual([]));
     expect(mockedApiGet).toHaveBeenCalledWith("/voucher-price-infos/type", { params: { type: "A통합1형", year: 2026 } });
+  });
+
+  it("reads several tables in the order asked, each cached as the single read", async () => {
+    mockedApiGet.mockImplementation(async (_url, config) => ({
+      data: [{ ...PRICE_ROW, ...(config as { params: { type: string; year: number } }).params }],
+    }));
+    const wrapper = createWrapper(queryClient);
+    const { result } = renderHook(
+      () => useVoucherPriceTables([{ type: "A통합1형", year: 2027 }, { type: "B가-1형", year: 2026 }]),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.every((table) => table.isSuccess)).toBe(true));
+    expect(result.current.map((table) => table.data?.[0])).toEqual([
+      expect.objectContaining({ type: "A통합1형", year: 2027 }),
+      expect.objectContaining({ type: "B가-1형", year: 2026 }),
+    ]);
+
+    const single = renderHook(() => useVoucherPriceInfos("B가-1형", 2026), { wrapper });
+    expect(single.result.current.data).toEqual(result.current[1]!.data);
+    expect(mockedApiGet).toHaveBeenCalledTimes(2);
   });
 
   it("reads every year's rows of a type without sending a year, and checks each row", async () => {
