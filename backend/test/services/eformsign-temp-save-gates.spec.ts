@@ -12,6 +12,8 @@ interface FakeElement {
     id: string;
     name: string;
     visible?: boolean;
+    /** No text or attributes of its own: the name comes from a nested `<img alt>`. */
+    iconOnly?: boolean;
 }
 
 const MENU: FakeElement = { id: "menu", name: "추가 메뉴" };
@@ -25,11 +27,14 @@ function fakeViewer(options: {
     buttons?: FakeElement[];
     menuItems?: FakeElement[];
     frameUrls?: string[];
+    /** What a lookup by screen position would land on at the top right. */
+    atMenuPosition?: FakeElement;
 } = {}) {
     const clicks: string[] = [];
     const buttons = options.buttons ?? [TOP_SEND, MENU, GUIDE_SEND];
     // The hidden match comes first, so "first match" is not good enough.
     const menuItems = options.menuItems ?? [HIDDEN_SAVE, SAVE, REJECT];
+    const atMenuPosition = options.atMenuPosition ?? MENU;
     let menuOpen = false;
 
     const click = (element: FakeElement) => {
@@ -59,10 +64,11 @@ function fakeViewer(options: {
         // A lookup by screen position lands on the menu button, as it did live.
         evaluateHandle: jest.fn(async () => ({
             asElement: () => ({
-                click: async () => click(MENU),
+                click: async () => click(atMenuPosition),
                 evaluate: async (read: (node: unknown) => unknown) => read({
-                    innerText: MENU.name,
-                    getAttribute: (name: string) => (name === "title" ? MENU.name : null),
+                    innerText: atMenuPosition.iconOnly ? "" : atMenuPosition.name,
+                    getAttribute: (name: string) =>
+                        name === "title" && !atMenuPosition.iconOnly ? atMenuPosition.name : null,
                     getBoundingClientRect: () => ({ width: 26, height: 26 }),
                 }),
             }),
@@ -123,6 +129,38 @@ describe("review-step temp save gates", () => {
 
         expect(clicks).toEqual(["menu"]);
         expect(onSaveClick).not.toHaveBeenCalled();
+    });
+
+    // The same viewer completes and rejects contracts. An icon button at the top right carries
+    // no text, so only its accessible name says what it does.
+    describe.each([
+        ["an icon-only 전송 button", { id: "icon-send", name: "전송", iconOnly: true }],
+        ["an icon-only 반려 button", { id: "icon-reject", name: "반려", iconOnly: true }],
+        ["btn_unstructured_process_request", { id: "btn_unstructured_process_request", name: "전송", iconOnly: true }],
+        ["btn_unstructured_active", { id: "btn_unstructured_active", name: "전송", iconOnly: true }],
+    ])("with %s at the top right", (_label, sender: FakeElement) => {
+        it("saves without clicking it", async () => {
+            const { page, clicks } = fakeViewer({
+                buttons: [sender, MENU, GUIDE_SEND],
+                atMenuPosition: sender,
+            });
+
+            await runEformsignTempSaveGates(page, jest.fn(), TIMINGS);
+
+            expect(clicks).toEqual(["menu", "save"]);
+        });
+
+        it("clicks nothing when the menu button is not there", async () => {
+            const { page, clicks } = fakeViewer({
+                buttons: [sender, GUIDE_SEND],
+                atMenuPosition: sender,
+            });
+
+            await expect(runEformsignTempSaveGates(page, jest.fn(), TIMINGS))
+                .rejects.toThrow(/menu button was not found/);
+
+            expect(clicks).toEqual([]);
+        });
     });
 
     it("clicks nothing while the document has not loaded", async () => {

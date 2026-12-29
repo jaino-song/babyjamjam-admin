@@ -200,6 +200,11 @@ Rules:
 - `revision` is the vendor `updated_date`. A moved document answers 409 and nothing is written.
 - The gate clicks only the `⋮` button and the menu item `임시 저장`. The same viewer carries
   `전송` (completes the contract) and `반려` (rejects it); the gate must never click either.
+  It looks up two things and nothing else, a button whose accessible name is `추가 메뉴` and the
+  exact text `임시 저장`, so a `전송` or `반려` button is never a candidate, with visible text or as
+  an icon.
+- The viewer gets 45 seconds to load (it took 4 seconds live). That keeps a normal worst case
+  under the proxy's 170 second timeout.
 - In the `view_service` frame the `⋮` button is a `button` whose accessible name is exactly
   `추가 메뉴` (`button.header_ic_more`, title `추가 메뉴`, seen live on 2026-12-29). It is found by
   that role and name, never by screen position: two `전송` buttons are visible in the same viewer.
