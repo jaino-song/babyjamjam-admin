@@ -278,8 +278,11 @@ it("hydrates only from data fetched after mount", async () => {
   let finish!: (value: { data: Client }) => void;
   get.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   renderWizard(queryClient);
-  expect(screen.getByRole("status", { name: "불러오는 중" })).toBeVisible();
-  expect(field("name")).not.toBeInTheDocument();
+  // The step keeps its fields, locked and empty: the cached record's values are not shown as the opening ones.
+  expect(screen.queryByRole("status", { name: "불러오는 중" })).not.toBeInTheDocument();
+  expect(field("name")).toBeDisabled();
+  expect(field("name")).toHaveValue("");
+  expect(screen.queryByDisplayValue("캐시 고객")).not.toBeInTheDocument();
   expect(get).toHaveBeenCalledWith("/clients/7");
   await act(async () => finish({ data: confirmed({ name: "최신 고객", allocationVersion: "fetched" }) }));
   await waitFor(() => expect(field("name")).toHaveValue("최신 고객"));

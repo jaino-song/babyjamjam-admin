@@ -41,6 +41,37 @@ describe("ListPanel", () => {
     );
   });
 
+  it("keeps the named count slot and header actions mounted when the count resolves", () => {
+    const panel = (subtitle?: string) => (
+      <ListPanel
+        data-component="desktop_v3_tests_split-layout_list-panel-count"
+        title="고객 목록"
+        subtitle={subtitle}
+        isSubtitleLoading={subtitle === undefined}
+        headerActions={<button type="button">고객 추가</button>}
+        searchValue=""
+        onSearchChange={() => {}}
+      >
+        내용
+      </ListPanel>
+    );
+    const { container, rerender } = render(panel());
+    const topArea = container.querySelector('[data-slot="list-panel-top-area"]');
+    const subtitle = container.querySelector<HTMLDivElement>('[data-slot="panel-subtitle"]');
+    const add = screen.getByRole("button", { name: "고객 추가" });
+    const search = screen.getByRole("button", { name: "검색 열기" });
+
+    expect(subtitle).toHaveAttribute("aria-busy", "true");
+    expect(subtitle?.querySelector('[data-slot="skeleton"]')).toBeInTheDocument();
+    rerender(panel("89명"));
+
+    expect(topArea).toContainElement(subtitle);
+    expect(subtitle).toHaveTextContent("89명");
+    expect(subtitle).not.toHaveAttribute("aria-busy");
+    expect(screen.getByRole("button", { name: "고객 추가" })).toBe(add);
+    expect(screen.getByRole("button", { name: "검색 열기" })).toBe(search);
+  });
+
   it("renders overlay through the root list-panel overlay layer", () => {
     const { container } = render(
       <ListPanel data-component="desktop_v3_tests_split-layout_list-panel"
@@ -103,23 +134,25 @@ describe("ListPanel", () => {
     ).toBe(false);
   });
 
-  it("keeps the fetch-more boundary after appended rows and preserves row pop-up motion", () => {
-    const renderPanel = (isFetchingMore: boolean) => (
+  it("keeps the fetch-more boundary and existing rows stable without pop-up motion or inline delays", () => {
+    const initialItems = [
+      { id: "row-1", name: "첫 번째 행" },
+      { id: "row-2", name: "두 번째 행" },
+    ];
+    const appendedItem = { id: "row-3", name: "세 번째 행" };
+    const renderPanel = (isFetchingMore: boolean, items = initialItems) => (
       <ListPanel
         data-component="desktop_v3_tests_split-layout_list-panel-fetch-more"
         title="목록"
       >
         <AnimatedSlotList
           data-component="desktop_v3_tests_split-layout_list-panel-fetch-more_rows"
-          items={[
-            { id: "row-1", name: "첫 번째 행" },
-            { id: "row-2", name: "두 번째 행" },
-          ]}
+          items={items}
           isLoading={false}
           isFetchingMore={isFetchingMore}
           fetchingMoreCount={1}
           hasMore
-          itemDataComponent="desktop_v3_tests_split-layout_list-panel-fetch-more_row"
+          itemDataComponent="desktop_v3_tests_split-layout_list-panel-fetch-more_rows_row"
           getItemKey={(item) => item.id}
           render={({ item }) => item?.name ?? null}
         />
@@ -129,8 +162,8 @@ describe("ListPanel", () => {
     const { container, rerender } = render(renderPanel(false));
     const content = container.querySelector<HTMLElement>('[data-slot="list-panel-content"]');
     const rows = () =>
-      container.querySelectorAll(
-        '[data-component="desktop_v3_tests_split-layout_list-panel-fetch-more_row"]',
+      container.querySelectorAll<HTMLElement>(
+        '[data-component="desktop_v3_tests_split-layout_list-panel-fetch-more_rows_row"]',
       );
     const list = container.querySelector('[data-slot="animated-slot-list"]');
     const fetchMore = list?.querySelector('[data-slot="fetch-more"]');
@@ -139,20 +172,42 @@ describe("ListPanel", () => {
       throw new Error("ListPanel fetch-more boundary was not rendered");
     }
 
+    const expectNoRowEntranceMotion = (elements: NodeListOf<HTMLElement>) => {
+      elements.forEach((row) => {
+        expect(row).not.toHaveClass("animate-v3-pop-up");
+        expect(row.style.animationDelay).toBe("");
+        expect(row.style.transitionDelay).toBe("");
+      });
+    };
+
     expect(content).toHaveClass("pb-[calc(24px*var(--glint-ui-scale,1))]");
     expect(content.lastElementChild).toBe(list);
     expect(list.lastElementChild).toBe(fetchMore);
-    expect(rows()).toHaveLength(2);
-    expect(rows()[0]).not.toHaveClass("animate-v3-pop-up");
-    expect(rows()[1]).toHaveClass("animate-v3-pop-up");
-    expect(rows()[1]).toHaveStyle({ animationDelay: "0.04s" });
+    const initialRows = rows();
+    expect(initialRows).toHaveLength(2);
+    expectNoRowEntranceMotion(initialRows);
 
     rerender(renderPanel(true));
 
     expect(list.lastElementChild).toBe(fetchMore);
-    expect(rows()).toHaveLength(3);
-    expect(rows()[1]).toHaveClass("animate-v3-pop-up");
-    expect(rows()[2]).not.toHaveClass("animate-v3-pop-up");
+    const fetchingRows = rows();
+    expect(fetchingRows).toHaveLength(3);
+    expect(fetchingRows[0]).toBe(initialRows[0]);
+    expect(fetchingRows[1]).toBe(initialRows[1]);
+    expect(fetchingRows[2]).toHaveAttribute("data-state", "loading");
+    expectNoRowEntranceMotion(fetchingRows);
+
+    rerender(renderPanel(false, [...initialItems, appendedItem]));
+
+    expect(content.lastElementChild).toBe(list);
+    expect(list.lastElementChild).toBe(fetchMore);
+    const populatedRows = rows();
+    expect(populatedRows).toHaveLength(3);
+    expect(populatedRows[0]).toBe(initialRows[0]);
+    expect(populatedRows[1]).toBe(initialRows[1]);
+    expect(populatedRows[2]).not.toHaveAttribute("data-state", "loading");
+    expect(populatedRows[2]).toHaveTextContent(appendedItem.name);
+    expectNoRowEntranceMotion(populatedRows);
   });
 
   it("waits for loading to finish before rendering the empty state", () => {

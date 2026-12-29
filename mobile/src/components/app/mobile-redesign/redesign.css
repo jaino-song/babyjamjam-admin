@@ -373,7 +373,7 @@ body:has([data-slot="messages-page"]) [data-slot="messages-content"] {
 /* ===== Stats strip (2x2) ===== */
 .stats-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   padding: 14px 14px 4px;
   flex-shrink: 0;
@@ -388,10 +388,6 @@ body:has([data-slot="messages-page"]) [data-slot="messages-content"] {
   border-radius: 16px;
   box-shadow: 0 4px 24px hsla(214, 50%, 20%, 0.06);
 }
-.stats-grid > .mini-stat:nth-child(1) { animation-delay: 0ms; }
-.stats-grid > .mini-stat:nth-child(2) { animation-delay: 60ms; }
-.stats-grid > .mini-stat:nth-child(3) { animation-delay: 120ms; }
-.stats-grid > .mini-stat:nth-child(4) { animation-delay: 180ms; }
 .mini-stat-icon {
   width: 36px;
   height: 36px;
@@ -414,22 +410,9 @@ body:has([data-slot="messages-page"]) [data-slot="messages-content"] {
   margin-top: 3px;
   font-weight: 600;
 }
-.mini-stat-skeleton {
-  pointer-events: none;
-}
-.mini-stat-skeleton-text {
-  min-width: 0;
-  flex: 1;
-}
 .mini-stat-skeleton-num {
-  width: 12px;
-  height: 1.2rem;
-  border-radius: 4px;
-}
-.mini-stat-skeleton-label {
-  width: 64px;
-  height: 0.62rem;
-  margin-top: 3px;
+  width: 1.5em;
+  height: 1em;
   border-radius: 4px;
 }
 
@@ -589,6 +572,8 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
 
 /* ===== List card ===== */
 .list-card {
+  min-width: 0;
+  min-height: 0;
   background: white;
   border-radius: 16px;
   border: 0;
@@ -598,6 +583,7 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
 }
 .list-title {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -613,9 +599,18 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
   gap: 6px;
 }
 .list-count {
+  min-inline-size: calc(4ch + 1em);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   font-size: 0.78rem;
   font-weight: 500;
   color: hsl(var(--v3-text-muted));
+}
+.list-count-skeleton {
+  display: inline-block;
+  width: calc(4ch + 1em);
+  height: 0.7em;
+  border-radius: 999px;
 }
 .list-filter-toggle {
   min-height: 30px;
@@ -686,6 +681,7 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
 }
 .list-card-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 4px 0 12px;
   scrollbar-width: none;
@@ -700,6 +696,7 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
 }
 
 /* ===== Filter pills ===== */
+.list-card > .filter-row { flex-shrink: 0; }
 .filter-row {
   display: flex;
   gap: 6px;
@@ -726,47 +723,26 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
   display: flex;
   align-items: center;
   gap: 6px;
-  /* Both states reserve the same up-to-3-digit slot so the placeholder ("00")
-     and the loaded count produce identical pill widths; the pills do not
-     slide horizontally when the data lands. `border-box` sizing means the
-     12px horizontal padding has to be added to the 3ch digit slot. Counts of
-     1000+ are not reserved (their pill widens, by design). */
-  --filter-pill-count-slot: calc(3ch + 12px);
+
 }
 .filter-pill.active {
   background: hsl(var(--v3-primary));
   border-color: hsl(var(--v3-primary));
   color: white;
 }
-.filter-pill.filter-pill-skeleton {
-  border-color: hsl(var(--v3-border));
-  background: var(--skeleton-bg);
-  color: transparent;
-  cursor: default;
-  pointer-events: none;
-  animation: bjj-skeleton-pulse var(--skeleton-pulse-duration) ease-in-out infinite;
-}
 .filter-pill.filter-pill-skeleton:disabled {
-  opacity: 1;
+  cursor: default;
 }
-.filter-pill-skeleton-content {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  visibility: hidden;
-}
-.filter-pill-skeleton-count {
-  min-width: var(--filter-pill-count-slot);
-  text-align: center;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 0.62rem;
-  font-weight: 800;
-}
-.filter-pill .count {
-  /* Same slot as `.filter-pill-skeleton-count`: changing this introduces a
-     horizontal jump between the loading and loaded pill rows. */
-  min-width: var(--filter-pill-count-slot);
+.filter-pill .filter-pill-count {
+  min-inline-size: calc(4ch + 12px);
+  /* Same explicit height for the skeleton and the loaded count so the
+     fractional line box of the digits cannot nudge the box by a subpixel. */
+  block-size: calc(1lh + 2px);
+  min-block-size: calc(1lh + 2px);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
   text-align: center;
   background: rgba(0, 0, 0, 0.08);
   padding: 1px 6px;
@@ -774,7 +750,49 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
   font-size: 0.62rem;
   font-weight: 800;
 }
-.filter-pill.active .count { background: rgba(255, 255, 255, 0.25); }
+.filter-pill.active .filter-pill-count { background: rgba(255, 255, 255, 0.25); }
+.filter-count-placeholder {
+  width: 4ch;
+  height: 0.65em;
+  border-radius: 999px;
+}
+:is([data-slot="clients-content"], [data-slot="employees-content"], [data-slot="contracts-list-content"]) .filter-row > .filter-pill {
+  line-height: 0.875rem;
+}
+:is([data-slot="clients-content"], [data-slot="employees-content"], [data-slot="contracts-list-content"]) .filter-pill .filter-pill-count {
+  /* Leave room for five digits; larger counts can still grow. */
+  min-inline-size: calc(5ch + 12px);
+  line-height: 0.75rem;
+  position: relative;
+}
+:is([data-slot="clients-content"], [data-slot="employees-content"], [data-slot="contracts-list-content"]) .filter-count-placeholder {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+.filter-label-placeholder {
+  width: calc(4ch + 1em);
+  height: 1lh;
+}
+.price-year-filter {
+  min-height: calc(20px + 1lh);
+  padding-bottom: 0;
+  font-size: 0.72rem;
+}
+.price-year-filter .filter-pill {
+  font-variant-numeric: tabular-nums;
+  min-inline-size: calc(4ch + 1em + 26px);
+}
+
+.list-rows-loading {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+}
+[data-slot="files-content"] .variant-block,
+[data-slot="employees-content"] .variant-block {
+  display: contents;
+}
 
 /* ===== Section grouping ===== */
 .section-block { display: contents; }
@@ -792,11 +810,6 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
 }
 
 /* ===== List item rows (dense) ===== */
-@keyframes mobile-list-pop-up {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
 .list-item {
   display: flex;
   flex-shrink: 0;
@@ -812,9 +825,23 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
 }
 .list-item:hover,
 .list-item:active { background: hsl(var(--v3-primary-light)); }
-.list-item,
-.contract-item {
-  animation: mobile-list-pop-up var(--duration-emphasis) var(--ease-entrance) both;
+.list-name-placeholder,
+.list-meta-placeholder,
+.section-heading-placeholder {
+  max-inline-size: 100%;
+  border-radius: 4px;
+}
+.list-name-placeholder {
+  width: 5rem;
+  height: 1lh;
+}
+.list-meta-placeholder {
+  width: 8rem;
+  height: 1lh;
+}
+.section-heading-placeholder {
+  width: 3rem;
+  height: 1lh;
 }
 .list-avatar {
   width: 34px;
@@ -1130,6 +1157,11 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
 .menu-row-static:hover {
   background: transparent;
 }
+.menu-label-placeholder {
+  width: 5rem;
+  height: 12px;
+  border-radius: 4px;
+}
 .menu-row-selected,
 .menu-row-selected:hover {
   background: hsl(var(--v3-primary-light));
@@ -1284,6 +1316,7 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
 }
 
 /* ===== /all route shell — scoped to match page-all.html phone preview ===== */
+body:has([data-slot="notification-settings-page"]),
 body.mobile-all-route,
 body:has([data-slot="all-page"]) {
   background: hsl(220, 15%, 88%);
@@ -1291,6 +1324,7 @@ body:has([data-slot="all-page"]) {
 }
 
 /* Mobile: keep the shared 390x844 shell limit without the phone-frame bezel. */
+body:has([data-slot="notification-settings-page"]) [data-slot="app-root"],
 body.mobile-all-route [data-slot="app-root"],
 body:has([data-slot="all-page"]) [data-slot="app-root"] {
   width: min(100vw, 390px);
@@ -1306,6 +1340,7 @@ body:has([data-slot="all-page"]) [data-slot="app-root"] {
 /* Wide viewports still use the same app shell; never show the old phone-frame
    preview on route refresh. */
 @media (min-width: 768px) {
+  body:has([data-slot="notification-settings-page"]) [data-slot="app-root"],
   body.mobile-all-route [data-slot="app-root"],
   body:has([data-slot="all-page"]) [data-slot="app-root"] {
     width: min(100vw, 390px) !important;
@@ -1319,6 +1354,7 @@ body:has([data-slot="all-page"]) [data-slot="app-root"] {
     box-shadow: none !important;
   }
 
+  body:has([data-slot="notification-settings-page"]) [data-slot="app-root"]::before,
   body.mobile-all-route [data-slot="app-root"]::before,
   body:has([data-slot="all-page"]) [data-slot="app-root"]::before {
     display: none !important;
@@ -1326,6 +1362,7 @@ body:has([data-slot="all-page"]) [data-slot="app-root"] {
   }
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="app-content"],
 body.mobile-all-route [data-slot="app-content"],
 body:has([data-slot="all-page"]) [data-slot="app-content"] {
   position: relative;
@@ -1346,6 +1383,7 @@ body:has([data-slot="all-page"]) [data-slot="app-content"] {
   -webkit-font-smoothing: antialiased;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="main-content"],
 body.mobile-all-route [data-slot="main-content"],
 body:has([data-slot="all-page"]) [data-slot="main-content"] {
   position: absolute !important;
@@ -1361,6 +1399,7 @@ body:has([data-slot="all-page"]) [data-slot="main-content"] {
   color: hsl(var(--v3-text));
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="all-page"],
 body.mobile-all-route [data-slot="all-page"],
 body:has([data-slot="all-page"]) [data-slot="all-page"] {
   flex: 1;
@@ -1368,6 +1407,7 @@ body:has([data-slot="all-page"]) [data-slot="all-page"] {
   display: flex;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="notification-settings-page"],
 body.mobile-all-route [data-slot="notification-settings-page"] {
   flex: 1;
   min-height: 0;
@@ -1399,12 +1439,15 @@ body.mobile-all-route [data-slot="notification-settings-page"] {
   cursor: wait;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="notification-settings-content"],
 body.mobile-all-route [data-slot="notification-settings-content"] {
   padding: 12px 14px 76px;
   overflow-y: auto;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="notification-settings-card"],
 body.mobile-all-route [data-slot="notification-settings-card"] {
+  animation: none;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -1412,6 +1455,7 @@ body.mobile-all-route [data-slot="notification-settings-card"] {
   overflow: hidden;
 }
 
+body:has([data-slot="notification-settings-page"]) .notification-settings-row,
 body.mobile-all-route .notification-settings-row {
   width: 100%;
   border: 0;
@@ -1421,30 +1465,36 @@ body.mobile-all-route .notification-settings-row {
   text-align: left;
 }
 
+body:has([data-slot="notification-settings-page"]) .notification-settings-row-selected,
 body.mobile-all-route .notification-settings-row-selected {
   background: hsl(var(--v3-primary-light));
 }
 
+body:has([data-slot="notification-settings-page"]) .notification-settings-row-button,
 body.mobile-all-route .notification-settings-row-button {
   cursor: pointer;
 }
 
+body:has([data-slot="notification-settings-page"]) .notification-settings-row-button:disabled,
 body.mobile-all-route .notification-settings-row-button:disabled {
   cursor: wait;
   opacity: 0.7;
 }
 
+body:has([data-slot="notification-settings-page"]) .notification-settings-row-button:focus-visible,
 body.mobile-all-route .notification-settings-row-button:focus-visible {
   outline: 2px solid hsl(var(--v3-primary));
   outline-offset: 2px;
 }
 
+body:has([data-slot="notification-settings-page"]) .notification-provider-group,
 body.mobile-all-route .notification-provider-group {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="notification-settings-page"] .trigger-icon,
 body.mobile-all-route [data-slot="notification-settings-page"] .trigger-icon {
   display: flex;
   width: 38px;
@@ -1455,31 +1505,37 @@ body.mobile-all-route [data-slot="notification-settings-page"] .trigger-icon {
   border-radius: 11px;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="notification-settings-page"] .trigger-icon-primary,
 body.mobile-all-route [data-slot="notification-settings-page"] .trigger-icon-primary {
   color: hsl(var(--v3-primary));
   background: hsl(var(--v3-primary-light));
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="notification-settings-page"] .trigger-icon-orange,
 body.mobile-all-route [data-slot="notification-settings-page"] .trigger-icon-orange {
   color: hsl(var(--v3-orange));
   background: hsl(var(--v3-orange-light));
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="notification-settings-page"] .trigger-icon-muted,
 body.mobile-all-route [data-slot="notification-settings-page"] .trigger-icon-muted {
   color: hsl(var(--v3-text-muted));
   background: hsl(220, 20%, 94%);
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="notification-settings-page"] .trigger-icon-burgundy,
 body.mobile-all-route [data-slot="notification-settings-page"] .trigger-icon-burgundy {
   color: hsl(var(--v3-burgundy));
   background: hsl(var(--v3-burgundy-light));
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="notification-settings-page"] .trigger-info,
 body.mobile-all-route [data-slot="notification-settings-page"] .trigger-info {
   flex: 1;
   min-width: 0;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="notification-settings-page"] .trigger-title,
 body.mobile-all-route [data-slot="notification-settings-page"] .trigger-title {
   color: hsl(var(--v3-dark));
   font-size: 0.86rem;
@@ -1487,6 +1543,7 @@ body.mobile-all-route [data-slot="notification-settings-page"] .trigger-title {
   line-height: normal;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="notification-settings-page"] .trigger-meta,
 body.mobile-all-route [data-slot="notification-settings-page"] .trigger-meta {
   display: block;
   margin-top: 3px;
@@ -1495,6 +1552,7 @@ body.mobile-all-route [data-slot="notification-settings-page"] .trigger-meta {
   line-height: 1.35;
 }
 
+body:has([data-slot="notification-settings-page"]) .notification-row-control,
 body.mobile-all-route .notification-row-control {
   display: flex;
   flex-shrink: 0;
@@ -1502,6 +1560,7 @@ body.mobile-all-route .notification-row-control {
   justify-content: flex-end;
 }
 
+body:has([data-slot="notification-settings-page"]) .notification-radio-indicator,
 body.mobile-all-route .notification-radio-indicator {
   display: flex;
   width: 16px;
@@ -1513,6 +1572,7 @@ body.mobile-all-route .notification-radio-indicator {
   color: hsl(var(--v3-primary));
 }
 
+body:has([data-slot="notification-settings-page"]) .notification-radio-dot,
 body.mobile-all-route .notification-radio-dot {
   width: 8px;
   height: 8px;
@@ -1520,6 +1580,7 @@ body.mobile-all-route .notification-radio-dot {
   background: currentColor;
 }
 
+body:has([data-slot="notification-settings-page"]) .notification-action-pill,
 body.mobile-all-route .notification-action-pill {
   display: inline-flex;
   min-width: 44px;
@@ -1533,6 +1594,7 @@ body.mobile-all-route .notification-action-pill {
   font-weight: 800;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="mobile-header"],
 body.mobile-all-route [data-slot="mobile-header"],
 body:has([data-slot="all-page"]) [data-slot="mobile-header"] {
   position: absolute !important;
@@ -1549,11 +1611,13 @@ body:has([data-slot="all-page"]) [data-slot="mobile-header"] {
   color: hsl(var(--v3-text));
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="floating-quick-actions"],
 body.mobile-all-route [data-slot="floating-quick-actions"],
 body:has([data-slot="all-page"]) [data-slot="floating-quick-actions"] {
   display: none !important;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="mobile-bottom-nav"],
 body.mobile-all-route [data-slot="mobile-bottom-nav"],
 body:has([data-slot="all-page"]) [data-slot="mobile-bottom-nav"],
 body:has([data-slot="notification-settings-page"]) [data-slot="mobile-bottom-nav"] {
@@ -1582,12 +1646,14 @@ body:has([data-slot="notification-settings-page"]) [data-slot="mobile-bottom-nav
   z-index: var(--mobile-z-nav);
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot="mobile-bottom-nav"] > [aria-hidden="true"],
 body.mobile-all-route [data-slot="mobile-bottom-nav"] > [aria-hidden="true"],
 body:has([data-slot="all-page"]) [data-slot="mobile-bottom-nav"] > [aria-hidden="true"],
 body:has([data-slot="notification-settings-page"]) [data-slot="mobile-bottom-nav"] > [aria-hidden="true"] {
   display: none;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot^="mobile-bottom-nav-"],
 body.mobile-all-route [data-slot^="mobile-bottom-nav-"],
 body:has([data-slot="all-page"]) [data-slot^="mobile-bottom-nav-"],
 body:has([data-slot="notification-settings-page"]) [data-slot^="mobile-bottom-nav-"] {
@@ -1607,6 +1673,7 @@ body:has([data-slot="all-page"]) [data-slot="mobile-bottom-nav-all"] {
   background: transparent !important;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot^="mobile-bottom-nav-"] svg,
 body.mobile-all-route [data-slot^="mobile-bottom-nav-"] svg,
 body:has([data-slot="all-page"]) [data-slot^="mobile-bottom-nav-"] svg,
 body:has([data-slot="notification-settings-page"]) [data-slot^="mobile-bottom-nav-"] svg {
@@ -1614,6 +1681,7 @@ body:has([data-slot="notification-settings-page"]) [data-slot^="mobile-bottom-na
   height: 18px !important;
 }
 
+body:has([data-slot="notification-settings-page"]) [data-slot^="mobile-bottom-nav-"] span,
 body.mobile-all-route [data-slot^="mobile-bottom-nav-"] span,
 body:has([data-slot="all-page"]) [data-slot^="mobile-bottom-nav-"] span,
 body:has([data-slot="notification-settings-page"]) [data-slot^="mobile-bottom-nav-"] span {
@@ -1622,25 +1690,13 @@ body:has([data-slot="notification-settings-page"]) [data-slot^="mobile-bottom-na
   line-height: 1;
 }
 
+body:has([data-slot="notification-settings-page"]) .menu-row,
 body.mobile-all-route .menu-row {
   padding: 12px 0;
   border: 0;
   border-radius: 0;
   min-height: 0;
   height: auto;
-}
-
-/* Profile card should not translate on refresh; moving a flow item changes the
-   perceived gap to the menu rows below even when layout boxes stay stable. */
-@keyframes mobile-profile-card-fade-in {
-  from {
-    opacity: 0;
-    transform: none;
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
 }
 
 /* Pop-up entrance for cards (used by other pop-up surfaces) */
@@ -1654,10 +1710,6 @@ body.mobile-all-route .menu-row {
     transform: translateY(0);
   }
 }
-.profile-card.pop-up {
-  animation: mobile-profile-card-fade-in 0.18s ease-out both;
-}
-
 /* Peek-bounce hint for "탭하여 더보기" — single bounce burst then idle, repeats every 3s */
 @keyframes mobile-redesign-peek-bounce {
   0%   { transform: translateY(0); }
@@ -2647,10 +2699,7 @@ body:has([data-slot="consultations-content"]) [data-slot="mobile-header"] {
 
 /* ===== Pop-up entrance animation (shared across mobile elements) ===== */
 .pop-up,
-.mini-stat,
-.profile-card,
 .info-card,
-.list-card,
 .message-detail,
 .price-breakdown {
   animation: mobile-redesign-pop-up 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -2669,7 +2718,81 @@ body:has([data-slot="consultations-content"]) [data-slot="mobile-header"] {
 .voucher-tag { font-weight: 700; }
 .voucher-tag.govt { color: hsl(var(--v3-primary)); }
 .voucher-tag.self { color: hsl(var(--v3-dark)); }
-.snippet-sep { opacity: 0.4; }
+/* Consultations row geometry. The row is one grid with the same three tracks
+   in the waiting and resolved states: avatar | summary | 3.5rem date column
+   (the skeleton pill is w-14), and a name row above two fixed summary lines.
+   The name spans the date column, so it keeps the width it had before the
+   column was fixed; the date sits beside the voucher line and the due date
+   takes the full width beneath it. The list summary is capped at those two
+   lines and the full voucher is in the detail's customer-info tab, so no
+   content length changes the row height. list-info and consult-snippet
+   dissolve so their children are the grid items. */
+[data-slot="consultations-content"] .list-item {
+  --consult-summary-line: calc(0.7rem * 1.35);
+  --consult-name-line: calc(0.83rem * 1.5);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 3.5rem;
+  grid-template-rows: auto var(--consult-summary-line) var(--consult-summary-line);
+  column-gap: 10px;
+  row-gap: 0;
+  align-items: center;
+  text-align: start;
+}
+[data-slot="consultations-content"] .list-item > .list-avatar {
+  grid-column: 1;
+  grid-row: 1 / 4;
+}
+[data-slot="consultations-content"] .list-item > [data-slot="list-info"],
+[data-slot="consultations-content"] .list-item [data-slot="consult-snippet"] {
+  display: contents;
+}
+/* The name line is one explicit length, as both its height and its line-height, so
+   the skeleton bar (height: 1lh) and the loaded text resolve to the same box and
+   the row cannot shift by a subpixel when the data arrives. It is rem based, so
+   it scales with an enlarged root font size. */
+[data-slot="consultations-content"] .list-item [data-slot="list-name"] {
+  grid-column: 2 / 4;
+  grid-row: 1;
+  box-sizing: border-box;
+  block-size: var(--consult-name-line);
+  line-height: var(--consult-name-line);
+  margin-block-end: 5px;
+}
+[data-slot="consultations-content"] .list-item [data-slot="consult-snippet"] > * {
+  grid-column: 2;
+  grid-row: 2;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-slot="consultations-content"] .list-item [data-slot="consult-snippet"] > [data-slot="consult-due"] {
+  grid-column: 2 / 4;
+  grid-row: 3;
+}
+[data-slot="consultations-content"] .list-item > [data-slot="list-right"] {
+  grid-column: 3;
+  grid-row: 2;
+  inline-size: 3.5rem;
+  max-inline-size: 3.5rem;
+  align-self: center;
+  align-items: flex-end;
+  justify-content: center;
+}
+[data-slot="consultations-content"] .list-item > [data-slot="list-right"] [data-slot="consult-date"] {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Detail: the voucher value is shown whole, wrapping unbroken long strings. */
+[data-slot="consult-voucher-value"] {
+  display: block;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
 /* ===== /employees pixel shell — scoped to this route only ===== */
 body:has([data-slot="employees-content"]) {
   background: hsl(220, 15%, 88%);
@@ -2782,6 +2905,46 @@ body:has([data-slot="employees-content"]) .list-name,
 body:has([data-slot="employees-content"]) .list-meta,
 body:has([data-slot="employees-content"]) .section-header {
   line-height: normal;
+}
+
+:is([data-slot="clients-content"], [data-slot="employees-content"]) .list-item :is(.list-name, .list-meta) {
+  align-self: stretch;
+}
+
+[data-slot="clients-content"] .list-item .list-name {
+  line-height: 1.25rem;
+}
+[data-slot="clients-content"] .list-item .list-meta {
+  line-height: 1rem;
+}
+[data-slot="employees-content"] .list-item .list-name {
+  line-height: 1.125rem;
+}
+[data-slot="employees-content"] .list-item .list-meta {
+  line-height: 0.875rem;
+}
+
+/* Give placeholder rows the same text line boxes as loaded rows. The
+   painted bars can then sit inside those boxes without sizing them. */
+:is([data-slot="clients-content"], [data-slot="employees-content"]) :is(.list-name, .list-meta):has(> :is(.list-name-placeholder, .list-meta-placeholder)) {
+  position: relative;
+}
+:is([data-slot="clients-content"], [data-slot="employees-content"]) :is(.list-name, .list-meta):has(> :is(.list-name-placeholder, .list-meta-placeholder))::before {
+  content: "\00a0";
+}
+:is([data-slot="clients-content"], [data-slot="employees-content"]) :is(.list-name-placeholder, .list-meta-placeholder) {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  margin-block: auto;
+  height: 0.7em;
+}
+
+:is([data-slot="clients-content"], [data-slot="employees-content"]) [data-slot="list-item"] > [data-slot="list-right"] {
+  /* Leave room for the status pill and its count in every loading state. */
+  flex: 0 0 min(6.5rem, 56%);
+  min-block-size: 1.625rem;
+  justify-content: center;
 }
 
 body:has([data-slot="employees-content"]) .list-avatar.av-primary {
@@ -3894,6 +4057,11 @@ main[data-slot="main-content"]:has([data-slot="select-branch-page"]) > [data-slo
   font-size: 0.92rem;
   font-weight: 700;
   cursor: pointer;
+  /* One bounded line in every state so a long branch name cannot grow the
+     action region; the full label stays in the DOM / accessible name. */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .branch-btn:disabled {
   background: hsl(var(--v3-border));
@@ -4241,7 +4409,7 @@ body:has([data-slot="auth-register-page"]) main[data-slot="main-content"] {
 }
 
 /* ===== Contracts page — page-contracts.html fidelity overrides ===== */
-body:has([data-slot="list-content"]),
+body:has([data-slot="contracts-list-content"]),
 body.mobile-contracts-route {
   background: hsl(220, 15%, 88%);
   color: hsl(var(--v3-text));
@@ -4249,7 +4417,7 @@ body.mobile-contracts-route {
   line-height: normal;
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-bottom-nav"],
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] {
   position: absolute !important;
   left: 14px !important;
@@ -4267,38 +4435,38 @@ body.mobile-contracts-route [data-slot="mobile-bottom-nav"] {
   border-radius: 20px;
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"] > div[aria-hidden="true"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-bottom-nav"] > div[aria-hidden="true"],
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] > div[aria-hidden="true"] {
   display: none;
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"] a,
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-bottom-nav"] a,
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] a {
   gap: 2px;
   padding: 5px 4px;
   border-radius: 14px;
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"] svg,
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-bottom-nav"] svg,
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] svg {
   width: 18px;
   height: 18px;
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"] span,
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-bottom-nav"] span,
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] span {
   font-size: 10px;
   font-weight: 500;
   line-height: 1;
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav-contracts"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-bottom-nav-contracts"],
 body.mobile-contracts-route [data-slot="mobile-bottom-nav-contracts"] {
   background: transparent;
 }
 
 /* Mobile: app-root keeps the shared 390px viewport limit without the phone-frame bezel. */
-body:has([data-slot="list-content"]) [data-slot="app-root"],
+body:has([data-slot="contracts-list-content"]) [data-slot="app-root"],
 body.mobile-contracts-route [data-slot="app-root"] {
   width: min(100vw, 390px);
   max-width: 390px;
@@ -4312,7 +4480,7 @@ body.mobile-contracts-route [data-slot="app-root"] {
 
 /* Desktop: render inside a fake phone-frame for preview */
 @media (min-width: 768px) {
-  body:has([data-slot="list-content"]) [data-slot="app-root"],
+  body:has([data-slot="contracts-list-content"]) [data-slot="app-root"],
   body.mobile-contracts-route [data-slot="app-root"] {
     width: 390px !important;
     max-width: 390px !important;
@@ -4326,7 +4494,7 @@ body.mobile-contracts-route [data-slot="app-root"] {
       0 0 0 1px rgba(0, 0, 0, 0.6) inset;
   }
 
-  body:has([data-slot="list-content"]) [data-slot="app-root"]::before,
+  body:has([data-slot="contracts-list-content"]) [data-slot="app-root"]::before,
   body.mobile-contracts-route [data-slot="app-root"]::before {
     content: "";
     position: absolute;
@@ -4342,7 +4510,7 @@ body.mobile-contracts-route [data-slot="app-root"] {
   }
 }
 
-body:has([data-slot="list-content"]) [data-slot="app-content"],
+body:has([data-slot="contracts-list-content"]) [data-slot="app-content"],
 body.mobile-contracts-route [data-slot="app-content"] {
   position: relative;
   height: 100%;
@@ -4361,7 +4529,7 @@ body.mobile-contracts-route [data-slot="app-content"] {
   -webkit-font-smoothing: antialiased;
 }
 
-body:has([data-slot="list-content"]) [data-slot="main-content"],
+body:has([data-slot="contracts-list-content"]) [data-slot="main-content"],
 body.mobile-contracts-route [data-slot="main-content"] {
   position: absolute !important;
   inset: 0 !important;
@@ -4376,7 +4544,7 @@ body.mobile-contracts-route [data-slot="main-content"] {
   color: hsl(var(--v3-text));
 }
 
-body:has([data-slot="list-content"]) .mobile-detail-sheet,
+body:has([data-slot="contracts-list-content"]) .mobile-detail-sheet,
 body.mobile-contracts-route .mobile-detail-sheet {
   flex: 1;
   height: 100%;
@@ -4384,7 +4552,7 @@ body.mobile-contracts-route .mobile-detail-sheet {
   margin: 0 !important;
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-track"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-detail-stack-track"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-track"] {
   position: absolute;
   inset: 0;
@@ -4392,20 +4560,20 @@ body.mobile-contracts-route [data-slot="mobile-detail-stack-track"] {
   height: 100%;
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-list-page"],
-body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-detail-page"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-detail-stack-list-page"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-list-page"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-detail-stack-detail-page"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-detail-page"] {
   position: absolute;
   inset: 0;
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-detail-page"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-detail-stack-detail-page"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-detail-page"] {
   top: 50px;
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-track"].show-detail .nav-page.list,
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-detail-stack-track"].show-detail .nav-page.list,
 body.mobile-contracts-route [data-slot="mobile-detail-stack-track"].show-detail .nav-page.list {
   transform: translateX(0) !important;
 }
@@ -4566,14 +4734,7 @@ body:has([data-slot="holiday-settings-content"]) [data-slot="holiday-settings-co
   --list-nav-bottom: 12px;
 }
 
-body:has([data-slot="list-content"]) [data-slot="list-content"],
-body.mobile-contracts-route [data-slot="list-content"] {
-  padding: 12px 14px 76px;
-  overflow-y: auto;
-}
-
-body:has([data-slot="list-content"]) .list-item,
-body.mobile-contracts-route .list-item {
+.contracts-list-content .list-item {
   width: 100%;
   border: 0;
   appearance: none;
@@ -4584,15 +4745,38 @@ body.mobile-contracts-route .list-item {
   text-align: left;
 }
 
-body:has([data-slot="list-content"]) .search-bar,
-body.mobile-contracts-route .search-bar {
+.contracts-list-content .list-title {
+  line-height: 1.125rem;
+}
+.contracts-list-content .list-title-text {
+  align-items: center;
+}
+.contracts-list-content .list-count {
+  display: flex;
+  align-items: center;
+  line-height: 1rem;
+  min-block-size: 1lh;
+}
+
+.contracts-list-content .list-item:not(.service-record-list-item) .list-name {
+  line-height: 1.125rem;
+}
+.contracts-list-content .list-item:not(.service-record-list-item) .list-meta {
+  line-height: 0.875rem;
+}
+.contracts-list-content .contracts-loading-row:not(.service-record-list-item) .contracts-loading-text {
+  /* Match the name and meta line heights plus the list-info gap. */
+  min-block-size: calc(2rem + 2px);
+  justify-content: center;
+}
+
+.contracts-list-content .search-bar {
   margin: 4px 0 8px;
   padding: 0 12px;
   line-height: normal;
 }
 
-body:has([data-slot="list-content"]) .search-bar input,
-body.mobile-contracts-route .search-bar input {
+.contracts-list-content .search-bar input {
   line-height: normal;
 }
 
@@ -4617,39 +4801,34 @@ body.mobile-contracts-route .search-bar input {
   vertical-align: middle;
 }
 
-/* 카드 하단에 핀되는 load-more 컨트롤. isInitialLoad === true 인 동안만 mount.
-   .list-card-scroll 의 flex sibling 이라 scroll 영역의 clientHeight 가 자동으로 load-more 영역을
-   제외한 값으로 잡혀, hook 의 fit 계산에서 별도 차감이 필요 없음.
-   ::before 는 짧고 진한 fade 로 마지막 row 를 숨겨 "더 있다" 라는 teaser cue 만 남긴다. */
+/* Keep the scroller's viewport stable when the pagination button is absent. */
 .list-card-load-more {
   flex: 0 0 auto;
   display: flex;
+  min-height: 44px;
+  align-items: center;
   justify-content: center;
   margin-top: -1rem;
   position: relative;
-  background: white;
 }
-.list-card-load-more::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 100%;
-  height: 72px;
-  background: linear-gradient(
-    to bottom,
-    hsla(0, 0%, 100%, 0) 0%,
-    hsla(0, 0%, 100%, 0.58) 42%,
-    hsla(0, 0%, 100%, 0.92) 72%,
-    hsl(0, 0%, 100%) 100%
-  );
+/* While the footer is pending (no children, so :empty still matches) reserve the exact box
+   the idle ListLoadMoreButton will occupy: one label line (0.78rem/700, inherited
+   line-height) + the 0.125rem gap + the 20px chevron. Otherwise the wrapper sits at the
+   44px min-height and jumps to the button's taller box once hasMore arrives, which at a
+   28px root is 44px -> 56.27px. A pseudo-element does not defeat :empty, stays out of the
+   DOM, hit-testing and the accessibility tree. Keep in sync with ListLoadMoreButton. */
+.list-card-load-more:empty::before {
+  content: "\200b";
+  content: "\200b" / "";
+  display: block;
+  box-sizing: content-box;
+  padding-bottom: calc(0.125rem + 20px);
+  font-size: 0.78rem;
+  font-weight: 700;
+  visibility: hidden;
   pointer-events: none;
 }
-.list-card-load-more > button {
-  position: relative;
-  z-index: 1;
-}
-.list-card:has(.list-card-load-more) .list-card-scroll {
+.list-card:has(.list-card-load-more:not(:empty)) .list-card-scroll {
   overflow-y: hidden;
   overscroll-behavior: none;
 }
@@ -4673,60 +4852,55 @@ body:has(.nav-stack) [data-slot="dialog-content"] {
   max-width: 360px;
 }
 
-body:has([data-slot="list-content"]) .filter-pill:nth-child(3):not(.active) .count,
+body:has([data-slot="contracts-list-content"]) .filter-pill:nth-child(3):not(.active) .count,
 body.mobile-contracts-route .filter-pill:nth-child(3):not(.active) .count {
   background: hsl(var(--v3-primary-light));
   color: hsl(var(--v3-primary));
 }
 
-body:has([data-slot="list-content"]) .section-header,
-body.mobile-contracts-route .section-header,
-body:has([data-slot="list-content"]) .list-title,
-body.mobile-contracts-route .list-title,
-body:has([data-slot="list-content"]) .filter-pill,
-body.mobile-contracts-route .filter-pill,
-body:has([data-slot="list-content"]) .badge,
+.contracts-list-content .section-header,
+body:has([data-slot="contracts-list-content"]) .badge,
 body.mobile-contracts-route .badge,
-body:has([data-slot="list-content"]) .badge-mini,
+body:has([data-slot="contracts-list-content"]) .badge-mini,
 body.mobile-contracts-route .badge-mini,
-body:has([data-slot="list-content"]) .btn,
+body:has([data-slot="contracts-list-content"]) .btn,
 body.mobile-contracts-route .btn,
-body:has([data-slot="list-content"]) .info-row,
+body:has([data-slot="contracts-list-content"]) .info-row,
 body.mobile-contracts-route .info-row,
-body:has([data-slot="list-content"]) .info-card-title,
+body:has([data-slot="contracts-list-content"]) .info-card-title,
 body.mobile-contracts-route .info-card-title,
-body:has([data-slot="list-content"]) .doc-title,
+body:has([data-slot="contracts-list-content"]) .doc-title,
 body.mobile-contracts-route .doc-title,
-body:has([data-slot="list-content"]) .doc-meta,
+body:has([data-slot="contracts-list-content"]) .doc-meta,
 body.mobile-contracts-route .doc-meta {
   line-height: normal;
 }
 
-body:has([data-slot="list-content"]) .client-detail-badges .badge-mini,
+body:has([data-slot="contracts-list-content"]) .client-detail-badges .badge-mini,
 body.mobile-contracts-route .client-detail-badges .badge-mini {
   height: 28px;
   font-size: 0.68rem;
   line-height: 1;
 }
 
-body:has([data-slot="list-content"]) .detail-body .detail-actions,
+body:has([data-slot="contracts-list-content"]) .detail-body .detail-actions,
 body.mobile-contracts-route .detail-body .detail-actions {
   margin-top: 0;
   padding: 14px 0;
 }
 
-body:has([data-slot="list-content"]) .detail-body,
+body:has([data-slot="contracts-list-content"]) .detail-body,
 body.mobile-contracts-route .detail-body {
   overflow-x: hidden;
 }
 
-body:has([data-slot="list-content"]) .detail-body:has(.contract-preview-panel),
+body:has([data-slot="contracts-list-content"]) .detail-body:has(.contract-preview-panel),
 body.mobile-contracts-route .detail-body:has(.contract-preview-panel) {
   overflow-y: hidden;
   padding-bottom: 16px;
 }
 
-body:has([data-slot="list-content"]) .contract-preview-panel,
+body:has([data-slot="contracts-list-content"]) .contract-preview-panel,
 body.mobile-contracts-route .contract-preview-panel {
   display: flex;
   min-height: 0;
@@ -4739,7 +4913,7 @@ body.mobile-contracts-route .contract-preview-panel {
   box-shadow: none;
 }
 
-body:has([data-slot="list-content"]) .contract-preview-header,
+body:has([data-slot="contracts-list-content"]) .contract-preview-header,
 body.mobile-contracts-route .contract-preview-header {
   display: flex;
   align-items: center;
@@ -4751,7 +4925,7 @@ body.mobile-contracts-route .contract-preview-header {
   animation: mobile-redesign-pop-up 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-body:has([data-slot="list-content"]) .contract-preview-header-actions,
+body:has([data-slot="contracts-list-content"]) .contract-preview-header-actions,
 body.mobile-contracts-route .contract-preview-header-actions {
   display: flex;
   min-width: 0;
@@ -4760,11 +4934,11 @@ body.mobile-contracts-route .contract-preview-header-actions {
   gap: 12px;
 }
 
-body:has([data-slot="list-content"]) .contract-preview-back,
+body:has([data-slot="contracts-list-content"]) .contract-preview-back,
 body.mobile-contracts-route .contract-preview-back,
-body:has([data-slot="list-content"]) .contract-preview-receipt,
+body:has([data-slot="contracts-list-content"]) .contract-preview-receipt,
 body.mobile-contracts-route .contract-preview-receipt,
-body:has([data-slot="list-content"]) .contract-preview-download,
+body:has([data-slot="contracts-list-content"]) .contract-preview-download,
 body.mobile-contracts-route .contract-preview-download {
   display: inline-flex;
   min-width: 0;
@@ -4790,26 +4964,26 @@ body.mobile-contracts-route .contract-preview-download {
     transform 160ms var(--ease-spatial);
 }
 
-body:has([data-slot="list-content"]) .contract-preview-back svg,
+body:has([data-slot="contracts-list-content"]) .contract-preview-back svg,
 body.mobile-contracts-route .contract-preview-back svg,
-body:has([data-slot="list-content"]) .contract-preview-receipt svg,
+body:has([data-slot="contracts-list-content"]) .contract-preview-receipt svg,
 body.mobile-contracts-route .contract-preview-receipt svg,
-body:has([data-slot="list-content"]) .contract-preview-download svg,
+body:has([data-slot="contracts-list-content"]) .contract-preview-download svg,
 body.mobile-contracts-route .contract-preview-download svg {
   transition: transform 160ms var(--ease-spatial);
 }
 
-body:has([data-slot="list-content"]) .contract-preview-back:active,
+body:has([data-slot="contracts-list-content"]) .contract-preview-back:active,
 body.mobile-contracts-route .contract-preview-back:active,
-body:has([data-slot="list-content"]) .contract-preview-receipt:active,
+body:has([data-slot="contracts-list-content"]) .contract-preview-receipt:active,
 body.mobile-contracts-route .contract-preview-receipt:active,
-body:has([data-slot="list-content"]) .contract-preview-download:active,
+body:has([data-slot="contracts-list-content"]) .contract-preview-download:active,
 body.mobile-contracts-route .contract-preview-download:active {
   opacity: 0.72;
   transform: translateX(-1px) scale(0.98);
 }
 
-body:has([data-slot="list-content"]) .contract-preview-frame,
+body:has([data-slot="contracts-list-content"]) .contract-preview-frame,
 body.mobile-contracts-route .contract-preview-frame {
   display: flex;
   width: 100%;
@@ -4822,13 +4996,13 @@ body.mobile-contracts-route .contract-preview-frame {
   background: hsl(var(--v3-dim-white));
 }
 
-body:has([data-slot="list-content"]) .contract-pdf-viewer,
+body:has([data-slot="contracts-list-content"]) .contract-pdf-viewer,
 body.mobile-contracts-route .contract-pdf-viewer {
   position: relative;
   isolation: isolate;
 }
 
-body:has([data-slot="list-content"]) .contract-pdf-viewport,
+body:has([data-slot="contracts-list-content"]) .contract-pdf-viewport,
 body.mobile-contracts-route .contract-pdf-viewport {
   display: flex;
   min-height: 0;
@@ -4839,7 +5013,7 @@ body.mobile-contracts-route .contract-pdf-viewport {
   -webkit-overflow-scrolling: touch;
 }
 
-body:has([data-slot="list-content"]) .contract-pdf-document,
+body:has([data-slot="contracts-list-content"]) .contract-pdf-document,
 body.mobile-contracts-route .contract-pdf-document {
   display: flex;
   min-width: 100%;
@@ -4847,13 +5021,13 @@ body.mobile-contracts-route .contract-pdf-document {
   flex: 1 0 auto;
 }
 
-body:has([data-slot="list-content"]) .contract-pdf-sizer,
+body:has([data-slot="contracts-list-content"]) .contract-pdf-sizer,
 body.mobile-contracts-route .contract-pdf-sizer {
   position: relative;
   flex: 0 0 auto;
 }
 
-body:has([data-slot="list-content"]) .contract-pdf-pages,
+body:has([data-slot="contracts-list-content"]) .contract-pdf-pages,
 body.mobile-contracts-route .contract-pdf-pages {
   position: absolute;
   top: 0;
@@ -4866,7 +5040,7 @@ body.mobile-contracts-route .contract-pdf-pages {
   transform-origin: 0 0;
 }
 
-body:has([data-slot="list-content"]) .contract-pdf-page,
+body:has([data-slot="contracts-list-content"]) .contract-pdf-page,
 body.mobile-contracts-route .contract-pdf-page {
   overflow: hidden;
   flex: 0 0 auto;
@@ -4878,7 +5052,7 @@ body.mobile-contracts-route .contract-pdf-page {
    div, which shrinks to its content — centring inside that box parks the spinner
    in the top-left corner of the frame. Take the status out of flow instead and
    centre it over the viewer, which is `position: relative` above. */
-body:has([data-slot="list-content"]) .contract-pdf-status,
+body:has([data-slot="contracts-list-content"]) .contract-pdf-status,
 body.mobile-contracts-route .contract-pdf-status {
   position: absolute;
   z-index: 2;
@@ -4894,18 +5068,18 @@ body.mobile-contracts-route .contract-pdf-status {
   text-align: center;
 }
 
-body:has([data-slot="list-content"]) .contract-pdf-spinner,
+body:has([data-slot="contracts-list-content"]) .contract-pdf-spinner,
 body.mobile-contracts-route .contract-pdf-spinner {
   color: hsl(var(--v3-primary));
 }
 
-body:has([data-slot="list-content"]) .contract-pdf-status-error,
+body:has([data-slot="contracts-list-content"]) .contract-pdf-status-error,
 body.mobile-contracts-route .contract-pdf-status-error {
   flex-direction: column;
   color: hsl(var(--v3-burgundy));
 }
 
-body:has([data-slot="list-content"]) .contract-pdf-status-error a,
+body:has([data-slot="contracts-list-content"]) .contract-pdf-status-error a,
 body.mobile-contracts-route .contract-pdf-status-error a {
   color: hsl(var(--v3-primary));
   font-weight: 800;
@@ -4913,49 +5087,49 @@ body.mobile-contracts-route .contract-pdf-status-error a {
   transition: opacity 160ms var(--ease-standard);
 }
 
-body:has([data-slot="list-content"]) .contract-pdf-status-error a:hover,
+body:has([data-slot="contracts-list-content"]) .contract-pdf-status-error a:hover,
 body.mobile-contracts-route .contract-pdf-status-error a:hover {
   opacity: 0.78;
 }
 
-body:has([data-slot="list-content"]) .contract-pdf-status-error a:focus-visible,
+body:has([data-slot="contracts-list-content"]) .contract-pdf-status-error a:focus-visible,
 body.mobile-contracts-route .contract-pdf-status-error a:focus-visible {
   border-radius: 4px;
   outline: 2px solid hsl(var(--v3-primary));
   outline-offset: 3px;
 }
 
-body:has([data-slot="list-content"]) .contract-doc-icon-primary,
+body:has([data-slot="contracts-list-content"]) .contract-doc-icon-primary,
 body.mobile-contracts-route .contract-doc-icon-primary {
   background: hsl(var(--v3-primary-light));
   color: hsl(var(--v3-primary));
 }
 
-body:has([data-slot="list-content"]) .contract-doc-icon-green,
+body:has([data-slot="contracts-list-content"]) .contract-doc-icon-green,
 body.mobile-contracts-route .contract-doc-icon-green {
   background: hsl(var(--v3-green-light));
   color: hsl(var(--v3-green));
 }
 
-body:has([data-slot="list-content"]) .contract-doc-icon-orange,
+body:has([data-slot="contracts-list-content"]) .contract-doc-icon-orange,
 body.mobile-contracts-route .contract-doc-icon-orange {
   background: hsl(var(--v3-orange-light));
   color: hsl(var(--v3-orange));
 }
 
-body:has([data-slot="list-content"]) .contract-doc-icon-burgundy,
+body:has([data-slot="contracts-list-content"]) .contract-doc-icon-burgundy,
 body.mobile-contracts-route .contract-doc-icon-burgundy {
   background: hsl(var(--v3-burgundy-light));
   color: hsl(var(--v3-burgundy));
 }
 
-body:has([data-slot="list-content"]) .contract-doc-icon-muted,
+body:has([data-slot="contracts-list-content"]) .contract-doc-icon-muted,
 body.mobile-contracts-route .contract-doc-icon-muted {
   background: hsl(var(--v3-dim-white));
   color: hsl(var(--v3-text-muted));
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-header"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-header"],
 body.mobile-contracts-route [data-slot="mobile-header"] {
   position: absolute !important;
   top: 0 !important;
@@ -4971,12 +5145,12 @@ body.mobile-contracts-route [data-slot="mobile-header"] {
   color: hsl(var(--v3-text));
 }
 
-body:has([data-slot="list-content"]) [data-slot="floating-quick-actions"],
+body:has([data-slot="contracts-list-content"]) [data-slot="floating-quick-actions"],
 body.mobile-contracts-route [data-slot="floating-quick-actions"] {
   display: none !important;
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-bottom-nav"],
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] {
   position: absolute !important;
   left: 14px !important;
@@ -5003,12 +5177,12 @@ body.mobile-contracts-route [data-slot="mobile-bottom-nav"] {
   z-index: var(--mobile-z-nav);
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"] > [aria-hidden="true"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-bottom-nav"] > [aria-hidden="true"],
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] > [aria-hidden="true"] {
   display: none;
 }
 
-body:has([data-slot="list-content"]) [data-slot^="mobile-bottom-nav-"],
+body:has([data-slot="contracts-list-content"]) [data-slot^="mobile-bottom-nav-"],
 body.mobile-contracts-route [data-slot^="mobile-bottom-nav-"] {
   position: static !important;
   display: flex;
@@ -5022,32 +5196,32 @@ body.mobile-contracts-route [data-slot^="mobile-bottom-nav-"] {
   text-decoration: none;
 }
 
-body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav-contracts"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-bottom-nav-contracts"],
 body.mobile-contracts-route [data-slot="mobile-bottom-nav-contracts"] {
   background: transparent !important;
 }
 
-body:has([data-slot="list-content"]) [data-slot^="mobile-bottom-nav-"] svg,
+body:has([data-slot="contracts-list-content"]) [data-slot^="mobile-bottom-nav-"] svg,
 body.mobile-contracts-route [data-slot^="mobile-bottom-nav-"] svg {
   width: 18px !important;
   height: 18px !important;
 }
 
-body:has([data-slot="list-content"]) [data-slot^="mobile-bottom-nav-"] span,
+body:has([data-slot="contracts-list-content"]) [data-slot^="mobile-bottom-nav-"] span,
 body.mobile-contracts-route [data-slot^="mobile-bottom-nav-"] span {
   font-size: 10px;
   font-weight: 500;
   line-height: 1;
 }
 
-body:has([data-slot="list-content"]):has([data-slot="mobile-detail-stack-track"].show-detail) [data-slot="mobile-bottom-nav"],
+body:has([data-slot="contracts-list-content"]):has([data-slot="mobile-detail-stack-track"].show-detail) [data-slot="mobile-bottom-nav"],
 body.mobile-contracts-route:has([data-slot="mobile-detail-stack-track"].show-detail) [data-slot="mobile-bottom-nav"] {
   transform: translateY(calc(100% + 32px)) !important;
   opacity: 0;
   pointer-events: none;
 }
 
-body:has([data-slot="list-content"]) nextjs-portal,
+body:has([data-slot="contracts-list-content"]) nextjs-portal,
 body.mobile-contracts-route nextjs-portal {
   display: none !important;
 }
@@ -5162,7 +5336,7 @@ body.mobile-dashboard-route .scrim {
 body:has([data-slot="employees-content"]) [data-slot="mobile-detail-stack-detail-page"],
 body:has([data-slot="messages-page"]) [data-slot="mobile-detail-stack-detail-page"],
 body:has([data-slot="prices-page"]) [data-slot="mobile-detail-stack-detail-page"],
-body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-detail-page"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-detail-stack-detail-page"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-detail-page"],
 body.mobile-prices-route [data-slot="mobile-detail-stack-detail-page"] {
   top: var(--mobile-detail-top-gap, 5vh) !important;
@@ -5180,7 +5354,7 @@ body.mobile-prices-route [data-slot="mobile-detail-stack-detail-page"] {
 }
 
 body:has([data-slot="messages-page"]) [data-slot="mobile-detail-stack-scrim"],
-body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-scrim"],
+body:has([data-slot="contracts-list-content"]) [data-slot="mobile-detail-stack-scrim"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-scrim"] {
   position: fixed;
   top: 0 !important;
@@ -5193,7 +5367,7 @@ body.mobile-contracts-route [data-slot="mobile-detail-stack-scrim"] {
 
 body:has([data-slot="employees-content"]):has([data-slot="mobile-detail-stack-track"].show-detail) [data-slot="mobile-header"],
 body:has([data-slot="messages-page"] .nav-stack.show-detail) [data-slot="mobile-header"],
-body:has([data-slot="list-content"]):has([data-slot="mobile-detail-stack-track"].show-detail) [data-slot="mobile-header"],
+body:has([data-slot="contracts-list-content"]):has([data-slot="mobile-detail-stack-track"].show-detail) [data-slot="mobile-header"],
 body.mobile-contracts-route:has([data-slot="mobile-detail-stack-track"].show-detail) [data-slot="mobile-header"] {
   z-index: 20 !important;
 }
@@ -5209,6 +5383,7 @@ body:has([data-slot="auth-callback-page"]) {
 }
 
 html:has(body [data-slot="dashboard-page"]),
+html:has(body [data-slot="notification-settings-page"]),
 html:has(body.mobile-all-route),
 html:has(body [data-slot="employees-content"]),
 html:has(body [data-slot="messages-page"]),
@@ -5223,12 +5398,13 @@ html:has(body [data-slot="clients-new-page-shell"]),
 html:has(body [data-slot="chat-page"]),
 html:has(body [data-slot="employees-new-page-shell"]),
 html:has(body [data-slot="files-upload-page-shell"]),
-html:has(body [data-slot="list-content"]),
+html:has(.contracts-list-content),
 html:has(body.mobile-contracts-route) {
   background: hsl(var(--v3-dim-white)) !important;
 }
 
 body:has([data-slot="dashboard-page"]),
+body:has([data-slot="notification-settings-page"]),
 body.mobile-all-route,
 body:has([data-slot="employees-content"]),
 body:has([data-slot="messages-page"]),
@@ -5243,12 +5419,13 @@ body:has([data-slot="clients-new-page-shell"]),
 body:has([data-slot="chat-page"]),
 body:has([data-slot="employees-new-page-shell"]),
 body:has([data-slot="files-upload-page-shell"]),
-body:has([data-slot="list-content"]),
+body:has(.contracts-list-content),
 body.mobile-contracts-route {
   background: hsl(var(--v3-dim-white)) !important;
 }
 
 [data-slot="app-root"]:has([data-slot="dashboard-page"]),
+body:has([data-slot="notification-settings-page"]) [data-slot="app-root"],
 body.mobile-all-route [data-slot="app-root"],
 body:has([data-slot="employees-content"]) [data-slot="app-root"],
 body:has([data-slot="messages-page"]) [data-slot="app-root"],
@@ -5263,7 +5440,7 @@ body:has([data-slot="clients-new-page-shell"]) [data-slot="app-root"],
 body:has([data-slot="chat-page"]) [data-slot="app-root"],
 body:has([data-slot="employees-new-page-shell"]) [data-slot="app-root"],
 body:has([data-slot="files-upload-page-shell"]) [data-slot="app-root"],
-body:has([data-slot="list-content"]) [data-slot="app-root"],
+body:has(.contracts-list-content) [data-slot="app-root"],
 body.mobile-contracts-route [data-slot="app-root"] {
   padding: 0 !important;
   background: hsl(var(--v3-dim-white)) !important;
@@ -5272,6 +5449,7 @@ body.mobile-contracts-route [data-slot="app-root"] {
 }
 
 [data-slot="app-root"]:has([data-slot="dashboard-page"])::before,
+body:has([data-slot="notification-settings-page"]) [data-slot="app-root"]::before,
 body.mobile-all-route [data-slot="app-root"]::before,
 body:has([data-slot="employees-content"]) [data-slot="app-root"]::before,
 body:has([data-slot="messages-page"]) [data-slot="app-root"]::before,
@@ -5286,13 +5464,14 @@ body:has([data-slot="clients-new-page-shell"]) [data-slot="app-root"]::before,
 body:has([data-slot="chat-page"]) [data-slot="app-root"]::before,
 body:has([data-slot="employees-new-page-shell"]) [data-slot="app-root"]::before,
 body:has([data-slot="files-upload-page-shell"]) [data-slot="app-root"]::before,
-body:has([data-slot="list-content"]) [data-slot="app-root"]::before,
+body:has(.contracts-list-content) [data-slot="app-root"]::before,
 body.mobile-contracts-route [data-slot="app-root"]::before {
   display: none !important;
   content: none !important;
 }
 
 [data-slot="app-root"]:has([data-slot="dashboard-page"]) [data-slot="app-content"],
+body:has([data-slot="notification-settings-page"]) [data-slot="app-content"],
 body.mobile-all-route [data-slot="app-content"],
 body:has([data-slot="employees-content"]) [data-slot="app-content"],
 body:has([data-slot="messages-page"]) [data-slot="app-content"],
@@ -5307,12 +5486,13 @@ body:has([data-slot="clients-new-page-shell"]) [data-slot="app-content"],
 body:has([data-slot="chat-page"]) [data-slot="app-content"],
 body:has([data-slot="employees-new-page-shell"]) [data-slot="app-content"],
 body:has([data-slot="files-upload-page-shell"]) [data-slot="app-content"],
-body:has([data-slot="list-content"]) [data-slot="app-content"],
+body:has(.contracts-list-content) [data-slot="app-content"],
 body.mobile-contracts-route [data-slot="app-content"] {
   border-radius: 0 !important;
 }
 
 body:has([data-slot="dashboard-page"]) nextjs-portal,
+body:has([data-slot="notification-settings-page"]) nextjs-portal,
 body.mobile-all-route nextjs-portal,
 body:has([data-slot="employees-content"]) nextjs-portal,
 body:has([data-slot="messages-page"]) nextjs-portal,
@@ -5327,7 +5507,7 @@ body:has([data-slot="clients-new-page-shell"]) nextjs-portal,
 body:has([data-slot="chat-page"]) nextjs-portal,
 body:has([data-slot="employees-new-page-shell"]) nextjs-portal,
 body:has([data-slot="files-upload-page-shell"]) nextjs-portal,
-body:has([data-slot="list-content"]) nextjs-portal,
+body:has(.contracts-list-content) nextjs-portal,
 body.mobile-contracts-route nextjs-portal,
 body.mobile-prices-route nextjs-portal {
   display: none !important;
@@ -5365,11 +5545,55 @@ body.mobile-prices-route .card-header-group {
 body.mobile-prices-route .card-header-group .filter-row {
   padding-bottom: 0;
 }
-body.mobile-prices-route .section-header {
+[data-slot="prices-content"] .list-title {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px;
+  min-block-size: 28px;
+}
+[data-slot="prices-content"] .list-title-text {
+  align-items: center;
+  line-height: 24px;
+}
+[data-slot="prices-content"] .list-count {
+  display: flex;
+  align-items: center;
+  line-height: 18px;
+  min-block-size: 18px;
+}
+[data-slot="prices-content"] .list-title > [data-slot="skeleton"] {
+  inline-size: 100%;
+  block-size: 28px;
+}
+[data-slot="prices-content"] .list-action {
+  inline-size: 100%;
+  min-block-size: 28px;
+  justify-content: flex-end;
+  line-height: 18px;
+  white-space: nowrap;
+}
+[data-slot="prices-content"] .filter-pill {
+  line-height: 18px;
+}
+[data-slot="prices-content"] .filter-pill-count {
+  inline-size: calc(4ch + 12px);
+  block-size: 17px;
+  min-block-size: 0;
+  line-height: 15px;
+}
+[data-slot="prices-content"] .price-year-filter .filter-pill {
+  min-inline-size: calc(4ch + 1em + 30px);
+  min-block-size: 32px;
+  white-space: nowrap;
+}
+[data-slot="prices-content"] .price-year-filter .filter-label-placeholder {
+  block-size: 12px;
+}
+[data-slot="prices-content"] .section-header {
   padding-top: 6px;
   padding-bottom: 4px;
+  line-height: 16px;
 }
-body.mobile-prices-route .section-block:first-child .section-header {
+[data-slot="prices-content"] .section-block:first-child .section-header {
   padding-top: 2px;
 }
 
@@ -5394,12 +5618,27 @@ body.mobile-prices-route .section-block:first-child .section-header {
   letter-spacing: 0.04em;
 }
 
-.price-row-meta {
+[data-slot="prices-content"] .list-info {
+  align-items: stretch;
+}
+[data-slot="prices-content"] .list-name {
+  line-height: 20px;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: start;
+}
+[data-slot="prices-content"] .price-row-meta {
   font-size: 0.66rem;
   color: hsl(var(--v3-text-muted));
   margin-top: 2px;
   font-weight: 500;
-  text-align: left;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+[data-slot="prices-content"] .list-right {
+  flex: 0 0 16px;
 }
 
 .variant-block {
@@ -5427,7 +5666,11 @@ body.mobile-prices-route .section-block:first-child .section-header {
   background: hsl(var(--v3-border));
 }
 
-body.mobile-prices-route .section-header {
+[data-slot="prices-content"] .section-header-variant {
+  line-height: 22px;
+}
+
+[data-slot="prices-content"] .section-header {
   top: 40px;
   z-index: 1;
 }
@@ -5438,31 +5681,31 @@ body.mobile-prices-route .section-header {
    sticks 40px below the filter row, leaving a visible gap. Detect a filtered
    variant-block (one with no variant header inside) and stick its type header
    flush to the top, right under the filter row. */
-body.mobile-prices-route
+[data-slot="prices-content"]
   .variant-block:not(:has(.section-header-variant))
   .section-header {
   top: 0;
 }
 
-body.mobile-prices-route .section-block {
+[data-slot="prices-content"] .section-block {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
 }
 
 
-body.mobile-prices-route .list-card-scroll {
+[data-slot="prices-content"] .list-card-scroll {
   padding-top: 0;
 }
 
-body.mobile-prices-route .list-card-scroll::after {
+[data-slot="prices-content"] .list-card-scroll::after {
   content: "";
   display: block;
   height: 58px;
   flex-shrink: 0;
 }
 
-body.mobile-prices-route [data-slot="app-content"] {
+body:has([data-slot="prices-page"]) [data-slot="app-content"] {
   border-radius: 0 !important;
   position: relative;
   height: 100%;
@@ -5494,7 +5737,7 @@ body.mobile-prices-route [data-slot="main-content"] {
   color: hsl(var(--v3-text));
 }
 
-body.mobile-prices-route [data-slot="prices-page"] {
+body:has([data-slot="prices-page"]) [data-slot="prices-page"] {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -5773,7 +6016,7 @@ body:has([data-slot="dashboard-page"]) [data-slot="main-content"],
 body:has([data-slot="employees-content"]) [data-slot="main-content"],
 body:has([data-slot="messages-page"]) [data-slot="main-content"],
 body:has([data-slot="prices-page"]) [data-slot="main-content"],
-body:has([data-slot="list-content"]) [data-slot="main-content"],
+body:has(.contracts-list-content) [data-slot="main-content"],
 body.mobile-contracts-route [data-slot="main-content"],
 body.mobile-dashboard-route [data-slot="main-content"],
 body.mobile-prices-route [data-slot="main-content"] {
@@ -5794,7 +6037,7 @@ body:has([data-slot="dashboard-page"]) .mobile-detail-sheet,
 body:has([data-slot="employees-content"]) .mobile-detail-sheet,
 body:has([data-slot="messages-page"]) .mobile-detail-sheet,
 body:has([data-slot="prices-page"]) .mobile-detail-sheet,
-body:has([data-slot="list-content"]) .mobile-detail-sheet,
+body:has(.contracts-list-content) .mobile-detail-sheet,
 body.mobile-contracts-route .mobile-detail-sheet,
 body.mobile-dashboard-route .mobile-detail-sheet,
 body.mobile-prices-route .mobile-detail-sheet {
@@ -5823,11 +6066,6 @@ body.mobile-dashboard-route [data-slot="dashboard-content"] {
   padding: 12px 14px 76px !important;
 }
 
-/* Contracts must look active on the first paint, before the route body class is
-   added on hydration. This prevents the bottom nav from sliding in after reload. */
-/* Contracts first paint must match the hydrated route state. The route body
-   class is added by React after hydration, so keep the shell geometry keyed to
-   the rendered contracts component as well. */
 .contracts-count-placeholder {
   display: inline-block;
   width: 4ch;
@@ -5839,11 +6077,6 @@ body.mobile-dashboard-route [data-slot="dashboard-content"] {
 
 .contracts-loading-row {
   display: flex;
-  height: 50px;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 12px;
   pointer-events: none;
 }
 
@@ -5890,8 +6123,15 @@ body.mobile-dashboard-route [data-slot="dashboard-content"] {
   width: 88px;
   height: 36px;
   border-radius: 999px;
-  background: var(--skeleton-bg);
-  animation: bjj-skeleton-pulse var(--skeleton-pulse-duration) ease-in-out infinite;
+}
+
+/* A name, the document label and up to two lines of dates. */
+.service-record-list-item {
+  min-block-size: calc(30px + 1.5 * (0.83rem + 3 * 0.66rem));
+}
+.service-record-list-item .list-name,
+.service-record-list-item .list-meta {
+  line-height: 1.5;
 }
 
 /* The shared sliding indicator owns the active background. Route-specific
@@ -5905,7 +6145,7 @@ nav[data-slot="mobile-bottom-nav"] a {
   font-family: "NanumSquare Neo", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", -apple-system, sans-serif;
 }
 
-body:has([data-slot="list-content"]) nav[data-slot="mobile-bottom-nav"] [data-slot="mobile-bottom-indicator"],
+body:has(.contracts-list-content) nav[data-slot="mobile-bottom-nav"] [data-slot="mobile-bottom-indicator"],
 body.mobile-contracts-route nav[data-slot="mobile-bottom-nav"] [data-slot="mobile-bottom-indicator"] {
   display: block !important;
 }
@@ -5914,20 +6154,19 @@ nav[data-slot="mobile-bottom-nav"] a[aria-current="page"][data-slot^="mobile-bot
   background: transparent !important;
 }
 
-body:has([data-slot="list-content"]) [data-slot="list-content"],
-body.mobile-contracts-route [data-slot="list-content"] {
+.contracts-list-content {
   padding: 76px 14px 76px !important;
   overflow-y: auto;
 }
 
-html:has(body [data-slot="list-content"]),
+html:has(.contracts-list-content),
 html:has(body.mobile-contracts-route),
-body:has([data-slot="list-content"]),
+body:has(.contracts-list-content),
 body.mobile-contracts-route {
   background: hsl(var(--v3-dim-white)) !important;
 }
 
-body:has([data-slot="list-content"]) [data-slot="app-root"],
+body:has(.contracts-list-content) [data-slot="app-root"],
 body.mobile-contracts-route [data-slot="app-root"] {
   width: min(100vw, 390px) !important;
   max-width: 390px !important;
@@ -5941,13 +6180,13 @@ body.mobile-contracts-route [data-slot="app-root"] {
   box-shadow: none !important;
 }
 
-body:has([data-slot="list-content"]) [data-slot="app-root"]::before,
+body:has(.contracts-list-content) [data-slot="app-root"]::before,
 body.mobile-contracts-route [data-slot="app-root"]::before {
   display: none !important;
   content: none !important;
 }
 
-body:has([data-slot="list-content"]) [data-slot="app-content"],
+body:has(.contracts-list-content) [data-slot="app-content"],
 body.mobile-contracts-route [data-slot="app-content"] {
   width: 100%;
   height: 100%;
@@ -5961,6 +6200,7 @@ body.mobile-contracts-route [data-slot="app-content"] {
    wider screens, but let real mobile viewports drive the shell and card width. */
 @media (max-width: 767px) {
   [data-slot="app-root"],
+  body:has([data-slot="notification-settings-page"]) [data-slot="app-root"],
   body.mobile-all-route [data-slot="app-root"],
   body:has([data-slot="all-page"]) [data-slot="app-root"],
   body:has([data-slot="employees-content"]) [data-slot="app-root"],

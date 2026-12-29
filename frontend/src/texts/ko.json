@@ -388,6 +388,7 @@
       "secondary-employee-phone": "보조 담당 인력 연락처",
       "none": "없음",
       "voucher-year": "바우처 연도",
+      "voucher-year-empty": "선택 가능한 연도가 없습니다",
       "voucher-type": "바우처 유형",
       "baby-record": {
         "fetal-type": "태아 유형",
@@ -468,6 +469,7 @@
       "error-save-failed": "저장에 실패했어요. 다시 시도해 주세요.",
       "employee-search-placeholder": "이름으로 검색...",
       "no-employee-found": "일치하는 제공인력이 없습니다.",
+      "employee-assigned-missing": "목록에 없는 인력",
       "add-new-employee": "새 제공인력 추가",
       "add-employee-coming-soon": "제공인력 추가 기능은 곧 제공될 예정입니다.",
       "type-to-search": "검색어를 입력하세요",

@@ -9,6 +9,7 @@ import { PriceInfoMessageForm } from "../PriceInfoMessageForm";
 jest.mock("@/hooks", () => ({
   useBankAccountInfos: jest.fn(),
   useVoucherPriceInfos: jest.fn(() => ({ data: [], isLoading: false })),
+  useVoucherYears: () => ({ data: [] }),
   useAvailableClientAreas: jest.fn(),
 }));
 

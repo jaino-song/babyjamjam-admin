@@ -37,7 +37,7 @@ export function SectionNav({
       data-slot="section-nav"
       data-source-component={SOURCE_COMPONENT}
       data-mode="desktop"
-      className="w-full shrink-0 self-start animate-v3-slide-up lg:w-max"
+      className="w-full shrink-0 self-start lg:w-max"
     >
       <div
         data-component={`${dataComponent}_desktop`}

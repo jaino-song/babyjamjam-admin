@@ -2,7 +2,7 @@
 
 import { MessageSquareText, UserPlus } from "lucide-react";
 
-import { SettingsListItem } from "@/components/app/mobile-redesign/settings/SettingsListCard";
+import { SettingsListItem, SettingsSwitchSkeleton } from "@/components/app/mobile-redesign/settings/SettingsListCard";
 import { useClientRegistrationPolicy } from "@/components/app/mobile-redesign/settings/use-client-registration-policy";
 import { Switch } from "@/components/ui/switch";
 
@@ -11,7 +11,7 @@ export function ClientRegistrationPolicySettings({
 }: {
   "data-component": string;
 }) {
-  const { policy, updatePolicy } = useClientRegistrationPolicy();
+  const { policy, isLoading, updatePolicy } = useClientRegistrationPolicy();
   const clientAutoRegistrationBase = `${dataComponent}_item-client-auto-registration`;
   const greetingBase = `${dataComponent}_item-greeting-on-auto-registration`;
 
@@ -23,7 +23,10 @@ export function ClientRegistrationPolicySettings({
         title="고객 자동 등록"
         subtitle="eformsign 계약서 도착 시 고객을 자동으로 등록합니다."
         showChevron={false}
-        control={(
+        alignControls
+        control={isLoading ? (
+          <SettingsSwitchSkeleton data-component={`${clientAutoRegistrationBase}_trailing_switch-loading`} label="고객 자동 등록 설정을 불러오는 중" />
+        ) : (
           <Switch
             data-component={`${clientAutoRegistrationBase}_trailing_switch`}
             thumbDataComponent={`${clientAutoRegistrationBase}_trailing_switch_thumb`}
@@ -41,7 +44,10 @@ export function ClientRegistrationPolicySettings({
         title="인사 문자 자동 발송"
         subtitle="고객 자동 등록 후 인사 문자를 발송합니다."
         showChevron={false}
-        control={(
+        alignControls
+        control={isLoading ? (
+          <SettingsSwitchSkeleton data-component={`${greetingBase}_trailing_switch-loading`} label="인사 문자 자동 발송 설정을 불러오는 중" />
+        ) : (
           <Switch
             data-component={`${greetingBase}_trailing_switch`}
             thumbDataComponent={`${greetingBase}_trailing_switch_thumb`}

@@ -7,11 +7,10 @@ import {
   type NormalizedApiError,
 } from "@babyjamjam/shared";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { X } from "lucide-react";
-
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { useMessagesPermissionGuard } from "@/app/(shell)/messages/MessagesPermissionGuard";
 import { ClientAutocomplete } from "@/components/app/clients/ClientAutocomplete";
@@ -45,7 +44,7 @@ import {
 } from "@/components/ui/select";
 import { useSystemTemplate, useSystemTemplates } from "@/features/system-templates/hooks";
 import type { CustomVariable, TemplateVariable } from "@/features/system-templates/types";
-import { useBankAccountInfos, useVoucherPriceInfos, type BankAccountInfo } from "@/hooks";
+import { useBankAccountInfos, useVoucherPriceTables, useVoucherYears, type BankAccountInfo } from "@/hooks";
 import { useAllClients } from "@/hooks/useClients";
 import { useFieldMessages } from "@/hooks/use-field-messages";
 import { useMessageTemplates } from "@/hooks/use-message-templates";
@@ -53,6 +52,7 @@ import type { Client } from "@/lib/client/types";
 import { api } from "@/lib/api/client";
 import { invalidateMessageViews } from "@/lib/messages/invalidate-message-views";
 import { normalizeIsoDate, yymmddToIso } from "@/lib/contracts/date-input";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import {
   formatKoreanPhoneNumber,
   isValidKoreanPhoneNumber,
@@ -66,7 +66,6 @@ import {
 import "@/components/app/mobile-redesign/redesign.css";
 import { parsePositiveIntQueryParam } from "@/lib/query-params";
 import { extractVariables, renderTemplate } from "@/lib/template-utils";
-import { cn } from "@/lib/utils";
 import {
   fieldMessageText,
   pickSlotMessage,
@@ -88,6 +87,7 @@ import {
   type SystemTemplateDeliveryMode,
   type SystemTemplateKey,
 } from "@babyjamjam/shared/types/system-template";
+import { RecipientChips } from "./recipient-chips";
 import styles from "./page.module.css";
 import templateSelectStyles from "@/components/app/messages/MessageTemplateSelect.module.css";
 
@@ -100,13 +100,32 @@ interface RecipientChip {
   phone: string;
   initial: string;
   tone: "primary" | "orange";
+  draft: RecipientDraft;
 }
+
+// What one recipient's text is made of. Every chip has its own; with no chip, the open one holds
+// what is typed until the first chip takes it.
+interface RecipientDraft {
+  values: Record<string, string>;
+  area: string;
+  // The year staff chose by hand, and the client whose service dates give the year otherwise.
+  chosenYear: number | null;
+  client: Client | null;
+  // Set when the amounts on the price message come from the price table, not from a client's record.
+  amountsFromTable: boolean;
+  // A hand edit of this recipient's text.
+  text: string | null;
+}
+
+const EMPTY_DRAFT: RecipientDraft = {
+  values: {}, area: "", chosenYear: null, client: null, amountsFromTable: false, text: null,
+};
 
 interface TemplateOption {
   id: string;
   templateRef?: MessageDeliverySmsTemplateRef;
   name: string;
-  body: string;
+  render: (values: Record<string, string>) => string;
   variables: TemplateInputVariable[];
   disabled?: boolean;
   group?: string;
@@ -154,7 +173,7 @@ const RECEIVER_LABEL = "휴대 전화번호";
 const RECEIVER_SPEC: FieldSpec = { kind: "phone", label: RECEIVER_LABEL };
 // A problem that stops a send, and the field whose label-row slot reports it.
 interface ValidationIssue {
-  field: "template" | "receiver" | "body" | "form" | { variable: string };
+  field: "template" | "receiver" | "body" | "form" | "price-info-year" | { variable: string };
   message: string;
   /** One-line copy for that field's slot. */
   short: string;
@@ -195,7 +214,7 @@ const RECEIPT_LINK_SENDER_APPROVAL_MESSAGE = "메시지 발송 권한 승인이 
 const CUSTOM_TEMPLATE_OPTION: TemplateOption = {
   id: CUSTOM_TEMPLATE_ID,
   name: "직접 작성",
-  body: "",
+  render: () => "",
   variables: [],
 };
 
@@ -744,35 +763,6 @@ function getClientVariableValue(key: string, client: Client) {
   return "";
 }
 
-// The template values that belong to one client, by every name getClientVariableValue answers to,
-// plus the receipt link made for them.
-const CLIENT_VARIABLE_KEYS = new Set([
-  "name", "clientname", "mothername", "momname",
-  "phone", "clientphone", "recipientphone",
-  "address", "clientaddress",
-  "servicedate", "startdate", "servicestartdate",
-  "duedate", "birthduedate",
-  "enddate", "serviceenddate",
-  "birthday", "birthdate",
-  "type", "vouchertype",
-  "duration", "serviceduration",
-  "weeks", "serviceweeks",
-  "fullprice", "totalprice",
-  "grant", "governmentgrant",
-  "actualprice", "ownprice", "copayment",
-  "primaryemployee", "primaryemployeename", "employee", "employeename",
-  "secondaryemployee", "secondaryemployeename",
-  "receipturl",
-]);
-// Filled from the account of an area. Without one, they are what staff typed.
-const AREA_ACCOUNT_KEYS = new Set(["area", "bankName", "accNum"]);
-
-function withoutClientValues(values: Record<string, string>, filledFromArea: boolean) {
-  return Object.fromEntries(Object.entries(values).filter(([key]) =>
-    !CLIENT_VARIABLE_KEYS.has(key.replace(/[_\-\s]/g, "").toLowerCase())
-    && !(filledFromArea && AREA_ACCOUNT_KEYS.has(key))));
-}
-
 function getClientPriceInfoVariableValue(key: string, client: Client) {
   const normalizedKey = key.replace(/[_\-\s]/g, "").toLowerCase();
 
@@ -851,6 +841,89 @@ function renderTemplateWithValues(
   }
 
   return rendered;
+}
+
+// The amounts a client's record holds, all three or none.
+function getStoredAmounts(client: Client) {
+  const amounts = {
+    fullPrice: formatCurrencyVariable(client.fullPrice),
+    grant: formatCurrencyVariable(client.grant),
+    actualPrice: formatCurrencyVariable(client.actualPrice),
+  };
+  return Object.values(amounts).every(Boolean) ? amounts : null;
+}
+
+// A client's chip: what was already there, under what the client's own record says.
+function getClientDraft(
+  base: RecipientDraft,
+  client: Client,
+  variables: TemplateInputVariable[],
+  isPriceInfo: boolean,
+  bankAccountInfos: readonly BankAccountInfo[],
+): RecipientDraft {
+  const values: Record<string, string> = { ...base.values, name: client.name };
+  variables.forEach((variable) => {
+    const value = isPriceInfo
+      ? getClientPriceInfoVariableValue(variable.key, client)
+      : getClientVariableValue(variable.key, client);
+    if (value) values[variable.key] = value;
+  });
+  if (isPriceInfo) {
+    Object.entries(getClientPriceInfoVariableUpdates(client, bankAccountInfos)).forEach(([key, value]) => {
+      if (value) values[key] = value;
+    });
+  }
+  const amounts = getStoredAmounts(client);
+  return {
+    values: { ...values, ...amounts },
+    area: isPriceInfo && bankAccountInfos.some((bankAccount) => bankAccount.area === client.areaId)
+      ? client.areaId!
+      : base.area,
+    chosenYear: null,
+    client,
+    amountsFromTable: !amounts,
+    text: null,
+  };
+}
+
+// Nothing entered for a chip outlives it. With no chip the name box is the name field again, so
+// what it holds is the name.
+function getLeftoverDraft(boxText: string): RecipientDraft {
+  return boxText ? { ...EMPTY_DRAFT, values: { name: boxText } } : EMPTY_DRAFT;
+}
+
+// A number chip is called by the name typed for it, a client chip by the client's.
+function getChipName(chip: RecipientChip) {
+  return chip.clientId === null ? chip.draft.values.name?.trim() || chip.phone : chip.name;
+}
+
+// The price year follows the service start date, also when the price years answer late.
+function getDraftYear(draft: RecipientDraft, availableYears: number[]) {
+  return draft.chosenYear ?? (draft.client
+    ? resolveVoucherLookupYear({
+      startDate: normalizeIsoDate(draft.client.startDate),
+      endDate: normalizeIsoDate(draft.client.endDate),
+      availableYears,
+    })
+    : DEFAULT_PRICE_INFO_YEAR);
+}
+
+// Table amounts are all three of one row or all empty, so a late table or a corrected year
+// refills them and no stored or earlier amount stays beside them.
+function withTableAmounts(
+  draft: RecipientDraft,
+  rows: readonly { duration: string; fullPrice: string | null; grant: string | null; actualPrice: string | null }[],
+): RecipientDraft {
+  if (!draft.amountsFromTable) return draft;
+  const row = rows.find((voucher) => voucher.duration === draft.values.duration);
+  const amounts = {
+    fullPrice: formatCurrencyVariable(row?.fullPrice),
+    grant: formatCurrencyVariable(row?.grant),
+    actualPrice: formatCurrencyVariable(row?.actualPrice),
+  };
+  if (Object.entries(amounts).every(([key, value]) => (draft.values[key] ?? "") === value)) return draft;
+  // A hand edit of the text was made beside the earlier amounts.
+  return { ...draft, values: { ...draft.values, ...amounts }, text: null };
 }
 
 function isBranchTemplateReady(
@@ -942,7 +1015,7 @@ export default function NewMessagePage() {
 function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMessageFormProps) {
   const queryClient = useQueryClient();
   const initialClientPhone = normalizeKoreanPhoneDigits(initialClient?.phone);
-  const initialRecipient: RecipientChip | null = initialClient && initialClientPhone
+  const initialRecipient: Omit<RecipientChip, "draft"> | null = initialClient && initialClientPhone
     ? {
         id: `client-${initialClient.id}`,
         clientId: initialClient.id,
@@ -967,18 +1040,67 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   // dropdown (which leaves that text alone) must clear them explicitly.
   const clearReceiverEntryError = () => setReceiverEntry(null);
   const [recipientNameInputValue, setRecipientNameInputValue] = useState("");
-  const [recipients, setRecipients] = useState<RecipientChip[]>(() => initialRecipient ? [initialRecipient] : []);
-
-  const [bodyOverride, setBodyOverride] = useState<string | null>(initialBody.trim() ? initialBody : null);
-  const [templateVariableValues, setTemplateVariableValues] = useState<Record<string, string>>(() => {
-    const values: Record<string, string> = {};
-    if (initialClient) values.name = initialClient.name;
-    return values;
+  const [roster, setRoster] = useState<{ chips: RecipientChip[]; open: RecipientDraft }>(() => {
+    const draft: RecipientDraft = {
+      ...EMPTY_DRAFT,
+      values: initialClient ? { name: initialClient.name } : {},
+      text: initialBody.trim() ? initialBody : null,
+    };
+    return initialRecipient
+      ? { chips: [{ ...initialRecipient, draft: { ...draft, client: initialClient } }], open: EMPTY_DRAFT }
+      : { chips: [], open: draft };
   });
-  const [priceInfoVoucherYear, setPriceInfoVoucherYear] = useState(DEFAULT_PRICE_INFO_YEAR);
-  const [priceInfoArea, setPriceInfoArea] = useState("");
-  // Whose values the template variables hold.
-  const [valuesClientId, setValuesClientId] = useState<number | null>(null);
+  const { chips: recipients, open: openDraft } = roster;
+  const [shownId, setShownId] = useState<string | null>(null);
+  const shownChip = recipients.find((item) => item.id === shownId) ?? recipients[recipients.length - 1] ?? null;
+  const shownDraft = shownChip?.draft ?? openDraft;
+  const shownValues = shownDraft.values;
+  // The number chip the name box is naming, with the hand edit it had before. `left` is set
+  // once another field was used, so the box's next typing is for someone else.
+  const namingRef = useRef<{ chipId: string; text: string | null; left: boolean } | null>(null);
+  const nameRowRef = useRef<HTMLDivElement>(null);
+  // The free-form text, one for everyone.
+  const [customText, setCustomText] = useState<string | null>(initialBody.trim() ? initialBody : null);
+
+  const updateDraft = (chipId: string | null, change: (draft: RecipientDraft) => RecipientDraft) => {
+    setRoster((current) => (chipId === null
+      ? { ...current, open: change(current.open) }
+      : {
+        ...current,
+        chips: current.chips.map((item) => (item.id === chipId ? { ...item, draft: change(item.draft) } : item)),
+      }));
+  };
+  const updateShownDraft = (change: (draft: RecipientDraft) => RecipientDraft) => {
+    updateDraft(shownChip?.id ?? null, change);
+  };
+  // The chip has taken the name, so the box is free for the next recipient.
+  const commitNaming = () => {
+    if (!namingRef.current) return;
+    namingRef.current = null;
+    setRecipientNameInputValue("");
+  };
+  // Letters that were typed to search for a client are not the number chip's name.
+  const revertNaming = () => {
+    const naming = namingRef.current;
+    // Once another field was used the name is the chip's; only letters still being typed go.
+    if (!naming || naming.left) return;
+    namingRef.current = null;
+    updateDraft(naming.chipId, (draft) => ({
+      ...draft,
+      values: { ...draft.values, name: "" },
+      text: draft.text ?? naming.text,
+    }));
+  };
+  // Letters left in the box would read as the name of a shown number that has none.
+  const emptyBoxBeside = (chip: RecipientChip | undefined) => {
+    if (chip && !chip.draft.values.name?.trim()) setRecipientNameInputValue("");
+  };
+  const chooseChip = (chipId: string) => {
+    if (chipId === shownChip?.id) return;
+    commitNaming();
+    emptyBoxBeside(recipients.find((item) => item.id === chipId));
+    setShownId(chipId);
+  };
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   // True once a send was attempted while something still stopped it; reveals each field's problem in its slot.
   const [submitAttempted, setSubmitAttempted] = useState(false);
@@ -1006,7 +1128,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
     const phone = normalizeKoreanPhoneDigits(initialClient.phone);
     if (phone) {
-      const chip: RecipientChip = {
+      const chip: Omit<RecipientChip, "draft"> = {
         id: `client-${initialClient.id}`,
         clientId: initialClient.id,
         name: initialClient.name,
@@ -1015,9 +1137,17 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         tone: "primary",
       };
       queueMicrotask(() => {
-        setRecipients((prev) => {
-          if (prev.some((item) => item.clientId === initialClient.id)) return prev;
-          return [chip, ...prev];
+        setRoster((current) => {
+          if (current.chips.some((item) => item.clientId === initialClient.id)) return current;
+          const isFirst = current.chips.length === 0;
+          const base = isFirst ? current.open : EMPTY_DRAFT;
+          const draft: RecipientDraft = {
+            ...base,
+            values: { ...base.values, name: initialClient.name },
+            client: initialClient,
+            chosenYear: null,
+          };
+          return { chips: [{ ...chip, draft }, ...current.chips], open: isFirst ? EMPTY_DRAFT : current.open };
         });
       });
     } else {
@@ -1026,13 +1156,17 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
           message: { text: CLIENT_WITHOUT_PHONE_SLOT_COPY, tone: "err" },
           receiver: "",
         });
+        setRoster((current) => ({
+          ...current,
+          open: {
+            ...current.open,
+            values: { ...current.open.values, name: current.open.values.name || initialClient.name },
+            client: initialClient,
+            chosenYear: null,
+          },
+        }));
       });
     }
-
-    queueMicrotask(() => {
-      setTemplateVariableValues((prev) => (prev.name ? prev : { ...prev, name: initialClient.name }));
-      setValuesClientId((current) => current ?? initialClient.id);
-    });
   }, [initialClient]);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(initialTemplateId);
@@ -1081,10 +1215,37 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const showUserTemplatesError = isUserTemplatesError && Boolean(userTemplatesNormalizedError) && !userTemplatesNormalizedError?.suppress;
 
   const { data: bankAccountInfos = [], isLoading: isBankAccountInfosLoading } = useBankAccountInfos();
-  const { data: voucherPriceInfos = [], isLoading: isVoucherPriceInfosLoading } = useVoucherPriceInfos(
-    selectedTemplateId === PRICE_INFO_TEMPLATE_ID ? templateVariableValues.type ?? "" : "",
-    priceInfoVoucherYear,
-  );
+  const { data: voucherYears } = useVoucherYears();
+  const isPriceInfoChosen = selectedTemplateId === PRICE_INFO_TEMPLATE_ID;
+  const getPriceTable = (draft: RecipientDraft) => ({
+    type: isPriceInfoChosen ? draft.values.type ?? "" : "",
+    year: getDraftYear(draft, voucherYears ?? []),
+  });
+  // The shown recipient's table first, for the duration select; every other recipient's too.
+  const priceTables = [shownDraft, ...recipients.map((item) => item.draft)]
+    .map(getPriceTable)
+    .filter((table, index, all) =>
+      all.findIndex((other) => other.type === table.type && other.year === table.year) === index);
+  const priceTableQueries = useVoucherPriceTables(priceTables);
+  const getPriceTableQuery = (draft: RecipientDraft) => {
+    const { type, year } = getPriceTable(draft);
+    return priceTableQueries[priceTables.findIndex((table) => table.type === type && table.year === year)];
+  };
+  const priceInfoVoucherYear = getPriceTable(shownDraft).year;
+  const voucherPriceInfos = priceTableQueries[0]?.data ?? [];
+  const isVoucherPriceInfosLoading = priceTableQueries[0]?.isLoading ?? false;
+  if (isPriceInfoChosen) {
+    const fill = (draft: RecipientDraft) => withTableAmounts(draft, getPriceTableQuery(draft)?.data ?? []);
+    // With chips the open draft holds no amounts and stays as it is.
+    const open = fill(openDraft);
+    const chips = recipients.map((item) => {
+      const draft = fill(item.draft);
+      return draft === item.draft ? item : { ...item, draft };
+    });
+    if (open !== openDraft || chips.some((item, index) => item !== recipients[index])) {
+      setRoster({ chips, open });
+    }
+  }
 
   const templateOptions = useMemo<TemplateOption[]>(() => {
     const greetingVariables = normalizeTemplateVariables(
@@ -1095,8 +1256,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const greetingOption: TemplateOption = {
       id: GREETING_TEMPLATE_ID,
       name: greetingSystemTemplate?.name ?? "인사 메시지",
-      body: greetingSystemTemplate?.content
-        ? renderTemplateWithValues(greetingSystemTemplate.content, greetingVariables, templateVariableValues, GREETING_TEMPLATE_ID)
+      render: (values) => greetingSystemTemplate?.content
+        ? renderTemplateWithValues(greetingSystemTemplate.content, greetingVariables, values, GREETING_TEMPLATE_ID)
         : greetingMsgTemplate(),
       variables: greetingVariables,
     };
@@ -1111,14 +1272,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const serviceInfoOption: TemplateOption = {
       id: SERVICE_INFO_TEMPLATE_ID,
       name: serviceInfoSystemTemplate?.name ?? "서비스 안내",
-      body: serviceInfoSystemTemplate?.content
+      render: (values) => serviceInfoSystemTemplate?.content
         ? renderTemplateWithValues(
           serviceInfoSystemTemplate.content,
           serviceInfoVariables,
-          templateVariableValues,
+          values,
           SERVICE_INFO_TEMPLATE_ID,
         )
-        : serviceInfoMsgTemplate({ name: templateVariableValues.name?.trim() ?? "" }),
+        : serviceInfoMsgTemplate({ name: values.name?.trim() ?? "" }),
       variables: serviceInfoVariables,
     };
     const infoVariables = normalizeTemplateVariables(
@@ -1129,8 +1290,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const infoOption: TemplateOption = {
       id: INFO_TEMPLATE_ID,
       name: infoSystemTemplate?.name ?? "정보 수집",
-      body: infoSystemTemplate?.content
-        ? renderTemplateWithValues(infoSystemTemplate.content, infoVariables, templateVariableValues, INFO_TEMPLATE_ID)
+      render: (values) => infoSystemTemplate?.content
+        ? renderTemplateWithValues(infoSystemTemplate.content, infoVariables, values, INFO_TEMPLATE_ID)
         : infoMsgTemplate(),
       variables: infoVariables,
     };
@@ -1145,14 +1306,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const priceInfoOption: TemplateOption = {
       id: PRICE_INFO_TEMPLATE_ID,
       name: priceInfoSystemTemplate?.name ?? "금액 및 계좌번호",
-      body: priceInfoSystemTemplate?.content
+      render: (values) => priceInfoSystemTemplate?.content
         ? renderTemplateWithValues(
           priceInfoSystemTemplate.content,
           priceInfoVariables,
-          templateVariableValues,
+          values,
           PRICE_INFO_TEMPLATE_ID,
         )
-        : getPriceInfoFallbackBody(priceInfoVariables, templateVariableValues),
+        : getPriceInfoFallbackBody(priceInfoVariables, values),
       variables: priceInfoVariables,
     };
     const reminderVariables = reminderSystemTemplate
@@ -1166,14 +1327,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const reminderOption: TemplateOption = {
       id: REMINDER_TEMPLATE_ID,
       name: reminderSystemTemplate?.name ?? "상담 후 리마인더",
-      body: reminderSystemTemplate?.content
+      render: (values) => reminderSystemTemplate?.content
         ? renderTemplateWithValues(
           reminderSystemTemplate.content,
           reminderVariables,
-          templateVariableValues,
+          values,
           REMINDER_TEMPLATE_ID,
         )
-        : reminderMsgTemplate({ name: templateVariableValues.name?.trim() ?? "" }),
+        : reminderMsgTemplate({ name: values.name?.trim() ?? "" }),
       variables: reminderVariables,
     };
     const thanksVariables = thanksSystemTemplate
@@ -1187,14 +1348,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const thanksOption: TemplateOption = {
       id: THANKS_TEMPLATE_ID,
       name: thanksSystemTemplate?.name ?? "예약 완료",
-      body: thanksSystemTemplate?.content
+      render: (values) => thanksSystemTemplate?.content
         ? renderTemplateWithValues(
           thanksSystemTemplate.content,
           thanksVariables,
-          templateVariableValues,
+          values,
           THANKS_TEMPLATE_ID,
         )
-        : thanksMsgTemplate({ name: templateVariableValues.name?.trim() ?? "" }),
+        : thanksMsgTemplate({ name: values.name?.trim() ?? "" }),
       variables: thanksVariables,
     };
     const contractReminderVariables = contractReminderSystemTemplate
@@ -1208,14 +1369,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const contractReminderOption: TemplateOption = {
       id: CONTRACT_REMINDER_TEMPLATE_ID,
       name: contractReminderSystemTemplate?.name ?? "계약서 작성 요청",
-      body: contractReminderSystemTemplate?.content
+      render: (values) => contractReminderSystemTemplate?.content
         ? renderTemplateWithValues(
           contractReminderSystemTemplate.content,
           contractReminderVariables,
-          templateVariableValues,
+          values,
           CONTRACT_REMINDER_TEMPLATE_ID,
         )
-        : contractReminderMsgTemplate({ name: templateVariableValues.name?.trim() ?? "" }),
+        : contractReminderMsgTemplate({ name: values.name?.trim() ?? "" }),
       variables: contractReminderVariables,
     };
     const surveyVariables = surveySystemTemplate
@@ -1229,28 +1390,28 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const surveyOption: TemplateOption = {
       id: SURVEY_TEMPLATE_ID,
       name: surveySystemTemplate?.name ?? "모니터링 설문",
-      body: surveySystemTemplate?.content
+      render: (values) => surveySystemTemplate?.content
         ? renderTemplateWithValues(
           surveySystemTemplate.content,
           surveyVariables,
-          templateVariableValues,
+          values,
           SURVEY_TEMPLATE_ID,
         )
-        : surveyMsgTemplate({ name: templateVariableValues.name?.trim() ?? "" }),
+        : surveyMsgTemplate({ name: values.name?.trim() ?? "" }),
       variables: surveyVariables,
     };
     const serviceEndNoticeOption: TemplateOption | null = serviceEndNoticeSystemTemplate
       ? {
           id: SERVICE_END_NOTICE_TEMPLATE_ID,
           name: serviceEndNoticeSystemTemplate.name,
-          body: renderTemplateWithValues(
+          render: (values) => renderTemplateWithValues(
             serviceEndNoticeSystemTemplate.content,
             normalizeTemplateVariables(
               serviceEndNoticeSystemTemplate.requiredVariables,
               serviceEndNoticeSystemTemplate.customVariables,
               serviceEndNoticeSystemTemplate.content,
             ),
-            templateVariableValues,
+            values,
             SERVICE_END_NOTICE_TEMPLATE_ID,
           ),
           variables: normalizeTemplateVariables(
@@ -1265,10 +1426,10 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       id: `user:${template.id}`,
       templateRef: { kind: "branch" as const, id: template.id },
       name: template.name,
-      body: renderTemplateWithValues(
+      render: (values: Record<string, string>) => renderTemplateWithValues(
         template.content,
         normalizeTemplateVariables([], [], template.content),
-        templateVariableValues,
+        values,
         template.id,
       ),
       variables: normalizeTemplateVariables([], [], template.content),
@@ -1292,7 +1453,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const serverOptions = (systemTemplatesQuery.data ?? []).map((template) => {
       const supported = byKey.get(template.templateKey);
       return {
-        ...(supported ?? { id: template.templateKey, body: template.content, variables: [], disabled: true }),
+        ...(supported ?? { id: template.templateKey, render: () => template.content, variables: [], disabled: true }),
         name: template.name,
         templateRef: { kind: "system" as const, key: template.templateKey },
         group: template.group,
@@ -1317,7 +1478,6 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     serviceEndNoticeSystemTemplate,
     contractReminderSystemTemplate,
     surveySystemTemplate,
-    templateVariableValues,
     thanksSystemTemplate,
     userTemplates,
   ]);
@@ -1394,16 +1554,15 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       (variable) => variable.key !== "name" && !PRICE_INFO_SELECT_CONTROLLED_KEYS.has(variable.key),
     );
   }, [selectedTemplate.id, selectedTemplateVariables]);
-  const body = bodyOverride ?? selectedTemplate.body;
+  // A template's variables make one text per recipient; the free-form text is one for everyone.
+  const isPerRecipient = Boolean(selectedTemplate.templateRef);
+  const getText = (draft: RecipientDraft) =>
+    (isPerRecipient ? draft.text : customText) ?? selectedTemplate.render(draft.values);
+  const body = getText(shownDraft);
   // The server takes a client's id only with their stored number, which is what their chip carries.
-  const payloadClientId = recipients.length === 1 ? recipients[0]?.clientId ?? null : null;
-  const payloadRecipientName = useMemo(() => {
-    if (recipients.length === 1) {
-      return recipients[0]?.name ?? "";
-    }
-
-    return "";
-  }, [recipients]);
+  const onlyRecipient = recipients.length === 1 ? recipients[0]! : null;
+  const payloadClientId = onlyRecipient?.clientId ?? null;
+  const payloadRecipientName = onlyRecipient ? getChipName(onlyRecipient) : "";
 
   const receiverPayload = useMemo(() => {
     return recipients.map((recipient) => recipient.phone).join(",");
@@ -1457,21 +1616,26 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         }
 
         setReceiptLinkPreparation({ ...data, recipientPhone });
-        setValuesClientId(selectedClientId);
-        setRecipients((current) => current.map((recipient) => ({
-          ...recipient,
-          name: data.clientName,
-          phone: formatRecipientPhone(recipientPhone),
-          initial: getRecipientInitial(data.clientName),
-        })));
-        setTemplateVariableValues((current) => ({
+        setRoster((current) => ({
           ...current,
-          name: data.clientName,
-          clientName: data.clientName,
-          phone: recipientPhone,
-          receiptUrl: data.receiptUrl,
+          chips: current.chips.map((item) => ({
+            ...item,
+            name: data.clientName,
+            phone: formatRecipientPhone(recipientPhone),
+            initial: getRecipientInitial(data.clientName),
+            draft: {
+              ...item.draft,
+              values: {
+                ...item.draft.values,
+                name: data.clientName,
+                clientName: data.clientName,
+                phone: recipientPhone,
+                receiptUrl: data.receiptUrl,
+              },
+              text: null,
+            },
+          })),
         }));
-        setBodyOverride(null);
       })
       .catch((error) => {
         if (!cancelled) {
@@ -1496,34 +1660,34 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     templateReadinessError,
   ]);
 
-  const sendPayloads = useMemo<SendMessageDeliverySmsRequest[]>(() => {
-    const message = body.trim();
-    const base: SendMessageDeliverySmsRequest = {
-      receiver: receiverPayload,
+  const getRequest = (receiverNumbers: string, text: string): SendMessageDeliverySmsRequest => {
+    const message = text.trim();
+    return {
+      receiver: receiverNumbers,
       message,
       triggerType: "immediate",
       msgType: "AUTO",
       ...(shouldSendAsLms(message) ? { title: getLmsTitle(selectedTemplate) } : {}),
     };
-    if (!selectedTemplate.templateRef) {
-      return [{
-        ...base,
-        ...(payloadClientId !== null ? { clientId: payloadClientId } : {}),
-        ...(payloadRecipientName.trim() ? { recipientName: payloadRecipientName.trim() } : {}),
-      }];
-    }
-    return recipients.map(recipient => ({
-      ...base,
-      templateRef: selectedTemplate.templateRef,
-      receiver: recipient.phone,
-      ...(recipient.clientId !== null ? { clientId: recipient.clientId } : {}),
-      ...(recipient.name.trim() ? { recipientName: recipient.name.trim() } : {}),
-    }));
-  }, [body, payloadClientId, payloadRecipientName, receiverPayload, recipients, selectedTemplate]);
-  const sendPayloadFingerprint = useMemo(
-    () => stablePayloadFingerprint({ requests: sendPayloads, branchId, authUserId: authUser?.id, templateId: selectedTemplateId }),
-    [sendPayloads, branchId, authUser?.id, selectedTemplateId],
-  );
+  };
+  const sendPayloads: SendMessageDeliverySmsRequest[] = selectedTemplate.templateRef
+    ? recipients.map((recipient) => {
+      const name = getChipName(recipient).trim();
+      return {
+        ...getRequest(recipient.phone, getText(recipient.draft)),
+        templateRef: selectedTemplate.templateRef,
+        ...(recipient.clientId !== null ? { clientId: recipient.clientId } : {}),
+        ...(name ? { recipientName: name } : {}),
+      };
+    })
+    : [{
+      ...getRequest(receiverPayload, body),
+      ...(payloadClientId !== null ? { clientId: payloadClientId } : {}),
+      ...(payloadRecipientName.trim() ? { recipientName: payloadRecipientName.trim() } : {}),
+    }];
+  const sendPayloadFingerprint = stablePayloadFingerprint({
+    requests: sendPayloads, branchId, authUserId: authUser?.id, templateId: selectedTemplateId,
+  });
 
   const currentDraftRef = useRef(sendPayloadFingerprint);
   currentDraftRef.current = sendPayloadFingerprint;
@@ -1538,23 +1702,24 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return null;
     }
 
-    const fullPrice = templateVariableValues.fullPrice?.trim();
-    const grant = templateVariableValues.grant?.trim();
-    const actualPrice = templateVariableValues.actualPrice?.trim();
-    const bankName = templateVariableValues.bankName?.trim();
-    const accNum = templateVariableValues.accNum?.trim();
+    const fullPrice = shownValues.fullPrice?.trim();
+    const grant = shownValues.grant?.trim();
+    const actualPrice = shownValues.actualPrice?.trim();
+    const bankName = shownValues.bankName?.trim();
+    const accNum = shownValues.accNum?.trim();
 
     if (!fullPrice && !grant && !actualPrice && !bankName && !accNum) {
       return null;
     }
 
     return { fullPrice, grant, actualPrice, bankName, accNum };
-  }, [isPriceInfoTemplateSelected, templateVariableValues]);
+  }, [isPriceInfoTemplateSelected, shownValues]);
 
   // The first thing that stops a send, and the field it belongs to. Each field
   // shows its own problem in its label-row slot (`short` is the one-line copy
-  // for that slot); only "form" problems have no field to sit in.
-  const validationIssue = useMemo((): ValidationIssue | null => {
+  // for that slot); only "form" problems have no field to sit in. These ones
+  // belong to the whole send; a recipient's own are found from the draft.
+  const formIssue = useMemo((): ValidationIssue | null => {
     if (selectedTemplateDeliveryMode === "service-feedback-link") {
       return {
         field: "template",
@@ -1610,8 +1775,40 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         short: "영수증 링크를 준비하고 있어요",
       };
     }
-    const missingVariable = selectedTemplateVariables.find(
-      (variable) => variable.required && !templateVariableValues[variable.key]?.trim(),
+    return null;
+  }, [
+    isReceiptLinkPreparing,
+    isServiceEndNoticeSelected,
+    isUnsupportedTemplate,
+    receiptLinkPreparation,
+    receiptLinkPreparationError,
+    receiverPayload,
+    recipientCount,
+    selectedTemplateDeliveryMode,
+    serviceEndClientId,
+    serviceEndRecipientPhone,
+    serviceEndSelectionKey,
+    templateReadinessError,
+  ]);
+  const variableSlotKey = (key: string): string =>
+    (selectedTemplate.id === PRICE_INFO_TEMPLATE_ID ? PRICE_INFO_ROW_BY_VARIABLE[key] : undefined) ?? key;
+  // The fields that show a problem, top to bottom as they stand on the screen.
+  const screenFields = [
+    ...(recipientNameVariable && !isServiceEndNoticeSelected ? ["name"] : []),
+    ...renderedTemplateVariables.map((variable) => variable.key),
+    ...(selectedTemplate.id === PRICE_INFO_TEMPLATE_ID ? ["type", "duration", "bankAccount"] : []),
+  ];
+  const getScreenPosition = ({ key }: TemplateInputVariable) => screenFields.indexOf(variableSlotKey(key));
+  const getDraftIssue = (draft: RecipientDraft): ValidationIssue | null => {
+    const missingVariables = selectedTemplateVariables
+      .filter((variable) => variable.required && !draft.values[variable.key]?.trim())
+      .sort((a, b) => getScreenPosition(a) - getScreenPosition(b));
+    // With no row in their table the period cannot be chosen, nor can what comes with it. The
+    // year is what to fix, and it stands below every other price field.
+    const lacksTable = isPriceInfoTemplateSelected && Boolean(draft.values.type)
+      && !getPriceTableQuery(draft)?.data?.length;
+    const missingVariable = missingVariables.find(
+      (variable) => !(lacksTable && PRICE_INFO_ROW_BY_VARIABLE[variable.key] === "duration"),
     );
     if (missingVariable) {
       return {
@@ -1620,8 +1817,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         short: "입력해 주세요",
       };
     }
-    if (!body.trim()) return { field: "body", message: "메시지 본문을 입력해 주세요.", short: "본문을 입력해 주세요" };
-    if (body.length > MAX_BODY) {
+    if (missingVariables.length > 0) {
+      return { field: "price-info-year", message: "바우처 연도를 확인해 주세요.", short: "연도를 확인해 주세요" };
+    }
+    const text = getText(draft);
+    if (!text.trim()) return { field: "body", message: "메시지 본문을 입력해 주세요.", short: "본문을 입력해 주세요" };
+    if (text.length > MAX_BODY) {
       return {
         field: "body",
         message: `본문은 최대 ${MAX_BODY}자까지 입력할 수 있습니다.`,
@@ -1629,40 +1830,22 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       };
     }
     return null;
-  }, [
-    body,
-    isReceiptLinkPreparing,
-    isServiceEndNoticeSelected,
-    isUnsupportedTemplate,
-    receiptLinkPreparation,
-    receiptLinkPreparationError,
-    receiverPayload,
-    recipientCount,
-    selectedTemplateVariables,
-    selectedTemplateDeliveryMode,
-    serviceEndClientId,
-    serviceEndRecipientPhone,
-    serviceEndSelectionKey,
-    templateReadinessError,
-    templateVariableValues,
-  ]);
-  const validationError = validationIssue?.message ?? null;
+  };
+  // The slots speak of the shown recipient. A send is stopped by the first one who has a
+  // problem, shown or not.
+  const validationIssue = formIssue ?? getDraftIssue(shownDraft);
+  const failingChip = !formIssue && isPerRecipient
+    ? recipients.find((item) => getDraftIssue(item.draft) !== null) ?? null
+    : null;
+  const blockingIssue = failingChip ? getDraftIssue(failingChip.draft) : validationIssue;
 
   // A service-end notice shows its problems as soon as they exist (its form is
   // otherwise read-only); every other template waits for a blocked send.
   const showValidationIssues = isServiceEndNoticeSelected || submitAttempted;
-  const variableSlotKey = (key: string): string =>
-    (selectedTemplate.id === PRICE_INFO_TEMPLATE_ID ? PRICE_INFO_ROW_BY_VARIABLE[key] : undefined) ?? key;
-  const renderedVariableKeys = new Set<string>([
-    ...renderedTemplateVariables.map((variable) => variable.key),
-    ...(recipientNameVariable && !isServiceEndNoticeSelected ? ["name"] : []),
-    ...(selectedTemplate.id === PRICE_INFO_TEMPLATE_ID ? ["type", "duration", "bankAccount"] : []),
-  ]);
-  const issueField = validationIssue?.field;
-  const issueHasSlot = issueField === undefined
-    || (typeof issueField === "string"
-      ? issueField !== "form"
-      : renderedVariableKeys.has(variableSlotKey(issueField.variable)));
+  const hasSlot = ({ field }: ValidationIssue) => (typeof field === "string"
+    ? field !== "form"
+    : screenFields.includes(variableSlotKey(field.variable)));
+  const issueHasSlot = validationIssue === null || hasSlot(validationIssue);
   // The slot message for `field`: a field name, or a rendered template-variable key.
   const issueSlot = (field: string): SlotMessage | null => {
     if (!showValidationIssues || !validationIssue || !issueHasSlot) return null;
@@ -1741,11 +1924,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       if (submission && currentDraftRef.current !== submission.fingerprint) return;
       setReceiver("");
       setRecipientNameInputValue("");
-      setRecipients([]);
-      setTemplateVariableValues({});
-      setValuesClientId(null);
-      setPriceInfoArea("");
-      setBodyOverride(null);
+      namingRef.current = null;
+      setRoster({ chips: [], open: EMPTY_DRAFT });
+      setCustomText(null);
       submissionRef.current = null;
       recipientRequestKeys.current.clear();
       setReceiptLinkPreparation(null);
@@ -1814,6 +1995,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     }
   };
 
+  // With no chip yet, the first one added takes the open draft, which is then empty again.
   const addRecipientChips = (nextRecipients: RecipientChip[]) => {
     const existingPhoneSet = new Set(recipients.map((recipient) => normalizeKoreanPhoneDigits(recipient.phone)));
     const filteredRecipients = nextRecipients.filter((recipient) => {
@@ -1831,7 +2013,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return false;
     }
 
-    setRecipients((current) => [...current, ...filteredRecipients]);
+    setRoster((current) => ({ chips: [...current.chips, ...filteredRecipients], open: EMPTY_DRAFT }));
+    setShownId(filteredRecipients[filteredRecipients.length - 1]!.id);
     setReceiver("");
     clearReceiverEntryError();
     setErrorMessage(null);
@@ -1843,29 +2026,42 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return;
     }
 
-    // Choosing a row writes its name into the name box and the text before the pick can be
+    // Choosing a row writes its name into the search field and the text before the pick can be
     // refused, so a refusal puts back what belongs to the recipients. With none, the name
-    // stays for a number typed next.
-    const undoRefusedPick = () => {
-      if (!recipientNameVariable || recipients.length === 0) return;
-      const shown = recipients.find((item) => item.clientId !== null && item.clientId === valuesClientId);
+    // box keeps it for a number typed next.
+    const refusePick = (copy: string) => {
+      if (!recipientNameVariable) {
+        // Here the number field was searched: it is emptied, and the message belongs to it empty.
+        setReceiver("");
+        setReceiverEntry({ message: { text: copy, tone: "err" }, receiver: "" });
+        return;
+      }
+      setReceiverEntryError({ text: copy, tone: "err" });
+      if (recipients.length === 0) return;
+      revertNaming();
+      namingRef.current = null;
       setRecipientNameInputValue("");
-      setTemplateVariableValues((current) => ({ ...current, name: shown?.name ?? "" }));
     };
 
     const normalizedPhone = normalizeKoreanPhoneDigits(client.phone);
     if (!normalizedPhone) {
-      setReceiverEntryError({ text: CLIENT_WITHOUT_PHONE_SLOT_COPY, tone: "err" });
-      undoRefusedPick();
+      refusePick(CLIENT_WITHOUT_PHONE_SLOT_COPY);
       return;
     }
 
     if (!isServiceEndNoticeSelected && recipients.length >= MAX_RECIPIENTS) {
-      setReceiverEntryError({ text: RECIPIENT_LIMIT_SLOT_COPY, tone: "err" });
-      undoRefusedPick();
+      refusePick(RECIPIENT_LIMIT_SLOT_COPY);
       return;
     }
 
+    // The notice keeps a mother who is picked again. Otherwise a chip starts from the client's
+    // record, over what was typed while there was no chip.
+    const kept = isServiceEndNoticeSelected ? recipients.find((item) => item.clientId === client.id) : undefined;
+    const open = {
+      ...openDraft,
+      values: Object.fromEntries(Object.entries(openDraft.values)
+        .filter(([key]) => !getClientVariableValue(key, client))),
+    };
     const selectedRecipient: RecipientChip = {
       id: `client-${client.id}`,
       clientId: client.id,
@@ -1873,68 +2069,42 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       phone: formatRecipientPhone(normalizedPhone),
       initial: getRecipientInitial(client.name),
       tone: "primary",
+      // A kept draft holds what staff chose or changed; the record behind it is the new one.
+      draft: kept
+        ? { ...kept.draft, client, values: { ...kept.draft.values, name: client.name } }
+        : getClientDraft(
+          open,
+          client,
+          selectedTemplateVariables,
+          selectedTemplate.id === PRICE_INFO_TEMPLATE_ID,
+          bankAccountInfos,
+        ),
     };
-    let wasAdded: boolean;
+    revertNaming();
     if (isServiceEndNoticeSelected) {
       setReceiptLinkPreparation(null);
       setReceiptLinkPreparationError(null);
       setIsReceiptLinkPreparing(true);
       setReceiptLinkPick((count) => count + 1);
-      setRecipients([selectedRecipient]);
+      setRoster({ chips: [selectedRecipient], open: EMPTY_DRAFT });
+      setShownId(selectedRecipient.id);
       setReceiver("");
       clearReceiverEntryError();
       setErrorMessage(null);
-      wasAdded = true;
-    } else {
-      wasAdded = addRecipientChips([selectedRecipient]);
-    }
-    if (!wasAdded) {
-      undoRefusedPick();
+    } else if (!addRecipientChips([selectedRecipient])) {
+      refusePick(DUPLICATE_RECIPIENT_SLOT_COPY);
       return;
     }
 
+    namingRef.current = null;
     setRecipientNameInputValue("");
-    // Another client's values never outlive the pick: what this one lacks stays empty.
-    const replacesValues = client.id !== valuesClientId;
-    setValuesClientId(client.id);
-    if (replacesValues) setPriceInfoArea("");
+    setCustomText(null);
     if (selectedTemplate.id === PRICE_INFO_TEMPLATE_ID) {
       ignoreNextPriceInfoSelectChangeRef.current = true;
       window.setTimeout(() => {
         ignoreNextPriceInfoSelectChangeRef.current = false;
       }, 0);
-      if (
-        client.areaId &&
-        bankAccountInfos.some((bankAccount) => bankAccount.area === client.areaId)
-      ) {
-        setPriceInfoArea(client.areaId);
-      }
     }
-    setTemplateVariableValues((current) => {
-      const nextValues = replacesValues
-        ? withoutClientValues(current, priceInfoArea !== "")
-        : { ...current };
-
-      selectedTemplateVariables.forEach((variable) => {
-        const value = selectedTemplate.id === PRICE_INFO_TEMPLATE_ID
-          ? getClientPriceInfoVariableValue(variable.key, client)
-          : getClientVariableValue(variable.key, client);
-        if (value) {
-          nextValues[variable.key] = value;
-        }
-      });
-
-      if (selectedTemplate.id === PRICE_INFO_TEMPLATE_ID) {
-        Object.entries(getClientPriceInfoVariableUpdates(client, bankAccountInfos)).forEach(([key, value]) => {
-          if (value) {
-            nextValues[key] = value;
-          }
-        });
-      }
-
-      return nextValues;
-    });
-    setBodyOverride(null);
   };
 
   const addManualRecipient = (rawQuery: string) => {
@@ -1966,26 +2136,46 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return;
     }
 
-    addRecipientChips(
-      normalizedPhones.map((phone) => ({
-        id: `manual-${normalizeKoreanPhoneDigits(phone)}`,
-        clientId: null,
-        name: formatRecipientPhone(phone),
-        phone: formatRecipientPhone(phone),
-        initial: "수",
-        tone: "orange",
-      })),
+    // A name typed before the number belongs to the chip it adds, unless the box was naming
+    // the shown number.
+    const typedName = namingRef.current ? "" : recipientNameInputValue.trim();
+    const firstDraft: RecipientDraft = recipients.length === 0
+      ? openDraft
+      : { ...EMPTY_DRAFT, values: typedName ? { name: typedName } : {} };
+    const existingPhones = new Set(recipients.map((recipient) => normalizeKoreanPhoneDigits(recipient.phone)));
+    const added = addRecipientChips(
+      normalizedPhones
+        .filter((phone) => !existingPhones.has(normalizeKoreanPhoneDigits(phone)))
+        .map((phone, index) => ({
+          id: `manual-${normalizeKoreanPhoneDigits(phone)}`,
+          clientId: null,
+          name: formatRecipientPhone(phone),
+          phone: formatRecipientPhone(phone),
+          initial: "수",
+          tone: "orange",
+          draft: index === 0 ? firstDraft : EMPTY_DRAFT,
+        })),
     );
+    if (added) {
+      namingRef.current = null;
+      setRecipientNameInputValue("");
+    }
   };
 
   const handleTemplateSelect = (option: TemplateOption) => {
     if (option.disabled) return;
-    // Letters typed on the service-end notice beside a picked mother never reached the text.
-    if (recipientNameInputValue !== (templateVariableValues.name ?? "")) {
-      setRecipientNameInputValue("");
-    }
+    // Letters typed on the service-end notice beside a picked mother never reached a text.
+    const holdsLetters = shownChip
+      ? isServiceEndNoticeSelected && !namingRef.current
+      : recipientNameInputValue !== (openDraft.values.name ?? "");
+    if (holdsLetters) setRecipientNameInputValue("");
     setSelectedTemplateId(option.id);
-    setBodyOverride(null);
+    // A hand edit belongs to the template it was made on; everyone's values stay.
+    setRoster((current) => ({
+      open: { ...current.open, text: null },
+      chips: current.chips.map((item) => ({ ...item, draft: { ...item.draft, text: null } })),
+    }));
+    setCustomText(null);
     setReceiptLinkPreparation(null);
     setReceiptLinkPreparationError(null);
   };
@@ -1996,30 +2186,39 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       setReceiptLinkPreparationError(null);
       setIsReceiptLinkPreparing(false);
     }
-    const removedClientId = recipients.find((item) => item.id === recipientId)?.clientId ?? null;
-    // With no owner, the values were typed after a removal and may be for this client.
-    if (removedClientId !== null && (valuesClientId === null || removedClientId === valuesClientId)) {
-      const nextValues = withoutClientValues(templateVariableValues, priceInfoArea !== "");
-      // A pick empties the name box, so what it holds was typed since and stays in the text.
-      if (recipientNameInputValue) nextValues.name = recipientNameInputValue;
-      // A hand edit of a text rendered from values that change goes with them.
-      if (selectedTemplateVariables.some(({ key }) => (templateVariableValues[key] ?? "") !== (nextValues[key] ?? ""))) {
-        setBodyOverride(null);
-      }
-      setTemplateVariableValues(nextValues);
-      setValuesClientId(null);
-      setPriceInfoArea("");
-    }
-    setRecipients((current) => current.filter((item) => item.id !== recipientId));
+    const index = recipients.findIndex((item) => item.id === recipientId);
+    // What the box holds for the removed chip's name goes with it.
+    const wasNamedByBox = namingRef.current?.chipId === recipientId;
+    if (wasNamedByBox) commitNaming();
+    const boxText = wasNamedByBox ? "" : recipientNameInputValue;
+    const remaining = recipients.filter((item) => item.id !== recipientId);
+    // The open draft matters once no chip is left; before that a pick overrides its name.
+    setRoster((current) => ({
+      chips: current.chips.filter((item) => item.id !== recipientId),
+      open: getLeftoverDraft(boxText),
+    }));
+    const neighbour = remaining[index] ?? remaining[index - 1];
+    if (shownChip?.id === recipientId) emptyBoxBeside(neighbour);
+    setShownId((shownChip?.id === recipientId ? neighbour?.id : shownChip?.id) ?? null);
     clearReceiverEntryError();
   };
 
+  const updateTemplateVariables = (updates: Record<string, string>) => {
+    updateShownDraft((draft) => ({ ...draft, values: { ...draft.values, ...updates }, text: null }));
+  };
+
   const handleTemplateVariableChange = (key: string, value: string) => {
-    setTemplateVariableValues((current) => ({
-      ...current,
-      [key]: value,
-    }));
-    setBodyOverride(null);
+    updateTemplateVariables({ [key]: value });
+  };
+
+  // With no chip the name box is the name field. Beside a picked client, or a number that has a
+  // name, it only searches for or names the next recipient.
+  const handleNameInput = (value: string) => {
+    if (shownChip && namingRef.current?.chipId !== shownChip.id) {
+      if (shownChip.draft.values.name?.trim()) return;
+      namingRef.current = { chipId: shownChip.id, text: shownChip.draft.text, left: false };
+    }
+    handleTemplateVariableChange("name", value);
   };
 
   const handleReceiverKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -2031,23 +2230,15 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     addManualRecipient(receiver);
   };
 
-  const updateTemplateVariables = (updates: Record<string, string>) => {
-    setTemplateVariableValues((current) => ({
-      ...current,
-      ...updates,
-    }));
-    setBodyOverride(null);
-  };
-
   const handlePriceInfoYearChange = (value: string) => {
-    setPriceInfoVoucherYear(Number(value));
-    updateTemplateVariables({
-      duration: "",
-      weeks: "",
-      fullPrice: "",
-      grant: "",
-      actualPrice: "",
-    });
+    // The select reports an empty value when the year changes without a choice.
+    if (!value) return;
+    updateShownDraft((draft) => ({
+      ...draft,
+      chosenYear: Number(value),
+      values: { ...draft.values, duration: "", weeks: "", fullPrice: "", grant: "", actualPrice: "" },
+      text: null,
+    }));
   };
 
   const handlePriceInfoTypeChange = (value: string) => {
@@ -2055,7 +2246,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return;
     }
 
-    if (value === templateVariableValues.type) {
+    if (value === shownValues.type) {
       return;
     }
 
@@ -2074,30 +2265,32 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return;
     }
 
-    if (value === templateVariableValues.duration) {
+    if (value === shownValues.duration) {
       return;
     }
 
-    const selectedVoucher = voucherPriceInfos.find((voucher) => voucher.duration === value);
-
-    updateTemplateVariables({
-      duration: value,
-      weeks: String(Math.floor(Number(value) / 5)),
-      fullPrice: formatCurrencyVariable(selectedVoucher?.fullPrice),
-      grant: formatCurrencyVariable(selectedVoucher?.grant),
-      actualPrice: formatCurrencyVariable(selectedVoucher?.actualPrice),
-    });
+    updateShownDraft((draft) => ({
+      ...draft,
+      amountsFromTable: true,
+      values: { ...draft.values, duration: value, weeks: String(Math.floor(Number(value) / 5)) },
+      text: null,
+    }));
   };
 
   const handlePriceInfoAreaChange = (value: string) => {
     const selectedBankAccount = bankAccountInfos.find((bankAccount) => bankAccount.area === value);
 
-    setPriceInfoArea(value);
-    updateTemplateVariables({
-      area: getBankAreaLabel(value),
-      bankName: selectedBankAccount?.bankName ?? "",
-      accNum: selectedBankAccount?.accNum ?? "",
-    });
+    updateShownDraft((draft) => ({
+      ...draft,
+      area: value,
+      values: {
+        ...draft.values,
+        area: getBankAreaLabel(value),
+        bankName: selectedBankAccount?.bankName ?? "",
+        accNum: selectedBankAccount?.accNum ?? "",
+      },
+      text: null,
+    }));
   };
 
   // Moves the caret to the field whose slot now explains why nothing was sent.
@@ -2136,10 +2329,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return;
     }
 
-    if (validationError) {
-      // Each problem is shown in its own field's slot; the first one gets the focus.
-      setSubmitAttempted(true);
-      if (validationIssue && issueHasSlot) focusIssueField(validationIssue);
+    if (blockingIssue) {
+      // The first recipient with a problem is shown; each problem sits in its own field's slot
+      // and the first one gets the focus.
+      flushSync(() => {
+        setSubmitAttempted(true);
+        if (failingChip) chooseChip(failingChip.id);
+      });
+      if (hasSlot(blockingIssue)) focusIssueField(blockingIssue);
       return;
     }
 
@@ -2184,6 +2381,11 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     inFlightRef.current = true;
     void checkDuplicates(submissionRef.current!);
   };
+
+  // Whose text the body field holds.
+  const textOwner = isPerRecipient && shownChip
+    ? shownChip.clientId !== null || shownValues.name?.trim() ? `${getChipName(shownChip)} 님` : shownChip.phone
+    : null;
 
   const visibleErrorMessage = (errorMessage ? getUserErrorMessage(errorMessage) : null)
     ?? (showValidationIssues && validationIssue && !issueHasSlot ? validationIssue.message : null);
@@ -2237,6 +2439,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
           data-slot="messages-content"
           data-form="messages-new-form"
           onSubmit={handleSubmit}
+          onFocus={(event) => {
+            const naming = namingRef.current;
+            if (!naming) return;
+            if (!nameRowRef.current?.contains(event.target)) naming.left = true;
+            else if (naming.left) commitNaming();
+          }}
           className={`shell-content gap-[calc(8px*var(--glint-ui-scale,1))] ${styles.navPage}`}
         >
           <div data-component="mobile_messages_new_page_screen_form_section-nav" className="shrink-0">
@@ -2332,7 +2540,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
                 <div data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient" className={styles.formCardSection}>
                   {recipientNameVariable ? (
-                    <div data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_name-row" className={styles.formSection}>
+                    <div ref={nameRowRef} data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_name-row" className={styles.formSection}>
                       <FieldLabelRow
                         data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_name-row"
                         htmlFor="recipient-name"
@@ -2349,10 +2557,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                         onInputValueChange={(value) => {
                           if (value !== recipientNameInputValue) clearReceiverEntryError();
                           setRecipientNameInputValue(value);
-                          // The notice takes a picked mother's name from her record, not from this box.
-                          if (!isServiceEndNoticeSelected || recipients.every((item) => item.clientId === null)) {
-                            handleTemplateVariableChange("name", value);
-                          }
+                          handleNameInput(value);
                         }}
                         placeholder="산모님 성함"
                         label=""
@@ -2415,25 +2620,22 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                         onManualEntry={addManualRecipient}
                       />
                     )}
-                    <div data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_row_chips" className={styles.recipientChips}>
-                      {recipients.map((recipient) => (
-                        <span key={recipient.id} className={styles.recipientChip}>
-                          <span className={cn(styles.recipientChipAvatar, styles[`recipient_${recipient.tone}`])}>
-                            {recipient.initial}
-                          </span>
-                          {recipient.name}
-                          <button
-                            type="button"
-                            aria-label={`${recipient.name} 수신자 제거`}
-                            className={styles.recipientChipX}
-                            data-slot="recipient-chip-x"
-                            onClick={() => handleRecipientRemove(recipient.id)}
-                          >
-                            <X aria-hidden="true" size={10} strokeWidth={3} />
-                          </button>
-                        </span>
-                      ))}
-                    </div>
+                    <RecipientChips
+                      data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_recipient_row_chips"
+                      chips={recipients.map((recipient) => ({
+                        id: recipient.id,
+                        name: getChipName(recipient),
+                        initial: recipient.initial,
+                        tone: recipient.tone,
+                        shown: recipient.id === shownChip?.id,
+                        // A recipient whose table is still on its way is not yet known to lack anything.
+                        incomplete: isPerRecipient && !isServiceEndNoticeSelected && recipient.id !== shownChip?.id
+                          && !getPriceTableQuery(recipient.draft)?.isLoading
+                          && getDraftIssue(recipient.draft) !== null,
+                      }))}
+                      onSelect={isPerRecipient ? chooseChip : undefined}
+                      onRemove={handleRecipientRemove}
+                    />
                   </div>
                 </div>
 
@@ -2462,7 +2664,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                             data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_row_input"
                             data-template-variable-key={variable.key}
                             inputMode={getVariableInputMode(variable)}
-                            value={templateVariableValues[variable.key] ?? ""}
+                            value={shownValues[variable.key] ?? ""}
                             placeholder={getVariablePlaceholder(variable)}
                             onChange={(event) => handleTemplateVariableChange(variable.key, event.target.value)}
                           />
@@ -2487,7 +2689,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                             message={issueSlot("type")}
                           />
                           <Select
-                            value={templateVariableValues.type ?? ""}
+                            value={shownValues.type ?? ""}
                             onValueChange={handlePriceInfoTypeChange}
                           >
                             <SelectTrigger
@@ -2496,8 +2698,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                               aria-describedby={fieldMessageId("price-info-type")}
                               className={styles.variableSelectTrigger}
                             >
-                              {templateVariableValues.type ? (
-                                <span data-slot="select-value">{getVoucherTypeLabel(templateVariableValues.type)}</span>
+                              {shownValues.type ? (
+                                <span data-slot="select-value">{getVoucherTypeLabel(shownValues.type)}</span>
                               ) : (
                                 <SelectValue placeholder="바우처 유형" />
                               )}
@@ -2535,9 +2737,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                             message={issueSlot("duration")}
                           />
                           <Select
-                            value={templateVariableValues.duration ?? ""}
+                            value={shownValues.duration ?? ""}
                             onValueChange={handlePriceInfoDurationChange}
-                            disabled={!templateVariableValues.type || voucherPriceInfos.length === 0}
+                            disabled={!shownValues.type || voucherPriceInfos.length === 0}
                           >
                             <SelectTrigger
                               data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_row_duration-select"
@@ -2545,8 +2747,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                               aria-describedby={fieldMessageId("price-info-duration")}
                               className={styles.variableSelectTrigger}
                             >
-                              {templateVariableValues.duration ? (
-                                <span data-slot="select-value">{templateVariableValues.duration}일</span>
+                              {shownValues.duration ? (
+                                <span data-slot="select-value">{shownValues.duration}일</span>
                               ) : (
                                 <SelectValue
                                   placeholder={
@@ -2586,7 +2788,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                             message={issueSlot("bankAccount")}
                           />
                           <Select
-                            value={priceInfoArea}
+                            value={shownDraft.area}
                             onValueChange={handlePriceInfoAreaChange}
                             disabled={isBankAccountInfosLoading || bankAccountInfos.length === 0}
                           >
@@ -2596,8 +2798,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                               aria-describedby={fieldMessageId("price-info-bank-account")}
                               className={styles.variableSelectTrigger}
                             >
-                              {priceInfoArea ? (
-                                <span data-slot="select-value">{getBankAccountDisplayLabel(priceInfoArea, bankAccountInfos)}</span>
+                              {shownDraft.area ? (
+                                <span data-slot="select-value">{getBankAccountDisplayLabel(shownDraft.area, bankAccountInfos)}</span>
                               ) : (
                                 <SelectValue
                                   placeholder={
@@ -2634,7 +2836,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                             htmlFor="price-info-year"
                             label="바우처 연도"
                             required
-                            message={null}
+                            message={issueSlot("price-info-year")}
                           />
                           <Select
                             value={String(priceInfoVoucherYear)}
@@ -2665,7 +2867,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                           >
                             <div data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_summary_row" className={styles.priceInfoSummaryRow}>
                               <span>바우처</span>
-                              <strong>{getVoucherTypeLabel(templateVariableValues.type ?? "")}</strong>
+                              <strong>{getVoucherTypeLabel(shownValues.type ?? "")}</strong>
                             </div>
                             <div data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_price-info_summary_row" className={styles.priceInfoSummaryRow}>
                               <span>총 서비스 금액</span>
@@ -2701,7 +2903,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                         <FieldLabelRow
                           data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_message-body_row"
                           htmlFor="body"
-                          label="메시지 본문"
+                          label={textOwner ? `메시지 본문 · ${textOwner}` : "메시지 본문"}
                           message={bodySlot}
                         />
                       </div>
@@ -2721,7 +2923,10 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                       ariaDescribedBy={fieldMessageId("body")}
                       value={body}
                       maxLength={MAX_BODY}
-                      onChange={setBodyOverride}
+                      onChange={(value) => {
+                        if (isPerRecipient) updateShownDraft((draft) => ({ ...draft, text: value }));
+                        else setCustomText(value);
+                      }}
                       className={styles.messageField}
                       textareaClassName={styles.messageFieldTextarea}
                     />

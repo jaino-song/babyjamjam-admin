@@ -240,6 +240,11 @@
   margin-bottom: 14px;
 }
 
+.formRowReserved {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .formRow:last-child {
   margin-bottom: 0;
 }
@@ -499,4 +504,71 @@
 
 .wizardActions > :only-child {
   grid-column: 1 / -1;
+}
+
+/* The voucher-year load failure and its retry sit on the year select's own frame (the select is shut while it
+   is shown), so the row keeps its exact place whether the year list is loading, failed, or resolved. The strip is
+   a stable slot: it is pinned to the frame's four edges and never grows, so it can not reach the next row at any
+   root font size. Inside, the confirmed year ("2026년") owns a content-sized, non-shrinking slot at the select's
+   own text position and stays put; the notice takes the rest and, when the text scale makes it taller than the
+   frame, scrolls on its own (nothing is clipped away, nothing overlaps, and the saved year never scrolls out). */
+.voucherYearLoadFailure {
+  position: absolute;
+  inset: 1.5px;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  box-sizing: border-box;
+  padding: 0 14px;
+  gap: 8px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.voucherYearLoadFailureYear {
+  flex: none;
+  align-self: center;
+  font-size: 14px;
+  line-height: normal;
+  color: hsl(var(--v3-dark));
+  white-space: nowrap;
+}
+
+.voucherYearLoadError {
+  flex: 1 1 0;
+  align-self: stretch;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  align-content: flex-start;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  padding: 0;
+}
+
+.voucherYearLoadError > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.voucherYearLoadError p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+}
+
+/* The design-system retry is 36px tall at the default size; at a 32px root it would outgrow the 41px frame, so its
+   size is capped here (this error only) and the notice scrolls instead. */
+.voucherYearLoadError [data-slot="retry"] {
+  height: 36px;
+  max-width: 100%;
+  padding-inline: 10px;
+}
+
+/* The scroll container has no padding, so the global 2px/2px-offset focus ring would be clipped on the right.
+   The ring is drawn inside the button instead. */
+.voucherYearLoadError [data-slot="retry"]:focus-visible {
+  outline-offset: -2px;
 }

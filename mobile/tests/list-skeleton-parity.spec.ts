@@ -54,20 +54,6 @@ function expectSameFootprint(loading: Array<{ y: number; height: number }>, load
   }
 }
 
-function expectSamePitch(loading: Array<{ y: number; height: number }>, loaded: Array<{ y: number; height: number }>) {
-  // A single row makes pitch meaningless. The call site follows
-  // expectSameHeight, which already asserts a non-empty set.
-  expect(loading.length).toBeGreaterThan(1);
-  for (let index = 1; index < loading.length; index += 1) {
-    expect(
-      Math.abs(
-        (loaded[index].y - loaded[index - 1].y) - (loading[index].y - loading[index - 1].y),
-      ),
-      `row ${index} pitch`,
-    ).toBeLessThanOrEqual(1);
-  }
-}
-
 async function mockAuthUser(page: Page) {
   await page.route("**/api/auth/me", async (route) => {
     await route.fulfill({
@@ -78,65 +64,85 @@ async function mockAuthUser(page: Page) {
   });
 }
 
+const pricesBody = "mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body";
+const pricesSkeleton = `${pricesBody}_rows-skeleton`;
+const pricesVariant = `${pricesBody}_variant`;
+const priceTypes = ["A가1형", "A통합1형", "A라1형", "A가2형", "A통합2형", "A라2형"];
+
+async function mockGroupedPrices(page: Page, rowsReady: Promise<void>, yearsReady?: Promise<void>) {
+  await mockAuthUser(page);
+  await page.route("**/api/voucher-price-infos/years", async (route) => {
+    await yearsReady;
+    await route.fulfill({ status: 200, json: [2024, 2025, 2026] });
+  });
+  await page.route((url) => url.pathname === "/api/voucher-price-infos/type", async (route) => {
+    await rowsReady;
+    const type = new URL(route.request().url()).searchParams.get("type");
+    const typeIndex = priceTypes.findIndex((priceType) => priceType === type);
+    await route.fulfill({
+      status: 200,
+      json: typeIndex === -1 ? [] : [
+        { id: typeIndex * 2 + 1, type, duration: "10", fullPrice: "2196000", grant: "1734000", actualPrice: "462000" },
+        { id: typeIndex * 2 + 2, type, duration: "15", fullPrice: "2500000", grant: "1900000", actualPrice: "600000" },
+      ],
+    });
+  });
+}
+
+async function priceGroupRects(page: Page, base: string) {
+  const variant = page.locator(`[data-component="${base}"]`);
+  const sections = variant.locator(`[data-component="${base}_section"]`);
+  await expect(variant.locator(`[data-component="${base}_header"]`)).toBeVisible();
+  await expect(sections).toHaveCount(2);
+  for (const section of await sections.all()) {
+    await expect(section.locator(`[data-component="${base}_section_header"]`)).toBeVisible();
+    const rows = section.locator(`[data-component="${base}_section_row"]`);
+    await expect(rows).toHaveCount(3);
+    for (const row of await rows.all()) {
+      await expect(row).toBeVisible();
+    }
+  }
+
+  await settle(page);
+  return variant.evaluate((element, base) => {
+    const rects = (suffix: string) => Array.from(element.querySelectorAll(`[data-component="${base}${suffix}"]`), (node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return { x, y, width, height };
+    });
+    return {
+      windowScroll: { x: window.scrollX, y: window.scrollY },
+      listScroll: element.closest('[data-slot="list-card-scroll"]')?.scrollTop,
+      variantHeader: rects("_header"),
+      sectionHeaders: rects("_section_header"),
+      rows: rects("_section_row"),
+    };
+  }, base);
+}
+
 test.describe("list skeleton parity", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("prices rows keep their height, pitch, and first line", async ({ page }) => {
+  test("prices rows and both group headers keep their exact bounds", async ({ page }) => {
     test.setTimeout(180_000);
     let releaseYears: () => void = () => {};
     let releaseRows: () => void = () => {};
     const yearsReady = new Promise<void>((resolve) => (releaseYears = resolve));
     const rowsReady = new Promise<void>((resolve) => (releaseRows = resolve));
 
-    await mockAuthUser(page);
-    await page.route(
-      (url) => url.pathname === "/api/voucher-price-infos/years",
-      async (route) => {
-        await yearsReady;
-        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([2026]) });
-      },
-    );
-    await page.route(
-      (url) => url.pathname === "/api/voucher-price-infos/type",
-      async (route) => {
-        await rowsReady;
-        const type = new URL(route.request().url()).searchParams.get("type") ?? "A통합-1형";
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify([
-            { id: 1, type, duration: "10", fullPrice: "2196000", grant: "1734000", actualPrice: "462000" },
-            { id: 2, type, duration: "15", fullPrice: "2500000", grant: "1900000", actualPrice: "600000" },
-          ]),
-        });
-      },
-    );
+    await mockGroupedPrices(page, rowsReady, yearsReady);
 
     await page.goto("/prices", { waitUntil: "domcontentloaded", timeout: 120_000 });
-    releaseYears();
-
-    const body = "mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body";
-    await expect(page.locator(`[data-component="${body}_rows-skeleton_row"]`).first()).toBeVisible({ timeout: 60_000 });
-    // The route body class is added by a client effect, so measuring before it
-    // lands races the hydrated shell styles — exactly like the contracts spec:
-    // pre-hydration the prices-route `.section-block` still resolves to
-    // `display: contents` (no 8px flex gap) and the card headers keep their
-    // base paddings, so the skeleton measures ~55px above its hydrated line
-    // with an 8px-narrower row pitch. Wait for the hydrated styles first.
+    // The client effect applies the route's shell styles before prices load.
     await page.waitForFunction(() => document.body.classList.contains("mobile-prices-route"));
-    const loading = await rowRects(page, `[data-component="${body}"] .list-item`);
+    const loading = await priceGroupRects(page, pricesSkeleton);
+
+    releaseYears();
+    await expect(page.getByRole("button", { name: "2026년", exact: true })).toBeVisible();
+    expect(await priceGroupRects(page, pricesSkeleton)).toEqual(loading);
 
     releaseRows();
-    await expect(page.locator(`[data-component="${body}_variant_section_row"]`).first()).toBeVisible();
-    await expect(page.locator(`[data-component="${body}_rows-skeleton_row"]`)).toHaveCount(0);
-    const loaded = await rowRects(page, `[data-component="${body}"] .list-item`);
-
-    // The skeleton reserves the variant/group header slots, so the first row
-    // must land on its placeholder's line; deeper rows still move because the
-    // loaded groups interleave headers between them.
-    expectSameHeight(loading, loaded);
-    expect(Math.abs(loaded[0].y - loading[0].y), "row 0 y").toBeLessThanOrEqual(1);
-    expectSamePitch(loading, loaded);
+    await expect(page.locator(`[data-component="${pricesSkeleton}_section_row"]`)).toHaveCount(0);
+    expect(await priceGroupRects(page, pricesVariant)).toEqual(loading);
   });
 
   test("prices loading baseline is measured with the hydrated route styles (delayed-hydration regression)", async ({ page }) => {
@@ -146,69 +152,36 @@ test.describe("list skeleton parity", () => {
     const rowsReady = new Promise<void>((resolve) => (releaseRows = resolve));
     const hydrationReleased = new Promise<void>((resolve) => (releaseHydration = resolve));
 
-    await mockAuthUser(page);
-    await page.route(
-      (url) => url.pathname === "/api/voucher-price-infos/years",
-      async (route) => {
-        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([2026]) });
-      },
-    );
-    await page.route(
-      (url) => url.pathname === "/api/voucher-price-infos/type",
-      async (route) => {
-        await rowsReady;
-        const type = new URL(route.request().url()).searchParams.get("type") ?? "A통합-1형";
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify([
-            { id: 1, type, duration: "10", fullPrice: "2196000", grant: "1734000", actualPrice: "462000" },
-            { id: 2, type, duration: "15", fullPrice: "2500000", grant: "1900000", actualPrice: "600000" },
-          ]),
-        });
-      },
-    );
-    // Hold every route JS chunk behind an explicit gate: the skeleton's SSR
-    // paint and its entrance animations then settle while hydration — and the
-    // client effect that adds the route body class — are still blocked. This
-    // replays the CI failure deterministically: run34731639751 measured the
-    // loading baseline 55px above the hydrated line with an 8px-narrower row
-    // pitch, because the route class landed between the two measurements.
+    await mockGroupedPrices(page, rowsReady);
+    // Gate the route chunks so the server-rendered skeleton can paint before
+    // the client effect adds the route's body class.
     await page.route("**/_next/static/**/*.js", async (route) => {
       await hydrationReleased;
       await route.continue();
     });
 
-    await page.goto("/prices", { waitUntil: "domcontentloaded", timeout: 120_000 });
+    await page.goto("/prices", { waitUntil: "commit", timeout: 120_000 });
 
-    const body = "mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body";
-    await expect(page.locator(`[data-component="${body}_rows-skeleton_row"]`).first()).toBeVisible({ timeout: 60_000 });
-    // While hydration is gated, the SSR skeleton is visible but un-routed:
-    // documenting the precondition that makes a pre-hydration baseline wrong.
+    const rowPlaceholders = page.locator(`[data-component="${pricesSkeleton}_section_row"]`);
+    await expect(rowPlaceholders.first()).toBeVisible({ timeout: 60_000 });
+    await expect(rowPlaceholders).toHaveCount(6);
     expect(await page.evaluate(() => document.body.classList.contains("mobile-prices-route"))).toBe(false);
-    await settle(page);
+    // Do not settle here: every route chunk is held, so only the server shell
+    // exists and awaiting load-dependent promises would block before the release.
 
     releaseHydration();
-    // The route body class is added by a client effect, so measuring before it
-    // lands races the hydrated shell styles — exactly like the contracts spec.
-    // Pre-hydration the prices-route `.section-block` still resolves to
-    // `display: contents` (no 8px flex gap) and the card headers keep their
-    // base paddings, so the skeleton sits ~55px above its hydrated line.
+    // Measure with the route's hydrated shell styles on both sides of the data gate.
     await page.waitForFunction(
       () => document.body.classList.contains("mobile-prices-route"),
       undefined,
       { timeout: 60_000 },
     );
-    const loading = await rowRects(page, `[data-component="${body}"] .list-item`);
+    await expect(page.getByRole("button", { name: "2026년", exact: true })).toBeVisible({ timeout: 60_000 });
+    const loading = await priceGroupRects(page, pricesSkeleton);
 
     releaseRows();
-    await expect(page.locator(`[data-component="${body}_variant_section_row"]`).first()).toBeVisible({ timeout: 60_000 });
-    await expect(page.locator(`[data-component="${body}_rows-skeleton_row"]`)).toHaveCount(0);
-    const loaded = await rowRects(page, `[data-component="${body}"] .list-item`);
-
-    expectSameHeight(loading, loaded);
-    expect(Math.abs(loaded[0].y - loading[0].y), "row 0 y").toBeLessThanOrEqual(1);
-    expectSamePitch(loading, loaded);
+    await expect(rowPlaceholders).toHaveCount(0, { timeout: 60_000 });
+    expect(await priceGroupRects(page, pricesVariant)).toEqual(loading);
   });
 
   test("employee doc panels keep their footprint", async ({ page }) => {
@@ -402,7 +375,7 @@ test.describe("list skeleton parity", () => {
     await canonicalResponse;
     await expect(page.locator('[data-source-component="SettingsRowsSkeleton"]')).toHaveCount(0);
     await expect(page.locator(`${container} > div > button`).first()).toBeVisible();
-    await expect(page.getByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" })).toBeChecked();
+    await expect(page.getByRole("switch", { name: "심야 시간 메시지 전송 금지 활성화" })).toBeChecked();
     await expect(page.locator(`${container} > [data-source-component="SettingsListItem"]`)).toHaveCount(5);
     const loaded = await rowRects(page, `${container} > div`);
 

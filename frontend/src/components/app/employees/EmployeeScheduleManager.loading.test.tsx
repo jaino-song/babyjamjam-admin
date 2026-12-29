@@ -9,14 +9,14 @@ jest.mock("@/hooks/useClients", () => ({
 }));
 jest.mock("@/components/app/clients/ClientDetailPanel", () => ({ ClientDetailPanel: () => null }));
 
-it("announces schedule loading through a spinner inside the existing white card", () => {
+it("keeps the calendar frame while loading and announces it through an sr-only status", () => {
   mockLoading = true;
-  render(<EmployeeScheduleManager data-component="desktop_employees_schedule" />);
+  const { container } = render(<EmployeeScheduleManager data-component="desktop_employees_schedule" />);
   const status = screen.getByRole("status", { name: "일정 로딩 중" });
-  expect(status).toHaveAttribute("data-source-component", "LoadingState");
-  expect(status.querySelector(".sr-only")).toHaveTextContent("일정 로딩 중");
-  expect(status.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
-  expect(status.parentElement).toHaveClass("rounded-[28px]", "bg-white", "shadow-v3");
+  expect(status).toHaveClass("sr-only");
+  expect(status.querySelector("svg")).toBeNull();
+  expect(container.querySelector('[data-slot="schedule-workspace"]')).toBeInTheDocument();
+  expect(container.querySelector('[data-slot="calendar-grid"]')).toHaveAttribute("aria-busy", "true");
   expect(screen.queryByText("일정 불러오는 중…")).not.toBeInTheDocument();
 });
 

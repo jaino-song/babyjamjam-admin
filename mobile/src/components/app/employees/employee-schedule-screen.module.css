@@ -17,6 +17,35 @@
   gap: calc(6px * var(--glint-ui-scale, 1)) !important;
 }
 
+.listPaneContent .listCard,
+.listCard [data-slot="schedule-entry-list"] > :global(.list-item) {
+  animation: none;
+}
+
+.listCard > :global(.list-card-scroll) {
+  min-height: 0;
+  overflow-anchor: none;
+}
+
+.dataCount {
+  display: inline-flex;
+  block-size: 1.5em;
+  min-inline-size: 3ch;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+
+.dataCount > span {
+  width: 100%;
+}
+
+.listCard > :global(.filter-row) [data-slot="schedule-count"] {
+  /* Reserve all four digits while the count is still a placeholder. */
+  inline-size: 4ch;
+}
+
 .toolbar {
   display: flex;
   min-width: 0;
@@ -59,16 +88,16 @@
 
 .eventDots {
   display: flex;
-  min-height: calc(6px * var(--glint-ui-scale, 1));
+  min-height: 1em;
   align-items: center;
   gap: calc(2px * var(--glint-ui-scale, 1));
-  overflow: hidden;
+  font-size: calc(0.56rem * var(--glint-ui-scale, 1));
+  line-height: 1;
 }
 
 .eventDot {
-  width: calc(5px * var(--glint-ui-scale, 1));
   height: calc(5px * var(--glint-ui-scale, 1));
-  flex: 0 0 auto;
+  flex: 0 1 calc(5px * var(--glint-ui-scale, 1));
   border-radius: 999px;
   background: hsl(var(--v3-primary));
 }
@@ -83,12 +112,28 @@
 
 .eventCount {
   color: hsl(var(--v3-text-muted));
-  font-size: calc(0.56rem * var(--glint-ui-scale, 1));
-  line-height: 1;
 }
 
 .agenda {
-  flex: 0 0 auto;
+  display: flex;
+  flex: 1 0 calc(8rem * var(--glint-ui-scale, 1));
+  min-height: 0;
+  flex-direction: column;
+}
+
+.agenda > [data-slot="agenda-header"] {
+  flex-shrink: 0;
+}
+
+.agenda > [data-slot="schedule-entry-list"] {
+  min-height: 0;
+  flex: 1;
+}
+
+.agenda [data-slot="schedule-count"] {
+  min-inline-size: 4ch;
+  justify-content: flex-end;
+  color: hsl(var(--v3-text-muted));
 }
 
 .range {

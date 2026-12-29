@@ -22,7 +22,7 @@ const mockUseGetAuthUser = useGetAuthUser as jest.Mock;
 const mockUseMessagesPermissionGuard = useMessagesPermissionGuard as jest.Mock;
 
 const BRANCH_MANAGEMENT_LABEL = "자동 전송";
-const RELEASED_LABELS = ["메세지 제작", "설정"];
+const RELEASED_LABELS = ["메시지 제작", "설정"];
 // 발송 기록 requires sender approval, but has no owner-role restriction.
 const APPROVAL_GATED_LABEL = "발송 기록";
 
@@ -49,7 +49,7 @@ describe("MessageSectionNav", () => {
   });
 
   it("prepends the mobile-only maker destination without changing send", () => {
-    expect(MESSAGE_NAVIGATION_ITEMS[0]).toMatchObject({ id: "complete", title: "메세지 제작", href: "/messages/compose" });
+    expect(MESSAGE_NAVIGATION_ITEMS[0]).toMatchObject({ id: "complete", title: "메시지 제작", href: "/messages/compose" });
     expect(MESSAGE_NAVIGATION_ITEMS[1]).toMatchObject({ id: "send", href: "/messages/new" });
   });
 
@@ -114,7 +114,7 @@ describe("MessageSectionNav", () => {
     expect(container.querySelector('[data-loading="true"]')).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "전송하기" }));
     expect(mockPush).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "메세지 제작" }));
+    fireEvent.click(screen.getByRole("button", { name: "메시지 제작" }));
     expect(mockPush).toHaveBeenCalledWith("/messages/compose");
   });
 

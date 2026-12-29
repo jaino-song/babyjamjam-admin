@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
 
 import { MessageSenderApprovalModal } from "@/components/app/messages/MessageSenderApprovalModal";
-import { PwaLaunchScreen } from "@/components/app/root/pwa-launch-screen";
+import { MessagePermissionPending } from "@/components/app/messages/MessagePermissionPending";
 import { settingsApi } from "@/services/api";
 
 const MESSAGE_SENDER_APPROVAL_QUERY_KEY = ["settings", "message-sender-approval"] as const;
@@ -70,9 +70,8 @@ export function MessagesPermissionGuard({ children }: { children: ReactNode }) {
 
   // Maker and send render immediately. Their navigation and send action use
   // the active approval context, while local composition stays available.
-  // Other protected routes retain the full-screen approval check.
   if (isPermissionCheckLoading && !isImmediateRenderRoute) {
-    return <PwaLaunchScreen data-component="mobile_messages_permission-guard_loading" />;
+    return <MessagePermissionPending pathname={pathname} />;
   }
 
   return (

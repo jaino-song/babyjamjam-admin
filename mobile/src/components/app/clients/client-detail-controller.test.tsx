@@ -1,4 +1,4 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { Children, isValidElement, useLayoutEffect, type ReactElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -7,6 +7,7 @@ import { fetchClient, useClient, useDeleteClient } from "@/hooks/useClients";
 import { shouldRetryQuery } from "@/lib/queryClient";
 import { eformsignApi } from "@/services/api";
 import { useClientDetailController } from "./client-detail-controller";
+import type { DetailTabId } from "./client-detail";
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
@@ -160,6 +161,17 @@ function getClientDetailProps(node: ReactNode): {
     }
     const nested = getClientDetailProps(props.children);
     if (nested) return nested;
+  }
+  return null;
+}
+
+function findDetailContentKey(node: ReactNode): string | null {
+  for (const child of Children.toArray(node)) {
+    if (!isValidElement(child)) continue;
+    const props = child.props as { onDelete?: unknown; onClientUpdated?: unknown; children?: ReactNode };
+    if (props.onDelete && props.onClientUpdated) return String(child.key);
+    const nested = findDetailContentKey(props.children);
+    if (nested !== null) return nested;
   }
   return null;
 }
@@ -604,6 +616,7 @@ describe("useClientDetailController", () => {
     await waitFor(() => expect(result.current.detailClient).toBeNull());
     expect(result.current.isDetailRefreshing).toBe(true);
     expect(hasDataComponent(result.current.detail, `${dataComponent}_fresh-loading`)).toBe(true);
+    expect(hasDataComponent(result.current.detail, `${dataComponent}_pending`)).toBe(true);
 
     await act(async () => {
       requests.get(2)?.reject(new Error("not found"));
@@ -612,6 +625,8 @@ describe("useClientDetailController", () => {
     await waitFor(() => expect(result.current.detailRefreshError).toBe(true));
     expect(result.current.detailClient).toBeNull();
     expect(hasDataComponent(result.current.detail, `${dataComponent}_fresh-error`)).toBe(true);
+    expect(hasDataComponent(result.current.detail, `${dataComponent}_pending`)).toBe(false);
+    expect(hasDataComponent(result.current.detail, `${dataComponent}_fresh-loading`)).toBe(false);
 
     await act(async () => {
       requests.get(1)?.resolve(makeClient(1));
@@ -698,5 +713,484 @@ describe("useClientDetailController", () => {
 
     expect(onClientUpdated).not.toHaveBeenCalled();
     expect(result.current.detailClient).toBeNull();
+  });
+});
+
+describe("useClientDetailController detail without an in-flow refresh loader", () => {
+  const dataComponent = "mobile_clients_detail-sheet_detail";
+  const REFRESH_STATUS = { name: "고객 정보 새로고침 중" };
+  const PENDING_LABELS = ["이름", "생년월일", "출산 예정일", "연락처", "주소"];
+  type Controller = ReturnType<typeof useClientDetailController>;
+  type Requests = Array<{ resolve: (client: Client) => void; reject: (error: Error) => void }>;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockHistoryHasMore = false;
+    mockHistoryPaused = false;
+    mockHistoryHasData = true;
+    mockedFetchClient.mockResolvedValue(makeClient(1));
+    mockedUseClient.mockReturnValue({ data: undefined } as ReturnType<typeof useClient>);
+    mockedUseDeleteClient.mockReturnValue({
+      isPending: false,
+      mutateAsync: jest.fn(),
+    } as unknown as ReturnType<typeof useDeleteClient>);
+  });
+
+  function deferFetches(): Requests {
+    const requests: Requests = [];
+    mockedFetchClient.mockImplementation(() => new Promise<Client>((resolve, reject) => {
+      requests.push({ resolve, reject });
+    }));
+    return requests;
+  }
+
+  function mountDetail(options: Parameters<typeof useClientDetailController>[0]) {
+    const latest: { controller: Controller | null } = { controller: null };
+    function Probe() {
+      const controller = useClientDetailController(options);
+      useLayoutEffect(() => {
+        latest.controller = controller;
+      });
+      return <>{controller.detail}</>;
+    }
+    const view = render(<Probe />, { wrapper: createWrapper() });
+    return { ...view, latest };
+  }
+
+  function expectNoRefreshUi(container: HTMLElement) {
+    expect(container.querySelector('[data-slot="loading-state"]')).toBeNull();
+    expect(container.querySelector('[data-source-component="LoadingState"]')).toBeNull();
+    expect(container.querySelector('[data-slot="spinner"]')).toBeNull();
+    expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
+    expect(container.querySelector('[data-component$="_pending"]')).toBeNull();
+  }
+
+  it("renders the spinner-free pending detail and status on the first no-data commit, before any effect runs", () => {
+    deferFetches();
+    const snapshot = { html: "", fetchCalls: -1 };
+    function FirstCommitProbe() {
+      const controller = useClientDetailController({ clientId: 7, dataComponent });
+      // Layout effects run before passive effects: the fetch effect has not started yet.
+      useLayoutEffect(() => {
+        snapshot.html = document.body.innerHTML;
+        snapshot.fetchCalls = mockedFetchClient.mock.calls.length;
+      }, []);
+      return <>{controller.detail}</>;
+    }
+    render(<FirstCommitProbe />, { wrapper: createWrapper() });
+
+    expect(snapshot.fetchCalls).toBe(0);
+    expect(snapshot.html).toContain('role="status"');
+    expect(snapshot.html).toContain('aria-label="고객 정보 새로고침 중"');
+    expect(snapshot.html).toMatch(/class="sr-only"/);
+    for (const label of PENDING_LABELS) expect(snapshot.html).toContain(label);
+    expect(snapshot.html).toContain('data-slot="skeleton"');
+    expect(snapshot.html).not.toContain('data-slot="spinner"');
+    expect(snapshot.html).not.toContain("loading-state");
+    expect(snapshot.html).not.toContain("<button");
+    expect(snapshot.html).not.toContain("고객 7");
+  });
+
+  it("shows fixed labels with value-only skeletons, no actions and no fake client for a no-data basic detail", async () => {
+    deferFetches();
+    const { container } = mountDetail({ clientId: 7, dataComponent });
+    await waitFor(() => expect(mockedFetchClient).toHaveBeenCalledWith(7));
+
+    const pending = container.querySelector(`[data-component="${dataComponent}_pending"]`) as HTMLElement;
+    expect(pending).not.toBeNull();
+    const labels = Array.from(pending.querySelectorAll(".info-row-label")).map((node) => node.textContent);
+    expect(labels).toEqual(PENDING_LABELS);
+    expect(within(pending).getByText("고객 정보")).toBeInTheDocument();
+    // One title skeleton in the header plus one value skeleton per row; labels are never skeletons.
+    expect(pending.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(1 + PENDING_LABELS.length);
+    for (const value of Array.from(pending.querySelectorAll(".info-row-value"))) {
+      expect(value.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+      expect(value).toHaveAttribute("aria-busy", "true");
+    }
+    expect(within(pending).queryAllByRole("button")).toHaveLength(0);
+    expect(pending.textContent).not.toContain("고객 7");
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByRole("status", REFRESH_STATUS)).toHaveClass("sr-only");
+    expect(container.querySelector('[data-slot="spinner"]')).toBeNull();
+    expect(container.querySelector('[data-source-component="LoadingState"]')).toBeNull();
+  });
+
+  it.each([
+    ["contracts", "계약서 정보"],
+    ["message", "알림 발송"],
+    ["serviceRecords", "제공기록지"],
+  ] as const)("shows only the header and the %s tab label, not basic fields, when that tab is initial", async (initialTab, tabLabel) => {
+    deferFetches();
+    const { container } = mountDetail({ clientId: 7, initialTab, dataComponent });
+    await waitFor(() => expect(mockedFetchClient).toHaveBeenCalledWith(7));
+
+    const pending = container.querySelector(`[data-component="${dataComponent}_pending"]`) as HTMLElement;
+    expect(within(pending).getByText(tabLabel)).toBeInTheDocument();
+    expect(pending.querySelector(`[data-component="${dataComponent}_pending_header"]`)).not.toBeNull();
+    for (const label of ["고객 정보", ...PENDING_LABELS]) expect(within(pending).queryByText(label)).not.toBeInTheDocument();
+    expect(within(pending).queryAllByRole("button")).toHaveLength(0);
+    expect(screen.getByRole("status", REFRESH_STATUS)).toHaveClass("sr-only");
+  });
+
+  it("refreshes a matching client in place: content stays, only an sr-only status is added, then it resolves", async () => {
+    const requests = deferFetches();
+    const client = makeClient(1);
+    const { container, latest } = mountDetail({ client, dataComponent });
+    await waitFor(() => expect(requests).toHaveLength(1));
+
+    expect(latest.controller?.isDetailRefreshing).toBe(true);
+    expect(getClientDetailProps(latest.controller?.detail)).not.toBeNull();
+    expect(latest.controller?.detailClient?.id).toBe(1);
+    expect(screen.getByRole("status", REFRESH_STATUS)).toHaveClass("sr-only");
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expectNoRefreshUi(container);
+
+    await act(async () => {
+      requests[0].resolve({ ...client, name: "새 이름" });
+      await Promise.resolve();
+    });
+    expect(latest.controller?.detailClient?.name).toBe("새 이름");
+    expect(screen.queryByRole("status", REFRESH_STATUS)).not.toBeInTheDocument();
+    expectNoRefreshUi(container);
+  });
+
+  it("keeps a matching client's content through a refresh failure and a retry, never showing a loader", async () => {
+    const requests = deferFetches();
+    const { container, latest } = mountDetail({ client: makeClient(1), dataComponent });
+    await waitFor(() => expect(requests).toHaveLength(1));
+
+    await act(async () => {
+      requests[0].reject(new Error("refresh failed"));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("고객 정보를 불러오지 못했습니다.");
+    expect(getClientDetailProps(latest.controller?.detail)).not.toBeNull();
+    expect(screen.queryByRole("status", REFRESH_STATUS)).not.toBeInTheDocument();
+    expectNoRefreshUi(container);
+
+    fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(screen.getByRole("status", REFRESH_STATUS)).toHaveClass("sr-only");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expectNoRefreshUi(container);
+
+    await act(async () => {
+      requests[1].resolve({ ...makeClient(1), name: "복구된 고객" });
+      await Promise.resolve();
+    });
+    expect(latest.controller?.detailClient?.name).toBe("복구된 고객");
+    expect(screen.queryByRole("status", REFRESH_STATUS)).not.toBeInTheDocument();
+    expectNoRefreshUi(container);
+  });
+
+  it("shows no pending UI and no status on a terminal no-data error, and retry brings the pending state back", async () => {
+    const requests = deferFetches();
+    const { container, latest } = mountDetail({ clientId: 7, dataComponent });
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(container.querySelector('[data-component$="_pending"]')).not.toBeNull();
+
+    await act(async () => {
+      requests[0].reject(new Error("not found"));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("고객 정보를 불러오지 못했습니다.");
+    expect(container.querySelector('[data-component$="_pending"]')).toBeNull();
+    expect(screen.queryAllByRole("status")).toHaveLength(0);
+    expect(latest.controller?.detailClient).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(container.querySelector('[data-component$="_pending"]')).not.toBeNull();
+    expect(screen.getByRole("status", REFRESH_STATUS)).toBeInTheDocument();
+
+    await act(async () => {
+      requests[1].resolve(makeClient(7));
+      await Promise.resolve();
+    });
+    expect(latest.controller?.detailClient?.id).toBe(7);
+    expect(container.querySelector('[data-component$="_pending"]')).toBeNull();
+    expect(screen.queryAllByRole("status")).toHaveLength(0);
+  });
+
+  it("shows no pending UI and no status after a successful delete while the id is still supplied", async () => {
+    const requests = deferFetches();
+    const mutateAsync = jest.fn().mockResolvedValue(undefined);
+    mockedUseDeleteClient.mockReturnValue({
+      isPending: false,
+      mutateAsync,
+    } as unknown as ReturnType<typeof useDeleteClient>);
+    const { container, latest } = mountDetail({ clientId: 1, dataComponent });
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(container.querySelector('[data-component$="_pending"]')).not.toBeNull();
+
+    await act(async () => {
+      requests[0].resolve(makeClient(1));
+      await Promise.resolve();
+    });
+    expect(latest.controller?.detailClient?.id).toBe(1);
+    act(() => getClientDetailProps(latest.controller?.detail)?.onDelete(1));
+    const modal = latest.controller?.deleteModal as ReactElement<{ onConfirm: () => Promise<void> }>;
+    await act(async () => {
+      await modal.props.onConfirm();
+    });
+
+    expect(mutateAsync).toHaveBeenCalledWith(1);
+    expect(latest.controller?.detailClient).toBeNull();
+    expect(container.querySelector('[data-component$="_pending"]')).toBeNull();
+    expect(screen.queryAllByRole("status")).toHaveLength(0);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("never shows the previous client while a new URL identity is pending", async () => {
+    const requests: Map<number, Requests[number]> = new Map();
+    mockedFetchClient.mockImplementation((id) => new Promise<Client>((resolve, reject) => {
+      requests.set(id, { resolve, reject });
+    }));
+    const latest: { controller: Controller | null } = { controller: null };
+    function Probe({ clientId }: { clientId: number }) {
+      const controller = useClientDetailController({ client: null, clientId, dataComponent });
+      useLayoutEffect(() => {
+        latest.controller = controller;
+      });
+      return <>{controller.detail}</>;
+    }
+    const view = render(<Probe clientId={1} />, { wrapper: createWrapper() });
+    await waitFor(() => expect(requests.has(1)).toBe(true));
+    await act(async () => {
+      requests.get(1)?.resolve(makeClient(1));
+      await Promise.resolve();
+    });
+    expect(latest.controller?.detailClient?.id).toBe(1);
+
+    view.rerender(<Probe clientId={2} />);
+    await waitFor(() => expect(requests.has(2)).toBe(true));
+    expect(latest.controller?.detailClient).toBeNull();
+    expect(getClientDetailProps(latest.controller?.detail)).toBeNull();
+    expect(view.container.querySelector('[data-component$="_pending"]')).not.toBeNull();
+    expect(screen.getByRole("status", REFRESH_STATUS)).toHaveClass("sr-only");
+    expect(view.container.textContent).not.toContain("고객 1");
+  });
+  describe("first commit of a new identity, before any effect", () => {
+    type Commit = {
+      detailClientId: number | null;
+      tab: DetailTabId;
+      pending: boolean;
+      error: boolean;
+      status: boolean;
+      html: string;
+    };
+
+    function mountIdentityProbe(initial: Parameters<typeof useClientDetailController>[0]) {
+      const commits: Commit[] = [];
+      const latest: { controller: Controller | null } = { controller: null };
+      function Probe(props: Parameters<typeof useClientDetailController>[0]) {
+        const controller = useClientDetailController(props);
+        // Layout effects run after the commit and before any passive effect (identity reset, fetch).
+        useLayoutEffect(() => {
+          latest.controller = controller;
+          commits.push({
+            detailClientId: controller.detailClient?.id ?? null,
+            tab: controller.detailSheetTab,
+            pending: hasDataComponent(controller.detail, `${dataComponent}_pending`),
+            error: hasDataComponent(controller.detail, `${dataComponent}_fresh-error`),
+            status: hasDataComponent(controller.detail, `${dataComponent}_fresh-loading`),
+            html: document.body.innerHTML,
+          });
+        });
+        return <>{controller.detail}</>;
+      }
+      const view = render(<Probe {...initial} />, { wrapper: createWrapper() });
+      return {
+        commits,
+        latest,
+        container: view.container,
+        rerenderWith: (next: Parameters<typeof useClientDetailController>[0]) => {
+          const before = commits.length;
+          view.rerender(<Probe {...next} />);
+          return commits[before];
+        },
+      };
+    }
+
+    it.each([
+      ["a row only", (id: number) => ({ client: makeClient(id) })],
+      ["a row with the same URL id", (id: number) => ({ client: makeClient(id), clientId: id })],
+    ])("opens a row for a new id with its detail and no pending state on the first commit (%s)", async (_label, options) => {
+      const requests = deferFetches();
+      const { latest, container, rerenderWith } = mountIdentityProbe({ ...options(1), dataComponent });
+      await waitFor(() => expect(requests).toHaveLength(1));
+
+      const first = rerenderWith({ ...options(2), dataComponent });
+      expect(first.detailClientId).toBe(2);
+      expect(first.pending).toBe(false);
+      expect(first.html).not.toContain('data-slot="skeleton"');
+      expect(first.html).not.toContain("_pending");
+      await waitFor(() => expect(requests).toHaveLength(2));
+      expect(latest.controller?.detailClient?.id).toBe(2);
+      expect(container.querySelector('[data-component$="_pending"]')).toBeNull();
+    });
+
+    it("never carries the previous tab or error into a new no-data identity's first commit", async () => {
+      const requests = deferFetches();
+      const { latest, rerenderWith } = mountIdentityProbe({ clientId: 1, dataComponent });
+      await waitFor(() => expect(requests).toHaveLength(1));
+      await act(async () => {
+        requests[0].resolve(makeClient(1));
+        await Promise.resolve();
+      });
+      act(() => latest.controller?.setDetailSheetTab("serviceRecords"));
+      expect(latest.controller?.detailSheetTab).toBe("serviceRecords");
+
+      const first = rerenderWith({ clientId: 2, dataComponent });
+      expect(first.detailClientId).toBeNull();
+      expect(first.tab).toBe("basic");
+      expect(first.pending).toBe(true);
+      expect(first.html).toContain("이름");
+      expect(first.html).not.toContain("service-records");
+      await waitFor(() => expect(requests).toHaveLength(2));
+
+      await act(async () => {
+        requests[1].reject(new Error("not found"));
+        await Promise.resolve();
+      });
+      expect(latest.controller?.detailRefreshError).toBe(true);
+
+      const third = rerenderWith({ clientId: 3, dataComponent });
+      expect(third.error).toBe(false);
+      expect(third.pending).toBe(true);
+      expect(third.status).toBe(true);
+    });
+
+    it("uses the initial tab, not the previous identity's tab, for a new no-data identity", async () => {
+      const requests = deferFetches();
+      const { latest, rerenderWith } = mountIdentityProbe({ clientId: 1, initialTab: "contracts", dataComponent });
+      await waitFor(() => expect(requests).toHaveLength(1));
+      act(() => latest.controller?.setDetailSheetTab("message"));
+
+      const first = rerenderWith({ clientId: 2, initialTab: "contracts", dataComponent });
+      expect(first.tab).toBe("contracts");
+      expect(first.html).toContain("계약서 정보");
+      expect(first.html).not.toContain("알림 발송");
+      expect(first.html).not.toContain("생년월일");
+    });
+  });
+
+  it("does not leave a client pending when its delete finishes after another client was selected", async () => {
+    const requests = deferFetches();
+    let finishDelete: () => void = () => undefined;
+    const mutateAsync = jest.fn(() => new Promise<void>((resolve) => {
+      finishDelete = resolve;
+    }));
+    mockedUseDeleteClient.mockReturnValue({
+      isPending: false,
+      mutateAsync,
+    } as unknown as ReturnType<typeof useDeleteClient>);
+    const latest: { controller: Controller | null } = { controller: null };
+    function Probe({ clientId }: { clientId: number }) {
+      const controller = useClientDetailController({ clientId, dataComponent });
+      useLayoutEffect(() => {
+        latest.controller = controller;
+      });
+      return <>{controller.detail}</>;
+    }
+    const view = render(<Probe clientId={1} />, { wrapper: createWrapper() });
+    await waitFor(() => expect(requests).toHaveLength(1));
+    await act(async () => {
+      requests[0].resolve(makeClient(1));
+      await Promise.resolve();
+    });
+    act(() => getClientDetailProps(latest.controller?.detail)?.onDelete(1));
+    const modal = latest.controller?.deleteModal as ReactElement<{ onConfirm: () => Promise<void> }>;
+    let deletion: Promise<void> = Promise.resolve();
+    act(() => {
+      deletion = modal.props.onConfirm();
+    });
+    expect(mutateAsync).toHaveBeenCalledWith(1);
+
+    view.rerender(<Probe clientId={2} />);
+    await waitFor(() => expect(requests).toHaveLength(2));
+    await act(async () => {
+      finishDelete();
+      await deletion;
+    });
+
+    view.rerender(<Probe clientId={1} />);
+    expect(view.container.querySelector('[data-component$="_pending"]')).toBeNull();
+    expect(screen.queryAllByRole("status")).toHaveLength(0);
+    expect(latest.controller?.detailClient).toBeNull();
+    expect(mockedFetchClient.mock.calls.filter(([id]) => id === 1)).toHaveLength(1);
+  });
+
+  it("names the pending detail with lowercase paths, keeps room for the action row and tab bar, and has no control", async () => {
+    deferFetches();
+    const { container } = mountDetail({ clientId: 7, initialTab: "serviceRecords", dataComponent });
+    await waitFor(() => expect(mockedFetchClient).toHaveBeenCalledWith(7));
+
+    const pendingNames = Array.from(container.querySelectorAll("[data-component]"))
+      .map((node) => node.getAttribute("data-component") as string)
+      .filter((name) => name.startsWith(`${dataComponent}_pending`));
+    expect(pendingNames.length).toBeGreaterThan(5);
+    for (const name of pendingNames) expect(name).toMatch(/^[a-z0-9_-]+$/);
+    expect(pendingNames).toEqual(expect.arrayContaining([
+      `${dataComponent}_pending_header_title-group_name_skeleton`,
+      `${dataComponent}_pending_actions`,
+      `${dataComponent}_pending_tabs`,
+      `${dataComponent}_pending_tab-panel_service-records`,
+      `${dataComponent}_pending_tab-panel_service-records_card`,
+    ]));
+    const pending = container.querySelector(`[data-component="${dataComponent}_pending"]`) as HTMLElement;
+    const order = Array.from(pending.children).map((node) => node.getAttribute("data-component"));
+    expect(order).toEqual([
+      `${dataComponent}_pending_header`,
+      `${dataComponent}_pending_actions`,
+      `${dataComponent}_pending_tabs`,
+      `${dataComponent}_pending_tab-panel_service-records`,
+    ]);
+    expect(pending.querySelector(`[data-component="${dataComponent}_pending_tabs"]`)).toHaveAttribute("aria-hidden", "true");
+    expect(within(pending).queryAllByRole("button")).toHaveLength(0);
+    expect(pending.querySelectorAll("button, a, input, [tabindex]")).toHaveLength(0);
+  });
+  it("keys the content by opening: stable through refresh and retry, new when the same client is reopened", async () => {
+    const requests = deferFetches();
+    const client = makeClient(1);
+    const latest: { controller: Controller | null } = { controller: null };
+    function Probe({ id, row }: { id: number | null; row: Client | null }) {
+      const controller = useClientDetailController({ client: row, clientId: id, dataComponent });
+      useLayoutEffect(() => {
+        latest.controller = controller;
+      });
+      return <>{controller.detail}</>;
+    }
+    const { rerender } = render(<Probe id={1} row={client} />, { wrapper: createWrapper() });
+    await waitFor(() => expect(requests).toHaveLength(1));
+    const firstKey = findDetailContentKey(latest.controller?.detail);
+    expect(firstKey).not.toBeNull();
+
+    await act(async () => {
+      requests[0].reject(new Error("offline"));
+      await Promise.resolve();
+    });
+    act(() => latest.controller?.retryDetail());
+    await waitFor(() => expect(requests).toHaveLength(2));
+    await act(async () => {
+      requests[1].resolve({ ...client, name: "새 이름" });
+      await Promise.resolve();
+    });
+    expect(findDetailContentKey(latest.controller?.detail)).toBe(firstKey);
+
+    rerender(<Probe id={null} row={null} />);
+    rerender(<Probe id={1} row={client} />);
+    expect(findDetailContentKey(latest.controller?.detail)).not.toBe(firstKey);
+  });
+
+  it("marks the cold-link tab spacer with its own slot", async () => {
+    deferFetches();
+    const { container } = mountDetail({ clientId: 7, dataComponent });
+    await waitFor(() => expect(mockedFetchClient).toHaveBeenCalledWith(7));
+    const spacer = container.querySelector(`[data-component="${dataComponent}_pending_tabs_spacer"]`);
+    expect(spacer).toHaveClass("filter-pill");
+    expect(spacer).toHaveAttribute("data-slot", "detail-tab-pending");
   });
 });
