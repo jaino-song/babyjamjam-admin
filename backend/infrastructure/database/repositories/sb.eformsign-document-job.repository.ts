@@ -3,7 +3,10 @@ import { initialRegenerationProjections } from "application/policies/service-rec
 import { BadRequestException, ConflictException, Injectable, Logger } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { toJobErrorCode } from "domain/value-objects/eformsign-job-error-code";
+import {
+    END_DATE_BEFORE_CONTRACT_START_JOB_CODE,
+    toJobErrorCode,
+} from "domain/value-objects/eformsign-job-error-code";
 
 import { isInitialFinalizationJobIdentity, isInitialFinalizationWorkflowScope, newestInitialFinalizationStateSql } from "application/policies/service-record-initial-finalization.policy";
 import type { ContractDataDto } from "application/dto/contract.dto";
@@ -40,6 +43,7 @@ import {
     RequeueInitialFinalizationJobResult,
     DiagnoseInitialFinalizationJobResult,
 } from "domain/repositories/eformsign-document-job.repository.interface";
+import { appendDocumentJobFailureEvent } from "../utils/document-job-failure-event";
 import { INITIAL_FINALIZATION_CANCELLABLE_STATE_STATUSES, historicalInitialFinalizationJobSql, cancelledDocumentJobSql, initialFinalizationJobSql, initialFinalizationCancellableSql, initialFinalizationRetryCandidateSql } from "../utils/service-record-initial-recovery-sql";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
@@ -200,6 +204,13 @@ function unresolvedJobSql(alias = ""): Prisma.Sql {
                     AND a.branch_id = ${table}.branch_id AND a.client_id = ${table}.client_id AND a.phase <> 'closed')))
         OR ${c("status")} = 'requires_attention'
     ))`;
+}
+
+/** The failure popup selector over alias `j` for a job this transaction just moved into `status`; superseded generations never alert. */
+export function failureEventEligibleSql(status: "failed" | "requires_attention", initialContextValid: boolean): Prisma.Sql {
+    return Prisma.sql`(j.status = ${status} AND j.lease_token IS NULL AND (
+        (${contractJobSql("j")} AND ${unresolvedJobSql("j")} AND j.progress_step IS DISTINCT FROM ${SUPERSEDED_PROGRESS_STEP})
+        OR (${initialContextValid}::boolean AND ${initialFinalizationCancellableSql()})))`;
 }
 
 /** SQL display proof. POST additionally locks, validates linked identities and vetoes live claims. */
@@ -662,7 +673,44 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
         ) {
             throw new Error("EFORMSIGN_DOCUMENT_JOB_IDEMPOTENCY_MISMATCH");
         }
+        if (
+            input.source === "staff"
+            && input.jobType === "finalize_document"
+            && existing[0].source === "auto_finalize"
+            && existing[0].status === "queued"
+        ) {
+            const taken = await this.takeOverWaitingNightlyFinalize(tx, existing[0].id, input);
+            if (taken) return { job: taken, existing: false };
+        }
         return { job: this.toDomain(existing[0]), existing: true };
+    }
+
+    /**
+     * A staff 검토완료 must not ride on a nightly job that is only waiting: the staff's date
+     * would not be stored, and a run that finds the contract no longer due would drop the
+     * request without a word. The waiting row becomes the staff job, under the staff's own
+     * request key. The row predicate is the guard: a job that was claimed in the meantime,
+     * or that has sent anything, is left alone (`null`).
+     */
+    private async takeOverWaitingNightlyFinalize(
+        tx: Prisma.TransactionClient,
+        jobId: string,
+        input: EnqueueEformsignDocumentJobInput,
+    ) {
+        const rows = await tx.$queryRaw<RawJob[]>(Prisma.sql`
+            UPDATE "eformsign_document_job"
+            SET source = ${input.source}, client_id = ${input.clientId ?? null}, request_key = ${input.requestKey},
+                payload = ${JSON.stringify(input.payload)}::jsonb, payload_fingerprint = ${input.payloadFingerprint},
+                created_by_user_id = ${input.createdByUserId ?? null}::uuid, progress_step = 'queued',
+                progress_detail = NULL, attempts = 0, next_attempt_at = now(), last_error_code = NULL,
+                started_at = NULL, created_at = now(), updated_at = now()
+            WHERE id = ${jobId}::uuid AND branch_id = ${input.branchId}::uuid AND active_key = ${input.activeKey}
+              AND status = 'queued' AND source = 'auto_finalize' AND job_type = 'finalize_document'
+              AND COALESCE(progress_step, '') NOT IN ('creating', 'sent')
+              AND COALESCE(progress_detail, '') NOT IN ('creating', 'sent')
+            RETURNING *
+        `);
+        return rows[0] ? this.toDomain(rows[0]) : null;
     }
 
     /**
@@ -1350,6 +1398,16 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
         return this.terminal(id, leaseToken, "failed", errorCode, true);
     }
 
+    async markNoLongerDue(id: string, leaseToken: string) {
+        return this.updateOne(Prisma.sql`
+            UPDATE "eformsign_document_job" SET status = 'failed', progress_step = ${CANCELLED_PROGRESS_STEP},
+                last_error_code = 'AUTO_FINALIZE_NO_LONGER_DUE', completed_at = now(), payload = NULL,
+                active_key = NULL, heartbeat_at = NULL, lease_token = NULL, updated_at = now()
+            WHERE id = ${id}::uuid AND lease_token = ${leaseToken}::uuid
+              AND status = 'processing' AND source = 'auto_finalize' RETURNING *
+        `);
+    }
+
     async markRequiresAttention(id: string, leaseToken: string, errorCode: string) {
         return this.terminal(id, leaseToken, "requires_attention", errorCode, false);
     }
@@ -1418,34 +1476,61 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
             failedCount: Number(rows[0]?.failed_count ?? 0),
             unresolvedCount: Number(rows[0]?.unresolved_count ?? 0) + actionable.initialCount,
             unresolvedJobIds: actionable.ids,
+            failureHistory: actionable.failureHistory,
         };
     }
 
-    /** Shared popup/list selection: SQL state binding plus the same TS context proof. */
+    /**
+     * Shared popup/list selection: SQL state binding plus the same TS context proof.
+     * One statement, so the history head and each job's latest ordinal share a snapshot
+     * with the selected ids. Retryable INITIAL rows also satisfy cancellation's state
+     * binding; they keep the listing's SQL proof and TS context validation, without read locks.
+     */
     private async findActionableJobs(branchId: string) {
-        const [unresolvedRows, initialRows] = await Promise.all([
-            this.prisma.$queryRaw<SummaryJob[]>(Prisma.sql`
-                SELECT id, completed_at, created_at FROM "eformsign_document_job"
-                WHERE branch_id = ${branchId}::uuid AND ${contractJobSql()} AND ${unresolvedJobSql()}
-                ORDER BY completed_at DESC NULLS LAST, created_at DESC, id ASC
-                LIMIT ${ATTENTION_JOB_LIMIT}
-            `),
-            // Retryable INITIAL rows also satisfy cancellation's state binding. Keep the
-            // same SQL proof and TS context validation as the listing, without read locks.
-            this.prisma.$queryRaw<Array<SummaryJob & Pick<RawJob, "payload" | "branch_id" | "client_id">>>(Prisma.sql`
-                SELECT j.id, j.completed_at, j.created_at, j.payload, j.branch_id, j.client_id
+        const rows = await this.prisma.$queryRaw<Array<{
+            head: string; latest_ordinal: string | null;
+            id: string | null; completed_at: RawJob["completed_at"]; created_at: RawJob["created_at"];
+            payload: RawJob["payload"]; branch_id: string | null; client_id: number | null; initial: boolean | null;
+        }>>(Prisma.sql`
+            WITH head AS (
+                SELECT COALESCE(MAX(ordinal), 0)::text AS head FROM "eformsign_document_job_failure_events"
+                WHERE branch_id = ${branchId}::uuid
+            ), live AS (
+                (SELECT id, completed_at, created_at, NULL::jsonb AS payload, NULL::uuid AS branch_id,
+                        NULL::integer AS client_id, false AS initial
+                 FROM "eformsign_document_job"
+                 WHERE branch_id = ${branchId}::uuid AND ${contractJobSql()} AND ${unresolvedJobSql()}
+                 ORDER BY completed_at DESC NULLS LAST, created_at DESC, id ASC
+                 LIMIT ${ATTENTION_JOB_LIMIT})
+                UNION ALL
+                SELECT j.id, j.completed_at, j.created_at, j.payload, j.branch_id, j.client_id, true AS initial
                 FROM "eformsign_document_job" j
                 WHERE j.branch_id = ${branchId}::uuid AND ${initialFinalizationCancellableSql()}
-            `),
-        ]);
-        const actionableInitial = initialRows.filter(row => initialRecoveryContext(row) !== null);
+            )
+            SELECT head.head, live.id, live.completed_at, live.created_at, live.payload, live.branch_id,
+                   live.client_id, live.initial,
+                   (SELECT MAX(e.ordinal)::text FROM "eformsign_document_job_failure_events" e
+                    WHERE e.branch_id = ${branchId}::uuid AND e.job_id = live.id) AS latest_ordinal
+            FROM head LEFT JOIN live ON true
+        `);
+        const head = rows[0]?.head ?? "0";
+        const candidates = rows.filter((row): row is typeof row & { id: string } => row.id !== null);
+        const actionable = candidates.filter(row => !row.initial
+            || initialRecoveryContext({ payload: row.payload, branch_id: row.branch_id as string, client_id: row.client_id }) !== null);
         const time = (value: RawJob["completed_at"]) => value === null ? Number.NEGATIVE_INFINITY : new Date(value).getTime();
-        const jobs = [...unresolvedRows, ...actionableInitial].sort((left, right) => {
+        const jobs = [...actionable].sort((left, right) => {
             const completed = time(right.completed_at) - time(left.completed_at);
             const created = time(right.created_at) - time(left.created_at);
             return completed || created || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
         });
-        return { ids: jobs.slice(0, ATTENTION_JOB_LIMIT).map(row => row.id), initialCount: actionableInitial.length };
+        const capped = jobs.slice(0, ATTENTION_JOB_LIMIT);
+        const liveJobOrdinals: Record<string, string> = {};
+        for (const row of capped) if (row.latest_ordinal != null) liveJobOrdinals[row.id] = row.latest_ordinal;
+        return {
+            ids: capped.map(row => row.id),
+            initialCount: actionable.filter(row => row.initial).length,
+            failureHistory: { head, liveJobOrdinals },
+        };
     }
 
     async listForBranch(branchId: string, terminalSince: Date, terminalLimit = 50): Promise<EformsignDocumentJobList> {
@@ -1686,13 +1771,20 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
             }
             if (status === "failed" && recordedAttempts !== null) {
                 const maxAttempts = await this.getContractAutoFinalizeMaxAttempts(tx, row.branch_id);
+                // The last attempt keeps the key so the exhausted contract is not re-queued, except for
+                // a refused end date: nothing was sent, the used-up attempts already stop the nightly
+                // run, and a held key would hand a corrected desktop completion the old failed job.
+                const freeKey = recordedAttempts < maxAttempts || code === END_DATE_BEFORE_CONTRACT_START_JOB_CODE;
                 await tx.$executeRaw(Prisma.sql`
                     UPDATE "eformsign_document_job"
-                    SET active_key = ${recordedAttempts < maxAttempts ? null : row.active_key}
+                    SET active_key = ${freeKey ? null : row.active_key}
                     WHERE id = ${id}::uuid
                 `);
-                if (recordedAttempts < maxAttempts) row.active_key = null;
+                if (freeKey) row.active_key = null;
             }
+            // Last write before commit; a rejected append rolls the transition back.
+            await appendDocumentJobFailureEvent(tx, { id: row.id, branchId: row.branch_id },
+                failureEventEligibleSql(status, initialRecoveryContext(row) !== null));
             return new EformsignDocumentJobEntity({
                 ...this.toDomain(row),
                 autoFinalizeOutcomeAttempts: recordedAttempts,

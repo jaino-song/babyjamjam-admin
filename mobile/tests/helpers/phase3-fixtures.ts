@@ -166,13 +166,13 @@ export async function installPhase3WizardFixture(
 export const phase3Selectors = {
   actions: '[data-component="mobile_clients-new_screen_root_page_wizard_actions"] button',
   phone:
-    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field_phone-input"]',
+    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field_phone-pending_phone-input"]',
   birthday:
-    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-input"]',
+    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-pending_birthday-input"]',
   dueDate:
-    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-input"]',
+    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-pending_due-date-input"]',
   address:
-    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_address-field_address-input"]',
+    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_address-field_address-pending_address-input"]',
   employeeCard:
     'mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card',
   primaryAutocomplete:
@@ -180,11 +180,11 @@ export const phase3Selectors = {
   durationSelect:
     '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_duration-field_select-wrap_select"]',
   selfPayToggle:
-    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle_self-pay-button"]',
+    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle-pending_toggle_self-pay-button"]',
   startDate:
-    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field_start-date-input"]',
+    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field_pending_start-date-input"]',
   endDate:
-    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field_end-date-input"]',
+    '[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field_pending_end-date-input"]',
 };
 
 export async function fillPhase3BasicInfo(

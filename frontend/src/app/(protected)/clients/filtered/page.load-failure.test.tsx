@@ -3,10 +3,11 @@ import { useFilteredClients } from "@/hooks/useClients";
 import type { Client } from "@/lib/client/types";
 import FilteredClientsPage from "./page";
 
+const mockPush = jest.fn();
 let mockFilter: string | null = "starting-soon";
 jest.mock("next/navigation", () => ({
     useSearchParams: () => ({ get: () => mockFilter }),
-    useRouter: () => ({ push: jest.fn() }),
+    useRouter: () => ({ push: mockPush }),
 }));
 jest.mock("@/hooks/useClients", () => ({
     useFilteredClients: jest.fn(),
@@ -68,13 +69,42 @@ describe("FilteredClientsPage query states", () => {
         expect(screen.queryByRole("button", { name: "다시 시도" })).not.toBeInTheDocument();
     });
 
-    it.each([null, "unknown"])("keeps invalid/disabled filter behavior for %s", (filter) => {
+    it.each([null, "", "unknown", "constructor", "__proto__"])("preserves the frame and recovery for invalid filter %s", (filter) => {
+        mockClients([cachedClient]);
+        const { container, rerender } = render(<FilteredClientsPage />);
+        const frame = container.querySelector('[data-component="desktop_clients-filtered_page"]');
+        const header = container.querySelector('[data-component="desktop_clients-filtered_page_header"]');
+        const content = container.querySelector<HTMLDivElement>('[data-component="desktop_clients-filtered_page_content"]');
+        const close = screen.getByRole("button", { name: "닫기" });
+        expect(mockedUseClients).toHaveBeenLastCalledWith("starting-soon");
+
         mockFilter = filter;
-        mockClients(undefined, { isPending: true, status: "pending", fetchStatus: "idle" });
-        const { container } = render(<FilteredClientsPage />);
+        rerender(<FilteredClientsPage />);
         expect(screen.getByRole("alert")).toHaveTextContent("잘못된 필터입니다");
-        expect(container.querySelector('[data-component="desktop_clients-filtered_page_content"]')).not.toBeInTheDocument();
-        expect(screen.queryByRole("button", { name: "다시 시도" })).not.toBeInTheDocument();
+        expect(frame).toContainElement(content);
+        expect(content).toContainElement(screen.getByRole("alert"));
+        expect(header).toContainElement(close);
+        expect(screen.getByRole("button", { name: "닫기" })).toBe(close);
+        expect(screen.queryByText("캐시 고객")).not.toBeInTheDocument();
+        expect(mockedUseClients.mock.calls.every(([value]) => value === "starting-soon" || value === "")).toBe(true);
+        fireEvent.click(screen.getByRole("button", { name: "고객 목록으로" }));
+        expect(mockPush).toHaveBeenLastCalledWith("/clients");
+        fireEvent.click(close);
+        expect(mockPush).toHaveBeenLastCalledWith("/");
+    });
+
+    it.each([
+        ["starting-soon", "7일 내 서비스 시작 예정"],
+        ["ending-soon", "7일 내 서비스 종료 예정"],
+        ["incomplete-contracts", "계약서 미완료"],
+        ["no-contract", "계약서 미발송"],
+    ])("keeps the title and query for %s", (filter, title) => {
+        mockFilter = filter;
+        mockClients([cachedClient]);
+        render(<FilteredClientsPage />);
+        expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+        expect(screen.getByText("캐시 고객")).toBeInTheDocument();
+        expect(mockedUseClients).toHaveBeenLastCalledWith(filter);
     });
 
     it.each([{ rows: [cachedClient] }, { rows: [] }])("retains cached data (including empty data) with one inline retry notice: %j", ({ rows }) => {

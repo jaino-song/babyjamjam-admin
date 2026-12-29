@@ -5,7 +5,7 @@ import type { MessageTriggerJobEntity } from "domain/entities/message-trigger-jo
 import type { MessageDispatchSelectedJob } from "domain/repositories/message-trigger-job.repository.interface";
 import { buildSmsClientVariables } from "./sms-client-variables";
 import { isClientServiceDateMessageRule, PAST_OCCURRENCE_GRACE_MS } from "domain/constants/message-automation-policy";
-import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
+import { clientRecordCompletionRuleApplies, isManualStatus, SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 
 /** Pure recipe input shared by preview and the existing delivery-job materializer. */
 export type MessageTriggerJobRecipe = Parameters<typeof MessageTriggerJobEntity.create>[0];
@@ -44,6 +44,12 @@ export interface ClientTriggerSource {
     serviceStatus?: string | null;
     serviceEndNoticeSentAt: Date | null;
     serviceRecordCompletedForDispatchAt?: Date;
+    /**
+     * True when the client's in-house service record is still open (completion state
+     * "incomplete") and the booking is confirmed. Filled by every code that builds a
+     * source; it is never defaulted. Only `isServiceEndNoticeHeldForRecord` reads it.
+     */
+    serviceRecordIncomplete: boolean;
     createdAt?: Date | null;
     duration?: number | null;
     fullPrice?: string | null;
@@ -133,6 +139,33 @@ export function isBeforeServiceEndReminder(rule: Pick<MessageTriggerRuleEntity, 
         && (rule.offsetType === MessageTriggerOffsetType.BEFORE_DAYS || rule.templateKey === MessageTriggerTemplateKey.SERVICE_END_REMINDER);
 }
 
+/**
+ * The facts that decide whether the automatic end notice waits for the service record.
+ * At send time there is no source: pass `serviceRecordIncomplete` = (state "incomplete" and
+ * booking confirmed) and `serviceRecordCompletedForDispatchAt` = (state "latched").
+ */
+export interface ServiceEndNoticeHoldFacts {
+    serviceRecordIncomplete: boolean;
+    /** The latch time of a source, or `true` when only the state "latched" is known (send time). */
+    serviceRecordCompletedForDispatchAt?: Date | true | null;
+    serviceStatus?: string | null;
+    endDate: Date | null;
+}
+
+/**
+ * True when completion would latch and send the end notice, and the record is still open:
+ * no latch, an open record on a confirmed booking, no manual status, and an end date under
+ * the completion rule. The build guard, the send-time check, the receipt-recovery probe and
+ * the preview reason all call this, so they cannot drift apart. The caller decides whether
+ * the job is an automatic SERVICE_END_NOTICE.
+ */
+export function isServiceEndNoticeHeldForRecord(facts: ServiceEndNoticeHoldFacts): boolean {
+    return !facts.serviceRecordCompletedForDispatchAt
+        && facts.serviceRecordIncomplete
+        && !isManualStatus(facts.serviceStatus ?? null)
+        && clientRecordCompletionRuleApplies(facts.endDate);
+}
+
 export function buildClientMessageRecipe(
     rule: MessageTriggerRuleEntity,
     client: ClientTriggerSource,
@@ -148,6 +181,10 @@ export function buildClientMessageRecipe(
     const completion = rule.eventType === MessageTriggerEventType.SERVICE_END ? client.serviceRecordCompletedForDispatchAt : undefined;
     if (completion && (isBeforeServiceEndReminder(rule)
         || (rule.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE && client.serviceEndNoticeSentAt))) return null;
+    // The end notice carries the receipt link, so it waits for the service record: completion builds it.
+    // A before-end rule is never held: with a latch it builds nothing, so completion could not send it later.
+    if (rule.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE && !options.manual
+        && !isBeforeServiceEndReminder(rule) && isServiceEndNoticeHeldForRecord(client)) return null;
     const scheduledFor = completion ?? computeScheduledFor(anchorDate, rule, now);
     const payload = {
         ...(completion ? { serviceRecordCompletion: true as const } : {}),
@@ -215,7 +252,7 @@ export function buildEmployeeAssignmentMessageRecipe(
 
 export function buildClientTemplateVariables(
     rule: MessageTriggerRuleEntity,
-    client: Omit<ClientTriggerSource, "id" | "serviceEndNoticeSentAt">,
+    client: Omit<ClientTriggerSource, "id" | "serviceEndNoticeSentAt" | "serviceRecordIncomplete">,
 ): Record<string, string> {
     switch (rule.templateKey) {
         case MessageTriggerTemplateKey.PRICE_INFO:

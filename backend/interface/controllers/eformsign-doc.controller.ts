@@ -33,6 +33,10 @@ import { ContractRecoveryError } from "domain/repositories/eformsign-contract-re
 import { assertEmptyManualRecoveryBody, parseManualRecoveryEpochBody } from "interface/dto/eformsign-document-job-manual-recovery.dto";
 import { Observable, filter, interval, map, merge } from "rxjs";
 import { EformsignDocService } from "application/services/eformsign-doc.service";
+import {
+    STAFF_COMPLETION_END_BEFORE_START_REASON,
+    staffCompletionEndBeforeStartException,
+} from "application/services/eformsign.service";
 import { EformsignDocsEventBus } from "application/services/eformsign-docs-event-bus.service";
 import { EformsignHeadlessProgressService } from "application/services/eformsign-headless-progress.service";
 import { EformsignDocumentJobService } from "application/services/eformsign-document-job.service";
@@ -41,6 +45,10 @@ import { ListReviewStageContractsUsecase } from "application/usecases/eformsign-
 import { ListEformsignLinkConfirmationsUsecase } from "application/usecases/eformsign-doc/list-eformsign-link-confirmations.usecase";
 import { DispatchDocumentHeadlessUsecase } from "application/usecases/eformsign-doc/dispatch-document-headless.usecase";
 import { FinalizeDocumentHeadlessUsecase } from "application/usecases/eformsign-doc/finalize-document-headless.usecase";
+import {
+    ContractReviewEditUsecase,
+    type ContractReviewEditSnapshot,
+} from "application/usecases/eformsign-doc/contract-review-edit.usecase";
 import { EformsignDispatchBoundaryService } from "application/services/eformsign-dispatch-boundary.service";
 import { ContractSupersedeService } from "application/services/contract-supersede.service";
 import { AdoptEformsignDocUsecase } from "application/usecases/eformsign-doc/adopt-eformsign-doc.usecase";
@@ -57,6 +65,7 @@ import {
     AdoptEformsignDocDto,
     ReviewNeededContractDto,
     EformsignLinkConfirmationDto,
+    SaveContractReviewEditRequestDto,
 } from "interface/dto/eformsign-doc.dto";
 import {
     CreateEformsignDocumentJobDto,
@@ -112,6 +121,7 @@ export class EformsignDocController {
         @Optional() private readonly manualRecovery?: EformsignDocumentJobManualRecoveryService,
         @Optional() private readonly finalizationService?: ServiceRecordFinalizationService,
         @Optional() private readonly initialNoProviderDocument?: ServiceRecordInitialNoProviderDocumentService,
+        @Optional() private readonly contractReviewEditUsecase?: ContractReviewEditUsecase,
     ) {}
 
     /**
@@ -456,6 +466,13 @@ export class EformsignDocController {
             this.logger.warn(
                 `[finalize-headless] failed: ${result.reason} (fallback: ${result.fallbackHint})`,
             );
+            if (result.reason === STAFF_COMPLETION_END_BEFORE_START_REASON) {
+                // Nothing was sent or written. The screens do not know this
+                // reason token, and its "iframe" hint would reopen a retired
+                // fallback, so answer with the registered problem whose
+                // Korean copy names the cause.
+                throw staffCompletionEndBeforeStartException();
+            }
             return {
                 ok: false,
                 durationMs: result.durationMs,
@@ -472,6 +489,53 @@ export class EformsignDocController {
             completed: result.completed,
             durationMs: result.durationMs,
         };
+    }
+
+    /**
+     * GET /eformsign-docs/:documentId/review-edit
+     * The values of a contract at the review step that the branch may change.
+     */
+    @Get(":documentId/review-edit")
+    async readContractReviewEdit(
+        @CurrentTenant() tenant: EformsignProviderPrincipal,
+        @Param("documentId") documentId: string,
+    ): Promise<ContractReviewEditSnapshot> {
+        assertEformsignProviderCapability(tenant, "contract.finalize");
+        return this.requireContractReviewEdit().read(
+            { branchId: tenant.branchId ?? "", documentId },
+            tenant,
+        );
+    }
+
+    /**
+     * POST /eformsign-docs/:documentId/review-edit
+     * Write the changed values into the same document and temp-save it at the review step.
+     */
+    @Post(":documentId/review-edit")
+    @HttpCode(HttpStatus.OK)
+    async saveContractReviewEdit(
+        @CurrentTenant() tenant: EformsignProviderPrincipal,
+        @Param("documentId") documentId: string,
+        @Body() dto: SaveContractReviewEditRequestDto,
+    ): Promise<{ ok: true }> {
+        assertEformsignProviderCapability(tenant, "contract.finalize");
+        await this.requireContractReviewEdit().save(
+            {
+                branchId: tenant.branchId ?? "",
+                documentId,
+                revision: dto.revision,
+                changes: dto.changes,
+            },
+            tenant,
+        );
+        return { ok: true };
+    }
+
+    private requireContractReviewEdit(): ContractReviewEditUsecase {
+        if (!this.contractReviewEditUsecase) {
+            throw new ServiceUnavailableException(codeOnlyProblemBody("DEPENDENCY_UNAVAILABLE"));
+        }
+        return this.contractReviewEditUsecase;
     }
 
     /**
@@ -638,6 +702,12 @@ export class EformsignDocController {
             failedCount: summary.failedCount,
             unresolvedCount: summary.unresolvedCount,
             unresolvedJobIds: summary.unresolvedJobIds,
+            ...(summary.failureHistory ? {
+                failureHistory: {
+                    head: summary.failureHistory.head,
+                    liveJobOrdinals: { ...summary.failureHistory.liveJobOrdinals },
+                },
+            } : {}),
         };
     }
 

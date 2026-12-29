@@ -45,6 +45,8 @@ export enum MessageTriggerTemplateKey {
     SERVICE_END_REMINDER = "SERVICE_END_REMINDER",
     EMPLOYEE_ASSIGNED = "EMPLOYEE_ASSIGNED",
     SERVICE_RECORD_LINK = "SERVICE_RECORD_LINK",
+    SERVICE_RECORD_REMINDER = "SERVICE_RECORD_REMINDER",
+    SERVICE_RECORD_MISSED_DATES = "SERVICE_RECORD_MISSED_DATES",
     CLIENT_GREETING = "CLIENT_GREETING",
     PRICE_INFO = "PRICE_INFO",
     REMINDER = "REMINDER",
@@ -267,6 +269,36 @@ export const MESSAGE_TRIGGER_TEMPLATE_CATALOG: Record<
         ],
         providers: {
             sms: { templateKey: "SERVICE_RECORD_LINK" },
+        },
+    },
+    [MessageTriggerTemplateKey.SERVICE_RECORD_REMINDER]: {
+        key: MessageTriggerTemplateKey.SERVICE_RECORD_REMINDER,
+        name: "제공기록지 미작성 알림",
+        description: "기록이 제출되지 않은 날의 다음 날 오전 9시에 제공인력에게 발송",
+        allowedEventTypes: [MessageTriggerEventType.SERVICE_START],
+        allowedRecipientTypes: [MessageTriggerRecipientType.PRIMARY_EMPLOYEE],
+        requiredVariables: [
+            { key: "employeeName", label: "관리사님 성함" },
+            { key: "clientName", label: "산모님 성함" },
+            { key: "missedDate", label: "미제출 날짜" },
+        ],
+        providers: {
+            sms: { templateKey: "SERVICE_RECORD_REMINDER" },
+        },
+    },
+    [MessageTriggerTemplateKey.SERVICE_RECORD_MISSED_DATES]: {
+        key: MessageTriggerTemplateKey.SERVICE_RECORD_MISSED_DATES,
+        name: "제공기록지 미제출 날짜 안내",
+        description: "서비스 종료일 오전 9시에, 제출되지 않은 날짜가 있는 제공인력에게 발송",
+        allowedEventTypes: [MessageTriggerEventType.SERVICE_END],
+        allowedRecipientTypes: [MessageTriggerRecipientType.PRIMARY_EMPLOYEE],
+        requiredVariables: [
+            { key: "employeeName", label: "관리사님 성함" },
+            { key: "clientName", label: "산모님 성함" },
+            { key: "missedDates", label: "미제출 날짜 목록" },
+        ],
+        providers: {
+            sms: { templateKey: "SERVICE_RECORD_MISSED_DATES" },
         },
     },
     [MessageTriggerTemplateKey.CLIENT_GREETING]: {

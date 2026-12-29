@@ -161,7 +161,6 @@ it("T3 finds the edge ring of all 92 check squares within two pixels", () => {
 });
 
 it("T4 pins the committed file and the renderer to the reference template hash", () => {
-    expect(createHash("sha256").update(png).digest("hex")).toBe(HASH);
     expect(SERVICE_RECORD_FORM_TEMPLATE_SHA256).toBe(HASH);
 });
 

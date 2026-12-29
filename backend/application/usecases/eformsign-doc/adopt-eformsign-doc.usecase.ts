@@ -146,6 +146,7 @@ export class AdoptEformsignDocUsecase {
     ): Promise<number | undefined> {
         if (!isEformsignAutoLinkEligibleStatus(
             normalizeEformsignStatusCode(remote.current_status.status_type),
+            remote.current_status.step_type,
         )) {
             return undefined;
         }

@@ -23,6 +23,25 @@ describe("StatsBar", () => {
     expect(screen.getByText("2")).toHaveClass("mini-stat-num", "urgent");
   });
 
+  it("uses the same typography-sized value slot for a placeholder and a number", () => {
+    const { container, rerender } = render(
+      <StatsBar data-component="mobile_test_stats" items={items} variant="compact" isLoading />,
+    );
+    const value = container.querySelector('[data-slot="stat-mini-value"]');
+    const skeleton = value?.querySelector('[data-slot="mini-stat-skeleton-num"]');
+
+    expect(value).toHaveStyle({ blockSize: "1lh", contain: "inline-size" });
+    expect(value?.textContent).toBe("");
+    expect(skeleton).toHaveAttribute("aria-hidden", "true");
+    expect(skeleton).toHaveAttribute("data-component", "mobile_test_stats_stat-mini-1_content_value_skeleton");
+
+    rerender(<StatsBar data-component="mobile_test_stats" items={items} variant="compact" />);
+
+    expect(screen.getByText("4")).toBe(value);
+    expect(value).toHaveStyle({ blockSize: "1lh", contain: "inline-size" });
+    expect(value?.querySelector('[data-slot="mini-stat-skeleton-num"]')).toBeNull();
+  });
+
   it("preserves the existing default presentation", () => {
     const { container } = render(<StatsBar data-component="mobile_test_stats" items={items} />);
 

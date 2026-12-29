@@ -1,3 +1,4 @@
+import { revokeRecordBundleMembers } from "application/policies/service-record-link-bundle.policy";
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
@@ -47,6 +48,7 @@ import { countableServiceRecordCaseWhere, openServiceRecordCaseWhere } from "dom
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
 import { clientRecordCompletionRuleApplies } from "domain/value-objects/service-status.vo";
 import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
+import { isClientCompletionBeforeStart } from "./service-record-client-completion.service";
 import { readServiceRecordCutoff } from "./service-record-cutoff";
 
 const CASE_BATCH_SIZE = 10;
@@ -565,13 +567,15 @@ export class ServiceRecordFinalizationService {
                         if (updated.count !== 1) {
                             throw new Error("Service record finalization claim was lost");
                         }
+                        const revokedAt = new Date();
                         await tx.service_record_token.updateMany({
                             where: {
                                 serviceRecordCaseId: candidate.id,
                                 active: true,
                             },
-                            data: { active: false, revokedAt: new Date() },
+                            data: { active: false, revokedAt },
                         });
+                        await revokeRecordBundleMembers(tx, { branchId: candidate.branchId, caseId: candidate.id }, revokedAt);
                     });
                     finalizedCount += 1;
                     this.logger.log(
@@ -630,7 +634,8 @@ export class ServiceRecordFinalizationService {
             },
             select: { id: true },
         });
-        return openSibling === null;
+        if (openSibling !== null) return false;
+        return !(await isClientCompletionBeforeStart(db, scope));
     }
 
     private async isClientTombstoned(caseId: string): Promise<boolean> {
@@ -1560,6 +1565,7 @@ export class ServiceRecordFinalizationService {
                         where: { serviceRecordCaseId: id, active: true },
                         data: { active: false, revokedAt: now },
                     });
+                    await revokeRecordBundleMembers(tx, { branchId, caseId: id }, now);
                     return true;
                 });
                 if (didClose) closed += 1;

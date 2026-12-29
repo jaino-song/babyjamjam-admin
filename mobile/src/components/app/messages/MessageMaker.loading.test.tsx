@@ -1,11 +1,15 @@
-import { render, screen, within } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { useGetAuthUser } from '@/hooks/useGetAuthUser';
+import { MAX_MAKER_BODY } from '@/features/message-maker/model';
 import { useSystemTemplates } from '@/features/system-templates/hooks/useSystemTemplates';
 import type { SystemTemplate } from '@/features/system-templates/types';
 import { useMessageTemplates } from '@/hooks/use-message-templates';
 import { useBankAccountInfos, useVoucherPriceInfos, type BankAccountInfo, type VoucherPriceInfo } from '@/hooks/useVoucherData';
+import styles from './MessageMaker.module.css';
 
 import { MessageMaker } from './MessageMaker';
 
@@ -39,6 +43,104 @@ beforeEach(() => {
   jest.mocked(useGetAuthUser).mockReturnValue(query({ branchId: 'QA-branch', role: 'owner' }) as unknown as ReturnType<typeof useGetAuthUser>);
   jest.mocked(useSystemTemplates).mockReturnValue(query([template]) as unknown as ReturnType<typeof useSystemTemplates>);
   jest.mocked(useMessageTemplates).mockReturnValue(query([]) as unknown as ReturnType<typeof useMessageTemplates>);
+});
+
+it("keeps the maker frame and body field mounted from branch loading through partial and complete catalogs", async () => {
+  const auth = query<{ branchId: string; role: string } | undefined>(undefined, true);
+  const catalog = query<SystemTemplate[] | undefined>(undefined, true);
+  const userCatalog = query([]);
+  let finishUserCatalog!: (result: { isError: boolean }) => void;
+  userCatalog.refetch.mockImplementation(() => new Promise(resolve => { finishUserCatalog = resolve; }));
+  jest.mocked(useGetAuthUser).mockReturnValue(auth as unknown as ReturnType<typeof useGetAuthUser>);
+  jest.mocked(useSystemTemplates).mockReturnValue(catalog as unknown as ReturnType<typeof useSystemTemplates>);
+  jest.mocked(useMessageTemplates).mockReturnValue(userCatalog as unknown as ReturnType<typeof useMessageTemplates>);
+  jest.mocked(useVoucherPriceInfos).mockReturnValue(query([]) as unknown as ReturnType<typeof useVoucherPriceInfos>);
+  jest.mocked(useBankAccountInfos).mockReturnValue(query([]) as unknown as ReturnType<typeof useBankAccountInfos>);
+  const maker = <MessageMaker data-component="mobile_messages-compose_page" />;
+  const { container, rerender } = render(maker);
+  const scrollSurface = container.querySelector('[data-slot="messages-content"]');
+  expect(scrollSurface).toHaveClass(styles.messagesContent);
+  const css = readFileSync(join(process.cwd(), 'src/components/app/messages/MessageMaker.module.css'), 'utf8');
+  expect(css).toMatch(/\.messagesContent\s*\{[^}]*scrollbar-gutter:\s*stable\s*;/);
+
+  const card = container.querySelector('[data-source-component="ListCard"]');
+  const cardScroll = container.querySelector('[data-source-component="ListCardBody"]');
+  const body = container.querySelector('[data-slot="unified-form-card-content"]');
+  const nav = screen.getByRole("navigation", { name: "메시지 기능" });
+  expect(within(nav).getByRole("button", { name: "메시지 제작" })).toBeVisible();
+  expect(screen.getByRole("status", { name: "지점 정보를 확인하는 중" })).toBeInTheDocument();
+  const label = screen.getByText("메시지 본문");
+  const textarea = screen.getByRole("textbox", { name: "메시지 본문" });
+  const field = textarea.parentElement!;
+  const bodySection = field.parentElement!;
+  const copy = screen.getByRole("button", { name: "복사" });
+  expect(label).toBeVisible();
+  expect(label).toHaveAttribute("for", "maker-body");
+  expect(textarea.tagName).toBe("TEXTAREA");
+  expect(textarea).toHaveAttribute("id", "maker-body");
+  expect(textarea).toHaveAttribute("rows", "12");
+  expect(textarea).toHaveAttribute("maxlength", String(MAX_MAKER_BODY));
+  expect(textarea).toHaveAttribute("aria-describedby", "maker-body-message");
+  expect(textarea).toHaveAttribute("data-slot", "message-field-textarea");
+  expect(field).toHaveAttribute("data-slot", "message-field");
+  expect(field).toHaveAttribute("data-source-component", "MsgField");
+  expect(field).toHaveAttribute("data-component", `${bodySection.dataset.component}_field`);
+  expect(textarea).toHaveAttribute("data-component", `${field.dataset.component}_textarea`);
+  const fieldClass = field.className;
+  const textareaClass = textarea.className;
+  expect(textarea).toBeDisabled();
+  expect(textarea).toHaveValue("");
+  expect(copy).toBeDisabled();
+  expect(useBankAccountInfos).not.toHaveBeenCalled();
+
+  auth.isLoading = false;
+  auth.data = { branchId: "QA-branch", role: "owner" };
+  rerender(<MessageMaker data-component="mobile_messages-compose_page" />);
+  expect(screen.getByRole("status", { name: "템플릿을 불러오는 중" })).toBeInTheDocument();
+  expect(container.querySelector('[data-slot="unified-form-card-content"]')).toBe(body);
+  expect(screen.getByRole("textbox", { name: "메시지 본문" })).toBe(textarea);
+
+  catalog.data = [template];
+  catalog.isLoading = false;
+  rerender(<MessageMaker data-component="mobile_messages-compose_page" />);
+  expect(container.querySelector('[data-slot="messages-content"]')).toBe(scrollSurface);
+  expect(screen.getByRole("status", { name: "템플릿을 불러오는 중" })).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "메시지 본문" })).toBe(textarea);
+  expect(textarea).toBeDisabled();
+  expect(textarea).toHaveValue("");
+  expect(copy).toBeDisabled();
+  expect(screen.queryByRole("combobox", { name: /바우처 유형/ })).not.toBeInTheDocument();
+  expect(useBankAccountInfos).not.toHaveBeenCalled();
+
+  await act(async () => { finishUserCatalog({ isError: false }); });
+  expect(screen.getByRole("textbox", { name: "메시지 본문" })).toBe(textarea);
+  expect(textarea.parentElement).toBe(field);
+  expect(field.parentElement).toBe(bodySection);
+  expect(field.className).toBe(fieldClass);
+  expect(textarea.className).toBe(textareaClass);
+  expect(textarea).toBeEnabled();
+  expect(textarea).toHaveValue(template.content);
+  expect(copy).toBeEnabled();
+  const voucherType = screen.getByRole("combobox", { name: /바우처 유형/ });
+  expect(voucherType).toBeEnabled();
+  expect(container.querySelector('[data-slot="messages-content"]')).toBe(scrollSurface);
+  expect(cardScroll).toContainElement(textarea);
+  expect(cardScroll).toContainElement(voucherType);
+  expect(bodySection.compareDocumentPosition(voucherType) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(container.querySelector('[data-source-component="ListCard"]')).toBe(card);
+  expect(container.querySelector('[data-slot="unified-form-card-content"]')).toBe(body);
+  expect(screen.getByRole("navigation", { name: "메시지 기능" })).toBe(nav);
+
+  const user = userEvent.setup();
+  screen.getByRole('combobox', { name: /템플릿 선택/ }).focus();
+  await user.tab();
+  expect(copy).toHaveFocus();
+  await user.tab();
+  expect(textarea).toHaveFocus();
+  await user.type(textarea, 'QA-본문');
+  expect(textarea).toHaveValue(`${template.content}QA-본문`);
+  await user.tab();
+  expect(voucherType).toHaveFocus();
 });
 
 it.each(['initial', 'refresh'] as const)('uses single inline statuses for price and account %s loading, then restores empty rows and loaded controls', async (phase) => {
@@ -81,8 +183,15 @@ it.each(['initial', 'refresh'] as const)('uses single inline statuses for price 
   accounts.data = [{ area: 'Namdonggu', bankName: 'QA-bank', accNum: 'QA-account' }];
   view.rerender(<MessageMaker data-component="mobile_messages-compose_page" />);
   for (const { row } of rows) expect(row).not.toBeInTheDocument();
-  expect(screen.getByRole('combobox', { name: /서비스 기간/ })).toBeEnabled();
-  expect(screen.getByRole('combobox', { name: '지역' })).toBeEnabled();
-  await user.click(screen.getByRole('combobox', { name: /서비스 기간/ }));
+  const duration = screen.getByRole('combobox', { name: /서비스 기간/ });
+  const area = screen.getByRole('combobox', { name: '지역' });
+  expect(duration).toBeEnabled();
+  expect(area).toBeEnabled();
+  duration.focus();
+  await user.tab();
+  expect(screen.getByRole('combobox', { name: '바우처 연도' })).toHaveFocus();
+  await user.tab();
+  expect(area).toHaveFocus();
+  await user.click(duration);
   expect(await screen.findByRole('option', { name: '5일' })).toBeInTheDocument();
 });

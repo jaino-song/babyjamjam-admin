@@ -1,4 +1,6 @@
-import { renderServiceRecordLinks } from "@babyjamjam/shared/message/service-record-links";
+import {
+    hasSingleServiceRecordBundleUrl, isRecordLinkGroupSnapshotV2, renderServiceRecordLinks, serviceRecordBundleTokenFromUrl,
+} from "@babyjamjam/shared/message/service-record-links";
 import { ConfigService } from "@nestjs/config";
 import { MESSAGE_AUTOMATION_DATABASE, type MessageAutomationDatabase } from "domain/repositories/message-automation-database.repository.interface";
 import { hasApprovedRecordLinkSender, lockRecordLinkSchedule } from "infrastructure/database/repositories/record-link-recovery.repository";
@@ -46,6 +48,7 @@ import { MessageTriggerJobEntity, type MessageTriggerJobPayload } from "domain/e
 import { SmsAutomationSafeguardService, smsAutomationSafeguardReason } from "./sms-automation-safeguard.service";
 import { BranchSystemTemplateSnapshotError } from "domain/entities/branch-system-template-snapshot";
 import { SMS_DELIVERY_SNAPSHOT_VARIABLE } from "domain/constants/sms-delivery-snapshot";
+import { SERVICE_RECORD_REMINDER_LINKS_VARIABLE } from "domain/constants/service-record-reminder-message";
 import { isReservedAutomationJob } from "domain/constants/agent-automation-storage";
 import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
 import { AgentAutomationDispatchUncertainError } from "domain/errors/agent-automation-dispatch-uncertain.error";
@@ -126,7 +129,7 @@ export interface SmsTriggerDeliverySnapshot {
 
 /**
  * The provider-bound values prepared before the dispatch authorization fence.
- * `serializedSnapshot` is persisted on the trigger job before the common
+ * `serializedSnapshot` (a digest for bundle jobs) is persisted before the common
  * client/source lock is acquired so authorization can prove that the worker
  * will send exactly the values that were prepared.
  */
@@ -142,6 +145,35 @@ interface ResolvedSmsTemplate {
     requiredVariableKeys: string[];
 }
 
+/** The two caregiver reminders: their links are not a record-link group and are written at send time. */
+function isServiceRecordReminderTemplate(templateKey: string): boolean {
+    return templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_REMINDER
+        || templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_MISSED_DATES;
+}
+
+function reminderBundleUrl(job: MessageTriggerJobEntity): string | null {
+    const url = job.payload.templateVariables["serviceRecordUrl"];
+    return isServiceRecordReminderTemplate(job.templateKey) && url && serviceRecordBundleTokenFromUrl(url) ? url : null;
+}
+
+/** The labelled links the reminder enricher stored for a caregiver who has several; null for one link or none. */
+function readReminderLinks(job: MessageTriggerJobEntity): { householdBabyCount: number; members: Array<{ activeRank: number; url: string }> } | null {
+    const stored = job.payload.templateVariables[SERVICE_RECORD_REMINDER_LINKS_VARIABLE];
+    if (!isServiceRecordReminderTemplate(job.templateKey) || !stored) return null;
+    try {
+        const parsed = JSON.parse(stored) as { householdBabyCount?: unknown; members?: unknown };
+        const members = Array.isArray(parsed.members) ? parsed.members : [];
+        if (!Number.isSafeInteger(parsed.householdBabyCount) || members.length < 2
+            || members.some((member) => !Number.isSafeInteger(member?.activeRank) || typeof member?.url !== "string")) return null;
+        return {
+            householdBabyCount: parsed.householdBabyCount as number,
+            members: members.map(({ activeRank, url }: { activeRank: number; url: string }) => ({ activeRank, url })),
+        };
+    } catch {
+        return null;
+    }
+}
+
 export class MissingSmsTemplateVariablesError extends Error {
     constructor(readonly variableKeys: string[]) {
         super(`SMS template is missing required values: ${variableKeys.join(", ")}`);
@@ -155,7 +187,7 @@ export class SmsTriggerDeliveryService {
 
     private readonly receiptRefusals = new WeakMap<MessageTriggerJobEntity, ReceiptRecoveryProof | null>();
     private readonly receiptProviderFences = new WeakMap<MessageTriggerJobEntity,
-        (transaction: Prisma.TransactionClient) => Promise<"allow" | "canceled" | "released" | "lost">>();
+        (transaction: Prisma.TransactionClient) => Promise<"allow" | "canceled" | "released" | "reopened" | "lost">>();
 
     receiptRefusal(job: MessageTriggerJobEntity): ReceiptRecoveryProof | null | undefined {
         return this.receiptRefusals.get(job);
@@ -169,7 +201,7 @@ export class SmsTriggerDeliveryService {
     }
 
     setReceiptProviderFence(job: MessageTriggerJobEntity,
-        fence: (transaction: Prisma.TransactionClient) => Promise<"allow" | "canceled" | "released" | "lost">): void {
+        fence: (transaction: Prisma.TransactionClient) => Promise<"allow" | "canceled" | "released" | "reopened" | "lost">): void {
         this.receiptProviderFences.set(job, fence);
     }
 
@@ -283,6 +315,13 @@ export class SmsTriggerDeliveryService {
             return Object.freeze({ ...resolved, standaloneLink: link });
         }
         const canonical = await this.resolveCanonicalSnapshot(job, config);
+        if (isRecordLinkGroupSnapshotV2(job.payload.recordLinkGroup)) {
+            const staged = job.payload.templateVariables[SMS_DELIVERY_SNAPSHOT_VARIABLE];
+            if (staged !== undefined && staged !== this.serializeBundleSnapshot(canonical)) {
+                throw new SmsTriggerDeliverySkipError(RECORD_LINK_GROUP_CHANGED);
+            }
+            return canonical;
+        }
         const staged = this.readStagedSnapshot(job, canonical);
         if (staged) {
             if (staged.snapshotHash !== canonical.snapshotHash) {
@@ -604,6 +643,12 @@ export class SmsTriggerDeliveryService {
         });
     }
 
+    private serializeBundleSnapshot(snapshot: SmsTriggerDeliverySnapshot): string {
+        // The job proof identifies the bundle. Persist only the provider-bound
+        // digest so preparation never copies the link into the queue payload.
+        return JSON.stringify({ snapshotHash: snapshot.snapshotHash });
+    }
+
     async sendJob(job: MessageTriggerJobEntity): Promise<boolean> {
         this.assertDeliveryJob(job);
         if (!this.automationDeliveryGate || !await this.automationDeliveryGate.permitsDirectManualJob(job)) {
@@ -632,7 +677,8 @@ export class SmsTriggerDeliveryService {
             // to validate that an approved external capability is still usable.
             const hasStagedSnapshot = this.hasStagedDeliverySnapshot(job);
             const enricher = job.templateKey === MANUAL_SMS_TEMPLATE_KEY ? null : this.enricherRegistry?.get(job.templateKey) ?? null;
-            if (hasStagedSnapshot && (isStandaloneReceiptJob(job) || job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE)) {
+            if (hasStagedSnapshot && (isStandaloneReceiptJob(job) || job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
+                || isServiceRecordReminderTemplate(job.templateKey))) {
                 if (!enricher?.validateStagedSnapshot) {
                     throw new SmsTriggerDeliverySkipError(
                         "receipt_link_validation_unavailable",
@@ -651,7 +697,7 @@ export class SmsTriggerDeliveryService {
             return await this.sendSmsJob(job, config);
         } catch (error) {
             if (error instanceof SmsTriggerDeliverySkipError) {
-                job.cancel(isStandaloneReceiptJob(job) ? error.reason : `메시지 발송 건너뜀: ${error.message}`);
+                job.cancel(this.deliverySkipReason(job, error));
                 this.logger.warn(`[SMS Automation] ${job.templateKey} skipped for job ${job.id}: ${error.reason}`);
                 return false;
             }
@@ -711,7 +757,8 @@ export class SmsTriggerDeliveryService {
             // values against the current recipient/template contract.
             const hasStagedSnapshot = this.hasStagedDeliverySnapshot(job);
             const enricher = job.templateKey === MANUAL_SMS_TEMPLATE_KEY ? null : this.enricherRegistry?.get(job.templateKey) ?? null;
-            if (hasStagedSnapshot && (isStandaloneReceiptJob(job) || job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE)) {
+            if (hasStagedSnapshot && (isStandaloneReceiptJob(job) || job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
+                || isServiceRecordReminderTemplate(job.templateKey))) {
                 if (!enricher?.validateStagedSnapshot) {
                     throw new SmsTriggerDeliverySkipError(
                         "receipt_link_validation_unavailable",
@@ -725,19 +772,19 @@ export class SmsTriggerDeliveryService {
 
             const snapshot = await this.resolveDeliverySnapshot(job);
             const receiptGeneration = enricher?.receiptSnapshotProof?.(job);
-            const serializedSnapshot = hasStagedSnapshot
-                ? job.payload.templateVariables[SMS_DELIVERY_SNAPSHOT_VARIABLE]
-                : receiptGeneration
-                    ? JSON.stringify({ ...JSON.parse(this.serializeSnapshot(snapshot)), receiptGeneration })
-                    : this.serializeSnapshot(snapshot);
+            let serializedSnapshot = job.payload.templateVariables[SMS_DELIVERY_SNAPSHOT_VARIABLE];
+            if (isRecordLinkGroupSnapshotV2(job.payload.recordLinkGroup)) {
+                serializedSnapshot = this.serializeBundleSnapshot(snapshot);
+            } else if (!hasStagedSnapshot) {
+                serializedSnapshot = this.serializeSnapshot(snapshot);
+                if (receiptGeneration) serializedSnapshot = JSON.stringify({ ...JSON.parse(serializedSnapshot), receiptGeneration });
+            }
             if (!serializedSnapshot) {
                 throw new Error("SMS delivery snapshot could not be serialized");
             }
 
-            // Reuse the existing staged snapshot field as the durable frozen
-            // delivery payload. This makes retries consume the same prepared
-            // receipt/message values without introducing another queue or
-            // payload format.
+            // The dispatch fence compares the persisted preparation with the
+            // worker's current snapshot before allowing the provider call.
             job.payload.templateVariables[SMS_DELIVERY_SNAPSHOT_VARIABLE] = serializedSnapshot;
             return Object.freeze({ snapshot, serializedSnapshot });
         } catch (error) {
@@ -752,7 +799,7 @@ export class SmsTriggerDeliveryService {
                 if (!standalone && job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE) {
                     this.receiptRefusals.set(job, error.receiptRecoveryProof ?? null);
                 }
-                job.cancel(standalone ? error.reason : `메시지 발송 건너뜀: ${error.message}`);
+                job.cancel(this.deliverySkipReason(job, error));
                 this.logger.warn(`[SMS Automation] ${job.templateKey} skipped for job ${job.id}: ${error.reason}`);
                 return null;
             }
@@ -771,6 +818,14 @@ export class SmsTriggerDeliveryService {
             }
             throw error;
         }
+    }
+
+    private deliverySkipReason(job: MessageTriggerJobEntity, error: SmsTriggerDeliverySkipError): string {
+        if (isStandaloneReceiptJob(job)
+            || (error.reason === RECORD_LINK_GROUP_CHANGED && isRecordLinkGroupSnapshotV2(job.payload.recordLinkGroup))) {
+            return error.reason;
+        }
+        return `메시지 발송 건너뜀: ${error.message}`;
     }
 
     /**
@@ -808,7 +863,13 @@ export class SmsTriggerDeliveryService {
                 return false;
             }
         }
-        return this.sendSmsJob(job, config, preparation.snapshot);
+        try {
+            return await this.sendSmsJob(job, config, preparation.snapshot);
+        } catch (error) {
+            if (!reminderBundleUrl(job) || !(error instanceof SmsTriggerDeliverySkipError)) throw error;
+            job.cancel(this.deliverySkipReason(job, error));
+            return false;
+        }
     }
 
     private assertDeliveryJob(job: MessageTriggerJobEntity): void {
@@ -861,6 +922,13 @@ export class SmsTriggerDeliveryService {
         const { configuration } = await this.systemSettingService.getMessageAutomationPolicyConfig(job.branchId);
         const retryDelayMs = configuration.smsRetryIntervalMinutes * 60 * 1000;
         const snapshot = preparedSnapshot ?? await this.resolveDeliverySnapshot(job);
+        const bundleReminder = Boolean(reminderBundleUrl(job));
+        const validateBundleReminder = async (tx?: Prisma.TransactionClient) => {
+            if (!bundleReminder) return;
+            const enricher = this.enricherRegistry?.get(job.templateKey as MessageTriggerTemplateKey);
+            if (!enricher?.validateStagedSnapshot) throw new AgentAutomationDispatchUncertainError();
+            await enricher.validateStagedSnapshot(job, tx);
+        };
 
         const pendingAttempt = this.buildSmsLog({
             job,
@@ -915,10 +983,10 @@ export class SmsTriggerDeliveryService {
 
         const admission = await runSmsQuietHoursAdmission(this.quietHours, this.systemSettingService, job.branchId, snapshot.receiver,
             async (decision, transaction): Promise<
-                | { kind: "receipt-fenced"; result: "canceled" | "released" }
+                | { kind: "receipt-fenced"; result: "canceled" | "released" | "reopened" }
                 | { kind: "ready"; attempt: MessageLogEntity }
                 | { kind: "held"; hold: MessageQuietHold }
-                | { kind: "standalone-denied"; reason: string }
+                | { kind: "link-denied"; reason: string }
                 | { kind: "duplicate" }
                 | { kind: "occurrence"; disposition: "accepted" | "held"; at: Date }
                 | { kind: "source-canceled"; cancellation: ManualSourceCancellation }
@@ -934,19 +1002,23 @@ export class SmsTriggerDeliveryService {
                         const canceled = await transaction.message_trigger_job.findFirst({
                             where: { id: job.id, branchId: job.branchId, status: "canceled" }, select: { cancelReason: true },
                         });
-                        const draft = await transaction.message_log.updateMany({
-                            where: { id: persistedAttempt.id, branchId: job.branchId, triggerJobId: job.id,
-                                providerAcceptanceKey: persistedAttempt.providerAcceptanceKey,
-                                providerAcceptanceFingerprint: persistedAttempt.providerAcceptanceFingerprint,
-                                providerAcceptanceState: "prepared", providerCallStartedAt: null },
-                            data: { status: "failed", errorMessage: canceled?.cancelReason, nextRetryAt: null },
-                        });
+                        const where = { id: persistedAttempt.id, branchId: job.branchId, triggerJobId: job.id,
+                            providerAcceptanceKey: persistedAttempt.providerAcceptanceKey,
+                            providerAcceptanceFingerprint: persistedAttempt.providerAcceptanceFingerprint,
+                            providerAcceptanceState: "prepared", providerCallStartedAt: null };
+                        const unsent = await transaction.message_log.findFirst({ where, select: { variables: true } });
+                        const draft = await transaction.message_log.updateMany({ where, data: {
+                            status: "failed", errorMessage: canceled?.cancelReason, nextRetryAt: null,
+                            // A refused receipt's draft is outdated: with this marker retryById refuses to resend it.
+                            variables: { ...(unsent?.variables as Prisma.JsonObject), supersededTriggerJobId: job.id },
+                        } });
                         if (!canceled || draft.count !== 1) throw new AgentAutomationDispatchUncertainError();
                     }
                     if (result !== "allow") return { kind: "receipt-fenced", result };
                 }
                 if (!transaction) {
                     if (snapshot.standaloneLink || isRecordLinkGroup(job)) throw new AgentAutomationDispatchUncertainError();
+                    await validateBundleReminder();
                     // Only the explicit schema-valid OFF direct-builder compatibility path.
                     if (isQuietHoursCanceled(persistedAttempt)) return { kind: "refused", decision: { action: "CANCEL", reevaluateAt: null }, canceledAt: null };
                     return { kind: "ready", attempt: (this.acceptanceService
@@ -997,7 +1069,7 @@ export class SmsTriggerDeliveryService {
                             data: { status: "failed", errorMessage: reason, nextRetryAt: null },
                         });
                         if (failed.count !== 1) throw new AgentAutomationDispatchUncertainError();
-                        return { kind: "standalone-denied", reason };
+                        return { kind: "link-denied", reason };
                     }
                 }
                 const variables = current.variables && typeof current.variables === "object" && !Array.isArray(current.variables)
@@ -1044,18 +1116,22 @@ export class SmsTriggerDeliveryService {
                         if (refused.count !== 1) throw new AgentAutomationDispatchUncertainError();
                         return { kind: "refused" as const, decision: finalDecision, canceledAt, durableCancellation: true as const };
                     }
-                    if (snapshot.standaloneLink) {
-                        const branch = await transaction.$queryRaw<Array<{ id: string }>>`
-                            SELECT id FROM "branch" WHERE id = ${job.branchId}::uuid AND is_active
-                                AND sms_sender_approval_status = 'approved' FOR SHARE
-                        `;
-                        let refusal = branch.length ? null : MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON;
+                    if (snapshot.standaloneLink || bundleReminder) {
+                        let refusal: string | null = null;
+                        if (snapshot.standaloneLink) {
+                            const branch = await transaction.$queryRaw<Array<{ id: string }>>`
+                                SELECT id FROM "branch" WHERE id = ${job.branchId}::uuid AND is_active
+                                    AND sms_sender_approval_status = 'approved' FOR SHARE
+                            `;
+                            if (!branch.length) refusal = MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON;
+                        }
                         if (!refusal) {
                             try {
-                                await this.validateStandaloneHandoff(job, snapshot, transaction);
+                                if (snapshot.standaloneLink) await this.validateStandaloneHandoff(job, snapshot, transaction);
+                                else await validateBundleReminder(transaction);
                             } catch (error) {
                                 if (!(error instanceof SmsTriggerDeliverySkipError)) throw error;
-                                refusal = error.reason;
+                                refusal = this.deliverySkipReason(job, error);
                             }
                         }
                         if (refusal) {
@@ -1070,7 +1146,7 @@ export class SmsTriggerDeliveryService {
                                 where: { id: current.id, branchId: job.branchId, providerAcceptanceState: "prepared" },
                                 data: { status: "failed", nextRetryAt: null, errorMessage: refusal },
                             });
-                            return { kind: "standalone-denied" as const, reason: refusal };
+                            return { kind: "link-denied" as const, reason: refusal };
                         }
                     }
                     if (finalDecision.action === "DEFER") {
@@ -1164,7 +1240,7 @@ export class SmsTriggerDeliveryService {
             this.applyManualSourceCancellation(job, admission.cancellation);
             return false;
         }
-        if (admission.kind === "standalone-denied") {
+        if (admission.kind === "link-denied") {
             job.cancel(admission.reason);
             job.nextAttemptAt = null;
             job.claimToken = null;
@@ -1202,7 +1278,7 @@ export class SmsTriggerDeliveryService {
             return false;
         }
         const attempt = admission.attempt;
-        const recordGroup = isRecordLinkGroup(job);
+        const confidentialRecordLink = grouped || bundleReminder;
 
         try {
             const result = await this.aligoService.sendSms({
@@ -1211,7 +1287,7 @@ export class SmsTriggerDeliveryService {
                 recipientName: snapshot.recipientName,
                 title: snapshot.title,
                 msgType: snapshot.requestedDeliveryType,
-                ...(snapshot.standaloneLink || isRecordLinkGroup(job) ? { confidential: true } : {}),
+                ...(snapshot.standaloneLink || confidentialRecordLink ? { confidential: true } : {}),
                 ...(job.templateKey === MANUAL_SMS_TEMPLATE_KEY ? { testMode: job.payload.templateVariables["testMode"] === "true" } : {}),
             });
             const outcome = classifySmsProviderOutcome(result, countSmsRecipients(snapshot.receiver));
@@ -1230,7 +1306,7 @@ export class SmsTriggerDeliveryService {
             attempt.errorMessage = isAccepted ? null : isPermanent
                 ? `발송 실패: ${rejection.reason}`
                 : snapshot.standaloneLink ? "Standalone receipt delivery rejected"
-                    : recordGroup ? "제공기록지 링크 문자 발송이 거절되었습니다" : result.response.message;
+                    : confidentialRecordLink ? "제공기록지 링크 문자 발송이 거절되었습니다" : result.response.message;
             attempt.status = isAccepted ? "sent" : "failed";
             attempt.attempts += 1;
             attempt.lastAttemptAt = new Date(Date.now());
@@ -1254,7 +1330,7 @@ export class SmsTriggerDeliveryService {
                 attempt.status = "failed";
                 attempt.providerAcceptanceState = "rejected";
                 attempt.providerAcceptedAt = null;
-                attempt.errorMessage = error.message;
+                attempt.errorMessage = bundleReminder ? "제공기록지 링크 문자 발송이 거절되었습니다" : error.message;
                 attempt.attempts += 1;
                 attempt.lastAttemptAt = now;
                 attempt.nextRetryAt = null;
@@ -1262,11 +1338,12 @@ export class SmsTriggerDeliveryService {
                 attempt.variables = { ...attempt.variables, retrySafety: "permanent-provider-rejected" };
                 job.payload.templateVariables["retrySafety"] = "permanent-provider-rejected";
                 await this.persistAttempt(attempt);
+                if (bundleReminder) throw new Error(attempt.errorMessage);
                 throw error;
             }
             job.payload.templateVariables["retrySafety"] = "uncertain";
             const errorMessage = snapshot.standaloneLink ? "Standalone receipt delivery outcome unavailable"
-                : recordGroup ? "제공기록지 링크 문자 발송 결과를 확인할 수 없습니다" : this.formatErrorMessage(error);
+                : confidentialRecordLink ? "제공기록지 링크 문자 발송 결과를 확인할 수 없습니다" : this.formatErrorMessage(error);
             try {
                 if (attempt.providerAcceptanceState === "started") {
                     attempt.markProviderOutcomeUncertain(errorMessage);
@@ -1274,10 +1351,10 @@ export class SmsTriggerDeliveryService {
                 await this.persistAttempt(attempt);
             } catch (logError) {
                 this.logger.warn(
-                    snapshot.standaloneLink ? "Failed to record standalone receipt delivery" : `Failed to record SMS log: ${this.formatErrorMessage(logError)}`,
+                    snapshot.standaloneLink || confidentialRecordLink ? "Failed to record confidential SMS delivery" : `Failed to record SMS log: ${this.formatErrorMessage(logError)}`,
                 );
             }
-            if (snapshot.standaloneLink || recordGroup) throw new Error(errorMessage);
+            if (snapshot.standaloneLink || confidentialRecordLink) throw new Error(errorMessage);
             throw error;
         }
     }
@@ -1336,14 +1413,19 @@ export class SmsTriggerDeliveryService {
             ? { content: payload.messageBody!, version: "manual-inline-v1", hash: this.hash(payload.messageBody), requiredVariableKeys: [] }
             : usesPayloadMessage ? this.resolvePayloadTemplate(job)
             : await this.resolveSystemTemplate(config.systemTemplateKey, branchId, transaction);
-        if (!group && job.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_LINK) {
+        // A caregiver reminder carries its own link(s), written by its enricher: one link fills
+        // serviceRecordUrl, several are rendered below. It is never a record-link group.
+        const reminderLinks = readReminderLinks(job);
+        const reminderTemplate = isServiceRecordReminderTemplate(job.templateKey);
+        const bundleUrl = reminderBundleUrl(job);
+        if ((!group && job.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_LINK) || (reminderTemplate && !reminderLinks)) {
             baseVariables["serviceRecordLinks"] = baseVariables["serviceRecordUrl"] ?? "";
         }
         const missingVariableKeys = template.requiredVariableKeys.filter(
-            (key) => !(group && ["buttonUrl", "serviceRecordUrl", "serviceRecordLinks"].includes(key))
+            (key) => !((group || reminderLinks) && ["buttonUrl", "serviceRecordUrl", "serviceRecordLinks"].includes(key))
                 && !baseVariables[key]?.trim(),
         );
-        if (!group && job.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_LINK
+        if (((!group && job.templateKey === MessageTriggerTemplateKey.SERVICE_RECORD_LINK) || (reminderTemplate && !reminderLinks))
             && !baseVariables["serviceRecordUrl"]?.trim() && !missingVariableKeys.includes("serviceRecordUrl")) {
             missingVariableKeys.push("serviceRecordUrl");
         }
@@ -1356,12 +1438,29 @@ export class SmsTriggerDeliveryService {
         let message: string;
         if (groupSource) {
             const rendered = renderServiceRecordLinks({
-                template: template.content, variables: baseVariables, householdBabyCount: groupSource.householdBabyCount,
+                version: groupSource.version, template: template.content, variables: baseVariables,
+                householdBabyCount: groupSource.householdBabyCount,
                 members: groupSource.links.map(({ activeRank, linkToken }) => ({ activeRank, url: serviceRecordGroupUrl(this.groupConfig!, linkToken) })),
             });
             if (!rendered.ok) throw new Error(`제공기록지 링크 템플릿 오류 (${rendered.reason})`);
             const previewHash = payload.recordLinkGroup?.previewHash;
             if (previewHash && previewHash !== recordLinkHash(rendered.content)) throw new SmsTriggerDeliverySkipError(RECORD_LINK_GROUP_CHANGED);
+            message = rendered.content;
+        } else if (bundleUrl) {
+            const rendered = renderServiceRecordLinks({
+                template: template.content.replace(/\{\{\s*buttonUrl\s*\}\}/g, "{{serviceRecordUrl}}"),
+                variables: baseVariables, householdBabyCount: null, members: [{ activeRank: null, url: bundleUrl }],
+            });
+            if (!rendered.ok || !hasSingleServiceRecordBundleUrl(rendered.content, bundleUrl)) {
+                throw new Error("제공기록지 링크 템플릿 오류");
+            }
+            message = rendered.content;
+        } else if (reminderLinks) {
+            const rendered = renderServiceRecordLinks({
+                template: template.content, variables: baseVariables, householdBabyCount: reminderLinks.householdBabyCount,
+                members: reminderLinks.members,
+            });
+            if (!rendered.ok) throw new Error(`제공기록지 링크 템플릿 오류 (${rendered.reason})`);
             message = rendered.content;
         } else {
             message = usesPayloadMessage ? template.content : this.renderTemplate(template.content, baseVariables);
@@ -1601,7 +1700,7 @@ export class SmsTriggerDeliveryService {
             configHash: params.snapshot.configHash,
             recipientDisplay: params.snapshot.maskedReceiver,
             ...(params.job.payload.sentByUserId ? { sentByUserId: params.job.payload.sentByUserId } : {}),
-            ...(isRecordLinkGroup(params.job) ? { [RECORD_LINK_GROUP_LOG_MARKER]: "1" } : {}),
+            ...(isRecordLinkGroup(params.job) ? { [RECORD_LINK_GROUP_LOG_MARKER]: String(params.job.payload.recordLinkGroup?.version ?? 1) } : {}),
         };
         if (params.config.systemTemplateKey) {
             variables["systemTemplateKey"] = params.config.systemTemplateKey;

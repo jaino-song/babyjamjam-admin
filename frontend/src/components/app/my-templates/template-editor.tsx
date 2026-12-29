@@ -5,8 +5,8 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
 import { FormHelperText } from "@/components/app/ui/form-section";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { ContentPaper } from "../root/content-paper";
 import { useCreateMessageTemplate, useUpdateMessageTemplate } from "@/hooks/use-message-templates";
 import { useLocale } from "@/providers/LocaleProvider";
@@ -22,6 +22,12 @@ import { TemplatePreview } from "./template-preview";
 
 interface TemplateEditorProps {
     initialData?: MessageTemplate;
+    /**
+     * The template being edited has not arrived yet (`initialData` is still missing). The editor
+     * stays mounted as a locked frame (same fields, buttons) whose values wait behind skeletons;
+     * the arriving template is adopted once, and nothing can be saved before that.
+     */
+    isInitialDataPending?: boolean;
 }
 
 const TEMPLATE_NAME_ERROR = "템플릿 이름은 공백 이외의 문자를 포함해야 합니다.";
@@ -32,7 +38,7 @@ interface TemplateFieldErrors {
     content?: string;
 }
 
-export const TemplateEditor = ({ initialData }: TemplateEditorProps) => {
+export const TemplateEditor = ({ initialData, isInitialDataPending = false }: TemplateEditorProps) => {
     const router = useRouter();
     const locale = useLocale();
     const { mutate: createTemplate, isPending: isCreating } = useCreateMessageTemplate();
@@ -45,6 +51,22 @@ export const TemplateEditor = ({ initialData }: TemplateEditorProps) => {
     const [detectedKeys, setDetectedKeys] = useState<string[]>([]);
     const [fieldErrors, setFieldErrors] = useState<TemplateFieldErrors>({});
     const chipEditorRef = useRef<TemplateContentEditorHandle>(null);
+    // Edits stay untouched once adopted: later refetches of the same template never overwrite them.
+    const [adoptedId, setAdoptedId] = useState<string | null>(initialData?.id ?? null);
+    // Locked until the template exists and its values have been adopted into the draft below,
+    // so an empty stand-in is never shown (or saved) as the template's content.
+    const isLocked = isInitialDataPending && !initialData;
+    const isEditFrame = initialData !== undefined || isInitialDataPending;
+
+    // Adopt the arriving template while rendering (not in an effect): the draft is filled before
+    // anything is committed, so the empty stand-in never shows up as the template's content.
+    if (initialData && adoptedId !== initialData.id) {
+        setAdoptedId(initialData.id);
+        setName(initialData.name || "");
+        setContent(initialData.content || "");
+        setVariables(initialData.variables || []);
+        setFieldErrors({});
+    }
 
     useEffect(() => {
         const keys = extractVariables(content);
@@ -69,6 +91,7 @@ export const TemplateEditor = ({ initialData }: TemplateEditorProps) => {
     }, [content]);
 
     const handleSave = () => {
+        if (isLocked) return;
         const nextFieldErrors: TemplateFieldErrors = {
             name: name.trim().length > 0 ? undefined : TEMPLATE_NAME_ERROR,
             content: content.trim().length > 0 ? undefined : TEMPLATE_CONTENT_ERROR,
@@ -140,19 +163,31 @@ export const TemplateEditor = ({ initialData }: TemplateEditorProps) => {
                             {t(locale, "template-editor.name-label")}
                             <span className="text-destructive ml-1">*</span>
                         </Label>
-                        <Input
-                            data-component="desktop_my-templates_editor_name-input"
-                            id="template-name"
-                            value={name}
-                            onChange={(e) => {
-                                setName(e.target.value);
-                                setFieldErrors((current) => ({ ...current, name: undefined }));
-                            }}
-                            placeholder={t(locale, "template-editor.name-placeholder")}
-                            error={Boolean(fieldErrors.name)}
-                            aria-invalid={fieldErrors.name ? "true" : undefined}
-                            aria-describedby={fieldErrors.name ? nameErrorId : undefined}
-                        />
+                        <div className="relative">
+                            <Input
+                                data-component="desktop_my-templates_editor_name-input"
+                                id="template-name"
+                                value={isLocked ? "" : name}
+                                disabled={isLocked}
+                                aria-busy={isLocked || undefined}
+                                onChange={(e) => {
+                                    setName(e.target.value);
+                                    setFieldErrors((current) => ({ ...current, name: undefined }));
+                                }}
+                                placeholder={isLocked ? undefined : t(locale, "template-editor.name-placeholder")}
+                                error={Boolean(fieldErrors.name)}
+                                aria-invalid={fieldErrors.name ? "true" : undefined}
+                                aria-describedby={fieldErrors.name ? nameErrorId : undefined}
+                            />
+                            {isLocked ? (
+                                <Skeleton
+                                    data-component="desktop_my-templates_editor_name-input_skeleton"
+                                    role="status"
+                                    aria-label="템플릿 이름을 불러오는 중"
+                                    className="pointer-events-none absolute inset-[2px] rounded-[10px] bg-v3-dim-white"
+                                />
+                            ) : null}
+                        </div>
                         {fieldErrors.name ? (
                             <FormHelperText
                                 id={nameErrorId}
@@ -170,8 +205,9 @@ export const TemplateEditor = ({ initialData }: TemplateEditorProps) => {
                         id="template-content"
                         dataComponent="desktop_my-templates_editor"
                         label={<>{t(locale, "template-editor.content-label")}<span className="text-destructive ml-1">*</span></>}
-                        quickInsert={<VariableInserter onInsert={handleInsertVariable} />}
-                        content={content}
+                        quickInsert={<VariableInserter onInsert={handleInsertVariable} disabled={isLocked} />}
+                        pending={isLocked}
+                        content={isLocked ? "" : content}
                         onContentChange={(nextContent) => {
                             setContent(nextContent);
                             setFieldErrors((current) => ({ ...current, content: undefined }));
@@ -207,7 +243,51 @@ export const TemplateEditor = ({ initialData }: TemplateEditorProps) => {
                 ) : null}
             </ContentPaper>
 
-            {variables.length > 0 && (
+            {isEditFrame ? (
+                <div data-component="desktop_my-templates_editor_variables">
+                    <h3 className="text-lg font-semibold mb-3 px-1">
+                        {t(locale, "template-editor.variable-settings")}
+                    </h3>
+                    {/* Fixed-size viewport: the rows scroll inside it, so the content below
+                      * (and the action buttons) never move whether the variables are loading,
+                      * few or many. It is focusable so keyboard users can scroll it. */}
+                    <div
+                        data-component="desktop_my-templates_editor_variables_viewport"
+                        role="region"
+                        aria-label="변수 설정 목록"
+                        aria-busy={isLocked || undefined}
+                        tabIndex={0}
+                        className="flex h-[calc(240px*var(--glint-ui-scale,1))] flex-col gap-3 overflow-y-auto"
+                    >
+                        {isLocked ? (
+                            <>
+                                <Skeleton
+                                    data-component="desktop_my-templates_editor_variables_skeleton"
+                                    role="status"
+                                    aria-label="변수 설정을 불러오는 중"
+                                    className="h-16 w-full shrink-0 rounded-[12px] bg-v3-dim-white"
+                                />
+                                <Skeleton className="h-16 w-full shrink-0 rounded-[12px] bg-v3-dim-white" />
+                            </>
+                        ) : variables.length > 0 ? (
+                            variables.map((variable) => (
+                                <VariableConfigurator
+                                    key={variable.key}
+                                    variable={variable}
+                                    onChange={handleVariableChange}
+                                />
+                            ))
+                        ) : (
+                            <p
+                                data-component="desktop_my-templates_editor_variables_empty"
+                                className="px-1 text-sm text-muted-foreground"
+                            >
+                                이 템플릿에는 변수가 없어요.
+                            </p>
+                        )}
+                    </div>
+                </div>
+            ) : variables.length > 0 ? (
                 <div>
                     <h3 className="text-lg font-semibold mb-3 px-1">
                         {t(locale, "template-editor.variable-settings")}
@@ -222,18 +302,19 @@ export const TemplateEditor = ({ initialData }: TemplateEditorProps) => {
                         ))}
                     </div>
                 </div>
-            )}
+            ) : null}
 
-            {detectedKeys.length === 0 && content.length > 0 && (
-                <Alert>
-                    <AlertTitle>Tip</AlertTitle>
-                    <AlertDescription>
-                        {t(locale, "template-editor.no-variables-hint")}
-                    </AlertDescription>
-                </Alert>
-            )}
-
-            <TemplatePreview isTemplatePreview content={content} variables={variables} />
+            <TemplatePreview
+                isTemplatePreview
+                pending={isLocked}
+                content={content}
+                variables={variables}
+                emptyVariablesHint={
+                    !isLocked && detectedKeys.length === 0 && content.length > 0
+                        ? t(locale, "template-editor.no-variables-hint")
+                        : undefined
+                }
+            />
 
             <div className="flex justify-end gap-3 pb-6">
                 <Button variant="outline" onClick={() => router.back()}>
@@ -243,7 +324,7 @@ export const TemplateEditor = ({ initialData }: TemplateEditorProps) => {
                     onClick={handleSave}
                     loading={isPending}
                     loadingLabel="저장 중"
-                    disabled={isPending || isOverBodyLimit}
+                    disabled={isLocked || isPending || isOverBodyLimit}
                     aria-describedby={hasValidationErrors ? validationSummaryId : undefined}
                 >
                     {t(locale, "common.save")}

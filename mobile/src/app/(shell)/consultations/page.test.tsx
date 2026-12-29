@@ -43,12 +43,14 @@ jest.mock("@/hooks/useListInfiniteScroll", () => ({
 }));
 
 jest.mock("@/components/app/mobile-redesign/primitives", () => ({
-  ListCard: ({ beforeFilters, children, count, filters }: { beforeFilters?: React.ReactNode; children: React.ReactNode; count: React.ReactNode; filters: Array<{ label: string; count: string }> }) => (
-    <div data-component="test-consultations-list-card"><span data-testid="title-count">{count}</span><div data-testid="pills">{filters.map((filter) => <span key={filter.label}>{filter.label}:{filter.count}</span>)}</div>{beforeFilters}{children}</div>
+  ListCard: ({ beforeFilters, children, count, filters }: { beforeFilters?: React.ReactNode; children: React.ReactNode; count: React.ReactNode; filters: Array<{ label: string; count: string; skeleton?: boolean }> }) => (
+    <div data-component="test-consultations-list-card"><span data-testid="title-count">{count}</span><div data-testid="pills">{filters.map((filter) => <span key={filter.label}>{filter.label}:{filter.skeleton ? "…" : filter.count}</span>)}</div>{beforeFilters}{children}</div>
   ),
   ListItemRow: ({ name, onClick }: { name: React.ReactNode; onClick?: () => void }) => (
     <button type="button" onClick={onClick}>{name}</button>
   ),
+  ListCountSkeleton: () => <span data-slot="list-count-skeleton" />,
+  ListRowsSkeleton: () => <div data-slot="rows-skeleton" />,
   ListLoadMoreButton: () => null,
   ListLoadMoreSentinel: () => null,
 }));
@@ -156,9 +158,13 @@ describe("mobile consultations page", () => {
     expect(screen.getByText("불러오는 중")).toHaveClass("sr-only");
     expect(screen.queryByText("상담 문의가 없습니다.")).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(Array.from(container.querySelectorAll('[data-slot="stat-mini-value"]')).map((el) => el.textContent)).toEqual(["—", "—", "—", "—"]);
-    expect(screen.getByTestId("title-count")).toHaveTextContent("—");
-    expect(screen.getByTestId("pills")).toHaveTextContent("전체:—미확인:—확인:—");
+    // Waiting counts are placeholders in their own slots, never a false value.
+    expect(Array.from(container.querySelectorAll('[data-slot="stat-mini-value"]')).map((el) => el.textContent)).toEqual(["", "", "", ""]);
+    expect(container.querySelectorAll(".mini-stat-skeleton")).toHaveLength(4);
+    expect(container.querySelector('[data-slot="list-count-skeleton"]')).toBeInTheDocument();
+    expect(screen.getByTestId("title-count")).not.toHaveTextContent("—");
+    expect(screen.getByTestId("pills")).toHaveTextContent("전체:…미확인:…확인:…");
+    expect(container.querySelector('[data-slot="rows-skeleton"]')).toBeInTheDocument();
   });
 
   it("keeps the cached list when a refetch is paused offline", () => {

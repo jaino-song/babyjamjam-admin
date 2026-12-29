@@ -6,12 +6,18 @@ interface PolicyInfoRowsProps {
   "data-component": string;
   title?: string;
   rows: MessageAutomationPolicyRow[];
+  /** Keep every value on one fixed-height line that scrolls inside its own labelled, focusable box. */
+  boundedValues?: boolean;
 }
+
+const BOUNDED_VALUE_CLASS =
+  "min-w-0 w-[60%] shrink-0 h-[calc(18px*var(--glint-ui-scale,1))] overflow-x-auto overflow-y-hidden whitespace-nowrap leading-[calc(18px*var(--glint-ui-scale,1))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
 
 export function PolicyInfoRows({
   "data-component": dataComponent,
   title = "규칙",
   rows,
+  boundedValues = false,
 }: PolicyInfoRowsProps) {
   return (
     <section
@@ -44,7 +50,10 @@ export function PolicyInfoRows({
           <span
             data-component={`${dataComponent}_${row.id}_value`}
             data-slot="info-row-value"
-            className="info-row-value"
+            role={boundedValues ? "group" : undefined}
+            aria-label={boundedValues ? `${row.label} 내용` : undefined}
+            tabIndex={boundedValues ? 0 : undefined}
+            className={boundedValues ? `info-row-value ${BOUNDED_VALUE_CLASS}` : "info-row-value"}
           >
             {row.value}
           </span>

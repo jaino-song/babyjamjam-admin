@@ -67,6 +67,24 @@ describe("TemplatesPage", () => {
     expect(screen.queryByRole("link", { name: "메시지" })).not.toBeInTheDocument();
   });
 
+  it("lists the two caregiver missed-record reminders under 제공인력 대상 with name and description", () => {
+    mockUseSystemTemplates.mockReturnValue({ data: [
+      { templateKey: "GREETING", name: "첫 인사", group: "mother", groupLabel: "산모 대상" },
+      { templateKey: "SERVICE_RECORD_REMINDER", name: "제공기록지 미작성 알림", description: "기록이 제출되지 않은 날의 다음 날 오전 9시에 제공인력에게 발송", group: "provider", groupLabel: "제공인력 대상" },
+      { templateKey: "SERVICE_RECORD_MISSED_DATES", name: "제공기록지 미제출 날짜 안내", description: "서비스 종료일 오전 9시에, 제출되지 않은 날짜가 있는 제공인력에게 발송", group: "provider", groupLabel: "제공인력 대상" },
+    ], isLoading: false });
+    const { container } = render(<TemplatesPage />);
+
+    const sections = Array.from(container.querySelectorAll('[data-slot="section-header"]')).map((node) => node.textContent);
+    expect(sections).toEqual(["산모 대상", "제공인력 대상"]);
+    const providerRows = Array.from(container.querySelectorAll(".list-item")).filter((row) => /제공기록지/.test(row.textContent ?? ""));
+    expect(providerRows).toHaveLength(2);
+    expect(providerRows[0]).toHaveTextContent("제공기록지 미작성 알림");
+    expect(providerRows[0]).toHaveTextContent("기록이 제출되지 않은 날의 다음 날 오전 9시에 제공인력에게 발송");
+    expect(providerRows[1]).toHaveTextContent("제공기록지 미제출 날짜 안내");
+    expect(providerRows[1]).toHaveTextContent("서비스 종료일 오전 9시에, 제출되지 않은 날짜가 있는 제공인력에게 발송");
+  });
+
   it("renders server group headings in response order with an ungrouped legacy fallback", () => {
     mockUseSystemTemplates.mockReturnValue({ data: [
       { templateKey: "GREETING", name: "첫 인사", group: "mother", groupLabel: "산모 대상" },

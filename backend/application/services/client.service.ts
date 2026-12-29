@@ -116,7 +116,10 @@ import {
     type ClientRecordCompletion,
     ServiceStatusType,
 } from "domain/value-objects/service-status.vo";
-import { normalizeEformsignStatusCode } from "domain/utils/eformsign-status-code";
+import {
+    resolveReviewStageStatusCode,
+    reviewerTempSaveStorageFilter,
+} from "domain/utils/eformsign-status-code";
 import { isRevokeRequestedStatus } from "domain/constants/eformsign-doc-status.constants";
 import {
     EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES,
@@ -249,6 +252,7 @@ export type ClientBadgeStatus =
     | "terminated"
     | "expired"
     | "completed"
+    | "recordIncomplete"
     | "signed"
     | "breastPump"
     | "careCenter";
@@ -571,6 +575,7 @@ export class ClientService {
                     detailSourceUpdatedDate: true,
                     detailSyncedAt: true,
                     statusType: true,
+                    stepType: true,
                     voidedAt: true,
                 },
             });
@@ -612,7 +617,7 @@ export class ClientService {
                 if (doc.clientId === client.id) return true;
                 // 계약-05: a document not yet linked to this client is linked only in an
                 // allowed status. Rows already linked to it are kept in any non-deleted one.
-                if (!isEformsignAutoLinkEligibleStatus(doc.statusType)) return false;
+                if (!isEformsignAutoLinkEligibleStatus(doc.statusType, doc.stepType)) return false;
                 const detail = toEformsignDocumentDetail(doc.detailPayload);
                 const candidate = detail
                     ? extractEformsignContractClientCandidate(detail)
@@ -724,6 +729,7 @@ export class ClientService {
                         detailSourceUpdatedDate: true,
                         detailSyncedAt: true,
                         statusType: true,
+                        stepType: true,
                         voidedAt: true,
                     },
                 });
@@ -745,7 +751,7 @@ export class ClientService {
                         // status; the pointer document may already be this client's.
                         || (
                             reassignIds.has(id)
-                            && !isEformsignAutoLinkEligibleStatus(locked.statusType)
+                            && !isEformsignAutoLinkEligibleStatus(locked.statusType, locked.stepType)
                         )
                         || !isMatchingContractPhoneCandidate(
                             locked,
@@ -797,7 +803,10 @@ export class ClientService {
                         where: {
                             id: { in: documentIdsToReassign },
                             permanentPurgeRequestedAt: null,
-                            statusType: { in: [...EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES] },
+                            AND: [{ OR: [
+                                { statusType: { in: [...EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES] } },
+                                reviewerTempSaveStorageFilter(),
+                            ] }],
                             syncStatus: "ready",
                             detailSourceUpdatedDate: { not: null },
                             detailSyncedAt: { not: null },
@@ -1021,7 +1030,7 @@ export class ClientService {
         ]);
     }
 
-    private mapServiceStatusToBadge(status: string | null): {
+    private mapServiceStatusToBadge(status: string | null, serviceRecordOverdue = false): {
         status: ClientBadgeStatus;
         label: string;
         tone: ClientBadgeTone;
@@ -1038,7 +1047,9 @@ export class ClientService {
             case SERVICE_STATUS.TERMINATED:
                 return { status: "terminated", label: "중단", tone: "danger" };
             case SERVICE_STATUS.COMPLETED:
-                return { status: "completed", label: "완료", tone: "success" };
+                return serviceRecordOverdue
+                    ? { status: "recordIncomplete", label: "기록 미완료", tone: "warning" }
+                    : { status: "completed", label: "완료", tone: "success" };
             default:
                 return { status: "pending", label: "-", tone: "warning" };
         }
@@ -1163,6 +1174,8 @@ export class ClientService {
         /** The current contract is 040/045 (철회 요청됨): still live, cancellation only requested. */
         contractRevokeRequested: boolean;
         serviceStatus: string | null;
+        /** Completed by the dates, but the service record is incomplete: shown as 기록 미완료. */
+        serviceRecordOverdue?: boolean;
         breastPump: boolean;
         careCenter: boolean | null;
     }): ClientBadge[] {
@@ -1213,7 +1226,7 @@ export class ClientService {
             });
         }
 
-        const serviceBadge = this.mapServiceStatusToBadge(params.serviceStatus);
+        const serviceBadge = this.mapServiceStatusToBadge(params.serviceStatus, params.serviceRecordOverdue);
         badges.push({
             key: "service_status",
             status: serviceBadge.status,
@@ -2059,7 +2072,7 @@ export class ClientService {
                 ? "deleted"
                 : isVoidedContractSignal(latestContract)
                     ? "voided"
-                    : this.mapStatusTypeToDocumentStatus(latestContract?.statusType);
+                    : this.mapStatusTypeToDocumentStatus(latestContract?.statusType, latestContract?.stepType);
             const hasActiveContractDocument = ACTIVE_DOCUMENT_STATUSES.has(documentStatus);
             const contractSignals = {
                 clientId: client.id,
@@ -2074,6 +2087,7 @@ export class ClientService {
                 contractActionRequired: this.computeContractActionRequired(contractSignals, calendar),
                 contractRevokeRequested: documentStatus === "revoke_requested",
                 serviceStatus: computedStatus,
+                serviceRecordOverdue: serviceState.serviceRecordOverdue,
                 breastPump: client.breastPump,
                 careCenter: client.careCenter,
             });
@@ -2316,8 +2330,11 @@ export class ClientService {
         }
     }
 
-    private mapStatusTypeToDocumentStatus(statusType?: string): DocumentStatusType {
-        const normalized = normalizeEformsignStatusCode(statusType);
+    private mapStatusTypeToDocumentStatus(
+        statusType: string | undefined,
+        stepType: string | null | undefined,
+    ): DocumentStatusType {
+        const normalized = resolveReviewStageStatusCode(statusType, stepType);
         if (normalized === "000") return null;
 
         if (COMPLETED_DOCUMENT_STATUS_TYPES.has(normalized)) return "completed";

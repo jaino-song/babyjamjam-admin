@@ -299,8 +299,8 @@ export function getContractMutationFieldId(
 export function resolveFinalizeDateInput(
   currentDocumentId: string | undefined,
   nextDocumentId: string,
-  currentValue: string,
-  initialValue: string,
-): string {
+  currentValue: string | null,
+  initialValue: string | null,
+): string | null {
   return currentDocumentId === nextDocumentId ? currentValue : initialValue;
 }

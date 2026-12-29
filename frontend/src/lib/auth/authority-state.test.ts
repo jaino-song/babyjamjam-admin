@@ -5,6 +5,7 @@ import { useClientWizardStore } from "@/stores/client-wizard-store";
 import { useEmployeeDialogStore } from "@/stores/employee-dialog-store";
 import { useEmployeeWizardStore } from "@/stores/employee-wizard-store";
 import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { useTemplateStore } from "@/stores/template-store";
 
 import { resetAuthorityState } from "./authority-state";
@@ -14,6 +15,7 @@ function seedIdentityA(queryClient: QueryClient) {
   queryClient.setQueryData(["clients", "branch-a"], { id: "client-a", name: "A's client" });
 
   useFormStore.setState({ name: "A's client", phone: "010-1111-1111", clientId: 101 });
+  useMessageFormStore.setState({ name: "A's client", phone: "010-1111-1111", clientId: 101 });
   useClientWizardStore.setState({ name: "A's client", phone: "010-1111-1111" });
   useEmployeeWizardStore.setState({ name: "A's employee", phone: "010-2222-2222" });
   useClientDialogStore.setState({ prefillName: "A's client" });
@@ -32,6 +34,7 @@ describe("resetAuthorityState", () => {
   beforeEach(() => {
     queryClient = new QueryClient();
     useFormStore.getState().resetAll();
+    useMessageFormStore.getState().resetAll();
     useClientWizardStore.getState().reset();
     useEmployeeWizardStore.getState().reset();
     useClientDialogStore.getState().reset();
@@ -51,6 +54,7 @@ describe("resetAuthorityState", () => {
     expect(queryClient.getQueryData(["authUser"])).toBeUndefined();
     expect(queryClient.getQueryData(["clients", "branch-a"])).toBeUndefined();
     expect(useFormStore.getState()).toMatchObject({ name: "", phone: "", clientId: null });
+    expect(useMessageFormStore.getState()).toMatchObject({ name: "", phone: "", clientId: null });
     expect(useClientWizardStore.getState()).toMatchObject({ name: "", phone: "" });
     expect(useEmployeeWizardStore.getState()).toMatchObject({ name: "", phone: "" });
     expect(useClientDialogStore.getState()).toMatchObject({ prefillName: "" });

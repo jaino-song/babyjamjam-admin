@@ -7,6 +7,9 @@ import StatsPage from "./page";
 import TrafficDetailPage from "./traffic/page";
 import FunnelDetailPage from "./funnel/page";
 import InquiriesDetailPage from "./inquiries/page";
+import { resolveServerTree } from "@/features/stats/resolve-server-tree";
+
+const resolved = async (page: Promise<React.ReactNode>) => resolveServerTree(await page);
 
 jest.mock("next/navigation", () => ({
   redirect: jest.fn(() => { throw new Error("redirect"); }),
@@ -36,7 +39,7 @@ it.each([
   jest.mocked(getCurrentUser).mockResolvedValue({ role: "owner" } as never);
   jest.mocked(getSummary).mockResolvedValue({} as never);
 
-  const { container } = render(await Page({}));
+  const { container } = render(await resolved(Page({})));
 
   expect(screen.getByText(/연결이 설정되지 않아/)).toBeInTheDocument();
   expect(screen.getAllByText("—").length).toBeGreaterThan(0);
@@ -46,7 +49,10 @@ it.each([
     expect(screen.queryByText(/Mobile/)).not.toBeInTheDocument();
   }
   expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
-  expect(screen.queryByText("통계를 불러오지 못했습니다")).not.toBeInTheDocument();
+  // The only error text allowed is the hidden, inert placeholder that holds the banner's row.
+  for (const el of screen.queryAllByText("통계를 불러오지 못했습니다")) {
+    expect(el.closest('[data-slot="query-error-reserved"]')).toHaveAttribute("aria-hidden", "true");
+  }
   expect(screen.queryByRole("button", { name: /다시 시도/ })).not.toBeInTheDocument();
   for (const [name, query] of Object.entries(posthog)) {
     if (name.startsWith("get")) expect(query).not.toHaveBeenCalled();

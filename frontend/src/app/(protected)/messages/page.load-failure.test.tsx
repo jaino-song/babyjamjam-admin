@@ -10,6 +10,7 @@ import MessagesPage from "./page";
 // QueryErrorState (never mocked), and assert both directions of each state.
 
 jest.mock("next/navigation", () => ({
+  usePathname: () => "/messages",
   useRouter: () => ({ push: jest.fn() }),
   useSearchParams: () => new URLSearchParams(),
 }));

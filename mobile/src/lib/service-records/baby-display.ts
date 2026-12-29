@@ -1,6 +1,6 @@
 import type { ServiceRecordContext } from "@babyjamjam/service-record-ui";
 import { serviceRecordBabyLabel } from "@babyjamjam/shared/constants/service-record-display";
-import type { AdminServiceRecordCaseSummary } from "@babyjamjam/shared/types/service-record";
+import type { AdminServiceRecordCaseSummary, ServiceRecordLinkCaseSummary } from "@babyjamjam/shared/types/service-record";
 
 import type { Client } from "@/lib/client/types";
 
@@ -24,4 +24,8 @@ export function activeServiceRecordBabyLabel(
 ): string | null {
     if (!record?.babyId || record.retired) return null;
     return serviceRecordBabyLabel({ rank: record.rank, babyCount: record.babyCount, babyName });
+}
+
+export function caregiverBundleBabyLabel({ rank, displayName }: ServiceRecordLinkCaseSummary): string {
+    return serviceRecordBabyLabel({ rank, babyCount: Math.max(rank, 2), babyName: displayName }) ?? "아기";
 }

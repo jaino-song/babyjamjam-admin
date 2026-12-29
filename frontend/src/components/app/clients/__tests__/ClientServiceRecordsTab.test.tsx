@@ -333,6 +333,106 @@ describe("ClientServiceRecordsTab", () => {
             ]]);
         });
 
+        describe("per-baby resend confirmation", () => {
+            const sentAssignment = createAssignment(assignment.scheduleId, "sent");
+            const firstCaseId = cases[0].caseId;
+            const resendLabel = "메시지 재전송";
+
+            function resendTab(caseId: string, assignmentVersion: number, currentAssignment = sentAssignment) {
+                return <ClientServiceRecordsTab data-component={TEST_COMPONENT}
+                    clientId={clientId} isLoading={false} isError={false}
+                    selectedCaseId={caseId}
+                    overview={{
+                        assignments: [currentAssignment],
+                        cases: cases.map((item) => ({
+                            ...item,
+                            linkAssignments: [{
+                                scheduleId: assignment.scheduleId, employeeId: assignment.employee.id, assignmentVersion,
+                            }],
+                        })),
+                        legacyLinkAssignment: null,
+                        record: createCaseRecord(caseId),
+                    }}
+                />;
+            }
+
+            function approveResendButton() {
+                const dialog = screen.getByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" });
+                return within(dialog).getByRole("button", { name: resendLabel });
+            }
+
+            beforeEach(() => {
+                mutateAsync.mockResolvedValue({ ok: true, status: "sent" });
+            });
+
+            it.each([
+                { changed: "assignment version", caseId: secondCaseId, assignmentVersion: 9 },
+                { changed: "selected case", caseId: firstCaseId, assignmentVersion: 7 },
+            ])("blocks approval when the $changed changes after opening", ({ caseId, assignmentVersion }) => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(approveResendButton()).toBeEnabled();
+
+                rerender(resendTab(caseId, assignmentVersion));
+
+                const approve = approveResendButton();
+                expect(approve).toBeDisabled();
+                fireEvent.click(approve);
+                expect(mutateAsync).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                { changed: "assignment version", caseId: secondCaseId, assignmentVersion: 9 },
+                { changed: "selected case", caseId: firstCaseId, assignmentVersion: 7 },
+            ])("blocks an approve handler captured before the $changed changed", async ({ caseId, assignmentVersion }) => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(approveResendButton()).toBeEnabled();
+                const staleApprove = mockResendModalRenders[mockResendModalRenders.length - 1].onApprove;
+
+                rerender(resendTab(caseId, assignmentVersion));
+
+                await act(async () => {
+                    staleApprove();
+                });
+                expect(mutateAsync).not.toHaveBeenCalled();
+            });
+
+            it("blocks an approve handler captured before the caregiver was replaced", async () => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(approveResendButton()).toBeEnabled();
+                const staleApprove = mockResendModalRenders[mockResendModalRenders.length - 1].onApprove;
+
+                rerender(resendTab(secondCaseId, 7, { ...sentAssignment, replaced: true }));
+
+                expect(approveResendButton()).toBeDisabled();
+                await act(async () => {
+                    staleApprove();
+                });
+                expect(mutateAsync).not.toHaveBeenCalled();
+            });
+
+            it("resends only the confirmed baby when a refresh keeps the same assignment version", async () => {
+                const { rerender } = render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+
+                rerender(resendTab(secondCaseId, 7));
+
+                const approve = approveResendButton();
+                expect(approve).toBeEnabled();
+                await act(async () => {
+                    fireEvent.click(approve);
+                });
+                expect(mutateAsync.mock.calls).toEqual([[
+                    {
+                        clientId, scheduleId: assignment.scheduleId,
+                        target: { employeeId: assignment.employee.id, members: [{ caseId: secondCaseId, assignmentVersion: 7 }] },
+                    },
+                ]]);
+            });
+        });
+
         it.each([
             { action: "유지", mutate: mockKeepPeriod, result: { keptSessionIndexes: [2] }, extra: { sessionIndexes: [2] } },
             { action: "변경", mutate: mockFitPeriod, result: { startDate: "2026-08-07", endDate: "2026-08-20" }, extra: {} },
@@ -2364,5 +2464,58 @@ describe("ClientServiceRecordsTab", () => {
                 `[data-component="${TEST_COMPONENT}_overview-grid_header-card_head"] [data-component="${TEST_COMPONENT}_overview-grid_header-card_body_caption"]`,
             ),
         ).not.toBeInTheDocument();
+    });
+
+    describe("link validity until the record is complete", () => {
+        function assignmentWithToken(validUntilRecordComplete?: boolean) {
+            const assignment = createAssignment(1, "sent");
+            assignment.link.token = {
+                ...assignment.link.token!,
+                // The link's date has passed, but the server keeps it active until the record is complete.
+                expiresAt: "2026-06-01T20:00:00+09:00",
+                ...(validUntilRecordComplete === undefined ? {} : { validUntilRecordComplete }),
+            };
+            return assignment;
+        }
+        function renderCard(layout: "desktop" | "mobile", assignment: ServiceRecordAssignment) {
+            return render(<ClientServiceRecordsTab data-component={TEST_COMPONENT}
+                layout={layout} clientId={100} isLoading={false} isError={false}
+                overview={{ assignments: [assignment] }} />);
+        }
+        const linkRowSelector = `[data-component="${TEST_COMPONENT}_overview-grid_link-card_row"]`;
+
+        it("adds the 링크 유효 row to the desktop link card only when validUntilRecordComplete is true", () => {
+            const { container } = renderCard("desktop", assignmentWithToken(true));
+
+            const rows = container.querySelectorAll(linkRowSelector);
+            expect(rows).toHaveLength(5);
+            const validRow = screen.getByText("링크 유효").closest(linkRowSelector);
+            expect(validRow).toHaveTextContent("기록지가 완성될 때까지 유효");
+            expect(rows[4]).toBe(validRow);
+            // The buttons stay.
+            expect(screen.getByRole("button", { name: "메시지 재전송" })).toBeInTheDocument();
+        });
+
+        it.each([
+            ["false", false],
+            ["absent", undefined],
+        ])("keeps the desktop link card unchanged when the value is %s", (_name, value) => {
+            const { container } = renderCard("desktop", assignmentWithToken(value));
+
+            expect(container.querySelectorAll(linkRowSelector)).toHaveLength(4);
+            expect(screen.queryByText("링크 유효")).not.toBeInTheDocument();
+            expect(screen.queryByText("기록지가 완성될 때까지 유효")).not.toBeInTheDocument();
+        });
+
+        it("replaces the past expiry date with 링크 유효 in the mobile layout and keeps 링크 만료 otherwise", () => {
+            const { unmount } = renderCard("mobile", assignmentWithToken(true));
+            expect(screen.getByText("링크 유효").closest("div")).toHaveTextContent("기록지가 완성될 때까지 유효");
+            expect(screen.queryByText("링크 만료")).not.toBeInTheDocument();
+            unmount();
+
+            renderCard("mobile", assignmentWithToken(false));
+            expect(screen.getByText("링크 만료").closest("div")).toHaveTextContent("2026.06.01 20:00");
+            expect(screen.queryByText("링크 유효")).not.toBeInTheDocument();
+        });
     });
 });

@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { ComponentProps, CSSProperties, ReactNode, RefObject } from "react";
-import { ChevronDown, ChevronRight, FileCheck2, type LucideIcon } from "lucide-react";
+import { Calculator, ChevronDown, ChevronRight, FileCheck2, type LucideIcon } from "lucide-react";
 
 import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
 import { StatusPill } from "@/components/app/ui/status-badge";
@@ -19,6 +19,7 @@ const LIST_LOAD_MORE_BUTTON_SOURCE_COMPONENT = "ListLoadMoreButton";
 const LIST_LOAD_MORE_SENTINEL_SOURCE_COMPONENT = "ListLoadMoreSentinel";
 const LIST_COUNT_SKELETON_SOURCE_COMPONENT = "ListCountSkeleton";
 const LIST_ROWS_SKELETON_SOURCE_COMPONENT = "ListRowsSkeleton";
+const STANDARD_PRICE_SUBGROUP_ROW_COUNT = 3;
 const FILTER_PILLS_SOURCE_COMPONENT = "FilterPills";
 const MOBILE_SECTION_NAV_SOURCE_COMPONENT = "MobileSectionNav";
 const LIST_CARD_SOURCE_COMPONENT = "ListCard";
@@ -44,20 +45,30 @@ export function ListLoadMoreButton({
       disabled={isLoading}
       aria-busy={isLoading}
       className={cn(
-        "flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 text-v3-primary",
-        isLoading ? "cursor-default" : "peek-bounce"
+        "relative flex min-h-[44px] min-w-[44px] flex-col items-center justify-center text-v3-primary",
+        isLoading && "cursor-default"
       )}
       data-component={dataComponent}
       data-source-component={LIST_LOAD_MORE_BUTTON_SOURCE_COMPONENT}
       aria-label="더 많은 항목 불러오기"
     >
-      {isLoading ? (
-        <Spinner size="sm" data-component={`${dataComponent}_spinner`} />
-      ) : (
-        <>
-          <span className="text-[0.78rem] font-bold">탭하여 더보기</span>
-          <ChevronDown size={20} strokeWidth={2.5} />
-        </>
+      {/* The idle label stays in the flow while loading (hidden, not removed) so the
+          button keeps the exact same box and the spinner swap moves nothing at any root size. */}
+      <span
+        className={cn("flex flex-col items-center justify-center gap-0.5", isLoading && "invisible")}
+        data-slot="list-load-more-idle"
+        aria-hidden={isLoading ? true : undefined}
+      >
+        <span className="text-[0.78rem] font-bold">탭하여 더보기</span>
+        <ChevronDown size={20} strokeWidth={2.5} />
+      </span>
+      {isLoading && (
+        <span
+          className="absolute inset-0 flex items-center justify-center"
+          data-slot="list-load-more-spinner"
+        >
+          <Spinner size="sm" data-component={`${dataComponent}_spinner`} />
+        </span>
       )}
     </button>
   );
@@ -106,7 +117,8 @@ export function ListCountSkeleton({
 }) {
   return (
     <span
-      className="inline-block h-[0.7rem] w-7 animate-pulse rounded-full bg-v3-dim-white align-middle"
+      className="list-count-skeleton skeleton-base"
+      data-slot="list-count-skeleton"
       data-component={dataComponent}
       data-source-component={LIST_COUNT_SKELETON_SOURCE_COMPONENT}
     />
@@ -148,8 +160,8 @@ export function ListRowsSkeleton({
   /**
    * Prices-style grouped body: wraps the rows in the same
    * `.variant-block > .section-block` pair the loaded page renders and
-   * reserves the group header slot (`.section-header`) above the first row.
-   * Without it the loaded group headers push the whole list down ~74px.
+   * reserves the group header slot (`.section-header`) above each subgroup.
+   * Price subgroups use the three standard voucher rows; other lists use one group.
    */
   groupHeader?: boolean;
   /**
@@ -159,42 +171,47 @@ export function ListRowsSkeleton({
    */
   variantHeader?: boolean;
 }) {
+  const isPriceRow = metaClassName === "price-row-meta";
+  const sectionBase = `${dataComponent}_section`;
+  const rowBase = `${isPriceRow && (groupHeader || variantHeader) ? sectionBase : dataComponent}_row`;
+  const infoBase = `${rowBase}_info`;
   // These display:contents children are flex items in the bounded list scroller.
   // Preserve their content height instead of compressing the loading rows to fit.
   const rows = Array.from({ length: rowCount }).map((_, index) => (
     <div
       key={`${dataComponent}-skeleton-${index}`}
       className="list-item shrink-0"
-      data-component={`${dataComponent}_row`}
+      data-component={rowBase}
+      data-slot="list-item"
       aria-hidden="true"
-      style={{ animationDelay: `${Math.min(index, 4) * 40}ms` }}
     >
-      {left ?? (
+      {left ?? (isPriceRow ? (
+        <div className="duration-badge" data-component={`${rowBase}_icon`} data-slot="duration-badge">
+          <Calculator size={20} strokeWidth={2.5} aria-hidden="true" />
+        </div>
+      ) : (
         <Skeleton className="list-avatar rounded-full bg-v3-dim-white animate-pulse" />
-      )}
+      ))}
       <div
         className="list-info flex flex-col"
-        data-component={`${dataComponent}_row_info`}
+        data-component={infoBase}
+        data-slot="list-info"
       >
-        {/* The placeholders reuse the real text elements (`.list-name`,
-            `.list-meta`) with invisible copy so the line boxes — and the
-            row height — match the loaded row on every page; only the
-            paint is replaced. Fixed bar heights would drift with each
-            page's font-size/line-height overrides. */}
-        <div className="list-name">
-          <span className="invisible">이름</span>
-          <Skeleton className="inline-block h-[0.8em] w-20 bg-v3-dim-white animate-pulse" />
+        <div className="list-name" data-component={isPriceRow ? `${infoBase}_name` : undefined} data-slot="list-name">
+          <Skeleton className="list-name-placeholder" data-slot={isPriceRow ? "list-name-placeholder" : "skeleton"} />
         </div>
-        <div className={metaClassName ?? "list-meta"}>
-          <span className="invisible">정보</span>
-          <Skeleton className="inline-block h-[0.65em] w-32 bg-v3-dim-white animate-pulse" />
+        <div className={metaClassName ?? "list-meta"} data-component={isPriceRow ? `${infoBase}_meta` : undefined} data-slot={metaClassName ?? "list-meta"}>
+          <Skeleton className="list-meta-placeholder" data-slot={isPriceRow ? "list-meta-placeholder" : "skeleton"} />
         </div>
       </div>
       <div
         className="list-right"
-        data-component={`${dataComponent}_row_right`}
+        data-component={`${rowBase}_right`}
+        data-slot="list-right"
       >
-        <Skeleton className="h-6 w-14 rounded-full bg-v3-dim-white animate-pulse" />
+        {isPriceRow ? (
+          <ChevronRight size={16} strokeWidth={2} color="hsl(var(--v3-text-muted))" aria-hidden="true" />
+        ) : <Skeleton className="h-6 w-14 rounded-full bg-v3-dim-white animate-pulse" />}
         {/* 16px, not the 14px the timestamp actually renders at: the badge
             placeholder above is 24px against a real badge's 26px, so this
             makes the column add up to the same 43px and the rows stay put
@@ -207,6 +224,16 @@ export function ListRowsSkeleton({
   ));
 
   if (groupHeader || variantHeader) {
+    const sections = isPriceRow
+      ? Array.from(
+          { length: Math.max(1, Math.ceil(rows.length / STANDARD_PRICE_SUBGROUP_ROW_COUNT)) },
+          (_, index) => {
+            const start = index * STANDARD_PRICE_SUBGROUP_ROW_COUNT;
+            return rows.slice(start, start + STANDARD_PRICE_SUBGROUP_ROW_COUNT);
+          },
+        )
+      : [rows];
+
     // The header placeholders reuse the loaded headers' own classes with a
     // 1.5em-tall bar standing in for the label. In a flex header the bar is a
     // flex item exactly as tall as the loaded line box; in the block header it
@@ -215,30 +242,37 @@ export function ListRowsSkeleton({
       <div
         className="variant-block"
         data-component={dataComponent}
+        data-slot={isPriceRow ? "variant-block" : undefined}
         data-source-component={LIST_ROWS_SKELETON_SOURCE_COMPONENT}
       >
         {variantHeader && (
           <div
             className="section-header-variant"
-            data-component={`${dataComponent}_variant_header`}
+            data-component={isPriceRow ? `${dataComponent}_header` : `${dataComponent}_variant_header`}
+            data-slot="section-header-variant"
             aria-hidden="true"
           >
-            <Skeleton className="h-[1.5em] w-12 bg-v3-dim-white animate-pulse" />
+            <Skeleton className="section-heading-placeholder" data-slot={isPriceRow ? "section-heading-placeholder" : "skeleton"} />
           </div>
         )}
-        <div
-          className="section-block"
-          data-component={`${dataComponent}_section`}
-        >
+        {sections.map((sectionRows, index) => (
           <div
-            className="section-header"
-            data-component={`${dataComponent}_section_header`}
-            aria-hidden="true"
+            key={index}
+            className="section-block"
+            data-component={sectionBase}
+            data-slot={isPriceRow ? "section-block" : undefined}
           >
-            <Skeleton className="h-[1.5em] w-10 bg-v3-dim-white animate-pulse" />
+            <div
+              className="section-header"
+              data-component={`${sectionBase}_header`}
+              data-slot="section-header"
+              aria-hidden="true"
+            >
+              <Skeleton className="section-heading-placeholder" data-slot={isPriceRow ? "section-heading-placeholder" : "skeleton"} />
+            </div>
+            {sectionRows}
           </div>
-          {rows}
-        </div>
+        ))}
       </div>
     );
   }
@@ -323,8 +357,8 @@ export function MobileMenuGroup({
   children: ReactNode;
 }) {
   return (
-    <div className="menu-group" data-component={dataComponent}>
-      <div className="menu-group-title">{title}</div>
+    <div className="menu-group" data-component={dataComponent} data-slot="menu-group" data-source-component="MobileMenuGroup">
+      <div className="menu-group-title" data-slot="menu-group-title">{title}</div>
       {children}
     </div>
   );
@@ -452,7 +486,7 @@ export function ListRowBadges({
 
 type FilterPillItem = {
   label: string;
-  count: ReactNode;
+  count?: ReactNode;
   active?: boolean;
   skeleton?: boolean;
 };
@@ -460,11 +494,13 @@ type FilterPillItem = {
 export function FilterPills({
   "data-component": dataComponent,
   items,
+  className,
   activeLabel: controlledActive,
   onChange,
 }: {
   "data-component": string;
   items: FilterPillItem[];
+  className?: string;
   activeLabel?: string;
   onChange?: (label: string) => void;
 }) {
@@ -504,41 +540,50 @@ export function FilterPills({
   return (
     <div
       ref={rowRef}
-      className={`filter-row${hasRightOverflow ? " has-right-overflow" : ""}`}
+      className={cn("filter-row", hasRightOverflow && "has-right-overflow", className)}
       data-component={dataComponent}
+      data-slot="filter-row"
       data-source-component={FILTER_PILLS_SOURCE_COMPONENT}
       onScroll={updateOverflow}
     >
-      {items.map((item, index) => (
-        item.skeleton ? (
-          <button
-            key={`skeleton-${item.label}-${index}`}
-            type="button"
-            className="filter-pill filter-pill-skeleton skeleton-base"
-            data-component={`${dataComponent}_pill`}
-            data-loading="true"
-            aria-hidden="true"
-            disabled
-            tabIndex={-1}
-          >
-            <span className="filter-pill-skeleton-content">
-              {item.label}
-              <span className="filter-pill-skeleton-count">00</span>
-            </span>
-          </button>
-        ) : (
+      {items.map((item, index) => {
+        const isActive = Boolean(item.label) && item.label === activeLabel;
+        return (
           <button
             key={`${item.label}-${index}`}
             type="button"
-            className={`filter-pill ${item.label === activeLabel ? "active" : ""}`}
+            className={cn("filter-pill", isActive && "active", item.skeleton && "filter-pill-skeleton")}
             data-component={`${dataComponent}_pill`}
-            aria-pressed={item.label === activeLabel}
+            data-slot="filter-pill"
+            data-loading={item.skeleton ? "true" : undefined}
+            aria-hidden={!item.label || undefined}
+            aria-busy={item.skeleton || undefined}
+            aria-pressed={isActive}
+            disabled={item.skeleton}
             onClick={() => handleClick(item.label)}
           >
-            {item.label} <span className="count">{item.count}</span>
+            {item.label || <Skeleton className="filter-label-placeholder" data-slot="filter-label-placeholder" />}
+            {item.count !== undefined && (
+              <span
+                className={item.skeleton ? "filter-pill-count" : "filter-pill-count count"}
+                data-component={`${dataComponent}_pill_count`}
+                data-slot="filter-pill-count"
+              >
+                {item.skeleton
+                  ? (
+                    <span
+                      className="filter-count-placeholder skeleton-base"
+                      data-component={`${dataComponent}_pill_count_placeholder`}
+                      data-slot="filter-count-placeholder"
+                      aria-hidden="true"
+                    />
+                  )
+                  : item.count}
+              </span>
+            )}
           </button>
-        )
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -685,7 +730,7 @@ export function ListCard({
   scrollRef?: RefObject<HTMLDivElement | null>;
   /**
    * Load-more footer. `undefined`/`true` renders the default tap-to-load-more button,
-   * `false`/`null` hides the footer, any other node renders as custom footer content.
+   * `false`/`null` hides the button. A supplied handler keeps its footer space reserved.
    */
   loadMore?: ReactNode;
   /** Click handler for the default load-more button. Without it the button stays visible but inert. */
@@ -713,7 +758,8 @@ export function ListCard({
 
   return (
     <div
-      className={cn("list-card pop-up flex flex-col gap-4", className)}
+      className={cn("list-card flex flex-col gap-4", className)}
+      data-slot="list-card"
       data-component={dataComponent}
       data-source-component={LIST_CARD_SOURCE_COMPONENT}
     >
@@ -755,9 +801,9 @@ export function ListCard({
       >
         {children}
       </ListCardBody>
-      {!isLoadMoreHidden && (
+      {(!isLoadMoreHidden || onLoadMore) && (
         <ListCardLoadMore data-component={`${dataComponent}_load-more`}>
-          {resolvedLoadMore}
+          {isLoadMoreHidden ? null : resolvedLoadMore}
         </ListCardLoadMore>
       )}
     </div>
@@ -832,21 +878,23 @@ export function ListItemRow({
   style,
 }: ListItemRowProps) {
   const rootClass = className ? `list-item ${className}` : "list-item";
+  const infoBase = metaClassName === "price-row-meta" ? `${dataComponent}_info` : undefined;
   return (
     <button
       type="button"
       className={rootClass}
+      data-slot="list-item"
       data-component={dataComponent}
       data-source-component={LIST_ITEM_ROW_SOURCE_COMPONENT}
       onClick={onClick}
       style={style}
     >
       {left}
-      <div className="list-info flex flex-col">
-        <div className="list-name">{name}</div>
-        {meta !== undefined && <div className={metaClassName}>{meta}</div>}
+      <div className="list-info flex flex-col" data-component={infoBase} data-slot="list-info">
+        <div className="list-name" data-component={infoBase ? `${infoBase}_name` : undefined} data-slot="list-name">{name}</div>
+        {meta !== undefined && <div className={metaClassName} data-component={infoBase ? `${infoBase}_meta` : undefined} data-slot={metaClassName.split(" ")[0]}>{meta}</div>}
       </div>
-      {right !== undefined && <div className="list-right">{right}</div>}
+      {right !== undefined && <div className="list-right" data-slot="list-right" data-component={`${dataComponent}_right`}>{right}</div>}
     </button>
   );
 }
@@ -976,11 +1024,15 @@ export function ContractList({
   );
 }
 
+export type MobileMenuGroupItems = Omit<MenuGroup, "rows"> & {
+  rows: (MenuGroup["rows"][number] | { placeholder: string })[];
+};
+
 export function MenuGroups({
   groups,
   dataComponent,
 }: {
-  groups: MenuGroup[];
+  groups: MobileMenuGroupItems[];
   /** Canonical data-component base of the surface these groups render into. */
   dataComponent: string;
 }) {
@@ -992,6 +1044,30 @@ export function MenuGroups({
       {groups.map((group) => (
         <MobileMenuGroup data-component={groupBase} title={group.title} key={group.title}>
           {group.rows.map((row) => {
+            if ("placeholder" in row) {
+              const placeholderBase = `${groupBase}_${row.placeholder}-placeholder`;
+              return (
+                <div
+                  key={row.placeholder}
+                  className="menu-row menu-row-static menu-row-placeholder"
+                  data-component={placeholderBase}
+                  data-slot="menu-row-placeholder"
+                  aria-hidden="true"
+                >
+                  <Skeleton
+                    className="menu-icon"
+                    data-component={`${placeholderBase}_icon`}
+                    data-slot="menu-icon"
+                  />
+                  <Skeleton
+                    className="menu-label-placeholder"
+                    data-component={`${placeholderBase}_label`}
+                    data-slot="menu-label-placeholder"
+                  />
+                </div>
+              );
+            }
+
             const badgeSkeletonStyle = row.badgeSkeletonWidth
               ? ({ "--menu-badge-skeleton-width": row.badgeSkeletonWidth } as CSSProperties)
               : undefined;

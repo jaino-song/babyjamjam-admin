@@ -26,17 +26,22 @@ jest.mock("@/features/document-jobs/DocumentJobsProvider", () => {
 });
 
 describe("templates jobs-only stats", () => {
-  it.each([false, true])("renders a first-child jobs row only when active: %s", (active) => {
-    mockDocumentJobsActive = active;
-    const { container, unmount } = render(<TemplatesPage />);
+  it("keeps the same first stats slot when a job becomes active", () => {
+    mockDocumentJobsActive = false;
+    const { container, rerender, unmount } = render(<TemplatesPage />);
     const row = container.querySelector('[data-component="desktop_messages_sections_templates_stats"]');
-    if (active) {
-      expect(row?.parentElement?.firstElementChild).toBe(row);
-      expect(row?.firstElementChild).toBe(screen.getByRole("button", { name: "전자문서 처리중 작업 보기" }));
-      expect(row?.children).toHaveLength(1);
-    } else {
-      expect(row).not.toBeInTheDocument();
-    }
+    const card = screen.getByRole("button", { name: "전자문서 처리중 작업 보기" });
+    expect(row?.parentElement?.firstElementChild).toBe(row);
+    expect(row?.firstElementChild).toBe(card);
+    expect(row?.children).toHaveLength(1);
+    expect(card).toHaveTextContent("0건");
+
+    mockDocumentJobsActive = true;
+    rerender(<TemplatesPage />);
+    expect(row?.firstElementChild).toBe(card);
+    expect(row?.children).toHaveLength(1);
+    expect(card).toHaveTextContent("1건");
+    expect(card).not.toHaveClass("animate-v3-pop-up");
     unmount();
     mockDocumentJobsActive = false;
   });

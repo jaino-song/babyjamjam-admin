@@ -63,7 +63,43 @@ describe("ClientFormPanel optional service information", () => {
     mockCreateClient.mockResolvedValue({ id: 1 });
   });
 
-  it("creates a pre-booking client without voucher or contract information", async () => {
+  it("defaults to voucher without marking a fresh or reopened panel dirty", async () => {
+    const props = { activeStep: 1, onClose: jest.fn(), onDirtyChange: jest.fn() };
+    const { rerender } = render(<ClientFormPanel {...props} open />);
+
+    expect(screen.getByRole("tab", { name: "바우처 고객" })).toHaveAttribute("aria-selected", "true");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByLabelText("바우처 연도")).toBeInTheDocument();
+    expect(screen.getByLabelText("바우처 유형")).toBeInTheDocument();
+    expect(props.onDirtyChange).toHaveBeenLastCalledWith(false);
+    expect(props.onDirtyChange).not.toHaveBeenCalledWith(true);
+
+    fireEvent.click(screen.getByRole("tab", { name: "자부담 고객" }));
+    expect(props.onDirtyChange).toHaveBeenLastCalledWith(true);
+
+    rerender(<ClientFormPanel {...props} open={false} />);
+    rerender(<ClientFormPanel {...props} open />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "바우처 고객" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByLabelText("바우처 유형")).toBeInTheDocument();
+      expect(props.onDirtyChange).toHaveBeenLastCalledWith(false);
+    });
+  });
+
+  it("honors an explicit self-pay prefill", async () => {
+    const onDirtyChange = jest.fn();
+    render(<ClientFormPanel open activeStep={1} prefill={{ voucherClient: false }} onClose={jest.fn()} onDirtyChange={onDirtyChange} />);
+
+    await waitFor(() => expect(screen.getByRole("tab", { name: "자부담 고객" }))
+      .toHaveAttribute("aria-selected", "true"));
+    expect(screen.queryByLabelText("바우처 유형")).not.toBeInTheDocument();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("creates a self-pay pre-booking client without voucher or contract information", async () => {
     const onClose = jest.fn();
     const { container } = render(<ClientFormPanel open onClose={onClose} />);
 
@@ -82,12 +118,11 @@ describe("ClientFormPanel optional service information", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "다음" }));
 
-    expect(screen.queryByLabelText("바우처 유형")).not.toBeInTheDocument();
     const voucherCustomerTab = screen.getByRole("tab", { name: "바우처 고객" });
     const selfPayCustomerTab = screen.getByRole("tab", { name: "자부담 고객" });
-    expect(voucherCustomerTab).toHaveAttribute("aria-selected", "false");
-    expect(voucherCustomerTab).toHaveClass("text-v3-text-muted");
-    expect(selfPayCustomerTab).toHaveAttribute("aria-selected", "true");
+    expect(voucherCustomerTab).toHaveAttribute("aria-selected", "true");
+    expect(selfPayCustomerTab).toHaveAttribute("aria-selected", "false");
+    expect(selfPayCustomerTab).toHaveClass("text-v3-text-muted");
     const voucherCustomerToggle = container.querySelector('[data-component="desktop_clients_form-panel_voucher-client-field"]');
     const voucherCustomerTogglePositioner = voucherCustomerToggle?.parentElement;
     expect(voucherCustomerToggle)
@@ -99,10 +134,16 @@ describe("ClientFormPanel optional service information", () => {
     expect(voucherCustomerTogglePositioner).toHaveClass("flex", "justify-center", "md:col-span-2");
     expect(voucherCustomerTogglePositioner?.parentElement?.firstElementChild)
       .toBe(voucherCustomerTogglePositioner);
+    fireEvent.click(selfPayCustomerTab);
+    expect(selfPayCustomerTab).toHaveAttribute("aria-selected", "true");
+    expect(voucherCustomerTab).toHaveAttribute("aria-selected", "false");
+    expect(voucherCustomerTab).toHaveClass("text-v3-text-muted");
+    expect(screen.queryByLabelText("바우처 유형")).not.toBeInTheDocument();
+
     fireEvent.click(voucherCustomerTab);
     expect(voucherCustomerTab).toHaveAttribute("aria-selected", "true");
-    expect(selfPayCustomerTab).toHaveAttribute("aria-selected", "false");
-    expect(selfPayCustomerTab).toHaveClass("text-v3-text-muted");
+    expect(screen.getByLabelText("바우처 유형")).toBeInTheDocument();
+
     fireEvent.click(selfPayCustomerTab);
     expect(screen.getByRole("button", { name: "다음" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "다음" }));

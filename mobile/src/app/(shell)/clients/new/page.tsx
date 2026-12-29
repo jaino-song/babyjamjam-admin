@@ -103,7 +103,6 @@ import { EmployeeFormDialog } from "@/components/app/employees/EmployeeFormDialo
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button, ButtonLoadingContent } from "@/components/ui/button";
 import { FormNativeSelect } from "@/components/app/ui/form-section";
-import { LoadingState } from "@/components/app/ui/LoadingState";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { TogglePill } from "@/components/app/ui/toggle-pill";
@@ -125,7 +124,10 @@ import { cn } from "@/lib/utils";
 import { useFieldMessages } from "@/hooks/use-field-messages";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import type { ServiceDayPolicy } from "@/lib/date/business-days";
-import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
+import {
+  CALENDAR_CHANGED_FOR_SAVE_MESSAGE,
+  VOUCHER_PRICE_CHANGED_FOR_SAVE_MESSAGE,
+} from "@/hooks/calendar-save-message";
 import { CalendarLoadNotice } from "@/components/app/holidays/calendar-load-notice";
 import {
   focusFirstInvalidField,
@@ -134,7 +136,7 @@ import {
   type SlotMessage,
   type SlotTone,
 } from "@/lib/validations/field-message";
-import { getVoucherRepricingOpening, resolveVoucherLookupYear, resolveVoucherRepricing } from "@/lib/voucher-year";
+import { getVoucherRepricingOpening, keepsHandChangedAmounts, resolveVoucherLookupYear, resolveVoucherRepricing } from "@/lib/voucher-year";
 import { calendarYearsForDates, getServiceDateDurationCheck } from "@/components/app/clients/duration-mismatch";
 import { holdServicePeriod, matchesStoredServiceDayCount, slideServicePeriodEnd, type HeldServicePeriod } from "@/components/app/clients/service-period-slide";
 import {
@@ -145,8 +147,10 @@ import {
   type ClientWizardFieldId,
   type LegacyClientWizardFieldId,
 } from "./error-presentation";
+import { PendingControl, PendingTitle } from "./PendingControl";
 import styles from "./page.module.css";
 
+const NO_VOUCHER_YEARS: readonly number[] = [];
 const PHONE_DUPLICATE_CHECK_MAX_RETRIES = 3;
 const PHONE_DUPLICATE_CHECK_RETRY_DELAY_MS = 1000;
 // Backend `scheduleCode` on a 409 when a service-day change cannot be re-laid automatically.
@@ -206,6 +210,7 @@ function Field({
   slot = null,
   messagePlacement = "above",
   guidance,
+  reserved = false,
 }: {
   "data-component": string;
   label: ReactNode;
@@ -218,6 +223,8 @@ function Field({
   messagePlacement?: "above" | "underneath";
   /** Always-on explanation of the field; shown only while `slot` has nothing to say. */
   guidance?: string;
+  /** Keeps the row's exact height and place but hides and disables it: a row that resolved to "not applicable" must not move what follows. */
+  reserved?: boolean;
 }) {
   const shown: SlotMessage | null = slot ?? (guidance ? { text: guidance, tone: "muted" } : null);
   const message = (
@@ -234,7 +241,15 @@ function Field({
     </span>
   );
   return (
-    <div className={styles.formRow} data-component={dataComponent} data-slot="form-row" tabIndex={slot?.tone === "err" ? -1 : undefined}>
+    <div
+      className={cn(styles.formRow, reserved && styles.formRowReserved)}
+      data-component={dataComponent}
+      data-slot="form-row"
+      data-reserved={reserved ? "true" : undefined}
+      aria-hidden={reserved || undefined}
+      inert={reserved ? true : undefined}
+      tabIndex={slot?.tone === "err" ? -1 : undefined}
+    >
       <div className={styles.formFieldHeader} data-component={`${dataComponent}_header`} data-slot="form-field-header">
         <label className={styles.formLabel} htmlFor={htmlFor} data-slot="form-label">
           {label}
@@ -246,6 +261,12 @@ function Field({
       {messagePlacement === "underneath" ? message : null}
     </div>
   );
+}
+
+/** The form and the prices as they were when staff pressed save. */
+interface PressedSave {
+  draftSignature: string;
+  voucherPriceSaveKey: string | null;
 }
 
 interface StartDateConfirmation {
@@ -278,6 +299,8 @@ const isoOrNull = (value: string | null | undefined): string | null => {
 };
 
 const normalizePriceDigits = (value: string | null | undefined): string => (value ?? "").replace(/\D/g, "");
+const PRICE_FIELDS = ["fullPrice", "grant", "actualPrice"] as const;
+const PRICE_LOAD_FAILED_MESSAGE = "요금 정보를 불러오지 못했어요";
 
 function getDraftSignature(includePrices = true) {
   return JSON.stringify(Object.entries(useClientWizardStore.getState()).filter(
@@ -460,20 +483,45 @@ export default function NewClientPage() {
   const [isRefreshingEndDateDecision, setIsRefreshingEndDateDecision] = useState(false);
   const [calendarSaveFailed, setCalendarSaveFailed] = useState(false);
   const [calendarSaveMessage, setCalendarSaveMessage] = useState<string | null>(null);
+  const [hasTypedAmounts, setHasTypedAmounts] = useState(false);
   // The auto calculation reached a year the branch calendar does not cover. The end date is
   // cleared (never left stale), a notice is shown and saving is blocked until it is resolved.
   const [endDateUnsupported, setEndDateUnsupported] = useState(false);
-  const { data: voucherYears = [] } = useVoucherYears();
+  const {
+    data: voucherYearList,
+    isError: voucherYearsQueryFailed,
+    isFetching: isFetchingVoucherYears,
+    refetch: refetchVoucherYears,
+  } = useVoucherYears();
+  // A retry without cached data clears the query's error while it fetches. The failure is remembered until the
+  // list arrives, so the notice (and its scroll position) stays mounted with a disabled retry instead of unmounting.
+  const [voucherYearsFailedBefore, setVoucherYearsFailedBefore] = useState(false);
+  if (voucherYearList === undefined && voucherYearsQueryFailed && !voucherYearsFailedBefore) {
+    setVoucherYearsFailedBefore(true);
+  } else if (voucherYearList !== undefined && voucherYearsFailedBefore) {
+    setVoucherYearsFailedBefore(false);
+  }
+  const voucherYearsFailed = voucherYearList === undefined && (voucherYearsQueryFailed || voucherYearsFailedBefore);
+  const voucherYears = voucherYearList ?? NO_VOUCHER_YEARS;
   const yearOptions = { availableYears: voucherYears, currentYear: new Date().getFullYear() };
+  const yearStartDate = isCut ? normalizeIsoDate(editingClient?.startDate) : store.startDate;
+  const yearEndDate = isCut ? normalizeIsoDate(editingClient?.endDate) : store.endDate;
   const resolvedVoucherYear = (isCut ? null : voucherYear) ?? resolveVoucherLookupYear({
     ...yearOptions,
-    startDate: isCut ? normalizeIsoDate(editingClient?.startDate) : store.startDate,
-    endDate: isCut ? normalizeIsoDate(editingClient?.endDate) : store.endDate,
+    startDate: yearStartDate,
+    endDate: yearEndDate,
   });
-  const voucherYearOptions = useMemo(
-    () => voucherYears.map((year) => ({ value: String(year), label: `${year}년` })),
-    [voucherYears],
-  );
+  // The year is only a guess (today's year) until the voucher year was picked or a service date names it.
+  const hasConfirmedVoucherYear = (!isCut && voucherYear !== null) || isStrictIsoDate(yearStartDate) || isStrictIsoDate(yearEndDate);
+  // The list of selectable years is still on its way: the select keeps its place but cannot open.
+  const isVoucherYearListPending = voucherYearList === undefined && !voucherYearsFailed;
+  const isVoucherYearListUnavailable = isVoucherYearListPending || voucherYearsFailed;
+  const voucherYearOptions = useMemo(() => {
+    if (voucherYearList === undefined) {
+      return hasConfirmedVoucherYear ? [{ value: String(resolvedVoucherYear), label: `${resolvedVoucherYear}년` }] : [];
+    }
+    return voucherYearList.map((year) => ({ value: String(year), label: `${year}년` }));
+  }, [hasConfirmedVoucherYear, resolvedVoucherYear, voucherYearList]);
   const prefillName = useClientDialogStore((s) => s.prefillName);
   const prefillClient = useClientDialogStore((s) => s.prefillClient);
   const clearPrefillName = useClientDialogStore((s) => s.clearPrefillName);
@@ -487,12 +535,12 @@ export default function NewClientPage() {
   const [lastCheckedPhoneDigits, setLastCheckedPhoneDigits] = useState<string | null>(null);
   const [startDateConfirmation, setStartDateConfirmation] = useState<StartDateConfirmation | null>(null);
   const { pending, isChecking, request, takeDecision, dismiss: dismissEndDatePreview, markStale } = useClientEndDateChange();
-  const endDateDecisionDraftRef = useRef<string | null>(null);
+  const endDateDecisionSaveRef = useRef<PressedSave | null>(null);
   const dismiss = useCallback(() => {
-    endDateDecisionDraftRef.current = null;
+    endDateDecisionSaveRef.current = null;
     dismissEndDatePreview();
   }, [dismissEndDatePreview]);
-  const documentEndDateDecisionRef = useRef<(EndDateDecision & { draftSignature: string }) | undefined>(undefined);
+  const documentEndDateDecisionRef = useRef<(EndDateDecision & PressedSave) | undefined>(undefined);
   const startDateRetryInFlightRef = useRef(false);
   const [isRetryingStartDate, setIsRetryingStartDate] = useState(false);
   const mountedRef = useRef(false);
@@ -605,6 +653,7 @@ export default function NewClientPage() {
     serviceDaysEditedRef.current = false;
     editBaselineRef.current = null;
     setOpeningEditBaseline(null);
+    setHasTypedAmounts(false);
     babyDraftBaselineRef.current = null;
     setOpenedClient(undefined);
     openingTablePricesRef.current = null;
@@ -794,9 +843,9 @@ export default function NewClientPage() {
   const openingPricing = getVoucherRepricingOpening(
     canRepriceStoredAmounts ? openingEditBaseline : null, store.startDate, resolvedVoucherYear, yearOptions,
   );
-  const openingLookup = useVoucherPriceInfos(openingPricing?.type ?? "", openingPricing?.year ?? resolvedVoucherYear);
+  const allYearsLookup = useVoucherPriceInfos(openingPricing?.type ?? "", openingPricing ? undefined : resolvedVoucherYear); // no year = all years
   const voucherLookup = useVoucherPriceInfos(store.type || "", resolvedVoucherYear);
-  const repricing = resolveVoucherRepricing(openingPricing, openingLookup, voucherLookup);
+  const repricing = resolveVoucherRepricing(openingPricing, allYearsLookup, voucherLookup);
   const {
     data: voucherPriceInfos,
     isLoading: isPriceLoading,
@@ -806,6 +855,10 @@ export default function NewClientPage() {
   const repricedPrices = repricing?.prices ?? null;
   const displayedPrices = repricedPrices ?? store;
   const showsVoucherAllocation = store.voucherClient && (!isEditMode || Boolean(allocationSnapshot));
+  // While the saved record loads the customer type is unknown: the voucher rows keep their place (as locked frames) so resolving moves nothing.
+  // A saved private-pay client keeps the same two rows as hidden, inert frames so the fields below never move when the record resolves.
+  const reservesVoucherRows = isEditMode && !store.voucherClient && !isLoadingEditForm;
+  const showsVoucherSelects = store.voucherClient || isLoadingEditForm || reservesVoucherRows;
   const providerIds = useMemo(() => ({
     0: store.primaryEmployeeId,
     1: store.secondaryEmployeeId,
@@ -942,6 +995,7 @@ export default function NewClientPage() {
   const {
     data: outOfPocketPriceInfos,
     isLoading: isOutOfPocketPriceLoading,
+    isPaused: isOutOfPocketPricePaused,
     isError: isOutOfPocketPriceError,
   } = useOutOfPocketPriceInfos();
 
@@ -1052,6 +1106,11 @@ export default function NewClientPage() {
   const arePriceInputsLocked = store.voucherClient
     ? isAutoFillPending || !store.type || !chosenDuration || isPriceLoading
     : !chosenDuration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+  // A locked full price still shows what a save will send; it is blank only while its price lookup is pending.
+  const isFullPriceLookupPending = store.voucherClient
+    ? isAutoFillPending || isPriceLookupPending
+    : isOutOfPocketPriceLoading || (isOutOfPocketPricePaused && !outOfPocketPriceInfos);
+  const isFullPriceBlank = !isCut && arePriceInputsLocked && isFullPriceLookupPending;
 
   const shouldClearVoucherPrices = canAutoFillVoucherPrices && !isPriceLookupPending && !selectedPriceInfo;
   const voucherPriceSaveKey = repricing
@@ -1064,6 +1123,14 @@ export default function NewClientPage() {
   useLayoutEffect(() => {
     latestVoucherPriceSaveKey.current = voucherPriceSaveKey;
   }, [voucherPriceSaveKey]);
+  // A save dropped because its prices changed says so where a changed calendar does.
+  const announcePriceChange = (...pressedKeys: (string | null)[]): boolean => {
+    if (pressedKeys.every((key) => key === latestVoucherPriceSaveKey.current)) return false;
+    setCalendarSaveMessage(VOUCHER_PRICE_CHANGED_FOR_SAVE_MESSAGE);
+    setPendingDurationConfirmation(null);
+    setPendingDocumentConfirmation(null);
+    return true;
+  };
 
   // Initialization and prefill can replace the wizard store before these effects run.
   const isServiceSelectionCurrent = useCallback(() => {
@@ -1257,6 +1324,7 @@ export default function NewClientPage() {
     if (isCut) return;
     hasTouchedVoucherPricingRef.current = true;
     hasUserEditedServicePeriodRef.current = true;
+    setHasTypedAmounts(true);
     useClientWizardStore.setState({ ...repricedPrices, [field]: value, pricesManuallyEdited: true });
   };
 
@@ -1266,6 +1334,7 @@ export default function NewClientPage() {
     hasUserEditedServicePeriodRef.current = true;
     clearAllocationFields("type");
     setPricesManuallyEdited(false);
+    setHasTypedAmounts(false);
     setField("voucherClient", voucherClient);
     setField("type", "");
     setField("duration", null);
@@ -1513,16 +1582,21 @@ export default function NewClientPage() {
         if (!isFormCurrent()) return;
         if (outcome === "stale") {
           setStartDateConfirmation(null);
+          announcePriceChange(remembered.voucherPriceSaveKey);
           return;
         }
         if (outcome === "changed") {
           setStartDateConfirmation(null);
           holdChangedFirstAllocation();
+          announcePriceChange(remembered.voucherPriceSaveKey);
           return;
         }
-        if (!isSaveCurrent(token)) return;
+        if (!isSaveCurrent(token)) {
+          if (announcePriceChange(remembered.voucherPriceSaveKey)) setStartDateConfirmation(null);
+          return;
+        }
       }
-      if (latestVoucherPriceSaveKey.current !== remembered.voucherPriceSaveKey) {
+      if (announcePriceChange(remembered.voucherPriceSaveKey)) {
         setStartDateConfirmation(null);
         return;
       }
@@ -1583,7 +1657,9 @@ export default function NewClientPage() {
     capturedDraft: string,
     capturedPreviewError: NormalizedApiError | null,
   ): Promise<boolean> => {
-    if (result.status === "pending") endDateDecisionDraftRef.current = capturedDraft;
+    if (result.status === "pending") {
+      endDateDecisionSaveRef.current = { draftSignature: capturedDraft, voucherPriceSaveKey };
+    }
     const currentPreviewError = endDatePreviewErrorRef.current;
     if (result.status === "none" || result.status === "pending"
       || (result.status === "superseded" && capturedPreviewError !== null && currentPreviewError === capturedPreviewError)) {
@@ -1664,12 +1740,15 @@ export default function NewClientPage() {
     confirmedUnavailableEmployeeIds?: number[],
     confirmedContractKey?: string,
     confirmedRecordKey?: string,
-    decision?: EndDateDecision & { draftSignature: string },
+    decision?: EndDateDecision & PressedSave,
   ) => {
     if (submissionInFlightRef.current || leavingFormRef.current || hasUnknownMutationOutcome
       || startDateConfirmation || startDateRetryInFlightRef.current
-      || isAutoFillPending
       || (hasStaleAllocation && !startsTermination) || terminationConfirmationOpen || isLoadingEditForm) return;
+    if (isAutoFillPending) {
+      if (decision) announcePriceChange(decision.voucherPriceSaveKey);
+      return;
+    }
     setAllocationSaveMessage(null);
     setAllocationBodyTooLarge(false);
     if (startsTermination) {
@@ -1745,7 +1824,7 @@ export default function NewClientPage() {
     let updateDto: UpdateClientDto | undefined;
     let confirmedDocumentChanges = false;
     let confirmedDurationMismatch = false;
-    let appliedDecision: EndDateDecision | undefined;
+    let appliedDecision: typeof decision;
     let requestedPreview = false;
     let trimPricingChanged = false;
     const capturedKey = formSessionKey;
@@ -1756,6 +1835,11 @@ export default function NewClientPage() {
       && lastInitializedFormKeyRef.current === capturedKey && editBaselineRef.current === storedBaseline;
     const isCurrent = () => isFormCurrent() && getSaveDraftSignature() === capturedDraft
       && latestVoucherPriceSaveKey.current === voucherPriceSaveKey;
+    // Every place that drops this save calls this; it says why only when the price key moved.
+    const explainDroppedSave = () => {
+      if (!isFormCurrent()) return;
+      announcePriceChange(voucherPriceSaveKey, ...(decision ? [decision.voucherPriceSaveKey] : []));
+    };
     const getConfirmationBlock = (answer: ClientEndDateChangePreview) =>
       answer.kind === "TRIM" && trimPricingChanged ? TRIM_PRICING_CHANGE_MESSAGE : undefined;
 
@@ -1766,14 +1850,26 @@ export default function NewClientPage() {
       else setIsSaveInProgress(true);
       const fresh = await refreshForSave();
       if (!isFormCurrent()) return;
-      if (latestVoucherPriceSaveKey.current !== voucherPriceSaveKey) return;
-      if (firstAllocationToken.saveKey !== null && !isSaveCurrent(firstAllocationToken)) return;
-      if ((decision || repricing) && !isCurrent()) return;
+      if (latestVoucherPriceSaveKey.current !== voucherPriceSaveKey) {
+        // An earlier failed calendar check must not stay in the place of the price message.
+        setCalendarSaveFailed(false);
+        explainDroppedSave();
+        return;
+      }
+      if (firstAllocationToken.saveKey !== null && !isSaveCurrent(firstAllocationToken)) {
+        explainDroppedSave();
+        return;
+      }
+      if ((decision || repricing) && !isCurrent()) {
+        explainDroppedSave();
+        return;
+      }
       setCalendarSaveFailed(!fresh.ok);
       if (!fresh.ok) {
         // Close the duration dialog so it does not hide the calendar notice.
         setPendingDurationConfirmation(null);
         setPendingDocumentConfirmation(null);
+        explainDroppedSave();
         return;
       }
       let recalculatedEnd = store.endDate;
@@ -1788,6 +1884,7 @@ export default function NewClientPage() {
           setEndDateUnsupported(true);
           setPendingDurationConfirmation(null);
           setPendingDocumentConfirmation(null);
+          explainDroppedSave();
           return;
         }
       }
@@ -1801,6 +1898,8 @@ export default function NewClientPage() {
         setCalendarSaveMessage(CALENDAR_CHANGED_FOR_SAVE_MESSAGE);
         setPendingDurationConfirmation(null);
         setPendingDocumentConfirmation(null);
+        // A moved end date keeps the calendar sentence: nothing else would tell staff why it moved.
+        if (recalculatedEnd === store.endDate) explainDroppedSave();
         return;
       }
       setCalendarSaveMessage(null);
@@ -1839,11 +1938,21 @@ export default function NewClientPage() {
           });
           if (!isFormCurrent()) return;
           // A replacement preview must not resume a confirmed save without its decision, even for NONE.
-          if (!await handleEndDatePreviewResult(result, capturedKey, capturedDraft, capturedPreviewError) || decision) return;
-          if (!isCurrent()) return;
+          if (!await handleEndDatePreviewResult(result, capturedKey, capturedDraft, capturedPreviewError) || decision) {
+            // A pending answer asks staff to confirm again, so the save is not dropped yet.
+            if (result.status !== "pending") explainDroppedSave();
+            return;
+          }
+          if (!isCurrent()) {
+            explainDroppedSave();
+            return;
+          }
         }
       }
-      if (decision && !appliedDecision && !requestedPreview) return;
+      if (decision && !appliedDecision && !requestedPreview) {
+        explainDroppedSave();
+        return;
+      }
       const { hasMismatch: periodMismatch, periodKey, businessDays } = getServiceDateDurationCheck(
         isoOrNull(store.startDate), isoOrNull(store.endDate), chosenDuration, freshServiceCalendar,
       );
@@ -1948,13 +2057,20 @@ export default function NewClientPage() {
         if (rejectOversizedAllocationBody(updateDto)) return;
         if (firstAllocationToken.saveKey !== null) {
           const outcome = await recheck(firstAllocationToken);
-          if (outcome === "stale") return;
+          if (outcome === "stale") {
+            explainDroppedSave();
+            return;
+          }
           if (outcome === "changed") {
             holdChangedFirstAllocation();
+            explainDroppedSave();
             return;
           }
           if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey
-            || !isSaveCurrent(firstAllocationToken) || !isCurrent() || decision !== undefined) return;
+            || !isSaveCurrent(firstAllocationToken) || !isCurrent() || decision !== undefined) {
+            explainDroppedSave();
+            return;
+          }
         }
         await updateClient.mutateAsync({ id: editingClientId, dto: updateDto });
       } else {
@@ -1995,6 +2111,7 @@ export default function NewClientPage() {
         });
         if (!isFormCurrent()) return;
         await handleEndDatePreviewResult(result, capturedKey, capturedDraft, capturedPreviewError);
+        if (result.status !== "pending") explainDroppedSave();
         return;
       }
       const latestClient = fetchedClientRef.current;
@@ -2090,9 +2207,25 @@ export default function NewClientPage() {
     [`${field}-message`, ...fieldErrorMessageIds[field]].join(" ");
   const durationMessage = pickSlotMessage(
     !isCut && (store.voucherClient ? isVoucherPriceUnavailable : isOutOfPocketPriceError)
-      ? { text: "요금 정보를 불러오지 못했어요", tone: "err" }
+      ? { text: PRICE_LOAD_FAILED_MESSAGE, tone: "err" }
       : null,
   );
+  const storedAmounts = openingEditBaseline;
+  const keepsStoredAmounts = storedAmounts !== null
+    && PRICE_FIELDS.some((key) => normalizePriceDigits(storedAmounts[key]) !== "")
+    && PRICE_FIELDS.every((key) => normalizePriceDigits(store[key]) === normalizePriceDigits(storedAmounts[key]))
+    && store.type === storedAmounts.type
+    && resolvedVoucherYear === resolveVoucherLookupYear({
+      ...yearOptions, startDate: storedAmounts.startDate, endDate: storedAmounts.endDate,
+    });
+  // A start-year change the lookups could not re-price, or a chosen type that never loaded.
+  const isStartDatePriceUnloaded = repricing
+    ? allYearsLookup.isError || (isVoucherPriceError && !keepsHandChangedAmounts(openingPricing, allYearsLookup))
+    : !isCut && isVoucherPriceUnavailable && !voucherPriceInfos?.length && !hasTypedAmounts && !keepsStoredAmounts;
+  // Not part of the field's validation: the date itself is fine and saving stays open.
+  const startDatePriceMessage: SlotMessage | null = isStartDatePriceUnloaded
+    ? { text: PRICE_LOAD_FAILED_MESSAGE, tone: "err" }
+    : null;
   const allocationMessage = (field: ClientWizardFieldId): SlotMessage | null => {
     if (allocationProblem && allocationProblemField === field && validatedAllocationField === field) {
       return { text: allocationProblem.text, tone: "err" };
@@ -2165,6 +2298,10 @@ export default function NewClientPage() {
     handleStepChange(activeStep + 1);
   };
 
+  // Until the saved record arrives its fields are locked and empty: nothing typed can be lost or saved over it.
+  const pendingInputProps = isLoadingEditForm
+    ? { value: "", placeholder: undefined, disabled: true, "aria-busy": true as const }
+    : null;
   const isPrimaryDisabled = isSaveButtonBusy || isLoadingEditForm || hasUnknownMutationOutcome
     || (isLastStep && isAutoFillPending)
     || terminationConfirmationOpen || (isLastStep && !startsTermination && (hasStaleAllocation || !calendarReady || endDateUnsupported));
@@ -2292,107 +2429,121 @@ export default function NewClientPage() {
                 </Alert>
               ) : null}
 
-              {isLoadingEditForm ? (
-                failedToLoadClient && !isFetchingClient ? (
-                  <QueryErrorState
-                    dataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_client-load-error"
-                    onRetry={() => { void refetchClient(); }}
-                  />
-                ) : (
-                  <LoadingState label="불러오는 중" data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_client-loading" />
-                )
+              {isLoadingEditForm && failedToLoadClient && !isFetchingClient ? (
+                <QueryErrorState
+                  dataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_client-load-error"
+                  onRetry={() => { void refetchClient(); }}
+                />
               ) : activeStep === 0 ? (
                 <>
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card">
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_name-field" label="이름" htmlFor="name" required slot={fieldMessages.slot("name")}>
-                      <Input
-                        id="name"
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_name-field_name-input"
-                        value={store.name}
-                        onChange={(e) => setField("name", e.target.value)}
-                        {...fieldMessages.bind("name")}
-                        placeholder="홍길동"
-                        error={fieldHasError("name")}
-                        aria-invalid={fieldHasError("name")}
-                        aria-describedby={describedBy("name")}
-                      />
+                      <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_name-field_name-pending" pending={isLoadingEditForm}>
+                        <Input
+                          id="name"
+                          data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_name-field_name-pending_name-input"
+                          value={store.name}
+                          onChange={(e) => setField("name", e.target.value)}
+                          {...fieldMessages.bind("name")}
+                          placeholder="홍길동"
+                          error={fieldHasError("name")}
+                          aria-invalid={fieldHasError("name")}
+                          aria-describedby={describedBy("name")}
+                          {...pendingInputProps}
+                        />
+                      </PendingControl>
                     </Field>
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field" label="연락처" htmlFor="phone" required slot={phoneMessage}>
-                      <Input
-                        id="phone"
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field_phone-input"
-                        value={store.phone}
-                        onChange={(e) => setField("phone", formatKoreanPhoneNumber(e.target.value))}
-                        {...fieldMessages.bind("phone")}
-                        type="tel"
-                        inputMode="numeric"
-                        maxLength={20}
-                        placeholder="010-1234-5678"
-                        error={fieldHasError("phone", phoneMessage)}
-                        aria-invalid={fieldHasError("phone", phoneMessage)}
-                        aria-describedby={describedBy("phone")}
-                      />
+                      <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field_phone-pending" pending={isLoadingEditForm}>
+                        <Input
+                          id="phone"
+                          data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field_phone-pending_phone-input"
+                          value={store.phone}
+                          onChange={(e) => setField("phone", formatKoreanPhoneNumber(e.target.value))}
+                          {...fieldMessages.bind("phone")}
+                          type="tel"
+                          inputMode="numeric"
+                          maxLength={20}
+                          placeholder="010-1234-5678"
+                          error={fieldHasError("phone", phoneMessage)}
+                          aria-invalid={fieldHasError("phone", phoneMessage)}
+                          aria-describedby={describedBy("phone")}
+                          {...pendingInputProps}
+                        />
+                      </PendingControl>
                     </Field>
                   </div>
 
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card">
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field" label="생년월일" htmlFor="birthday" required slot={fieldMessages.slot("birthday")}>
-                      <Input
-                        id="birthday"
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-input"
-                        value={store.birthday}
-                        onChange={(e) => setField("birthday", formatIsoDateInput(e.target.value))}
-                        {...fieldMessages.bind("birthday")}
-                        inputMode="numeric"
-                        maxLength={10}
-                        placeholder="1958-03-03"
-                        error={fieldHasError("birthday")}
-                        aria-invalid={fieldHasError("birthday")}
-                        aria-describedby={describedBy("birthday")}
-                      />
+                      <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-pending" pending={isLoadingEditForm}>
+                        <Input
+                          id="birthday"
+                          data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-pending_birthday-input"
+                          value={store.birthday}
+                          onChange={(e) => setField("birthday", formatIsoDateInput(e.target.value))}
+                          {...fieldMessages.bind("birthday")}
+                          inputMode="numeric"
+                          maxLength={10}
+                          placeholder="1958-03-03"
+                          error={fieldHasError("birthday")}
+                          aria-invalid={fieldHasError("birthday")}
+                          aria-describedby={describedBy("birthday")}
+                          {...pendingInputProps}
+                        />
+                      </PendingControl>
                     </Field>
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field" label="출산 예정일" htmlFor="dueDate" slot={fieldMessages.slot("dueDate")}>
-                      <Input
-                        id="dueDate"
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-input"
-                        value={store.dueDate}
-                        onChange={(e) => setField("dueDate", formatIsoDateInput(e.target.value))}
-                        {...fieldMessages.bind("dueDate")}
-                        inputMode="numeric"
-                        maxLength={10}
-                        placeholder="2026-11-20"
-                        error={fieldHasError("dueDate")}
-                        aria-invalid={fieldHasError("dueDate")}
-                        aria-describedby={describedBy("dueDate")}
-                      />
+                      <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-pending" pending={isLoadingEditForm}>
+                        <Input
+                          id="dueDate"
+                          data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-pending_due-date-input"
+                          value={store.dueDate}
+                          onChange={(e) => setField("dueDate", formatIsoDateInput(e.target.value))}
+                          {...fieldMessages.bind("dueDate")}
+                          inputMode="numeric"
+                          maxLength={10}
+                          placeholder="2026-11-20"
+                          error={fieldHasError("dueDate")}
+                          aria-invalid={fieldHasError("dueDate")}
+                          aria-describedby={describedBy("dueDate")}
+                          {...pendingInputProps}
+                        />
+                      </PendingControl>
                     </Field>
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birth-date-field" label="출산일" htmlFor="birthDate" slot={fieldMessages.slot("birthDate")}>
-                      <Input
-                        id="birthDate"
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birth-date-field_birth-date-input"
-                        value={store.birthDate}
-                        onChange={(e) => setField("birthDate", formatIsoDateInput(e.target.value))}
-                        {...fieldMessages.bind("birthDate")}
-                        inputMode="numeric"
-                        maxLength={10}
-                        placeholder="2026-11-20"
-                        error={fieldHasError("birthDate")}
-                        aria-invalid={fieldHasError("birthDate")}
-                        aria-describedby={describedBy("birthDate")}
-                      />
+                      <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birth-date-field_birth-date-pending" pending={isLoadingEditForm}>
+                        <Input
+                          id="birthDate"
+                          data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birth-date-field_birth-date-pending_birth-date-input"
+                          value={store.birthDate}
+                          onChange={(e) => setField("birthDate", formatIsoDateInput(e.target.value))}
+                          {...fieldMessages.bind("birthDate")}
+                          inputMode="numeric"
+                          maxLength={10}
+                          placeholder="2026-11-20"
+                          error={fieldHasError("birthDate")}
+                          aria-invalid={fieldHasError("birthDate")}
+                          aria-describedby={describedBy("birthDate")}
+                          {...pendingInputProps}
+                        />
+                      </PendingControl>
                     </Field>
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_address-field" label="주소" htmlFor="address" required slot={fieldMessages.slot("address")}>
-                      <Input
-                        id="address"
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_address-field_address-input"
-                        value={store.address}
-                        onChange={(e) => setField("address", e.target.value)}
-                        {...fieldMessages.bind("address")}
-                        placeholder="서울시 강남구..."
-                        error={fieldHasError("address")}
-                        aria-invalid={fieldHasError("address")}
-                        aria-describedby={describedBy("address")}
-                      />
+                      <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_address-field_address-pending" pending={isLoadingEditForm}>
+                        <Input
+                          id="address"
+                          data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_address-field_address-pending_address-input"
+                          value={store.address}
+                          onChange={(e) => setField("address", e.target.value)}
+                          {...fieldMessages.bind("address")}
+                          placeholder="서울시 강남구..."
+                          error={fieldHasError("address")}
+                          aria-invalid={fieldHasError("address")}
+                          aria-describedby={describedBy("address")}
+                          {...pendingInputProps}
+                        />
+                      </PendingControl>
                     </Field>
                   </div>
                 </>
@@ -2403,50 +2554,91 @@ export default function NewClientPage() {
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card">
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field" label="고객 유형" htmlFor="voucherClient">
                       <div id="voucherClient" className="flex justify-center pb-3">
+                        <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle-pending" pending={isLoadingEditForm} kind="selection">
                         <TogglePill
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle"
+                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle-pending_toggle"
                         value={store.voucherClient}
                         onValueChange={handleVoucherClientChange}
-                        disabled={isCut}
+                        disabled={isCut || isLoadingEditForm}
                         leftLabel="바우처 고객"
                         rightLabel="자부담 고객"
                         ariaLabel="고객 유형"
-                        indicatorDataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle_indicator"
-                        leftButtonDataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle_voucher-button"
-                        rightButtonDataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle_self-pay-button"
+                        indicatorDataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle-pending_toggle_indicator"
+                        leftButtonDataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle-pending_toggle_voucher-button"
+                        rightButtonDataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle-pending_toggle_self-pay-button"
                         aria-invalid={fieldErrorMessageIds.voucherClient.length > 0}
                         aria-describedby={fieldErrorMessageIds.voucherClient.join(" ") || undefined}
                       />
+                        </PendingControl>
                     </div>
                     </Field>
                     <div className={styles.formCardTitle} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_card-title">
-                      {store.voucherClient ? "바우처" : "자부담"}
+                      {isLoadingEditForm
+                        ? <PendingTitle data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_card-title_skeleton" />
+                        : store.voucherClient ? "바우처" : "자부담"}
                     </div>
-                    {store.voucherClient ? <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field" label="바우처 연도" htmlFor="voucherYear" slot={allocationMessage("voucherYear")}>
-                      <FormNativeSelect
-                        id="voucherYear"
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field_select-wrap"
-                        value={resolvedVoucherYear.toString()}
-                        onValueChange={handleVoucherYearChange}
-                        disabled={isCut}
-                        options={voucherYearOptions}
-                        {...allocationControlProps("voucherYear", allocationMessage("voucherYear"))}
-                      />
+                    {showsVoucherSelects ? <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field" label="바우처 연도" htmlFor="voucherYear" slot={allocationMessage("voucherYear")} reserved={reservesVoucherRows}>
+                      <PendingControl
+                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field_pending"
+                        pending={isLoadingEditForm || (isVoucherYearListPending && !hasConfirmedVoucherYear)}
+                      >
+                        <FormNativeSelect
+                          id="voucherYear"
+                          data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field_pending_select-wrap"
+                          value={!isLoadingEditForm && voucherYearOptions.length > 0 ? resolvedVoucherYear.toString() : ""}
+                          onValueChange={handleVoucherYearChange}
+                          disabled={isCut || isLoadingEditForm || isVoucherYearListUnavailable || voucherYearOptions.length === 0}
+                          placeholder={!isLoadingEditForm && voucherYearList?.length === 0 ? "선택 가능한 연도가 없어요" : undefined}
+                          options={isLoadingEditForm ? [] : voucherYearOptions}
+                          {...allocationControlProps("voucherYear", allocationMessage("voucherYear"))}
+                        />
+                        {!isLoadingEditForm && store.voucherClient && voucherYearsFailed && voucherYearList === undefined ? (
+                          <div
+                            className={styles.voucherYearLoadFailure}
+                            data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field_pending_load-failure"
+                            data-slot="voucher-year-load-failure"
+                          >
+                            {voucherYearOptions.length > 0 ? (
+                              <span
+                                className={styles.voucherYearLoadFailureYear}
+                                aria-hidden="true"
+                                data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field_pending_load-failure_year"
+                                data-slot="voucher-year-confirmed"
+                              >
+                                {voucherYearOptions[0].label}
+                              </span>
+                            ) : null}
+                            <QueryErrorState
+                              dataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field_pending_load-failure_error"
+                              size="inline"
+                              title="바우처 연도를 불러오지 못했어요"
+                              className={cn(styles.voucherYearLoadError, "py-0")}
+                              onRetry={() => { void refetchVoucherYears(); }}
+                              isRetrying={isFetchingVoucherYears}
+                            />
+                          </div>
+                        ) : null}
+                      </PendingControl>
                     </Field> : null}
-                    {store.voucherClient ? <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field" label="바우처 유형" htmlFor="type" slot={allocationMessage("type")}>
-                      <FormNativeSelect
-                        id="type"
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field_select-wrap"
-                        value={store.type}
-                        onValueChange={handleTypeChange}
-                        disabled={isCut}
-                        options={[
-                          { value: "", label: "선택하세요" },
-                          ...VOUCHER_TYPE_SELECT_OPTIONS,
-                          ...(showsVoucherAllocation ? D_VOUCHER_TYPE_OPTIONS : []),
-                        ]}
-                        {...allocationControlProps("type", allocationMessage("type"))}
-                      />
+                    {showsVoucherSelects ? <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field" label="바우처 유형" htmlFor="type" slot={allocationMessage("type")} reserved={reservesVoucherRows}>
+                      <PendingControl
+                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field_pending"
+                        pending={isLoadingEditForm}
+                      >
+                        <FormNativeSelect
+                          id="type"
+                          data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field_pending_select-wrap"
+                          value={isLoadingEditForm ? "" : store.type}
+                          onValueChange={handleTypeChange}
+                          disabled={isCut || isLoadingEditForm}
+                          options={isLoadingEditForm ? [] : [
+                            { value: "", label: "선택하세요" },
+                            ...VOUCHER_TYPE_SELECT_OPTIONS,
+                            ...(showsVoucherAllocation ? D_VOUCHER_TYPE_OPTIONS : []),
+                          ]}
+                          {...allocationControlProps("type", allocationMessage("type"))}
+                        />
+                      </PendingControl>
                     </Field> : null}
                     {showsVoucherAllocation ? (
                       <Field
@@ -2517,7 +2709,14 @@ export default function NewClientPage() {
                           hasTouchedVoucherPricingRef.current = true;
                           hasUserEditedServicePeriodRef.current = true;
                           setField("duration", value ? Number(value) : null);
+                          if (!value) {
+                            // No duration, no price: held amounts would be saved and would infer the duration back.
+                            setField("fullPrice", "");
+                            setField("grant", "");
+                            setField("actualPrice", "");
+                          }
                           setPricesManuallyEdited(false);
+                          setHasTypedAmounts(false);
                         }}
                         disabled={isCut || (store.voucherClient
                           ? !store.type || isPriceLoading || isVoucherPriceUnavailable
@@ -2599,7 +2798,7 @@ export default function NewClientPage() {
                           <Field key={row.field} data-component={base} label={label} htmlFor={row.field} slot={message}>
                             <ClientBabyRecordOwnerControl
                               id={row.field}
-                              data-component={base}
+                              data-component={`${base}_record-owner`}
                               recordLabel={label}
                               row={row}
                               providerLabels={providerLabels}
@@ -2647,7 +2846,7 @@ export default function NewClientPage() {
                         <Input
                           id="fullPrice"
                           data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_full-price-field_input-wrap_input"
-                          value={arePriceInputsLocked && !isCut ? "" : formatPrice(displayedPrices.fullPrice)}
+                          value={isFullPriceBlank ? "" : formatPrice(displayedPrices.fullPrice)}
                           onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                           inputMode="numeric"
                           placeholder="0"
@@ -2697,7 +2896,8 @@ export default function NewClientPage() {
 
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_options-card">
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_options-card_options-field" label="추가 옵션">
-                    <div className={styles.toggleChipRow} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_options-card_options-field_option-chips">
+                    <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_options-card_options-field_option-chips-pending" pending={isLoadingEditForm} kind="selection">
+                    <div className={styles.toggleChipRow} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_options-card_options-field_option-chips-pending_option-chips">
                       {([
                         { key: "careCenter" as const, label: "조리원 이용" },
                         { key: "breastPump" as const, label: "유축기 대여" },
@@ -2715,13 +2915,15 @@ export default function NewClientPage() {
                             if (isServiceDayField(key)) serviceDaysEditedRef.current = true;
                             setField(key, !store[key]);
                           }}
-                          className={cn(styles.toggleChip, store[key] && styles.selected)}
+                          className={cn(styles.toggleChip, !isLoadingEditForm && store[key] && styles.selected)}
+                          disabled={isLoadingEditForm}
                           aria-describedby={fieldErrorMessageIds[key].join(" ") || undefined}
                         >
                           {label}
                         </button>
                       ))}
                     </div>
+                    </PendingControl>
                     </Field>
                   </div>
                 </>
@@ -2735,7 +2937,7 @@ export default function NewClientPage() {
                       guidance={isBookingUnconfirmed ? SERVICE_STATUS_BOOKING_HELPER : undefined}>
                       <FormNativeSelect
                         id="serviceStatus"
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_contract-status-card_select-wrap"
+                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_contract-status-card_status-field_select-wrap"
                         value={isEditMode ? store.serviceStatus : "pre_booking"}
                         onValueChange={(value) => setField("serviceStatus", value as ServiceStatus)}
                         options={serviceStatusOptions}
@@ -2769,64 +2971,73 @@ export default function NewClientPage() {
                       loading={!calendarReady && !calendarError}
                       dataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_calendar-notice"
                     />
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field" label="시작일" htmlFor="startDate" slot={fieldMessages.slot("startDate")}>
-                      <Input
-                        id="startDate"
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field_start-date-input"
-                        value={store.startDate}
-                        onChange={(e) => {
-                          hasUserEditedServicePeriodRef.current = true;
-                          setField("startDate", formatIsoDateInput(e.target.value));
-                        }}
-                        {...fieldMessages.bind("startDate")}
-                        inputMode="numeric"
-                        maxLength={10}
-                        placeholder="2026-12-01"
-                        error={fieldHasError("startDate")}
-                        aria-invalid={fieldHasError("startDate")}
-                        aria-describedby={describedBy("startDate")}
-                      />
+                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field" label="시작일" htmlFor="startDate" slot={fieldMessages.slot("startDate") ?? startDatePriceMessage}>
+                      <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field_pending" pending={isLoadingEditForm}>
+                        <Input
+                          id="startDate"
+                          data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field_pending_start-date-input"
+                          value={store.startDate}
+                          onChange={(e) => {
+                            hasUserEditedServicePeriodRef.current = true;
+                            setField("startDate", formatIsoDateInput(e.target.value));
+                          }}
+                          {...fieldMessages.bind("startDate")}
+                          inputMode="numeric"
+                          maxLength={10}
+                          placeholder="2026-12-01"
+                          error={fieldHasError("startDate")}
+                          aria-invalid={fieldHasError("startDate")}
+                          aria-describedby={describedBy("startDate")}
+                          {...pendingInputProps}
+                        />
+                      </PendingControl>
                     </Field>
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field" label="종료일" htmlFor="endDate" slot={fieldMessages.slot("endDate")}>
-                      <Input
-                        id="endDate"
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field_end-date-input"
-                        value={store.endDate}
-                        onChange={(e) => {
-                          hasUserEditedServicePeriodRef.current = true;
-                          // A manual end date wins over a calculation that was waiting for the calendar.
-                          autoEndDateRef.current = null;
-                          autoDayCountRef.current = null;
-                          endDateCalcSkippedRef.current = null;
-                          setEndDateUnsupported(false);
-                          const endDate = formatIsoDateInput(e.target.value);
-                          const held = holdServicePeriod(store.startDate, endDate, serviceDays);
-                          if (held) heldServicePeriodRef.current = held;
-                          setField("endDate", endDate);
-                        }}
-                        {...fieldMessages.bind("endDate")}
-                        inputMode="numeric"
-                        maxLength={10}
-                        placeholder="2026-12-19"
-                        error={fieldHasError("endDate")}
-                        aria-invalid={fieldHasError("endDate")}
-                        aria-describedby={describedBy("endDate")}
-                      />
+                      <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field_pending" pending={isLoadingEditForm}>
+                        <Input
+                          id="endDate"
+                          data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field_pending_end-date-input"
+                          value={store.endDate}
+                          onChange={(e) => {
+                            hasUserEditedServicePeriodRef.current = true;
+                            // A manual end date wins over a calculation that was waiting for the calendar.
+                            autoEndDateRef.current = null;
+                            autoDayCountRef.current = null;
+                            endDateCalcSkippedRef.current = null;
+                            setEndDateUnsupported(false);
+                            const endDate = formatIsoDateInput(e.target.value);
+                            const held = holdServicePeriod(store.startDate, endDate, serviceDays);
+                            if (held) heldServicePeriodRef.current = held;
+                            setField("endDate", endDate);
+                          }}
+                          {...fieldMessages.bind("endDate")}
+                          inputMode="numeric"
+                          maxLength={10}
+                          placeholder="2026-12-19"
+                          error={fieldHasError("endDate")}
+                          aria-invalid={fieldHasError("endDate")}
+                          aria-describedby={describedBy("endDate")}
+                          {...pendingInputProps}
+                        />
+                      </PendingControl>
                     </Field>
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_copayment-received-date-field" label="본인부담금 수령일" htmlFor="copaymentReceivedDate" slot={fieldMessages.slot("copaymentReceivedDate")} messagePlacement="underneath">
-                      <Input
-                        id="copaymentReceivedDate"
-                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_copayment-received-date-field_copayment-received-date-input"
-                        value={store.copaymentReceivedDate}
-                        onChange={(event) => setField("copaymentReceivedDate", formatIsoDateInput(event.target.value))}
-                        {...fieldMessages.bind("copaymentReceivedDate")}
-                        inputMode="numeric"
-                        maxLength={10}
-                        placeholder="2026-12-05"
-                        error={fieldHasError("copaymentReceivedDate")}
-                        aria-invalid={fieldHasError("copaymentReceivedDate")}
-                        aria-describedby={describedBy("copaymentReceivedDate")}
-                      />
+                      <PendingControl data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_copayment-received-date-field_pending" pending={isLoadingEditForm}>
+                        <Input
+                          id="copaymentReceivedDate"
+                          data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_copayment-received-date-field_pending_copayment-received-date-input"
+                          value={store.copaymentReceivedDate}
+                          onChange={(event) => setField("copaymentReceivedDate", formatIsoDateInput(event.target.value))}
+                          {...fieldMessages.bind("copaymentReceivedDate")}
+                          inputMode="numeric"
+                          maxLength={10}
+                          placeholder="2026-12-05"
+                          error={fieldHasError("copaymentReceivedDate")}
+                          aria-invalid={fieldHasError("copaymentReceivedDate")}
+                          aria-describedby={describedBy("copaymentReceivedDate")}
+                          {...pendingInputProps}
+                        />
+                      </PendingControl>
                     </Field>
                   </div>
                 </>
@@ -2972,10 +3183,13 @@ export default function NewClientPage() {
         loading={isSaving}
         onConfirm={() => {
           const decision = takeDecision();
-          const draftSignature = endDateDecisionDraftRef.current;
-          endDateDecisionDraftRef.current = null;
-          if (decision && draftSignature === getSaveDraftSignature()) {
-            void handleComplete(undefined, undefined, undefined, undefined, { ...decision, draftSignature });
+          const pressed = endDateDecisionSaveRef.current;
+          endDateDecisionSaveRef.current = null;
+          if (!decision || !pressed) return;
+          if (pressed.draftSignature === getSaveDraftSignature()) {
+            void handleComplete(undefined, undefined, undefined, undefined, { ...decision, ...pressed });
+          } else {
+            announcePriceChange(pressed.voucherPriceSaveKey);
           }
         }}
         onDismiss={dismiss}

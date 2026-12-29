@@ -71,11 +71,11 @@ async function mockApi(page: Page) {
 }
 
 const dueDate = (page: Page) =>
-  page.locator('[data-component$="due-date-field_due-date-input"]');
+  page.locator('[data-component$="due-date-field_due-date-pending_due-date-input"]');
 const birthday = (page: Page) =>
-  page.locator('[data-component$="birthday-field_birthday-input"]');
+  page.locator('[data-component$="birthday-field_birthday-pending_birthday-input"]');
 const birthDate = (page: Page) =>
-  page.locator('[data-component$="birth-date-field_birth-date-input"]');
+  page.locator('[data-component$="birth-date-field_birth-date-pending_birth-date-input"]');
 
 test.describe("Client registration date inputs", () => {
   test.use({ viewport: { width: 390, height: 844 } });

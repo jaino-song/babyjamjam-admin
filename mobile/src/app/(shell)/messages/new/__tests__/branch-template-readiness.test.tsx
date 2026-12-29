@@ -133,6 +133,8 @@ jest.mock("@/hooks/useClients", () => ({
 jest.mock("@/hooks", () => ({
   useBankAccountInfos: () => ({ data: [], isLoading: false }),
   useVoucherPriceInfos: () => ({ data: [], isLoading: false }),
+  useVoucherPriceTables: (tables: unknown[]) => tables.map(() => ({ data: [], isLoading: false })),
+  useVoucherYears: () => ({ data: undefined }),
 }));
 
 jest.mock("@/lib/api/client", () => ({
@@ -205,7 +207,7 @@ beforeEach(() => {
 });
 
 describe("messages/new branch template readiness", () => {
-  it.each(["CONTRACT_GUIDE", "MATERNAL_NOTICE", "PROVIDER_NOTICE", "SERVICE_RECORD_REMINDER"])(
+  it.each(["CONTRACT_GUIDE", "MATERNAL_NOTICE", "PROVIDER_NOTICE", "SERVICE_RECORD_REMINDER", "SERVICE_RECORD_MISSED_DATES"])(
     "explains unsupported %s after an owner saves a body without posting", (key) => {
       mockUseSystemTemplates.mockReturnValue({ data: [{ templateKey: key, name: key, content: "owner saved body", requiredVariables: [], customVariables: [] }], isSuccess: true });
       mockSearchParams = new URLSearchParams({ template: key, body: "owner saved body" });

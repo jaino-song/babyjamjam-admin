@@ -407,7 +407,6 @@ describeWithDatabase("manual send vs dispatcher claim on real PostgreSQL", () =>
             const status = getEffectiveClientServiceStatus(client.serviceStatus, client.startDate, client.endDate, client.bookingConfirmedAt);
 
             expect(status).toBe("active");
-            expect(stubClient({ bookingConfirmedAt: null })).toMatchObject({ bookingConfirmedAt: null });
             expect(getEffectiveClientServiceStatus(null, client.startDate, client.endDate, null)).toBe("pre_booking");
         });
 

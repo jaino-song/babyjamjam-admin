@@ -144,6 +144,8 @@ describe("SbEformsignDocumentJobRepository", () => {
             const statement = sqlText(query);
             if (!/UPDATE "eformsign_document_job"/.test(statement)) continue;
             if (statement.includes("WITH picked AS") || statement.includes("SET progress_step = CASE")) continue;
+            // A staff request taking over a waiting nightly job starts a fresh attempt too.
+            if (statement.includes("SET source =")) continue;
             expect(statement).not.toContain("progress_detail");
         }
     });
@@ -455,6 +457,23 @@ describe("SbEformsignDocumentJobRepository", () => {
         expect(statement).toContain("active_key = NULL");
     });
 
+    it("ends a no-longer-due nightly job as hidden, with its key free and nothing counted", async () => {
+        queryRaw.mockResolvedValueOnce([row({ status: "failed", progress_step: "cancelled", active_key: null })]);
+
+        await repository.markNoLongerDue(row().id, "00000000-0000-0000-0000-000000000099");
+
+        expect(queryRaw).toHaveBeenCalledTimes(1);
+        const query = queryRaw.mock.calls[0][0] as Prisma.Sql;
+        const statement = sqlText(query);
+        expect(statement).toContain("status = 'failed'");
+        expect(statement).toContain("active_key = NULL");
+        expect(statement).toContain("payload = NULL");
+        expect(statement).toContain("source = 'auto_finalize'");
+        expect(statement).not.toContain("eformsign_doc\"");
+        // Lists, summaries and failure popups all leave out a cancelled step.
+        expect(query.values).toContain("cancelled");
+    });
+
     it("retains the active key for attention jobs while clearing sensitive payload", async () => {
         queryRaw.mockResolvedValueOnce([row({ status: "requires_attention", payload: null })]);
         await repository.markRequiresAttention(
@@ -466,6 +485,95 @@ describe("SbEformsignDocumentJobRepository", () => {
         expect(statement).toContain("payload = CASE");
         expect(statement).toContain("service_record_revision");
         expect(statement).not.toContain("active_key = NULL");
+    });
+
+    it("appends the actual job identity after the lease transition using only the transaction", async () => {
+        const actual = row({ status: "failed" });
+        const transition = jest.fn().mockResolvedValueOnce([actual]).mockResolvedValueOnce([
+            { id: actual.id, branch_id: actual.branch_id, status: actual.status },
+        ]);
+        const write = jest.fn().mockResolvedValue(1);
+        const transaction = jest.fn(async (run: (tx: unknown) => Promise<unknown>) =>
+            run({ $queryRaw: transition, $executeRaw: write }));
+        const rootQuery = jest.fn();
+        const repo = new SbEformsignDocumentJobRepository({ $transaction: transaction, $queryRaw: rootQuery } as never);
+
+        await expect(repo.markFailed(actual.id, dispatchLeaseToken, "EXAMPLE")).resolves.toMatchObject({ id: actual.id });
+        expect(rootQuery).not.toHaveBeenCalled();
+        expect(transition).toHaveBeenCalledTimes(2);
+        const eligibility = transition.mock.calls[1][0] as Prisma.Sql;
+        expect(eligibility.values.slice(0, 3)).toEqual([actual.id, actual.branch_id, "failed"]);
+        expect(eligibility.text).toContain(CONTRACT_FRAGMENT_J);
+        expect(eligibility.text).toContain("j.lease_token IS NULL");
+        expect(eligibility.text).toContain("JOB_CANCELLED_AFTER_DISPATCH");
+        expect(eligibility.text).toContain("j.progress_step IS DISTINCT FROM");
+        expect(write).toHaveBeenCalledTimes(2);
+        const lock = write.mock.calls[0][0] as Prisma.Sql;
+        expect(lock.text).toContain("pg_advisory_xact_lock");
+        expect(lock.values).toEqual([240814, actual.branch_id]);
+        const insert = write.mock.calls[1][0] as Prisma.Sql;
+        expect(insert.text).toMatch(/INSERT INTO "eformsign_document_job_failure_events"/);
+        expect(insert.text).toMatch(/COALESCE\(MAX\(ordinal\), 0\) \+ 1/);
+        expect(insert.values).toEqual([actual.branch_id, actual.id, "failed", actual.branch_id]);
+        // The append is the last database operation before the transaction callback returns.
+        expect(write.mock.invocationCallOrder[0]).toBeGreaterThan(transition.mock.invocationCallOrder[1]!);
+        expect(write.mock.invocationCallOrder[1]).toBeGreaterThan(write.mock.invocationCallOrder[0]!);
+    });
+
+    it("records nothing and takes no lock when the transitioned row is not popup-eligible", async () => {
+        const actual = row({ status: "requires_attention", source: "auto_finalize" });
+        const transition = jest.fn().mockResolvedValueOnce([actual]).mockResolvedValueOnce([]);
+        const write = jest.fn().mockResolvedValue(1);
+        const repo = new SbEformsignDocumentJobRepository({
+            $transaction: async (run: (tx: unknown) => Promise<unknown>) => run({
+                $queryRaw: transition, $executeRaw: write,
+                eformsign_doc: { update: jest.fn().mockResolvedValue({ autoFinalizeAttempts: 1 }) },
+            }),
+        } as never);
+        await repo.markRequiresAttention(actual.id, dispatchLeaseToken, "EXAMPLE");
+        expect(transition.mock.calls[1][0].values.slice(0, 3)).toEqual([actual.id, actual.branch_id, "requires_attention"]);
+        expect(write.mock.calls.some(([query]) => /failure_events|advisory/.test((query as Prisma.Sql).text))).toBe(false);
+    });
+
+    it("requires the TS INITIAL context proof as well as the SQL eligibility", async () => {
+        const initial = row({ status: "failed", source: "auto_finalize", payload: { kind: "service_record_revision" } });
+        const eligibility = async (job: ReturnType<typeof row>) => {
+            const transition = jest.fn().mockResolvedValueOnce([job]).mockResolvedValueOnce([]);
+            const repo = new SbEformsignDocumentJobRepository({
+                $transaction: async (run: (tx: unknown) => Promise<unknown>) => run({
+                    $queryRaw: transition, $executeRaw: jest.fn().mockResolvedValue(1),
+                    eformsign_doc: { update: jest.fn().mockResolvedValue({ autoFinalizeAttempts: 1 }) },
+                    system_setting: { findUnique: jest.fn().mockResolvedValue(null) },
+                }),
+            } as never);
+            await repo.markFailed(job.id, dispatchLeaseToken, "EXAMPLE");
+            return transition.mock.calls[1][0] as Prisma.Sql;
+        };
+        expect((await eligibility(initial)).values).toContain(false);
+        const mismatched = row({ status: "failed", source: "auto_finalize", client_id: 8,
+            payload: { kind: "service_record_revision", context: { ...dispatchContext, clientId: 7 } } });
+        expect((await eligibility(mismatched)).values).toContain(false);
+        // The SQL half of the proof is the cancellable-INITIAL state binding itself.
+        expect((await eligibility(initial)).text).toContain("service_record_revision_document_state");
+    });
+
+    it("rolls the transition back when the history append is rejected", async () => {
+        const actual = row({ status: "failed" });
+        const rejected = new Error("history rejected");
+        const transition = jest.fn().mockResolvedValueOnce([actual]).mockResolvedValueOnce([
+            { id: actual.id, branch_id: actual.branch_id, status: "failed" },
+        ]);
+        const write = jest.fn().mockResolvedValueOnce(1).mockRejectedValueOnce(rejected);
+        const repo = new SbEformsignDocumentJobRepository({
+            $transaction: async (run: (tx: unknown) => Promise<unknown>) => run({ $queryRaw: transition, $executeRaw: write }),
+        } as never);
+        await expect(repo.markFailed(actual.id, dispatchLeaseToken, "EXAMPLE")).rejects.toBe(rejected);
+    });
+
+    it("does not append when the worker lease update matches no rows", async () => {
+        await expect(repository.markFailed(row().id, dispatchLeaseToken, "EXAMPLE")).resolves.toBeNull();
+        expect(queryRaw).toHaveBeenCalledTimes(1);
+        expect(executeRaw).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -528,7 +636,7 @@ describe("SbEformsignDocumentJobRepository", () => {
             document_id: "doc-1",
             active_key: "finalize:doc-1",
             lease_token: "00000000-0000-0000-0000-000000000099",
-        })]);
+        })]).mockResolvedValue([]); // not a popup-eligible source: no history append
         const prisma = {
             $transaction: jest.fn(async (operation: (tx: unknown) => Promise<unknown>) => operation({
                 $queryRaw: queryRawInTransaction,
@@ -557,6 +665,47 @@ describe("SbEformsignDocumentJobRepository", () => {
     });
 
     it.each([
+        ["the default limit of three", JSON.stringify({ enabled: true, graceDays: 7, maxAttempts: 3 }), 3],
+        ["a branch limit of one", JSON.stringify({ enabled: true, graceDays: 7, maxAttempts: 1 }), 1],
+    ] as const)("frees the nightly job's key at %s for a refused end date, and keeps it for another code", async (_label, settingValue, recordedAttempts) => {
+        const run = async (errorCode: string) => {
+            const executeRawInTransaction = jest.fn().mockResolvedValue(1);
+            const queryRawInTransaction = jest.fn().mockResolvedValueOnce([row({
+                job_type: "finalize_document", source: "auto_finalize", status: "failed", document_id: "doc-1",
+                active_key: "finalize:doc-1", lease_token: "00000000-0000-0000-0000-000000000099",
+            })]).mockResolvedValue([]);
+            const prisma = {
+                $transaction: jest.fn(async (operation: (tx: unknown) => Promise<unknown>) => operation({
+                    $queryRaw: queryRawInTransaction,
+                    $executeRaw: executeRawInTransaction,
+                    eformsign_doc: { update: jest.fn().mockResolvedValue({ autoFinalizeAttempts: recordedAttempts }) },
+                    system_setting: { findUnique: jest.fn().mockResolvedValue({ value: settingValue }) },
+                })),
+            } as unknown as PrismaService;
+            const transitioned = await new SbEformsignDocumentJobRepository(prisma)
+                .markFailed(row().id, "00000000-0000-0000-0000-000000000099", errorCode);
+            // The key write is the second raw statement (after the attempt-recorded marker).
+            const keyWrite = executeRawInTransaction.mock.calls[1][0] as Prisma.Sql;
+            return { transitioned, keyWrite };
+        };
+
+        const refused = await run("END_DATE_BEFORE_CONTRACT_START");
+        expect(refused.transitioned).toEqual(expect.objectContaining({
+            activeKey: null,
+            // The used-up attempts still stop the nightly run.
+            autoFinalizeOutcomeAttempts: recordedAttempts,
+        }));
+        expect(refused.keyWrite.values).toEqual([null, row().id]);
+
+        const other = await run("PRE_SEND_RETRY_EXHAUSTED");
+        expect(other.transitioned).toEqual(expect.objectContaining({
+            activeKey: "finalize:doc-1",
+            autoFinalizeOutcomeAttempts: recordedAttempts,
+        }));
+        expect(other.keyWrite.values).toEqual(["finalize:doc-1", row().id]);
+    });
+
+    it.each([
         ["missing", null, 2, null],
         ["malformed", "{malformed", 3, "finalize:doc-1"],
         ["noninteger", JSON.stringify({ maxAttempts: "5" }), 3, "finalize:doc-1"],
@@ -571,7 +720,7 @@ describe("SbEformsignDocumentJobRepository", () => {
             document_id: "doc-1",
             active_key: "finalize:doc-1",
             lease_token: "00000000-0000-0000-0000-000000000099",
-        })]);
+        })]).mockResolvedValue([]); // not a popup-eligible source: no history append
         const findUnique = jest.fn().mockResolvedValue({ value: settingValue });
         const prisma = {
             $transaction: jest.fn(async (operation: (tx: unknown) => Promise<unknown>) => operation({
@@ -661,14 +810,17 @@ describe("SbEformsignDocumentJobRepository", () => {
             failedCount: 0,
             unresolvedCount: 0,
             unresolvedJobIds: [],
+            failureHistory: { head: "0", liveJobOrdinals: {} },
         });
+        expect(queryRaw).toHaveBeenCalledTimes(4);
         expect(queryRaw.mock.calls.every((call) => sqlText(call[0]).includes("branch_id = "))).toBe(true);
 
         queryRaw.mockReset().mockResolvedValue([]);
         queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
-        queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+        queryRaw.mockResolvedValueOnce([]);
         await repository.listForBranch(row().branch_id, new Date(), 100);
-        expect(queryRaw).toHaveBeenCalledTimes(7);
+        // One merged popup-selection statement, then active, attention and recent.
+        expect(queryRaw).toHaveBeenCalledTimes(6);
         expect(queryRaw.mock.calls.every((call) => sqlText(call[0]).includes("branch_id = "))).toBe(true);
     });
 
@@ -828,6 +980,48 @@ describe("SbEformsignDocumentJobRepository", () => {
             expect(statement).not.toContain("service_record_revision_operations");
         });
 
+        it("records the end-date refusal as the job's own code and frees a staff job's active key", async () => {
+            queryRaw.mockResolvedValueOnce([row({
+                job_type: "finalize_document", document_id: "doc-1", status: "failed",
+                active_key: null, last_error_code: "END_DATE_BEFORE_CONTRACT_START",
+            })]);
+            const transitioned = await repository.markFailed(row().id, leaseToken, "END_DATE_BEFORE_CONTRACT_START");
+            const statement = sqlText(queryRaw.mock.calls[0][0]);
+            const values = (queryRaw.mock.calls[0][0] as Prisma.Sql).values;
+            expect(values).toContain("END_DATE_BEFORE_CONTRACT_START");
+            expect(values).not.toContain("PRE_SEND_RETRY_EXHAUSTED");
+            // Only the nightly source keeps its key; a staff job's key is released.
+            expect(statement).toContain("AND source <> 'auto_finalize' THEN NULL");
+            expect(transitioned).toMatchObject({
+                status: "failed", lastErrorCode: "END_DATE_BEFORE_CONTRACT_START", activeKey: null,
+            });
+        });
+
+        it("accepts a corrected finalize job for the same document once the refused job has released its key", async () => {
+            // The refused job no longer holds `finalize:doc-1`, so the insert is not blocked by the
+            // unique active key and returns the new job instead of the old one.
+            const corrected = row({
+                id: "00000000-0000-0000-0000-000000000002", job_type: "finalize_document", document_id: "doc-1",
+                request_key: "corrected-request", active_key: "finalize:doc-1",
+                payload: { documentId: "doc-1", prefillEndDate: "2026-12-30" },
+            });
+            queryRaw.mockResolvedValueOnce([corrected]);
+            const result = await repository.enqueue({
+                branchId: row().branch_id,
+                clientId: 7,
+                documentId: "doc-1",
+                jobType: "finalize_document",
+                source: "staff",
+                requestKey: "corrected-request",
+                activeKey: "finalize:doc-1",
+                payload: { documentId: "doc-1", prefillEndDate: "2026-12-30" },
+                payloadFingerprint: "c".repeat(64),
+            });
+            expect(result.existing).toBe(false);
+            expect(result.job.id).toBe(corrected.id);
+            expect(queryRaw).toHaveBeenCalledTimes(1);
+        });
+
         it("keeps the terminal active_key rules unchanged", async () => {
             queryRaw.mockResolvedValueOnce([row({ status: "failed", active_key: null })]);
             await repository.markFailed(row().id, leaseToken, "PRE_SEND_RETRY_EXHAUSTED");
@@ -858,6 +1052,80 @@ describe("SbEformsignDocumentJobRepository", () => {
         const retried = await repository.scheduleRetry(dispatchJobId, dispatchLeaseToken, new Date(), "PRE_SEND_FAILURE");
         expect(retried?.progressDetail).toBe("info-inserted");
         expect(sqlText(queryRaw.mock.calls[0][0])).not.toContain("progress_detail");
+    });
+
+    describe("a staff finalize request meeting a waiting nightly job", () => {
+        const staffUserId = "33333333-3333-4333-8333-333333333333";
+        const nightly = (overrides: Record<string, unknown> = {}) => row({
+            job_type: "finalize_document", source: "auto_finalize", document_id: "doc-1",
+            request_key: "auto_finalize:doc-1:2026-12-29", active_key: "finalize:doc-1",
+            payload: { documentId: "doc-1", prefillEndDate: "2026-12-10" }, attempts: 1,
+            last_error_code: "HEADLESS_EXECUTION_FAILURE", ...overrides,
+        });
+        const staffPayload = { documentId: "doc-1", prefillEndDate: "2026-12-20" };
+        const staffInput = {
+            branchId: row().branch_id, clientId: 7, documentId: "doc-1", jobType: "finalize_document" as const,
+            source: "staff" as const, requestKey: "staff-request", activeKey: "finalize:doc-1",
+            payload: staffPayload, payloadFingerprint: "c".repeat(64), createdByUserId: staffUserId,
+        };
+
+        it("turns the waiting job into the staff's own job in one guarded update", async () => {
+            const taken = nightly({
+                source: "staff", request_key: "staff-request", payload: staffPayload, attempts: 0, last_error_code: null,
+            });
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([nightly()]).mockResolvedValueOnce([taken]);
+
+            const result = await repository.enqueue(staffInput);
+
+            expect(result.existing).toBe(false);
+            expect(result.job.source).toBe("staff");
+            expect(queryRaw).toHaveBeenCalledTimes(3);
+            const update = queryRaw.mock.calls[2][0] as Prisma.Sql;
+            const statement = sqlText(update).replace(/\s+/g, " ");
+            expect(statement).toContain("SET source =");
+            expect(statement).toContain("attempts = 0, next_attempt_at = now()");
+            expect(statement).toContain("status = 'queued' AND source = 'auto_finalize' AND job_type = 'finalize_document'");
+            expect(statement).toContain("COALESCE(progress_step, '') NOT IN ('creating', 'sent')");
+            expect(statement).toContain("COALESCE(progress_detail, '') NOT IN ('creating', 'sent')");
+            expect(statement).not.toContain("SET active_key");
+            expect(update.values).toEqual(expect.arrayContaining([
+                "staff", "staff-request", JSON.stringify(staffPayload), "c".repeat(64), staffUserId, row().id,
+            ]));
+        });
+
+        it("returns the nightly job as it is when the guarded update finds it claimed or already sent", async () => {
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([nightly()]).mockResolvedValueOnce([]);
+            const result = await repository.enqueue(staffInput);
+            expect(queryRaw).toHaveBeenCalledTimes(3);
+            expect(result.existing).toBe(true);
+            expect(result.job.source).toBe("auto_finalize");
+        });
+
+        it.each(["processing", "reconciling", "failed", "requires_attention"])("does not try to change a %s nightly job", async (status) => {
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([nightly({ status })]);
+            const result = await repository.enqueue(staffInput);
+            expect(result.existing).toBe(true);
+            expect(queryRaw).toHaveBeenCalledTimes(2);
+        });
+
+        it("never lets a nightly request change a staff job", async () => {
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([nightly({ source: "staff", request_key: "staff-request" })]);
+            const result = await repository.enqueue({
+                ...staffInput, source: "auto_finalize", requestKey: "auto_finalize:doc-1:2026-12-30", createdByUserId: null,
+            });
+            expect(result.existing).toBe(true);
+            expect(result.job.source).toBe("staff");
+            expect(queryRaw).toHaveBeenCalledTimes(2);
+        });
+
+        it("replays the staff's own request key without rewriting the job", async () => {
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([nightly({
+                source: "staff", request_key: "staff-request", payload_fingerprint: "c".repeat(64),
+            })]);
+            const result = await repository.enqueue(staffInput);
+            expect(result.existing).toBe(true);
+            expect(queryRaw).toHaveBeenCalledTimes(2);
+        });
     });
 
     describe("claimRecovery", () => {
@@ -1112,7 +1380,11 @@ describe("SbEformsignDocumentJobRepository", () => {
         it("counts contract failed rows from the last 7 days and unresolved rows, and lists their ids", async () => {
             queryRaw
                 .mockResolvedValueOnce([{ active_count: 1, attention_count: 4, failed_count: 2, unresolved_count: 3 }])
-                .mockResolvedValueOnce([{ id: "job-newest", completed_at: new Date("2026-11-03") }, { id: "job-middle", completed_at: new Date("2026-11-02") }, { id: "job-oldest", completed_at: new Date("2026-11-01") }]);
+                .mockResolvedValueOnce([
+                    { head: "9", latest_ordinal: "9", id: "job-newest", completed_at: new Date("2026-11-03") },
+                    { head: "9", latest_ordinal: "4", id: "job-middle", completed_at: new Date("2026-11-02") },
+                    { head: "9", latest_ordinal: null, id: "job-oldest", completed_at: new Date("2026-11-01") },
+                ]);
 
             await expect(repository.getSummary(branchId)).resolves.toEqual({
                 initialRegenerations: [],
@@ -1122,7 +1394,9 @@ describe("SbEformsignDocumentJobRepository", () => {
                 failedCount: 2,
                 unresolvedCount: 3,
                 unresolvedJobIds: ["job-newest", "job-middle", "job-oldest"],
+                failureHistory: { head: "9", liveJobOrdinals: { "job-newest": "9", "job-middle": "4" } },
             });
+            expect(queryRaw).toHaveBeenCalledTimes(4);
 
             const countsQuery = queryRaw.mock.calls[0][0] as Prisma.Sql;
             const counts = countsQuery.text;
@@ -1139,12 +1413,18 @@ describe("SbEformsignDocumentJobRepository", () => {
             expect(ids).toContain(CONTRACT_FRAGMENT);
             expect(ids).toContain("ORDER BY completed_at DESC");
             expect((queryRaw.mock.calls[1][0] as Prisma.Sql).text).toMatch(/LIMIT \$\d+/);
-            expect((queryRaw.mock.calls[1][0] as Prisma.Sql).values.at(-1)).toBe(50);
+            expect((queryRaw.mock.calls[1][0] as Prisma.Sql).values).toContain(50);
+            // Head, ids and per-job ordinals come from one branch-scoped statement.
+            expect(ids).toContain("MAX(ordinal)");
+            expect(ids).toContain("e.job_id = live.id");
+            expect((queryRaw.mock.calls[1][0] as Prisma.Sql).values.filter(value => typeof value === "string" && /^[0-9a-f-]{36}$/.test(value)))
+                .toEqual(expect.arrayContaining([branchId]));
+            expect((queryRaw.mock.calls[1][0] as Prisma.Sql).values.every(value => typeof value !== "string" || !/^[0-9a-f-]{36}$/.test(value) || value === branchId)).toBe(true);
         });
 
         it("moves recent contract failures into requiresAttention and out of recent", async () => {
             const terminalSince = new Date("2026-10-21T03:00:00.000Z");
-            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+            queryRaw.mockResolvedValueOnce([])
                 .mockResolvedValueOnce([row({ status: "queued", client_name: "A" })])
                 .mockResolvedValueOnce([
                     row({ id: "job-failed", status: "failed", client_name: "B" }),
@@ -1159,29 +1439,29 @@ describe("SbEformsignDocumentJobRepository", () => {
             expect(list.requiresAttention[1]?.clientName).toBeNull();
             expect(list.recent.map((job) => job.id)).toEqual(["job-done"]);
 
-            const attention = sqlText(queryRaw.mock.calls[3][0]);
+            const attention = sqlText(queryRaw.mock.calls[2][0]);
             expect(attention).toContain("j.status = 'requires_attention'");
             expect(attention).toContain(`j.status = 'failed' AND ${CONTRACT_FRAGMENT_J}`);
             expect(attention).toContain("j.completed_at >= now() - interval '7 days'");
             expect(attention).toContain("ORDER BY NULL::int ASC NULLS LAST");
             expect(attention).toContain("j.completed_at DESC NULLS LAST, j.created_at DESC, j.id ASC");
-            expect((queryRaw.mock.calls[3][0] as Prisma.Sql).text).toMatch(/LIMIT \$\d+/);
-            expect((queryRaw.mock.calls[3][0] as Prisma.Sql).values.at(-1)).toBe(50);
+            expect((queryRaw.mock.calls[2][0] as Prisma.Sql).text).toMatch(/LIMIT \$\d+/);
+            expect((queryRaw.mock.calls[2][0] as Prisma.Sql).values.at(-1)).toBe(50);
             // The 7-day window is the repository's; terminalSince never narrows the attention list.
-            expect((queryRaw.mock.calls[3][0] as { values: unknown[] }).values).not.toContain(terminalSince);
+            expect((queryRaw.mock.calls[2][0] as { values: unknown[] }).values).not.toContain(terminalSince);
 
-            const recent = sqlText(queryRaw.mock.calls[4][0]);
+            const recent = sqlText(queryRaw.mock.calls[3][0]);
             expect(recent).toContain(`NOT (j.status = 'failed' AND (${CONTRACT_FRAGMENT_J} OR`);
             expect(recent).toContain("j.completed_at >= ");
-            expect((queryRaw.mock.calls[4][0] as { values: unknown[] }).values).toContain(terminalSince);
-            expect(queryRaw.mock.calls.slice(2, 5).every((call) => sqlText(call[0]).includes("LEFT JOIN \"client\" c ON c.id = j.client_id"))).toBe(true);
+            expect((queryRaw.mock.calls[3][0] as { values: unknown[] }).values).toContain(terminalSince);
+            expect(queryRaw.mock.calls.slice(1, 4).every((call) => sqlText(call[0]).includes("LEFT JOIN \"client\" c ON c.id = j.client_id"))).toBe(true);
         });
 
         it("excludes superseded failures from popup counts and ids, retaining their recent history", async () => {
             queryRaw.mockResolvedValueOnce([{ unresolved_count: 0 }]).mockResolvedValueOnce([]);
             const summary = await repository.getSummary(branchId);
             expect(summary.unresolvedCount).toBe(0); expect(summary.unresolvedJobIds).toEqual([]);
-            // The first two queries cover contract popup counts/ids; the third is INITIAL-only.
+            // The first two queries cover the popup counts and the merged contract/INITIAL id selection.
             for (const [query] of queryRaw.mock.calls.slice(0, 2)) {
                 const statement = query as Prisma.Sql;
                 const marker = statement.text.match(/status = 'failed' AND progress_step IS DISTINCT FROM \$(\d+)/);
@@ -1189,16 +1469,16 @@ describe("SbEformsignDocumentJobRepository", () => {
                 expect(statement.values[Number(marker?.[1]) - 1]).toBe("superseded");
             }
             queryRaw.mockReset().mockResolvedValue([]);
-            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([
                 row({ id: "superseded", status: "failed", progress_step: "superseded", last_error_code: "PRE_SEND_RETRY_EXHAUSTED" }),
             ]);
             const list = await repository.listForBranch(branchId, new Date(0));
             expect(list.requiresAttention).toEqual([]); expect(list.recent[0]?.status).toBe("failed");
-            expect(queryRaw.mock.calls[3][0]).toMatchObject({
+            expect(queryRaw.mock.calls[2][0]).toMatchObject({
                 text: expect.stringContaining("j.progress_step IS DISTINCT FROM $2"),
                 values: [branchId, "superseded", 50],
             });
-            expect(queryRaw.mock.calls[4][0]).toMatchObject({
+            expect(queryRaw.mock.calls[3][0]).toMatchObject({
                 text: expect.stringContaining("OR j.progress_step = $3"),
                 values: [branchId, new Date(0), "superseded", 50],
             });
@@ -1207,12 +1487,12 @@ describe("SbEformsignDocumentJobRepository", () => {
         it("filters cancelled rows in summary and both history lists and maps the eligibility hint", async () => {
             queryRaw.mockResolvedValueOnce([{ failed_count: 0, unresolved_count: 0 }]).mockResolvedValueOnce([]);
             await repository.getSummary(branchId);
-            for (const [query] of queryRaw.mock.calls.slice(0, 3)) expect((query as Prisma.Sql).text).toContain("JOB_CANCELLED_AFTER_DISPATCH");
+            for (const [query] of queryRaw.mock.calls.slice(0, 2)) expect((query as Prisma.Sql).text).toContain("JOB_CANCELLED_AFTER_DISPATCH");
             queryRaw.mockReset().mockResolvedValue([]);
-            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...row({ status: "requires_attention" }), cancellable: true }]).mockResolvedValueOnce([]);
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...row({ status: "requires_attention" }), cancellable: true }]).mockResolvedValueOnce([]);
             const list = await repository.listForBranch(branchId, new Date(0));
             expect(list.requiresAttention[0]?.cancellable).toBe(true);
-            const attention = queryRaw.mock.calls[3][0] as Prisma.Sql, recent = queryRaw.mock.calls[4][0] as Prisma.Sql;
+            const attention = queryRaw.mock.calls[2][0] as Prisma.Sql, recent = queryRaw.mock.calls[3][0] as Prisma.Sql;
             expect(attention.text).toContain("JOB_CANCELLED_AFTER_DISPATCH"); expect(recent.text).toContain("JOB_CANCELLED_AFTER_DISPATCH");
             expect(attention.text).toContain("a.creation_job_id = j.id");
             expect(attention.text).toContain("a.generation = j.contract_generation");
@@ -1226,14 +1506,14 @@ describe("SbEformsignDocumentJobRepository", () => {
             expect(retryableSql).toContain("claim_expires_at");
             expect(retryableSql).not.toContain("'creating'");
             expect(retryableSql).not.toContain("PRE_SEND_RETRY_EXHAUSTED");
-            expect((queryRaw.mock.calls[2][0] as Prisma.Sql).text).toContain("false AS retryable");
+            expect((queryRaw.mock.calls[1][0] as Prisma.Sql).text).toContain("false AS retryable");
             expect(recent.text).toContain("false AS retryable");
         });
 
         it("matches the SQL receipt character class to ECMAScript trim whitespace", async () => {
-            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
             await repository.listForBranch(branchId, new Date(0));
-            const statement = queryRaw.mock.calls[3][0] as Prisma.Sql;
+            const statement = queryRaw.mock.calls[2][0] as Prisma.Sql;
             const pattern = statement.text.match(/u\.provider_document_id ~ U&'([^']+)'/)?.[1];
             expect(pattern).toBeDefined();
             // Decode PostgreSQL U& four-digit escapes from the actual Prisma SQL text.

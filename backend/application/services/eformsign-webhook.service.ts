@@ -34,7 +34,7 @@ import {
 import { EMPLOYEE_SCHEDULE_REPOSITORY, IEmployeeScheduleRepository } from "domain/repositories/employee-schedule.repository.interface";
 import { EMPLOYEE_REPOSITORY, IEmployeeRepository } from "domain/repositories/employee.repository.interface";
 import { EformsignDocEntity, EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
-import { normalizeEformsignStatusCode } from "domain/utils/eformsign-status-code";
+import { normalizeEformsignStatusCode, resolveReviewStageStatusCode } from "domain/utils/eformsign-status-code";
 import { EFORMSIGN_WEBHOOK_OUTCOME } from "domain/constants/eformsign-webhook-outcome.constants";
 import { EformsignWebhookEventWriter } from "./eformsign-webhook-event.service";
 import { EformsignWebhookTrace } from "./eformsign-webhook-trace";
@@ -1315,7 +1315,10 @@ export class EformsignWebhookService {
         if (
             UNASSIGNED_REVIEW_STAGE_STATUS_CODES.has(existing.statusType)
             && statusType !== existing.statusType
-            && !UNASSIGNED_FORWARD_STATUS_CODES_AFTER_REVIEW_STAGE.has(statusType)
+            // A reviewer-step temp save (001/06) moves like the review request (070).
+            && !UNASSIGNED_FORWARD_STATUS_CODES_AFTER_REVIEW_STAGE.has(
+                resolveReviewStageStatusCode(statusType, mirroredDocument?.current_status.step_type),
+            )
         ) {
             this.logger.log(
                 `ignoring backward transition ${statusType} after ${existing.statusType} for ${existing.documentId}`,

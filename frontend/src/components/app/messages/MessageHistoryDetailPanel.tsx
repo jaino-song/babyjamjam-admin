@@ -58,6 +58,7 @@ export interface MessageHistoryRecord {
   status: MessageHistoryStatus;
   isResent?: boolean;
   isRetryBlocked?: boolean;
+  isOutdatedDraft: boolean;
   detailStatusLabel?: string;
   messagePreview: string;
   failureReason?: string;

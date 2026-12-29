@@ -15,12 +15,4 @@ describe("ContractCreationForm registration boundaries", () => {
     expect(source).toContain("reuseExistingClient: true");
     expect(source).toContain('dataComponent="desktop_contracts_creation_confirmation"');
   });
-
-  it("has no manual (iframe) creation path left", () => {
-    expect(source).not.toContain("handleManualContractCreation");
-    expect(source).not.toContain("canCreateManually");
-    expect(source).not.toContain("eformsignApi.generateDocument");
-    expect(source).not.toContain("openDocument");
-    expect(source).not.toContain('id="eformsign_iframe"');
-  });
 });

@@ -482,7 +482,7 @@ test.describe("Mobile nav: center chat + /all menu", () => {
     expect(geometry.documentHeight).toBeLessThanOrEqual(geometry.viewportHeight);
   });
 
-  test("profile card refresh animation does not translate the menu surface", async ({ page }) => {
+  test("profile card refresh neither animates nor moves the menu surface", async ({ page }) => {
     await page.route("**/api/clients**", async (route) => {
       await route.fulfill({
         status: 200,
@@ -563,6 +563,7 @@ test.describe("Mobile nav: center chat + /all menu", () => {
                   bottom: profileRect.bottom,
                   transform: profileStyle?.transform ?? "",
                   animationName: profileStyle?.animationName ?? "",
+                  runningAnimations: profile?.getAnimations().length ?? -1,
                 }
               : null,
             groupTitle: groupTitleRect
@@ -590,8 +591,11 @@ test.describe("Mobile nav: center chat + /all menu", () => {
         throw new Error("All page menu motion sample should be measurable");
       }
 
-      expect(sample.profile.animationName).toBe("mobile-profile-card-fade-in");
+      // The profile card no longer plays an entrance animation on refresh.
+      expect(sample.profile.animationName).toBe("none");
+      expect(sample.profile.runningAnimations).toBe(0);
       expect(sample.profile.transform).toBe("none");
+      expect(Math.abs(sample.profile.y - first.profile.y)).toBeLessThanOrEqual(1);
       expect(sample.groupTitle.y).toBeGreaterThan(sample.profile.bottom);
       expect(sample.firstRow.y).toBeGreaterThanOrEqual(sample.groupTitle.bottom);
       expect(Math.abs(sample.groupTitle.y - first.groupTitle.y)).toBeLessThanOrEqual(1);

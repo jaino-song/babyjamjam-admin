@@ -130,6 +130,8 @@ export function SystemTemplatesManager({
     : "";
   const detailQuery = useSystemTemplate(detailKey, { scope: "global" });
   const detail = detailQuery.data ?? selectedTemplate;
+  const description = detail?.description;
+  const isSubtitleLoading = detailQuery.isLoading && !description;
   const component = (suffix: string) => `${dataComponent}_${suffix}`;
   const previewContent = draft?.content ?? detail?.content ?? "";
   const previewVariables = detail ? getPreviewVariables(detail, draft) : [];
@@ -250,7 +252,20 @@ export function SystemTemplatesManager({
             data-component={component("detail-panel")}
             isLoading={detailQuery.isLoading && !detail}
             title={detail?.name ?? selectedTemplate?.name ?? selectedTemplateKey}
-            subtitle={detail?.description ?? "오너 기본 템플릿"}
+            subtitle={(
+              <span className="relative block [overflow-wrap:anywhere]">
+                {isSubtitleLoading ? (
+                  <span aria-hidden="true">
+                    {"\u200b"}
+                    <span
+                      data-component={component("detail-panel_header_title-group_subtitle_text-skeleton")}
+                      data-slot="skeleton"
+                      className="pointer-events-none absolute inset-y-0 left-0 my-auto h-[0.65lh] w-36 max-w-full rounded-md"
+                    />
+                  </span>
+                ) : (description ?? "오너 기본 템플릿") || "\u200b"}
+              </span>
+            )}
             tabs={
               detail ? (
                 <DetailTabs
