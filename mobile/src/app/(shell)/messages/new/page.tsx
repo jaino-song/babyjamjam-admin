@@ -119,11 +119,22 @@ interface RecipientDraft {
   // The price year of the table the amounts held in the values were taken from, while they still
   // are those; null for amounts typed or from a record, and when nothing was priced.
   amountsYear: number | null;
+  // Which of the amounts held in the values that table is the source of, one by one: a hand edit
+  // of an amount takes it out, and the year stands only for the ones still in it.
+  tableAmountRoles: PriceRole[];
   // The amounts taken off when the type or period they were set for changed, for the case she
   // comes back to it.
   heldAmounts: HeldAmounts | null;
   // A hand edit of this recipient's text.
   text: string | null;
+}
+
+// Thrown instead of posting a request whose amounts are no longer for the price year in effect.
+class StaleAmountsSendError extends Error {
+  constructor() {
+    super("amounts are not of the price year in effect");
+    this.name = "StaleAmountsSendError";
+  }
 }
 
 interface PriceBasis {
@@ -134,12 +145,13 @@ interface PriceBasis {
 interface HeldAmounts {
   basis: PriceBasis;
   year: number | null;
+  tableRoles: PriceRole[];
   amounts: Record<string, string>;
   fromTable: boolean;
 }
 
 const EMPTY_DRAFT: RecipientDraft = {
-  values: {}, area: "", chosenYear: null, client: null, amountsFromTable: false, amountsBasis: null, amountsYear: null, heldAmounts: null, text: null,
+  values: {}, area: "", chosenYear: null, client: null, amountsFromTable: false, amountsBasis: null, amountsYear: null, tableAmountRoles: [], heldAmounts: null, text: null,
 };
 
 interface TemplateOption {
@@ -890,9 +902,15 @@ function getClientDraft(
   availableYears: number[],
 ): RecipientDraft {
   const clientBasis = getDraftPriceBasis({ ...EMPTY_DRAFT, client });
-  const typedBasis = base.amountsBasis ?? getDraftPriceBasis(base);
+  // Typed amounts are for what was recorded with them and for what the draft says now, in
+  // whichever order the type and period were typed: what either one knows, they are for.
+  const draftBasis = getDraftPriceBasis(base);
+  const typedBasis: PriceBasis = {
+    type: (base.amountsBasis?.type ?? "") || draftBasis.type,
+    duration: (base.amountsBasis?.duration ?? "") || draftBasis.duration,
+  };
   const conflicts = Object.keys(getAmountsOf(base.values)).length > 0
-    && (isConflictingBasis(typedBasis, clientBasis)
+    && ([base.amountsBasis ?? draftBasis, draftBasis, typedBasis].some((basis) => isConflictingBasis(basis, clientBasis))
       || (base.amountsYear !== null && base.amountsYear !== getDraftYear({ ...EMPTY_DRAFT, client }, availableYears)));
   const values: Record<string, string> = Object.fromEntries(Object.entries(base.values)
     .filter(([key]) => !getClientVariableValue(key, client) && !(conflicts && isAmountKey(key))));
@@ -915,6 +933,7 @@ function getClientDraft(
   const kept = Object.keys(getAmountsOf(values)).some((key) => !storedRoles.has(getPriceRole(key)!));
   // Amounts from her record are for her type and period; kept ones were set for the type and
   // period they were typed for, and take what is still open in them from hers.
+  const keptTableRoles = base.tableAmountRoles.filter((role) => !storedRoles.has(role) && hasAmountOfRole(values, role));
   const from = stored.length > 0 ? [clientBasis, typedBasis] : kept ? [typedBasis, clientBasis] : [];
   return {
     values,
@@ -931,7 +950,8 @@ function getClientDraft(
         duration: from.map((basis) => basis.duration).find(Boolean) ?? "",
       }
       : null,
-    amountsYear: kept ? base.amountsYear : null,
+    amountsYear: keptTableRoles.length > 0 ? base.amountsYear : null,
+    tableAmountRoles: keptTableRoles,
     heldAmounts: null,
     text: null,
   };
@@ -1092,6 +1112,10 @@ function isCompatibleBasis(partial: PriceBasis, current: PriceBasis) {
     && (partial.duration === "" || isSamePeriod(partial.duration, current.duration));
 }
 
+function hasAmountOfRole(values: Record<string, string>, role: PriceRole) {
+  return Object.entries(values).some(([key, value]) => getPriceRole(key) === role && value.trim());
+}
+
 function getAmountsOf(values: Record<string, string>) {
   return Object.fromEntries(Object.entries(values).filter(([key, value]) => isAmountKey(key) && value.trim()));
 }
@@ -1108,18 +1132,25 @@ function withPeriodEdit(draft: RecipientDraft, year: number): RecipientDraft {
   // Held amounts from the table of another year are not this year's, whatever the period.
   const returns = held !== null && isSameBasis(held.basis, current) && (held.year === null || held.year === year);
   if (recorded !== null && isSameBasis(recorded, current)) return draft;
+  // Amounts typed before there was a type and period are for the first one that comes, each part
+  // as soon as it is known; amounts a record gave with a part missing stay for the period it
+  // gave, not for another.
+  if (recorded !== null && !isCompleteBasis(recorded) && isCompatibleBasis(recorded, current)) {
+    return { ...draft, amountsBasis: current };
+  }
   // A known type or period that differs from the one the amounts are for takes them off, with
   // the other part still missing; typing short of that waits for a type and period.
   const conflicts = recorded !== null && isConflictingBasis(recorded, current);
   if (!complete && !conflicts && !returns) return draft;
-  // Amounts typed before there was a type and period are for the first one that comes; amounts a
-  // record gave with a part missing stay for the period it gave, not for another.
-  if (recorded !== null && !isCompleteBasis(recorded) && isCompatibleBasis(recorded, current)) {
-    return complete ? { ...draft, amountsBasis: current } : draft;
-  }
   const amounts = getAmountsOf(draft.values);
   const leaving: HeldAmounts | null = recorded !== null && Object.keys(amounts).length > 0
-    ? { basis: recorded, year: draft.amountsYear, amounts, fromTable: draft.amountsFromTable }
+    ? {
+      basis: recorded,
+      year: draft.amountsYear,
+      tableRoles: draft.tableAmountRoles,
+      amounts,
+      fromTable: draft.amountsFromTable,
+    }
     : null;
   const cleared = Object.fromEntries(Object.keys(amounts).map((key) => [key, ""]));
   if (returns) {
@@ -1142,6 +1173,7 @@ function withPeriodEdit(draft: RecipientDraft, year: number): RecipientDraft {
       amountsFromTable: held.fromTable,
       amountsBasis: held.basis,
       amountsYear: held.year,
+      tableAmountRoles: held.tableRoles,
       heldAmounts: leaving,
     };
   }
@@ -1152,6 +1184,7 @@ function withPeriodEdit(draft: RecipientDraft, year: number): RecipientDraft {
     amountsFromTable: true,
     amountsBasis: null,
     amountsYear: null,
+    tableAmountRoles: [],
     heldAmounts: leaving,
   };
 }
@@ -1197,6 +1230,7 @@ function withPriceBasis(draft: RecipientDraft): RecipientDraft {
     amountsFromTable: draft.amountsFromTable || stale,
     amountsBasis: stale ? null : draft.amountsBasis,
     amountsYear: stale ? null : draft.amountsYear,
+    tableAmountRoles: stale ? [] : draft.tableAmountRoles,
     text: valuesChanged || stale ? null : draft.text,
   };
 }
@@ -1210,6 +1244,10 @@ function getDraftYear(draft: RecipientDraft, availableYears: number[]) {
       availableYears,
     })
     : DEFAULT_PRICE_INFO_YEAR);
+}
+
+function isSameRoles(first: readonly PriceRole[], second: readonly PriceRole[]) {
+  return first.length === second.length && first.every((role) => second.includes(role));
 }
 
 // Table amounts are all three of one row or all empty, so a late table or a corrected year
@@ -1233,11 +1271,14 @@ function withTableAmounts(
   });
   // The amounts are of this year's table only once they were actually priced from it.
   const amountsYear = Object.values(amounts).some(Boolean) ? year : null;
+  const tableAmountRoles = PRICE_AMOUNT_KEYS.filter((role) => amounts[role as keyof typeof amounts]);
   if (Object.entries(values).every(([key, value]) => (draft.values[key] ?? "") === value)) {
-    return draft.amountsYear === amountsYear ? draft : { ...draft, amountsYear };
+    return draft.amountsYear === amountsYear && isSameRoles(draft.tableAmountRoles, tableAmountRoles)
+      ? draft
+      : { ...draft, amountsYear, tableAmountRoles };
   }
   // A hand edit of the text was made beside the earlier amounts.
-  return { ...draft, values, amountsBasis: getDraftPriceBasis(draft), amountsYear, text: null };
+  return { ...draft, values, amountsBasis: getDraftPriceBasis(draft), amountsYear, tableAmountRoles, text: null };
 }
 
 function isBranchTemplateReady(
@@ -2020,6 +2061,10 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
   const currentDraftRef = useRef(sendPayloadFingerprint);
   currentDraftRef.current = sendPayloadFingerprint;
+  // What the latest render says of the amounts every recipient would be sent: the request body does
+  // not change with the price year, so a send the user already started is held to this at the
+  // moments it is made and confirmed, not to the screen it began on.
+  const amountsGuardRef = useRef<{ stale: boolean; report: () => void }>({ stale: false, report: () => {} });
   useEffect(() => {
     setDuplicateConfirmation(null);
   }, [sendPayloadFingerprint]);
@@ -2138,14 +2183,15 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     if (amountVariables.length === 0) return null;
     const { amountsBasis } = draft;
     const currentBasis = getDraftPriceBasis(draft);
-    const unverified = (amountsBasis !== null && !isSameBasis(amountsBasis, currentBasis)
-      && (isCompleteBasis(amountsBasis) || isConflictingBasis(amountsBasis, currentBasis)))
-      // Table amounts of a year the price years since moved away from, on a template the table
-      // does not refill.
-      || (draft.amountsYear !== null && draft.amountsYear !== getDraftYear(draft, voucherYears ?? []));
+    const unverified = amountsBasis !== null && !isSameBasis(amountsBasis, currentBasis)
+      && (isCompleteBasis(amountsBasis) || isConflictingBasis(amountsBasis, currentBasis));
+    // Table amounts of a year the price years since moved away from, on a template the table
+    // does not refill; the ones typed by hand since are not of that table.
+    const yearMoved = draft.amountsYear !== null && draft.amountsYear !== getDraftYear(draft, voucherYears ?? []);
     return amountVariables.find((variable) => {
       const isEmpty = !draft.values[variable.key]?.trim();
-      return isEmpty ? draft.heldAmounts !== null : unverified;
+      if (isEmpty) return draft.heldAmounts !== null;
+      return unverified || (yearMoved && draft.tableAmountRoles.includes(getPriceRole(variable.key)!));
     }) ?? null;
   };
   const getDraftIssue = (draft: RecipientDraft): ValidationIssue | null => {
@@ -2195,6 +2241,22 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     ? recipients.find((item) => getDraftIssue(item.draft) !== null) ?? null
     : null;
   const blockingIssue = failingChip ? getDraftIssue(failingChip.draft) : validationIssue;
+  const hasStaleAmounts = !isServiceEndNoticeSelected
+    && [shownDraft, ...(isPerRecipient ? recipients.map((item) => item.draft) : [])]
+      .some((draft) => getStaleAmountVariable(draft) !== null);
+  const staleChip = isPerRecipient
+    ? recipients.find((item) => getStaleAmountVariable(item.draft) !== null) ?? null
+    : null;
+  amountsGuardRef.current = {
+    stale: hasStaleAmounts,
+    report: () => {
+      setSubmitAttempted(true);
+      if (staleChip) chooseChip(staleChip.id);
+    },
+  };
+  useEffect(() => {
+    if (hasStaleAmounts) setDuplicateConfirmation(null);
+  }, [hasStaleAmounts]);
 
   // A service-end notice shows its problems as soon as they exist (its form is
   // otherwise read-only); every other template waits for a blocked send.
@@ -2240,6 +2302,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       }
 
       const submission = capturedSubmission;
+      // The last moment before anything is posted: a quote the price years moved away from is not sent.
+      if (amountsGuardRef.current.stale) throw new StaleAmountsSendError();
       const results = await Promise.allSettled(submission.requests.map(async payload => {
         const key = payload.idempotencyKey!;
         const accepted = submission.accepted.get(key);
@@ -2289,6 +2353,10 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       setReceiptLinkPreparation(null);
     },
     onError: async (err, submission) => {
+      if (err instanceof StaleAmountsSendError) {
+        amountsGuardRef.current.report();
+        return;
+      }
       const normalized = normalizeApiError(err, { operation: "mutation", locale: "ko-KR" });
       const canReplayBatch = submission !== null && submission.requests.length > 1;
       const recheckDuplicates = submission !== null && needsDuplicateRecheck(err, normalized);
@@ -2333,6 +2401,11 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         return { key: payload.idempotencyKey!, check: response.data };
       }));
       if (currentDraftRef.current !== submission.fingerprint) return;
+      // The amounts may have lost their price year while the check was out.
+      if (amountsGuardRef.current.stale) {
+        amountsGuardRef.current.report();
+        return;
+      }
       setSendError(null);
       setSendRetryFingerprint(null);
       if (requireConfirmation || checks.some(({ check }) => check.matchIds.length > 0)) {
@@ -2583,14 +2656,17 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         PRICE_AMOUNT_KEYS.filter((amountRole) => amountRole !== role)
           .forEach((amountRole) => setPriceRole(values, amountRole, "", selectedTemplateVariables));
       }
-      // The ones left from the table are still of its year; with none left the edit is all by hand.
-      const tableAmountsLeft = Object.keys(getAmountsOf(values)).some((key) => getPriceRole(key) !== role);
+      // Each amount knows where it came from: the one edited is by hand now, the ones still from
+      // the table are of its year, and with none left the year stands for nothing.
+      const tableAmountRoles = draft.tableAmountRoles
+        .filter((amountRole) => amountRole !== role && hasAmountOfRole(values, amountRole));
       return {
         ...draft,
         values,
         amountsFromTable: false,
         amountsBasis: basis,
-        amountsYear: tableAmountsLeft ? draft.amountsYear : null,
+        amountsYear: tableAmountRoles.length > 0 ? draft.amountsYear : null,
+        tableAmountRoles,
         text: null,
       };
     });
@@ -2630,6 +2706,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         chosenYear: Number(value),
         // Amounts held from another year's table are no more the ones of this year.
         amountsYear: null,
+        tableAmountRoles: [],
         heldAmounts: null,
         values,
         text: null,
@@ -2818,6 +2895,11 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         onApprove={() => {
           const confirmation = duplicateConfirmation;
           if (!confirmation || confirmation.submission.fingerprint !== currentDraftRef.current || inFlightRef.current) return;
+          if (amountsGuardRef.current.stale) {
+            setDuplicateConfirmation(null);
+            amountsGuardRef.current.report();
+            return;
+          }
           const decisions = new Map(confirmation.checks.map(({ key, check: { checkedAt, matchIds, payloadHash } }) =>
             [key, { confirmed: true as const, checkedAt, matchIds, payloadHash }]));
           const submission = {
