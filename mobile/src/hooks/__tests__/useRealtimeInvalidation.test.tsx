@@ -178,14 +178,15 @@ describe("useRealtimeInvalidation", () => {
       jest.advanceTimersByTime(1000);
       latest().dispatch("entity-changed", JSON.stringify({ entities: ["service-record"] }));
     });
-    expect(invalidateSpy).toHaveBeenCalledTimes(4);
+    expect(invalidateSpy).toHaveBeenCalledTimes(5);
 
     act(() => {
       jest.advanceTimersByTime(1500);
     });
 
-    expect(invalidatedRoots(invalidateSpy).slice(4).sort()).toEqual([
+    expect(invalidatedRoots(invalidateSpy).slice(5).sort()).toEqual([
       JSON.stringify(["clients", "service-record-missing"]),
+      JSON.stringify(["eformsign-doc-client-names"]),
       JSON.stringify(["employees"]),
       JSON.stringify(["service-records"]),
     ]);
@@ -254,18 +255,19 @@ describe("useRealtimeInvalidation", () => {
         jest.advanceTimersByTime(FOLLOW_UP - 100);
         latest().dispatch("entity-changed", JSON.stringify({ entities: ["service-record"] }));
       });
-      expect(invalidateSpy).toHaveBeenCalledTimes(4);
+      expect(invalidateSpy).toHaveBeenCalledTimes(5);
 
       act(() => {
         jest.advanceTimersByTime(99);
       });
-      expect(invalidateSpy).toHaveBeenCalledTimes(4);
+      expect(invalidateSpy).toHaveBeenCalledTimes(5);
 
       act(() => {
         jest.advanceTimersByTime(1);
       });
-      expect(invalidatedRoots(invalidateSpy).slice(4).sort()).toEqual([
+      expect(invalidatedRoots(invalidateSpy).slice(5).sort()).toEqual([
         JSON.stringify(["clients", "service-record-missing"]),
+        JSON.stringify(["eformsign-doc-client-names"]),
         JSON.stringify(["employees"]),
         JSON.stringify(["service-records"]),
       ]);
@@ -273,7 +275,7 @@ describe("useRealtimeInvalidation", () => {
       act(() => {
         jest.advanceTimersByTime(FOLLOW_UP * 2);
       });
-      expect(invalidateSpy).toHaveBeenCalledTimes(7);
+      expect(invalidateSpy).toHaveBeenCalledTimes(9);
     });
 
     it("starts a fresh window for an event after the trailing pass fired", async () => {
@@ -292,20 +294,21 @@ describe("useRealtimeInvalidation", () => {
       act(() => {
         latest().dispatch("entity-changed", JSON.stringify({ entities: ["service-record"] }));
       });
-      expect(invalidateSpy).toHaveBeenCalledTimes(5);
+      expect(invalidateSpy).toHaveBeenCalledTimes(6);
 
       act(() => {
         jest.advanceTimersByTime(FOLLOW_UP - 1);
       });
-      expect(invalidateSpy).toHaveBeenCalledTimes(5);
+      expect(invalidateSpy).toHaveBeenCalledTimes(6);
 
       act(() => {
         jest.advanceTimersByTime(1);
       });
       // Only the new window's root: the earlier window's roots are not replayed.
-      expect(invalidatedRoots(invalidateSpy).slice(5)).toEqual([
+      expect(invalidatedRoots(invalidateSpy).slice(6)).toEqual([
         JSON.stringify(["service-records"]), JSON.stringify(["employees"]),
         JSON.stringify(["clients", "service-record-missing"]),
+        JSON.stringify(["eformsign-doc-client-names"]),
       ]);
     });
   });
