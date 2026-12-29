@@ -3,7 +3,10 @@ import { initialRegenerationProjections } from "application/policies/service-rec
 import { BadRequestException, ConflictException, Injectable, Logger } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { toJobErrorCode } from "domain/value-objects/eformsign-job-error-code";
+import {
+    END_DATE_BEFORE_CONTRACT_START_JOB_CODE,
+    toJobErrorCode,
+} from "domain/value-objects/eformsign-job-error-code";
 
 import { isInitialFinalizationJobIdentity, isInitialFinalizationWorkflowScope, newestInitialFinalizationStateSql } from "application/policies/service-record-initial-finalization.policy";
 import type { ContractDataDto } from "application/dto/contract.dto";
@@ -1686,12 +1689,16 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
             }
             if (status === "failed" && recordedAttempts !== null) {
                 const maxAttempts = await this.getContractAutoFinalizeMaxAttempts(tx, row.branch_id);
+                // The last attempt keeps the key so the exhausted contract is not re-queued, except for
+                // a refused end date: nothing was sent, the used-up attempts already stop the nightly
+                // run, and a held key would hand a corrected desktop completion the old failed job.
+                const freeKey = recordedAttempts < maxAttempts || code === END_DATE_BEFORE_CONTRACT_START_JOB_CODE;
                 await tx.$executeRaw(Prisma.sql`
                     UPDATE "eformsign_document_job"
-                    SET active_key = ${recordedAttempts < maxAttempts ? null : row.active_key}
+                    SET active_key = ${freeKey ? null : row.active_key}
                     WHERE id = ${id}::uuid
                 `);
-                if (recordedAttempts < maxAttempts) row.active_key = null;
+                if (freeKey) row.active_key = null;
             }
             return new EformsignDocumentJobEntity({
                 ...this.toDomain(row),

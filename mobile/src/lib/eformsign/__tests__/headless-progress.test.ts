@@ -138,6 +138,8 @@ describe("getSafeHeadlessFailureMessage", () => {
             .toBe("전자문서의 제공인력과 고객 배정 정보가 일치하지 않아요. 배정을 확인해 주세요.");
         expect(getSafeHeadlessFailureMessage("CLIENT_SERVICE_TERMINATED"))
             .toBe("해지된 고객에게는 전자문서를 발송할 수 없어요.");
+        expect(getSafeHeadlessFailureMessage("end_date_before_contract_start"))
+            .toBe("종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인해 주세요.");
     });
 
     it("keeps the existing fallbacks for unknown reasons", () => {
