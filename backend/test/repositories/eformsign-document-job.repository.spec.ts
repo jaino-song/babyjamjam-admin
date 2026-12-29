@@ -455,6 +455,23 @@ describe("SbEformsignDocumentJobRepository", () => {
         expect(statement).toContain("active_key = NULL");
     });
 
+    it("ends a no-longer-due nightly job as hidden, with its key free and nothing counted", async () => {
+        queryRaw.mockResolvedValueOnce([row({ status: "failed", progress_step: "cancelled", active_key: null })]);
+
+        await repository.markNoLongerDue(row().id, "00000000-0000-0000-0000-000000000099");
+
+        expect(queryRaw).toHaveBeenCalledTimes(1);
+        const query = queryRaw.mock.calls[0][0] as Prisma.Sql;
+        const statement = sqlText(query);
+        expect(statement).toContain("status = 'failed'");
+        expect(statement).toContain("active_key = NULL");
+        expect(statement).toContain("payload = NULL");
+        expect(statement).toContain("source = 'auto_finalize'");
+        expect(statement).not.toContain("eformsign_doc\"");
+        // Lists, summaries and failure popups all leave out a cancelled step.
+        expect(query.values).toContain("cancelled");
+    });
+
     it("retains the active key for attention jobs while clearing sensitive payload", async () => {
         queryRaw.mockResolvedValueOnce([row({ status: "requires_attention", payload: null })]);
         await repository.markRequiresAttention(

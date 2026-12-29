@@ -1014,13 +1014,26 @@ export class EformsignDocumentJobWorkerService {
             return;
         }
 
+        let prefillEndDate = payload.prefillEndDate;
+        // A nightly job that runs again may have waited behind a 문서 수정 that moved the end
+        // date, and completion cannot be undone, so the queued date is not trusted again.
+        if (job.source === "auto_finalize" && job.attempts > 1) {
+            const dueEndDate = await this.autoFinalizeScheduler.findDueEndDate(documentId);
+            if (dueEndDate === null) {
+                // A later nightly run picks the contract up when it is due again.
+                await this.repository.markNoLongerDue(job.id, leaseToken);
+                return;
+            }
+            prefillEndDate = dueEndDate;
+        }
+
         let latestProgressStep: EformsignHeadlessProgressStep | undefined;
         for (let step = 0; step < MAX_CONSECUTIVE_FINALIZE_STEPS; step += 1) {
             const result = await this.finalizeUsecase.execute(
                 {
                     branchId: job.branchId,
                     documentId,
-                    prefillEndDate: payload.prefillEndDate,
+                    prefillEndDate,
                     prefillAmounts: payload.prefillAmounts,
                     progressId: payload.progressId,
                     ...(job.source === "auto_finalize" ? { requireProviderStep: true } : {}),

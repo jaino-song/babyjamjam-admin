@@ -144,6 +144,7 @@ function buildWorker(overrides: {
         markReconciling: jest.fn().mockResolvedValue(null),
         markCompleted: jest.fn().mockResolvedValue(null),
         markFailed: jest.fn().mockResolvedValue(null),
+        markNoLongerDue: jest.fn().mockResolvedValue(null),
         markRequiresAttention: jest.fn().mockResolvedValue(null),
         deleteExpiredTerminal: jest.fn().mockResolvedValue(0),
         purgeExpiredAttentionPayloads: jest.fn().mockResolvedValue(0),
@@ -165,6 +166,7 @@ function buildWorker(overrides: {
     const autoFinalizeScheduler = {
         recordTerminalFailure: jest.fn().mockResolvedValue(undefined),
         recordParked: jest.fn().mockResolvedValue(undefined),
+        findDueEndDate: jest.fn().mockResolvedValue("2026-08-10"),
     };
     const eformsignDocRepository = {
         findByDocumentId: jest.fn().mockResolvedValue({ documentId: "doc" }),
@@ -3042,6 +3044,77 @@ describe("nightly contract auto-finalization", () => {
 
     // A 문서 수정 holds the finalize lock and can change the start date the end date is checked
     // against, so a job can meet both refusals, in either order.
+    // A retried job may have waited behind a 문서 수정 that moved the end date. Completion
+    // cannot be undone, so the queued date is not trusted again.
+    describe("a nightly job that runs again", () => {
+        const retried = (overrides: Partial<EformsignDocumentJobEntity> = {}) => job({
+            ...FINALIZE_JOB,
+            source: "auto_finalize",
+            attempts: 2,
+            lastErrorCode: "OPERATION_IN_PROGRESS",
+            ...overrides,
+        });
+        const run = (claimed: EformsignDocumentJobEntity) => buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            finalize: { execute: jest.fn().mockResolvedValue(COMPLETED) },
+        });
+
+        it("completes with the date that is due now", async () => {
+            const built = run(retried());
+            built.autoFinalizeScheduler.findDueEndDate.mockResolvedValue("2026-08-07");
+
+            await built.worker.processDueJobs();
+
+            expect(built.autoFinalizeScheduler.findDueEndDate).toHaveBeenCalledWith("doc-auto");
+            expect(built.finalize.execute).toHaveBeenCalledWith(
+                expect.objectContaining({ prefillEndDate: "2026-08-07" }),
+                workerPrincipal,
+            );
+        });
+
+        it("ends without sending, counting or alerting when the contract is no longer due", async () => {
+            const claimed = retried();
+            const built = run(claimed);
+            built.autoFinalizeScheduler.findDueEndDate.mockResolvedValue(null);
+
+            await built.worker.processDueJobs();
+
+            expect(built.finalize.execute).not.toHaveBeenCalled();
+            expect(built.repository.markNoLongerDue).toHaveBeenCalledWith(claimed.id, claimed.leaseToken);
+            expect(built.repository.markFailed).not.toHaveBeenCalled();
+            expect(built.repository.markCompleted).not.toHaveBeenCalled();
+            expect(built.repository.scheduleRetry).not.toHaveBeenCalled();
+            expect(built.autoFinalizeScheduler.recordTerminalFailure).not.toHaveBeenCalled();
+            expect(built.autoFinalizeScheduler.recordParked).not.toHaveBeenCalled();
+        });
+
+        it("retries, without sending, when the due date cannot be read", async () => {
+            const built = run(retried());
+            built.autoFinalizeScheduler.findDueEndDate.mockRejectedValue(new Error("db down"));
+
+            await built.worker.processDueJobs();
+
+            expect(built.finalize.execute).not.toHaveBeenCalled();
+            expect(built.repository.markNoLongerDue).not.toHaveBeenCalled();
+            expect(built.repository.scheduleRetry).toHaveBeenCalledTimes(1);
+        });
+
+        it.each([
+            ["a first nightly run", { source: "auto_finalize" as const, attempts: 1, lastErrorCode: null }],
+            ["a retried staff job", { source: "staff" as const }],
+        ])("keeps the queued date for %s", async (_label, overrides) => {
+            const built = run(retried(overrides));
+
+            await built.worker.processDueJobs();
+
+            expect(built.autoFinalizeScheduler.findDueEndDate).not.toHaveBeenCalled();
+            expect(built.finalize.execute).toHaveBeenCalledWith(
+                expect.objectContaining({ prefillEndDate: "2026-08-10" }),
+                workerPrincipal,
+            );
+        });
+    });
+
     describe("a 문서 수정 and a refused end date on one document", () => {
         const CAUSE_CODE = "END_DATE_BEFORE_CONTRACT_START";
         const HELD_BY_EDIT = {

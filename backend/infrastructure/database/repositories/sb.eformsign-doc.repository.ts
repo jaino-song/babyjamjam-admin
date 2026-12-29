@@ -638,9 +638,10 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
         return current;
     }
 
-    async findReviewStageContracts(): Promise<ReviewStageContract[]> {
+    async findReviewStageContracts(documentId?: string): Promise<ReviewStageContract[]> {
         const docs = await this.prismaService.eformsign_doc.findMany({
             where: {
+                ...(documentId ? { documentId } : {}),
                 documentKind: EFORMSIGN_DOCUMENT_KIND.CONTRACT,
                 AND: [{ OR: [
                     { statusType: { in: [

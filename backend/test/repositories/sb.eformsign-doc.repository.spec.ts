@@ -602,6 +602,16 @@ describe("SbEformsignDocRepository", () => {
         });
     });
 
+    it("review query can be narrowed to one document", async () => {
+        eformsignDocModel.findMany.mockResolvedValue([]);
+
+        await repository.findReviewStageContracts("doc-1");
+
+        expect(eformsignDocModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ documentId: "doc-1", documentKind: "contract", voidedAt: null }),
+        }));
+    });
+
     it("review query excludes voided rows while keeping live review contracts", async () => {
         eformsignDocModel.findMany.mockImplementation(async ({ where }) => [
             { documentId: "live", statusType: "070", branchId: "branch-1", detailPayload: null, stepRecipientName: "산모", voidedAt: null },

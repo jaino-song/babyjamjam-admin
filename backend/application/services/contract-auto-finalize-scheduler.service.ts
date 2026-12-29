@@ -130,15 +130,40 @@ export class ContractAutoFinalizeSchedulerService {
         }
     }
 
+    /**
+     * The end date tonight's run would complete this contract with, or null when it would
+     * not take the contract. A job that runs again asks before it sends, because the date
+     * it was queued with can be out of date.
+     */
+    async findDueEndDate(documentId: string): Promise<string | null> {
+        const sinceDate = this.configService.get<string>("CONTRACT_AUTO_FINALIZE_SINCE");
+        if (!isValidIsoDate(sinceDate)) return null;
+        const [contract] = await this.eformsignDocRepository.findReviewStageContracts(documentId);
+        if (!contract) return null;
+        const config = contract.branchId ? await this.readBranchConfig(contract.branchId) : undefined;
+        if (config?.enabled === false) return null;
+        const verdict = evaluateAutoFinalize(contract, {
+            sinceDate,
+            todayKst: isoDateInKorea(),
+            graceDays: config?.graceDays,
+            maxAttempts: config?.maxAttempts,
+        });
+        return verdict.eligible ? resolveAutoFinalizeEndDate(contract) : null;
+    }
+
+    private async readBranchConfig(branchId: string) {
+        return this.systemSettingService
+            ? this.systemSettingService.getContractAutoFinalizeConfig(branchId)
+            : DEFAULT_CONTRACT_AUTO_FINALIZE_CONFIG;
+    }
+
     private async processDueContracts(sinceDate: string): Promise<void> {
         const todayKst = isoDateInKorea();
         const contracts = await this.eformsignDocRepository.findReviewStageContracts();
         const branchIds = [...new Set(contracts.map((contract) => contract.branchId).filter((id): id is string => Boolean(id)))];
         const configs = new Map(await Promise.all(branchIds.map(async (branchId) => [
             branchId,
-            this.systemSettingService
-                ? await this.systemSettingService.getContractAutoFinalizeConfig(branchId)
-                : DEFAULT_CONTRACT_AUTO_FINALIZE_CONFIG,
+            await this.readBranchConfig(branchId),
         ] as const)));
 
         const due: ReviewStageContract[] = [];

@@ -1361,6 +1361,16 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
         return this.terminal(id, leaseToken, "failed", errorCode, true);
     }
 
+    async markNoLongerDue(id: string, leaseToken: string) {
+        return this.updateOne(Prisma.sql`
+            UPDATE "eformsign_document_job" SET status = 'failed', progress_step = ${CANCELLED_PROGRESS_STEP},
+                last_error_code = 'AUTO_FINALIZE_NO_LONGER_DUE', completed_at = now(), payload = NULL,
+                active_key = NULL, heartbeat_at = NULL, lease_token = NULL, updated_at = now()
+            WHERE id = ${id}::uuid AND lease_token = ${leaseToken}::uuid
+              AND status = 'processing' AND source = 'auto_finalize' RETURNING *
+        `);
+    }
+
     async markRequiresAttention(id: string, leaseToken: string, errorCode: string) {
         return this.terminal(id, leaseToken, "requires_attention", errorCode, false);
     }
