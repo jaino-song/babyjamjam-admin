@@ -38,10 +38,13 @@ import { SERVICE_RECORD_EDIT_REPOSITORY, type IServiceRecordEditRepository } fro
 import { UnsupportedKoreanHolidayYearError, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
+import { ServiceRecordVersionConflict } from "application/utils/service-record-version-conflict";
 import { codeOnlyProblemBody, codeOnlyProblemException, problemBody } from "application/utils/problem-bodies";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { isRecordWindowOpen, isTerminationPending, readLatestTerminationState } from "infrastructure/database/utils/client-termination-latch";
-import { SaveServiceHeaderDto, UpsertSessionDto } from "interface/dto/service-record-entry.dto";
+import { AdminServiceRecordMissingSessionService } from "./admin-service-record-missing-session.service";
+import { blankPermissions, insertedBlanks } from "application/policies/service-record-inserted-blank.policy";
+import { CaregiverMissingSessionDto, SaveServiceHeaderDto, UpsertSessionDto } from "interface/dto/service-record-entry.dto";
 import {
     validateServiceRecordScheduleVector,
     type ServiceRecordPlannedSession,
@@ -85,12 +88,7 @@ async function readInsertionMarker(
 }
 
 function insertionConflict(): ConflictException {
-    return new ConflictException(problemBody("REQUEST_CONFLICT", {
-        pointer: "/insertionMarker",
-        code: "INVALID_VALUE",
-        detail: "회차 순서가 바뀌었어요. 새로고침한 뒤 회차와 날짜를 다시 확인해 주세요.",
-        location: "custom",
-    }));
+    return new ServiceRecordVersionConflict("/insertionMarker");
 }
 
 async function assertInsertionMarker(
@@ -132,12 +130,7 @@ function readArchiveCount(
 }
 
 function rowVersionConflict(): ConflictException {
-    return new ConflictException(problemBody("REQUEST_CONFLICT", {
-        pointer: "/rowVersion",
-        code: "INVALID_VALUE",
-        detail: "회차 기록이 바뀌었어요. 새로고침한 뒤 기록을 다시 확인해 주세요.",
-        location: "custom",
-    }));
+    return new ServiceRecordVersionConflict("/rowVersion");
 }
 
 async function assertRowVersion(
@@ -416,7 +409,31 @@ export class ServiceRecordEntryService {
         @Optional() private readonly messageTriggerService?: MessageTriggerService,
         @Optional() @Inject(SERVICE_RECORD_EDIT_REPOSITORY)
         private readonly editRepository?: Pick<IServiceRecordEditRepository, "loadSourceInTransaction">,
+        @Optional() private readonly missingSessions?: AdminServiceRecordMissingSessionService,
     ) {}
+
+    async missingSession(
+        ctx: ServiceRecordTokenContext,
+        dto: CaregiverMissingSessionDto,
+        insertionMarker?: string,
+        rowVersion?: string,
+    ) {
+        const { id: caseId, clientId } = await this.resolveCase(ctx);
+        if (!this.missingSessions || !clientId) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        const { branchId } = ctx;
+        return this.missingSessions.caregiverMissingSession({ branchId, caseId, clientId }, {
+            ctx, dto,
+            validate: async (tx, { record }) => {
+                await this.assertTokenStillValid(tx, ctx, caseId);
+                await assertInsertionMarker(tx, branchId, caseId, insertionMarker);
+                if (dto.action === "undo" && rowVersion !== undefined) {
+                    const day = record.days.find((day) => toIso(day.serviceDate) === dto.serviceDate);
+                    if (!day?.caseSessionIndex) throw rowVersionConflict();
+                    await assertRowVersion(tx, branchId, caseId, day.caseSessionIndex, day, rowVersion);
+                }
+            },
+        });
+    }
 
     /** Is this SMS link still usable (before asking for the phone number)? No PII returned. */
     async linkStatus(linkToken: string): Promise<ServiceRecordLinkStatus> {
@@ -506,7 +523,7 @@ export class ServiceRecordEntryService {
     /** Full wizard context: header + existing sessions + how many sessions are contracted. */
     async getContext(ctx: ServiceRecordTokenContext) {
         const serviceRecordCase = await this.resolveCase(ctx);
-        const [schedule, { record, insertionMarker, archiveCount }] = await Promise.all([
+        const [schedule, { record, insertionMarker, archiveCount, blanks }] = await Promise.all([
             this.prisma.employee_schedule.findUnique({
                 where: { id: ctx.scheduleId },
                 include: {
@@ -531,6 +548,7 @@ export class ServiceRecordEntryService {
         const totalSessions = entrySessionCount(record, calendar);
         const sessions = record.days.map((day) => ({
             ...day,
+            ...blankPermissions(blanks, day, ctx),
             sessionIndex: day.caseSessionIndex ?? day.sessionIndex,
             rowVersion: persistedRowVersion(day),
         }));
@@ -547,6 +565,8 @@ export class ServiceRecordEntryService {
             babyRank: ctx.babyRank ?? null,
             babyCount: ctx.babyCount ?? null,
             insertionMarker,
+            missingSessionEnabled: Boolean(this.missingSessions && serviceRecordCase.clientId
+                && schedule.client.serviceStatus !== "terminated" && !IMMUTABLE_FINALIZATION_STATUSES.has(record.status)),
             sessionWriteVersion: 1 as const,
             emptyRowVersions,
             client: { id: schedule.client.id, name: schedule.client.name },
@@ -586,9 +606,11 @@ export class ServiceRecordEntryService {
                 where: { id: caseId, branchId },
                 include: { days: { where: { branchId }, orderBy: { caseSessionIndex: "asc" } } },
             });
+            const blanks = beforeMarker && this.missingSessions
+                ? await this.missingSessions.readInsertedBlanks(branchId, caseId) : insertedBlanks([]);
             const [insertionMarker, archiveCount] = await readVersions();
             if (insertionMarker === beforeMarker && archiveCount === beforeArchiveCount) {
-                return { record, insertionMarker, archiveCount };
+                return { record, insertionMarker, archiveCount, blanks };
             }
             if (attempt === 2 && insertionMarker !== beforeMarker) throw insertionConflict();
             beforeMarker = insertionMarker;
@@ -835,6 +857,11 @@ export class ServiceRecordEntryService {
                     throw dateFailure("고를 수 있는 기간이 아니에요.", "OUT_OF_RANGE");
                 }
                 if (!isCurrentServiceDay(clientCalendar, dateIso)) throw dateFailure("서비스를 하지 않는 날이에요.", "NOT_SERVICE_DAY");
+                // A blank's confirmed date is part of the insertion. It must not
+                // drift on a draft save or a preceding session's realignment.
+                const inserted = insertionMarker && this.missingSessions
+                    ? await this.missingSessions.readInsertedBlanks(ctx.branchId, record.id, tx) : null;
+                if (existing && !lockedEdit && inserted?.has(existing.id)) throw insertionConflict();
                 const days = await tx.service_record_day.findMany({
                     where: { serviceRecordCaseId: record.id, branchId: ctx.branchId },
                     orderBy: { caseSessionIndex: "asc" },
@@ -846,6 +873,7 @@ export class ServiceRecordEntryService {
                 const vector = plannedSessionVector(record.plannedSessions, total, clientCalendar);
                 const movableDrafts = lock && vector.state === "valid" && vector.entries
                     ? others.filter((day) => day.caseSessionIndex > sessionIndex && !day.locked && !day.submittedAt
+                        && !inserted?.has(day.id)
                         && vector.entries?.[day.caseSessionIndex - 1]?.serviceDate === toIso(day.serviceDate))
                     : [];
                 const movableDraftIds = new Set(movableDrafts.map((day) => day.id));
@@ -867,7 +895,7 @@ export class ServiceRecordEntryService {
                     const writtenIndexes = new Set<number>();
                     const offPlanDraftDates = new Map<number, string>();
                     for (const day of fixedRows) {
-                        if (lock && day.caseSessionIndex > sessionIndex && !day.locked && !day.submittedAt) {
+                        if (lock && day.caseSessionIndex > sessionIndex && !day.locked && !day.submittedAt && !inserted?.has(day.id)) {
                             offPlanDraftDates.set(day.caseSessionIndex, toIso(day.serviceDate));
                         } else {
                             writtenIndexes.add(day.caseSessionIndex);
@@ -1247,6 +1275,11 @@ export class ServiceRecordEntryService {
             });
             await assertRowVersion(tx, ctx.branchId, record.id, sessionIndex, row, rowVersion);
             if (!row) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
+            // The generic delete cannot restore shifted indices or the consumed plan tail.
+            if (insertionMarker && this.missingSessions && (!row.locked || !row.submittedAt)) {
+                const active = await this.missingSessions.readInsertedBlanks(ctx.branchId, record.id, tx);
+                if (active.has(row.id)) throw insertionConflict();
+            }
             await tx.service_record_day_archive.create({
                 data: {
                     branchId: ctx.branchId,

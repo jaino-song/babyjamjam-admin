@@ -483,6 +483,41 @@ describe("ServiceRecordEntryService insertion marker", () => {
         expect(owner).toHaveBeenLastCalledWith(h.transactionClient, second, siblingId);
     });
 
+    it.each([null, "fixture"])("blocks plain deletion and date changes of inserted drafts (notes: %s)", async (notes) => {
+        const existing = createDay({ ...shiftedDraft, notes });
+        const h = createHarness({ existing, days: submittedRows(true), transactionRecord: record });
+        h.transactionClient.admin_audit_event.count.mockResolvedValue(1);
+        const service = new ServiceRecordEntryService(
+            h.prisma as never, h.tokenService as never, h.lifecycle as never, createHolidayCalendarStub(),
+            undefined, undefined, undefined,
+            { readInsertedBlanks: async () => new Map([[existing.id, {}]]) } as never,
+        );
+        await expect(service.deleteSession(context, 7, "1")).rejects.toMatchObject({ status: 409 });
+        expect(h.transactionClient.service_record_day.delete).not.toHaveBeenCalled();
+        await expect(service.upsertSession(context, 7, createDto({ serviceDate: "2026-12-16" }), false, "1"))
+            .rejects.toMatchObject({ status: 409 });
+        expect(h.upsert).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])("allows only the existing Sunday exception on submit (plan: %s)", async (explicit) => {
+        const dates = ["2026-12-24", "2026-12-27", "2026-12-28"];
+        const existing = { ...shiftedDraft, caseSessionIndex: 2, sessionIndex: 2, serviceDate: new Date(dates[1]!) };
+        const transactionRecord = createRecord({
+            requiredSessionCount: 3, startDate: new Date(dates[0]!), endDate: new Date(dates[2]!),
+            plannedSessions: explicit ? caregiverVector(dates) : null,
+        });
+        const days = [createDay({ serviceDate: new Date(dates[0]!) }),
+            createDay({ id: "later", caseSessionIndex: 3, sessionIndex: 3, serviceDate: new Date(dates[2]!) })];
+        const h = createHarness({ existing, transactionRecord, days });
+        h.transactionClient.admin_audit_event.count.mockResolvedValue(1);
+        const version = await versionFor(existing);
+        await expect(h.service.upsertSession(context, 2, createDto({ serviceDate: "2026-12-26" }), true, "1", version))
+            .rejects.toMatchObject({ status: 400, response: { serviceDateReason: "NOT_SERVICE_DAY" } });
+        await expect(h.service.upsertSession(context, 2, createDto({ serviceDate: dates[1] }), true, "1", version))
+            .resolves.toMatchObject({ id: existing.id, locked: true, clientSignature: SIGNATURE, serviceDate: existing.serviceDate });
+        expect(h.transactionClient.service_record_case.update).not.toHaveBeenCalled();
+    });
+
     it.each([7, 20])("submits the new dated row with a fresh signature and aligns schedule index %s", async (scheduleIndex) => {
         const existing = { ...shiftedDraft, sessionIndex: scheduleIndex };
         const h = createHarness({ existing, days: submittedRows(true), transactionRecord: record });

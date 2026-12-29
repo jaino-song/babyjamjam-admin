@@ -25,7 +25,7 @@ export function DayCardGrid({ "data-component": dataComponent, children, classNa
   );
 }
 
-export type DayCardState = "todo" | "done" | "readonly" | "changed" | "current" | "locked";
+export type DayCardState = "todo" | "inserted" | "done" | "readonly" | "changed" | "current" | "locked";
 
 export interface DayCardProps {
   "data-component": string;
@@ -45,6 +45,7 @@ export interface DayCardProps {
 }
 
 const CARD_STATE_CLASS: Record<DayCardState, string> = {
+  inserted: "border-[#E9BB19]! bg-[#FFF9D9]",
   todo: "border-v3-border! bg-white",
   done: "border-v3-primary-medium! bg-v3-primary-light",
   readonly: "border-v3-primary-medium! bg-white",
@@ -54,6 +55,7 @@ const CARD_STATE_CLASS: Record<DayCardState, string> = {
 };
 
 const STATUS_EMPHASIS: Record<DayCardState, boolean> = {
+  inserted: false,
   todo: false,
   done: true,
   readonly: true,

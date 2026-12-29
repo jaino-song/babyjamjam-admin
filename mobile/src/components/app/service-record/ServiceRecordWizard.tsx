@@ -23,6 +23,8 @@ export type MobileServiceRecordWizardProps = Omit<ServiceRecordWizardProps, "slo
         picker?: React.ReactNode;
         draftWarning?: React.ReactNode;
     };
+    onAddMissingSession?: () => void;
+    onRemoveBlank?: () => void;
     onOpenDateSheet?: () => void;
     onDeleteSession?: () => void;
     serviceDateError?: string | null;

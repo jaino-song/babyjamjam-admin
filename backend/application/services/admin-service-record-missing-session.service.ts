@@ -3,10 +3,16 @@ import { BadRequestException, ConflictException, Injectable, Logger } from "@nes
 import { Prisma } from "@prisma/client";
 import {
     eligibleMissingSessionPlans,
+    planMissingSessionRemoval,
+    readRemovalTail,
     missingSessionDate,
     readInsertionDetails,
     type MissingSessionAssignment,
 } from "application/policies/service-record-missing-session.policy";
+import { blankPermissions, insertedBlanks } from "application/policies/service-record-inserted-blank.policy";
+import type { CaregiverMissingSessionDto } from "interface/dto/service-record-entry.dto";
+import type { ServiceRecordTokenContext } from "./service-record-token.service";
+import { ServiceRecordVersionConflict } from "application/utils/service-record-version-conflict";
 import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { successfulMissingSessionAuditScope } from "domain/repositories/service-record-insertion-audit";
@@ -28,6 +34,12 @@ import {
 } from "./service-record-lifecycle.service";
 import { hasAuthoritativeServiceRecordCount, servicePeriodSessionCount } from "./service-record-period-mismatch.service";
 import { parsePlannedVector } from "./service-record-schedule-realignment.service";
+
+interface CaregiverRequest {
+    ctx: ServiceRecordTokenContext;
+    dto: CaregiverMissingSessionDto;
+    validate: (tx: Prisma.TransactionClient, state: MissingSessionState) => Promise<void>;
+}
 
 function conflict(): ConflictException {
     return new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
@@ -117,24 +129,60 @@ export class AdminServiceRecordMissingSessionService {
         dto: AdminMissingSessionRequestDto,
         actor: AdminAuditActor,
     ): Promise<AdminMissingSessionResult> {
+        return this.execute(scope, actor, { admin: dto });
+    }
+
+    async readInsertedBlanks(branchId: string, caseId: string, tx?: Prisma.TransactionClient) {
+        return insertedBlanks(await this.repository.readAuditEvents(branchId, caseId, tx));
+    }
+
+    async caregiverMissingSession(scope: MissingSessionScope, caregiver: CaregiverRequest) {
+        return this.execute(scope, { branchRole: "caregiver" }, { caregiver });
+    }
+
+    private async execute(
+        scope: MissingSessionScope,
+        actor: AdminAuditActor,
+        request: { admin: AdminMissingSessionRequestDto; caregiver?: never } | { caregiver: CaregiverRequest; admin?: never },
+    ) {
         validateClientId(scope.clientId);
+        const { caregiver, admin } = request;
+        const dto = caregiver ? caregiver.dto : admin;
         const work = await this.repository.withCase(scope, dto.confirm, async (tx, state) => {
             const { record, events, latestRevision } = state;
-            if (dto.expectedVersion !== record.version) throw conflict();
-            const { plans, calendar, planCalendarVersion } = this.calculate(scope, state);
+            if (admin && admin.expectedVersion !== record.version) throw conflict();
+            if (caregiver) {
+                await caregiver.validate(tx, state);
+                if (record.babyId !== (caregiver.ctx.babyId ?? null)
+                    || state.currentSchedule?.id !== caregiver.ctx.scheduleId) throw conflict();
+            }
+            const { plans, calendar, planCalendarVersion } = this.calculate(scope, state, caregiver);
             const plan = plans.find(({ serviceDate }) => serviceDate === dto.serviceDate);
             if (!plan) throw conflict();
+            if (caregiver && (plan.assignment.scheduleId !== caregiver.ctx.scheduleId
+                || plan.assignment.employeeId !== caregiver.ctx.employeeId
+                || plan.updates.some(({ day }) => day.scheduleId !== caregiver.ctx.scheduleId
+                    || day.employeeId !== caregiver.ctx.employeeId))) throw conflict();
+            const action = caregiver?.dto.action ?? "insert";
+            const removed = action === "undo" ? record.days.find((day) => day.caseSessionIndex === plan.sessionIndex) : undefined;
+            if (action === "undo" && !removed) throw conflict();
+            const requiresHolidayConfirmation = caregiver && action === "insert"
+                ? !withClientServiceDays(calendar, state.client).isBusinessDay(plan.serviceDate) : false;
             const fingerprint = createHash("sha256").update(JSON.stringify({
+                caregiver: caregiver && { action, employeeId: caregiver.ctx.employeeId, tokenId: caregiver.ctx.tokenId },
                 scope, record, client: state.client, owners: state.babyOwners,
                 planCalendarVersion, currentSchedule: state.currentSchedule, insertionCount: events.length, plan,
                 revisionNumber: latestRevision?.revisionNumber ?? 0,
             })).digest("hex");
             const { serviceDate, sessionIndex, moves } = plan;
-            const result = { caseId: scope.caseId, serviceDate, sessionIndex, moves, fingerprint };
+            const result = { caseId: scope.caseId, serviceDate, sessionIndex, moves, fingerprint,
+                ...(caregiver ? { requiresHolidayConfirmation } : {}) };
             if (!dto.confirm) return { result };
             if (dto.fingerprint !== fingerprint) throw conflict();
 
-            await this.repository.writeDaysAndPlan(tx, scope, plan, record.formVersion);
+            if (requiresHolidayConfirmation && caregiver?.dto.holidayConfirmed !== true) throw conflict();
+            const rowId = await this.repository.writeDaysAndPlan(tx, scope, plan, record.formVersion,
+                removed ? { day: removed, startDate: record.startDate } : undefined);
             const updated = await this.lifecycle.recompute(scope.caseId, tx, calendar);
             if (updated.version !== record.version + 1) throw conflict();
             const createdAt = new Date(Math.max(
@@ -146,11 +194,19 @@ export class AdminServiceRecordMissingSessionService {
                 ...successfulMissingSessionAuditScope(scope.branchId, scope.caseId),
                 actor,
                 before: { revisionNumber: latestRevision?.revisionNumber ?? 0 },
-                after: { serviceDate, sessionIndex, moves },
+                // Inserts and reversals share a monotonic marker for older clients.
+                after: {
+                    action, serviceDate, sessionIndex, moves, dayId: rowId, employeeId: caregiver?.ctx.employeeId ?? null,
+                    restoreTail: plan.restoreTail ?? null, holidayConfirmed: requiresHolidayConfirmation,
+                },
                 createdAt,
             });
-            return { result, caseVersion: updated.version };
+            return {
+                result: caregiver ? { ...result, rowId, insertionMarker: String(events.length + 1) } : result,
+                caseVersion: updated.version,
+            };
         }).catch((error: unknown) => {
+            if (caregiver && error instanceof ServiceRecordVersionConflict) throw error;
             if (error instanceof ConflictException) throw conflict();
             if (error instanceof Prisma.PrismaClientKnownRequestError
                 && (["P2002", "P2025", "P2034"].includes(error.code)
@@ -168,7 +224,7 @@ export class AdminServiceRecordMissingSessionService {
         return work.result;
     }
 
-    private calculate(scope: MissingSessionScope, state: MissingSessionState) {
+    private calculate(scope: MissingSessionScope, state: MissingSessionState, caregiver?: CaregiverRequest) {
         const { record, client } = state;
         const calendar = this.holidayCalendar.fromReadData(state.calendarData);
         const clientCalendar = withClientServiceDays(calendar, client);
@@ -195,7 +251,7 @@ export class AdminServiceRecordMissingSessionService {
         })) return { ...base, plans: [] };
 
         const today = missingSessionDate(new Date(Date.now() + 9 * 60 * 60 * 1000));
-        const plans = eligibleMissingSessionPlans({
+        const source = {
             branchId: scope.branchId,
             startDate: missingSessionDate(record.startDate),
             endDate: missingSessionDate(record.endDate),
@@ -204,7 +260,18 @@ export class AdminServiceRecordMissingSessionService {
             days: record.days,
             activeAssignments: assignments,
             planned,
-        }, clientCalendar, today);
+        };
+        if (caregiver?.dto.action === "undo") {
+            const day = record.days.find((row) => missingSessionDate(row.serviceDate) === caregiver.dto.serviceDate);
+            if (!day || !blankPermissions(insertedBlanks(state.events), day, caregiver.ctx).canRemoveBlank) {
+                return { ...base, plans: [] };
+            }
+            const plan = planMissingSessionRemoval(source, clientCalendar, day.id, readRemovalTail(state.events));
+            return { ...base, plans: plan ? [plan] : [] };
+        }
+        const plans = eligibleMissingSessionPlans(source, clientCalendar, today, caregiver
+            ? { confirmedDate: caregiver.dto.serviceDate, includeNext: true }
+            : undefined);
         return { ...base, plans };
     }
 }

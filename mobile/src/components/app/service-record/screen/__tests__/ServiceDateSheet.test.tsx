@@ -498,3 +498,38 @@ it("reserves a service day for an empty upper session", () => {
     expect(classifyServiceDate("2026-11-04", rules)).toBe("gap");
     expect(classifyServiceDate("2026-11-03", rules)).toBe("available");
 });
+
+describe("one-off service dates", () => {
+    const context = {
+        ...props().context, missingSessionEnabled: true,
+        sessions: [
+            { sessionIndex: 1, serviceDate: "2026-11-02", locked: true },
+            { sessionIndex: 2, serviceDate: "2026-11-10", locked: true },
+        ],
+    };
+
+    it("offers only unused, in-window, nonfuture gaps and exceptional appends in the overview", () => {
+        const rules = props({ context, insertionMode: "overview", day: 0 });
+        expect(classifyServiceDate("2026-11-01", rules)).toBe("blocked");
+        expect(classifyServiceDate("2026-11-02", rules)).toBe("blocked");
+        expect(classifyServiceDate("2026-11-03", rules)).toBe("insert");
+        expect(classifyServiceDate("2026-11-07", rules)).toBe("exception");
+        expect(classifyServiceDate("2026-11-08", rules)).toBe("exception");
+        expect(classifyServiceDate("2026-11-09", rules)).toBe("exception");
+        expect(classifyServiceDate("2026-11-11", rules)).toBe("blocked");
+        expect(classifyServiceDate("2026-11-14", rules)).toBe("blocked");
+        expect(classifyServiceDate("2026-11-09", { ...rules, calendarReady: false })).toBe("blocked");
+        expect(classifyServiceDate("2026-11-09", { ...rules, context: { ...context, totalSessions: 2 } })).toBe("blocked");
+    });
+
+    it("uses enabled weekends as normal service dates and leaves disabled ones for one-off confirmation", () => {
+        const rules = props({
+            context: { ...context, sessions: [context.sessions[0]] }, day: 2, insertionMode: "form",
+            calendar: calendar.withServiceDays({ saturday: true, sunday: false, holiday: false }),
+        });
+        expect(classifyServiceDate("2026-11-07", rules)).toBe("available");
+        expect(classifyServiceDate("2026-11-08", rules)).toBe("exception");
+        expect(classifyServiceDate("2026-11-09", rules)).toBe("exception");
+        expect(classifyServiceDate("2026-11-10", rules)).toBe("available");
+    });
+});
