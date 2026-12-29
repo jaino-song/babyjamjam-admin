@@ -66,6 +66,8 @@ Backend:
   - Clicks creation gates.
 - `backend/infrastructure/automation/eformsign-finalize-gates.ts`
   - Clicks staff-finalize gates.
+- `backend/infrastructure/automation/eformsign-temp-save-gates.ts`
+  - Clicks `⋮` -> `임시 저장` for the review-step edit (see below).
 - `backend/infrastructure/automation/eformsign-gate-utils.ts`
   - Shared visible-locator, success-latch, and diagnostic snapshot helpers.
 - `backend/application/services/eformsign-headless-progress.service.ts`
@@ -167,6 +169,47 @@ top-level 전송
 ```
 
 Finalize does not currently stream progress to the frontend. It returns `ok: false` and `fallbackHint: "iframe"` on failure, then the caller opens the staff completion iframe.
+
+## Review-step Temp Save: 문서 수정
+
+A branch can correct a signed contract's values while it is at the review step (업무 규칙
+계약-02). The document is not completed and the customer's signature stays.
+
+Why not an embedded editor: in both live contract templates every field is locked for the
+reviewer step, and `prefill.fields[].enabled` does not unlock a field there. `prefill.fields[]`
+values (`{ id, value }`) in mode `"02"` are applied at that step, and the viewer menu `⋮` ->
+`임시 저장` persists them (checked live on 2026-12-29 with a QA document).
+
+```text
+client detail contract card "문서 수정"
+  -> Next.js proxy /api/eformsign-docs/{documentId}/review-edit
+  -> Nest GET  /eformsign-docs/{documentId}/review-edit   { revision, values }
+  -> Nest POST /eformsign-docs/{documentId}/review-edit   { revision, changes }
+  -> ContractReviewEditUsecase (operation lock finalize:{documentId})
+  -> EformsignService.generateStaffCompletionOptions(...) + prefill.fields, no viewer_toolbar
+  -> EformsignHeadlessService.dispatchReviewTempSave(...)
+  -> runEformsignTempSaveGates(...): ⋮ -> 임시 저장
+  -> SDK success callback (code "-1")
+  -> read the document back, then refresh the mirror
+```
+
+Rules:
+
+- The editable fields are a server-owned list
+  (`backend/application/policies/contract-review-edit-fields.policy.ts`).
+- `revision` is the vendor `updated_date`. A moved document answers 409 and nothing is written.
+- The gate clicks only the `⋮` button and the menu item `임시 저장`. The same viewer carries
+  `전송` (completes the contract) and `반려` (rejects it); the gate must never click either.
+- The `⋮` button has no known stable selector. The gate takes the element at the top right of
+  the `view_service` frame and clicks it only if it is small, has no other text and no label
+  that names a send, reject, close or delete action. A layout change fails the save.
+- Success means every written field reads back and the document is still at the review step.
+  Anything else after the save click is reported as not confirmed, never as success.
+
+Status after a temp save: `status_type` `"001"` (doc_tempsave) with `step_type` `"06"`, the same
+`step_index`, no longer `"070"`. That pair is the review step everywhere `"070"` is
+(`resolveReviewStageStatusCode`). `"001"` at any other step is still an unsent draft. The document
+can be opened and temp-saved again and still offers `전송`.
 
 ## Embedded SDK HTML
 
