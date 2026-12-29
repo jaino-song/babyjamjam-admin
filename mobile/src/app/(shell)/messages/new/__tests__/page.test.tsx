@@ -1089,7 +1089,7 @@ describe("NewMessagePage", () => {
     expect(await screen.findByRole("button", { name: "박서연 수신자 제거" })).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByLabelText("메시지 본문")).toHaveValue(
-        "박서연 산모님~♡\n서비스 시작일: 2026. 06. 10.\n산후관리서비스 관련 안내사항을 보내드립니다 :)",
+        "박서연 산모님~♡\n서비스 시작일: {{serviceDate}}\n산후관리서비스 관련 안내사항을 보내드립니다 :)",
       );
     });
   });
@@ -3800,7 +3800,7 @@ describe("NewMessagePage", () => {
               await sendRefused();
             });
 
-            it("fills the fields a template switched to has from what the draft and the record say", async () => {
+            it("fills the price fields a template switched to has from what the draft says under their aliases", async () => {
               mockUseBranchTemplates.mockReturnValue([
                 { id: "t1", name: "지점 안내", content: "{{name}} 산모님" },
                 {
@@ -3818,28 +3818,53 @@ describe("NewMessagePage", () => {
               await selectTemplate("지점 별칭");
 
               const filled = body().value;
-              expect(filled).not.toMatch(/\{\{(voucherType|serviceDuration|serviceWeeks|address|totalPrice)\}\}/);
+              expect(filled).not.toMatch(/\{\{(voucherType|serviceDuration|serviceWeeks|totalPrice)\}\}/);
               expect(filled).toContain("|10|2|");
-              expect(filled).toContain("인천 연수구 송도대로 1");
               expect(filled).toContain(STORED_AMOUNTS);
             });
 
-            it("leaves a field staff emptied by hand empty when the template is switched again", async () => {
-              mockUseBranchTemplates.mockReturnValue([
-                { id: "t1", name: "지점 안내", content: "{{name}}|{{address}}" },
-                { id: "t2", name: "지점 별칭", content: "{{name}}|{{clientAddress}}" },
-              ]);
-              await openPrice();
-              await selectTemplate("지점 안내");
-              await pick("오하늘");
-              typeInto("address", "");
+            describe("amounts the draft no longer holds", () => {
+              const PERIOD_ONLY = "{{name}}|{{duration}}";
+              const withAmounts = (client: Client) => {
+                mockUseAllClients.mockReturnValue({ data: [client], isLoading: false });
+                mockUseBranchTemplates.mockReturnValue([
+                  { id: "t1", name: "지점 안내", content: PERIOD_ONLY },
+                  { id: "t2", name: "지점 별칭", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                ]);
+              };
+              const ALIAS_AMOUNTS = "{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}";
 
-              await selectTemplate("지점 별칭");
-              await selectTemplate("지점 안내");
+              it("does not bring the record's amounts back for a link client whose period was changed", async () => {
+                withAmounts(stored10);
+                mockSearchParams = new URLSearchParams({ clientId: "31" });
+                renderPage();
+                await selectTemplate("지점 안내");
+                await waitFor(() => expect(chip("오하늘")).toBeInTheDocument());
+                typeInto("duration", "15");
 
-              expect(field("address").value).toBe("");
-              expect(body().value).toBe("오하늘|{{address}}");
+                await selectTemplate("지점 별칭");
+
+                expect(body().value).not.toContain("2,000,000");
+                expect(body().value).not.toContain("1,500,000");
+                await sendRefused();
+                expect(JSON.stringify(sentRequests())).not.toContain("2,000,000");
+              });
+
+              it("does not bring the record's total back for a client with only a total when the period was changed", async () => {
+                withAmounts({ ...stored10, grant: null, actualPrice: null } as Client);
+                await openPrice();
+                await selectTemplate("지점 안내");
+                await pick("오하늘");
+                typeInto("duration", "15");
+
+                await selectTemplate("지점 별칭");
+
+                expect(body().value).not.toContain("2,000,000");
+                await sendRefused();
+                expect(JSON.stringify(sentRequests())).not.toContain("2,000,000");
+              });
             });
+
           });
         });
       });
@@ -5011,8 +5036,7 @@ describe("NewMessagePage", () => {
         await pick("박서연");
         await selectTemplate("지점 안내");
 
-        // Her own record gives it on the template that has the field, not what was typed before.
-        expect(body().value).toBe("박서연|인천 연수구 송도대로 1");
+        expect(body().value).toBe("박서연|{{address}}");
       });
 
       it("gives nothing of a removed chip to the next one while other chips stay", async () => {

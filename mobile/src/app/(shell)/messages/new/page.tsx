@@ -990,19 +990,19 @@ function applyValueUpdates(
   });
 }
 
-// The fields a template has that the draft has no entry for yet (it was made on another template)
-// take what the draft already says under another alias, else what the client's record says. A
-// field that is there, even emptied by hand, is not touched.
+// The price fields a template has that the draft has no entry for yet (it was made on another
+// template) take what the draft already says under another alias of the same field, amounts
+// included, so they stay with the type and period they were set for. Nothing is taken from the
+// client's record here, and a field that is there, even emptied by hand, is not touched.
 function withTemplateValues(draft: RecipientDraft, variables: readonly { key: string }[]): RecipientDraft {
   const added: Record<string, string> = {};
   variables.forEach(({ key }) => {
     if (draft.values[key] !== undefined) return;
     const role = getPriceRole(key);
-    const siblings = role ? Object.keys(draft.values).filter((other) => getPriceRole(other) === role) : [];
-    const source = role && siblings.includes(role) ? role : siblings[0];
-    const value = source !== undefined
-      ? draft.values[source]
-      : draft.client ? getClientVariableValue(key, draft.client) : "";
+    if (!role) return;
+    const siblings = Object.keys(draft.values).filter((other) => getPriceRole(other) === role);
+    const source = siblings.includes(role) ? role : siblings[0];
+    const value = source !== undefined ? draft.values[source] : "";
     if (value) added[key] = value;
   });
   return Object.keys(added).length === 0 ? draft : { ...draft, values: { ...draft.values, ...added } };
@@ -1788,7 +1788,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const selectedTemplateVariables = selectedTemplate.variables;
   const recipientNameVariable = selectedTemplateVariables.find((variable) => variable.key === "name");
   // A template switched to has fields the drafts were not made with; they take what the drafts
-  // and the clients' records already say (the notice has its own fields and keeps them).
+  // already say under another alias (the notice has its own fields and keeps them).
   if (selectedTemplateId !== SERVICE_END_NOTICE_TEMPLATE_ID) {
     const sync = (draft: RecipientDraft) => withTemplateValues(draft, selectedTemplateVariables);
     const open = recipients.length === 0 ? sync(openDraft) : openDraft;
