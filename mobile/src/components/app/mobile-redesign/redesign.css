@@ -1840,6 +1840,68 @@ body.mobile-all-route .menu-row {
   position: absolute;
   inset: -6px;
 }
+/* A level inside the sheet (headerBack): its back control and centred heading lie over the
+   header row, on the X's centre line, and take no height from it. */
+.sheet-level {
+  position: absolute;
+  inset: 8px 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  animation: sheet-level-in 380ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+.sheet-level.is-leaving {
+  animation-name: sheet-level-out;
+}
+.sheet-level-back {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 44px;
+  margin-top: -22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: hsl(var(--v3-primary));
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.sheet-level-back:active {
+  opacity: 0.72;
+}
+.sheet-level-back:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.sheet-level-title {
+  margin: 0;
+  color: hsl(var(--v3-dark));
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+@keyframes sheet-level-in {
+  from { opacity: 0; }
+}
+@keyframes sheet-level-out {
+  to { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet-level,
+  .sheet-level.is-leaving {
+    animation-duration: 0.01ms;
+  }
+}
 .nav-page.detail .detail-body {
   padding-bottom: 96px;
 }
