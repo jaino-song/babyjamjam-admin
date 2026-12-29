@@ -26,7 +26,7 @@ export interface EformsignTempSaveGateTimings {
 }
 
 const DEFAULT_TIMINGS: EformsignTempSaveGateTimings = {
-    loadTimeoutMs: 70_000,
+    loadTimeoutMs: 45_000,
     settleMs: 9_000,
     menuTimeoutMs: 10_000,
 };

@@ -172,4 +172,24 @@ describe("review-step temp save gates", () => {
 
         expect(clicks).toEqual([]);
     });
+
+    it("gives up on a viewer that never loads after 45 seconds by default", async () => {
+        jest.useFakeTimers();
+        try {
+            const { page } = fakeViewer({
+                frameUrls: ["https://vendor.invalid/eform/document/view_service.html"],
+            });
+            (page as { waitForTimeout: jest.Mock }).waitForTimeout.mockImplementation(async (ms: number) => {
+                jest.advanceTimersByTime(ms);
+            });
+            const startedAt = Date.now();
+
+            await expect(runEformsignTempSaveGates(page, jest.fn())).rejects.toThrow("did not load");
+
+            expect(Date.now() - startedAt).toBeGreaterThanOrEqual(45_000);
+            expect(Date.now() - startedAt).toBeLessThan(46_000);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
 });
