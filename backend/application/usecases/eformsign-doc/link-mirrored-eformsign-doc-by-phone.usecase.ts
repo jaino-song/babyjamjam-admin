@@ -58,17 +58,17 @@ import { HolidayCalendarService } from "application/services/holiday-calendar.se
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
 import { isReviewerTempSave } from "domain/utils/eformsign-status-code";
 
+/** A reviewer-step temp save (001/06) registers like the review request (070). */
+function isAutoRegistrationEligible(document: { statusType: string; stepType: string | null | undefined }): boolean {
+    return AUTO_REGISTRATION_ELIGIBLE_STATUS_CODES.has(document.statusType)
+        || isReviewerTempSave(document.statusType, document.stepType);
+}
+
 /**
  * The schedule invariant policy signals a double-booking with a
  * ConflictException whose payload carries EMPLOYEE_SCHEDULE_OVERLAP_CODE.
  * Only that shape is recoverable here; anything else propagates.
  */
-/** A reviewer-step temp save (001/06) registers like the review request (070). */
-function isAutoRegistrationEligible(document: { statusType: string; stepType?: string | null }): boolean {
-    return AUTO_REGISTRATION_ELIGIBLE_STATUS_CODES.has(document.statusType)
-        || isReviewerTempSave(document.statusType, document.stepType);
-}
-
 function isEmployeeScheduleOverlapError(error: unknown): boolean {
     if (!(error instanceof ConflictException)) return false;
     const response = error.getResponse();
@@ -213,6 +213,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                 customerPhone: true,
                 detailPayload: true,
                 statusType: true,
+                stepType: true,
                 branchId: true,
                 clientId: true,
                 createdDate: true,

@@ -2330,7 +2330,10 @@ export class ClientService {
         }
     }
 
-    private mapStatusTypeToDocumentStatus(statusType?: string, stepType?: string | null): DocumentStatusType {
+    private mapStatusTypeToDocumentStatus(
+        statusType: string | undefined,
+        stepType: string | null | undefined,
+    ): DocumentStatusType {
         const normalized = resolveReviewStageStatusCode(statusType, stepType);
         if (normalized === "000") return null;
 

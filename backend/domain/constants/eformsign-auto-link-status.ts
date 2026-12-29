@@ -47,7 +47,7 @@ export const EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES: ReadonlySet<string> = ne
 
 export function isEformsignAutoLinkEligibleStatus(
     statusType: string | null | undefined,
-    stepType?: string | null,
+    stepType: string | null | undefined,
 ): boolean {
     return statusType !== null
         && statusType !== undefined
