@@ -11,7 +11,7 @@ import { AdoptEformsignDocUsecase } from "./adopt-eformsign-doc.usecase";
 import { FetchEformsignDocFromApiUsecase } from "./fetch-eformsign-doc-from-api.usecase";
 import { EformsignCredentialBoundary } from "application/services/eformsign-credential-boundary.service";
 import { EFORMSIGN_COMPLETED_STATUS_CODES, TERMINAL_STATUS_CODES } from "domain/constants/eformsign-doc-status.constants";
-import { normalizeEformsignStatusCode } from "domain/utils/eformsign-status-code";
+import { normalizeEformsignStatusCode, resolveReviewStageStatusCode } from "domain/utils/eformsign-status-code";
 import { FindClientByIdUsecase } from "application/usecases/client/find-client-by-id.usecase";
 import { AreaTemplateService } from "application/services/area-template.service";
 import { clientAgentTargetVersion } from "application/usecases/client/client-agent-target";
@@ -191,7 +191,9 @@ export class ContractExternalAgentCapabilitiesProvider implements AgentCapabilit
                     if (TERMINAL_STATUS_CODES.has(statusType)) {
                         return { status: "failed" as const, result: { success: false, documentId: remoteDocumentId, status }, reason: "Provider reported a terminal non-completed status" };
                     }
-                    if (!DISPATCH_CONFIRMED_IN_PROGRESS_STATUS_CODES.has(statusType)) {
+                    if (!DISPATCH_CONFIRMED_IN_PROGRESS_STATUS_CODES.has(
+                        resolveReviewStageStatusCode(statusType, document.current_status.step_type),
+                    )) {
                         return { status: "uncertain" as const, reason: "Provider status does not prove contract dispatch" };
                     }
                     return {

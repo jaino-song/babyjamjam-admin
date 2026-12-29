@@ -444,6 +444,12 @@ describe("post-TTL same-document verification without contact payload", () => {
         await expect(f.service.open(J, principal)).resolves.toMatchObject({ kind: "verify_only" });
         expect(f.state.authorities[0].phase).toBe("closed"); expect(f.state.jobs[0].status).toBe("completed");
     });
+    it("confirms a reviewer-step temp save (001/06) as handed off, like 070", async () => {
+        const { f } = await retained(true);
+        Object.assign(f.remote.current_status, { status_type: "001", step_type: "06", step_index: "3", step_group: 2, _expired: false });
+        await expect(f.service.open(J, principal)).resolves.toMatchObject({ kind: "verify_only" });
+        expect(f.state.jobs[0].status).toBe("completed");
+    });
     it.each(["creator", "template", "step", "group", "draft-expired", "status", "missing", "void", "purge", "foreign", "config", "frozen-config"])("postTTL %s fails closed without restoring payload or sending", async defect => {
         const { f } = await retained(defect !== "frozen-config"), doc = f.state.docs.find((row: { documentId: string }) => row.documentId === "bound-doc"); f.forward();
         if (defect === "creator") f.remote.creator.id = "other";
