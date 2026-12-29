@@ -99,6 +99,13 @@ export const CONTRACT_REVIEW_EDIT_MESSAGES = {
     notSaved: "저장하지 않았습니다.",
     unconfirmed:
         "저장 결과를 확인하지 못했습니다. 다시 불러와 값을 확인하거나 계약서를 열어 내용을 확인해 주세요. 입력한 내용은 남아 있습니다.",
+    // The form was left before the answer came: nothing typed remains and it has no button to name.
+    leftNotSaved: "문서 수정 내용을 저장하지 않았습니다.",
+    leftInvalid: "입력한 값에 확인이 필요한 항목이 있습니다. 문서 수정을 다시 열어 확인해 주세요.",
+    leftStale: "문서가 그 사이에 바뀌었습니다. 문서 수정을 다시 열어 저장해 주세요.",
+    leftNotEditable: "이 문서는 지금 검토 단계가 아닙니다.",
+    leftBusy: "이 문서에서 다른 처리가 진행 중이었습니다. 잠시 후 다시 시도해 주세요.",
+    leftUnconfirmed: "문서 수정 결과를 확인하지 못했습니다. 계약서를 열어 내용을 확인해 주세요.",
 } as const;
 
 export type ContractReviewEditFieldErrors = Partial<Record<ContractReviewEditKey, string>>;
@@ -244,7 +251,7 @@ export interface ContractReviewEditFailure {
     needsReload: boolean;
 }
 
-/** Codes the server only returns when it wrote nothing. */
+/** Codes that mean nothing was written, for a problem that states no outcome. */
 const NOT_SAVED_CODES = new Set([
     "ACCESS_DENIED",
     "AUTH_REQUIRED",
@@ -277,30 +284,49 @@ export function isContractReviewNotEditable(error: unknown): boolean {
     return normalizeApiError(error, { locale: "ko-KR", operation: "read" }).problem?.code === "REQUEST_CONFLICT";
 }
 
-/** Anything that is not a recognised refusal counts as "not confirmed", never as unchanged. */
-export function describeContractReviewSaveFailure(error: unknown): ContractReviewEditFailure {
+/** One reading of a failed save, told two ways: at the form, and after it was left. */
+function readContractReviewSaveFailure(error: unknown): { atForm: ContractReviewEditFailure; afterLeaving: string } {
     const normalized = normalizeApiError(error, { locale: "ko-KR", operation: "mutation" });
     const code = normalized.problem?.code;
-    const refusal = (message: string, needsReload = false): ContractReviewEditFailure => ({
-        message,
-        fieldErrors: {},
-        needsReload,
+    const messages = CONTRACT_REVIEW_EDIT_MESSAGES;
+    const refusal = (message: string, leftReason: string, needsReload = false) => ({
+        atForm: { message, fieldErrors: {}, needsReload },
+        afterLeaving: `${messages.leftNotSaved} ${leftReason}`,
     });
+    const unconfirmed = {
+        atForm: { message: messages.unconfirmed, fieldErrors: {}, needsReload: true },
+        afterLeaving: messages.leftUnconfirmed,
+    };
 
+    // The server may have written, whatever the code says.
+    if (normalized.outcome === "UNKNOWN") return unconfirmed;
     if (code === "VALIDATION_FAILED") {
         return {
-            message: CONTRACT_REVIEW_EDIT_MESSAGES.invalid,
-            fieldErrors: serverFieldErrors(normalized.problem?.errors ?? []),
-            needsReload: false,
+            atForm: {
+                message: messages.invalid,
+                fieldErrors: serverFieldErrors(normalized.problem?.errors ?? []),
+                needsReload: false,
+            },
+            afterLeaving: `${messages.leftNotSaved} ${messages.leftInvalid}`,
         };
     }
-    if (code === "REQUEST_STALE") return refusal(CONTRACT_REVIEW_EDIT_MESSAGES.stale, true);
-    if (code === "REQUEST_CONFLICT") return refusal(CONTRACT_REVIEW_EDIT_MESSAGES.notEditable);
-    if (code === "DOCUMENT_FINALIZE_IN_PROGRESS") return refusal(CONTRACT_REVIEW_EDIT_MESSAGES.busy);
-    if (code && NOT_SAVED_CODES.has(code)) {
-        return refusal(`${CONTRACT_REVIEW_EDIT_MESSAGES.notSaved} ${normalized.message}`);
+    if (code === "REQUEST_STALE") return refusal(messages.stale, messages.leftStale, true);
+    if (code === "REQUEST_CONFLICT") return refusal(messages.notEditable, messages.leftNotEditable);
+    if (code === "DOCUMENT_FINALIZE_IN_PROGRESS") return refusal(messages.busy, messages.leftBusy);
+    if (normalized.outcome === "NOT_APPLIED" || (code && NOT_SAVED_CODES.has(code))) {
+        return refusal(`${messages.notSaved} ${normalized.message}`, normalized.message);
     }
-    return refusal(CONTRACT_REVIEW_EDIT_MESSAGES.unconfirmed, true);
+    return unconfirmed;
+}
+
+/** Anything that is not a recognised refusal counts as "not confirmed", never as unchanged. */
+export function describeContractReviewSaveFailure(error: unknown): ContractReviewEditFailure {
+    return readContractReviewSaveFailure(error).atForm;
+}
+
+/** The same failure as a message that stands on its own once the form is gone. */
+export function describeContractReviewSaveFailureAfterLeaving(error: unknown): string {
+    return readContractReviewSaveFailure(error).afterLeaving;
 }
 
 export interface ContractReviewEditFieldNote {

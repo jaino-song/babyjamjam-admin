@@ -10,6 +10,7 @@ import {
   contractReviewInputMaxLength,
   contractReviewInputValue,
   describeContractReviewSaveFailure,
+  describeContractReviewSaveFailureAfterLeaving,
   firstContractReviewErrorKey,
   formatContractReviewAmount,
   isContractReviewDate,
@@ -50,8 +51,8 @@ interface ContractReviewEditSheetProps {
   "data-component": string;
   documentId: string;
   onClose: () => void;
-  /** The document may have changed: refetch whatever shows it. */
-  onDocumentChanged: () => void;
+  /** The document may have changed: refetch whatever shows it. A saved attempt passes its changes. */
+  onDocumentChanged: (saved?: ContractReviewEditSavePayload["changes"]) => void;
 }
 
 /** Edits the values of a signed contract that is waiting at the review step. */
@@ -75,6 +76,14 @@ export function ContractReviewEditSheet({
   const handledAttentionRef = useRef<{ key?: ContractReviewEditKey } | null>(null);
   const failureRef = useRef<HTMLParagraphElement>(null);
   const pendingRef = useRef<HTMLParagraphElement>(null);
+  // The save's callbacks outlive the view; a failure that arrives after it is gone needs a toast.
+  const shownRef = useRef(false);
+  useEffect(() => {
+    shownRef.current = true;
+    return () => {
+      shownRef.current = false;
+    };
+  }, []);
 
   const snapshot = useQuery({
     queryKey: ["contract-review-edit", documentId],
@@ -96,10 +105,15 @@ export function ContractReviewEditSheet({
         variant: "success",
         description: contractReviewEditSuccessMessage(saved.contractEndDate, calendar),
       });
-      onDocumentChanged();
+      onDocumentChanged(saved);
       close(onClose);
     },
     onError: (error: unknown) => {
+      if (!shownRef.current) {
+        toast({ variant: "destructive", description: describeContractReviewSaveFailureAfterLeaving(error) });
+        onDocumentChanged();
+        return;
+      }
       const next = describeContractReviewSaveFailure(error);
       setFailure(next);
       setAttention({ key: firstContractReviewErrorKey(fields, (key) => next.fieldErrors[key]) });

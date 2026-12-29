@@ -13,6 +13,7 @@ import {
     contractReviewInputMaxLength,
     contractReviewInputValue,
     describeContractReviewSaveFailure,
+    describeContractReviewSaveFailureAfterLeaving,
     formatContractReviewAmount,
     isContractReviewEditStep,
     isContractReviewNotEditable,
@@ -147,4 +148,53 @@ it("does not name a button only one app has in the uncertain result", () => {
     expect(CONTRACT_REVIEW_EDIT_MESSAGES.unconfirmed).toBe(
         "저장 결과를 확인하지 못했습니다. 다시 불러와 값을 확인하거나 계약서를 열어 내용을 확인해 주세요. 입력한 내용은 남아 있습니다.",
     );
+});
+
+describe("what the server says about whether it wrote", () => {
+    const stated = (code: ProblemCode, outcome: "UNKNOWN" | "NOT_APPLIED") => {
+        const data = createProblemDetails({ code, requestId: "req-test-1", outcome });
+        return { response: { status: data.status, data } };
+    };
+
+    it.each(["DEPENDENCY_UNAVAILABLE", "UPSTREAM_INVALID_RESPONSE", "REQUEST_CONFLICT"] as const)(
+        "is uncertain for %s with outcome UNKNOWN",
+        (code) => {
+            expect(describeContractReviewSaveFailure(stated(code, "UNKNOWN"))).toEqual({
+                message: CONTRACT_REVIEW_EDIT_MESSAGES.unconfirmed, fieldErrors: {}, needsReload: true,
+            });
+        },
+    );
+
+    it.each(["DEPENDENCY_UNAVAILABLE", "CLIENT_ASSIGNMENT_REQUIRED"] as const)(
+        "is a plain refusal for %s with outcome NOT_APPLIED",
+        (code) => {
+            const failure = describeContractReviewSaveFailure(stated(code, "NOT_APPLIED"));
+
+            expect(failure.message.startsWith(`${CONTRACT_REVIEW_EDIT_MESSAGES.notSaved} `)).toBe(true);
+            expect(failure.needsReload).toBe(false);
+        },
+    );
+});
+
+describe("a save that fails after the form was left", () => {
+    const after = (error: unknown) => describeContractReviewSaveFailureAfterLeaving(error);
+
+    it("says an unconfirmed result is unconfirmed", () => {
+        expect(after(new Error("socket hang up")))
+            .toBe("문서 수정 결과를 확인하지 못했습니다. 계약서를 열어 내용을 확인해 주세요.");
+        expect(after(problem("DISPATCH_UNCERTAIN"))).toBe(after(new Error("socket hang up")));
+    });
+
+    it.each([
+        "REQUEST_STALE",
+        "REQUEST_CONFLICT",
+        "DOCUMENT_FINALIZE_IN_PROGRESS",
+        "VALIDATION_FAILED",
+        "DEPENDENCY_UNAVAILABLE",
+    ] as const)("says a refused edit (%s) was not saved, without pointing at the form", (code) => {
+        const message = after(problem(code));
+
+        expect(message.startsWith("문서 수정 내용을 저장하지 않았습니다. ")).toBe(true);
+        expect(message).not.toMatch(/남아 있습니다|다시 불러/);
+    });
 });

@@ -10,6 +10,7 @@ import {
     contractReviewInputMaxLength,
     contractReviewInputValue,
     describeContractReviewSaveFailure,
+    describeContractReviewSaveFailureAfterLeaving,
     firstContractReviewErrorKey,
     formatContractReviewAmount,
     isContractReviewDate,
@@ -61,6 +62,14 @@ export function ContractReviewEditDialog({
     const handledAttentionRef = useRef<{ key?: ContractReviewEditKey } | null>(null);
     const failureRef = useRef<HTMLParagraphElement>(null);
     const pendingRef = useRef<HTMLParagraphElement>(null);
+    // The save's callbacks outlive the view; a failure that arrives after it is gone needs a toast.
+    const shownRef = useRef(false);
+    useEffect(() => {
+        shownRef.current = true;
+        return () => {
+            shownRef.current = false;
+        };
+    }, []);
 
     const snapshot = useQuery({
         queryKey: ["contract-review-edit", documentId],
@@ -85,6 +94,11 @@ export function ContractReviewEditDialog({
             onClose();
         },
         onError: (error: unknown) => {
+            if (!shownRef.current) {
+                toast({ variant: "destructive", description: describeContractReviewSaveFailureAfterLeaving(error) });
+                onDocumentChanged();
+                return;
+            }
             const next = describeContractReviewSaveFailure(error);
             setFailure(next);
             setAttention({ key: firstContractReviewErrorKey(fields, (key) => next.fieldErrors[key]) });
