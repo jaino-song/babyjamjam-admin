@@ -541,9 +541,9 @@ test('backend full events select every suite and PR-only skips require a valid s
   for (const id of ['unit', 'real-database']) assert.equal(jobs[id]['timeout-minutes'], 15);
   assert.deepEqual(jobs.unit.strategy, {
     'fail-fast': false,
-    matrix: {shard: "${{ fromJSON(needs.impact.outputs.scope-mode == 'related' && '[0]' || '[1,2,3,4]') }}"},
+    matrix: {shard: "${{ fromJSON(needs.impact.outputs.scope-mode == 'related' && '[0]' || '[1,2]') }}"},
   });
-  assert.equal(jobs.unit.name, "backend unit tests · ${{ matrix.shard == 0 && 'related' || format('shard {0}/4', matrix.shard) }}");
+  assert.equal(jobs.unit.name, "backend unit tests · ${{ matrix.shard == 0 && 'related' || format('shard {0}/2', matrix.shard) }}");
   assert.deepEqual(jobs['real-database'].strategy, {
     'fail-fast': false,
     matrix: {shard: [1, 2]},
@@ -677,17 +677,20 @@ test('backend unit step uses isolated ts-jest in full and related modes and keep
     String.raw`--testPathIgnorePatterns=<rootDir>/test/services/receipt-pdf-verifier\.service\.spec\.ts`,
   ];
   const full = [[...unitCommand, '--filter=../scripts/ci/backend-unit-shard.cjs']];
-  for (const shard of ['1', '2', '3', '4']) {
+  for (const shard of ['1', '2']) {
     assert.deepEqual(dispatchedCommands(run('full', shard)), full);
   }
-  assert.deepEqual(dispatchedCommands(run('full', '4', '[]', '7'), 7), full, 'Jest failure propagates with one invocation');
+  assert.deepEqual(dispatchedCommands(run('full', '2', '[]', '7'), 7), full, 'Jest failure propagates with one invocation');
   assert.deepEqual(dispatchedCommands(run('related', '0', '["backend/service.ts"]')), [[
     ...unitCommand, '--passWithNoTests', '--findRelatedTests', resolve(root, 'backend/service.ts'),
   ]]);
   const empty = run('related', '0');
   assert.equal(empty.status, 0, empty.stderr);
   assert.equal(empty.stdout, 'No changed backend source files for Jest\n');
-  for (const [mode, shard] of [['full', '0'], ['full', '5'], ['full', '01'], ['full', '1\n'], ['related', '1'], ['unknown', '1']]) {
+  for (const [mode, shard] of [
+    ['full', '0'], ['full', '3'], ['full', '4'], ['full', '5'],
+    ['full', '01'], ['full', '1\n'], ['related', '1'], ['unknown', '1'],
+  ]) {
     const result = run(mode, shard);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Invalid backend test mode or shard/);

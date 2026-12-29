@@ -9,7 +9,7 @@ const databaseSeconds = new Map([
 ]);
 const modes = new Map([
   ['unit', {
-    count: 4,
+    count: 2,
     weight: (_, path) => 8 + Math.min(24, Math.ceil(statSync(path).size / 1024)),
   }],
   ['real-database', {count: 2, weight: key => databaseSeconds.get(key) ?? 3}],
