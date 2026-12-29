@@ -20,7 +20,7 @@ const read = name => checkoutRetriesAtBase(readRaw(name),name);
 const old = name => execFileSync('git',['show',`${base}:.github/workflows/${name}`],{cwd:root,encoding:'utf8'});
 const backendNodeJobs = {
   'backend-ci.yml': ['checks', 'unit', 'real-database', 'auth-e2e'],
-  'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'call-inbox'],
+  'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'call-inbox', 'baby-record-message-groups'],
   'playwright.yml': ['test'],
   'mobile-ci.yml': ['e2e'],
   'agent-evals.yml': ['release-a', 'jev-fixture', 'jev-live'],
@@ -495,8 +495,21 @@ for (const [file, ids] of Object.entries({
     ? before.replace('  baby-record-message-groups:\n',
       '  baby-record-message-groups:\n    needs: full-flow\n    if: always() && !cancelled()\n')
     : before;
+  const node24Ids = {
+    'backend-ci.yml': ['auth-e2e'],
+    'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'call-inbox', 'baby-record-message-groups'],
+    'playwright.yml': ['test'],
+  }[file] ?? [];
+  const node24Pin = /^ {10}node-version: '24'$/gm;
+  const historicalNodePin = "          node-version: '20'";
   const assertSnapshot = text => {
-    const projected = ids.reduce(shallowCheckoutAtBase, checkoutRetriesAtBase(text, file));
+    const checkoutProjected = ids.reduce(shallowCheckoutAtBase, checkoutRetriesAtBase(text, file));
+    const projected = node24Ids.reduce((workflow, id) => {
+      const job = jobText(workflow, id);
+      assert.ok(job, `${file} / ${id}: job must exist`);
+      assert.equal(job.match(node24Pin)?.length ?? 0, 1, `${file} / ${id}: exactly one Node 24 pin line`);
+      return workflow.replace(job, () => job.replace(node24Pin, historicalNodePin));
+    }, checkoutProjected);
     if (file === 'backend-ci.yml') {
       assert.equal(jobText(projected, 'auth-e2e'), jobText(before, 'auth-e2e'), 'auth-e2e snapshot');
       // The shard jobs have their own snapshots. Reject any additional settings outside auth-e2e.
@@ -510,6 +523,12 @@ for (const [file, ids] of Object.entries({
   assertSnapshot(current);
   const workflowEnv = slowCheckoutEnv.replace(/^ {8}/gm, '');
   assert.throws(() => assertSnapshot(workflowEnv + current), /snapshot|GIT_HTTP_LOW_SPEED_LIMIT outside auth-e2e/);
+  for (const id of node24Ids) {
+    const job = jobText(current, id);
+    const changed = job.replace(node24Pin, historicalNodePin);
+    assert.notEqual(changed, job, `${id}: Node 20 mutation must change the job`);
+    assert.throws(() => assertSnapshot(current.replace(job, () => changed)), /exactly one Node 24 pin line/);
+  }
   const jobEnv = slowCheckoutEnv.replace(/^ {4}/gm, '');
   for (const id of ids) {
     const job = jobText(current, id);
