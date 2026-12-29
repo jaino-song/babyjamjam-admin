@@ -23,8 +23,6 @@ import {
   type ContractReviewEditValues,
 } from "@babyjamjam/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
-
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { InputField } from "@/components/app/v3/InputField";
@@ -317,33 +315,16 @@ export function ContractReviewEditPane({
       data-source-component={SOURCE_COMPONENT}
       className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      <div data-component={`${dataComponent}_header`} className="shrink-0 px-4 pb-3 pt-3">
-        <div className="flex items-center gap-3">
-          {/* The PDF preview's back control, with a 44px touch area. */}
-          <button
-            type="button"
-            className="contract-preview-back relative after:absolute after:-inset-1.5 disabled:opacity-50"
-            data-component={`${dataComponent}_header_back`}
-            aria-label="계약 상세로 돌아가기"
-            disabled={isSaving}
-            onClick={() => onClose()}
-          >
-            <ArrowLeft size={18} strokeWidth={2.5} />
-            <span>돌아가기</span>
-          </button>
-          <h2 data-component={`${dataComponent}_header_title`} className="text-base font-extrabold text-v3-dark">
-            {CONTRACT_REVIEW_EDIT_COPY.title}
-          </h2>
-        </div>
-        <p data-component={`${dataComponent}_header_notice`} className="mt-2 text-xs font-semibold text-v3-text-muted">
-          {CONTRACT_REVIEW_EDIT_COPY.notice}
-        </p>
-      </div>
-
       <div
         data-component={`${dataComponent}_body`}
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 pb-4"
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-4"
       >
+        <p
+          data-component={`${dataComponent}_body_notice`}
+          className="mb-4 rounded-[14px] bg-v3-primary/6 px-3.5 py-3 text-xs font-medium leading-[1.55] text-v3-text-muted"
+        >
+          {CONTRACT_REVIEW_EDIT_COPY.notice}
+        </p>
         {renderBody()}
       </div>
 

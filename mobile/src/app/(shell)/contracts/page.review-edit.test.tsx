@@ -101,6 +101,7 @@ const LIST = "mobile_contracts_detail-sheet_stack_list-page_content_list-card";
 const ACTIONS = "mobile_contracts_detail-sheet_stack_detail-page_actions";
 const EDIT = `${ACTIONS}_edit`;
 const PANE = "mobile_contracts_detail-sheet_stack_detail-page_edit";
+const HEADER = "mobile_contracts_detail-sheet_stack_detail-page_header";
 const SLIDE = "mobile_contracts_detail-sheet_stack_detail-page_slide_stage";
 
 interface DocOptions {
@@ -201,7 +202,11 @@ async function openEditView() {
 }
 
 const providerInput = () => screen.getByLabelText("제공인력 1 성명") as HTMLInputElement;
-const sheetClose = () => byDataComponent("mobile_contracts_detail-sheet_stack_detail-page_header_close")!;
+const sheetClose = () => byDataComponent(`${HEADER}_close`)!;
+const headerBack = () => byDataComponent(`${HEADER}_back`)!;
+/** What Tab can reach in the sheet, in order. */
+const sheetTabOrder = () => Array.from(screen.getByRole("dialog").querySelectorAll<HTMLElement>("button, input"))
+  .filter((element) => !element.matches(":disabled") && !element.closest("[inert]"));
 const sheetIsOpen = () => byDataComponent("mobile_contracts_detail-sheet_stack")!.classList.contains("show-detail");
 
 /** Past the slide, when the view that left is dropped. */
@@ -507,22 +512,36 @@ describe("the edit view inside the detail sheet", () => {
   it("slides in below the sheet header without a second dialog", async () => {
     await openDetail();
     expectEditView(false);
-    const sheetName = screen.getByRole("dialog").getAttribute("aria-labelledby");
+    expect(screen.getByRole("dialog")).toHaveAccessibleName(/김가나/);
+    expect(byDataComponent(`${HEADER}_back`)).toBeNull();
 
     await openEditView();
 
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect(screen.getByRole("dialog")).toContainElement(byDataComponent(PANE));
     expectEditView(true);
-    expect(editPane()).toHaveFocus();
     expect(editPane()).toHaveAccessibleName("문서 수정");
-    expect(screen.getByRole("dialog")).toHaveAttribute("aria-labelledby", sheetName);
-    expect(document.getElementById(sheetName!)).toHaveTextContent("김가나");
     expect(sheetClose()).toBeEnabled();
   });
 
+  it("puts the back control and title in the sheet header and focuses the back control", async () => {
+    await openDetail();
+    await openEditView();
+
+    const header = byDataComponent(HEADER)!;
+    expect(header).toContainElement(headerBack());
+    expect(header).toContainElement(byDataComponent(`${HEADER}_title`));
+    expect(headerBack()).toHaveAccessibleName("계약 상세로 돌아가기");
+    expect(headerBack()).toHaveTextContent("돌아가기");
+    expect(screen.getByRole("heading", { name: "문서 수정" })).toBe(byDataComponent(`${HEADER}_title`));
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("문서 수정");
+    expect(headerBack()).toHaveFocus();
+    expect(sheetTabOrder().slice(0, 3)).toEqual([headerBack(), sheetClose(), providerInput()]);
+    expect(byDataComponent(PANE)!.querySelector("h2")).toBeNull();
+  });
+
   it.each([
-    ["돌아가기", () => fireEvent.click(byDataComponent(`${PANE}_header_back`)!)],
+    ["돌아가기", () => fireEvent.click(headerBack())],
     ["취소", () => fireEvent.click(byDataComponent(`${PANE}_footer_cancel`)!)],
     ["Escape", () => fireEvent.keyDown(providerInput(), { key: "Escape" })],
   ])("returns to the detail on %s and drops what was typed", async (_label, leave) => {
@@ -536,10 +555,14 @@ describe("the edit view inside the detail sheet", () => {
     expectEditView(false);
     expect(sheetIsOpen()).toBe(true);
     expect(byDataComponent(EDIT)).toHaveFocus();
-    // Still drawn while it slides out, then gone.
+    expect(screen.getByRole("dialog")).toHaveAccessibleName(/김가나/);
+    // Still drawn while it slides out, inert, then gone.
     expect(providerInput()).toHaveValue("버릴값");
+    expect(headerBack().closest("[inert]")).not.toBeNull();
     await finishSlide();
     expect(byDataComponent(PANE)).toBeNull();
+    expect(byDataComponent(`${HEADER}_back`)).toBeNull();
+    expect(byDataComponent(`${HEADER}_title`)).toBeNull();
 
     await openEditView();
     expect(providerInput()).toHaveValue("이전이름");
@@ -550,7 +573,7 @@ describe("the edit view inside the detail sheet", () => {
     await openDetail();
     await openEditView();
     fireEvent.change(providerInput(), { target: { value: "버릴값" } });
-    fireEvent.click(byDataComponent(`${PANE}_header_back`)!);
+    fireEvent.click(headerBack());
     await tick();
 
     await openEditView();
@@ -590,6 +613,8 @@ describe("the edit view inside the detail sheet", () => {
     await tick();
     expectEditView(false);
     expect(byDataComponent(PANE)).toBeNull();
+    expect(byDataComponent(`${HEADER}_back`)).toBeNull();
+    expect(byDataComponent(`${HEADER}_title`)).toBeNull();
   });
 
   it("cannot be left while saving", async () => {
@@ -601,7 +626,7 @@ describe("the edit view inside the detail sheet", () => {
     await tick();
 
     const scrim = byDataComponent("mobile_contracts_detail-sheet_stack_scrim")!;
-    for (const control of [sheetClose(), scrim, byDataComponent(`${PANE}_header_back`)!, byDataComponent(`${PANE}_footer_cancel`)!]) {
+    for (const control of [sheetClose(), scrim, headerBack(), byDataComponent(`${PANE}_footer_cancel`)!]) {
       expect(control).toBeDisabled();
       fireEvent.click(control);
     }

@@ -1,4 +1,5 @@
 import {
+    CONTRACT_REVIEW_EDIT_COPY,
     CONTRACT_REVIEW_EDIT_MESSAGES,
     createProblemDetails,
     type ProblemCode,
@@ -66,7 +67,7 @@ const onSavingChange = jest.fn();
 
 function renderSheet(Wrapper: ComponentType<{ children: ReactNode }> = Fragment) {
     const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
-    render(
+    return render(
         <Wrapper>
         <QueryClientProvider client={queryClient}>
             <ContractReviewEditPane
@@ -444,7 +445,6 @@ describe("saving", () => {
         expect(input("제공인력 1 성명")).toBeDisabled();
         expect(saveButton()).toBeDisabled();
         expect(screen.getByRole("button", { name: "취소" })).toBeDisabled();
-        expect(screen.getByRole("button", { name: "계약 상세로 돌아가기" })).toBeDisabled();
         expect(onSavingChange).toHaveBeenLastCalledWith(true);
         expect(onClose).not.toHaveBeenCalled();
         expect(save).toHaveBeenCalledTimes(1);
@@ -522,8 +522,6 @@ describe("on a phone", () => {
         }
         expect(saveButton()).toHaveClass("h-11");
         expect(screen.getByRole("button", { name: "취소" })).toHaveClass("h-11");
-        // The preview's back look, with a 44px touch area.
-        expect(screen.getByRole("button", { name: "계약 상세로 돌아가기" })).toHaveClass("contract-preview-back", "after:-inset-1.5");
     });
 
     it("scrolls the fields and keeps save and cancel outside the scroll area", async () => {
@@ -535,22 +533,61 @@ describe("on a phone", () => {
         expect(byDataComponent(`${BASE}_footer`)!.contains(saveButton())).toBe(true);
     });
 
-    it("is part of the page it sits in: no dialog, a back control and a title", async () => {
+    it("leaves the back control and title to the sheet header: nothing sits above the fields", async () => {
         await openLoaded();
 
         expect(screen.queryByRole("dialog")).toBeNull();
-        expect(screen.getByRole("heading", { name: "문서 수정" })).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "계약 상세로 돌아가기" })).toHaveTextContent("돌아가기");
-        expect(byDataComponent(`${BASE}_header_back`)).not.toBeNull();
+        expect(screen.queryByRole("heading")).toBeNull();
+        expect(screen.queryByRole("button", { name: "계약 상세로 돌아가기" })).toBeNull();
+        expect(byDataComponent(BASE)!.firstElementChild).toBe(byDataComponent(`${BASE}_body`));
     });
 
-    it.each(["취소", "계약 상세로 돌아가기"])("goes back from %s when nothing is being saved", async (name) => {
+    it("goes back from 취소 when nothing is being saved", async () => {
         await openLoaded();
 
-        fireEvent.click(screen.getByRole("button", { name }));
+        fireEvent.click(screen.getByRole("button", { name: "취소" }));
 
         expect(onClose).toHaveBeenCalledTimes(1);
         expect(onClose.mock.calls[0]).toEqual([]);
+    });
+});
+
+describe("the notice", () => {
+    const expectNoticeFirstInScrollArea = () => {
+        const notice = byDataComponent(`${BASE}_body_notice`)!;
+        expect(byDataComponent(`${BASE}_body`)!.firstElementChild).toBe(notice);
+        expect(notice.tagName).toBe("P");
+        expect(notice).toHaveTextContent(CONTRACT_REVIEW_EDIT_COPY.notice);
+    };
+
+    it("scrolls with the fields, at the top", async () => {
+        await openLoaded();
+
+        expectNoticeFirstInScrollArea();
+        expect(byDataComponent(FORM)).not.toBeNull();
+    });
+
+    it("is there while the document loads", () => {
+        read.mockReturnValue(new Promise(() => undefined));
+        renderSheet();
+
+        expectNoticeFirstInScrollArea();
+    });
+
+    it("is there when the read fails", async () => {
+        read.mockRejectedValue(new AxiosError("offline", "ERR_NETWORK"));
+        renderSheet();
+        await screen.findByText("문서 값을 불러오지 못했습니다");
+
+        expectNoticeFirstInScrollArea();
+    });
+
+    it("is there when the document has no editable field", async () => {
+        read.mockResolvedValue({ revision: 11, values: {} });
+        renderSheet();
+        await screen.findByText(CONTRACT_REVIEW_EDIT_COPY.noFields);
+
+        expectNoticeFirstInScrollArea();
     });
 });
 
@@ -709,6 +746,20 @@ describe("leaving the screen while a save runs", () => {
             variant: "destructive",
             description: typeof expected === "string" ? expected : expect.stringMatching(expected),
         });
+    });
+
+    it("releases the host's hold on the sheet when the view goes away", async () => {
+        save.mockReturnValue(new Promise(() => undefined));
+        read.mockResolvedValue({ revision: 11, values: VALUES });
+        const view = renderSheet();
+        await screen.findByLabelText("서비스 비용");
+        type("제공인력 1 성명", "새이름");
+        fireEvent.click(saveButton());
+        await waitFor(() => expect(onSavingChange).toHaveBeenLastCalledWith(true));
+
+        view.unmount();
+
+        expect(onSavingChange).toHaveBeenLastCalledWith(false);
     });
 
     it("adds no toast while the form is shown, also under StrictMode", async () => {
