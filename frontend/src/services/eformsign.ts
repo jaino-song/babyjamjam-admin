@@ -272,7 +272,6 @@ export function normalizeDocumentListResponse(
     };
 }
 
-
 // eformsign APIs
 // Note: axios client baseURL is '/api', so paths here should NOT include '/api/' prefix
 export const eformsignApi = {
