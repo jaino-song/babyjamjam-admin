@@ -144,9 +144,12 @@ function assertUsesPinnedActions(workflow, fileName) {
 }
 
 test("designated CI jobs require the exact bounded checkout pair", async () => {
-    for (const fileName of ["backend-ci.yml", "frontend-ci.yml", "mobile-ci.yml", "ci-impact.yml"]) {
+    for (const fileName of [
+        "backend-ci.yml", "frontend-ci.yml", "mobile-ci.yml", "ci-impact.yml",
+        "backend-full-flow-ci.yml", "shared-contracts-ci.yml", "mobile-unit-ci.yml", "playwright.yml",
+    ]) {
         const workflow = await readWorkflow(fileName);
-        assert.notEqual(checkoutRetriesAtBase(workflow, fileName), workflow);
+        assert.ok(checkoutRetriesAtBase(workflow, fileName) !== workflow, `${fileName} must project the bounded checkout pair`);
     }
 });
 
@@ -189,6 +192,22 @@ test("checkout contract rejects unsafe or ineffective retries", async (t) => {
     assert.throws(() => checkoutRetriesAtBase(unguardedUpload, "mobile-ci.yml"), /requires a successful checkout/);
 });
 
+test("Playwright rejects always-running uploads after failed checkout", async () => {
+    const fileName = "playwright.yml";
+    const workflow = await readWorkflow(fileName);
+    const uploads = stepBlocks(jobBlock(workflow, "test", fileName), "test", fileName)
+        .filter((step) => step[0].includes("uses: actions/upload-artifact@"));
+    assert.equal(uploads.length, 6, "all Playwright reports and the backend log must be covered");
+
+    for (const upload of uploads) {
+        const guarded = upload.join("\n");
+        const unguarded = guarded.replace(/^        if: always\(\) && \(steps\.checkout[^\n]+$/m, "        if: always()");
+        assert.notEqual(unguarded, guarded, "the raw upload must have a checkout guard");
+        assert.throws(() => checkoutRetriesAtBase(workflow.replace(guarded, () => unguarded), fileName),
+            /playwright.yml test: .* requires a successful checkout/);
+    }
+});
+
 test("mobile unit gate selects source and configuration changes but not docs-only paths", async () => {
     const workflow = await readWorkflow("mobile-unit-ci.yml");
 
@@ -215,7 +234,8 @@ test("mobile unit gate selects source and configuration changes but not docs-onl
     assert.match(workflow, /run: pnpm --filter \.\/mobile test/);
     assert.doesNotMatch(workflow, /- 'mobile\/\*\*'/, "a broad mobile glob would select docs-only changes");
     assert.doesNotMatch(workflow, /- 'mobile\/docs\/\*\*'/, "docs-only mobile changes must stay out of the unit gate");
-    assert.doesNotMatch(workflow, /continue-on-error:/, "a skipped or failing unit gate must not be hidden");
+    assert.doesNotMatch(checkoutRetriesAtBase(workflow, "mobile-unit-ci.yml"), /continue-on-error:/,
+        "a skipped or failing unit gate must not be hidden");
     assertUsesPinnedActions(workflow, "mobile-unit-ci.yml");
 });
 
@@ -276,7 +296,7 @@ test("standalone mobile Jest delegates only an exact dev pull request", async (t
 test("standalone mobile contracts run with checkout and Node 20 before pnpm", async () => {
     const fileName = "mobile-unit-ci.yml";
     const workflow = await readWorkflow(fileName);
-    const job = mobileUnitJob(workflow);
+    const job = mobileUnitJob(checkoutRetriesAtBase(workflow, fileName));
     const steps = stepBlocks(job, "mobile-unit", fileName);
     assert.match(workflow, /^permissions:\n  contents: read$/m);
     assert.doesNotMatch(workflow, /^ {2,}[A-Za-z-]+: write$/m);
@@ -422,7 +442,8 @@ test("shared contract gate covers the package and all three consumers", async ()
     assert.match(workflow, /jobs:\n  shared-contracts:/);
     assert.match(workflow, /run: pnpm --filter @babyjamjam\/shared run type-check/);
     assert.match(workflow, /run: pnpm --filter @babyjamjam\/shared test/);
-    assert.doesNotMatch(workflow, /continue-on-error:/, "shared tests must remain a truthful gate");
+    assert.doesNotMatch(checkoutRetriesAtBase(workflow, "shared-contracts-ci.yml"), /continue-on-error:/,
+        "shared tests must remain a truthful gate");
     assertUsesPinnedActions(workflow, "shared-contracts-ci.yml");
 });
 
@@ -453,7 +474,8 @@ test("full-flow gate invokes only the local stubbed harness with bounded runtime
     assert.match(workflow, /EFORMSIGN_SERVICE_RECORD_TEMPLATE_ID:\s*tpl-test/);
     assert.match(workflow, /services:\n      postgres:/);
     assert.doesNotMatch(workflow, /secrets\./, "stubbed full-flow CI must not require provider secrets");
-    assert.doesNotMatch(workflow, /continue-on-error:/, "full-flow failures must remain visible");
+    assert.doesNotMatch(checkoutRetriesAtBase(workflow, "backend-full-flow-ci.yml"), /continue-on-error:/,
+        "full-flow failures must remain visible");
     assertUsesPinnedActions(workflow, "backend-full-flow-ci.yml");
 });
 
