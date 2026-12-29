@@ -43,6 +43,7 @@ export const CONTRACT_REVIEW_EDIT_COPY = {
     pending: "저장하고 있습니다. 최대 1분 정도 걸릴 수 있습니다.",
     endDateCompletion:
         "계약을 완료할 때는 고객 정보의 종료일이 계약 종료일과, 두 날짜로 적힌 서비스 기간의 끝날짜에 들어갈 수 있으니 고객 정보의 종료일도 같게 바꿔 주세요.",
+    checkServicePeriod: "계약 날짜를 바꿨으니 서비스 기간도 맞는지 확인해 주세요.",
     success: "문서를 수정했습니다.",
     successOutsideWindow: "문서를 수정했습니다. 새 종료일의 검토 기간이 될 때까지 서명 완료로 표시됩니다.",
     loadFailure: "문서 값을 불러오지 못했습니다",
@@ -150,8 +151,13 @@ export function ContractReviewEditDialog({
         if (!result.isError) setFailure(null);
     };
 
-    // What saving a new end date leads to, said at the field before the save.
+    const datesChanged = changes.contractStartDate !== undefined || changes.contractEndDate !== undefined;
+    // Non-blocking things to know before saving, said at the field.
     const notesFor = (key: ContractReviewEditKey) => {
+        // Nothing derives 서비스 기간 from the contract dates.
+        if (key === "servicePeriod" && datesChanged && changes.servicePeriod === undefined) {
+            return [{ slot: "check-note", text: CONTRACT_REVIEW_EDIT_COPY.checkServicePeriod }];
+        }
         if (key !== "contractEndDate" || !newEndDate) return [];
         return [
             ...(endDateLeavesWindow

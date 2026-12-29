@@ -317,6 +317,60 @@ describe("an end date that completion writes again", () => {
     });
 });
 
+// Nothing derives 서비스 기간 from the contract dates, so a date change asks the user to look at it.
+describe("a contract date changed while 서비스 기간 is not", () => {
+    const WITH_PERIOD = { ...VALUES, servicePeriod: "2026-12-01 ~ 2026-12-14" };
+    const hint = () => byDataComponent(`${BASE}_field-service-period_check-note`);
+    const HINT = "계약 날짜를 바꿨으니 서비스 기간도 맞는지 확인해 주세요.";
+
+    it.each([
+        ["계약 시작일", "2026-12-02", "contractStartDate"],
+        ["계약 종료일", "2026-12-15", "contractEndDate"],
+    ])("hints at the 서비스 기간 field when %s changes, and still saves", async (label, value, key) => {
+        await openLoaded(WITH_PERIOD);
+        expect(hint()).toBeNull();
+
+        type(label, value);
+
+        expect(hint()?.textContent).toBe(HINT);
+        expect(input("서비스 기간").getAttribute("aria-describedby")?.split(" ")).toContain(hint()!.id);
+        expect(saveButton()).toBeEnabled();
+        fireEvent.click(saveButton());
+        await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+        expect(save).toHaveBeenCalledWith("doc-1", { revision: 11, changes: { [key]: value } });
+    });
+
+    it("drops the hint once 서비스 기간 is changed, and surrounding spaces are not a change", async () => {
+        await openLoaded(WITH_PERIOD);
+        type("계약 시작일", "2026-12-02");
+
+        type("서비스 기간", " 2026-12-01 ~ 2026-12-14 ");
+        expect(hint()).not.toBeNull();
+
+        type("서비스 기간", "2026-12-02 ~ 2026-12-14");
+        expect(hint()).toBeNull();
+        expect(input("서비스 기간").getAttribute("aria-describedby")).toBeNull();
+    });
+
+    it("drops the hint once the dates go back", async () => {
+        await openLoaded(WITH_PERIOD);
+        type("계약 종료일", "2026-12-15");
+
+        type("계약 종료일", "2026-12-14");
+
+        expect(hint()).toBeNull();
+    });
+
+    it("says nothing when the document has no 서비스 기간", async () => {
+        await openLoaded();
+
+        type("계약 시작일", "2026-12-02");
+        type("계약 종료일", "2026-12-15");
+
+        expect(screen.queryByText(HINT)).toBeNull();
+    });
+});
+
 describe("saving", () => {
     it("sends only the changed values with the revision, then toasts, refreshes and closes", async () => {
         await openLoaded();
