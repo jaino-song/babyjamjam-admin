@@ -3428,6 +3428,135 @@ describe("NewMessagePage", () => {
               expect(JSON.stringify(request)).not.toContain("3,100,000");
             };
 
+            describe("a record whose voucher type is not one a table knows", () => {
+              const arriveWith = async (client: Client) => {
+                mockUseAllClients.mockReturnValue({ data: [client, open15, second10], isLoading: false });
+                view.rerender(
+                  <QueryClientProvider client={new QueryClient()}>
+                    <NewMessagePage />
+                  </QueryClientProvider>,
+                );
+                await waitFor(() => expect(chip("오하늘")).toBeInTheDocument());
+              };
+              const WITH_WEEKS = `{{name}}|{{type}}|{{duration}}|{{weeks}}|${ALL}`;
+
+              describe.each([["no type", null], ["an unknown type", "기타 유형"]] as const)("with %s", (_label, type) => {
+                const noType = { ...stored10, type } as Client;
+
+                it("holds them for the type staff typed before she arrived, and gives them back with her period", async () => {
+                  await openLate();
+                  typeInto("type", "A통합-2형");
+                  typeInto("duration", "15");
+
+                  await arriveWith(noType);
+                  expect(field("fullPrice").value).toBe("");
+                  typeInto("duration", "10");
+
+                  // A record's own type, when a table knows none, stands in the field as a pick leaves it.
+                  expect(field("type").value).toBe(type ?? "A통합-2형");
+                  expectHers();
+                  await expectSentAsHers();
+                });
+
+                it("keeps what staff typed for another period, and gives each back with its own", async () => {
+                  await openLate();
+                  if (type === null) typeInto("type", "A통합-2형");
+                  typeInto("duration", "15");
+                  typeAmounts();
+
+                  await arriveWith(noType);
+                  expect(field("fullPrice").value).toBe("3,100,000");
+                  typeInto("duration", "10");
+                  expectHers();
+                  typeInto("duration", "15");
+
+                  expect(field("fullPrice").value).toBe("3,100,000");
+                  expect(field("grant").value).toBe("2,300,000");
+                  expect(field("actualPrice").value).toBe("800,000");
+                  typeInto("duration", "10");
+                  await expectSentAsHers();
+                });
+
+              });
+
+              describe("with no type, one typed after she arrived", () => {
+                const noType = { ...stored10, type: null } as Client;
+
+                it("binds them to the type staff type after she arrived, whichever box ends the edit", async () => {
+                  await openLate();
+                  typeInto("duration", "15");
+
+                  await arriveWith(noType);
+                  typeInto("type", "A통합-2형");
+                  typeInto("duration", "10");
+
+                  expectHers();
+                  await expectSentAsHers();
+                });
+
+                it("gives them back when her period is reached through the weeks", async () => {
+                  await openLate(WITH_WEEKS);
+                  typeInto("weeks", "3");
+
+                  await arriveWith(noType);
+                  typeInto("type", "A통합-2형");
+                  typeInto("weeks", "2");
+
+                  expect(field("duration").value).toBe("10");
+                  expectHers();
+                  await expectSentAsHers();
+                });
+
+                it("gives them back when the type is typed before her period is reached, in a box that keeps the focus", async () => {
+                  const user = typist();
+                  await openLate();
+                  await user.type(field("duration"), "15");
+                  await user.tab();
+
+                  await arriveWith(noType);
+                  await user.type(field("type"), "A통합-2형");
+                  await user.clear(field("duration"));
+                  await user.type(field("duration"), "10");
+                  await user.tab();
+
+                  expectHers();
+                  await expectSentAsHers();
+                });
+
+                it("does not mix them into another type, and gives them back with the one they were bound to", async () => {
+                  await openLate();
+                  typeInto("duration", "15");
+
+                  await arriveWith(noType);
+                  typeInto("type", "A통합-2형");
+                  typeInto("duration", "10");
+                  expectHers();
+                  typeInto("type", "A가-2형");
+
+                  expect(field("fullPrice").value).toBe("");
+                  expect(field("grant").value).toBe("");
+                  expect(field("actualPrice").value).toBe("");
+                  typeInto("type", "A통합-2형");
+
+                  expectHers();
+                  await expectSentAsHers();
+                });
+              });
+
+              it("does not hand the record without a type to a period she is not on record for", async () => {
+                await openLate();
+                typeInto("duration", "15");
+
+                await arriveWith({ ...stored10, type: null });
+                typeInto("type", "A통합-2형");
+                typeInto("duration", "20");
+
+                expect(field("fullPrice").value).toBe("");
+                expect(field("grant").value).toBe("");
+                expect(field("actualPrice").value).toBe("");
+              });
+            });
+
             it("gives them back when the period typed before she arrived is changed to hers", async () => {
               await openLate();
               typeInto("duration", "15");
@@ -5319,6 +5448,188 @@ describe("NewMessagePage", () => {
                     expect(sentRequests()).toHaveLength(0);
                     expect(sentText()).not.toContain("2,300,000");
                     expect(sendButton()).toBeEnabled();
+                  });
+
+                  describe("a duplicate check that is out", () => {
+                    const NO_MATCH = { data: { checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [], latestSentAt: null, payloadHash: "hash-current" } };
+                    const FOUND = { data: { checkedAt: "2026-11-06T00:01:00.000Z", matchIds: [91], latestSentAt: null, payloadHash: "hash-fresh" } };
+                    const CONFLICT = { response: { status: 409, data: { code: "REQUEST_CONFLICT", ...FOUND.data } } };
+                    const disconnect = () => act(() => onlineManager.setOnline(false));
+                    const pendingCheck = () => {
+                      const answer: { resolve: (value: unknown) => void; reject: (error: unknown) => void } = {
+                        resolve: () => {}, reject: () => {},
+                      };
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise((resolve, reject) => {
+                        answer.resolve = resolve; answer.reject = reject;
+                      }));
+                      return answer;
+                    };
+                    const duplicateChecks = () => mockDuplicateCheck.mock.calls.length;
+                    const successOf = () => screen.queryByText("메시지 발송 요청이 접수되었습니다.");
+
+                    // The year in effect changes and comes back, with the text as it was: nothing the
+                    // duplicate check says afterwards belongs to the quote that was asked about.
+                    it.each(["success", "failure"] as const)(
+                      "does not send from the answer (%s) of a check when the price year moved away and came back before it",
+                      async (kind) => {
+                        await open();
+                        correctAmounts();
+                        const original = body().value;
+                        const check = pendingCheck();
+                        fireEvent.click(sendButton());
+                        await waitFor(() => expect(duplicateChecks()).toBe(1));
+
+                        disconnect();
+                        yearsMove([LAST, NOW]);
+                        yearsMove([LAST, NOW, NEXT]);
+                        expect(body().value).toBe(original);
+                        await reconnect();
+
+                        expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                        expect(sendButton()).toBeEnabled();
+                        await act(async () => {
+                          if (kind === "success") check.resolve(NO_MATCH);
+                          else check.reject(new Error("network down"));
+                        });
+
+                        expect(sentRequests()).toHaveLength(0);
+                        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                        expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                        expect(sendButton()).toBeEnabled();
+                        expect(duplicateChecks()).toBe(1);
+                      },
+                    );
+
+                    it("sends the same quote on a new attempt after the year came back, and the old check cannot hold or free it", async () => {
+                      await open();
+                      correctAmounts();
+                      const original = body().value;
+                      const old = pendingCheck();
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(duplicateChecks()).toBe(1));
+                      yearsMove([LAST, NOW]);
+                      yearsMove([LAST, NOW, NEXT]);
+                      expect(sendButton()).toBeEnabled();
+
+                      const fresh = pendingCheck();
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(duplicateChecks()).toBe(2));
+                      expect(sendButton()).toBeDisabled();
+                      await act(async () => { old.resolve(NO_MATCH); });
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(sendButton()).toBeDisabled();
+                      await act(async () => { fresh.resolve(NO_MATCH); });
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(sentRequests()[0]!.message).toBe(original);
+                    });
+
+                    it("does not take a check back for a year that did not change", async () => {
+                      await open();
+                      const check = pendingCheck();
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(duplicateChecks()).toBe(1));
+
+                      yearsMove([LAST, NOW, NEXT]);
+                      await act(async () => { check.resolve(NO_MATCH); });
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                    });
+
+                    // The send that got a 409 starts the check again by itself.
+                    const startRecheck = async () => {
+                      await open();
+                      mockDuplicateCheck.mockResolvedValueOnce(NO_MATCH);
+                      mockApiPost.mockRejectedValueOnce(CONFLICT);
+                      const recheck = pendingCheck();
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(duplicateChecks()).toBe(2));
+                      expect(sentRequests()).toHaveLength(1);
+                      return recheck;
+                    };
+
+                    it("keeps the send locked while the automatic recheck after a 409 is out, and asks for confirmation when it answers", async () => {
+                      const recheck = await startRecheck();
+
+                      expect(sendButton()).toBeDisabled();
+                      fireEvent.click(sendButton());
+                      await act(async () => {});
+                      expect(duplicateChecks()).toBe(2);
+                      expect(sentRequests()).toHaveLength(1);
+
+                      await act(async () => { recheck.resolve(FOUND); });
+
+                      expect(await screen.findByRole("dialog")).toHaveTextContent("중복 발송을 확인해 주세요");
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(duplicateChecks()).toBe(2);
+                    });
+
+                    it("keeps the lock when the recheck after a 409 fails, and frees it for a retry", async () => {
+                      const recheck = await startRecheck();
+
+                      await act(async () => { recheck.reject(new Error("network down")); });
+
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sendButton()).toBeEnabled();
+                    });
+
+                    it.each(["success", "failure"] as const)(
+                      "frees the retry at once when the recheck after a 409 is taken back, and ignores its late %s",
+                      async (kind) => {
+                        const recheck = await startRecheck();
+                        const original = body().value;
+
+                        disconnect();
+                        typeInto("grant", "1,700,000");
+                        // Nothing waits for the abandoned request: the screen asks to be checked again.
+                        await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                        expect(sendButton()).toBeEnabled();
+                        typeInto("grant", "1,800,000");
+                        expect(body().value).toBe(original);
+                        await reconnect();
+                        expect(sendButton()).toBeEnabled();
+
+                        const retry = pendingCheck();
+                        fireEvent.click(sendButton());
+                        await waitFor(() => expect(duplicateChecks()).toBe(3));
+                        expect(sendButton()).toBeDisabled();
+                        await act(async () => {
+                          if (kind === "success") recheck.resolve(FOUND);
+                          else recheck.reject(new Error("network down"));
+                        });
+
+                        // The old recheck neither opens its dialog, nor sends, nor frees the retry.
+                        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                        expect(sentRequests()).toHaveLength(1);
+                        expect(sendButton()).toBeDisabled();
+                        expect(successOf()).not.toBeInTheDocument();
+
+                        await act(async () => { retry.resolve(NO_MATCH); });
+                        await waitFor(() => expect(sentRequests()).toHaveLength(2));
+                        expect(sentRequests()[1]!.message).toBe(original);
+                        expect(sentRequests()[1]!.idempotencyKey).toBe(sentRequests()[0]!.idempotencyKey);
+                        await act(async () => {});
+                        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                        expect(sentRequests()).toHaveLength(2);
+                      },
+                    );
+
+                    it("lets a retry go on after the recheck was taken back for another year, before the old request answers", async () => {
+                      const recheck = await startRecheck();
+
+                      yearsMove([LAST, NOW]);
+                      yearsMove([LAST, NOW, NEXT]);
+
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                      mockDuplicateCheck.mockResolvedValueOnce(NO_MATCH);
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(sentRequests()).toHaveLength(2));
+                      await act(async () => { recheck.resolve(FOUND); });
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sentRequests()).toHaveLength(2);
+                    });
                   });
 
                   describe("a period typed in the box that has the focus", () => {

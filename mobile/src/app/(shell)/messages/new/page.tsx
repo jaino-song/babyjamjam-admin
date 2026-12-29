@@ -1018,7 +1018,7 @@ function getLinkedClientDraft(
     amountsFromTable: picked.amountsFromTable && !handTyped,
     ...(keepsPeriod
       ? {
-        heldAmounts: withClientRecordHeld(base.heldAmounts, client, variables),
+        heldAmounts: withClientRecordHeld(base.heldAmounts, client, variables, getDraftPriceBasis(picked).type || (picked.amountsBasis?.type ?? "")),
         periodPending: base.periodPending,
         amountsBasis: base.periodPending ? base.amountsBasis : picked.amountsBasis,
       }
@@ -1027,15 +1027,20 @@ function getLinkedClientDraft(
 }
 
 // Her stored amounts, held for her own type and period (see getLinkedClientDraft). They replace
-// whatever staff typed and held for that same period, which she is on record for.
+// whatever staff typed and held for that same period, which she is on record for. A record with
+// no voucher type (or one no table knows) has none to hold them for: they take the type the
+// draft has (the one staff typed, or what her record leaves in the field), as a pick does, and with none typed yet are held for her period alone and are bound
+// to the type when one is typed (see withPeriodEdit).
 function withClientRecordHeld(
   held: readonly HeldAmounts[],
   client: Client,
   variables: readonly { key: string }[],
+  typedType = "",
 ): HeldAmounts[] {
   const stored = getStoredAmounts(client);
   if (stored.length === 0 || client.duration == null) return [...held];
-  const basis = getDraftPriceBasis({ ...EMPTY_DRAFT, client });
+  const recordBasis = getDraftPriceBasis({ ...EMPTY_DRAFT, client });
+  const basis = { ...recordBasis, type: recordBasis.type || typedType };
   const amounts: Record<string, string> = {};
   stored.forEach(([role, value]) => setPriceRole(amounts, role, value, variables));
   const forHerPeriod = (entry: HeldAmounts) => isSamePeriod(entry.basis.duration, basis.duration)
@@ -1210,9 +1215,12 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
   const complete = isCompleteBasis(current);
   const recorded = draft.amountsBasis;
   // Held amounts from the table of another year are not this year's, whatever the period.
-  const returned = draft.heldAmounts.find(
-    (entry) => isSameBasis(entry.basis, current) && (entry.year === null || entry.year === year),
-  );
+  // What is held for no type yet (a record without one) is for whichever type is typed for its
+  // period, but only when nothing is held for that type itself.
+  const isHeldForYear = (entry: HeldAmounts) => entry.year === null || entry.year === year;
+  const returned = draft.heldAmounts.find((entry) => isSameBasis(entry.basis, current) && isHeldForYear(entry))
+    ?? draft.heldAmounts.find((entry) => entry.basis.type === "" && current.type !== ""
+      && isSamePeriod(entry.basis.duration, current.duration) && isHeldForYear(entry));
   const returns = returned !== undefined;
   if (recorded !== null && isSameBasis(recorded, current)) return draft;
   // Amounts typed before there was a type and period are for the first one that comes, each part
@@ -1259,7 +1267,7 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
       ...draft,
       values: restored,
       amountsFromTable: returned.fromTable,
-      amountsBasis: returned.basis,
+      amountsBasis: returned.basis.type === "" ? { ...returned.basis, type: current.type } : returned.basis,
       amountsYear: returned.year,
       tableAmountRoles: returned.tableRoles,
       heldAmounts: heldAfter(returned),
@@ -2720,7 +2728,10 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       if (recheckDuplicates) {
         setDuplicateConfirmation(null);
         if (currentDraftRef.current === submission.fingerprint) {
-          await checkDuplicates(submission, true);
+          // Not waited for: the send is over (a 409 is its answer) and the check is its own
+          // attempt, which holds the lock (see onSettled) and can be taken back, or answer late,
+          // without the old request standing between the screen and a send.
+          void checkDuplicates(submission, true);
         }
         return;
       }
@@ -2741,6 +2752,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       // A send already taken back was given up by whoever cancelled it; what is in flight now is
       // another one's.
       if (submission && cancelledSubmissionsRef.current.has(submission)) return;
+      // A check this send started after a 409 holds the lock until it is answered or given up.
+      if (submission && duplicateCheckRef.current?.submission === submission) return;
       inFlightRef.current = false;
     },
   });
@@ -2770,13 +2783,19 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     setErrorMessage(QUOTE_CHANGED_MESSAGE);
   }, [sendPayloadFingerprint, effectiveYearKey, sendMutation.isPaused]);
 
-  // A change of what is sent that is finished takes back the check that is out, at once: the
-  // screen asks to be checked again and the send is free for another attempt, which the answer
-  // to the old check cannot reach. A period still being typed is not a change yet, so typing it
-  // back to what it was keeps the check; one that was left and then put back does not.
+  // A change of what is sent that is finished (its text, or the price year in effect) takes back
+  // the check that is out, at once: the screen asks to be checked again and the send is free for
+  // another attempt, which the answer to the old check cannot reach. A period still being typed is
+  // not a change yet, so typing it back to what it was keeps the check; one that was left and then
+  // put back does not. It runs after every render on purpose: leaving a period box changes nothing
+  // a dependency list could name (the text typed is the text already on the screen).
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     const attempt = duplicateCheckRef.current;
-    if (!attempt || isPeriodOpenRef.current() || attempt.submission.fingerprint === currentDraftRef.current) return;
+    if (
+      !attempt || isPeriodOpenRef.current()
+      || (attempt.submission.fingerprint === currentDraftRef.current && attempt.submission.yearKey === currentYearKeyRef.current)
+    ) return;
     attempt.givenUp = true;
     duplicateCheckRef.current = null;
     inFlightRef.current = false;
