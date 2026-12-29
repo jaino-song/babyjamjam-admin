@@ -98,7 +98,7 @@ export const CONTRACT_REVIEW_EDIT_MESSAGES = {
     busy: "이 문서에서 다른 처리가 진행 중이라 저장하지 않았습니다. 잠시 후 다시 시도해 주세요.",
     notSaved: "저장하지 않았습니다.",
     unconfirmed:
-        "저장 결과를 확인하지 못했습니다. 다시 불러와 값을 확인하거나 문서 보기에서 내용을 확인해 주세요. 입력한 내용은 남아 있습니다.",
+        "저장 결과를 확인하지 못했습니다. 다시 불러와 값을 확인하거나 계약서를 열어 내용을 확인해 주세요. 입력한 내용은 남아 있습니다.",
 } as const;
 
 export type ContractReviewEditFieldErrors = Partial<Record<ContractReviewEditKey, string>>;

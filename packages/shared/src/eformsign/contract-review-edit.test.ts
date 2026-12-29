@@ -124,3 +124,9 @@ describe("contract review edit rules", () => {
         expect(isContractReviewNotEditable(problem("REQUEST_CONFLICT"))).toBe(true);
     });
 });
+
+it("does not name a button only one app has in the uncertain result", () => {
+    expect(CONTRACT_REVIEW_EDIT_MESSAGES.unconfirmed).toBe(
+        "저장 결과를 확인하지 못했습니다. 다시 불러와 값을 확인하거나 계약서를 열어 내용을 확인해 주세요. 입력한 내용은 남아 있습니다.",
+    );
+});
