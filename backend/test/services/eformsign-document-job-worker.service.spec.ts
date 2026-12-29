@@ -2113,9 +2113,10 @@ describe("EformsignDocumentJobWorkerService", () => {
             expect(notificationService.sendToBranchUsers).toHaveBeenCalledWith(
                 branchId,
                 "검토완료 처리 실패 · 김산모",
-                "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 다시 처리해 주세요.",
+                "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 다시 처리해 주세요. 서비스 시작일 자체가 바뀌었다면 계약서를 새로 작성해야 해요.",
+                // Same entry as every other failed staff job: the recovery dialog, which can mark it handled.
                 expect.objectContaining({
-                    type: FAILED_TYPE, jobId: JOB_ID, url: "/contracts?documentId=doc-1",
+                    type: FAILED_TYPE, jobId: JOB_ID, recoveryKind: "manual_send", url: `/contracts?recoverJobId=${JOB_ID}`,
                 }),
                 expect.anything(),
             );
