@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [static, build, jest-1, jest-2]
+        lane: [static, build]
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -71,6 +71,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install dependencies
+        id: install
         run: pnpm install --frozen-lockfile
 
       # Fail fast on the cheapest, most deterministic gate first.
@@ -120,20 +121,22 @@ jobs:
           esac
           pnpm lint:e2e-strings --base "$BASE"
 
-      - name: Unit tests (1/2)
-        if: matrix.lane == 'jest-1'
-        run: pnpm --filter ./mobile test --shard=1/2
-        env:
-          CI: true
-
+      # After setup succeeds, collect Jest results even if a static check fails.
       - name: Unit tests (2/2)
-        if: matrix.lane == 'jest-2'
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == 'static' }}
         run: pnpm --filter ./mobile test --shard=2/2
         env:
           CI: true
 
-      - name: Build
+      - name: Unit tests (1/2)
         if: matrix.lane == 'build'
+        run: pnpm --filter ./mobile test --shard=1/2
+        env:
+          CI: true
+
+      # After setup succeeds, collect the build result even if Jest fails.
+      - name: Build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == 'build' }}
         # The env module (mobile/src/lib/env.ts) fails fast when a production
         # build has no public backend URL. CI builds are compile-only, so a
         # placeholder satisfies validation without implying a real target.

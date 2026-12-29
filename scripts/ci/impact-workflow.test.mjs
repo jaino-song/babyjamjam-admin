@@ -1088,33 +1088,31 @@ function mobileChecksStepsAtBase(job, baseSteps) {
     if: "needs.impact.outputs.mobile == 'true'",
     'timeout-minutes': 30,
     'runs-on': 'ubuntu-latest',
-    strategy: {'fail-fast': false, matrix: {lane: ['static', 'build', 'jest-1', 'jest-2']}},
+    strategy: {'fail-fast': false, matrix: {lane: ['static', 'build']}},
   }, 'mobile checks: exact matrix and job controls');
 
+  const afterInstall = lane => `\${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == '${lane}' }}`;
   const unitIndex = baseSteps.findIndex(step => step.name === 'Unit tests');
   assert.ok(unitIndex >= 0, 'mobile checks: unit tests exist in the base');
   const unitStep = baseSteps[unitIndex];
-  assert.deepEqual(steps.slice(unitIndex, unitIndex + 2), [1, 2].map(shard => ({
-    ...unitStep,
-    name: `Unit tests (${shard}/2)`,
-    if: `matrix.lane == 'jest-${shard}'`,
-    run: `pnpm --filter ./mobile test --shard=${shard}/2`,
-  })), 'mobile checks: both Jest shards have exact predicates, commands, and env');
+  assert.deepEqual(steps.slice(unitIndex, unitIndex + 2), [
+    {...unitStep, name: 'Unit tests (2/2)', if: afterInstall('static'), run: `${unitStep.run} --shard=2/2`},
+    {...unitStep, name: 'Unit tests (1/2)', if: "matrix.lane == 'build'", run: `${unitStep.run} --shard=1/2`},
+  ], 'mobile checks: both Jest shards have exact predicates, commands, and env');
 
-  const lanes = new Map([
-    ['Type check', 'static'],
-    ['Type check shared package', 'static'],
-    ['Lint', 'static'],
-    ['data-component re-entry guard', 'static'],
-    ['UI architecture gate', 'static'],
-    ['e2e copy drift gate', 'static'],
-    ['Build', 'build'],
-  ]);
+  const staticSteps = ['Type check', 'Type check shared package', 'Lint', 'data-component re-entry guard',
+    'UI architecture gate', 'e2e copy drift gate'];
   const projected = [...steps.slice(0, unitIndex), unitStep, ...steps.slice(unitIndex + 2)].map(step => {
-    const lane = lanes.get(step.name);
-    if (!lane) return step;
+    if (step.name === 'Install dependencies') {
+      const {id, ...baseStep} = step;
+      assert.equal(id, 'install', 'mobile checks: the frozen install provides the outcome for subsequent checks');
+      return baseStep;
+    }
+    const expected = step.name === 'Build' ? afterInstall('build')
+      : staticSteps.includes(step.name) ? "matrix.lane == 'static'" : undefined;
+    if (expected === undefined) return step;
     const {if: predicate, ...baseStep} = step;
-    assert.equal(predicate, `matrix.lane == '${lane}'`, `mobile checks: exact predicate for ${step.name}`);
+    assert.equal(predicate, expected, `mobile checks: exact predicate for ${step.name}`);
     return baseStep;
   });
   assert.deepEqual(projected, baseSteps, 'mobile checks: preserve all setup and application step commands and env');
@@ -1130,22 +1128,32 @@ test('mobile checks project to the historical steps and reject changes outside t
   const removeStep = (job, name) => job.steps.splice(job.steps.findIndex(step => step.name === name), 1);
   for (const [label, mutate] of [
     ['missing matrix lane', job => job.strategy.matrix.lane.pop()],
-    ['excluded matrix lane', job => {job.strategy.matrix.exclude = [{lane: 'jest-2'}];}],
+    ['excluded matrix lane', job => {job.strategy.matrix.exclude = [{lane: 'static'}];}],
     ['enabled fail-fast', job => {job.strategy['fail-fast'] = true;}],
     ['job continue-on-error', job => {job['continue-on-error'] = true;}],
     ['job env added', job => {job.env = {CI: false};}],
     ['shallow checkout', job => {job.steps[0].with['fetch-depth'] = 1;}],
     ['conditional setup', job => {step(job, 'Install dependencies').if = "matrix.lane == 'static'";}],
+    ['missing install outcome id', job => {delete step(job, 'Install dependencies').id;}],
+    ['duplicate setup', job => job.steps.splice(3, 0, structuredClone(step(job, 'Setup pnpm')))],
     ['missing shared type check', job => removeStep(job, 'Type check shared package')],
     ['static lane predicate changed', job => {step(job, 'Lint').if = "matrix.lane == 'build'";}],
     ['copy drift command changed', job => {step(job, 'e2e copy drift gate').run = 'true';}],
     ['static gate env added', job => {step(job, 'Lint').env = {CI: false};}],
-    ['build predicate changed', job => {step(job, 'Build').if = "matrix.lane == 'static'";}],
+    ['build paired with the wrong lane', job => {step(job, 'Build').if = step(job, 'Build').if.replace("'build'", "'static'");}],
+    ['build before its shard', job => job.steps.splice(-2, 2, step(job, 'Build'), step(job, 'Unit tests (1/2)'))],
+    ['build skipped after Jest failure', job => {step(job, 'Build').if = "matrix.lane == 'build'";}],
+    ['build can run after cancellation', job => {step(job, 'Build').if = step(job, 'Build').if.replace('!cancelled()', 'always()');}],
+    ['build can run without a successful install', job => {step(job, 'Build').if = step(job, 'Build').if.replace("steps.install.outcome == 'success' && ", '');}],
     ['build command changed', job => {step(job, 'Build').run = 'true';}],
     ['build env removed', job => {delete step(job, 'Build').env;}],
     ['missing first Jest step', job => removeStep(job, 'Unit tests (1/2)')],
     ['missing second Jest step', job => removeStep(job, 'Unit tests (2/2)')],
-    ['Jest step predicate changed', job => {step(job, 'Unit tests (2/2)').if = "matrix.lane == 'jest-1'";}],
+    ['first Jest shard paired with the wrong lane', job => {step(job, 'Unit tests (1/2)').if = "matrix.lane == 'static'";}],
+    ['second Jest shard paired with the wrong lane', job => {step(job, 'Unit tests (2/2)').if = step(job, 'Unit tests (2/2)').if.replace("'static'", "'build'");}],
+    ['second Jest shard skipped after static failure', job => {step(job, 'Unit tests (2/2)').if = "matrix.lane == 'static'";}],
+    ['second Jest shard can run after cancellation', job => {step(job, 'Unit tests (2/2)').if = step(job, 'Unit tests (2/2)').if.replace('!cancelled()', 'always()');}],
+    ['second Jest shard can run without a successful install', job => {step(job, 'Unit tests (2/2)').if = step(job, 'Unit tests (2/2)').if.replace("steps.install.outcome == 'success' && ", '');}],
     ['Jest shard command duplicated', job => {step(job, 'Unit tests (2/2)').run = step(job, 'Unit tests (1/2)').run;}],
     ['Jest env removed', job => {delete step(job, 'Unit tests (1/2)').env;}],
     ['step continue-on-error', job => {step(job, 'Unit tests (2/2)')['continue-on-error'] = true;}],
