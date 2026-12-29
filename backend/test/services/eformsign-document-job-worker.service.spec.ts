@@ -3044,9 +3044,9 @@ describe("nightly contract auto-finalization", () => {
 
     // A 문서 수정 holds the finalize lock and can change the start date the end date is checked
     // against, so a job can meet both refusals, in either order.
-    // A retried job may have waited behind a 문서 수정 that moved the end date. Completion
-    // cannot be undone, so the queued date is not trusted again.
-    describe("a nightly job that runs again", () => {
+    // A 문서 수정 can move the end date after the job was queued, and completion cannot be
+    // undone, so the queued date is not trusted by a run that has sent nothing yet.
+    describe("a nightly job that has not sent anything", () => {
         const retried = (overrides: Partial<EformsignDocumentJobEntity> = {}) => job({
             ...FINALIZE_JOB,
             source: "auto_finalize",
@@ -3099,11 +3099,46 @@ describe("nightly contract auto-finalization", () => {
             expect(built.repository.scheduleRetry).toHaveBeenCalledTimes(1);
         });
 
-        it.each([
-            ["a first nightly run", { source: "auto_finalize" as const, attempts: 1, lastErrorCode: null }],
-            ["a retried staff job", { source: "staff" as const }],
-        ])("keeps the queued date for %s", async (_label, overrides) => {
-            const built = run(retried(overrides));
+        it("is checked on its first run too, since an edit can finish before the claim", async () => {
+            const claimed = retried({ attempts: 1, lastErrorCode: null });
+            const built = run(claimed);
+            built.autoFinalizeScheduler.findDueEndDate.mockResolvedValue(null);
+
+            await built.worker.processDueJobs();
+
+            expect(built.finalize.execute).not.toHaveBeenCalled();
+            expect(built.repository.markNoLongerDue).toHaveBeenCalledWith(claimed.id, claimed.leaseToken);
+        });
+
+        it.each(["creating", "sent"])(
+            "is not checked or ended once the job has sent (%s), and reconciles as before",
+            async (progressStep) => {
+                const claimed = retried({ progressStep });
+                const built = buildWorker({
+                    repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+                    finalize: {
+                        execute: jest.fn().mockResolvedValue({ ...REFUSAL, reason: "headless_timeout", outcome: "UNKNOWN" }),
+                    },
+                });
+                built.autoFinalizeScheduler.findDueEndDate.mockResolvedValue(null);
+
+                await built.worker.processDueJobs();
+
+                expect(built.autoFinalizeScheduler.findDueEndDate).not.toHaveBeenCalled();
+                expect(built.repository.markNoLongerDue).not.toHaveBeenCalled();
+                expect(built.finalize.execute).toHaveBeenCalledWith(
+                    expect.objectContaining({ prefillEndDate: "2026-08-10" }),
+                    workerPrincipal,
+                );
+                expect(built.repository.markReconciling).toHaveBeenCalledWith(
+                    claimed.id, claimed.leaseToken, progressStep,
+                );
+                expect(built.repository.scheduleRetry).not.toHaveBeenCalled();
+            },
+        );
+
+        it("keeps the date the staff chose for a staff job", async () => {
+            const built = run(retried({ source: "staff" }));
 
             await built.worker.processDueJobs();
 

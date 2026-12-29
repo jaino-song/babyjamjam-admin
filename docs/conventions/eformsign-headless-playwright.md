@@ -215,7 +215,7 @@ Rules:
   holder, so a finalize job that meets it is retried on the pre-send schedule instead of going to
   `requires_attention`. A holder that is another finalize, or unknown, is handled as before, and so
   is a job that already sent an earlier step.
-- A nightly job that runs again asks the due-contract selection before it sends
+- A nightly job that has sent nothing yet asks the due-contract selection before it sends
   (`ContractAutoFinalizeSchedulerService.findDueEndDate`), because the edit may have moved the end
   date it was queued with. Not due any more: the job ends hidden, with no attempt counted, no alert
   and its active key free. A staff job keeps the date the staff chose.

@@ -629,7 +629,7 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         expect(notificationService.sendToBranchUsers.mock.calls[0][2]).toContain("1회");
     });
 
-    // A job that waited asks again before it sends.
+    // A nightly job asks again before it sends.
     describe("findDueEndDate", () => {
         const today = isoDateInKorea();
         const tomorrow = isoDateInKorea(new Date(Date.now() + 24 * 60 * 60 * 1000));

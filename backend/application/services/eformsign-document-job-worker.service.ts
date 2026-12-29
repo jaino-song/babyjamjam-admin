@@ -1015,9 +1015,10 @@ export class EformsignDocumentJobWorkerService {
         }
 
         let prefillEndDate = payload.prefillEndDate;
-        // A nightly job that runs again may have waited behind a 문서 수정 that moved the end
-        // date, and completion cannot be undone, so the queued date is not trusted again.
-        if (job.source === "auto_finalize" && job.attempts > 1) {
+        // A 문서 수정 can move the end date after a nightly job was queued, and completion cannot
+        // be undone, so a run that has sent nothing asks again. One that has sent keeps going:
+        // ending it would drop the reconciliation of that send.
+        if (job.source === "auto_finalize" && !sendEvidence.step) {
             const dueEndDate = await this.autoFinalizeScheduler.findDueEndDate(documentId);
             if (dueEndDate === null) {
                 // A later nightly run picks the contract up when it is due again.

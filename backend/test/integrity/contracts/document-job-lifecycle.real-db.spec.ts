@@ -1,11 +1,14 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 
+import { ContractAutoFinalizeSchedulerService } from "application/services/contract-auto-finalize-scheduler.service";
 import { EformsignDocumentJobService } from "application/services/eformsign-document-job.service";
 import { EformsignDocumentJobReconciliationService } from "application/services/eformsign-document-job-reconciliation.service";
 import { FetchEformsignDocFromApiUsecase } from "application/usecases/eformsign-doc/fetch-eformsign-doc-from-api.usecase";
 import { SbEformsignDocumentJobRepository } from "infrastructure/database/repositories/sb.eformsign-document-job.repository";
 import { SbEformsignDocRepository } from "infrastructure/database/repositories/sb.eformsign-doc.repository";
+import { CANCELLED_PROGRESS_STEP } from "domain/entities/eformsign-document-job.entity";
 import { DEFAULT_CONTRACT_AUTO_FINALIZE_CONFIG } from "domain/entities/system-setting.entity";
+import { isoDateInKorea } from "domain/utils/business-days";
 
 import { createContractDoc, mirrorDetail } from "./contracts-fixture";
 import { closeIntegrityPrisma, createIntegrityPrisma, describeReal, assertThrowawayTarget, type IntegrityPrisma } from "../helpers/real-db";
@@ -16,7 +19,8 @@ import { RowTracker } from "../helpers/tracker";
  * SI-CONTRACT-05 / SI-CONTRACT-06 — document job lifecycle over the real
  * database: requestKey/activeKey idempotency, the `FOR UPDATE SKIP LOCKED`
  * lease claim, lease-token-guarded terminal writes, activeKey release on
- * terminal, and the auto-finalize attempt accounting. The job repository and
+ * terminal, the auto-finalize attempt accounting, and the nightly job that ends
+ * because its contract is no longer due. The job repository and
  * service are the real production classes; only the client repository
  * collaborator (not used by the finalize path) is stubbed. Every job a case
  * creates is driven to a terminal state before the case ends, so the global
@@ -420,5 +424,123 @@ describeReal("eformsign document job lifecycle (real PostgreSQL)", () => {
         // The completed reconciliation records no failed attempt: the
         // counter still says the crash never burned budget.
         expect((await raw.eformsign_doc.findUniqueOrThrow({ where: { documentId: doc.documentId } })).autoFinalizeAttempts).toBe(0);
+    });
+
+    invariant("SI-CONTRACT-06", "a nightly job whose contract is no longer due ends cancelled, counts no attempt and frees the key for the same contract", async () => {
+        const doc = await createContractDoc(handle, tracker, branchId, { clientId: null });
+        const job = (
+            await jobService.enqueueFinalizeDocument({
+                branchId,
+                documentId: doc.documentId,
+                requestKey: `si-not-due-${doc.documentId}`,
+                source: "auto_finalize",
+                prefillEndDate: "2026-10-16",
+            })
+        ).job;
+        const lease = await claimOnce(job.id);
+        expect(lease).not.toBeNull();
+
+        expect(await jobRepository.markNoLongerDue(job.id, lease!)).not.toBeNull();
+
+        const ended = await raw.eformsign_document_job.findUniqueOrThrow({ where: { id: job.id } });
+        expect(ended.status).toBe("failed");
+        expect(ended.progressStep).toBe(CANCELLED_PROGRESS_STEP);
+        expect(ended.activeKey).toBeNull();
+        expect(ended.leaseToken).toBeNull();
+        expect(ended.payload).toBeNull();
+        expect(ended.completedAt).not.toBeNull();
+        expect((await raw.eformsign_doc.findUniqueOrThrow({ where: { documentId: doc.documentId } })).autoFinalizeAttempts).toBe(0);
+        expect(await raw.eformsign_document_job_failure_events.count({ where: { jobId: job.id } })).toBe(0);
+
+        const next = await jobService.enqueueFinalizeDocument({
+            branchId,
+            documentId: doc.documentId,
+            requestKey: `si-not-due-next-${doc.documentId}`,
+            source: "auto_finalize",
+        });
+        expect(next.existing).toBe(false);
+        expect(next.job.id).not.toBe(job.id);
+        await drainJob(next.job.id);
+    });
+
+    invariant("SI-CONTRACT-05", "a worker whose lease was taken over cannot end the job as no longer due", async () => {
+        const doc = await createContractDoc(handle, tracker, branchId, { clientId: null });
+        const job = (
+            await jobService.enqueueFinalizeDocument({
+                branchId,
+                documentId: doc.documentId,
+                requestKey: `si-not-due-lease-${doc.documentId}`,
+                source: "auto_finalize",
+            })
+        ).job;
+        const oldLease = await claimOnce(job.id);
+        expect(oldLease).not.toBeNull();
+        await jobRepository.recoverStale(new Date(Date.now() + 60 * 60 * 1000));
+        const newLease = await claimOnce(job.id);
+        expect(newLease).not.toBeNull();
+        const held = await raw.eformsign_document_job.findUniqueOrThrow({ where: { id: job.id } });
+
+        expect(await jobRepository.markNoLongerDue(job.id, oldLease!)).toBeNull();
+
+        expect(await raw.eformsign_document_job.findUniqueOrThrow({ where: { id: job.id } })).toEqual(held);
+        expect(held.status).toBe("processing");
+        expect(held.activeKey).not.toBeNull();
+        expect(await jobRepository.markCompleted(job.id, newLease!, doc.documentId)).not.toBeNull();
+    });
+
+    invariant("SI-CONTRACT-06", "findDueEndDate agrees with the nightly selection for a due and a not-due contract", async () => {
+        const kstDaysAgo = (days: number) => isoDateInKorea(new Date(Date.now() - days * 24 * 60 * 60 * 1000));
+        // The default grace is 7 days: an end date ten days ago is due, today is not.
+        const dueEndDate = kstDaysAgo(10);
+        const contractEnding = async (endDate: string, statusType: string) => {
+            const doc = await createContractDoc(handle, tracker, branchId, {
+                clientId: null,
+                statusType,
+                stepType: "06",
+                stepName: "제공기관 확인",
+            });
+            const [year, month, day] = endDate.split("-") as [string, string, string];
+            await raw.eformsign_doc.update({
+                where: { documentId: doc.documentId },
+                data: {
+                    detailPayload: mirrorDetail({
+                        documentId: doc.documentId,
+                        statusType,
+                        updatedDate: new Date(),
+                        endDate: { year, month, day },
+                    }) as unknown as Prisma.InputJsonValue,
+                },
+            });
+            return doc.documentId;
+        };
+        // 001 at the reviewer step is how 문서 수정 leaves a contract.
+        const due = await contractEnding(dueEndDate, "001");
+        const notDue = await contractEnding(kstDaysAgo(0), "070");
+
+        const enqueued = new Map<string, string | undefined>();
+        const config: Record<string, string> = {
+            CONTRACT_AUTO_FINALIZE_ENABLED: "true",
+            CONTRACT_AUTO_FINALIZE_SINCE: "2020-01-01",
+            EFORMSIGN_DOCUMENT_JOBS_ACCEPTING_ENABLED: "true",
+        };
+        const scheduler = new ContractAutoFinalizeSchedulerService(
+            { get: (key: string) => config[key] } as never,
+            new SbEformsignDocRepository(handle.service),
+            {
+                enqueueFinalizeDocument: async (input: { documentId: string; prefillEndDate?: string }) => {
+                    enqueued.set(input.documentId, input.prefillEndDate);
+                    return { job: { id: "si-selection", status: "queued" }, existing: false };
+                },
+            } as never,
+            { sendToBranchUsers: async () => ({ sent: 0, failed: 0 }) } as never,
+            { holdsLease: () => true } as never,
+        );
+
+        await scheduler.autoFinalizeDueContracts();
+
+        expect(enqueued.get(due)).toBe(dueEndDate);
+        expect(enqueued.has(notDue)).toBe(false);
+        expect(await scheduler.findDueEndDate(due)).toBe(dueEndDate);
+        expect(await scheduler.findDueEndDate(notDue)).toBeNull();
     });
 });

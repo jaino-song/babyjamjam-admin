@@ -132,8 +132,8 @@ export class ContractAutoFinalizeSchedulerService {
 
     /**
      * The end date tonight's run would complete this contract with, or null when it would
-     * not take the contract. A job that runs again asks before it sends, because the date
-     * it was queued with can be out of date.
+     * not take the contract. A nightly job asks before its first send, because the date it
+     * was queued with can be out of date.
      */
     async findDueEndDate(documentId: string): Promise<string | null> {
         const sinceDate = this.configService.get<string>("CONTRACT_AUTO_FINALIZE_SINCE");
