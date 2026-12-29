@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import type { ResetServiceRecordLinkResponse } from "@babyjamjam/shared/types/service-record";
 import { fireEvent, render, screen, cleanup, waitFor, within } from "@testing-library/react";
 import type { ComponentType, ReactNode } from "react";
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
@@ -53,6 +55,7 @@ jest.mock("@/hooks/useGetAuthUser", () => ({
 }));
 
 jest.mock("@/features/system-templates/branch-context", () => ({
+  getActiveBranchId: () => mockActiveBranchId,
   useActiveBranchId: () => mockActiveBranchId,
 }));
 
@@ -179,16 +182,20 @@ jest.mock("@/components/app/clients/client-display", () => ({
 
 jest.mock("@/components/app/ui/TwoButtonModal", () => ({
   TwoButtonModal: ({
+    approvalDisabled,
     approvalLabel,
     children,
     description,
+    isPending,
     onApprove,
     open,
     title,
   }: {
+    approvalDisabled?: boolean;
     approvalLabel: ReactNode;
     children?: ReactNode;
     description?: ReactNode;
+    isPending?: boolean;
     onApprove: () => void;
     open: boolean;
     title: ReactNode;
@@ -197,7 +204,7 @@ jest.mock("@/components/app/ui/TwoButtonModal", () => ({
       <h2>{title}</h2>
       {description}
       {children}
-      <button type="button" onClick={onApprove}>{approvalLabel}</button>
+      <button type="button" disabled={approvalDisabled || isPending} onClick={onApprove}>{approvalLabel}</button>
     </div>
   ) : null,
 }));
@@ -737,40 +744,69 @@ describe("ClientsPage directory subtitle behavior", () => {
       renderClientsPage({ clients: [], data: { pages: [{ data: [], total: 0 }] } });
     };
 
-    const firstLink = { caseId: "first", assignmentVersion: 3, activeRank: 1, serviceRecordUrl: "https://mobile.test/first" };
-    const secondLink = { caseId: "second", assignmentVersion: 7, activeRank: 2, serviceRecordUrl: "https://mobile.test/second" };
+    const firstTarget = { caseId: "10000000-0000-4000-8000-000000000001", assignmentVersion: 3 };
+    const secondTarget = { caseId: "10000000-0000-4000-8000-000000000002", assignmentVersion: 7 };
+    const expiresAt = "2026-12-31T00:00:00Z";
+    const firstLink = {
+      ...firstTarget, babyId: "20000000-0000-4000-8000-000000000001", activeRank: 1, expiresAt,
+      serviceRecordUrl: "https://mobile.test/service-record/first",
+    };
+    const secondLink = {
+      ...secondTarget, babyId: "20000000-0000-4000-8000-000000000002", activeRank: 2, expiresAt,
+      serviceRecordUrl: "https://mobile.test/service-record/second",
+    };
     const overview = (secondEmployee: number, secondCompleted = false) => ({
       data: {
         assignments: [],
-        cases: [firstLink, secondLink].map(({ caseId, activeRank, assignmentVersion }, index) => ({
-          caseId, babyId: `baby-${activeRank}`, rank: activeRank, babyCount: 2, retired: false,
-          linkAssignments: index === 1 && secondCompleted ? [] : [
-            { assignmentVersion, scheduleId: 51, employeeId: index === 0 ? 31 : secondEmployee },
-          ],
-        })),
+        cases: [firstLink, secondLink].map(({ caseId, babyId, activeRank, assignmentVersion }) => {
+          const employeeId = activeRank === 1 ? 31 : secondEmployee;
+          return {
+            caseId, babyId, rank: activeRank, babyCount: 2, retired: false,
+            assignees: [{ id: employeeId, name: employeeId === 31 ? "김봄" : "이봄" }],
+            linkAssignments: activeRank === 2 && secondCompleted ? [] : [{ assignmentVersion, scheduleId: 51, employeeId }],
+          };
+        }),
       },
     } as Awaited<ReturnType<typeof serviceRecordsApi.getClientOverview>>);
+    const getOverview = jest.mocked(serviceRecordsApi.getClientOverview);
     const reset = jest.mocked(serviceRecordsApi.resetLink);
-    const openReset = () => {
+    const originalRandomUUID = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID");
+    const resetResponse = (data: ResetServiceRecordLinkResponse) => ({ data } as Awaited<ReturnType<typeof serviceRecordsApi.resetLink>>);
+    const openReset = async () => {
       selectClient();
       fireEvent.click(screen.getByRole("button", { name: "제공기록지 링크 재설정" }));
-      fireEvent.click(screen.getByRole("button", { name: "링크 재설정" }));
+      const approval = screen.getByRole("button", { name: "링크 재설정" });
+      expect(approval).toBeDisabled();
+      await waitFor(() => expect(approval).toBeEnabled());
+      return approval;
     };
-    const firstTarget = { caseId: "first", assignmentVersion: 3 };
-    const secondTarget = { caseId: "second", assignmentVersion: 7 };
 
-    it("resets both babies, shows each URL in rank order and copies a single message", async () => {
+    beforeEach(() => {
+      getOverview.mockReset();
+      reset.mockReset();
+      mockQueryClient.invalidateQueries.mockClear();
+    });
+
+    beforeAll(() => Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: randomUUID }));
+    afterAll(() => {
+      if (originalRandomUUID) Object.defineProperty(globalThis.crypto, "randomUUID", originalRandomUUID);
+      else Reflect.deleteProperty(globalThis.crypto, "randomUUID");
+    });
+
+    it("resets both babies, shows each v1 URL in rank order and copies a single message", async () => {
       const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
       const copy = jest.fn().mockResolvedValue(undefined);
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: copy } });
       try {
-        jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValueOnce(overview(31));
-        reset.mockReset().mockResolvedValueOnce({ data: { kind: "group", employeeId: 31, members: [secondLink, firstLink] } } as never);
-        mockQueryClient.invalidateQueries.mockClear();
-        openReset();
+        getOverview.mockResolvedValue(overview(31));
+        reset.mockResolvedValueOnce(resetResponse({ kind: "group", employeeId: 31, members: [secondLink, firstLink] }));
+        const approval = await openReset();
+        expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["김봄 · 첫째 아기, 둘째 아기"]);
+        fireEvent.click(approval);
 
         await screen.findByRole("button", { name: "링크 복사" });
-        expect(reset.mock.calls).toEqual([[51, { employeeId: 31, members: [firstTarget, secondTarget] }]]);
+        expect(getOverview.mock.calls).toEqual([[8], [8]]);
+        expect(reset.mock.calls).toEqual([[51, { employeeId: 31, members: [firstTarget, secondTarget] }, expect.any(String)]]);
         const fields = screen.getAllByRole("textbox", { name: /첫째|둘째/ });
         expect(fields[0]).toHaveAccessibleName("첫째");
         expect(fields[0]).toHaveValue(firstLink.serviceRecordUrl);
@@ -787,12 +823,14 @@ describe("ClientsPage directory subtitle behavior", () => {
       }
     });
 
-    it("keeps the confirm dialog open if the second caregiver reset fails", async () => {
-      jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValueOnce(overview(32));
-      reset.mockReset()
-        .mockResolvedValueOnce({ data: { kind: "group", employeeId: 31, members: [firstLink] } } as never)
-        .mockRejectedValueOnce(new Error("second reset failed"));
-      openReset();
+    it("keeps the confirm dialog open if the second caregiver reset fails and retries only that caregiver", async () => {
+      getOverview.mockResolvedValue(overview(32));
+      reset.mockResolvedValueOnce(resetResponse({ kind: "group", version: 1, employeeId: 31, members: [firstLink] }))
+        .mockRejectedValueOnce(new Error("second reset failed"))
+        .mockResolvedValueOnce(resetResponse({ kind: "group", version: 1, employeeId: 32, members: [secondLink] }));
+      const approval = await openReset();
+      expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["김봄 · 첫째 아기", "이봄 · 둘째 아기"]);
+      fireEvent.click(approval);
 
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith({
         variant: "destructive", description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요",
@@ -802,15 +840,71 @@ describe("ClientsPage directory subtitle behavior", () => {
       ]);
       expect(screen.getByRole("button", { name: "링크 재설정" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "링크 복사" })).not.toBeInTheDocument();
+
+      expect(approval).toBeEnabled();
+      fireEvent.click(approval);
+
+      expect(await screen.findByRole("textbox", { name: "첫째" })).toHaveValue(firstLink.serviceRecordUrl);
+      expect(screen.getByRole("textbox", { name: "둘째" })).toHaveValue(secondLink.serviceRecordUrl);
+      expect(reset.mock.calls).toEqual([
+        [51, { employeeId: 31, members: [firstTarget] }],
+        [51, { employeeId: 32, members: [secondTarget] }],
+        [51, { employeeId: 32, members: [secondTarget] }],
+      ]);
     });
 
     it("labels the only reset link and names the twin whose link could not be reset", async () => {
-      jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValueOnce(overview(31, true));
-      reset.mockReset().mockResolvedValueOnce({ data: { kind: "group", employeeId: 31, members: [firstLink] } } as never);
-      openReset();
+      getOverview.mockResolvedValue(overview(31, true));
+      reset.mockResolvedValueOnce(resetResponse({ kind: "group", employeeId: 31, members: [firstLink] }));
+      fireEvent.click(await openReset());
       expect(await screen.findByRole("textbox", { name: "첫째" })).toHaveValue(firstLink.serviceRecordUrl);
       expect(screen.getByText("둘째 링크는 재설정하지 못했어요.")).toBeInTheDocument();
       expect(screen.queryByRole("textbox", { name: "둘째" })).not.toBeInTheDocument();
+      expect(reset.mock.calls).toEqual([[51, { employeeId: 31, members: [firstTarget] }]]);
+    });
+
+    it("rejects confirmation when the reviewed caregiver assignment changes", async () => {
+      getOverview.mockResolvedValueOnce(overview(31)).mockResolvedValueOnce(overview(32));
+      fireEvent.click(await openReset());
+
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith({
+        variant: "destructive", description: "배정이 변경되었어요. 재설정할 제공기록지를 다시 확인해 주세요",
+      }));
+      expect(reset).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "링크 재설정" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "링크 복사" })).not.toBeInTheDocument();
+    });
+
+    it("reuses the reset key on retry and copies one v2 URL for both babies", async () => {
+      const serviceRecordUrl = `https://mobile.test/service-record/efl_bundle__${"A".repeat(35)}`;
+      const request = { employeeId: 31, members: [firstTarget, secondTarget] };
+      getOverview.mockResolvedValue(overview(31));
+      reset.mockRejectedValueOnce(new Error("reset response lost"))
+        .mockResolvedValueOnce(resetResponse({
+          kind: "group", version: 2, employeeId: 31, serviceRecordUrl,
+          bundleId: "30000000-0000-4000-8000-000000000001",
+          members: [{ ...firstLink, serviceRecordUrl }, { ...secondLink, serviceRecordUrl }],
+        }));
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      const copy = jest.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: copy } });
+      try {
+        const approval = await openReset();
+        fireEvent.click(approval);
+        await waitFor(() => expect(approval).toBeEnabled());
+        expect(reset.mock.calls).toEqual([[51, request, expect.stringMatching(/^[\da-f-]{36}$/i)]]);
+        expect(screen.queryByRole("button", { name: "링크 복사" })).not.toBeInTheDocument();
+        fireEvent.click(approval);
+
+        expect(await screen.findByRole("textbox", { name: "첫째, 둘째" })).toHaveValue(serviceRecordUrl);
+        expect(screen.getAllByRole("textbox", { name: /첫째|둘째/ })).toHaveLength(1);
+        expect(reset.mock.calls).toEqual([reset.mock.calls[0], reset.mock.calls[0]]);
+        fireEvent.click(screen.getByRole("button", { name: "링크 복사" }));
+        await waitFor(() => expect(copy.mock.calls).toEqual([[serviceRecordUrl]]));
+      } finally {
+        if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+        else Reflect.deleteProperty(navigator, "clipboard");
+      }
     });
 
     it("sits right below 제공기록지 보기 for a branch manager and opens the dialog for the selected client", () => {

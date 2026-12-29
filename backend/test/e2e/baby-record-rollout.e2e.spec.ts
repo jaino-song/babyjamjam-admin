@@ -378,7 +378,7 @@ describeRollout("default baby records over authenticated Nest routes and Postgre
         await http(off).patch(`/clients/${family.clientId}`).send({ breastPump: true }).expect(404);
         await link(family.scheduleId, "prepare", { employeeId: active.employees[0]!.id, caseIds: [first!.id] }, off).expect(404);
         await http().patch(`/clients/${family.clientId}`).send({ breastPump: true }).expect(200);
-        await http(off).patch(`/clients/${family.clientId}/terminate`).send({}).expect(404);
+        await http(off).patch(`/clients/${family.clientId}/terminate`).send({ confirmTermination: true }).expect(404);
         await http().patch(`/clients/${family.clientId}/request-replacement`).send({
             newPrimaryEmployeeId: active.employees[2]!.id, newSecondaryEmployeeId: active.employees[3]!.id,
         }).expect(200);
@@ -415,7 +415,8 @@ describeRollout("default baby records over authenticated Nest routes and Postgre
         const siblingJob = rejectedJobs.find(job => job.recipientEmployeeId === active.employees[4]!.id)!;
         const manualInput = { employeeId: active.employees[2]!.id, caseIds: outstanding.cases.map(row => row.id) };
         const { body: prepared } = await link(outstanding.scheduleId, "prepare", manualInput).expect(201);
-        const sendSelection = { employeeId: manualInput.employeeId, members: prepared.members.map(
+        expect(prepared.version).toBe(2);
+        const sendSelection = { version: 2 as const, requestId: randomUUID(), employeeId: manualInput.employeeId, members: prepared.members.map(
             ({ caseId, assignmentVersion, preparedLinkToken }: { caseId: string; assignmentVersion: number; preparedLinkToken: string }) =>
                 ({ caseId, assignmentVersion, preparedLinkToken }),
         ) };
@@ -823,6 +824,7 @@ describeRollout("default baby records over authenticated Nest routes and Postgre
             await link(schedule.id, "prepare", groupSelection, off).expect(404);
             const { body: prepared } = await link(schedule.id, "prepare", groupSelection, active).expect(201);
             expect(prepared.members).toHaveLength(count);
+            expect(prepared.version).toBe(count > 1 ? 2 : undefined);
             expect(await db.service_record_case.count({ where: scope })).toBe(count);
             expect(calls()).toBe(0);
         },

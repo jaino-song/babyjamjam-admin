@@ -231,6 +231,7 @@ export interface EformsignDocumentJobSummaryResponseDto {
     failedCount: number;
     unresolvedCount: number;
     unresolvedJobIds: string[];
+    failureHistory?: { head: string; liveJobOrdinals: Record<string, string> };
 }
 
 export interface EformsignDocumentJobRecoveryResponseDto {

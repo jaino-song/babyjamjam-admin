@@ -47,44 +47,6 @@ jobs:
     with:
       component: backend
 
-  test-scope:
-    name: backend test scope
-    needs: impact
-    if: github.event_name != 'pull_request' || needs.impact.outputs.backend == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      mode: ${{ steps.scope.outputs.mode }}
-      files: ${{ steps.scope.outputs.files }}
-      real-database: ${{ steps.scope.outputs.real-database }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        if: github.event_name == 'pull_request'
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Select backend tests from the protected base
-        id: scope
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            helper=scripts/ci/backend-test-scope.mjs
-            protected_helper="$(mktemp -d "$RUNNER_TEMP/backend-test-scope.XXXXXXXX")/backend-test-scope.mjs"
-            if entry="$(git ls-tree "$BASE_SHA" -- "$helper")" &&
-              [[ "$entry" =~ ^100644[[:space:]]blob[[:space:]] ]] &&
-              merge_base="$(git merge-base --all "$BASE_SHA" "$HEAD_SHA")" &&
-              git show "${BASE_SHA}:$helper" > "$protected_helper" &&
-              node "$protected_helper" "$merge_base" "$HEAD_SHA" "$GITHUB_OUTPUT"; then
-              exit 0
-            fi
-          fi
-          # Bootstrap before the helper lands, non-PR events and unavailable diffs all run full.
-          printf 'mode=full\nfiles=[]\nreal-database=true\n' >> "$GITHUB_OUTPUT"
-
   checks:
     name: backend application checks
     needs: impact
@@ -233,16 +195,20 @@ jobs:
           --exit-code
 
   unit:
-    name: backend unit tests · ${{ matrix.shard == 0 && 'related' || format('shard {0}/5', matrix.shard) }}
-    needs: test-scope
+    name: backend unit tests · ${{ matrix.shard == 0 && 'related' || format('shard {0}/4', matrix.shard) }}
+    needs: impact
+    if: (github.event_name != 'pull_request' || needs.impact.outputs.backend == 'true') && needs.impact.outputs.scope-result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.test-scope.outputs.mode == 'related' && '[0]' || '[1,2,3,4,5]') }}
+        shard: ${{ fromJSON(needs.impact.outputs.scope-mode == 'related' && '[0]' || '[1,2,3,4]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '20'
         with:
           persist-credentials: false
 
@@ -264,8 +230,8 @@ jobs:
       - name: Unit tests
         env:
           CI: true
-          SCOPE_MODE: ${{ needs.test-scope.outputs.mode }}
-          SCOPE_FILES: ${{ needs.test-scope.outputs.files }}
+          SCOPE_MODE: ${{ needs.impact.outputs.scope-mode }}
+          SCOPE_FILES: ${{ needs.impact.outputs.scope-files }}
           SHARD: ${{ matrix.shard }}
         run: |
           node --input-type=module <<'NODE'
@@ -282,8 +248,8 @@ jobs:
             String.raw`--testPathIgnorePatterns=<rootDir>/test/services/receipt-pdf-verifier\.service\.spec\.ts`,
           ];
           const { SCOPE_MODE, SCOPE_FILES, SHARD } = process.env;
-          if (SCOPE_MODE === 'full' && /^[1-5]$/.test(SHARD)) {
-            args.push(`--shard=${SHARD}/5`);
+          if (SCOPE_MODE === 'full' && /^[1-4]$/.test(SHARD)) {
+            args.push('--filter=../scripts/ci/backend-unit-shard.cjs');
           } else if (SCOPE_MODE === 'related' && SHARD === '0') {
             const files = JSON.parse(SCOPE_FILES);
             if (!Array.isArray(files) || files.some(file => typeof file !== 'string' || !file.startsWith('backend/'))) {
@@ -303,15 +269,15 @@ jobs:
           NODE
 
   real-database:
-    name: backend real-database specs · shard ${{ matrix.shard }}/3
-    needs: test-scope
-    if: needs.test-scope.outputs.real-database == 'true'
+    name: backend real-database specs · shard ${{ matrix.shard }}/2
+    needs: impact
+    if: (github.event_name != 'pull_request' || needs.impact.outputs.backend == 'true') && needs.impact.outputs.scope-result == 'success' && needs.impact.outputs.scope-real-database == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2]
     services:
       postgres:
         image: postgres@sha256:c1b3783309b6499c795eed7c20135a1a4d25cae1b575c3d52c6f536129a1b109 # postgres:16
@@ -327,6 +293,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '20'
         with:
           persist-credentials: false
 
@@ -354,7 +323,7 @@ jobs:
         run: |
           psql -h localhost -U postgres -c 'CREATE DATABASE throwaway_ci'
           pnpm --filter ./backend exec prisma migrate deploy
-          pnpm --filter ./backend test --runInBand --shard="$SHARD/3" test/prisma/ test/integrity/
+          pnpm --filter ./backend test --runInBand --filter=../scripts/ci/backend-database-shard.cjs test/prisma/ test/integrity/
         env:
           CI: true
           SHARD: ${{ matrix.shard }}
@@ -366,7 +335,7 @@ jobs:
 
   verify:
     name: backend · type-check · lint · test
-    needs: [impact, checks, test-scope, unit, real-database]
+    needs: [impact, checks, unit, real-database]
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.operation != 'lightnode-status') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -439,9 +408,9 @@ jobs:
         env:
           BACKEND_SELECTED: ${{ needs.impact.outputs.backend }}
           CHECKS_RESULT: ${{ needs.checks.result }}
-          SCOPE_RESULT: ${{ needs.test-scope.result }}
-          SCOPE_MODE: ${{ needs.test-scope.outputs.mode }}
-          SCOPE_DATABASE: ${{ needs.test-scope.outputs.real-database }}
+          SCOPE_RESULT: ${{ needs.impact.outputs.scope-result }}
+          SCOPE_MODE: ${{ needs.impact.outputs.scope-mode }}
+          SCOPE_DATABASE: ${{ needs.impact.outputs.scope-real-database }}
           UNIT_RESULT: ${{ needs.unit.result }}
           DATABASE_RESULT: ${{ needs.real-database.result }}
         run: |
@@ -536,6 +505,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '20'
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0

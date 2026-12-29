@@ -189,6 +189,17 @@ describe("normalizeServiceRecordLinkToken", () => {
         expect(normalizeServiceRecordLinkToken(CLEAN)).toBe(CLEAN);
     });
 
+    it.each(["", "홈", "%ED%99%88", "%E0%A4%A", "-trailing"])(
+        "round-trips a 47-character bundle token with suffix %j",
+        (suffix) => {
+            const payload = Buffer.alloc(26, 7).toString("base64url");
+            expect(payload).toHaveLength(35);
+            const bundle = `efl_bundle__${payload}`;
+            expect(bundle).toHaveLength(47);
+            expect(normalizeServiceRecordLinkToken(`${bundle}${suffix}`)).toBe(bundle);
+        },
+    );
+
     it("drops a percent-encoded Korean suffix", () => {
         const raw = `${CLEAN}%ED%99%88%EA%B3%A0%EA%B0%9D%EB%A9%94%EC%8B%9C%EC%A7%80%EA%B3%84%EC%95%BD%EC%A0%84%EC%B2%B4`;
         expect(normalizeServiceRecordLinkToken(raw)).toBe(CLEAN);

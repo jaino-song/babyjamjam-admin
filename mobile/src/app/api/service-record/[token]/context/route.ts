@@ -1,17 +1,11 @@
-import { NextRequest } from "next/server";
-import { serverAPIClient } from "@/lib/api/server";
-import { backendJsonResponse, errorResponse, withNoStore } from "@/lib/api/route-utils";
-import { getServiceRecordAuthorization } from "@/lib/api/service-record-auth";
+import type { NextRequest } from "next/server";
 
-// Guarded by the minted access token from the path-scoped HttpOnly cookie.
-export async function GET(request: NextRequest) {
-    const authorization = getServiceRecordAuthorization(request);
-    try {
-        const response = await serverAPIClient.get("/service-record/context", {
-            headers: { Authorization: authorization },
-        });
-        return withNoStore(backendJsonResponse(response));
-    } catch (error) {
-        return errorResponse(error, "service record context");
-    }
+import { serverAPIClient } from "@/lib/api/server";
+import { relayServiceRecord } from "@/lib/api/service-record-auth";
+
+export async function GET(request: NextRequest, { params }: { params: Promise<{ token: string }> }) {
+    const { token } = await params;
+    return relayServiceRecord(request, token, "case", "service record context", async (options) =>
+        serverAPIClient.get("/service-record/context", options),
+    );
 }

@@ -63,6 +63,7 @@ it.each([
     recipientName: "고객",
     clientId: client.id,
     status,
+    variables: {},
     messageBody: "안녕하세요",
     errorMessage,
     createdAt: "2026-10-13T00:00:00Z",

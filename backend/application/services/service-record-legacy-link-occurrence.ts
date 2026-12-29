@@ -1,3 +1,4 @@
+import { SERVICE_RECORD_BUNDLE_TOKEN_PREFIX } from "@babyjamjam/shared/message/service-record-links";
 import { Prisma } from "@prisma/client";
 
 import { MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
@@ -22,7 +23,8 @@ interface LegacyLinkOccurrence {
 
 function recordLinkCredential(text: string): string | null {
     const tokens = new Set(Array.from(text.matchAll(/https?:\/\/[^\s/]+\/service-record\/(efl_[\w-]+)(?=[\s?#]|$)/g), match => match[1]!));
-    return tokens.size === 1 ? [...tokens][0]! : null;
+    const [token] = tokens;
+    return tokens.size === 1 && token && !token.startsWith(SERVICE_RECORD_BUNDLE_TOKEN_PREFIX) ? token : null;
 }
 
 /** An earlier refusal can retain the marker written when its retry outcome was unknown. */

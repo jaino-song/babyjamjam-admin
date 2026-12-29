@@ -1,0 +1,1157 @@
+/**
+ * Every valid recipient goes on the send list by itself. Whatever staff type, pick or
+ * clear afterwards, one message must never hold the values of two people.
+ */
+import { randomUUID } from "node:crypto";
+import { TextDecoder } from "node:util";
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
+
+import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
+import type { Client } from "@/lib/client/types";
+import type { MessageTemplate } from "@/lib/template/types";
+import { eformsignApi, messageDeliveryApi } from "@/services/api";
+import { useMessageFormStore } from "@/stores/message-form-store";
+
+import { ContractReminderMessageForm } from "../ContractReminderMessageForm";
+import { CustomTemplateForm } from "../custom-template-form";
+import type { TemplateMessageFormLayout } from "../form-components/TemplateMessageFormLayout";
+import { GreetingMessageForm } from "../GreetingMessageForm";
+import { PriceInfoMessageForm } from "../PriceInfoMessageForm";
+import { ReminderMessageForm } from "../ReminderMessageForm";
+import { ServiceInfoMessageForm } from "../service-info-message-form";
+import { ServiceRecordLinkMessageForm } from "../ServiceRecordLinkMessageForm";
+import { SurveyMessageForm } from "../SurveyMessageForm";
+import { TemplateSendForm } from "../TemplateSendForm";
+import { ThanksMessageForm } from "../ThanksMessageForm";
+
+let mockClients: Client[] = [];
+let mockPriceTableArrived = true;
+
+jest.mock("@/hooks/useClients", () => ({
+  useAllClients: () => ({ data: mockClients, isLoading: false }),
+}));
+jest.mock("@/hooks", () => {
+  // Every area a client or a typed person can have needs its bank account row.
+  const banks = ["QaDev", "연수", "부평"].map((area) => ({ area, bankName: "시험은행", accNum: "000-0000" }));
+  const areas = [{ id: "QaDev", name: "QaDev", koreanName: "시험구" }];
+  const none: unknown[] = [];
+  // A real table has a row for every period, with amounts other than a client's own.
+  const prices = [
+    { id: 1, duration: "5", fullPrice: "700000", grant: "400000", actualPrice: "300000" },
+    { id: 2, duration: "15", fullPrice: "1500000", grant: "900000", actualPrice: "600000" },
+    { id: 3, duration: "20", fullPrice: "2000000", grant: "1200000", actualPrice: "800000" },
+  ];
+  return {
+    useBankAccountInfos: () => ({ data: banks }),
+    useAvailableClientAreas: () => ({ data: areas }),
+    useVoucherPriceInfos: (type: string) => ({ data: type && mockPriceTableArrived ? prices : none, isLoading: false }),
+  };
+});
+jest.mock("@/components/app/clients/ClientFormDialog", () => ({ ClientFormDialog: () => null }));
+jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
+  EmployeeAutocomplete: () => null,
+}));
+jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
+jest.mock("@/features/system-templates/hooks", () => {
+  const contents: Record<string, string> = {
+    GREETING: "안녕하세요.",
+    PRICE_INFO: "{{name}}|{{type}}|{{duration}}|{{fullPrice}}|{{grant}}|{{actualPrice}}",
+  };
+  const answers = new Map<string, unknown>();
+  return {
+    useSystemTemplate: (key: string) => {
+      if (!answers.has(key)) {
+        answers.set(key, {
+          data: { content: contents[key] ?? "{{name}} {{receiptUrl}}" },
+          isError: false,
+          isFetching: false,
+          isLoading: false,
+        });
+      }
+      return answers.get(key);
+    },
+  };
+});
+jest.mock("@/services/api", () => ({
+  messageDeliveryApi: { sendSms: jest.fn(), checkSmsDuplicate: jest.fn() },
+  settingsApi: { getMessageAutomationPolicies: jest.fn(async () => ({ data: {} })) },
+  eformsignApi: { prepareReceiptLink: jest.fn(), sendReceiptLink: jest.fn() },
+}));
+jest.mock("@/features/service-records/api/service-records.api", () => ({
+  serviceRecordsApi: { getClientOverview: jest.fn(), prepareLink: jest.fn(), sendLink: jest.fn() },
+}));
+
+const CLIENT_B: Client = {
+  id: 603, name: "정하늘", birthday: "1993-03-13", dueDate: null, birthDate: null, address: "인천시 연수구",
+  phone: "010-5555-6666", primaryEmployee: null, secondaryEmployee: null,
+  type: "A가1형", duration: 15, fullPrice: "900000", grant: "600000", actualPrice: "250000",
+  startDate: "2027-05-03", endDate: "2027-05-21", careCenter: false, voucherClient: true, breastPump: false,
+  serviceStatus: null, bookingConfirmedAt: null, eDocId: null, areaId: "연수", hasSigned: false, documentStatus: null,
+};
+const CLIENT_C: Client = {
+  ...CLIENT_B, id: 607, name: "최다온", birthday: "1995-05-15", address: "인천시 부평구", phone: "010-3333-4444",
+  type: "C가1형", duration: 20, fullPrice: "800000", grant: "500000", actualPrice: "200000",
+  startDate: "2027-07-05", endDate: "2027-07-30", areaId: "부평",
+};
+// Registered without hyphens: the number field rewrites it as soon as it shows.
+const CLIENT_D: Client = { ...CLIENT_C, id: 609, name: "오세라", phone: "01022223333" };
+const CLIENT_WITHOUT_PHONE: Client = { ...CLIENT_C, id: 605, name: "한소리", phone: null };
+
+const T1 = "010-9999-8888";
+const T2 = "010-4444-2222";
+
+const PRINTED = [
+  "address", "birthday", "startDate", "endDate", "fullPrice", "grant", "actualPrice", "voucherType", "voucherDuration", "area",
+];
+const variables = (keys: string[]) => keys.map((key) => ({ key, label: key, type: "text", required: false }));
+// A template with a name field.
+const namedTemplate = {
+  id: "t1", name: "안내", content: ["name", ...PRINTED].map((key) => `{{${key}}}`).join("|"),
+  variables: variables(["name", ...PRINTED, "phone"]),
+} as MessageTemplate;
+// A template without one: the number is searched.
+const unnamedTemplate = {
+  id: "t2", name: "정보", content: PRINTED.map((key) => `{{${key}}}`).join("|"),
+  variables: variables([...PRINTED, "phone"]),
+} as MessageTemplate;
+
+const detailsOf = (client: Client) => [
+  client.address, client.birthday, client.startDate, client.endDate, client.fullPrice, client.grant,
+  client.actualPrice, client.type, String(client.duration), client.areaId,
+];
+// An empty value keeps its placeholder.
+const NO_DETAILS = PRINTED.map((key) => `{{${key}}}`);
+const won = (amount: string | null | undefined) => Number(amount).toLocaleString("ko-KR");
+const priceMessage = (name: string, type: string, duration: string, amounts: string[]) =>
+  [name, type, duration, ...amounts.map(won)].join("|");
+
+// A template without any personal value: the number is searched.
+const noticeTemplate = { id: "t3", name: "공지", content: "공지드립니다.", variables: variables(["phone"]) } as MessageTemplate;
+
+const phoneTemplate = { id: "t4", name: "연락", content: "{{name}}|{{phone}}", variables: variables(["name", "phone"]) } as MessageTemplate;
+
+const SYSTEM_FORMS = {
+  reminder: ReminderMessageForm,
+  "contract-reminder": ContractReminderMessageForm,
+  survey: SurveyMessageForm,
+  thanks: ThanksMessageForm,
+  "service-info": ServiceInfoMessageForm,
+};
+type SystemTab = keyof typeof SYSTEM_FORMS;
+
+const TABLE_15 = { fullPrice: "1500000", grant: "900000", actualPrice: "600000" };
+
+type Tab = "named" | "unnamed" | "greeting" | "price" | "notice" | "phoned" | SystemTab | "service-feedback-link" | "receipt-link";
+
+// What one message to a registered client, or to a typed person, must be on each tab.
+function toClient(tab: Tab, client: Client, clientId: number | undefined = client.id) {
+  const receiver = client.phone!.replace(/^(\d{3})(\d{4})(\d{4})$/, "$1-$2-$3");
+  if (tab === "named") return { receiver, recipientName: client.name, clientId, message: [client.name, ...detailsOf(client)].join("|") };
+  if (tab === "unnamed") return { receiver, recipientName: undefined, clientId, message: detailsOf(client).join("|") };
+  if (tab === "greeting") return { receiver, recipientName: undefined, clientId, message: "안녕하세요." };
+  return {
+    receiver, recipientName: client.name, clientId,
+    message: priceMessage(client.name, client.type!, String(client.duration), [client.fullPrice!, client.grant!, client.actualPrice!]),
+  };
+}
+function toTyped(tab: Tab, receiver: string, name: string) {
+  if (tab === "named") return { receiver, recipientName: name, clientId: undefined, message: [name, ...NO_DETAILS].join("|") };
+  if (tab === "unnamed") return { receiver, recipientName: undefined, clientId: undefined, message: NO_DETAILS.join("|") };
+  if (tab === "greeting") return { receiver, recipientName: undefined, clientId: undefined, message: "안녕하세요." };
+  return {
+    receiver, recipientName: name, clientId: undefined,
+    message: priceMessage(name, useMessageFormStore.getState().voucherType, "5", ["700000", "400000", "300000"]),
+  };
+}
+
+// One message tab as the messages page mounts it: each tab gets its own send form.
+function MessageTab({ tab }: { tab: Tab }) {
+  const [message, setMessage] = useState("");
+  const renderLayout: TemplateMessageFormLayout = ({
+    fields, messageCard, deliveryMode, requiresRecipientName, serviceRecordLinkPreparation, receiptLinkPreparation, templateReady,
+  }) => (
+    <>
+      <TemplateSendForm
+        templateId={tab === "greeting" ? "builtin:greeting" : tab === "price" ? "builtin:price-info" : tab}
+        templateName="안내"
+        message={message}
+        branchId="branch-a"
+        templateReady={templateReady}
+        requiresRecipientName={requiresRecipientName}
+        deliveryMode={deliveryMode}
+        serviceRecordLinkPreparation={serviceRecordLinkPreparation}
+        receiptLinkPreparation={receiptLinkPreparation}
+      >
+        {fields}
+      </TemplateSendForm>
+      {tab === "unnamed" || tab === "greeting" ? null : messageCard}
+    </>
+  );
+  const props = { renderLayout, onPreviewMessageChange: setMessage };
+  if (tab === "named") return <CustomTemplateForm template={namedTemplate} {...props} />;
+  if (tab === "unnamed") return <CustomTemplateForm template={unnamedTemplate} {...props} />;
+  if (tab === "greeting") return <GreetingMessageForm {...props} />;
+  if (tab === "price") return <PriceInfoMessageForm {...props} />;
+  if (tab === "notice") return <CustomTemplateForm template={noticeTemplate} {...props} />;
+  if (tab === "phoned") return <CustomTemplateForm template={phoneTemplate} {...props} />;
+  if (tab !== "service-feedback-link" && tab !== "receipt-link") {
+    const SystemForm = SYSTEM_FORMS[tab];
+    return <SystemForm {...props} />;
+  }
+  return <ServiceRecordLinkMessageForm mode={tab} {...props} />;
+}
+
+let queryClient: QueryClient;
+let view: ReturnType<typeof render> | null = null;
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+async function openTab(tab: Tab) {
+  view?.unmount();
+  view = render(<QueryClientProvider client={queryClient}><MessageTab key={tab} tab={tab} /></QueryClientProvider>);
+  await settle();
+}
+
+const searchesNumber = (tab: Tab) => tab === "unnamed" || tab === "greeting" || tab === "notice";
+const hasNameField = (tab: Tab) => tab === "named" || tab === "price";
+const pickerLabel = (tab: Tab) => (searchesNumber(tab) ? "휴대 전화번호" : "산모님 성함");
+let currentTab: Tab = "named";
+async function show(tab: Tab) {
+  currentTab = tab;
+  await openTab(tab);
+}
+
+const searchBox = () => screen.getByRole("combobox", { name: `${pickerLabel(currentTab)} 검색` });
+async function openSearch() {
+  fireEvent.click(screen.getByRole("combobox", { name: pickerLabel(currentTab) }));
+  await settle();
+}
+async function typeInSearch(value: string) {
+  fireEvent.change(searchBox(), { target: { value } });
+  await settle();
+}
+async function closeSearch() {
+  fireEvent.keyDown(searchBox(), { key: "Escape" });
+  await settle();
+}
+// A client's own row in the list: by number, since two clients can share a name.
+const optionOf = (client: Client) => screen.getByRole("option", {
+  name: new RegExp(client.phone ? client.phone.replace(/-/g, "").split("").join("-?") : client.name),
+});
+// Staff type a search one stroke at a time and choose from the list.
+async function pick(client: Client) {
+  await openSearch();
+  const query = pickerLabel(currentTab) === "산모님 성함" ? client.name : client.phone!;
+  for (const length of [1, Math.ceil(query.length / 2), query.length]) await typeInSearch(query.slice(0, length));
+  fireEvent.click(optionOf(client));
+  await settle();
+}
+// The search opens on the current name, so another client of that name is listed beside her
+// and can be chosen without typing anything.
+async function pickNamesake(client: Client) {
+  await openSearch();
+  fireEvent.click(optionOf(client));
+  await settle();
+}
+async function typeName(value: string) {
+  await openSearch();
+  await typeInSearch(value);
+  await closeSearch();
+}
+async function typePhone(value: string) {
+  if (pickerLabel(currentTab) === "휴대 전화번호") {
+    await openSearch();
+    await typeInSearch(value);
+    await closeSearch();
+    return;
+  }
+  fireEvent.change(screen.getByRole("textbox", { name: /^휴대 전화번호/ }), { target: { value } });
+  await settle();
+}
+
+async function choose(placeholder: string, option: RegExp | number) {
+  const trigger = screen.getAllByRole("combobox").find((element) => element.textContent === placeholder);
+  if (!trigger) throw new Error(`no ${placeholder} select`);
+  fireEvent.click(trigger);
+  const options = screen.getAllByRole("option");
+  fireEvent.click(typeof option === "number" ? options[option] : screen.getByRole("option", { name: option }));
+  await settle();
+}
+// The price tab needs a voucher before anyone can be listed.
+async function chooseVoucher() {
+  if (currentTab !== "price") return;
+  await choose("바우처 유형", 0);
+  await choose("서비스 기간", /^5일$/);
+  await choose("지역", /시험구/);
+}
+
+const bodyField = () => document.querySelector<HTMLTextAreaElement>('[data-component="desktop_messages_sections_msg-field"]')!;
+// Staff change the text of the message by hand.
+async function editBody(value: string) {
+  fireEvent.change(bodyField(), { target: { value } });
+  await settle();
+}
+
+// The price table's answer comes in; anything that draws the form again lets it see it.
+async function priceTableArrives() {
+  mockPriceTableArrived = true;
+  await act(async () => { useMessageFormStore.getState().setBirthday("1990-01-01"); });
+  await settle();
+}
+
+const sendButton = () => screen.getByRole("button", { name: /즉시 발송/ });
+const listed = () => Array.from(
+  document.querySelectorAll('[data-component="desktop_messages_sections_template-send-form-recipient"]'),
+  (pill) => pill.textContent,
+);
+// A custom template's fields are required, so the browser holds a press on the button while
+// they are empty. Submitting the form shows what is on the list.
+async function send() {
+  await waitFor(() => expect(sendButton()).toBeEnabled());
+  await act(async () => { fireEvent.submit(sendButton().closest("form")!); });
+  await settle();
+}
+const sentPayloads = () => jest.mocked(messageDeliveryApi.sendSms).mock.calls.map(([payload]) => {
+  const { receiver, recipientName, clientId, message } = payload;
+  return { receiver, recipientName, clientId, message };
+});
+
+const originalTextDecoder = globalThis.TextDecoder;
+beforeAll(() => {
+  globalThis.TextDecoder = TextDecoder as typeof globalThis.TextDecoder;
+  global.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  Element.prototype.scrollIntoView = jest.fn();
+  Element.prototype.hasPointerCapture = jest.fn(() => false);
+  Element.prototype.setPointerCapture = jest.fn();
+  Element.prototype.releasePointerCapture = jest.fn();
+  Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: randomUUID });
+});
+afterAll(() => {
+  globalThis.TextDecoder = originalTextDecoder;
+  Reflect.deleteProperty(globalThis.crypto, "randomUUID");
+});
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  document.cookie = "selected_branch_id=branch-a; path=/";
+  mockClients = [CLIENT_B, CLIENT_C, CLIENT_D, CLIENT_WITHOUT_PHONE];
+  mockPriceTableArrived = true;
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  useMessageFormStore.getState().resetAll();
+  jest.mocked(messageDeliveryApi.checkSmsDuplicate).mockResolvedValue({
+    checkedAt: "2026-11-06T12:00:00.000Z", matchIds: [], latestSentAt: null, payloadHash: "a".repeat(64),
+  });
+  jest.mocked(messageDeliveryApi.sendSms).mockResolvedValue({
+    provider: "aligo_sms", triggerType: "immediate",
+    request: { receiver: "", msgType: "SMS", testMode: false },
+    result: { resultCode: 1, message: "success", successCount: 1, errorCount: 0 },
+  });
+  jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValue({ data: { assignments: [] } } as never);
+  jest.mocked(eformsignApi.prepareReceiptLink).mockImplementation(async (clientId) => {
+    const client = mockClients.find(({ id }) => id === clientId)!;
+    return {
+      clientId, clientName: client.name, recipientPhone: (client.phone ?? "").replace(/-/g, ""),
+      documentId: `doc-${clientId}`, receiptUrl: `https://mobile.test/receipt/${clientId}`, expiresAt: "2027-07-20T00:00:00.000Z",
+    };
+  });
+  jest.mocked(eformsignApi.sendReceiptLink).mockResolvedValue({} as never);
+});
+afterEach(() => {
+  view?.unmount();
+  view = null;
+  document.cookie = "selected_branch_id=; Max-Age=0; path=/";
+});
+
+describe.each(["named", "price"] as const)("on a tab with a name field (%s)", (tab) => {
+  beforeEach(() => show(tab));
+
+  it("keeps B's message when C is searched and picked after B", async () => {
+    await pick(CLIENT_B);
+    await pick(CLIENT_C);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient(tab, CLIENT_B), toClient(tab, CLIENT_C)]);
+  });
+
+  it("keeps B's message when another name is typed after B", async () => {
+    await pick(CLIENT_B);
+    await typeName("새사람");
+
+    expect(useMessageFormStore.getState()).toMatchObject({
+      clientId: null, name: "새사람", phone: "", address: "", birthday: "", voucherType: "", fullPrice: "", area: "",
+    });
+    await send();
+    expect(sentPayloads()).toEqual([toClient(tab, CLIENT_B)]);
+  });
+
+  it("gives a number typed after B nothing of B", async () => {
+    await pick(CLIENT_B);
+    await typePhone(T2);
+
+    expect(useMessageFormStore.getState()).toMatchObject({
+      clientId: null, name: "", address: "", birthday: "", voucherType: "", fullPrice: "", area: "",
+    });
+    expect(useMessageFormStore.getState().phone).toBe(T2);
+    await typeName("새사람");
+    await chooseVoucher();
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient(tab, CLIENT_B), toTyped(tab, T2, "새사람")]);
+  });
+
+  it("lists C alone when C is searched after a number was typed", async () => {
+    await chooseVoucher();
+    await typePhone(T1);
+    await pick(CLIENT_C);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient(tab, CLIENT_C)]);
+  });
+
+  it("keeps a typed person's own message when C is searched and picked", async () => {
+    await chooseVoucher();
+    await typePhone(T1);
+    await typeName("홍길동");
+    const typed = toTyped(tab, T1, "홍길동");
+    await pick(CLIENT_C);
+    await send();
+
+    expect(sentPayloads()).toEqual([typed, toClient(tab, CLIENT_C)]);
+  });
+
+  it("does not change the list while the search is open", async () => {
+    await chooseVoucher();
+    await typePhone(T1);
+    await typeName("홍길동");
+    await openSearch();
+    await typeInSearch("최");
+
+    expect(listed()).toEqual([`홍길동 · ${T1}`]);
+  });
+
+  it("sends only B when send is pressed with a search over B still open", async () => {
+    await pick(CLIENT_B);
+    await openSearch();
+    await typeInSearch("최");
+    // A press outside the search closes it before the click lands.
+    fireEvent.pointerDown(sendButton());
+    await settle();
+    expect(screen.queryByRole("combobox", { name: "산모님 성함 검색" })).not.toBeInTheDocument();
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient(tab, CLIENT_B)]);
+  });
+
+  it("takes the letters as the typed person's name when the search is closed without a pick", async () => {
+    await chooseVoucher();
+    await typePhone(T1);
+    await typeName("홍길동");
+    await typeName("홍길순");
+    await send();
+
+    expect(sentPayloads()).toEqual([toTyped(tab, T1, "홍길순")]);
+  });
+
+  it("keeps two typed people apart, number first", async () => {
+    await chooseVoucher();
+    await typePhone(T1);
+    await typeName("첫사람");
+    const first = toTyped(tab, T1, "첫사람");
+    await typePhone(T2);
+    await typeName("둘째사람");
+    await send();
+
+    expect(sentPayloads()).toEqual([first, toTyped(tab, T2, "둘째사람")]);
+  });
+
+  it("gives nothing of a sent client to the next person typed", async () => {
+    await pick(CLIENT_B);
+    await send();
+    jest.mocked(messageDeliveryApi.sendSms).mockClear();
+    await typePhone(T1);
+    await typeName("새사람");
+    await chooseVoucher();
+    await send();
+
+    expect(sentPayloads()).toEqual([toTyped(tab, T1, "새사람")]);
+  });
+
+  it("gives nothing of B to the next person after B is taken off the list", async () => {
+    await pick(CLIENT_B);
+    fireEvent.click(screen.getByRole("button", { name: "수신자 제거" }));
+    await settle();
+    await typePhone(T1);
+    await typeName("새사람");
+    await chooseVoucher();
+    await send();
+
+    expect(sentPayloads()).toEqual([toTyped(tab, T1, "새사람")]);
+  });
+
+  it("gives nothing of B to the next person after B is cleared", async () => {
+    await pick(CLIENT_B);
+    fireEvent.click(screen.getByRole("button", { name: "고객 선택 해제" }));
+    await settle();
+    await typePhone(T1);
+    await typeName("새사람");
+    await chooseVoucher();
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient(tab, CLIENT_B), toTyped(tab, T1, "새사람")]);
+  });
+
+  it("keeps a picked client's id when the number field rewrites the number", async () => {
+    await pick(CLIENT_D);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient(tab, CLIENT_D)]);
+  });
+
+  it("keeps the pick when the search is confirmed without a change", async () => {
+    await pick(CLIENT_B);
+    await openSearch();
+    fireEvent.keyDown(searchBox(), { key: "Enter" });
+    await settle();
+
+    expect(useMessageFormStore.getState()).toMatchObject({ name: CLIENT_B.name, address: CLIENT_B.address });
+  });
+});
+
+it("changes only the current person's message when a shared field is edited", async () => {
+  await show("named");
+  await pick(CLIENT_B);
+  await pick(CLIENT_C);
+  fireEvent.change(screen.getByDisplayValue(CLIENT_C.address!), { target: { value: "인천시 서구" } });
+  await settle();
+  await send();
+
+  expect(sentPayloads()).toEqual([
+    toClient("named", CLIENT_B),
+    toClient("named", { ...CLIENT_C, address: "인천시 서구" }),
+  ]);
+});
+
+describe.each(["named", "price", "reminder", "contract-reminder", "survey", "thanks", "service-info"] as const)(
+  "a text changed by hand (%s)",
+  (tab) => {
+    beforeEach(() => show(tab));
+
+    it("stays with B and never reaches C", async () => {
+      await pick(CLIENT_B);
+      const own = bodyField().value;
+      await editBody(`${own} 추가 안내`);
+      await pick(CLIENT_C);
+      expect(bodyField().value).not.toContain("추가 안내");
+      const forC = bodyField().value;
+      await send();
+
+      expect(sentPayloads().map(({ receiver, message }) => ({ receiver, message }))).toEqual([
+        { receiver: CLIENT_B.phone, message: `${own} 추가 안내` },
+        { receiver: CLIENT_C.phone, message: forC },
+      ]);
+    });
+  },
+);
+
+describe("a text changed by hand", () => {
+  it("comes back with B, also after C's text was changed too", async () => {
+    await show("named");
+    await pick(CLIENT_B);
+    await editBody("B에게 쓴 글");
+    await pick(CLIENT_C);
+    await editBody("C에게 쓴 글");
+    await pick(CLIENT_B);
+    expect(bodyField()).toHaveValue("B에게 쓴 글");
+    await send();
+
+    expect(sentPayloads()).toEqual([
+      { ...toClient("named", CLIENT_B), message: "B에게 쓴 글" },
+      { ...toClient("named", CLIENT_C), message: "C에게 쓴 글" },
+    ]);
+  });
+
+  it("is dropped when a value of the text changes", async () => {
+    await show("named");
+    await pick(CLIENT_B);
+    await editBody("B에게 쓴 글");
+    fireEvent.change(screen.getByDisplayValue(CLIENT_B.address!), { target: { value: "인천시 서구" } });
+    await settle();
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("named", { ...CLIENT_B, address: "인천시 서구" })]);
+  });
+
+  it.each(["send", "removal"] as const)("stays off the next person after a %s empties the fields", async (how) => {
+    await show("named");
+    await pick(CLIENT_B);
+    await editBody("B에게 쓴 글");
+    if (how === "send") await send();
+    else fireEvent.click(screen.getByRole("button", { name: "수신자 제거" }));
+    await settle();
+    expect(bodyField()).not.toHaveValue("B에게 쓴 글");
+    jest.mocked(messageDeliveryApi.sendSms).mockClear();
+    await pick(CLIENT_C);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("named", CLIENT_C)]);
+  });
+
+  it("is replaced by the new text when a late price table fills a missing amount", async () => {
+    const partial: Client = { ...CLIENT_B, id: 613, name: "문가람", phone: "010-7777-1111", grant: null };
+    mockClients = [...mockClients, partial];
+    mockPriceTableArrived = false;
+    await show("price");
+    await pick(partial);
+    await editBody("먼저 쓴 글");
+    await priceTableArrives();
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("price", { ...partial, ...TABLE_15 })]);
+  });
+
+  it("stays when a late price table finds all three amounts stored", async () => {
+    mockPriceTableArrived = false;
+    await show("price");
+    await pick(CLIENT_B);
+    await editBody("먼저 쓴 글");
+    await priceTableArrives();
+    await send();
+
+    expect(sentPayloads()).toEqual([{ ...toClient("price", CLIENT_B), message: "먼저 쓴 글" }]);
+  });
+
+  it("stays for every recipient when the text has no personal value", async () => {
+    await show("notice");
+    await pick(CLIENT_B);
+    await editBody("휴무 안내");
+    await pick(CLIENT_C);
+    await send();
+
+    expect(sentPayloads().map(({ receiver, message }) => ({ receiver, message }))).toEqual([
+      { receiver: CLIENT_B.phone, message: "휴무 안내" },
+      { receiver: CLIENT_C.phone, message: "휴무 안내" },
+    ]);
+  });
+
+  it("does not put B's text on C's listed message when C's own text was emptied", async () => {
+    await show("named");
+    await pick(CLIENT_C);
+    await editBody("");
+    await pick(CLIENT_B);
+    await pick(CLIENT_C);
+    expect(bodyField()).toHaveValue("");
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("named", CLIENT_C), toClient("named", CLIENT_B)]);
+  });
+});
+
+describe("a listed message is the listed person's own", () => {
+  it("does not list C when C's text is too long to send", async () => {
+    const tooLong: Client = { ...CLIENT_C, id: 611, name: "문가람", phone: "010-7777-1111", address: "가".repeat(2000) };
+    mockClients = [...mockClients, tooLong];
+    await show("named");
+    await pick(CLIENT_B);
+    await pick(tooLong);
+
+    expect(listed()).toEqual([`${CLIENT_B.name} · ${CLIENT_B.phone}`]);
+    await send();
+    expect(sentPayloads()).toEqual([toClient("named", CLIENT_B)]);
+  });
+
+  it("does not list C on the price tab when C's area cannot be chosen", async () => {
+    const elsewhere: Client = { ...CLIENT_C, id: 612, name: "문가람", phone: "010-7777-1111", areaId: "없는구" };
+    mockClients = [...mockClients, elsewhere];
+    await show("price");
+    await chooseVoucher();
+    await typePhone(T1);
+    await typeName("홍길동");
+    const typed = toTyped("price", T1, "홍길동");
+    await pick(elsewhere);
+
+    expect(listed()).toEqual([`홍길동 · ${T1}`]);
+    await choose("지역", /시험구/);
+    await send();
+    expect(sentPayloads()).toEqual([typed, toClient("price", elsewhere)]);
+  });
+
+  // The box must be empty for staff to choose; a box still showing the earlier value takes no choice.
+  it.each([
+    ["서비스 기간", { duration: null }, /^5일$/, { duration: 5, fullPrice: "700000", grant: "400000", actualPrice: "300000" }],
+    ["지역", { areaId: null }, /시험구/, {}],
+  ] as const)("shows no earlier %s for a client without one, and takes the choice", async (field, missing, option, chosen) => {
+    const incomplete: Client = { ...CLIENT_C, id: 616, name: "문가람", phone: "010-7777-1111", ...missing };
+    mockClients = [...mockClients, incomplete];
+    await show("price");
+    await chooseVoucher();
+    await typePhone(T1);
+    await typeName("홍길동");
+    await pick(incomplete);
+    expect(listed()).toEqual([`홍길동 · ${T1}`]);
+    await choose(field, option);
+
+    expect(listed()).toEqual([`홍길동 · ${T1}`, `문가람 · ${incomplete.phone}`]);
+    await send();
+    expect(sentPayloads()[1]).toEqual(toClient("price", { ...incomplete, duration: CLIENT_C.duration, areaId: CLIENT_C.areaId, ...chosen }));
+  });
+
+  it("keeps a client's own amounts when the type and period stay the same", async () => {
+    const sameVoucher: Client = { ...CLIENT_B, id: 615, name: "유나래", phone: "010-2222-1111", fullPrice: "800000" };
+    mockClients = [...mockClients, sameVoucher];
+    await show("price");
+    await pick(CLIENT_B);
+    await pick(sameVoucher);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("price", CLIENT_B), toClient("price", sameVoucher)]);
+  });
+});
+
+// B's type and period, so picking one after the other changes neither.
+const LIKE_B: Client = { ...CLIENT_B, id: 617, name: "유나래", phone: "010-2222-1111", fullPrice: "800000", grant: "510000" };
+
+describe("the amounts of a picked client on the price tab", () => {
+  beforeEach(async () => {
+    mockClients = [...mockClients, LIKE_B];
+    await show("price");
+  });
+
+  it.each([
+    ["one amount", { grant: null }],
+    ["two amounts", { fullPrice: null, actualPrice: null }],
+  ] as const)("are all the table's with %s missing", async (_, missing) => {
+    const partial: Client = { ...LIKE_B, id: 618, name: "문가람", phone: "010-7777-1111", ...missing };
+    mockClients = [...mockClients, partial];
+    await show("price");
+    await pick(CLIENT_B);
+    await pick(partial);
+    expect(bodyField()).toHaveValue(toClient("price", { ...partial, ...TABLE_15 }).message);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("price", CLIENT_B), toClient("price", { ...partial, ...TABLE_15 })]);
+  });
+
+  it("are all the table's when a namesake with a missing amount is chosen straight from the list", async () => {
+    const partial: Client = { ...LIKE_B, id: 618, name: CLIENT_B.name, phone: "010-7777-1111", grant: null };
+    mockClients = [...mockClients, partial];
+    await show("price");
+    await pick(CLIENT_B);
+    await pickNamesake(partial);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("price", CLIENT_B), toClient("price", { ...partial, ...TABLE_15 })]);
+  });
+
+  it("are her own when one of them is zero", async () => {
+    const free: Client = { ...LIKE_B, id: 619, name: "문가람", phone: "010-7777-1111", grant: "0" };
+    mockClients = [...mockClients, free];
+    await show("price");
+    await pick(free);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("price", free)]);
+  });
+
+  // The price boxes in the order they show: type, period, area, year.
+  const change = async (box: number, option: RegExp | number) => {
+    fireEvent.click(screen.getAllByRole("combobox")[box]!);
+    const options = screen.getAllByRole("option");
+    fireEvent.click(typeof option === "number" ? options[option]! : screen.getByRole("option", { name: option }));
+    await settle();
+  };
+
+  it.each([
+    ["period", async () => change(2, /^5일$/), "5", { fullPrice: "700000", grant: "400000", actualPrice: "300000" }],
+    ["type", async () => { await change(1, 1); await change(2, /^15일$/); }, "15", null],
+    ["year", async () => { await change(4, 2); await change(2, /^15일$/); }, "15", null],
+  ] as const)("give way to the table's when staff change the %s", async (_, act_, duration, amounts) => {
+    await pick(CLIENT_B);
+    await act_();
+    const expected = {
+      ...toClient("price", CLIENT_B),
+      message: priceMessage(
+        CLIENT_B.name, useMessageFormStore.getState().voucherType, duration,
+        Object.values(amounts ?? TABLE_15),
+      ),
+    };
+    expect(bodyField()).toHaveValue(expected.message);
+    await send();
+
+    expect(sentPayloads()).toEqual([expected]);
+  });
+
+  it("are her own again when she is picked after another choice", async () => {
+    await pick(CLIENT_B);
+    await change(2, /^5일$/);
+    await pick(LIKE_B);
+    await pick(CLIENT_B);
+    expect(bodyField()).toHaveValue(toClient("price", CLIENT_B).message);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient("price", CLIENT_B), toClient("price", LIKE_B)]);
+  });
+});
+
+describe("a link-tab client on a template tab", () => {
+  const chosen = () => {
+    const { voucherType, voucherDuration, area } = useMessageFormStore.getState();
+    return { voucherType, voucherDuration, area };
+  };
+
+  describe.each(["service-feedback-link", "receipt-link"] as const)("picked on the %s tab and not sent", (linkTab) => {
+    beforeEach(async () => {
+      await show(linkTab);
+      await pick(CLIENT_B);
+    });
+
+    it.each(["name", "number"] as const)("leaves the price choices when a new %s is typed first", async (first) => {
+      await show("price");
+      await chooseVoucher();
+      const choices = chosen();
+      if (first === "name") await typeName("새사람");
+      await typePhone(T2);
+      if (first === "number") await typeName("새사람");
+
+      expect(chosen()).toEqual(choices);
+      expect(useMessageFormStore.getState().clientId).toBeNull();
+      await send();
+      expect(sentPayloads()).toEqual([toTyped("price", T2, "새사람")]);
+    });
+
+    it("leaves a value staff typed for the template", async () => {
+      await show("named");
+      fireEvent.change(screen.getByRole("textbox", { name: /^address/ }), { target: { value: "인천시 서구" } });
+      await settle();
+      await typeName("새사람");
+
+      expect(useMessageFormStore.getState()).toMatchObject({ clientId: null, address: "인천시 서구" });
+    });
+
+    it("gives a template that prints the number none of hers", async () => {
+      await show("phoned");
+
+      expect(bodyField()).toHaveValue(`${CLIENT_B.name}|{{phone}}`);
+      expect(document.body.textContent).not.toContain(CLIENT_B.phone);
+      await typePhone(T2);
+      await typeName("새사람");
+      await send();
+      expect(sentPayloads()).toEqual([{ receiver: T2, recipientName: "새사람", clientId: undefined, message: `새사람|${T2}` }]);
+    });
+  });
+
+  it("is forgotten once she is cleared there", async () => {
+    await show("service-feedback-link");
+    await pick(CLIENT_B);
+    fireEvent.click(screen.getByRole("button", { name: "고객 선택 해제" }));
+    await settle();
+    await show("named");
+    await typeName("새사람");
+    await typePhone(T2);
+
+    expect(useMessageFormStore.getState().name).toBe("새사람");
+  });
+
+  it("leaves a name typed there after her to the template tab", async () => {
+    await show("service-feedback-link");
+    await pick(CLIENT_B);
+    await typeName("새사람");
+    await show("named");
+    await typePhone(T2);
+
+    expect(useMessageFormStore.getState().name).toBe("새사람");
+  });
+
+  it("is not who a later template-tab pick is", async () => {
+    const namesake: Client = { ...CLIENT_C, id: 621, name: CLIENT_B.name, phone: "010-7777-1111" };
+    mockClients = [...mockClients, namesake];
+    await show("service-feedback-link");
+    await pick(CLIENT_B);
+    await show("named");
+    await pickNamesake(namesake);
+    await typePhone(T2);
+
+    expect(useMessageFormStore.getState()).toMatchObject({ clientId: null, name: "", address: "", voucherType: "" });
+  });
+
+  it("is not a template-tab pick whose receipt link answers another number", async () => {
+    jest.mocked(eformsignApi.prepareReceiptLink).mockImplementationOnce(async (clientId) => ({
+      clientId, clientName: CLIENT_B.name, recipientPhone: "01077778888",
+      documentId: "doc-603", receiptUrl: "https://mobile.test/receipt/603", expiresAt: "2027-07-20T00:00:00.000Z",
+    }));
+    await show("named");
+    await pick(CLIENT_B);
+    await show("receipt-link");
+    expect(screen.getByRole("textbox", { name: /산모님 전화번호/ })).toHaveValue("010-7777-8888");
+    await show("named");
+    await typePhone(T2);
+
+    expect(useMessageFormStore.getState()).toMatchObject({ clientId: null, name: "", address: "", voucherType: "" });
+  });
+});
+
+// What a picked client without a stored number gets once staff type one.
+const completed = (tab: "named" | "price" | "unnamed" | "greeting", receiver: string) => ({
+  ...toClient(tab, { ...CLIENT_WITHOUT_PHONE, phone: receiver }),
+  clientId: undefined,
+});
+// The number field is filled one digit at a time.
+async function typePhoneByStroke(digits: string) {
+  for (let length = 1; length <= digits.length; length += 1) await typePhone(digits.slice(0, length));
+}
+
+// The number tabs search by number, so a client without one is picked on a tab with a name field.
+describe.each(["named", "price"] as const)("a picked client without a number (%s)", (tab) => {
+  beforeEach(async () => {
+    await show(tab);
+    await pick(CLIENT_WITHOUT_PHONE);
+  });
+
+  it("is completed by the number typed", async () => {
+    await typePhone(T1);
+    await send();
+
+    expect(sentPayloads()).toEqual([completed(tab, T1)]);
+  });
+
+  it("is kept while the number is typed digit by digit", async () => {
+    await typePhoneByStroke(T1.replace(/-/g, ""));
+    await send();
+
+    expect(sentPayloads()).toEqual([completed(tab, T1)]);
+  });
+
+  it("is kept while a digit is corrected before the number is complete", async () => {
+    const digits = T1.replace(/-/g, "");
+    await typePhone(`${digits.slice(0, 9)}1`);
+    await typePhone(digits.slice(0, 9));
+    await typePhone(digits);
+    await send();
+
+    expect(sentPayloads()).toEqual([completed(tab, T1)]);
+  });
+
+  it("is left behind when another number follows the complete one", async () => {
+    await typePhone(T1);
+    await typePhone(T2);
+
+    expect(useMessageFormStore.getState()).toMatchObject({ clientId: null, name: "", address: "", fullPrice: "", area: "" });
+    expect(useMessageFormStore.getState().phone).toBe(T2);
+  });
+
+  it("is left behind when another client is picked", async () => {
+    await pick(CLIENT_B);
+    await typePhone(T2);
+
+    expect(useMessageFormStore.getState()).toMatchObject({ clientId: null, name: "", address: "", fullPrice: "" });
+  });
+});
+
+describe("a picked client without a number", () => {
+  it("keeps her details past nine digits of a Seoul number", async () => {
+    await show("named");
+    await pick(CLIENT_WITHOUT_PHONE);
+    await typePhoneByStroke("0212345678");
+
+    expect(useMessageFormStore.getState()).toMatchObject({ name: CLIENT_WITHOUT_PHONE.name, address: CLIENT_WITHOUT_PHONE.address });
+  });
+
+  it.each(["unnamed", "greeting"] as const)("is still completed on the %s tab", async (tab) => {
+    await show("named");
+    await pick(CLIENT_WITHOUT_PHONE);
+    await show(tab);
+    await typePhone(T1);
+
+    // Her name stays for the tabs that show it.
+    expect(useMessageFormStore.getState().name).toBe(CLIENT_WITHOUT_PHONE.name);
+    // The named tab lists nobody without a number, and each tab has its own list.
+    await send();
+    expect(sentPayloads()).toEqual([completed(tab, T1)]);
+  });
+
+  it("is completed by a number typed into the number search digit by digit", async () => {
+    await show("named");
+    await pick(CLIENT_WITHOUT_PHONE);
+    await show("unnamed");
+    const digits = T1.replace(/-/g, "");
+    await openSearch();
+    for (let length = 1; length <= digits.length; length += 1) await typeInSearch(digits.slice(0, length));
+    await closeSearch();
+    await send();
+
+    expect(sentPayloads()).toEqual([completed("unnamed", T1)]);
+  });
+
+  it("is not the recipient of a number typed after a link-tab pick", async () => {
+    await show("named");
+    await pick(CLIENT_WITHOUT_PHONE);
+    await show("service-feedback-link");
+    await pick(CLIENT_WITHOUT_PHONE);
+    await show("named");
+    await typePhone(T1);
+
+    expect(useMessageFormStore.getState()).toMatchObject({ clientId: null, name: "" });
+    expect(listed()).toEqual([]);
+  });
+});
+
+describe.each(["unnamed", "greeting"] as const)("on a tab where the number is searched (%s)", (tab) => {
+  beforeEach(() => show(tab));
+
+  it("keeps B's message when C is searched and picked after B", async () => {
+    await pick(CLIENT_B);
+    await pick(CLIENT_C);
+    await send();
+
+    expect(sentPayloads()).toEqual([toClient(tab, CLIENT_B), toClient(tab, CLIENT_C)]);
+  });
+
+  it("gives a number typed after B nothing of B", async () => {
+    await pick(CLIENT_B);
+    await typePhone(T2);
+
+    expect(useMessageFormStore.getState()).toMatchObject({ clientId: null, name: "", address: "", fullPrice: "" });
+    await send();
+    expect(sentPayloads()).toEqual([toClient(tab, CLIENT_B), toTyped(tab, T2, "")]);
+  });
+
+  it("keeps a typed number's own message when C is searched and picked", async () => {
+    await typePhone(T1);
+    await pick(CLIENT_C);
+    await send();
+
+    expect(sentPayloads()).toEqual([toTyped(tab, T1, ""), toClient(tab, CLIENT_C)]);
+  });
+
+  it("does not list a number that is only searched for", async () => {
+    await openSearch();
+    await typeInSearch(T1);
+
+    expect(listed()).toEqual([]);
+    await closeSearch();
+    expect(listed()).toEqual([T1]);
+  });
+
+  it("keeps two typed numbers", async () => {
+    await typePhone(T1);
+    await typePhone(T2);
+    await send();
+
+    expect(sentPayloads()).toEqual([toTyped(tab, T1, ""), toTyped(tab, T2, "")]);
+  });
+});
+
+describe("after a tab change", () => {
+  it.each(["named", "price"] as const)("keeps B's message when C is picked on the %s tab", async (tab) => {
+    await show(tab === "named" ? "price" : "named");
+    await pick(CLIENT_B);
+    await show(tab);
+    await pick(CLIENT_C);
+    await send();
+
+    // The id of a client carried over from another tab is not sent, as before.
+    expect(sentPayloads()).toEqual([{ ...toClient(tab, CLIENT_B), clientId: undefined }, toClient(tab, CLIENT_C)]);
+  });
+
+  it("gives a number typed on the next tab nothing of B", async () => {
+    await show("named");
+    await pick(CLIENT_B);
+    await show("unnamed");
+    await typePhone(T2);
+    await send();
+
+    expect(sentPayloads()).toEqual([{ ...toClient("unnamed", CLIENT_B), clientId: undefined }, toTyped("unnamed", T2, "")]);
+  });
+});
+
+describe("after B is picked on the receipt link tab", () => {
+  beforeEach(async () => {
+    await show("receipt-link");
+    await pick(CLIENT_B);
+  });
+
+  it.each(["named", "price", "unnamed", "greeting"] as const)("does not list B on the %s tab", async (tab) => {
+    await show(tab);
+
+    expect(listed()).toEqual([]);
+    expect(sendButton()).toBeDisabled();
+    if (hasNameField(tab)) expect(screen.getByRole("textbox", { name: /^휴대 전화번호/ })).toHaveValue("");
+    await pick(CLIENT_C);
+    await send();
+    expect(sentPayloads()).toEqual([toClient(tab, CLIENT_C)]);
+  });
+
+  it("gives a number typed on a template tab nothing of B", async () => {
+    await show("unnamed");
+    await typePhone(T2);
+    await send();
+
+    expect(sentPayloads()).toEqual([toTyped("unnamed", T2, "")]);
+  });
+
+  it("does not bring B back when B's number is typed on a template tab", async () => {
+    await show("named");
+    await typePhone(CLIENT_B.phone!);
+
+    expect(useMessageFormStore.getState()).toMatchObject({ clientId: null, name: "" });
+    expect(listed()).toEqual([]);
+  });
+
+  it("still shows B's number there after a template tab", async () => {
+    await show("named");
+    await show("receipt-link");
+
+    expect(screen.getByRole("textbox", { name: /산모님 전화번호/ })).toHaveValue(CLIENT_B.phone);
+  });
+});
+
+describe("the receipt link tab", () => {
+  const receiptPhone = () => screen.getByRole("textbox", { name: /산모님 전화번호/ });
+
+  it("shows and sends to the number of a client picked on the service-record link tab", async () => {
+    await show("service-feedback-link");
+    await pick(CLIENT_B);
+    await show("receipt-link");
+
+    expect(receiptPhone()).toHaveValue(CLIENT_B.phone);
+    await send();
+    expect(eformsignApi.sendReceiptLink).toHaveBeenCalledWith("doc-603", { clientId: 603, recipientPhone: "01055556666" });
+  });
+
+  it("takes the number its preparation answers, and keeps that off a template tab", async () => {
+    jest.mocked(eformsignApi.prepareReceiptLink).mockImplementationOnce(async (clientId) => ({
+      clientId, clientName: CLIENT_B.name, recipientPhone: "01077778888",
+      documentId: "doc-603", receiptUrl: "https://mobile.test/receipt/603", expiresAt: "2027-07-20T00:00:00.000Z",
+    }));
+    await show("receipt-link");
+    await pick(CLIENT_B);
+
+    expect(receiptPhone()).toHaveValue("010-7777-8888");
+    await send();
+    expect(eformsignApi.sendReceiptLink).toHaveBeenCalledWith("doc-603", { clientId: 603, recipientPhone: "01077778888" });
+    await show("named");
+    expect(listed()).toEqual([]);
+  });
+
+  it("leaves a number without hyphens picked on a template tab on the list there", async () => {
+    await show("greeting");
+    await pick(CLIENT_D);
+    await show("receipt-link");
+    await show("greeting");
+    await send();
+
+    expect(sentPayloads()).toEqual([{ ...toClient("greeting", CLIENT_D), clientId: undefined }]);
+  });
+
+  it("leaves a client picked on a template tab on the list there", async () => {
+    await show("named");
+    await pick(CLIENT_B);
+    await show("receipt-link");
+    expect(receiptPhone()).toHaveValue(CLIENT_B.phone);
+    await show("named");
+    await send();
+
+    expect(sentPayloads()).toEqual([{ ...toClient("named", CLIENT_B), clientId: undefined }]);
+  });
+});

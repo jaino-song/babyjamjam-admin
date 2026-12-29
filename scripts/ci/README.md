@@ -7,6 +7,49 @@ recovery or a changed external service. Keep cancellations and checks that
 never ran separate. See [CI routing](../../docs/ci/bjj-486-routing.md) for
 how to tell whether an application actually ran.
 
+## Backend Jest shards
+
+Backend test selection reuses the impact job's full-history checkout. After
+validating and uploading routing, the job resolves scope for selected backend
+PRs using the protected base helper. It emits full scope on non-PR backend runs,
+including merge queues. The shard jobs require successful scope, and the
+required check verifies the scope outcome and the results of the selected jobs.
+
+Full backend CI uses four unit jobs and two real-database jobs. Each Jest
+filter partitions the paths Jest discovers with that job's existing selectors.
+The filter assigns the heaviest file first to the shard with the lowest total
+weight. Ties use the backend-relative path and the lowest shard number. This
+also assigns new and renamed files automatically.
+
+- Unit weights start at 8 per file for startup and module loading. Each KiB of
+  source adds one point, up to 24 extra points. File size is a proxy. Imports,
+  fixture setup and compute-heavy tests can make actual runtimes differ.
+- Real-database weights approximate seconds from Backend CI runs 52024453194,
+  52025557119, 52019553920 and 52019589270. The phone-identity replay gets 240,
+  receipt recovery gets 110 and service-record-link recovery gets 34. Other
+  discovered files get 3 each. Large new specs or changes to migration costs
+  can make those estimates drift.
+
+Keep Jest's native `--shard` out of both full commands. It would split the
+files again after the filter runs. When tuning weights, compare the union of
+the shards with Jest's unsharded discovery for each lane and compare actual
+hosted job timings on the same selected paths.
+
+## Shallow PR checkouts
+
+Backend unit and real-database shards, backend auth E2E, all four backend
+full-flow jobs, Shared Contracts, Playwright and standalone Mobile Unit set
+Git's HTTP low-speed guard on the checkout step. Git aborts transfers that
+stay below 1,024 bytes per second for 20 seconds, and the pinned checkout
+action can retry the fetch. Total checkout time can exceed 20 seconds.
+
+## Backend full-flow scheduling
+
+The full-flow harness and baby-record message-groups matrix start in the first
+wave. Message automation cron and call inbox wait for the full-flow job to
+finish, which frees two early runner slots. Both report their own results after
+success or failure of full-flow and skip when the workflow is cancelled.
+
 ## Good tests that caught mistakes
 
 These cases have a failure and a corresponding fix. Preserve the behavior

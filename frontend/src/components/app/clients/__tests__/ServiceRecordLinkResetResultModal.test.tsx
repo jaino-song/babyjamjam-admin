@@ -31,6 +31,31 @@ describe("ServiceRecordLinkResetResultModal", () => {
         expect(onCopy).toHaveBeenCalledWith(serviceRecordUrl);
     });
 
+    it("shows the affected babies with one bundle URL and copies only the URL", () => {
+        const onCopy = jest.fn();
+        const url = `https://example.test/service-record/efl_bundle__${"A".repeat(35)}`;
+        const bundleId = "30000000-0000-4000-8000-000000000001";
+        render(
+            <ServiceRecordLinkResetResultModal
+                data-component="desktop_clients_page_modals_reset-service-record-link_result"
+                open
+                household={{
+                    babyCount: 3, skippedRanks: [1], links: [
+                        { activeRank: 2, url, bundleId, label: "둘째(이아기)" },
+                        { activeRank: 3, url, bundleId, label: "셋째(이아기)" },
+                    ],
+                }}
+                onClose={jest.fn()}
+                onCopy={onCopy}
+            />,
+        );
+
+        expect(screen.getAllByRole("textbox")).toHaveLength(1);
+        expect(screen.getByRole("textbox", { name: "둘째(이아기), 셋째(이아기)" })).toHaveValue(url);
+        fireEvent.click(screen.getByRole("button", { name: "링크 복사" }));
+        expect(onCopy.mock.calls).toEqual([[url]]);
+    });
+
     it.each([
         ["short", "이아기", "이애기"],
         ["long unbroken", "A".repeat(96), "B".repeat(96)],

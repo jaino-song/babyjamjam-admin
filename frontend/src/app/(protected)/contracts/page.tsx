@@ -1197,7 +1197,7 @@ export default function ContractsPage() {
           presentation="auto"
           hasCreationInProgress={isCreating || hasOpenCreationDraft || hasContractCreationSession}
           onStartFresh={() => {
-            useFormStore.getState().resetAll();
+            useFormStore.getState().discardDraft();
             setContractCreationFormKey(key => key + 1);
             setContractCreationActiveStep(0);
             setHasContractCreationSession(false);

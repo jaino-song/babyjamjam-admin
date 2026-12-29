@@ -7769,7 +7769,12 @@ describe("MessageTriggerService", () => {
                 || JSON.stringify(data.payload ?? {}).includes("reopenings"))).toBe(false);
             // The child row is kept (a reopen deletes it), no draft is retired, the readiness check and the provider are not reached.
             expect(fx.tx.message_trigger_job.delete).not.toHaveBeenCalled();
-            expect(fx.tx.$executeRaw).not.toHaveBeenCalled();
+            // The only raw statement fails the canceled child's unsent draft; it does not detach (retire) it.
+            expect(fx.tx.$executeRaw).toHaveBeenCalledTimes(1);
+            const [draftUpdate] = fx.tx.$executeRaw.mock.calls[0] as unknown as [Prisma.Sql];
+            expect(draftUpdate.sql).toContain("UPDATE message_log SET status = 'failed'");
+            expect(draftUpdate.sql).not.toContain("trigger_job_id = NULL");
+            expect(draftUpdate.values).toEqual([RECEIPT_RECOVERY_REFUSED, fx.child.id, branchId, fx.child.id]);
             expect(fx.checkReceiptRecovery).not.toHaveBeenCalled();
             expect(fx.deliveryService.sendJob).not.toHaveBeenCalled();
             expect(fx.deliveryService.sendPreparedJob).not.toHaveBeenCalled();
@@ -7791,7 +7796,12 @@ describe("MessageTriggerService", () => {
                 || JSON.stringify(data.payload ?? {}).includes("reopenings"))).toBe(false);
             // The child row is kept (a reopen deletes it), no draft is retired, the readiness check and the provider are not reached.
             expect(fx.tx.message_trigger_job.delete).not.toHaveBeenCalled();
-            expect(fx.tx.$executeRaw).not.toHaveBeenCalled();
+            // The only raw statement fails the canceled child's unsent draft; it does not detach (retire) it.
+            expect(fx.tx.$executeRaw).toHaveBeenCalledTimes(1);
+            const [draftUpdate] = fx.tx.$executeRaw.mock.calls[0] as unknown as [Prisma.Sql];
+            expect(draftUpdate.sql).toContain("UPDATE message_log SET status = 'failed'");
+            expect(draftUpdate.sql).not.toContain("trigger_job_id = NULL");
+            expect(draftUpdate.values).toEqual([RECEIPT_RECOVERY_REFUSED, fx.child.id, branchId, fx.child.id]);
             expect(fx.checkReceiptRecovery).not.toHaveBeenCalled();
             expect(fx.deliveryService.sendJob).not.toHaveBeenCalled();
             expect(fx.deliveryService.sendPreparedJob).not.toHaveBeenCalled();

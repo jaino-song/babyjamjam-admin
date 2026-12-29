@@ -132,7 +132,6 @@ interface ReceiptLinkPreparation {
 interface NewMessageFormProps {
   initialBody: string;
   initialTemplateId: string;
-  initialClientId: number | null;
   initialClient: Client | null;
 }
 
@@ -745,6 +744,35 @@ function getClientVariableValue(key: string, client: Client) {
   return "";
 }
 
+// The template values that belong to one client, by every name getClientVariableValue answers to,
+// plus the receipt link made for them.
+const CLIENT_VARIABLE_KEYS = new Set([
+  "name", "clientname", "mothername", "momname",
+  "phone", "clientphone", "recipientphone",
+  "address", "clientaddress",
+  "servicedate", "startdate", "servicestartdate",
+  "duedate", "birthduedate",
+  "enddate", "serviceenddate",
+  "birthday", "birthdate",
+  "type", "vouchertype",
+  "duration", "serviceduration",
+  "weeks", "serviceweeks",
+  "fullprice", "totalprice",
+  "grant", "governmentgrant",
+  "actualprice", "ownprice", "copayment",
+  "primaryemployee", "primaryemployeename", "employee", "employeename",
+  "secondaryemployee", "secondaryemployeename",
+  "receipturl",
+]);
+// Filled from the account of an area. Without one, they are what staff typed.
+const AREA_ACCOUNT_KEYS = new Set(["area", "bankName", "accNum"]);
+
+function withoutClientValues(values: Record<string, string>, filledFromArea: boolean) {
+  return Object.fromEntries(Object.entries(values).filter(([key]) =>
+    !CLIENT_VARIABLE_KEYS.has(key.replace(/[_\-\s]/g, "").toLowerCase())
+    && !(filledFromArea && AREA_ACCOUNT_KEYS.has(key))));
+}
+
 function getClientPriceInfoVariableValue(key: string, client: Client) {
   const normalizedKey = key.replace(/[_\-\s]/g, "").toLowerCase();
 
@@ -905,14 +933,13 @@ export default function NewMessagePage() {
         key={routeSeedKey}
         initialBody={initialBody}
         initialTemplateId={initialTemplateId}
-        initialClientId={initialClientId}
         initialClient={initialClient}
       />
     </>
   );
 }
 
-function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initialClient }: NewMessageFormProps) {
+function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMessageFormProps) {
   const queryClient = useQueryClient();
   const initialClientPhone = normalizeKoreanPhoneDigits(initialClient?.phone);
   const initialRecipient: RecipientChip | null = initialClient && initialClientPhone
@@ -950,6 +977,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
   });
   const [priceInfoVoucherYear, setPriceInfoVoucherYear] = useState(DEFAULT_PRICE_INFO_YEAR);
   const [priceInfoArea, setPriceInfoArea] = useState("");
+  // Whose values the template variables hold.
+  const [valuesClientId, setValuesClientId] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   // True once a send was attempted while something still stopped it; reveals each field's problem in its slot.
   const [submitAttempted, setSubmitAttempted] = useState(false);
@@ -1002,6 +1031,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
 
     queueMicrotask(() => {
       setTemplateVariableValues((prev) => (prev.name ? prev : { ...prev, name: initialClient.name }));
+      setValuesClientId((current) => current ?? initialClient.id);
     });
   }, [initialClient]);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -1009,6 +1039,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
   const [receiptLinkPreparation, setReceiptLinkPreparation] = useState<ReceiptLinkPreparation | null>(null);
   const [isReceiptLinkPreparing, setIsReceiptLinkPreparing] = useState(false);
   const [receiptLinkPreparationError, setReceiptLinkPreparationError] = useState<string | null>(null);
+  // Counts service-end picks: the same mother picked again has her link prepared again.
+  const [receiptLinkPick, setReceiptLinkPick] = useState(0);
   const ignoreNextPriceInfoSelectChangeRef = useRef(false);
 
   const {
@@ -1363,17 +1395,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
     );
   }, [selectedTemplate.id, selectedTemplateVariables]);
   const body = bodyOverride ?? selectedTemplate.body;
-  const payloadClientId = useMemo(() => {
-    if (initialClientId !== null) {
-      return initialClientId;
-    }
-
-    if (recipients.length === 1) {
-      return recipients[0]?.clientId ?? null;
-    }
-
-    return null;
-  }, [initialClientId, recipients]);
+  // The server takes a client's id only with their stored number, which is what their chip carries.
+  const payloadClientId = recipients.length === 1 ? recipients[0]?.clientId ?? null : null;
   const payloadRecipientName = useMemo(() => {
     if (recipients.length === 1) {
       return recipients[0]?.name ?? "";
@@ -1434,6 +1457,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
         }
 
         setReceiptLinkPreparation({ ...data, recipientPhone });
+        setValuesClientId(selectedClientId);
         setRecipients((current) => current.map((recipient) => ({
           ...recipient,
           name: data.clientName,
@@ -1465,6 +1489,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
     };
   }, [
     isServiceEndNoticeSelected,
+    receiptLinkPick,
     serviceEndClientId,
     serviceEndRecipientPhone,
     serviceEndSelectionKey,
@@ -1718,6 +1743,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
       setRecipientNameInputValue("");
       setRecipients([]);
       setTemplateVariableValues({});
+      setValuesClientId(null);
+      setPriceInfoArea("");
       setBodyOverride(null);
       submissionRef.current = null;
       recipientRequestKeys.current.clear();
@@ -1816,14 +1843,26 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
       return;
     }
 
+    // Choosing a row writes its name into the name box and the text before the pick can be
+    // refused, so a refusal puts back what belongs to the recipients. With none, the name
+    // stays for a number typed next.
+    const undoRefusedPick = () => {
+      if (!recipientNameVariable || recipients.length === 0) return;
+      const shown = recipients.find((item) => item.clientId !== null && item.clientId === valuesClientId);
+      setRecipientNameInputValue("");
+      setTemplateVariableValues((current) => ({ ...current, name: shown?.name ?? "" }));
+    };
+
     const normalizedPhone = normalizeKoreanPhoneDigits(client.phone);
     if (!normalizedPhone) {
       setReceiverEntryError({ text: CLIENT_WITHOUT_PHONE_SLOT_COPY, tone: "err" });
+      undoRefusedPick();
       return;
     }
 
     if (!isServiceEndNoticeSelected && recipients.length >= MAX_RECIPIENTS) {
       setReceiverEntryError({ text: RECIPIENT_LIMIT_SLOT_COPY, tone: "err" });
+      undoRefusedPick();
       return;
     }
 
@@ -1840,6 +1879,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
       setReceiptLinkPreparation(null);
       setReceiptLinkPreparationError(null);
       setIsReceiptLinkPreparing(true);
+      setReceiptLinkPick((count) => count + 1);
       setRecipients([selectedRecipient]);
       setReceiver("");
       clearReceiverEntryError();
@@ -1849,10 +1889,15 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
       wasAdded = addRecipientChips([selectedRecipient]);
     }
     if (!wasAdded) {
+      undoRefusedPick();
       return;
     }
 
     setRecipientNameInputValue("");
+    // Another client's values never outlive the pick: what this one lacks stays empty.
+    const replacesValues = client.id !== valuesClientId;
+    setValuesClientId(client.id);
+    if (replacesValues) setPriceInfoArea("");
     if (selectedTemplate.id === PRICE_INFO_TEMPLATE_ID) {
       ignoreNextPriceInfoSelectChangeRef.current = true;
       window.setTimeout(() => {
@@ -1866,7 +1911,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
       }
     }
     setTemplateVariableValues((current) => {
-      const nextValues = { ...current };
+      const nextValues = replacesValues
+        ? withoutClientValues(current, priceInfoArea !== "")
+        : { ...current };
 
       selectedTemplateVariables.forEach((variable) => {
         const value = selectedTemplate.id === PRICE_INFO_TEMPLATE_ID
@@ -1933,6 +1980,10 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
 
   const handleTemplateSelect = (option: TemplateOption) => {
     if (option.disabled) return;
+    // Letters typed on the service-end notice beside a picked mother never reached the text.
+    if (recipientNameInputValue !== (templateVariableValues.name ?? "")) {
+      setRecipientNameInputValue("");
+    }
     setSelectedTemplateId(option.id);
     setBodyOverride(null);
     setReceiptLinkPreparation(null);
@@ -1944,6 +1995,20 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
       setReceiptLinkPreparation(null);
       setReceiptLinkPreparationError(null);
       setIsReceiptLinkPreparing(false);
+    }
+    const removedClientId = recipients.find((item) => item.id === recipientId)?.clientId ?? null;
+    // With no owner, the values were typed after a removal and may be for this client.
+    if (removedClientId !== null && (valuesClientId === null || removedClientId === valuesClientId)) {
+      const nextValues = withoutClientValues(templateVariableValues, priceInfoArea !== "");
+      // A pick empties the name box, so what it holds was typed since and stays in the text.
+      if (recipientNameInputValue) nextValues.name = recipientNameInputValue;
+      // A hand edit of a text rendered from values that change goes with them.
+      if (selectedTemplateVariables.some(({ key }) => (templateVariableValues[key] ?? "") !== (nextValues[key] ?? ""))) {
+        setBodyOverride(null);
+      }
+      setTemplateVariableValues(nextValues);
+      setValuesClientId(null);
+      setPriceInfoArea("");
     }
     setRecipients((current) => current.filter((item) => item.id !== recipientId));
     clearReceiverEntryError();
@@ -2284,7 +2349,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
                         onInputValueChange={(value) => {
                           if (value !== recipientNameInputValue) clearReceiverEntryError();
                           setRecipientNameInputValue(value);
-                          if (!isServiceEndNoticeSelected) {
+                          // The notice takes a picked mother's name from her record, not from this box.
+                          if (!isServiceEndNoticeSelected || recipients.every((item) => item.clientId === null)) {
                             handleTemplateVariableChange("name", value);
                           }
                         }}

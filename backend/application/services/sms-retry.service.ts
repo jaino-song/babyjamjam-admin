@@ -1,3 +1,4 @@
+import { serviceRecordBundleTokenFromUrl } from "@babyjamjam/shared/message/service-record-links";
 import { isRecordLinkGroup, recordLinkHash, recordLinkPhone, resolveRecordLinkGroup, RECORD_LINK_GROUP_CHANGED, RECORD_LINK_GROUP_LOG_MARKER } from "./service-record-link-group-source";
 import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
 import { allowsLegacyServiceRecordLink } from "./service-record-legacy-link-target";
@@ -629,7 +630,7 @@ export class SmsRetryService {
             if (!job || !isServiceRecordReminderRuleId(job.ruleId) || job.status === "canceled") return false;
             const enricher = this.enricherRegistry.get(job.templateKey as MessageTriggerTemplateKey);
             if (!enricher?.validateStagedSnapshot) return false;
-            await enricher.validateStagedSnapshot(job);
+            await enricher.validateStagedSnapshot(job, tx);
             const canonical = await this.smsTriggerDeliveryService.resolveCanonicalDeliverySnapshot(job, tx);
             return source.receiver === canonical.receiver && source.messageBody === canonical.message;
         } catch (error) {
@@ -1364,7 +1365,10 @@ export class SmsRetryService {
 
         const standalone = Boolean(authorizedSnapshot?.standaloneLink);
         const recordGroup = Object.prototype.hasOwnProperty.call(providerAttempt.variables, RECORD_LINK_GROUP_LOG_MARKER);
-        const confidential = standalone || recordGroup;
+        const bundleReminder = isServiceRecordReminderLogTemplateKey(providerAttempt.templateKey)
+            && Boolean(serviceRecordBundleTokenFromUrl(providerAttempt.variables["serviceRecordUrl"] ?? ""));
+        const confidentialRecordLink = recordGroup || bundleReminder;
+        const confidential = standalone || confidentialRecordLink;
         if (Object.prototype.hasOwnProperty.call(providerAttempt.variables, STANDALONE_RECEIPT_LOG_REFERENCE) && !standalone) {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         }
@@ -1390,7 +1394,7 @@ export class SmsRetryService {
                 countSmsRecipients(authorizedSnapshot?.receiver ?? providerAttempt.receiver),
             );
             const providerMessage = standalone ? "Standalone receipt delivery rejected"
-                : recordGroup ? "제공기록지 링크 문자 발송이 거절되었습니다" : this.providerResponseMessage(result);
+                : confidentialRecordLink ? "제공기록지 링크 문자 발송이 거절되었습니다" : this.providerResponseMessage(result);
             if (providerOutcome === "rejected") {
                 this.markSmsRetryRejected(providerAttempt, providerMessage, invocation, retryDelayMs);
                 // 수동 재시도의 주차 정책은 변경하지 않는다.
@@ -1472,14 +1476,15 @@ export class SmsRetryService {
             return providerAttempt;
         } catch (error) {
             if (isSmsPreSendError(error)) {
-                this.markSmsRetryRejected(providerAttempt, error.message, invocation, retryDelayMs);
+                this.markSmsRetryRejected(providerAttempt,
+                    bundleReminder ? "제공기록지 링크 문자 발송이 거절되었습니다" : error.message, invocation, retryDelayMs);
                 providerAttempt.nextRetryAt = null;
                 providerAttempt.variables = { ...providerAttempt.variables, retrySafety: "permanent-provider-rejected" };
                 await this.logRepository.update(providerAttempt);
                 return providerAttempt;
             }
             const errorMessage = standalone ? "Standalone receipt delivery outcome unavailable"
-                : recordGroup ? "제공기록지 링크 문자 발송 결과를 확인할 수 없습니다"
+                : confidentialRecordLink ? "제공기록지 링크 문자 발송 결과를 확인할 수 없습니다"
                 : error instanceof Error ? error.message : String(error);
             this.markSmsRetryUncertain(providerAttempt, errorMessage);
             await this.logRepository.update(providerAttempt);

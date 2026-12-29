@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { CheckCircle, AlertTriangle, Pencil } from "lucide-react";
 import {
   Table,
@@ -21,12 +21,13 @@ import {
 } from "@/components/ui/tooltip";
 import { ParsedVoucherPriceItem } from "@/hooks/useVoucherPriceImageParsing";
 import { PriceEditModal } from "./PriceEditModal";
+import { isBlockedRow, isReadableAmount, isWarningOfRow } from "./voucher-price-row";
 import { cn } from "@/lib/utils";
 
 interface ParsedDataPreviewProps {
   data: ParsedVoucherPriceItem[];
   warnings: string[];
-  onDataChange?: (updatedData: ParsedVoucherPriceItem[]) => void;
+  onDataChange?: (updatedData: ParsedVoucherPriceItem[], editedIndex: number) => void;
 }
 
 // 가격 문자열을 숫자로 변환
@@ -38,6 +39,22 @@ function parsePrice(price: string): number {
 function formatPrice(price: string | number): string {
   const num = typeof price === "string" ? parsePrice(price) : price;
   return num.toLocaleString("ko-KR");
+}
+
+// 읽을 수 없는 금액은 파싱된 원문 그대로 보여준다
+function displayPrice(price: string): string {
+  return isReadableAmount(price) ? `${formatPrice(price)}원` : price;
+}
+
+// 수정 모달은 앞자리 숫자만 읽으므로("1500천" → 1500), 읽을 수 없는 금액은 비워서 넘긴다
+function toEditableRow(item: ParsedVoucherPriceItem): ParsedVoucherPriceItem {
+  const editable = (price: string) => (isReadableAmount(price) ? price : "");
+  return {
+    ...item,
+    fullPrice: editable(item.fullPrice),
+    grant: editable(item.grant),
+    actualPrice: editable(item.actualPrice),
+  };
 }
 
 // 단일 행의 수학적 검증
@@ -71,8 +88,12 @@ export function ParsedDataPreview({
 
     const newData = [...data];
     newData[editingIndex] = updatedItem;
-    onDataChange(newData);
+    onDataChange(newData, editingIndex);
   }, [editingIndex, data, onDataChange]);
+
+  // 데스크톱 모달은 item 객체가 바뀔 때마다 입력값을 되돌리므로 행이 같으면 같은 객체를 넘긴다
+  const editingRow = editingIndex !== null ? data[editingIndex] : null;
+  const modalItem = useMemo(() => (editingRow ? toEditableRow(editingRow) : null), [editingRow]);
 
   if (data.length === 0) {
     return (
@@ -84,6 +105,12 @@ export function ParsedDataPreview({
       </Alert>
     );
   }
+
+  // 목록에 경고가 없는 차단 행도 배지의 경고 수에 넣는다
+  const badgeCount =
+    warnings.length +
+    data.filter((item, index) => isBlockedRow(item) && !warnings.some((warning) => isWarningOfRow(warning, index)))
+      .length;
 
   return (
     <TooltipProvider>
@@ -109,7 +136,7 @@ export function ParsedDataPreview({
             <CheckCircle className="h-3.5 w-3.5" />
             총 {data.length}개 항목
           </Badge>
-          {warnings.length === 0 ? (
+          {badgeCount === 0 ? (
             <Badge variant="outline" className="gap-1.5 border-success/50 text-success">
               <CheckCircle className="h-3.5 w-3.5" />
               검증 통과
@@ -117,7 +144,7 @@ export function ParsedDataPreview({
           ) : (
             <Badge variant="outline" className="gap-1.5 border-warning/50 text-warning">
               <AlertTriangle className="h-3.5 w-3.5" />
-              {warnings.length}개 경고
+              {badgeCount}개 경고
             </Badge>
           )}
         </div>
@@ -140,7 +167,8 @@ export function ParsedDataPreview({
             </TableHeader>
             <TableBody>
               {data.map((item, index) => {
-                const isValid = validateRow(item);
+                const isBlocked = isBlockedRow(item);
+                const isValid = !isBlocked && validateRow(item);
 
                 return (
                   <TableRow
@@ -164,17 +192,17 @@ export function ParsedDataPreview({
 
                     {/* 서비스가격 */}
                     <TableCell className="text-right">
-                      {formatPrice(item.fullPrice)}원
+                      {displayPrice(item.fullPrice)}
                     </TableCell>
 
                     {/* 정부지원금 */}
                     <TableCell className="text-right">
-                      {formatPrice(item.grant)}원
+                      {displayPrice(item.grant)}
                     </TableCell>
 
                     {/* 본인부담금 */}
                     <TableCell className="text-right">
-                      {formatPrice(item.actualPrice)}원
+                      {displayPrice(item.actualPrice)}
                     </TableCell>
 
                     {/* 검증 상태 */}
@@ -198,7 +226,11 @@ export function ParsedDataPreview({
                             </span>
                           </TooltipTrigger>
                           <TooltipContent>
-                            <p>가격 계산 불일치: 서비스가격 ≠ 정부지원금 + 본인부담금</p>
+                            <p>
+                              {isBlocked
+                                ? "읽지 못했거나 올바르지 않은 값이 있는 행이 있어요. 해당 행을 수정하거나 이미지를 다시 올려 주세요"
+                                : "가격 계산 불일치: 서비스가격 ≠ 정부지원금 + 본인부담금"}
+                            </p>
                           </TooltipContent>
                         </Tooltip>
                       )}
@@ -232,7 +264,7 @@ export function ParsedDataPreview({
         {/* 가격 수정 모달 */}
         <PriceEditModal
           open={modalOpen}
-          item={editingIndex !== null ? data[editingIndex] : null}
+          item={modalItem}
           onClose={handleCloseModal}
           onSave={handleSaveEdit}
         />

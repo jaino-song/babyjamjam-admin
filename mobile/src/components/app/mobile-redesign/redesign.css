@@ -4241,6 +4241,7 @@ body:has([data-slot="auth-register-page"]) main[data-slot="main-content"] {
 }
 
 /* ===== Contracts page — page-contracts.html fidelity overrides ===== */
+body:has([data-slot="list-content"]),
 body.mobile-contracts-route {
   background: hsl(220, 15%, 88%);
   color: hsl(var(--v3-text));
@@ -4248,6 +4249,7 @@ body.mobile-contracts-route {
   line-height: normal;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"],
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] {
   position: absolute !important;
   left: 14px !important;
@@ -4265,32 +4267,38 @@ body.mobile-contracts-route [data-slot="mobile-bottom-nav"] {
   border-radius: 20px;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"] > div[aria-hidden="true"],
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] > div[aria-hidden="true"] {
   display: none;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"] a,
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] a {
   gap: 2px;
   padding: 5px 4px;
   border-radius: 14px;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"] svg,
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] svg {
   width: 18px;
   height: 18px;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"] span,
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] span {
   font-size: 10px;
   font-weight: 500;
   line-height: 1;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav-contracts"],
 body.mobile-contracts-route [data-slot="mobile-bottom-nav-contracts"] {
   background: transparent;
 }
 
 /* Mobile: app-root keeps the shared 390px viewport limit without the phone-frame bezel. */
+body:has([data-slot="list-content"]) [data-slot="app-root"],
 body.mobile-contracts-route [data-slot="app-root"] {
   width: min(100vw, 390px);
   max-width: 390px;
@@ -4304,6 +4312,7 @@ body.mobile-contracts-route [data-slot="app-root"] {
 
 /* Desktop: render inside a fake phone-frame for preview */
 @media (min-width: 768px) {
+  body:has([data-slot="list-content"]) [data-slot="app-root"],
   body.mobile-contracts-route [data-slot="app-root"] {
     width: 390px !important;
     max-width: 390px !important;
@@ -4317,6 +4326,7 @@ body.mobile-contracts-route [data-slot="app-root"] {
       0 0 0 1px rgba(0, 0, 0, 0.6) inset;
   }
 
+  body:has([data-slot="list-content"]) [data-slot="app-root"]::before,
   body.mobile-contracts-route [data-slot="app-root"]::before {
     content: "";
     position: absolute;
@@ -4332,6 +4342,7 @@ body.mobile-contracts-route [data-slot="app-root"] {
   }
 }
 
+body:has([data-slot="list-content"]) [data-slot="app-content"],
 body.mobile-contracts-route [data-slot="app-content"] {
   position: relative;
   height: 100%;
@@ -4350,6 +4361,7 @@ body.mobile-contracts-route [data-slot="app-content"] {
   -webkit-font-smoothing: antialiased;
 }
 
+body:has([data-slot="list-content"]) [data-slot="main-content"],
 body.mobile-contracts-route [data-slot="main-content"] {
   position: absolute !important;
   inset: 0 !important;
@@ -4364,6 +4376,7 @@ body.mobile-contracts-route [data-slot="main-content"] {
   color: hsl(var(--v3-text));
 }
 
+body:has([data-slot="list-content"]) .mobile-detail-sheet,
 body.mobile-contracts-route .mobile-detail-sheet {
   flex: 1;
   height: 100%;
@@ -4371,6 +4384,7 @@ body.mobile-contracts-route .mobile-detail-sheet {
   margin: 0 !important;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-track"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-track"] {
   position: absolute;
   inset: 0;
@@ -4378,16 +4392,20 @@ body.mobile-contracts-route [data-slot="mobile-detail-stack-track"] {
   height: 100%;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-list-page"],
+body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-detail-page"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-list-page"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-detail-page"] {
   position: absolute;
   inset: 0;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-detail-page"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-detail-page"] {
   top: 50px;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-track"].show-detail .nav-page.list,
 body.mobile-contracts-route [data-slot="mobile-detail-stack-track"].show-detail .nav-page.list {
   transform: translateX(0) !important;
 }
@@ -4548,11 +4566,13 @@ body:has([data-slot="holiday-settings-content"]) [data-slot="holiday-settings-co
   --list-nav-bottom: 12px;
 }
 
+body:has([data-slot="list-content"]) [data-slot="list-content"],
 body.mobile-contracts-route [data-slot="list-content"] {
   padding: 12px 14px 76px;
   overflow-y: auto;
 }
 
+body:has([data-slot="list-content"]) .list-item,
 body.mobile-contracts-route .list-item {
   width: 100%;
   border: 0;
@@ -4564,12 +4584,14 @@ body.mobile-contracts-route .list-item {
   text-align: left;
 }
 
+body:has([data-slot="list-content"]) .search-bar,
 body.mobile-contracts-route .search-bar {
   margin: 4px 0 8px;
   padding: 0 12px;
   line-height: normal;
 }
 
+body:has([data-slot="list-content"]) .search-bar input,
 body.mobile-contracts-route .search-bar input {
   line-height: normal;
 }
@@ -4651,44 +4673,60 @@ body:has(.nav-stack) [data-slot="dialog-content"] {
   max-width: 360px;
 }
 
+body:has([data-slot="list-content"]) .filter-pill:nth-child(3):not(.active) .count,
 body.mobile-contracts-route .filter-pill:nth-child(3):not(.active) .count {
   background: hsl(var(--v3-primary-light));
   color: hsl(var(--v3-primary));
 }
 
+body:has([data-slot="list-content"]) .section-header,
 body.mobile-contracts-route .section-header,
+body:has([data-slot="list-content"]) .list-title,
 body.mobile-contracts-route .list-title,
+body:has([data-slot="list-content"]) .filter-pill,
 body.mobile-contracts-route .filter-pill,
+body:has([data-slot="list-content"]) .badge,
 body.mobile-contracts-route .badge,
+body:has([data-slot="list-content"]) .badge-mini,
 body.mobile-contracts-route .badge-mini,
+body:has([data-slot="list-content"]) .btn,
 body.mobile-contracts-route .btn,
+body:has([data-slot="list-content"]) .info-row,
 body.mobile-contracts-route .info-row,
+body:has([data-slot="list-content"]) .info-card-title,
 body.mobile-contracts-route .info-card-title,
+body:has([data-slot="list-content"]) .doc-title,
 body.mobile-contracts-route .doc-title,
+body:has([data-slot="list-content"]) .doc-meta,
 body.mobile-contracts-route .doc-meta {
   line-height: normal;
 }
 
+body:has([data-slot="list-content"]) .client-detail-badges .badge-mini,
 body.mobile-contracts-route .client-detail-badges .badge-mini {
   height: 28px;
   font-size: 0.68rem;
   line-height: 1;
 }
 
+body:has([data-slot="list-content"]) .detail-body .detail-actions,
 body.mobile-contracts-route .detail-body .detail-actions {
   margin-top: 0;
   padding: 14px 0;
 }
 
+body:has([data-slot="list-content"]) .detail-body,
 body.mobile-contracts-route .detail-body {
   overflow-x: hidden;
 }
 
+body:has([data-slot="list-content"]) .detail-body:has(.contract-preview-panel),
 body.mobile-contracts-route .detail-body:has(.contract-preview-panel) {
   overflow-y: hidden;
   padding-bottom: 16px;
 }
 
+body:has([data-slot="list-content"]) .contract-preview-panel,
 body.mobile-contracts-route .contract-preview-panel {
   display: flex;
   min-height: 0;
@@ -4701,6 +4739,7 @@ body.mobile-contracts-route .contract-preview-panel {
   box-shadow: none;
 }
 
+body:has([data-slot="list-content"]) .contract-preview-header,
 body.mobile-contracts-route .contract-preview-header {
   display: flex;
   align-items: center;
@@ -4712,6 +4751,7 @@ body.mobile-contracts-route .contract-preview-header {
   animation: mobile-redesign-pop-up 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+body:has([data-slot="list-content"]) .contract-preview-header-actions,
 body.mobile-contracts-route .contract-preview-header-actions {
   display: flex;
   min-width: 0;
@@ -4720,8 +4760,11 @@ body.mobile-contracts-route .contract-preview-header-actions {
   gap: 12px;
 }
 
+body:has([data-slot="list-content"]) .contract-preview-back,
 body.mobile-contracts-route .contract-preview-back,
+body:has([data-slot="list-content"]) .contract-preview-receipt,
 body.mobile-contracts-route .contract-preview-receipt,
+body:has([data-slot="list-content"]) .contract-preview-download,
 body.mobile-contracts-route .contract-preview-download {
   display: inline-flex;
   min-width: 0;
@@ -4747,19 +4790,26 @@ body.mobile-contracts-route .contract-preview-download {
     transform 160ms var(--ease-spatial);
 }
 
+body:has([data-slot="list-content"]) .contract-preview-back svg,
 body.mobile-contracts-route .contract-preview-back svg,
+body:has([data-slot="list-content"]) .contract-preview-receipt svg,
 body.mobile-contracts-route .contract-preview-receipt svg,
+body:has([data-slot="list-content"]) .contract-preview-download svg,
 body.mobile-contracts-route .contract-preview-download svg {
   transition: transform 160ms var(--ease-spatial);
 }
 
+body:has([data-slot="list-content"]) .contract-preview-back:active,
 body.mobile-contracts-route .contract-preview-back:active,
+body:has([data-slot="list-content"]) .contract-preview-receipt:active,
 body.mobile-contracts-route .contract-preview-receipt:active,
+body:has([data-slot="list-content"]) .contract-preview-download:active,
 body.mobile-contracts-route .contract-preview-download:active {
   opacity: 0.72;
   transform: translateX(-1px) scale(0.98);
 }
 
+body:has([data-slot="list-content"]) .contract-preview-frame,
 body.mobile-contracts-route .contract-preview-frame {
   display: flex;
   width: 100%;
@@ -4772,11 +4822,13 @@ body.mobile-contracts-route .contract-preview-frame {
   background: hsl(var(--v3-dim-white));
 }
 
+body:has([data-slot="list-content"]) .contract-pdf-viewer,
 body.mobile-contracts-route .contract-pdf-viewer {
   position: relative;
   isolation: isolate;
 }
 
+body:has([data-slot="list-content"]) .contract-pdf-viewport,
 body.mobile-contracts-route .contract-pdf-viewport {
   display: flex;
   min-height: 0;
@@ -4787,6 +4839,7 @@ body.mobile-contracts-route .contract-pdf-viewport {
   -webkit-overflow-scrolling: touch;
 }
 
+body:has([data-slot="list-content"]) .contract-pdf-document,
 body.mobile-contracts-route .contract-pdf-document {
   display: flex;
   min-width: 100%;
@@ -4794,11 +4847,13 @@ body.mobile-contracts-route .contract-pdf-document {
   flex: 1 0 auto;
 }
 
+body:has([data-slot="list-content"]) .contract-pdf-sizer,
 body.mobile-contracts-route .contract-pdf-sizer {
   position: relative;
   flex: 0 0 auto;
 }
 
+body:has([data-slot="list-content"]) .contract-pdf-pages,
 body.mobile-contracts-route .contract-pdf-pages {
   position: absolute;
   top: 0;
@@ -4811,6 +4866,7 @@ body.mobile-contracts-route .contract-pdf-pages {
   transform-origin: 0 0;
 }
 
+body:has([data-slot="list-content"]) .contract-pdf-page,
 body.mobile-contracts-route .contract-pdf-page {
   overflow: hidden;
   flex: 0 0 auto;
@@ -4822,6 +4878,7 @@ body.mobile-contracts-route .contract-pdf-page {
    div, which shrinks to its content — centring inside that box parks the spinner
    in the top-left corner of the frame. Take the status out of flow instead and
    centre it over the viewer, which is `position: relative` above. */
+body:has([data-slot="list-content"]) .contract-pdf-status,
 body.mobile-contracts-route .contract-pdf-status {
   position: absolute;
   z-index: 2;
@@ -4837,15 +4894,18 @@ body.mobile-contracts-route .contract-pdf-status {
   text-align: center;
 }
 
+body:has([data-slot="list-content"]) .contract-pdf-spinner,
 body.mobile-contracts-route .contract-pdf-spinner {
   color: hsl(var(--v3-primary));
 }
 
+body:has([data-slot="list-content"]) .contract-pdf-status-error,
 body.mobile-contracts-route .contract-pdf-status-error {
   flex-direction: column;
   color: hsl(var(--v3-burgundy));
 }
 
+body:has([data-slot="list-content"]) .contract-pdf-status-error a,
 body.mobile-contracts-route .contract-pdf-status-error a {
   color: hsl(var(--v3-primary));
   font-weight: 800;
@@ -4853,41 +4913,49 @@ body.mobile-contracts-route .contract-pdf-status-error a {
   transition: opacity 160ms var(--ease-standard);
 }
 
+body:has([data-slot="list-content"]) .contract-pdf-status-error a:hover,
 body.mobile-contracts-route .contract-pdf-status-error a:hover {
   opacity: 0.78;
 }
 
+body:has([data-slot="list-content"]) .contract-pdf-status-error a:focus-visible,
 body.mobile-contracts-route .contract-pdf-status-error a:focus-visible {
   border-radius: 4px;
   outline: 2px solid hsl(var(--v3-primary));
   outline-offset: 3px;
 }
 
+body:has([data-slot="list-content"]) .contract-doc-icon-primary,
 body.mobile-contracts-route .contract-doc-icon-primary {
   background: hsl(var(--v3-primary-light));
   color: hsl(var(--v3-primary));
 }
 
+body:has([data-slot="list-content"]) .contract-doc-icon-green,
 body.mobile-contracts-route .contract-doc-icon-green {
   background: hsl(var(--v3-green-light));
   color: hsl(var(--v3-green));
 }
 
+body:has([data-slot="list-content"]) .contract-doc-icon-orange,
 body.mobile-contracts-route .contract-doc-icon-orange {
   background: hsl(var(--v3-orange-light));
   color: hsl(var(--v3-orange));
 }
 
+body:has([data-slot="list-content"]) .contract-doc-icon-burgundy,
 body.mobile-contracts-route .contract-doc-icon-burgundy {
   background: hsl(var(--v3-burgundy-light));
   color: hsl(var(--v3-burgundy));
 }
 
+body:has([data-slot="list-content"]) .contract-doc-icon-muted,
 body.mobile-contracts-route .contract-doc-icon-muted {
   background: hsl(var(--v3-dim-white));
   color: hsl(var(--v3-text-muted));
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-header"],
 body.mobile-contracts-route [data-slot="mobile-header"] {
   position: absolute !important;
   top: 0 !important;
@@ -4903,10 +4971,12 @@ body.mobile-contracts-route [data-slot="mobile-header"] {
   color: hsl(var(--v3-text));
 }
 
+body:has([data-slot="list-content"]) [data-slot="floating-quick-actions"],
 body.mobile-contracts-route [data-slot="floating-quick-actions"] {
   display: none !important;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"],
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] {
   position: absolute !important;
   left: 14px !important;
@@ -4933,10 +5003,12 @@ body.mobile-contracts-route [data-slot="mobile-bottom-nav"] {
   z-index: var(--mobile-z-nav);
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav"] > [aria-hidden="true"],
 body.mobile-contracts-route [data-slot="mobile-bottom-nav"] > [aria-hidden="true"] {
   display: none;
 }
 
+body:has([data-slot="list-content"]) [data-slot^="mobile-bottom-nav-"],
 body.mobile-contracts-route [data-slot^="mobile-bottom-nav-"] {
   position: static !important;
   display: flex;
@@ -4950,27 +5022,32 @@ body.mobile-contracts-route [data-slot^="mobile-bottom-nav-"] {
   text-decoration: none;
 }
 
+body:has([data-slot="list-content"]) [data-slot="mobile-bottom-nav-contracts"],
 body.mobile-contracts-route [data-slot="mobile-bottom-nav-contracts"] {
   background: transparent !important;
 }
 
+body:has([data-slot="list-content"]) [data-slot^="mobile-bottom-nav-"] svg,
 body.mobile-contracts-route [data-slot^="mobile-bottom-nav-"] svg {
   width: 18px !important;
   height: 18px !important;
 }
 
+body:has([data-slot="list-content"]) [data-slot^="mobile-bottom-nav-"] span,
 body.mobile-contracts-route [data-slot^="mobile-bottom-nav-"] span {
   font-size: 10px;
   font-weight: 500;
   line-height: 1;
 }
 
+body:has([data-slot="list-content"]):has([data-slot="mobile-detail-stack-track"].show-detail) [data-slot="mobile-bottom-nav"],
 body.mobile-contracts-route:has([data-slot="mobile-detail-stack-track"].show-detail) [data-slot="mobile-bottom-nav"] {
   transform: translateY(calc(100% + 32px)) !important;
   opacity: 0;
   pointer-events: none;
 }
 
+body:has([data-slot="list-content"]) nextjs-portal,
 body.mobile-contracts-route nextjs-portal {
   display: none !important;
 }
@@ -5085,6 +5162,7 @@ body.mobile-dashboard-route .scrim {
 body:has([data-slot="employees-content"]) [data-slot="mobile-detail-stack-detail-page"],
 body:has([data-slot="messages-page"]) [data-slot="mobile-detail-stack-detail-page"],
 body:has([data-slot="prices-page"]) [data-slot="mobile-detail-stack-detail-page"],
+body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-detail-page"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-detail-page"],
 body.mobile-prices-route [data-slot="mobile-detail-stack-detail-page"] {
   top: var(--mobile-detail-top-gap, 5vh) !important;
@@ -5102,6 +5180,7 @@ body.mobile-prices-route [data-slot="mobile-detail-stack-detail-page"] {
 }
 
 body:has([data-slot="messages-page"]) [data-slot="mobile-detail-stack-scrim"],
+body:has([data-slot="list-content"]) [data-slot="mobile-detail-stack-scrim"],
 body.mobile-contracts-route [data-slot="mobile-detail-stack-scrim"] {
   position: fixed;
   top: 0 !important;
@@ -5114,6 +5193,7 @@ body.mobile-contracts-route [data-slot="mobile-detail-stack-scrim"] {
 
 body:has([data-slot="employees-content"]):has([data-slot="mobile-detail-stack-track"].show-detail) [data-slot="mobile-header"],
 body:has([data-slot="messages-page"] .nav-stack.show-detail) [data-slot="mobile-header"],
+body:has([data-slot="list-content"]):has([data-slot="mobile-detail-stack-track"].show-detail) [data-slot="mobile-header"],
 body.mobile-contracts-route:has([data-slot="mobile-detail-stack-track"].show-detail) [data-slot="mobile-header"] {
   z-index: 20 !important;
 }
@@ -5143,6 +5223,7 @@ html:has(body [data-slot="clients-new-page-shell"]),
 html:has(body [data-slot="chat-page"]),
 html:has(body [data-slot="employees-new-page-shell"]),
 html:has(body [data-slot="files-upload-page-shell"]),
+html:has(body [data-slot="list-content"]),
 html:has(body.mobile-contracts-route) {
   background: hsl(var(--v3-dim-white)) !important;
 }
@@ -5162,6 +5243,7 @@ body:has([data-slot="clients-new-page-shell"]),
 body:has([data-slot="chat-page"]),
 body:has([data-slot="employees-new-page-shell"]),
 body:has([data-slot="files-upload-page-shell"]),
+body:has([data-slot="list-content"]),
 body.mobile-contracts-route {
   background: hsl(var(--v3-dim-white)) !important;
 }
@@ -5181,6 +5263,7 @@ body:has([data-slot="clients-new-page-shell"]) [data-slot="app-root"],
 body:has([data-slot="chat-page"]) [data-slot="app-root"],
 body:has([data-slot="employees-new-page-shell"]) [data-slot="app-root"],
 body:has([data-slot="files-upload-page-shell"]) [data-slot="app-root"],
+body:has([data-slot="list-content"]) [data-slot="app-root"],
 body.mobile-contracts-route [data-slot="app-root"] {
   padding: 0 !important;
   background: hsl(var(--v3-dim-white)) !important;
@@ -5203,6 +5286,7 @@ body:has([data-slot="clients-new-page-shell"]) [data-slot="app-root"]::before,
 body:has([data-slot="chat-page"]) [data-slot="app-root"]::before,
 body:has([data-slot="employees-new-page-shell"]) [data-slot="app-root"]::before,
 body:has([data-slot="files-upload-page-shell"]) [data-slot="app-root"]::before,
+body:has([data-slot="list-content"]) [data-slot="app-root"]::before,
 body.mobile-contracts-route [data-slot="app-root"]::before {
   display: none !important;
   content: none !important;
@@ -5223,6 +5307,7 @@ body:has([data-slot="clients-new-page-shell"]) [data-slot="app-content"],
 body:has([data-slot="chat-page"]) [data-slot="app-content"],
 body:has([data-slot="employees-new-page-shell"]) [data-slot="app-content"],
 body:has([data-slot="files-upload-page-shell"]) [data-slot="app-content"],
+body:has([data-slot="list-content"]) [data-slot="app-content"],
 body.mobile-contracts-route [data-slot="app-content"] {
   border-radius: 0 !important;
 }
@@ -5242,6 +5327,7 @@ body:has([data-slot="clients-new-page-shell"]) nextjs-portal,
 body:has([data-slot="chat-page"]) nextjs-portal,
 body:has([data-slot="employees-new-page-shell"]) nextjs-portal,
 body:has([data-slot="files-upload-page-shell"]) nextjs-portal,
+body:has([data-slot="list-content"]) nextjs-portal,
 body.mobile-contracts-route nextjs-portal,
 body.mobile-prices-route nextjs-portal {
   display: none !important;
@@ -5687,6 +5773,7 @@ body:has([data-slot="dashboard-page"]) [data-slot="main-content"],
 body:has([data-slot="employees-content"]) [data-slot="main-content"],
 body:has([data-slot="messages-page"]) [data-slot="main-content"],
 body:has([data-slot="prices-page"]) [data-slot="main-content"],
+body:has([data-slot="list-content"]) [data-slot="main-content"],
 body.mobile-contracts-route [data-slot="main-content"],
 body.mobile-dashboard-route [data-slot="main-content"],
 body.mobile-prices-route [data-slot="main-content"] {
@@ -5707,6 +5794,7 @@ body:has([data-slot="dashboard-page"]) .mobile-detail-sheet,
 body:has([data-slot="employees-content"]) .mobile-detail-sheet,
 body:has([data-slot="messages-page"]) .mobile-detail-sheet,
 body:has([data-slot="prices-page"]) .mobile-detail-sheet,
+body:has([data-slot="list-content"]) .mobile-detail-sheet,
 body.mobile-contracts-route .mobile-detail-sheet,
 body.mobile-dashboard-route .mobile-detail-sheet,
 body.mobile-prices-route .mobile-detail-sheet {
@@ -5817,6 +5905,7 @@ nav[data-slot="mobile-bottom-nav"] a {
   font-family: "NanumSquare Neo", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", -apple-system, sans-serif;
 }
 
+body:has([data-slot="list-content"]) nav[data-slot="mobile-bottom-nav"] [data-slot="mobile-bottom-indicator"],
 body.mobile-contracts-route nav[data-slot="mobile-bottom-nav"] [data-slot="mobile-bottom-indicator"] {
   display: block !important;
 }
@@ -5825,16 +5914,20 @@ nav[data-slot="mobile-bottom-nav"] a[aria-current="page"][data-slot^="mobile-bot
   background: transparent !important;
 }
 
+body:has([data-slot="list-content"]) [data-slot="list-content"],
 body.mobile-contracts-route [data-slot="list-content"] {
   padding: 76px 14px 76px !important;
   overflow-y: auto;
 }
 
+html:has(body [data-slot="list-content"]),
 html:has(body.mobile-contracts-route),
+body:has([data-slot="list-content"]),
 body.mobile-contracts-route {
   background: hsl(var(--v3-dim-white)) !important;
 }
 
+body:has([data-slot="list-content"]) [data-slot="app-root"],
 body.mobile-contracts-route [data-slot="app-root"] {
   width: min(100vw, 390px) !important;
   max-width: 390px !important;
@@ -5848,11 +5941,13 @@ body.mobile-contracts-route [data-slot="app-root"] {
   box-shadow: none !important;
 }
 
+body:has([data-slot="list-content"]) [data-slot="app-root"]::before,
 body.mobile-contracts-route [data-slot="app-root"]::before {
   display: none !important;
   content: none !important;
 }
 
+body:has([data-slot="list-content"]) [data-slot="app-content"],
 body.mobile-contracts-route [data-slot="app-content"] {
   width: 100%;
   height: 100%;

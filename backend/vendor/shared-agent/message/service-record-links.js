@@ -1,11 +1,54 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SERVICE_RECORD_LINK_DEFAULT_TEMPLATE = void 0;
+exports.SERVICE_RECORD_LINK_DEFAULT_TEMPLATE = exports.SERVICE_RECORD_BUNDLE_TOKEN_PREFIX = void 0;
+exports.isServiceRecordBundleToken = isServiceRecordBundleToken;
+exports.isRecordLinkGroupSnapshotV2 = isRecordLinkGroupSnapshotV2;
+exports.serviceRecordBundleTokenFromUrl = serviceRecordBundleTokenFromUrl;
+exports.serviceRecordBundleResponseToken = serviceRecordBundleResponseToken;
+exports.hasSingleServiceRecordBundleUrl = hasSingleServiceRecordBundleUrl;
 exports.renderServiceRecordLinks = renderServiceRecordLinks;
 const utils_1 = require("../template/utils");
 const LEGACY_LINK_BLOCK = "제공기록지 링크\n{{serviceRecordUrl}}";
 const DEFAULT_INTRO_END = "시작 서비스 제공기록지 작성 링크입니다.";
 const MAX_CARRIER_BYTES = 2000;
+const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+exports.SERVICE_RECORD_BUNDLE_TOKEN_PREFIX = "efl_bundle__";
+const BUNDLE_TOKEN = /^efl_bundle__[A-Za-z0-9_-]{35}$/;
+function isServiceRecordBundleToken(value) {
+    return typeof value === "string" && value.length === 47 && BUNDLE_TOKEN.test(value);
+}
+function isUuid(value) {
+    return typeof value === "string" && value.length === 36 && UUID.test(value);
+}
+function readTargets(value) {
+    if (!Array.isArray(value))
+        return null;
+    const targets = new Map();
+    for (const target of value) {
+        const caseId = target?.caseId;
+        const version = target?.assignmentVersion;
+        if (!isUuid(caseId) || typeof version !== "number" || !Number.isInteger(version)
+            || version < 1 || version > 2_147_483_647 || targets.has(caseId.toLowerCase()))
+            return null;
+        targets.set(caseId.toLowerCase(), version);
+    }
+    return targets;
+}
+/** Validates stored v2 proof shape and subset consistency before any database lookup. */
+function isRecordLinkGroupSnapshotV2(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return false;
+    const proof = value;
+    if (proof.version !== 2 || !isUuid(proof.bundleId) || typeof proof.sourceHash !== "string" || !proof.sourceHash
+        || (proof.previewHash !== undefined && (typeof proof.previewHash !== "string" || !proof.previewHash))
+        || (proof.requestIds !== undefined && (!Array.isArray(proof.requestIds) || ![...proof.requestIds].every(isUuid)))) {
+        return false;
+    }
+    const access = readTargets(proof.accessMembers);
+    const occurrence = readTargets(proof.members);
+    return !!access && access.size >= 2 && !!occurrence && occurrence.size > 0
+        && [...occurrence].every(([caseId, version]) => access.get(caseId) === version);
+}
 exports.SERVICE_RECORD_LINK_DEFAULT_TEMPLATE = `[사회서비스 제공자 품질평가 A등급]
 안녕하세요, 인천 아이미래로 입니다 :)
 
@@ -30,7 +73,35 @@ function getUrlKey(url) {
         return null;
     }
 }
-function validMembers(count, members) {
+/** Reads a credential from the exact URL shape emitted by the bundle issuer. */
+function serviceRecordBundleTokenFromUrl(url) {
+    const key = getUrlKey(url);
+    if (key === null || /[?#]/.test(url))
+        return null;
+    const pathname = new URL(key).pathname;
+    const token = pathname.split("/").pop();
+    return isServiceRecordBundleToken(token) && pathname.endsWith(`/service-record/${token}`) ? token : null;
+}
+function serviceRecordBundleResponseToken(response) {
+    if (response.version !== 2 || !isUuid(response.bundleId) || !Array.isArray(response.members) || response.members.length < 2
+        || !readTargets(response.members))
+        return null;
+    let previousRank = 0;
+    for (const member of response.members) {
+        if (!Number.isSafeInteger(member.activeRank) || member.activeRank <= previousRank
+            || member.serviceRecordUrl !== response.serviceRecordUrl)
+            return null;
+        previousRank = member.activeRank;
+    }
+    return serviceRecordBundleTokenFromUrl(response.serviceRecordUrl);
+}
+/** The only HTTP(S) URL in the body is the complete, standalone bundle URL. */
+function hasSingleServiceRecordBundleUrl(content, url) {
+    const links = content.match(/https?:\/\/[^\s]+/gi);
+    const start = content.indexOf(url);
+    return links?.length === 1 && links[0] === url && (start === 0 || /\s/.test(content.charAt(start - 1)));
+}
+function validMembers(count, members, bundleUrl) {
     if (count !== null && (!Number.isSafeInteger(count) || count < 1))
         return false;
     if (!Array.isArray(members) || members.length === 0 || members.length > (count ?? 1))
@@ -51,31 +122,41 @@ function validMembers(count, members) {
                 return false;
             ranks.add(activeRank);
         }
-        const urlKey = getUrlKey(url);
-        if (urlKey === null || urls.has(urlKey))
-            return false;
-        urls.add(urlKey);
+        if (bundleUrl !== undefined) {
+            if (url !== bundleUrl)
+                return false;
+        }
+        else {
+            const urlKey = getUrlKey(url);
+            if (urlKey === null || urls.has(urlKey))
+                return false;
+            urls.add(urlKey);
+        }
     }
     return true;
 }
 const KOREAN_ORDINALS = ["첫째", "둘째", "셋째", "넷째", "다섯째", "여섯째", "일곱째", "여덟째", "아홉째", "열째"];
-function renderRankedLinks(members) {
+function renderRankedLinks(members, bundleUrl) {
     const ordered = [...members].sort((left, right) => (left.activeRank ?? 1) - (right.activeRank ?? 1));
     const ordinals = ordered.map(({ activeRank }) => KOREAN_ORDINALS[(activeRank ?? 1) - 1] ?? `${activeRank}번째`);
     const subjects = ordinals.join(ordinals.length === 2 ? "와 " : ", ");
     const action = ordinals.length > 1 ? "각각 작성해 주세요." : "작성해 주세요.";
     return {
-        instruction: `${subjects}의 기록지를 ${action}`,
-        blocks: ordered.map(({ url }, index) => `${ordinals[index]} 아기 제공기록지\n${url}`).join("\n\n"),
+        instruction: bundleUrl === undefined
+            ? `${subjects}의 기록지를 ${action}`
+            : `${subjects}의 제공기록지를 아래 링크에서 각각 작성해 주세요.`,
+        blocks: bundleUrl === undefined
+            ? ordered.map(({ url }, index) => `${ordinals[index]} 아기 제공기록지\n${url}`).join("\n\n")
+            : `제공기록지 링크\n${bundleUrl}`,
     };
 }
 function renderLinkTemplate(template, variables, links) {
     // Match the same variable syntax as renderTemplate, including whitespace inside braces.
     const matches = [...template.matchAll(/\{\{([^}]+)\}\}/g)].filter(([, rawKey]) => {
-        const key = rawKey.trim();
+        const key = rawKey?.trim();
         return key === "serviceRecordLinks" || key === "serviceRecordUrl";
     });
-    const insertion = matches.find(([, rawKey]) => rawKey.trim() === "serviceRecordLinks") ?? matches[0];
+    const insertion = matches.find(([, rawKey]) => rawKey?.trim() === "serviceRecordLinks") ?? matches[0];
     if (!insertion)
         return null;
     let content = "";
@@ -131,19 +212,26 @@ function fitsCarrier(content) {
     return bytes > 0;
 }
 function renderServiceRecordLinks(input) {
-    const { template, variables, householdBabyCount, members } = input;
-    if (typeof template !== "string" || !variables || typeof variables !== "object") {
+    const { version, template, variables, householdBabyCount, members } = input;
+    if ((version !== undefined && version !== 1 && version !== 2)
+        || typeof template !== "string" || !variables || typeof variables !== "object") {
         return { ok: false, reason: "invalid_template" };
     }
-    if (!validMembers(householdBabyCount, members))
+    const first = Array.isArray(members) ? members[0] : undefined;
+    if (!first)
         return { ok: false, reason: "invalid_members" };
-    const first = members[0];
+    const bundleUrl = version === 2 ? first.url : undefined;
+    if (version === 2 && (!bundleUrl || members.length < 2 || !serviceRecordBundleTokenFromUrl(bundleUrl))) {
+        return { ok: false, reason: "invalid_members" };
+    }
+    if (!validMembers(householdBabyCount, members, bundleUrl))
+        return { ok: false, reason: "invalid_members" };
     const isUnambiguousSingleton = householdBabyCount === 1 ||
         (householdBabyCount === null && first.activeRank === null);
     let effectiveTemplate = template;
     let links = first.url;
     if (!isUnambiguousSingleton) {
-        const { instruction, blocks } = renderRankedLinks(members);
+        const { instruction, blocks } = renderRankedLinks(members, bundleUrl);
         if (template === exports.SERVICE_RECORD_LINK_DEFAULT_TEMPLATE) {
             effectiveTemplate = template
                 .replace(DEFAULT_INTRO_END, `${DEFAULT_INTRO_END}\n${instruction}`)
@@ -154,10 +242,18 @@ function renderServiceRecordLinks(input) {
             links = `${instruction}\n\n${blocks}`;
         }
     }
-    const content = renderLinkTemplate(effectiveTemplate, variables, links);
+    // Bundle messages only interpolate the existing service-record template fields.
+    // Member names and arbitrary caller-supplied variables never enter the SMS.
+    const templateVariables = version === 2 ? Object.fromEntries(["name", "employeeName", "clientName", "serviceStartDate", "serviceEndDate"]
+        .filter((key) => Object.prototype.hasOwnProperty.call(variables, key) && typeof variables[key] === "string")
+        .map((key) => [key, variables[key]])) : variables;
+    const content = renderLinkTemplate(effectiveTemplate, templateVariables, links);
     if (content === null)
         return { ok: false, reason: "missing_link_placeholder" };
+    if (bundleUrl !== undefined && !hasSingleServiceRecordBundleUrl(content, bundleUrl)) {
+        return { ok: false, reason: "invalid_template" };
+    }
     if (!fitsCarrier(content))
         return { ok: false, reason: "message_too_large" };
-    return { ok: true, content, buttonUrl: isUnambiguousSingleton ? first.url : null };
+    return { ok: true, content, buttonUrl: bundleUrl ?? (isUnambiguousSingleton ? first.url : null) };
 }

@@ -51,11 +51,14 @@ const mockUpdateClientMutateAsync = jest.fn().mockResolvedValue({});
 const mockDeleteClientMutateAsync = jest.fn().mockResolvedValue({});
 
 let mockClients: Client[] = [];
+let mockClientsLoading = false;
 let mockVoucherPrices: Array<{ duration: string; fullPrice: number; grant: number; actualPrice: number }> = [];
 let mockVoucherYears = [2026];
+let mockVoucherYearsLoading = false;
 type MockVoucherPriceQuery = {
   data?: Array<{ duration: string; fullPrice: string | number; grant: string | number; actualPrice: string | number }>;
   isLoading: boolean;
+  isPending?: boolean;
   isError?: boolean;
 };
 const mockUseVoucherPriceInfos = jest.fn<MockVoucherPriceQuery, [type: string, year: number]>();
@@ -89,8 +92,18 @@ jest.mock("@/providers/LocaleProvider", () => ({
   useLocale: () => "ko",
 }));
 
+// Read while the contract payload is built, which is where a test can make a submission fail
+// between registering the client and enqueuing the contract.
+let mockIssuerPhoneError: Error | null = null;
 jest.mock("@/hooks/useGetAuthUser", () => ({
-  useGetAuthUser: () => ({ data: { phone: "010-1234-5678" } }),
+  useGetAuthUser: () => ({
+    data: {
+      get phone() {
+        if (mockIssuerPhoneError) throw mockIssuerPhoneError;
+        return "010-1234-5678";
+      },
+    },
+  }),
 }));
 
 jest.mock("@/hooks/useEformsign", () => ({
@@ -117,7 +130,7 @@ jest.mock("@/hooks/useClients", () => ({
   useCreateClient: () => ({ mutateAsync: mockCreateClientMutateAsync, isPending: false }),
   useUpdateClient: () => ({ mutateAsync: mockUpdateClientMutateAsync, isPending: false }),
   useDeleteClient: () => ({ mutateAsync: mockDeleteClientMutateAsync, isPending: false }),
-  useAllClients: () => ({ data: mockClients, isLoading: false }),
+  useAllClients: () => ({ data: mockClientsLoading ? undefined : mockClients, isLoading: mockClientsLoading }),
 }));
 
 jest.mock("@/hooks/useEmployees", () => ({
@@ -126,7 +139,7 @@ jest.mock("@/hooks/useEmployees", () => ({
 
 jest.mock("@/hooks", () => ({
   useVoucherPriceInfos: (type: string, year: number) => mockUseVoucherPriceInfos(type, year),
-  useVoucherYears: () => ({ data: mockVoucherYears, isLoading: false }),
+  useVoucherYears: () => ({ data: mockVoucherYears, isLoading: mockVoucherYearsLoading }),
   useAreaTemplates: () => ({ data: mockAreaTemplates, isLoading: false }),
 }));
 
@@ -495,7 +508,13 @@ describe("ContractCreationForm — initialClient mode", () => {
     mockClients = [{ ...mockClients[0], copaymentReceivedDate: "2026-11-19" }];
     rerender(form());
     expect(payment).toHaveValue("2026-11-21");
-    await submitQueue("accepted");
+    // The draft's client is in the list with other values, so staff are asked before anything is sent.
+    const submit = screen.getByTestId("contract-creation-submit");
+    fireEvent.click(submit);
+    fireEvent.click(await screen.findByRole("button", { name: "계약서에만 반영" }));
+    await waitFor(() => expect(mockEnqueueDocumentCreation).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(useFormStore.getState().voucherType).toBe(""));
+    expect(submit).toBeDisabled();
     expect(mockEnqueueDocumentCreation).toHaveBeenCalledWith(expect.objectContaining({
       clientId: 42,
       contractData: expect.objectContaining({
@@ -595,6 +614,25 @@ describe("ContractCreationForm — initialClient mode", () => {
     rerender(form(0));
     openSelector();
     expect(selectClient(savedB)).toHaveValue("2026-11-22");
+  });
+
+  // A development server runs the opening effects twice, the second time with the values of the first render.
+  it.each([
+    ["an empty draft", {}],
+    ["an unfinished draft that starts the same day", { startDate: "2026-08-05", voucherDuration: "10" }],
+  ])("keeps the stored end date of the client the form was opened from under StrictMode over %s", (_draft, left) => {
+    const stored = { ...clientA, endDate: "2026-09-04" };
+    useFormStore.setState(left);
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ContractCreationForm initialClient={stored} activeStep={CONTRACT_INFO_STEP_INDEX} />
+      </QueryClientProvider>,
+      { wrapper: StrictMode },
+    );
+
+    expect(screen.getByLabelText("계약 종료일")).toHaveValue("2026-09-04");
+    expect(useFormStore.getState().endDate).toBe("2026-09-04");
   });
 
   it("re-applies cleanly for a different initialClient after unmount+remount, with no residue from the previous client", () => {
@@ -698,6 +736,42 @@ describe("ContractCreationForm — initialClient mode", () => {
     expect(onSubmissionStateChange.mock.calls[0]).toEqual([true]);
   });
 
+  it("says that nothing was sent when another initialClient replaces the draft during the calendar check", async () => {
+    let answer!: () => void;
+    const calendar = useBusinessDayCalendar();
+    const pendingCheck = {
+      ...calendar,
+      refreshForSave: () => new Promise<Awaited<ReturnType<typeof calendar.refreshForSave>>>((resolve) => {
+        answer = () => resolve({ ok: true, calendar: calendar.calendar, changed: false });
+      }),
+    };
+    jest.mocked(useBusinessDayCalendar).mockImplementation(() => pendingCheck);
+    try {
+      const queryClient = new QueryClient();
+      const form = (initialClient: Client) => (
+        <QueryClientProvider client={queryClient}>
+          <ContractCreationForm initialClient={initialClient} activeStep={3} />
+        </QueryClientProvider>
+      );
+      const view = render(form(clientA));
+      act(() => useFormStore.setState({ employeeId: 7, employeeName: "최가나", employeePhone: "01000005787" }));
+      fireEvent.change(document.getElementById("contract-creation-payment-date")!, { target: { value: "2026-08-05" } });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("contract-creation-submit"));
+      });
+
+      view.rerender(form(clientB));
+      await act(async () => answer());
+
+      expect(mockEnqueueDocumentCreation).not.toHaveBeenCalled();
+      expect(mockToast.mock.calls).toEqual([
+        [{ variant: "destructive", description: "계약서 생성 중 오류가 발생했어요." }],
+      ]);
+    } finally {
+      jest.mocked(useBusinessDayCalendar).mockImplementation(() => calendar);
+    }
+  });
+
   it("signals onSubmissionStateChange(false) even when enqueue rejects", async () => {
     seedValidContract();
     mockEnqueueDocumentCreation.mockRejectedValue(new Error("Network Error"));
@@ -731,6 +805,7 @@ describe("ContractCreationForm voucher year", () => {
     endDate: "2027-01-05",
   });
   let nextYearPrices: MockVoucherPriceQuery;
+  let currentYearPrices: MockVoucherPriceQuery;
 
   beforeEach(() => {
     jest.useFakeTimers({ now: pricingClock });
@@ -739,13 +814,12 @@ describe("ContractCreationForm voucher year", () => {
     mockUseVoucherPriceInfos.mockClear();
     mockEnqueueDocumentCreation.mockClear();
     nextYearPrices = { data: [{ duration: "15", ...nextAmounts }], isLoading: false };
+    currentYearPrices = { data: [{ duration: "15", ...previousRowAmounts }], isLoading: false };
     mockUseVoucherPriceInfos.mockImplementation((type, year) => {
       if (type !== "A가1형") return { data: [], isLoading: false };
       if (year === 2027) return nextYearPrices;
-      return {
-        data: [{ duration: "15", ...(year === 2025 ? pickedYearAmounts : previousRowAmounts) }],
-        isLoading: false,
-      };
+      if (year === 2026) return currentYearPrices;
+      return { data: [{ duration: "15", ...pickedYearAmounts }], isLoading: false };
     });
     useFormStore.getState().resetAll();
   });
@@ -754,6 +828,8 @@ describe("ContractCreationForm voucher year", () => {
     jest.useRealTimers();
     mockClients = [];
     mockVoucherYears = [2026];
+    mockVoucherYearsLoading = false;
+    mockClientsLoading = false;
   });
 
   it("requests 2026 rows for a client who started 2026-12-14 and keeps the saved prices", () => {
@@ -780,6 +856,7 @@ describe("ContractCreationForm voucher year", () => {
   function renderPricingForm(step = 3) {
     seedValidContract({
       voucherType: "A가1형",
+      voucherYear: 2026,
       startDate: "2026-12-28",
       endDate: "2027-01-18",
       paymentDate: "2026-12-28",
@@ -1035,7 +1112,7 @@ describe("ContractCreationForm voucher year", () => {
   });
 
   it.each([true, false])("clears amounts on unmount only for a pending re-price (pending: %s)", (pending) => {
-    seedValidContract({ voucherType: "A가1형", startDate: "2026-12-28", paymentDate: "2026-12-28" });
+    seedValidContract({ voucherType: "A가1형", voucherYear: 2026, startDate: "2026-12-28", paymentDate: "2026-12-28" });
     nextYearPrices = { isLoading: true };
     const form = (
       <StrictMode>
@@ -1283,7 +1360,7 @@ describe("ContractCreationForm voucher year", () => {
     expect(useFormStore.getState().voucherYear).toBe(2025);
   });
 
-  it("clears all three amounts when the next client has no stored prices", () => {
+  it("replaces all three amounts with the table row when the next client has no stored prices", () => {
     const nextClient = {
       ...spanningClient, id: 404, phone: "010-1111-3333", fullPrice: null, grant: null, actualPrice: null,
     };
@@ -1292,6 +1369,607 @@ describe("ContractCreationForm voucher year", () => {
     selectClient(spanningClient);
     expect(useFormStore.getState()).toMatchObject(previousAmounts);
     selectClient(nextClient);
-    expect(useFormStore.getState()).toMatchObject(emptyAmounts);
+    expect(useFormStore.getState()).toMatchObject(previousRowAmounts);
+  });
+
+  const PRICE_LOAD_FAILED_TEXT = "요금 정보를 불러오지 못했어요";
+
+  // A draft that was on screen in 2026 and has no contract dates yet.
+  function seedUndatedDraft(overrides: Parameters<typeof seedValidContract>[0] = {}) {
+    seedValidContract({
+      voucherType: "A가1형",
+      voucherYear: 2026,
+      startDate: "",
+      endDate: "",
+      paymentDate: "",
+      ...previousAmounts,
+      ...overrides,
+    });
+  }
+
+  function expectWaitingToSubmit() {
+    const submit = screen.getByTestId("contract-creation-submit");
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    expect(mockEnqueueDocumentCreation).not.toHaveBeenCalled();
+  }
+
+  it("re-prices table amounts when a newly listed year replaces the year on an undated form", async () => {
+    mockVoucherYears = [2026, 2025];
+    seedUndatedDraft();
+    const showStep = renderVoucherForm(2);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+
+    mockVoucherYears = [2027, 2026, 2025];
+    showStep(2);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...nextAmounts });
+
+    showStep(3);
+    editStartDate("2027-01-04");
+    fireEvent.change(document.getElementById("contract-creation-payment-date")!, { target: { value: "2027-01-04" } });
+    fireEvent.click(screen.getByTestId("contract-creation-submit"));
+    await waitFor(() => expect(mockEnqueueDocumentCreation).toHaveBeenCalledWith(expect.objectContaining({
+      contractData: expect.objectContaining({ startDate: "2027-01-04", ...nextAmounts }),
+    })));
+  });
+
+  it("keeps all three amounts when a newly listed year replaces the year after a hand edit", () => {
+    mockVoucherYears = [2026, 2025];
+    seedUndatedDraft();
+    const showStep = renderVoucherForm(2);
+    fireEvent.change(amountInputs()[0], { target: { value: "999000" } });
+
+    mockVoucherYears = [2027, 2026, 2025];
+    showStep(2);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...previousAmounts, fullPrice: "999000" });
+  });
+
+  it("re-prices a remounted draft whose year was picked earlier to the automatic year", () => {
+    seedValidContract({
+      voucherType: "A가1형", voucherYear: 2027, startDate: "2026-12-14", endDate: "2027-01-05", ...nextAmounts,
+    });
+    renderVoucherForm(2);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousRowAmounts });
+  });
+
+  it.each([
+    { outcome: "match", rowAmounts: previousRowAmounts, expectedAmounts: nextAmounts },
+    { outcome: "do not match", rowAmounts: pickedYearAmounts, expectedAmounts: previousAmounts },
+  ])("waits for the old year's rows before switching years, then handles amounts that $outcome", ({ rowAmounts, expectedAmounts }) => {
+    currentYearPrices = { isLoading: true };
+    const showStep = renderPricingForm();
+    editStartDate("2027-01-04");
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+    expectWaitingToSubmit();
+    showStep(2);
+    amountInputs().forEach((input, index) => {
+      expect(input).toBeEnabled();
+      expect(input).toHaveValue(Object.values(previousRowAmounts)[index]);
+    });
+    showStep(3);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+    expectWaitingToSubmit();
+
+    currentYearPrices = { data: [{ duration: "15", ...rowAmounts }], isLoading: false };
+    showStep(3);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...expectedAmounts });
+    expect(screen.getByTestId("contract-creation-submit")).toBeEnabled();
+  });
+
+  it("ends the wait for the old year's rows on a hand edit and keeps the edited amounts", () => {
+    currentYearPrices = { isLoading: true };
+    const showStep = renderPricingForm();
+    editStartDate("2027-01-04");
+    expectWaitingToSubmit();
+
+    showStep(2);
+    fireEvent.change(amountInputs()[0], { target: { value: "999000" } });
+    showStep(3);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...previousAmounts, fullPrice: "999000" });
+    expect(screen.getByTestId("contract-creation-submit")).toBeEnabled();
+
+    currentYearPrices = { data: [{ duration: "15", ...previousRowAmounts }], isLoading: false };
+    showStep(3);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...previousAmounts, fullPrice: "999000" });
+  });
+
+  it("remembers the typed date for a client's amounts while the old year's rows are loading", () => {
+    currentYearPrices = { isLoading: true };
+    const showStep = renderVoucherForm(0);
+    selectClient(spanningClient);
+    showStep(3);
+    editStartDate("2027-01-04");
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+    expectWaitingToSubmit();
+
+    currentYearPrices = { data: [{ duration: "15", ...previousRowAmounts }], isLoading: false };
+    showStep(3);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...nextAmounts });
+  });
+
+  it("switches the year at once on a form without a voucher type", () => {
+    mockUseVoucherPriceInfos.mockImplementation(() => ({ data: undefined, isLoading: false, isPending: true }));
+    mockVoucherYears = [2026, 2025];
+    seedUndatedDraft({ voucherType: "" });
+    const showStep = renderVoucherForm(2);
+    expect(useFormStore.getState().voucherYear).toBe(2026);
+
+    mockVoucherYears = [2027, 2026, 2025];
+    showStep(2);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...previousAmounts });
+  });
+
+  it("decides nothing from an automatic year computed while the year list is loading", () => {
+    mockVoucherYears = [];
+    mockVoucherYearsLoading = true;
+    seedUndatedDraft();
+    const showStep = renderVoucherForm(2);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+
+    mockVoucherYears = [2026, 2025];
+    mockVoucherYearsLoading = false;
+    showStep(2);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+  });
+
+  it("applies a typed date after the year list has loaded and blocks submission until then", () => {
+    mockVoucherYears = [];
+    mockVoucherYearsLoading = true;
+    const showStep = renderPricingForm();
+    editStartDate("2027-01-04");
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+    expectWaitingToSubmit();
+
+    mockVoucherYears = [2027, 2026, 2025];
+    mockVoucherYearsLoading = false;
+    showStep(3);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...nextAmounts });
+    expect(screen.getByTestId("contract-creation-submit")).toBeEnabled();
+  });
+
+  it("remembers the typed date for a client's amounts while the year list is loading", () => {
+    mockVoucherYears = [];
+    mockVoucherYearsLoading = true;
+    const showStep = renderVoucherForm(0);
+    selectClient(spanningClient);
+    showStep(3);
+    editStartDate("2027-01-04");
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+    expectWaitingToSubmit();
+
+    mockVoucherYears = [2027, 2026, 2025];
+    mockVoucherYearsLoading = false;
+    showStep(3);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...nextAmounts });
+  });
+
+  it("re-prices a client's table amounts after a typed date in the next year", () => {
+    const showStep = renderVoucherForm(0);
+    selectClient(spanningClient);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+
+    showStep(3);
+    editStartDate("2027-01-04");
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...nextAmounts });
+  });
+
+  function priceNotice(slot: "voucher-duration-field_message" | "form_start-date-input_helper") {
+    return document.querySelector(`[data-component="desktop_contracts_creation_${slot}"]`);
+  }
+
+  it("says that prices could not be loaded on the voucher and contract-info steps", () => {
+    nextYearPrices = { isLoading: false, isError: true };
+    const showStep = renderVoucherForm(2);
+    chooseOption("A가-1형", "A가1형");
+
+    expect(priceNotice("voucher-duration-field_message")).toHaveTextContent(PRICE_LOAD_FAILED_TEXT);
+    expect(screen.getByText(PRICE_LOAD_FAILED_TEXT)).toBeVisible();
+    expect(screen.getByTestId("contract-creation-next")).toBeDisabled();
+
+    showStep(3);
+    expect(priceNotice("form_start-date-input_helper")).toHaveTextContent(PRICE_LOAD_FAILED_TEXT);
+    expect(screen.getByText(PRICE_LOAD_FAILED_TEXT)).toBeVisible();
+    expect(screen.getByLabelText("계약 시작일")).toHaveAccessibleDescription(PRICE_LOAD_FAILED_TEXT);
+    expect(screen.getByLabelText("계약 시작일")).not.toHaveAttribute("aria-invalid");
+    expect(screen.getByTestId("contract-creation-submit")).toBeDisabled();
+  });
+
+  it("shows no start date notice when a failed lookup leaves the stored amounts", () => {
+    currentYearPrices = { isLoading: false, isError: true };
+    const showStep = renderVoucherForm(0);
+    selectClient(spanningClient);
+    showStep(2);
+    expect(priceNotice("voucher-duration-field_message")).toHaveTextContent(PRICE_LOAD_FAILED_TEXT);
+
+    showStep(3);
+    expect(screen.queryByText(PRICE_LOAD_FAILED_TEXT)).not.toBeInTheDocument();
+    expect(useFormStore.getState()).toMatchObject(previousAmounts);
+  });
+
+  it("shows no price notice when a refresh fails over loaded rows", () => {
+    currentYearPrices = { data: [{ duration: "15", ...previousRowAmounts }], isLoading: false, isError: true };
+    const showStep = renderPricingForm(2);
+    expect(screen.queryByText(PRICE_LOAD_FAILED_TEXT)).not.toBeInTheDocument();
+    act(() => useFormStore.setState(emptyAmounts));
+    showStep(3);
+    expect(screen.queryByText(PRICE_LOAD_FAILED_TEXT)).not.toBeInTheDocument();
+  });
+
+  // A draft for a registered client whose stored price year is not known until the client list arrives.
+  function mountDraftWhileClientListLoads(overrides: Parameters<typeof seedValidContract>[0] = {}) {
+    seedValidContract({
+      clientId: spanningClient.id,
+      voucherType: "A가1형",
+      voucherYear: 2026,
+      startDate: "2027-01-04",
+      endDate: "2027-01-22",
+      paymentDate: "2027-01-04",
+      ...previousAmounts,
+      ...overrides,
+    });
+    mockClientsLoading = true;
+    return renderVoucherForm(3);
+  }
+
+  function loadClientList(voucherIssuanceYear: number) {
+    mockClients = [{ ...spanningClient, voucherIssuanceYear }];
+    mockClientsLoading = false;
+  }
+
+  it("keeps a remounted draft's amounts until the client list gives the stored price year", () => {
+    const showStep = mountDraftWhileClientListLoads();
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+    expectWaitingToSubmit();
+
+    loadClientList(2026);
+    showStep(3);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+    expect(screen.getByTestId("contract-creation-submit")).toBeEnabled();
+  });
+
+  it("never blanks the draft's amounts when the next year's lookup fails while the client list loads", () => {
+    nextYearPrices = { isLoading: false, isError: true };
+    const showStep = mountDraftWhileClientListLoads();
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+
+    loadClientList(2026);
+    showStep(3);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+  });
+
+  it("blocks submission while the client list loads even when the date's year matches the form", () => {
+    const showStep = mountDraftWhileClientListLoads({ startDate: "2026-12-14", endDate: "2027-01-05" });
+    expectWaitingToSubmit();
+
+    loadClientList(2025);
+    showStep(3);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2025, ...pickedYearAmounts });
+    expect(screen.getByTestId("contract-creation-submit")).toBeEnabled();
+  });
+
+  it("does not wait for the client list when the client came from the initialClient prop", () => {
+    mockClientsLoading = true;
+    renderWithProviders(<ContractCreationForm initialClient={spanningClient} activeStep={3} />);
+    act(() => useFormStore.setState({ employeeId: 7, employeeName: "최가나", employeePhone: "01000005787" }));
+    fireEvent.change(document.getElementById("contract-creation-payment-date")!, { target: { value: "2026-12-14" } });
+    expect(screen.getByTestId("contract-creation-submit")).toBeEnabled();
+
+    editStartDate("2027-01-04");
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...nextAmounts });
+    expect(screen.getByTestId("contract-creation-submit")).toBeEnabled();
+  });
+
+  it("submits a draft without a client while the client list loads", async () => {
+    seedValidContract({
+      clientId: null,
+      voucherType: "A가1형",
+      voucherYear: 2026,
+      startDate: "2026-12-14",
+      endDate: "2027-01-05",
+      paymentDate: "2026-12-14",
+      ...previousAmounts,
+    });
+    mockClientsLoading = true;
+    renderVoucherForm(3);
+
+    const submit = screen.getByTestId("contract-creation-submit");
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(mockEnqueueDocumentCreation).toHaveBeenCalledWith(expect.objectContaining({
+      contractData: expect.objectContaining({ startDate: "2026-12-14", ...previousAmounts }),
+    })));
+  });
+
+  it("submits a year picked by staff for a selected client while the client list loads", async () => {
+    const showStep = mountDraftWhileClientListLoads();
+    showStep(2);
+    const yearSelect = screen.getByRole("option", { name: "2025년" }).closest("select")!;
+    fireEvent.change(yearSelect, { target: { value: "2025" } });
+    chooseOption("A가-1형", "A가1형");
+    chooseOption("15일", "15");
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2025, ...pickedYearAmounts });
+
+    showStep(3);
+    const submit = screen.getByTestId("contract-creation-submit");
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(mockEnqueueDocumentCreation).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: spanningClient.id,
+      contractData: expect.objectContaining(pickedYearAmounts),
+    })));
+  });
+
+  const undatedClient = makeClient({ ...spanningClient, startDate: null, endDate: null });
+
+  it("re-prices amounts staff reselected after loading a client when the year list gains a year", () => {
+    mockClients = [undatedClient];
+    mockVoucherYears = [2026, 2025];
+    const showStep = renderVoucherForm(0);
+    selectClient(undatedClient);
+    showStep(2);
+    const typeSelect = screen.getByRole("option", { name: "A가-2형" }).closest("select")!;
+    fireEvent.change(typeSelect, { target: { value: "A가2형" } });
+    fireEvent.change(typeSelect, { target: { value: "A가1형" } });
+    expect(useFormStore.getState()).toMatchObject({ voucherType: "A가1형", voucherDuration: "", ...emptyAmounts });
+    // Completing the draft in the store leaves the reset to the type handler alone;
+    // choosing the duration on screen would reset the mark a second time.
+    act(() => useFormStore.setState({ voucherDuration: "15", ...previousAmounts }));
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousAmounts });
+
+    mockVoucherYears = [2027, 2026, 2025];
+    showStep(2);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...nextAmounts });
+  });
+
+  it("treats re-priced amounts as table amounts when the year changes again", () => {
+    const showStep = renderVoucherForm(0);
+    selectClient(spanningClient);
+    showStep(3);
+    editStartDate("2027-01-04");
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2027, ...nextAmounts });
+
+    mockVoucherYears = [2026, 2025];
+    showStep(3);
+    expect(useFormStore.getState()).toMatchObject({ voucherYear: 2026, ...previousRowAmounts });
+  });
+});
+
+// A pressed submission goes on after staff leave the form, and nobody sees what the form would show.
+describe("ContractCreationForm — a failure that arrives after staff left the form", () => {
+  const GENERIC_FAILURE = "계약서 생성 중 오류가 발생했어요.";
+  const UNCERTAIN_FAILURE = "전송 여부를 확인하지 못했어요. 처리중 목록에서 이 고객의 작업을 확인해 주세요.";
+  const REMAINING_CLIENT_FAILURE = `${GENERIC_FAILURE} 방금 자동 등록된 고객이 남아 있어요.`;
+  const destructive = (description: string) => [[{ variant: "destructive", description }]];
+  const httpError = (status: number) =>
+    Object.assign(new Error(`HTTP ${status}`), { isAxiosError: true, response: { status, data: {} } });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(console, "error").mockImplementation(() => undefined);
+    mockEnqueueDocumentCreation.mockReset().mockResolvedValue({ jobId: "job-1", status: "queued", existing: false });
+    mockCreateClientMutateAsync.mockReset().mockResolvedValue({ id: 999 });
+    mockDeleteClientMutateAsync.mockReset().mockResolvedValue({});
+    mockClients = [];
+    mockIssuerPhoneError = null;
+    mockUseVoucherPriceInfos.mockImplementation(() => ({ data: [], isLoading: false }));
+    useFormStore.getState().resetAll();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function deferred<T = unknown>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function submitForm(draft: Parameters<typeof seedValidContract>[0] = {}) {
+    seedValidContract(draft);
+    const onSubmissionStateChange = jest.fn();
+    const view = renderWithProviders(
+      <ContractCreationForm
+        activeStep={CONTRACT_INFO_STEP_INDEX}
+        onActiveStepChange={jest.fn()}
+        onSubmissionStateChange={onSubmissionStateChange}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("contract-creation-submit"));
+    return { view, onSubmissionStateChange };
+  }
+
+  it.each([
+    { kind: "rejection", error: () => httpError(503), copy: GENERIC_FAILURE },
+    { kind: "unknown outcome", error: () => new Error("Network Error"), copy: UNCERTAIN_FAILURE },
+  ])("shows a $kind as one toast", async ({ error, copy }) => {
+    const enqueue = deferred();
+    mockEnqueueDocumentCreation.mockImplementationOnce(() => enqueue.promise);
+    const { view, onSubmissionStateChange } = submitForm();
+    await waitFor(() => expect(mockEnqueueDocumentCreation).toHaveBeenCalledTimes(1));
+    view.unmount();
+
+    await act(async () => enqueue.reject(error()));
+
+    expect(mockToast.mock.calls).toEqual(destructive(copy));
+    expect(onSubmissionStateChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("says that the registered client remains, without asking to delete it", async () => {
+    const registration = deferred();
+    mockCreateClientMutateAsync.mockImplementationOnce(() => registration.promise);
+    const { view, onSubmissionStateChange } = submitForm({ clientId: null });
+    await waitFor(() => expect(mockCreateClientMutateAsync).toHaveBeenCalledTimes(1));
+    view.unmount();
+    mockIssuerPhoneError = new Error("issuer");
+
+    await act(async () => registration.resolve({ id: 999 }));
+
+    expect(mockToast.mock.calls).toEqual(destructive(REMAINING_CLIENT_FAILURE));
+    // A question nobody can answer would leave the run waiting.
+    expect(onSubmissionStateChange).toHaveBeenLastCalledWith(false);
+    expect(mockDeleteClientMutateAsync).not.toHaveBeenCalled();
+    expect(useFormStore.getState().clientId).toBe(999);
+  });
+
+  it("shows a failed removal of the registered client as a toast", async () => {
+    const removal = deferred();
+    mockDeleteClientMutateAsync.mockImplementationOnce(() => removal.promise);
+    mockIssuerPhoneError = new Error("issuer");
+    const { view } = submitForm({ clientId: null });
+    fireEvent.click(await screen.findByRole("button", { name: "확인" }));
+    await waitFor(() => expect(mockDeleteClientMutateAsync).toHaveBeenCalledWith(999));
+    view.unmount();
+
+    await act(async () => removal.reject(httpError(500)));
+
+    expect(mockToast.mock.calls).toEqual(destructive("고객 삭제에 실패했어요."));
+  });
+
+  it("shows the error in the form, with no toast, while the form is open", async () => {
+    mockEnqueueDocumentCreation.mockRejectedValueOnce(httpError(503));
+    submitForm();
+
+    expect(await screen.findByText(GENERIC_FAILURE)).toBeInTheDocument();
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    {
+      outcome: "fails",
+      answer: { ok: false as const },
+      copy: "공휴일 정보를 불러오지 못했어요.",
+    },
+    {
+      outcome: "brings changed holidays",
+      answer: { ok: true as const, changed: true },
+      copy: "공휴일 정보가 바뀌어 날짜를 다시 계산했어요. 확인 후 다시 저장해 주세요.",
+    },
+    {
+      outcome: "cannot calculate the end date",
+      answer: { ok: true as const, changed: false, unsupported: true },
+      copy: UNSUPPORTED_YEAR_NOTICE_TEXT,
+    },
+  ])("when the calendar check before saving $outcome", ({ answer, copy }) => {
+    it.each(["after staff left the form", "while the form is open"])("says so %s", async (when) => {
+      const calendar = useBusinessDayCalendar();
+      const check = deferred<Awaited<ReturnType<typeof calendar.refreshForSave>>>();
+      const pendingCheck = { ...calendar, refreshForSave: () => check.promise };
+      jest.mocked(useBusinessDayCalendar).mockImplementation(() => pendingCheck);
+      try {
+        const { view } = submitForm();
+        if (when === "after staff left the form") view.unmount();
+        const unsupported = "unsupported" in answer;
+        await act(async () => check.resolve((answer.ok
+          ? {
+            ok: true,
+            changed: answer.changed,
+            calendar: unsupported
+              ? { ...calendar.calendar, calcEndDateBusinessDays: () => { throw new Error("unsupported year"); } }
+              : calendar.calendar,
+          }
+          : { ok: false }) as Awaited<ReturnType<typeof calendar.refreshForSave>>));
+
+        expect(mockEnqueueDocumentCreation).not.toHaveBeenCalled();
+        if (when === "after staff left the form") {
+          expect(mockToast.mock.calls).toEqual(destructive(copy));
+        } else {
+          expect(screen.getByText(copy)).toBeInTheDocument();
+          expect(mockToast).not.toHaveBeenCalled();
+        }
+      } finally {
+        jest.mocked(useBusinessDayCalendar).mockImplementation(() => calendar);
+      }
+    });
+  });
+
+  // Every question a run asks has its own answer, so none of them is assumed once nobody can see it.
+  describe("a question of the run", () => {
+    // Differs from the seeded draft only in the address.
+    const storedClient = makeClient({
+      id: 42, name: "정다라", phone: "010-0000-6621", address: "인천시 서구", areaId: "인천",
+    });
+    const duplicatePhone = () => Object.assign(httpError(409), {
+      response: { status: 409, data: { code: "CLIENT_PHONE_ALREADY_REGISTERED" } },
+    });
+
+    function expectNothingWritten() {
+      expect(mockUpdateClientMutateAsync).not.toHaveBeenCalled();
+      expect(mockDeleteClientMutateAsync).not.toHaveBeenCalled();
+      expect(mockEnqueueDocumentCreation).not.toHaveBeenCalled();
+    }
+
+    it("is not asked about a customer difference once the form is gone", async () => {
+      mockClients = [storedClient];
+      const calendar = useBusinessDayCalendar();
+      const check = deferred<Awaited<ReturnType<typeof calendar.refreshForSave>>>();
+      const pendingCheck = { ...calendar, refreshForSave: () => check.promise };
+      jest.mocked(useBusinessDayCalendar).mockImplementation(() => pendingCheck);
+      try {
+        const { view, onSubmissionStateChange } = submitForm();
+        view.unmount();
+
+        await act(async () => check.resolve({ ok: true, calendar: calendar.calendar, changed: false }));
+
+        expect(mockToast.mock.calls).toEqual(destructive(GENERIC_FAILURE));
+        expect(onSubmissionStateChange).toHaveBeenLastCalledWith(false);
+        expectNothingWritten();
+      } finally {
+        jest.mocked(useBusinessDayCalendar).mockImplementation(() => calendar);
+      }
+    });
+
+    it("is not asked about a duplicate phone once the form is gone", async () => {
+      const registration = deferred();
+      mockCreateClientMutateAsync.mockImplementationOnce(() => registration.promise);
+      const { view, onSubmissionStateChange } = submitForm({ clientId: null });
+      await waitFor(() => expect(mockCreateClientMutateAsync).toHaveBeenCalledTimes(1));
+      view.unmount();
+
+      await act(async () => registration.reject(duplicatePhone()));
+
+      expect(mockToast.mock.calls).toEqual(destructive(GENERIC_FAILURE));
+      expect(onSubmissionStateChange).toHaveBeenLastCalledWith(false);
+      expect(mockCreateClientMutateAsync).toHaveBeenCalledTimes(1);
+      expectNothingWritten();
+    });
+
+    it.each([
+      {
+        question: "the customer difference",
+        draft: {},
+        arrange: () => { mockClients = [storedClient]; },
+      },
+      {
+        question: "the duplicate phone",
+        draft: { clientId: null },
+        arrange: () => { mockCreateClientMutateAsync.mockRejectedValueOnce(duplicatePhone()); },
+      },
+      {
+        question: "the removal of the registered customer",
+        draft: { clientId: null },
+        arrange: () => { mockIssuerPhoneError = new Error("issuer"); },
+      },
+    ])("stays unanswered, with nothing written and no toast, when staff leave while $question is asked", async ({ draft, arrange }) => {
+      arrange();
+      const { view, onSubmissionStateChange } = submitForm(draft);
+      await screen.findByRole("dialog");
+      const registrations = mockCreateClientMutateAsync.mock.calls.length;
+
+      view.unmount();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      expect(mockToast).not.toHaveBeenCalled();
+      // The run never settles, so it can reach no later write.
+      expect(onSubmissionStateChange).toHaveBeenLastCalledWith(true);
+      expect(mockCreateClientMutateAsync).toHaveBeenCalledTimes(registrations);
+      expectNothingWritten();
+    });
   });
 });

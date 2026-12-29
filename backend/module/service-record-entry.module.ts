@@ -1,3 +1,4 @@
+import { PrismaService } from "infrastructure/database/prisma.service";
 import { Module } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
@@ -14,11 +15,14 @@ import { ServiceRecordEntryController } from "interface/controllers/service-reco
 import { ServiceRecordPeriodMismatchService } from "application/services/service-record-period-mismatch.service";
 import { AdminAuditEventWriter } from "application/services/admin-audit-event.service";
 import { AdminServiceRecordService } from "application/services/admin-service-record.service";
+import { AdminServiceRecordMissingSessionService } from "application/services/admin-service-record-missing-session.service";
+import { AdminServiceRecordMissingSessionRepository } from "infrastructure/database/repositories/admin-service-record-missing-session.repository";
 import { AdminServiceRecordEditService } from "application/services/admin-service-record-edit.service";
 import { ServiceRecordFormService } from "application/services/service-record-form.service";
 import { ServiceRecordCaseEventBus } from "application/services/service-record-case-event-bus.service";
 import { ServiceRecordEntryService } from "application/services/service-record-entry.service";
-import { ServiceRecordTokenService } from "application/services/service-record-token.service";
+import { ServiceRecordLinkBundleService } from "application/services/service-record-link-bundle.service";
+import { createServiceRecordLinkBundleService, ServiceRecordTokenService } from "application/services/service-record-token.service";
 import { ServiceRecordLinkGroupService } from "application/services/service-record-link-group.service";
 import { ServiceRecordLinkService } from "application/services/service-record-link.service";
 import { ServiceRecordReminderRuleService } from "application/services/service-record-reminder-rule.service";
@@ -57,9 +61,16 @@ import { HolidayModule } from "./holiday.module";
         AdminAuditEventWriter,
         AdminServiceRecordService,
         AdminServiceRecordEditService,
+        AdminServiceRecordMissingSessionService,
+        AdminServiceRecordMissingSessionRepository,
         ServiceRecordCaseEventBus,
         ServiceRecordEntryService,
         ServiceRecordTokenService,
+        {
+            provide: ServiceRecordLinkBundleService,
+            useFactory: createServiceRecordLinkBundleService,
+            inject: [PrismaService, ServiceRecordSecurityEventService],
+        },
         ServiceRecordLinkService,
         ServiceRecordLinkGroupService,
         ServiceRecordReminderRuleService,
@@ -97,6 +108,7 @@ import { HolidayModule } from "./holiday.module";
     exports: [
         AdminAuditEventWriter,
         ServiceRecordTokenService,
+        ServiceRecordLinkBundleService,
         ServiceRecordLinkService,
         ServiceRecordReminderRuleService,
         ServiceRecordLifecycleService,

@@ -13,6 +13,7 @@ import { MessageSenderApprovalService } from "application/services/message-sende
 import { MessageTemplateAutomationLockService } from "application/services/message-template-automation-lock.service";
 import { MessageTriggerDeliveryService } from "application/services/message-trigger-delivery.service";
 import { MessageTriggerService } from "application/services/message-trigger.service";
+import { createServiceRecordLinkBundleService } from "application/services/service-record-token.service";
 import { ServiceRecordReminderDeliveryEnricher } from "application/services/service-record-reminder-delivery-enricher.service";
 import { ServiceRecordReminderRuleService } from "application/services/service-record-reminder-rule.service";
 import { ServiceRecordReminderService, ServiceRecordReminderUnitReader } from "application/services/service-record-reminder.service";
@@ -100,7 +101,8 @@ describeReal("caregiver missed-record reminders on PostgreSQL", () => {
         const calendar = { forBranch: async () => KR_BUILTIN_CALENDAR } as never;
         const reader = new ServiceRecordReminderUnitReader(database, calendar);
         const registry = new SmsTriggerPayloadEnricherRegistry();
-        const enricher = new ServiceRecordReminderDeliveryEnricher(registry, reader, database, templates as never, config);
+        const enricher = new ServiceRecordReminderDeliveryEnricher(registry, reader, database, templates as never, config,
+            createServiceRecordLinkBundleService(database));
         enricher.onModuleInit();
         const sources = new ClientAutomationSourceReader(database, rules, overrides, approval, settings, activation);
         const sender = new AligoDefaultSenderPolicyService({ getDefaultSenderPolicy: () => ({ availability: "unavailable" }) } as never);

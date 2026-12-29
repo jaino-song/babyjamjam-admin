@@ -13,6 +13,14 @@ on:
         value: ${{ jobs.classify.outputs.frontend }}
       mobile:
         value: ${{ jobs.classify.outputs.mobile }}
+      scope-result:
+        value: ${{ jobs.classify.outputs.scope-result }}
+      scope-mode:
+        value: ${{ jobs.classify.outputs.scope-mode }}
+      scope-files:
+        value: ${{ jobs.classify.outputs.scope-files }}
+      scope-real-database:
+        value: ${{ jobs.classify.outputs.scope-real-database }}
 
 permissions:
   contents: read
@@ -25,6 +33,10 @@ jobs:
       backend: ${{ steps.validated.outputs.backend }}
       frontend: ${{ steps.validated.outputs.frontend }}
       mobile: ${{ steps.validated.outputs.mobile }}
+      scope-result: ${{ steps.scope.outcome }}
+      scope-mode: ${{ steps.scope.outputs.mode }}
+      scope-files: ${{ steps.scope.outputs.files }}
+      scope-real-database: ${{ steps.scope.outputs.real-database }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -116,3 +128,24 @@ jobs:
           path: ${{ runner.temp }}/impact.json
           if-no-files-found: error
           retention-days: 14
+      - name: Select backend tests from the protected base
+        id: scope
+        if: inputs.component == 'backend' && (github.event_name != 'pull_request' || steps.validated.outputs.backend == 'true')
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            helper=scripts/ci/backend-test-scope.mjs
+            protected_helper="$(mktemp -d "$RUNNER_TEMP/backend-test-scope.XXXXXXXX")/backend-test-scope.mjs"
+            if entry="$(git ls-tree "$BASE_SHA" -- "$helper")" &&
+              [[ "$entry" =~ ^100644[[:space:]]blob[[:space:]] ]] &&
+              merge_base="$(git merge-base --all "$BASE_SHA" "$HEAD_SHA")" &&
+              git show "${BASE_SHA}:$helper" > "$protected_helper" &&
+              node "$protected_helper" "$merge_base" "$HEAD_SHA" "$GITHUB_OUTPUT"; then
+              exit 0
+            fi
+          fi
+          # Bootstrap before the helper lands, non-PR events and unavailable diffs all run full.
+          printf 'mode=full\nfiles=[]\nreal-database=true\n' >> "$GITHUB_OUTPUT"

@@ -14,6 +14,7 @@ import {
     Min,
     MinLength,
     MaxLength,
+    ValidateIf,
     ValidateNested,
 } from "class-validator";
 
@@ -71,6 +72,11 @@ export class ServiceRecordEditChangesDto {
 
 /** Body used when an application service starts or resumes a draft. */
 export class CreateServiceRecordEditDraftDto {
+    @ValidateIf((_object, value) => value !== undefined)
+    @IsInt()
+    @Min(0)
+    expectedSourceCaseVersion?: number;
+
     @IsOptional()
     @ValidateNested()
     @Type(() => ServiceRecordEditChangesDto)
