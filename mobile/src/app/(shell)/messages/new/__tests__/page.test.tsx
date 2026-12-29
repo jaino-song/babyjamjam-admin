@@ -3863,6 +3863,81 @@ describe("NewMessagePage", () => {
                 await sendRefused();
                 expect(JSON.stringify(sentRequests())).not.toContain("2,000,000");
               });
+
+              // The test above starts on a template with no price field, so the record's total never
+              // came into the draft and there was nothing to go stale. The total reaches the draft
+              // only when the first template has a field for it.
+              describe("a client with only a total, on a template that has the total field", () => {
+                const WITH_TOTAL = "{{name}}|{{duration}}|{{fullPrice}}";
+                const ONLY_TOTAL = { ...stored10, grant: null, actualPrice: null } as Client;
+                const openWithTotal = async () => {
+                  withAmounts(ONLY_TOTAL);
+                  mockUseBranchTemplates.mockReturnValue([
+                    { id: "t1", name: "지점 안내", content: WITH_TOTAL },
+                    { id: "t2", name: "지점 별칭", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                    { id: "t3", name: "지점 전체", content: `{{name}}|{{duration}}|${ALL}` },
+                  ]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  await pick("오하늘");
+                  expect(body().value).toBe("오하늘|10|2,000,000");
+                };
+
+                it("takes the total off a changed period and refuses to send it beside the new one", async () => {
+                  await openWithTotal();
+
+                  typeInto("duration", "15");
+
+                  expect(body().value).toBe("오하늘|15|{{fullPrice}}");
+                  expect(field("fullPrice").value).toBe("");
+                  await sendRefused();
+                });
+
+                it("does not send the old total when the other two are filled on the template it started on", async () => {
+                  await openWithTotal();
+                  await selectTemplate("지점 전체");
+                  typeInto("duration", "15");
+                  typeInto("grant", "2,300,000");
+                  typeInto("actualPrice", "800,000");
+
+                  expect(body().value).toBe("오하늘|15|{{fullPrice}}/2,300,000/800,000");
+                  await sendRefused();
+                  expect(JSON.stringify(sentRequests())).not.toContain("2,000,000");
+                });
+
+                it("does not send the old total after switching to a template with the total's alias", async () => {
+                  await openWithTotal();
+                  typeInto("duration", "15");
+
+                  await selectTemplate("지점 별칭");
+
+                  expect(body().value).not.toContain("2,000,000");
+                  await sendRefused();
+                  expect(JSON.stringify(sentRequests())).not.toContain("2,000,000");
+                });
+
+                it("does not send the old total when the other two are filled after switching to the alias template", async () => {
+                  await openWithTotal();
+                  typeInto("duration", "15");
+                  await selectTemplate("지점 별칭");
+                  typeInto("governmentGrant", "2,300,000");
+                  typeInto("ownPrice", "800,000");
+
+                  expect(body().value).not.toContain("2,000,000");
+                  await sendRefused();
+                  expect(JSON.stringify(sentRequests())).not.toContain("2,000,000");
+                });
+
+                it("sends the total again once the period is back to the one it was stored for", async () => {
+                  await openWithTotal();
+                  typeInto("duration", "15");
+                  typeInto("duration", "10");
+
+                  expect(body().value).toBe("오하늘|10|2,000,000");
+                  await selectTemplate("지점 별칭");
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{governmentGrant}}/{{ownPrice}}");
+                });
+              });
             });
 
           });

@@ -879,27 +879,34 @@ function getClientDraft(
   bankAccountInfos: readonly BankAccountInfo[],
 ): RecipientDraft {
   const values: Record<string, string> = { ...base.values, name: client.name };
+  // Whether any of the client's stored amounts came into the draft, under whatever name the
+  // template gives it: even one alone is for the type and period of her record.
+  let copiedAmount = false;
+  const copy = (key: string, value: string) => {
+    if (!value) return;
+    values[key] = value;
+    if (isAmountKey(key)) copiedAmount = true;
+  };
   variables.forEach((variable) => {
-    const value = isPriceInfo
+    copy(variable.key, isPriceInfo
       ? getClientPriceInfoVariableValue(variable.key, client)
-      : getClientVariableValue(variable.key, client);
-    if (value) values[variable.key] = value;
+      : getClientVariableValue(variable.key, client));
   });
   if (isPriceInfo) {
-    Object.entries(getClientPriceInfoVariableUpdates(client, bankAccountInfos)).forEach(([key, value]) => {
-      if (value) values[key] = value;
-    });
+    Object.entries(getClientPriceInfoVariableUpdates(client, bankAccountInfos)).forEach(([key, value]) => copy(key, value));
   }
   const amounts = getStoredAmounts(client);
+  if (amounts) Object.entries(amounts).forEach(([key, value]) => copy(key, value));
   return {
-    values: { ...values, ...amounts },
+    values,
     area: isPriceInfo && bankAccountInfos.some((bankAccount) => bankAccount.area === client.areaId)
       ? client.areaId!
       : base.area,
     chosenYear: null,
     client,
+    // Only a full set stops the price table from giving the amounts; any that came are tracked.
     amountsFromTable: !amounts,
-    amountsBasis: amounts ? getDraftPriceBasis({ ...EMPTY_DRAFT, client }) : null,
+    amountsBasis: copiedAmount ? getDraftPriceBasis({ ...EMPTY_DRAFT, client }) : null,
     heldAmounts: null,
     text: null,
   };
