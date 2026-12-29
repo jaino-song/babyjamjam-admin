@@ -1,0 +1,293 @@
+import { createProblemDetails, type ProblemCode, type ProblemError } from "@babyjamjam/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { AxiosError, AxiosHeaders } from "axios";
+
+import { eformsignApi } from "@/services/api";
+
+import { ContractReviewEditDialog } from "../ContractReviewEditDialog";
+import { CONTRACT_REVIEW_EDIT_MESSAGES } from "../contract-review-edit";
+
+const mockToast = jest.fn();
+jest.mock("@/hooks/use-toast", () => ({
+    useToast: () => ({ toast: mockToast }),
+}));
+
+jest.mock("@/services/api", () => ({
+    eformsignApi: {
+        getContractReviewEdit: jest.fn(),
+        saveContractReviewEdit: jest.fn(),
+    },
+}));
+
+const read = eformsignApi.getContractReviewEdit as jest.Mock;
+const save = eformsignApi.saveContractReviewEdit as jest.Mock;
+
+const VALUES = {
+    serviceCost: "1000000",
+    governmentSupport: "600000",
+    selfPayment: "400000",
+    contractStartDate: "2026-12-01",
+    contractEndDate: "2026-12-14",
+    provider1Name: "이전이름",
+    provider1Contact: "010-0000-0000",
+};
+
+const BASE = "desktop_test_review-edit-dialog";
+
+function axiosProblem(code: ProblemCode, errors?: ProblemError[]): AxiosError {
+    const problem = createProblemDetails({
+        code,
+        requestId: "req-test-1",
+        ...(errors ? { errors } : {}),
+    });
+    return new AxiosError("failed", "ERR_BAD_RESPONSE", undefined, undefined, {
+        status: problem.status,
+        statusText: String(problem.status),
+        headers: {},
+        config: { headers: new AxiosHeaders() },
+        data: problem,
+    });
+}
+
+const onClose = jest.fn();
+const onDocumentChanged = jest.fn();
+
+function renderDialog() {
+    const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    render(
+        <QueryClientProvider client={queryClient}>
+            <ContractReviewEditDialog
+                data-component={BASE}
+                documentId="doc-1"
+                onClose={onClose}
+                onDocumentChanged={onDocumentChanged}
+            />
+        </QueryClientProvider>,
+    );
+}
+
+const input = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
+const type = (label: string, value: string) => fireEvent.change(input(label), { target: { value } });
+const saveButton = () => screen.getByRole("button", { name: /^저장/ });
+const byDataComponent = (value: string) => document.querySelector(`[data-component="${value}"]`);
+
+async function openLoaded(values: Record<string, string> = VALUES) {
+    read.mockResolvedValue({ revision: 11, values });
+    renderDialog();
+    await screen.findByLabelText("서비스 비용");
+}
+
+beforeEach(() => {
+    jest.clearAllMocks();
+    read.mockReset();
+    save.mockReset();
+    save.mockResolvedValue({ ok: true });
+});
+
+afterEach(cleanup);
+
+describe("loading the document", () => {
+    it("shows a loading state with save disabled, then only the fields the document has", async () => {
+        let resolve: (value: unknown) => void = () => undefined;
+        read.mockReturnValue(new Promise((done) => { resolve = done; }));
+        renderDialog();
+
+        expect(byDataComponent(`${BASE}_loading`)).not.toBeNull();
+        expect(saveButton()).toBeDisabled();
+
+        resolve({ revision: 11, values: VALUES });
+
+        expect(await screen.findByLabelText("서비스 비용")).toHaveValue("1,000,000");
+        expect(input("계약 시작일")).toHaveValue("2026-12-01");
+        expect(input("제공인력 1 성명")).toHaveValue("이전이름");
+        expect(screen.queryByLabelText("서비스 기간")).not.toBeInTheDocument();
+        expect(screen.queryByLabelText("제공인력 2 성명")).not.toBeInTheDocument();
+        expect(screen.getByText(/앱에 저장된 고객 정보는 바뀌지 않습니다/, { selector: "p:not(.sr-only)" }))
+            .toBeInTheDocument();
+        expect(read).toHaveBeenCalledWith("doc-1");
+        expect(saveButton()).toBeDisabled();
+    });
+
+    it("offers a retry when the read fails", async () => {
+        read.mockRejectedValueOnce(new AxiosError("offline", "ERR_NETWORK"));
+        read.mockResolvedValueOnce({ revision: 11, values: VALUES });
+        renderDialog();
+
+        expect(await screen.findByText("문서 값을 불러오지 못했습니다")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: /다시/ }));
+
+        expect(await screen.findByLabelText("서비스 비용")).toBeInTheDocument();
+        expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it("says so when the document is no longer at the review step", async () => {
+        read.mockRejectedValue(axiosProblem("REQUEST_CONFLICT"));
+        renderDialog();
+
+        expect(await screen.findByText("지금은 검토 단계가 아니어서 수정할 수 없습니다")).toBeInTheDocument();
+        expect(saveButton()).toBeDisabled();
+    });
+});
+
+describe("validation at the field", () => {
+    it("shows the sum mismatch without recomputing the other amounts, and sends nothing", async () => {
+        await openLoaded();
+
+        type("서비스 비용", "1,200,000");
+
+        expect(byDataComponent(`${BASE}_field-service-cost_error`)).toHaveTextContent(
+            CONTRACT_REVIEW_EDIT_MESSAGES.amountSum,
+        );
+        expect(input("정부지원금")).toHaveValue("600,000");
+        expect(input("본인부담금")).toHaveValue("400,000");
+        fireEvent.click(saveButton());
+        expect(save).not.toHaveBeenCalled();
+    });
+
+    it("requires a real date, and an end date on or after the start date", async () => {
+        await openLoaded();
+
+        type("계약 시작일", "20260230");
+        fireEvent.click(saveButton());
+        expect(byDataComponent(`${BASE}_field-contract-start-date_error`)).toHaveTextContent(
+            CONTRACT_REVIEW_EDIT_MESSAGES.date,
+        );
+
+        type("계약 시작일", "20261220");
+        expect(byDataComponent(`${BASE}_field-contract-start-date_error`)).toHaveTextContent(
+            CONTRACT_REVIEW_EDIT_MESSAGES.dateOrder,
+        );
+        fireEvent.click(saveButton());
+        expect(save).not.toHaveBeenCalled();
+    });
+
+    it("does not offer clearing a value", async () => {
+        await openLoaded();
+
+        type("제공인력 1 성명", "");
+        fireEvent.click(saveButton());
+
+        expect(byDataComponent(`${BASE}_field-provider-1-name_error`)).toHaveTextContent(
+            CONTRACT_REVIEW_EDIT_MESSAGES.required,
+        );
+        expect(save).not.toHaveBeenCalled();
+    });
+
+    it("shows the server's field errors at their fields until the field is edited", async () => {
+        save.mockRejectedValue(
+            axiosProblem("VALIDATION_FAILED", [
+                { pointer: "/changes/provider1Contact", code: "INVALID_FORMAT", detail: "x", location: "body" },
+            ]),
+        );
+        await openLoaded();
+
+        type("제공인력 1 연락처", "010-1111-2222");
+        fireEvent.click(saveButton());
+
+        await waitFor(() =>
+            expect(byDataComponent(`${BASE}_field-provider-1-contact_error`)).toHaveTextContent(
+                CONTRACT_REVIEW_EDIT_MESSAGES.phone,
+            ),
+        );
+        expect(input("제공인력 1 연락처")).toHaveValue("010-1111-2222");
+        type("제공인력 1 연락처", "010-1111-3333");
+        expect(byDataComponent(`${BASE}_field-provider-1-contact_error`)).toBeNull();
+    });
+});
+
+describe("saving", () => {
+    it("sends only the changed values with the revision, then toasts, refreshes and closes", async () => {
+        await openLoaded();
+
+        type("서비스 비용", "1100000");
+        type("본인부담금", "500000");
+        type("제공인력 1 성명", "새이름");
+        type("계약 종료일", "2026-12-14");
+        fireEvent.click(saveButton());
+
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+        expect(save).toHaveBeenCalledWith("doc-1", {
+            revision: 11,
+            changes: { serviceCost: "1100000", selfPayment: "500000", provider1Name: "새이름" },
+        });
+        expect(mockToast).toHaveBeenCalledWith({ variant: "success", description: "문서를 수정했습니다." });
+        expect(onDocumentChanged).toHaveBeenCalled();
+    });
+
+    it("locks the dialog while pending and sends one request", async () => {
+        let resolve: (value: unknown) => void = () => undefined;
+        save.mockReturnValue(new Promise((done) => { resolve = done; }));
+        await openLoaded();
+        type("제공인력 1 성명", "새이름");
+
+        const form = byDataComponent(`${BASE}_form`) as HTMLFormElement;
+        fireEvent.submit(form);
+        fireEvent.submit(form);
+
+        expect(await screen.findByText(/최대 1분/)).toBeInTheDocument();
+        expect(input("제공인력 1 성명")).toBeDisabled();
+        expect(saveButton()).toBeDisabled();
+        expect(screen.getByRole("button", { name: "취소" })).toBeDisabled();
+        fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+        expect(onClose).not.toHaveBeenCalled();
+        expect(save).toHaveBeenCalledTimes(1);
+
+        resolve({ ok: true });
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    });
+
+    it("keeps the typed values through a conflict and saves them against the reloaded revision", async () => {
+        save.mockRejectedValueOnce(axiosProblem("REQUEST_STALE"));
+        await openLoaded();
+        type("제공인력 1 성명", "새이름");
+        fireEvent.click(saveButton());
+
+        expect(await screen.findByText(CONTRACT_REVIEW_EDIT_MESSAGES.stale)).toBeInTheDocument();
+        expect(input("제공인력 1 성명")).toHaveValue("새이름");
+        expect(saveButton()).toBeDisabled();
+
+        read.mockResolvedValue({ revision: 12, values: { ...VALUES, serviceCost: "1300000" } });
+        fireEvent.click(screen.getByRole("button", { name: "다시 불러오기" }));
+
+        await waitFor(() => expect(input("서비스 비용")).toHaveValue("1,300,000"));
+        expect(input("제공인력 1 성명")).toHaveValue("새이름");
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+        fireEvent.click(saveButton());
+        await waitFor(() => expect(onClose).toHaveBeenCalled());
+        expect(save).toHaveBeenLastCalledWith("doc-1", { revision: 12, changes: { provider1Name: "새이름" } });
+    });
+
+    it.each([
+        ["an unconfirmed result", axiosProblem("DISPATCH_UNCERTAIN")],
+        ["no response", new AxiosError("timeout", "ECONNABORTED")],
+        ["an unrecognised failure", new AxiosError("failed", "ERR_BAD_RESPONSE")],
+    ])("reports %s as not confirmed, never as success", async (_label, failure) => {
+        save.mockRejectedValue(failure);
+        await openLoaded();
+        type("제공인력 1 성명", "새이름");
+        fireEvent.click(saveButton());
+
+        expect(await screen.findByText(CONTRACT_REVIEW_EDIT_MESSAGES.unconfirmed)).toBeInTheDocument();
+        expect(input("제공인력 1 성명")).toHaveValue("새이름");
+        expect(mockToast).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+        expect(onDocumentChanged).toHaveBeenCalled();
+        expect(screen.getByRole("button", { name: "다시 불러오기" })).toBeInTheDocument();
+    });
+
+    it.each([
+        ["DOCUMENT_FINALIZE_IN_PROGRESS" as const, CONTRACT_REVIEW_EDIT_MESSAGES.busy],
+        ["REQUEST_CONFLICT" as const, CONTRACT_REVIEW_EDIT_MESSAGES.notEditable],
+        ["DEPENDENCY_UNAVAILABLE" as const, CONTRACT_REVIEW_EDIT_MESSAGES.notSaved],
+    ])("keeps the typed values after %s", async (code, message) => {
+        save.mockRejectedValue(axiosProblem(code));
+        await openLoaded();
+        type("제공인력 1 성명", "새이름");
+        fireEvent.click(saveButton());
+
+        expect(await screen.findByText(new RegExp(message.replace(/\./g, "\\.")))).toBeInTheDocument();
+        expect(input("제공인력 1 성명")).toHaveValue("새이름");
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+    });
+});

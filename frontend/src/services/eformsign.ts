@@ -271,6 +271,33 @@ export function normalizeDocumentListResponse(
     };
 }
 
+export type ContractReviewEditKey =
+    | "serviceCost"
+    | "governmentSupport"
+    | "selfPayment"
+    | "servicePeriod"
+    | "contractStartDate"
+    | "contractEndDate"
+    | "selfPaymentReceiptDate"
+    | "provider1Name"
+    | "provider1Contact"
+    | "provider2Name"
+    | "provider2Contact"
+    | "provider2ChangeDate";
+
+/** Only the fields the document actually has are present. */
+export type ContractReviewEditValues = Partial<Record<ContractReviewEditKey, string>>;
+
+export interface ContractReviewEditSnapshot {
+    revision: number;
+    values: ContractReviewEditValues;
+}
+
+export interface ContractReviewEditSavePayload {
+    revision: number;
+    changes: ContractReviewEditValues;
+}
+
 // eformsign APIs
 // Note: axios client baseURL is '/api', so paths here should NOT include '/api/' prefix
 export const eformsignApi = {
@@ -466,6 +493,24 @@ export const eformsignApi = {
     },
     // 계약 파기 (BJJ-439). Sends no body; the server cancels an unsigned document's signing
     // link first. A failure with no response leaves the outcome uncertain.
+    /** Current values of a signed contract that waits for review, read from eformsign. */
+    getContractReviewEdit: async (documentId: string) => {
+        const { data } = await api.get<ContractReviewEditSnapshot>(
+            `/eformsign-docs/${encodeURIComponent(documentId)}/review-edit`,
+        );
+        return data;
+    },
+
+    /** Writes only the changed values; the server temp-saves and reads the document back. */
+    saveContractReviewEdit: async (documentId: string, payload: ContractReviewEditSavePayload) => {
+        const { data } = await api.post<{ ok: true }>(
+            `/eformsign-docs/${encodeURIComponent(documentId)}/review-edit`,
+            payload,
+            { timeout: HEADLESS_DISPATCH_CLIENT_TIMEOUT_MS },
+        );
+        return data;
+    },
+
     voidContractDocument: async (documentId: string): Promise<VoidContractDocumentResponse> => {
         const { data } = await api.post<VoidContractDocumentResponse>(
             `/eformsign/documents/${encodeURIComponent(documentId)}/void`,
