@@ -3658,6 +3658,47 @@ describe("NewMessagePage", () => {
                   await expectOnlyHersSent();
                 });
 
+                it("keeps her amounts and one edited by hand while the type is only started, once the type is typed in full", async () => {
+                  const user = typist();
+                  await openLate();
+                  await retypePeriod(user, "15");
+
+                  await arriveWith(noType);
+                  await retypePeriod(user, "10");
+                  await user.click(field("type"));
+                  await user.keyboard("A");
+                  // The edit is not what binds her amounts to "A": the type does that, in full.
+                  typeInto("grant", "1,700,000");
+                  expectAmounts("2,000,000", "1,700,000", "500,000");
+                  await user.keyboard("통합-2형");
+                  await user.tab();
+
+                  expect(field("type").value).toBe(TYPE);
+                  expectAmounts("2,000,000", "1,700,000", "500,000");
+                  await selectTemplate("금액 및 계좌번호");
+                  await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,000,000/1,700,000/500,000"));
+                  const [request] = await send(1);
+                  expect(request!.message).toBe("오하늘|2주|10|2,000,000/1,700,000/500,000");
+                  expect(JSON.stringify(request)).not.toContain("2,300,000");
+                });
+
+                it("does not lose an amount edited by hand while the type is only started when another one is edited too", async () => {
+                  const user = typist();
+                  await openLate();
+                  await retypePeriod(user, "15");
+
+                  await arriveWith(noType);
+                  await retypePeriod(user, "10");
+                  await user.click(field("type"));
+                  await user.keyboard("A");
+                  typeInto("grant", "1,700,000");
+                  typeInto("actualPrice", "450,000");
+                  await user.keyboard("통합-2형");
+                  await user.tab();
+
+                  expectAmounts("2,000,000", "1,700,000", "450,000");
+                });
+
                 describe("with a quote staff held for the same type and period before she arrived", () => {
                   const holdStaffQuote = async (user: ReturnType<typeof typist>) => {
                     await openLate();
@@ -3717,6 +3758,77 @@ describe("NewMessagePage", () => {
                     expect(JSON.stringify(request)).not.toContain("3,100,000");
                   });
 
+                  // Her record has only the total, whichever of the period and the type was restored first.
+                  it("keeps what staff held for the roles her record has nothing for when the period comes back before the type", async () => {
+                    const user = typist();
+                    await holdStaffQuote(user);
+
+                    await arriveWith(onlyTotal);
+                    await retypePeriod(user, "10");
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await user.tab();
+
+                    expectAmounts("2,000,000", "2,300,000", "800,000");
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,000,000/2,300,000/800,000"));
+                    const [request] = await send(1);
+                    expect(request!.message).toBe("오하늘|2주|10|2,000,000/2,300,000/800,000");
+                    expect(JSON.stringify(request)).not.toContain("3,100,000");
+                    expect(JSON.stringify(request)).not.toContain("1,800,000");
+                  });
+
+                  it("keeps an amount edited by hand over what staff held when the type is finished", async () => {
+                    const user = typist();
+                    await holdStaffQuote(user);
+
+                    await arriveWith(onlyTotal);
+                    await retypePeriod(user, "10");
+                    await user.click(field("type"));
+                    await user.keyboard("A");
+                    typeInto("grant", "1,700,000");
+                    await user.keyboard("통합-2형");
+                    await user.tab();
+
+                    expectAmounts("2,000,000", "1,700,000", "800,000");
+                  });
+
+                  it("keeps what staff held for the roles her record has nothing for when the type was typed before she arrived", async () => {
+                    const user = typist();
+                    await openLate();
+                    typeInto("type", TYPE);
+                    typeInto("duration", "10");
+                    typeAmounts();
+                    typeInto("duration", "15");
+                    await user.tab();
+
+                    await arriveWith(onlyTotal);
+                    expect(field("type").value).toBe(TYPE);
+                    await retypePeriod(user, "10");
+
+                    expectAmounts("2,000,000", "2,300,000", "800,000");
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,000,000/2,300,000/800,000"));
+                    const [request] = await send(1);
+                    expect(request!.message).toBe("오하늘|2주|10|2,000,000/2,300,000/800,000");
+                    expect(JSON.stringify(request)).not.toContain("3,100,000");
+                  });
+
+                  it("still lets her record speak first for the roles it has when the type was typed before she arrived", async () => {
+                    const user = typist();
+                    await openLate();
+                    typeInto("type", TYPE);
+                    typeInto("duration", "10");
+                    typeAmounts();
+                    typeInto("duration", "15");
+                    await user.tab();
+
+                    await arriveWith(noType);
+                    await retypePeriod(user, "10");
+
+                    expectHers();
+                  });
+
                   it("does not give the held quote to another period or type", async () => {
                     const user = typist();
                     await holdStaffQuote(user);
@@ -3728,6 +3840,90 @@ describe("NewMessagePage", () => {
 
                     expect(field("fullPrice").value).not.toBe("3,100,000");
                     expect(field("grant").value).not.toBe("2,300,000");
+                  });
+                });
+
+                // The price year is the table's, not the amounts a client or staff gave: when it moves the
+                // table amounts that were held are given up and the others stay.
+                describe("when the price year moves while a quote is held for another period", () => {
+                  const noAmounts = { ...stored10, type: null, fullPrice: null, grant: null, actualPrice: null } as Client;
+                  const moveYear = () => {
+                    mockUseVoucherYears.mockReturnValue({ data: [LAST, NOW] });
+                    view.rerender(
+                      <QueryClientProvider client={new QueryClient()}>
+                        <NewMessagePage />
+                      </QueryClientProvider>,
+                    );
+                  };
+                  const NOW10 = "1,734,000/462,000";
+
+                  it("keeps her stored amount and gives the open ones from the new year's table", async () => {
+                    const user = typist();
+                    await openLate();
+                    await retypePeriod(user, "15");
+                    await arriveWith(onlyTotal);
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await retypePeriod(user, "10");
+                    // The table fills what is open, beside her total, and is of the year in effect.
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${PRICE_T10}`));
+                    await selectTemplate("지점 안내");
+                    await retypePeriod(user, "15");
+
+                    moveYear();
+                    await retypePeriod(user, "10");
+
+                    expect(field("fullPrice").value).toBe("2,000,000");
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|2,000,000/${NOW10}`));
+                    const [request] = await send(1);
+                    expect(request!.message).toBe(`오하늘|2주|10|2,000,000/${NOW10}`);
+                    expect(JSON.stringify(request)).not.toContain("2,196,000");
+                    expect(JSON.stringify(request)).not.toContain("1,800,000");
+                  });
+
+                  it("keeps an amount staff typed by hand for the held quote, and gives the table's for the others", async () => {
+                    const user = typist();
+                    await openLate();
+                    await arriveWith(noAmounts);
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await user.tab();
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                    await selectTemplate("지점 안내");
+                    typeInto("grant", "1,700,000");
+                    await retypePeriod(user, "15");
+
+                    moveYear();
+                    await retypePeriod(user, "10");
+
+                    expect(field("grant").value).toBe("1,700,000");
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,196,000/1,700,000/462,000"));
+                    const [request] = await send(1);
+                    expect(request!.message).toBe("오하늘|2주|10|2,196,000/1,700,000/462,000");
+                  });
+
+                  it("gives nothing back of a held quote that was only the old table's", async () => {
+                    const user = typist();
+                    await openLate();
+                    await arriveWith(noAmounts);
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await user.tab();
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                    await selectTemplate("지점 안내");
+                    await retypePeriod(user, "15");
+
+                    moveYear();
+                    await retypePeriod(user, "10");
+                    await selectTemplate("금액 및 계좌번호");
+
+                    await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,196,000/1,734,000/462,000"));
+                    expect(body().value).not.toContain("2,300,000");
                   });
                 });
 
@@ -5589,6 +5785,12 @@ describe("NewMessagePage", () => {
                     typeInto("grant", "1,750,000");
                     typeInto("actualPrice", "450,000");
                   };
+                  // The branch template as the server has it now: its settled text, not what is typed.
+                  const refreshTemplate = (content: string) => {
+                    mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content }]);
+                    sameClient();
+                  };
+                  const CHANGED_BODY = `{{name}} 님|{{duration}}|${ALL}`;
 
                   afterEach(() => {
                     act(() => onlineManager.setOnline(true));
@@ -5807,6 +6009,83 @@ describe("NewMessagePage", () => {
                         expect(duplicateChecks()).toBe(1);
                       },
                     );
+
+                    // The settled template text is part of the quote that was asked about: it changing is
+                    // finished the moment it happens, also with a period box in focus, and putting it back
+                    // does not bring the check back. Only what is typed in the box is not committed.
+                    it.each(["success", "failure"] as const)(
+                      "gives a check up for good when the template text changes and comes back while a period box has the focus (%s)",
+                      async (kind) => {
+                        const user = typist();
+                        await open();
+                        const original = body().value;
+                        const check = pendingCheck();
+                        fireEvent.click(sendButton());
+                        await waitFor(() => expect(duplicateChecks()).toBe(1));
+
+                        disconnect();
+                        await user.clear(field("duration"));
+                        await user.type(field("duration"), "10");
+                        refreshTemplate(CHANGED_BODY);
+                        await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                        expect(body().value).not.toBe(original);
+                        expect(field("duration")).toHaveFocus();
+                        refreshTemplate(WITH_ALL);
+                        await user.tab();
+                        await act(async () => {});
+                        expect(body().value).toBe(original);
+                        await reconnect();
+                        await act(async () => {
+                          if (kind === "success") check.resolve(NO_MATCH);
+                          else check.reject(new Error("network down"));
+                        });
+
+                        expect(sentRequests()).toHaveLength(0);
+                        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                        expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                        expect(sendButton()).toBeEnabled();
+                        expect(duplicateChecks()).toBe(1);
+                      },
+                    );
+
+                    it("keeps a check that is out when the template is refreshed with the same text while a period box has the focus", async () => {
+                      const user = typist();
+                      await open();
+                      const original = body().value;
+                      const check = pendingCheck();
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(duplicateChecks()).toBe(1));
+
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), "10");
+                      refreshTemplate(WITH_ALL);
+                      await user.tab();
+                      await act(async () => { check.resolve(NO_MATCH); });
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(sentRequests()[0]!.message).toBe(original);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                    });
+
+                    it("gives the recheck after a 409 up for good when the template text changes and comes back while a period box has the focus", async () => {
+                      const recheck = await startRecheck();
+                      const user = typist();
+                      const original = body().value;
+
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), "10");
+                      refreshTemplate(CHANGED_BODY);
+                      await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                      refreshTemplate(WITH_ALL);
+                      await user.tab();
+                      await act(async () => {});
+                      expect(body().value).toBe(original);
+                      await act(async () => { recheck.resolve(FOUND); });
+
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sendButton()).toBeEnabled();
+                    });
 
                     it("keeps a check that is out while a period box has the focus and the year did not move", async () => {
                       const user = typist();
@@ -6164,6 +6443,73 @@ describe("NewMessagePage", () => {
                       expect(request!.idempotencyKey).toBe(idempotencyKey);
                       await act(async () => {});
                       expect(sentRequests()).toHaveLength(1);
+                    });
+
+                    // The first reconnect frees the send from the connection's pause, but it still waits for the
+                    // box: what is committed of the quote (here its template text) is compared at once, so a
+                    // change that comes back before the box is left does not bring the send back.
+                    it("takes a send waiting for the box back when the template text changes and comes back after the first reconnect", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                      refreshTemplate(CHANGED_BODY);
+                      // At once, with the box still holding the focus and nothing of it committed.
+                      await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                      expect(sendButton()).toBeEnabled();
+                      expect(field("duration")).toHaveFocus();
+                      refreshTemplate(WITH_ALL);
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(body().value).toBe(KEPT);
+                      disconnect();
+                      await reconnect();
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(sendButton()).toBeEnabled();
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                    });
+
+                    it("takes a send waiting offline back when the template text changes and comes back while the box has the focus", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await user.clear(field("duration"));
+                      refreshTemplate(CHANGED_BODY);
+                      await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                      refreshTemplate(WITH_ALL);
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await reconnect();
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(sendButton()).toBeEnabled();
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                    });
+
+                    it("keeps a send waiting for the box when the template is refreshed with the same text and the same period is typed", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      refreshTemplate(WITH_ALL);
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(sentRequests()[0]!.idempotencyKey).toBe(idempotencyKey);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
                     });
 
                     it("sends nothing when the page is left while the send waits offline after the box was left", async () => {

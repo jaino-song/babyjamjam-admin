@@ -172,6 +172,10 @@ interface HeldAmounts {
   // from it and held again). It speaks first for the roles it holds when it is given back, and the
   // price table does not replace them (see withPeriodEdit).
   fromRecord?: boolean;
+  // What is left of a held quote once the amounts of a table year that is gone were taken out: the
+  // amounts that were not from the table are kept when it is given back, as a record's are, and
+  // the table gives only the others.
+  own?: boolean;
 }
 
 const EMPTY_DRAFT: RecipientDraft = {
@@ -1061,10 +1065,14 @@ function withClientRecordHeld(
   stored.forEach(([role, value]) => setPriceRole(amounts, role, value, variables));
   const forHerPeriod = (entry: HeldAmounts) => isSamePeriod(entry.basis.duration, basis.duration)
     && (entry.basis.type === "" || entry.basis.type === basis.type);
-  return [
-    ...held.filter((entry) => !forHerPeriod(entry)),
-    { basis, year: null, tableRoles: [], amounts, fromTable: stored.length < PRICE_AMOUNT_KEYS.length, fromRecord: true },
-  ];
+  const record: HeldAmounts = {
+    basis, year: null, tableRoles: [], amounts, fromTable: stored.length < PRICE_AMOUNT_KEYS.length, fromRecord: true,
+  };
+  // Her roles are hers; what staff held for that period stays only for the roles her record has
+  // nothing for. An earlier copy of her own record is replaced.
+  const hers = held.filter((entry) => forHerPeriod(entry) && !entry.fromRecord)
+    .reduce((merged, entry) => mergeHeldAmounts(merged, entry), record);
+  return [...held.filter((entry) => !forHerPeriod(entry)), hers];
 }
 
 // Nothing entered for a chip outlives it. With no chip the name box is the name field again, so
@@ -1226,20 +1234,34 @@ function getAmountsOf(values: Record<string, string>) {
 
 // A client's held record and the amounts staff held for the same period: the record's roles are
 // hers, and staff's stay only for the roles it holds nothing for, with the table roles and year
-// they carry.
+// they carry. An amount of the record that came from the price table (its table roles) is not
+// hers: it gives way to staff's for the same role.
 function mergeHeldAmounts(record: HeldAmounts, staff: HeldAmounts): HeldAmounts {
-  const recordRoles = new Set(Object.entries(record.amounts)
-    .filter(([, value]) => value.trim()).map(([key]) => getPriceRole(key)));
-  const amounts: Record<string, string> = { ...record.amounts };
+  const recordRoles = new Set<PriceRole>();
+  Object.entries(record.amounts).forEach(([key, value]) => {
+    const role = getPriceRole(key);
+    if (role && value.trim() && !record.tableRoles.includes(role)) recordRoles.add(role);
+  });
+  const staffAmounts: Record<string, string> = {};
   const staffRoles = new Set<PriceRole>();
   Object.entries(staff.amounts).forEach(([key, value]) => {
     const role = getPriceRole(key);
     if (!role || !value.trim() || recordRoles.has(role)) return;
-    amounts[key] = value;
+    staffAmounts[key] = value;
     staffRoles.add(role);
   });
-  const tableRoles = [...record.tableRoles, ...staff.tableRoles.filter((role) => staffRoles.has(role))];
-  const roles = new Set([...recordRoles, ...staffRoles]);
+  const amounts: Record<string, string> = {
+    ...Object.fromEntries(Object.entries(record.amounts).filter(([key]) => {
+      const role = getPriceRole(key);
+      return !(role && staffRoles.has(role));
+    })),
+    ...staffAmounts,
+  };
+  const tableRoles = [
+    ...record.tableRoles.filter((role) => !staffRoles.has(role)),
+    ...staff.tableRoles.filter((role) => staffRoles.has(role)),
+  ];
+  const roles = new Set(Object.entries(amounts).filter(([, value]) => value.trim()).map(([key]) => getPriceRole(key)));
   return {
     basis: record.basis,
     year: staff.tableRoles.some((role) => staffRoles.has(role)) ? staff.year : record.year,
@@ -1248,6 +1270,20 @@ function mergeHeldAmounts(record: HeldAmounts, staff: HeldAmounts): HeldAmounts 
     fromTable: !PRICE_AMOUNT_KEYS.every((role) => roles.has(role)) || tableRoles.length > 0,
     fromRecord: true,
   };
+}
+
+// A held quote as the price year in effect has it. Only the amounts taken from a price table are
+// of a year: when it is not this one they are left out (the table gives them again) and the
+// amounts that were not from the table, a client's or typed by hand, stay. Nothing left, nothing held.
+function getHeldForYear(entry: HeldAmounts, year: number): HeldAmounts | null {
+  if (entry.year === null || entry.year === year || entry.tableRoles.length === 0) return entry;
+  const amounts = Object.fromEntries(Object.entries(entry.amounts).filter(([key, value]) => {
+    const role = getPriceRole(key);
+    return value.trim() && !(role && entry.tableRoles.includes(role));
+  }));
+  return Object.keys(amounts).length === 0
+    ? null
+    : { ...entry, year: null, tableRoles: [], amounts, fromTable: true, own: true };
 }
 
 // Amounts belong to the type and period they were set for. When an edit moves a draft to another
@@ -1262,13 +1298,20 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
   const current = getDraftPriceBasis(draft);
   const complete = isCompleteBasis(current);
   const recorded = draft.amountsBasis;
-  // Held amounts from the table of another year are not this year's, whatever the period.
+  // Held amounts of the table of another year are not this year's, whatever the period: only what
+  // was not taken from that table is given back (see getHeldForYear), so a client's own amount
+  // is not lost with the table amounts that were filled in beside it.
   // What is held for no type yet (a record without one) is for whichever type is typed for its
   // period, but only when nothing is held for that type itself.
-  const isHeldForYear = (entry: HeldAmounts) => entry.year === null || entry.year === year;
-  const heldExact = draft.heldAmounts.find((entry) => isSameBasis(entry.basis, current) && isHeldForYear(entry));
-  const heldTypeless = draft.heldAmounts.find((entry) => entry.basis.type === "" && current.type !== ""
-    && isSamePeriod(entry.basis.duration, current.duration) && isHeldForYear(entry));
+  const heldNow = draft.heldAmounts.flatMap((original) => {
+    const entry = getHeldForYear(original, year);
+    return entry ? [{ original, entry }] : [];
+  });
+  const exactHeld = heldNow.find(({ entry }) => isSameBasis(entry.basis, current));
+  const typelessHeld = heldNow.find(({ entry }) => entry.basis.type === "" && current.type !== ""
+    && isSamePeriod(entry.basis.duration, current.duration));
+  const heldExact = exactHeld?.entry;
+  const heldTypeless = typelessHeld?.entry;
   // A client's record held for no type speaks first for the roles it holds, also when staff held
   // amounts of their own for the same type and period; what staff held for the roles it has nothing
   // for stays, as for a pick.
@@ -1276,7 +1319,9 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
     ? mergeHeldAmounts(heldTypeless, heldExact)
     : null;
   const returned = merged ?? heldExact ?? heldTypeless;
-  const consumed = merged ? [heldExact!, heldTypeless!] : returned ? [returned] : [];
+  const consumed = merged
+    ? [exactHeld!.original, typelessHeld!.original]
+    : returned ? [(exactHeld ?? typelessHeld)!.original] : [];
   const returns = returned !== undefined;
   if (recorded !== null && isSameBasis(recorded, current)) return draft;
   // Amounts typed before there was a type and period are for the first one that comes, each part
@@ -1289,7 +1334,9 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
       type: recorded.type || getKnownType(current.type),
       duration: recorded.duration || current.duration,
     };
-    return bound.type === recorded.type && bound.duration === recorded.duration ? draft : { ...draft, amountsBasis: bound };
+    return bound.type === recorded.type && bound.duration === recorded.duration
+      ? draft
+      : withHeldForBound({ ...draft, amountsBasis: bound }, year);
   }
   // A known type or period that differs from the one the amounts are for takes them off, with
   // the other part still missing; typing short of that waits for a type and period.
@@ -1306,41 +1353,14 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
       ...((draft.ownAmountRoles?.length ?? 0) > 0 ? { fromRecord: true } : {}),
     }
     : null;
-  const cleared = Object.fromEntries(Object.keys(amounts).map((key) => [key, ""]));
   // What is held for the other types and periods stays, and what leaves now is held for its own.
   const heldAfter = (): HeldAmounts[] => [
     ...draft.heldAmounts.filter((entry) => !consumed.includes(entry) && !(leaving && isSameBasis(entry.basis, leaving.basis))),
     ...(leaving ? [leaving] : []),
   ];
-  if (returned) {
-    // Only what was held for this period comes back; none of the other period's amounts stay.
-    // Every name the draft has for an amount takes what was held for it, also one typed on
-    // another template after they were held, so none is left blank and none keeps another's.
-    const restored: Record<string, string> = { ...draft.values, ...cleared, ...returned.amounts };
-    const heldByRole = new Map<PriceRole, string>();
-    Object.entries(returned.amounts).forEach(([key, value]) => {
-      const role = getPriceRole(key);
-      if (role && value.trim() && !heldByRole.has(role)) heldByRole.set(role, value);
-    });
-    Object.keys(restored).forEach((key) => {
-      const role = getPriceRole(key);
-      if (role && PRICE_AMOUNT_KEYS.includes(role)) restored[key] = heldByRole.get(role) ?? "";
-    });
-    return {
-      ...draft,
-      values: restored,
-      amountsFromTable: returned.fromTable,
-      amountsBasis: returned.basis.type === "" ? { ...returned.basis, type: getKnownType(current.type) } : returned.basis,
-      amountsYear: returned.year,
-      tableAmountRoles: returned.tableRoles,
-      ownAmountRoles: returned.fromRecord
-        ? PRICE_AMOUNT_KEYS.filter((role) => !returned.tableRoles.includes(role)
-          && Object.entries(returned.amounts).some(([key, value]) => getPriceRole(key) === role && value.trim()))
-        : [],
-      heldAmounts: heldAfter(),
-    };
-  }
+  if (returned) return withHeldReturned(draft, returned, heldAfter(), current.type);
   if (!leaving) return draft;
+  const cleared = Object.fromEntries(Object.keys(amounts).map((key) => [key, ""]));
   return {
     ...draft,
     values: { ...draft.values, ...cleared },
@@ -1351,6 +1371,69 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
     ownAmountRoles: [],
     heldAmounts: heldAfter(),
   };
+}
+
+// What was held for a type and period is given back: only what was held for this period comes
+// back; none of the other period's amounts stay. Every name the draft has for an amount takes what
+// was held for it, also one typed on another template after they were held, so none is left blank
+// and none keeps another's.
+function withHeldReturned(
+  draft: RecipientDraft,
+  returned: HeldAmounts,
+  held: HeldAmounts[],
+  currentType: string,
+): RecipientDraft {
+  const cleared = Object.fromEntries(Object.keys(getAmountsOf(draft.values)).map((key) => [key, ""]));
+  const restored: Record<string, string> = { ...draft.values, ...cleared, ...returned.amounts };
+  const heldByRole = new Map<PriceRole, string>();
+  Object.entries(returned.amounts).forEach(([key, value]) => {
+    const role = getPriceRole(key);
+    if (role && value.trim() && !heldByRole.has(role)) heldByRole.set(role, value);
+  });
+  Object.keys(restored).forEach((key) => {
+    const role = getPriceRole(key);
+    if (role && PRICE_AMOUNT_KEYS.includes(role)) restored[key] = heldByRole.get(role) ?? "";
+  });
+  return {
+    ...draft,
+    values: restored,
+    amountsFromTable: returned.fromTable,
+    amountsBasis: returned.basis.type === "" ? { ...returned.basis, type: getKnownType(currentType) } : returned.basis,
+    amountsYear: returned.year,
+    tableAmountRoles: returned.tableRoles,
+    ownAmountRoles: returned.fromRecord || returned.own
+      ? PRICE_AMOUNT_KEYS.filter((role) => !returned.tableRoles.includes(role)
+        && Object.entries(returned.amounts).some(([key, value]) => getPriceRole(key) === role && value.trim()))
+      : [],
+    heldAmounts: held,
+  };
+}
+
+// A client's restored record that was just bound to its type (it was typed in full after the
+// record's amounts were given back for the period alone): what staff held for that type and period
+// stays for the roles the record has nothing for, the same as when both were there at the pick.
+// The roles that are hers, and what was typed by hand since, are not replaced.
+function withHeldForBound(draft: RecipientDraft, year: number): RecipientDraft {
+  const basis = draft.amountsBasis;
+  if (!basis || !isCompleteBasis(basis) || (draft.ownAmountRoles?.length ?? 0) === 0) return draft;
+  const staffHeld = draft.heldAmounts
+    .filter((original) => !original.fromRecord && isSameBasis(original.basis, basis))
+    .map((original) => ({ original, entry: getHeldForYear(original, year) }))
+    .find(({ entry }) => entry !== null);
+  if (!staffHeld?.entry) return draft;
+  const hers: HeldAmounts = {
+    basis,
+    year: draft.amountsYear,
+    tableRoles: draft.tableAmountRoles,
+    amounts: getAmountsOf(draft.values),
+    fromTable: draft.amountsFromTable,
+    fromRecord: true,
+  };
+  const merged = mergeHeldAmounts(hers, staffHeld.entry);
+  const sameAmounts = Object.keys(merged.amounts).length === Object.keys(hers.amounts).length
+    && Object.entries(merged.amounts).every(([key, value]) => hers.amounts[key] === value);
+  if (sameAmounts) return draft;
+  return withHeldReturned(draft, merged, draft.heldAmounts.filter((entry) => entry !== staffHeld.original), basis.type);
 }
 
 // A period is typed as days or as weeks, and the other follows it.
@@ -1404,6 +1487,14 @@ function withVariableChange(
     PRICE_AMOUNT_KEYS.filter((amountRole) => amountRole !== role)
       .forEach((amountRole) => setPriceRole(values, amountRole, "", variables));
   }
+  // Amounts that were still for no type stay so while the type is only started: an edit of one is
+  // not what binds them to "A" on its way to a type, the type does that once it is typed in full.
+  const editedBasis: PriceBasis = typedBefore
+    ? {
+      type: draft.amountsBasis!.type || getKnownType(basis.type),
+      duration: draft.amountsBasis!.duration || basis.duration,
+    }
+    : basis;
   // Each amount knows where it came from: the one edited is by hand now, the ones still from
   // the table are of its year, and with none left the year stands for nothing.
   const tableAmountRoles = draft.tableAmountRoles
@@ -1412,7 +1503,7 @@ function withVariableChange(
     ...draft,
     values,
     amountsFromTable: false,
-    amountsBasis: basis,
+    amountsBasis: editedBasis,
     periodPending: false,
     amountsYear: tableAmountRoles.length > 0 ? draft.amountsYear : null,
     tableAmountRoles,
@@ -2855,13 +2946,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   useEffect(() => {
     const queued = queuedSubmissionRef.current;
     if (!queued || isSubmissionCurrent(queued)) return;
-    // A period still being typed does not take it back: only the quote that is left decides, so the
-    // same period typed again keeps the send waiting and another one takes it back when it is left.
-    // One the connection already let go of (not paused any more) is still short of the network,
-    // waiting for the box or the connection again; its own wait compares the quote when the box is
-    // left. The price year is not typed: its change is final at once, also with the box in focus,
-    // and putting the year back does not bring the send back.
-    if (!sendMutation.isPaused && queued.yearKey === currentYearKeyRef.current) return;
+    // A period still being typed is not a change: what the box holds is not committed, so the same
+    // period typed again keeps the send waiting and another one takes it back when it is left. What
+    // is committed is compared at once, though: a quote that changed in the meantime (the template
+    // refreshed, a field set from code) is final also with the box in focus, and putting it back
+    // does not bring the send back. One the connection already let go of (not paused any more) and
+    // with no box open is still short of the network, waiting for the connection again; its own
+    // wait compares the quote. The price year is final at once too.
+    if (!sendMutation.isPaused && !isPeriodOpenRef.current() && queued.yearKey === currentYearKeyRef.current) return;
     cancelledSubmissionsRef.current.add(queued);
     queuedSubmissionRef.current = null;
     inFlightRef.current = false;
@@ -2882,11 +2974,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   useEffect(() => {
     const attempt = duplicateCheckRef.current;
     if (!attempt) return;
-    // The price year is not typed: its change is final at once, also while a period box has the
-    // focus, and the year put back later does not bring the check back. A text change waits for the
-    // box to be left, since what is typed in it is not committed.
+    // The price year and what is committed of the quote (the settled template text, the amounts, the
+    // other fields) are compared at once, also while a period box has the focus, and putting them
+    // back later does not bring the check back. Only what is typed in the box is left out, since
+    // it is not committed: typing the same period again changes nothing here.
     const yearChanged = attempt.submission.yearKey !== currentYearKeyRef.current;
-    if (!yearChanged && (isPeriodOpenRef.current() || attempt.submission.fingerprint === currentDraftRef.current)) return;
+    if (!yearChanged && attempt.submission.fingerprint === currentDraftRef.current) return;
     attempt.givenUp = true;
     duplicateCheckRef.current = null;
     inFlightRef.current = false;
