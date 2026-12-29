@@ -976,6 +976,12 @@ function setPriceRole(
   });
 }
 
+// The period as the price table writes it: whole days with no leading zeros. Anything else is
+// not a table period and stays as it is.
+function getCanonicalPeriod(duration: string) {
+  return WHOLE_NUMBER.test(duration) ? String(Number(duration)) : duration;
+}
+
 function getWeeksOfDuration(duration: string) {
   return WHOLE_NUMBER.test(duration) ? String(Math.floor(Number(duration) / 5)) : "";
 }
@@ -1055,12 +1061,24 @@ function getPeriodUpdates(role: PriceRole, value: string): Partial<Record<PriceR
 // template without those fields still has them on her record; the weeks follow the period; and
 // amounts set for another type or period are not kept, so the table gives them.
 function withPriceBasis(draft: RecipientDraft): RecipientDraft {
-  const { type, duration } = getDraftPriceBasis(draft);
+  const priced = getDraftPriceBasis(draft);
+  const { type } = priced;
+  // The price table holds days as plain numbers, so a period typed as 015 is the table's 15 here
+  // and on the price message; what was typed on another template is left as typed.
+  const duration = getCanonicalPeriod(priced.duration);
+  const weeks = getWeeksOfDuration(duration);
   const next = { ...draft.values };
   if (type && next.type !== type) next.type = type;
   if (duration && next.duration !== duration) next.duration = duration;
-  const weeks = getWeeksOfDuration(duration);
   if ((next.weeks ?? "") !== weeks && (weeks || next.weeks)) next.weeks = weeks;
+  // The names the template gave these fields hold what the price message now says, so none of
+  // them is left with the period or type it had before.
+  Object.keys(draft.values).forEach((key) => {
+    const role = getPriceRole(key);
+    if (role === "type" && type) next[key] = type;
+    else if (role === "duration" && duration) next[key] = duration;
+    else if (role === "weeks" && ((next[key] ?? "") !== weeks) && (weeks || next[key])) next[key] = weeks;
+  });
   const basis = draft.amountsBasis;
   const stale = !draft.amountsFromTable && basis !== null && !isSameBasis(basis, { type, duration });
   const valuesChanged = Object.keys(next).some((key) => next[key] !== draft.values[key]);
@@ -1092,7 +1110,7 @@ function withTableAmounts(
   rows: readonly { duration: string; fullPrice: string | null; grant: string | null; actualPrice: string | null }[],
 ): RecipientDraft {
   if (!draft.amountsFromTable) return draft;
-  const row = rows.find((voucher) => voucher.duration === draft.values.duration);
+  const row = rows.find((voucher) => isSamePeriod(voucher.duration, draft.values.duration ?? ""));
   const amounts = {
     fullPrice: formatCurrencyVariable(row?.fullPrice),
     grant: formatCurrencyVariable(row?.grant),

@@ -3169,6 +3169,40 @@ describe("NewMessagePage", () => {
             expect(JSON.stringify(request)).not.toContain("3,000,000");
           });
 
+          it("keeps amounts staff typed for a period typed with leading zeros that is the client's own", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(32);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("type", "A통합-2형");
+            typeInto("duration", "015");
+            typeAmounts();
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("조아라|3주|15|3,100,000/2,300,000/800,000"));
+            const [request] = await send(1);
+            expect(request!.message).toBe("조아라|3주|15|3,100,000/2,300,000/800,000");
+          });
+
+          it("keeps amounts typed for a period with leading zeros over the link client's own period", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(31);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("type", "A통합-2형");
+            typeInto("duration", "015");
+            typeAmounts();
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("오하늘|3주|15|3,100,000/2,300,000/800,000"));
+          });
+
           it("takes the table amounts when what staff typed was for no type or period", async () => {
             mockBranchTemplate(`{{name}}|${ALL}`);
             link(31);
@@ -3449,6 +3483,86 @@ describe("NewMessagePage", () => {
             await sendRefused();
             await selectTemplate("금액 및 계좌번호");
             await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+          });
+
+          it("matches a period typed with leading zeros to its table row when she goes to the price message", async () => {
+            await openDirect();
+
+            typeInto("duration", "015");
+
+            expect(body().value).toBe(`오하늘|015|${NONE}`);
+            expect(field("duration").value).toBe("015");
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).toHaveTextContent("15일");
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+          });
+
+          it("keeps what was typed on the template until the price message takes the row", async () => {
+            await openDirect();
+
+            typeInto("duration", "0");
+            typeInto("duration", "01");
+            typeInto("duration", "015");
+            expect(field("duration").value).toBe("015");
+
+            await selectTemplate("금액 및 계좌번호");
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            await selectTemplate("지점 안내");
+
+            expect(field("duration").value).toBe("15");
+            await expectSent("오하늘", `15|${T15}`);
+          });
+
+          it.each([
+            ["the weeks", "serviceWeeks", "3"],
+            ["the period", "serviceDuration", "015"],
+          ] as const)("prices %s edited by its alias from the table on the price message", async (_label, key, value) => {
+            await openDirect("{{name}}|{{serviceWeeks}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}");
+
+            typeInto(key, value);
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+          });
+
+          it("leaves no stale alias value when she returns from a period chosen on the price message", async () => {
+            await openDirect("{{name}}|{{serviceWeeks}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}");
+            typeInto("serviceWeeks", "3");
+            await selectTemplate("금액 및 계좌번호");
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+
+            await choose("서비스 기간 *", "10일");
+            await selectTemplate("지점 안내");
+
+            expect(field("serviceWeeks").value).toBe("2");
+            expect(field("serviceDuration").value).toBe("10");
+            expect(body().value).toBe(`오하늘|2|10|${T10}`);
+            await expectSent("오하늘", `2|10|${T10}`);
+          });
+
+          it("keeps amounts typed on an alias template when the period is typed with leading zeros as it was", async () => {
+            await openDirect("{{name}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}");
+
+            typeInto("serviceDuration", "010");
+
+            await expectSent("오하늘", `010|${STORED_AMOUNTS}`);
+          });
+
+          it("keeps amounts typed for a period with leading zeros and shows the table's period", async () => {
+            await openDirect();
+            typeInto("duration", "015");
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("오하늘|3주|15|3,100,000/2,300,000/800,000"));
           });
 
           it("leaves other recipients and templates without price fields alone", async () => {
