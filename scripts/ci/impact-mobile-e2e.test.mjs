@@ -81,6 +81,11 @@ function runSetup(failedTask) {
     assert.ifError(result.error);
     assert.equal(result.signal, null);
     assert.equal(result.status, failedTask ? 42 : 0, result.stderr);
+    const failureLabel = {
+      chromium: 'Chromium install',
+      'mobile-build': 'Mobile build',
+    }[failedTask] ?? 'Backend preparation';
+    assert.equal(result.stderr, failedTask ? `::error::${failureLabel} failed (exit 42)\n` : '');
 
     const failureIndex = backendTasks.indexOf(failedTask);
     const expectedTasks = failureIndex < 0 ? tasks : [
@@ -103,7 +108,7 @@ test('mobile E2E setup overlaps all three jobs and preserves backend order and b
 });
 
 for (const task of tasks) {
-  test(`mobile E2E setup reaps jobs and propagates failure from ${task}`, () => {
+  test(`mobile E2E setup reports and propagates failure from ${task} and reaps all jobs`, () => {
     runSetup(task);
   });
 }

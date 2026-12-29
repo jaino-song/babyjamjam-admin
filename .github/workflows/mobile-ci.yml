@@ -340,9 +340,18 @@ jobs:
 
           # Reap every child even if one fails, so no partial setup can start the backend.
           status=0
-          wait "$backend_pid" || status=$?
-          wait "$chromium_pid" || status=$?
-          wait "$mobile_pid" || status=$?
+          wait "$backend_pid" || {
+            status=$?
+            echo "::error::Backend preparation failed (exit $status)" >&2
+          }
+          wait "$chromium_pid" || {
+            status=$?
+            echo "::error::Chromium install failed (exit $status)" >&2
+          }
+          wait "$mobile_pid" || {
+            status=$?
+            echo "::error::Mobile build failed (exit $status)" >&2
+          }
           exit "$status"
 
       - name: Start backend
