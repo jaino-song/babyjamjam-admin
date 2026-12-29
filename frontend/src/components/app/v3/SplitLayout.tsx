@@ -18,6 +18,12 @@ interface SplitLayoutProps {
   onModeChange?: (mode: SplitLayoutMode) => void;
   columns?: 2 | 3;
   activePanel?: number;
+  /**
+   * Opt-in for two-panel splits: apply the compact (single-panel) geometry from CSS below the
+   * compact breakpoint so the first paint, before hydration measures anything, already matches
+   * the measured compact layout and the panel widths do not jump.
+   */
+  compactBelowBreakpointCss?: boolean;
 }
 
 export type SplitLayoutMode = "desktop" | "compact";
@@ -122,6 +128,7 @@ export function SplitLayout({
   onModeChange,
   columns = 2,
   activePanel = 0,
+  compactBelowBreakpointCss = false,
 }: SplitLayoutProps) {
   const isMobileViewport = useIsMobile();
   const splitLayoutRef = useRef<HTMLDivElement>(null);
@@ -146,14 +153,15 @@ export function SplitLayout({
     : rawChildArray;
   const isDynamicSplit = columns === 2 && childArray.length >= 2;
   const isCompact = mode === "compact";
+  const useCompactCss = compactBelowBreakpointCss && isDynamicSplit;
 
   const goToList = useCallback(() => {
     onBack?.();
   }, [onBack]);
 
   const contextValue = useMemo(
-    () => ({ goToList, isMobile: isCompact }),
-    [goToList, isCompact]
+    () => ({ goToList, isMobile: isCompact, compactBelowBreakpointCss: useCompactCss }),
+    [goToList, isCompact, useCompactCss]
   );
 
   const cancelCompactSlideFrame = useCallback(() => {
@@ -388,6 +396,7 @@ export function SplitLayout({
           "grid gap-[calc(16px*var(--glint-ui-scale,1))]",
           getDesktopGridClass(columns),
           "data-[mode=compact]:block data-[mode=compact]:relative data-[mode=compact]:w-full data-[mode=compact]:overflow-hidden data-[mode=compact]:rounded-[28px]",
+          useCompactCss && "max-[1280px]:block max-[1280px]:relative max-[1280px]:w-full max-[1280px]:overflow-hidden max-[1280px]:rounded-[28px]",
         )}
         style={compactStyle}
       >
@@ -398,6 +407,10 @@ export function SplitLayout({
           className={cn(
             "contents",
             "data-[mode=compact]:flex data-[mode=compact]:h-full data-[mode=compact]:gap-[var(--compact-panel-gap)]",
+            useCompactCss && "max-[1280px]:flex max-[1280px]:h-full max-[1280px]:gap-[var(--compact-panel-gap)]",
+            // First paint of a selected record: show the detail track before the compact mode is measured.
+            // Same value as the measured inline transform, which takes over once hydrated.
+            useCompactCss && hasSelection && "max-[1280px]:[transform:translateX(calc(-100%-var(--compact-panel-gap)))]",
             isCompactSlideEnabled && [
               "data-[mode=compact]:transition-transform",
               "data-[mode=compact]:duration-300",
@@ -409,8 +422,10 @@ export function SplitLayout({
           style={isCompact ? { transform: compactTransform } : undefined}
         >
           {childArray.map((child, index) => {
-            const key = (child as React.ReactElement).key ?? `split-panel-${index}`;
             const panelName = index === 0 ? "list" : "detail";
+            const key = columns === 2
+              ? panelName
+              : (child as React.ReactElement).key ?? `split-panel-${index}`;
             const isInactiveCompactPanel = isCompact && index !== mobileOffset;
             const panelStyle = isCompact && columns === 2
               ? {
@@ -431,8 +446,8 @@ export function SplitLayout({
                 className={cn(
                   "min-w-0 min-h-0 flex flex-col",
                   "data-[mode=compact]:h-full data-[mode=compact]:shrink-0 data-[mode=compact]:overflow-y-auto",
+                  useCompactCss && "max-[1280px]:h-full max-[1280px]:w-full max-[1280px]:shrink-0 max-[1280px]:overflow-y-auto",
                   columns === 3 && isCompact && "w-full flex-shrink-0",
-                  "animate-v3-slide-up",
                 )}
                 data-mode={mode}
                 style={panelStyle}

@@ -13,6 +13,7 @@ import {
   MessageCircle,
   MessageSquareText,
   Send,
+  Shield,
   UserCheck,
   Users,
 } from "lucide-react";
@@ -22,12 +23,14 @@ import { useEmployees } from "@/hooks/useEmployees";
 import { useMessageTemplates } from "@/hooks/use-message-templates";
 import { usePushNotification } from "@/hooks/usePushNotification";
 import { useConsultationInquiries } from "@/hooks/use-consultation-inquiries";
+import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { AllSettingsRedesign } from "@/components/app/mobile-redesign/AllSettingsRedesign";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import type { MenuGroup } from "@/components/app/mobile-redesign/mockup-data";
+import type { MobileMenuGroupItems } from "@/components/app/mobile-redesign/primitives";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 import { canManageBranchFromAuthQuery } from "@/lib/auth/branch-role-policy";
+import { useInitialUser } from "@/providers/UserProvider";
 
 /** Canonical data-component base for the /all route. */
 const ALL_PAGE_BASE = "mobile_all_page";
@@ -46,7 +49,13 @@ function safeArrayPayload<T>(payload: unknown): T[] {
 export default function AllMenuPage() {
   const authUserQuery = useGetAuthUser();
   const initialUser = authUserQuery.data;
-  const isOwner = initialUser?.role === "owner";
+  const shellUser = useInitialUser();
+  const accessPending = authUserQuery.isPending || authUserQuery.isLoading || authUserQuery.isFetching;
+  const accessUnavailable = accessPending || authUserQuery.isError;
+  const isOwner = !accessUnavailable && initialUser?.role === "owner";
+  // Cached and shell roles can reserve space while access is unavailable.
+  const reserveOwnerRows = accessUnavailable
+    && (initialUser === undefined ? shellUser : initialUser)?.role === "owner";
   const canManageBranchFeatures = canManageBranchFromAuthQuery(authUserQuery);
   const clientsQuery = useAllClients();
   const employeesQuery = useEmployees();
@@ -87,7 +96,7 @@ export default function AllMenuPage() {
   const isClientsValueUnavailable = isClientsInitialLoading || (showClientsError && clientsQuery.data === undefined);
   const isMessageTemplatesValueUnavailable = isMessageTemplatesInitialLoading || (showMessageTemplatesError && messageTemplatesQuery.data === undefined);
 
-  const menuGroups = useMemo<MenuGroup[]>(() => {
+  const menuGroups = useMemo<MobileMenuGroupItems[]>(() => {
     return [
       { title: "메인", rows: [{ label: "에이전트", href: "/agent", icon: Bot, tone: "primary" }] },
       {
@@ -155,7 +164,9 @@ export default function AllMenuPage() {
             valueLoading: isMessageTemplatesValueUnavailable,
             valueSkeletonWidth: "32px",
           },
-          canManageBranchFeatures
+          accessUnavailable
+            ? { placeholder: "automation" }
+            : canManageBranchFeatures
             ? { label: "발송 자동화", href: "/messages/automation", icon: Send, tone: "gold" as const }
             : {
                 label: "발송 자동화",
@@ -163,16 +174,24 @@ export default function AllMenuPage() {
                 icon: Send,
                 tone: "gold" as const,
                 disabled: true,
-                statusLabel: "출시 예정",
+                statusLabel: "권한 필요",
               },
         ],
       },
       {
         title: "설정",
         rows: [
-          ...(canManageBranchFeatures
-            ? [{ label: "공휴일", href: "/holidays", icon: CalendarDays, tone: "burgundy" as const }]
-            : []),
+          accessUnavailable
+            ? { placeholder: "restricted-setting" }
+            : canManageBranchFeatures
+            ? { label: "공휴일", href: "/holidays", icon: CalendarDays, tone: "burgundy" }
+            : {
+                label: "관리자 전용 설정",
+                href: "",
+                icon: Shield,
+                tone: "muted",
+                statusLabel: "권한 필요",
+              },
           {
             label: "알림 설정",
             href: "/notification",
@@ -197,6 +216,8 @@ export default function AllMenuPage() {
                   tone: "green" as const,
                 },
               ]
+            : reserveOwnerRows
+            ? [{ placeholder: "additional-setting-one" }, { placeholder: "additional-setting-two" }]
             : []),
         ],
       },
@@ -213,6 +234,8 @@ export default function AllMenuPage() {
     pushNotification.isLoading,
     pushNotification.isSubscribed,
     isOwner,
+    reserveOwnerRows,
+    accessUnavailable,
     canManageBranchFeatures,
   ]);
 
@@ -318,7 +341,19 @@ export default function AllMenuPage() {
           </Alert>
         </div>
       ) : null}
-      <AllSettingsRedesign menuGroups={menuGroups} />
+      {authUserQuery.isError ? (
+        <QueryErrorState
+          dataComponent={`${ALL_PAGE_BASE}_access-error`}
+          size="inline"
+          title="메뉴 접근 권한을 확인하지 못했습니다"
+          isRetrying={authUserQuery.isFetching}
+          onRetry={() => void authUserQuery.refetch()}
+        />
+      ) : null}
+      <AllSettingsRedesign
+        menuGroups={menuGroups}
+        ownerAccess={isOwner ? "allowed" : reserveOwnerRows ? "unavailable" : "denied"}
+      />
     </div>
   );
 }

@@ -12,6 +12,7 @@ interface MsgFieldProps {
   rows?: number;
   ariaLabel?: string;
   ariaDescribedBy?: string;
+  disabled?: boolean;
   className?: string;
   textareaClassName?: string;
 }
@@ -25,11 +26,15 @@ export const MsgField = ({
   rows = 12,
   ariaLabel,
   ariaDescribedBy,
+  disabled,
   className,
   textareaClassName,
 }: MsgFieldProps) => {
   return (
     <div
+      data-component={dataComponent}
+      data-slot="message-field"
+      data-source-component="MsgField"
       className={cn(
         "overflow-hidden rounded-2xl border border-input ring-offset-background focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2",
         className,
@@ -37,11 +42,13 @@ export const MsgField = ({
     >
       <Textarea
         id={inputId}
-        data-component={dataComponent}
+        data-component={`${dataComponent}_textarea`}
+        data-slot="message-field-textarea"
         value={value}
         onChange={(e) => onChange?.(e.target.value)}
         maxLength={maxLength}
         rows={rows}
+        disabled={disabled}
         aria-label={ariaLabel}
         aria-describedby={ariaDescribedBy}
         className={cn(

@@ -101,7 +101,7 @@ export function PastTriggerPolicyDetail({ "data-component": base, itemId, config
       ) : null}
       {itemId === "quiet-hours" ? (
         <InfoCard data-component={`${base}_quiet`} title="SMS/LMS 심야 전송 금지">
-          <InfoRow label="심야 시간 메세지 전송 금지" value={<Switch data-component={`${base}_quiet_enabled`} aria-label="심야 시간 메세지 전송 금지" checked={configuration.quietHours.enabled} disabled={!canWrite} onCheckedChange={(enabled) => setQuiet({ enabled })} />} />
+          <InfoRow label="심야 시간 메시지 전송 금지" value={<Switch data-component={`${base}_quiet_enabled`} aria-label="심야 시간 메시지 전송 금지" checked={configuration.quietHours.enabled} disabled={!canWrite} onCheckedChange={(enabled) => setQuiet({ enabled })} />} />
           {(["start", "end"] as const).map((key) => <InputField key={key} data-component={`${base}_quiet_${key}`} title={key === "start" ? "시작 시각 (한국 시간)" : "종료 시각 (한국 시간)"} inputProps={{ id: `${base}-${key}`, type: "time", step: 60, value: configuration.quietHours[key], disabled: !canWrite, onChange: (event) => setQuiet({ [key]: event.target.value }) }} />)}
           <p id={`${base}-targets`}>전송 금지 대상</p>
           <OptionButtonGroup data-component={`${base}_quiet_targets`} labelledBy={`${base}-targets`} mode="multi" options={[{ value: "CLIENT", label: "고객" }, { value: "CAREGIVER", label: "제공인력" }, { value: "STAFF", label: "직원" }]} selected={configuration.quietHours.recipientGroups} disabled={!canWrite} onToggle={(value) => { const group = value as MessagePolicyRecipientGroup; setQuiet({ recipientGroups: configuration.quietHours.recipientGroups.includes(group) ? configuration.quietHours.recipientGroups.filter((item) => item !== group) : [...configuration.quietHours.recipientGroups, group] }); }} />

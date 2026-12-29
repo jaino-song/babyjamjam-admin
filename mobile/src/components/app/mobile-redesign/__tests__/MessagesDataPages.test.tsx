@@ -600,10 +600,17 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     const filterBar = container.querySelector('[data-component$="_filters"]') as HTMLElement;
     await userEvent.setup().click(within(filterBar).getByRole("button", { name: /^예정/ }));
 
-    const allPill = within(filterBar).getByText("전체").closest("button");
+    const allPill = within(filterBar).getByRole("button", { name: "전체" });
+    expect(allPill).toBeVisible();
     expect(allPill).toHaveClass("filter-pill-skeleton");
-    expect(allPill).toHaveAttribute("aria-hidden", "true");
-    expect(allPill?.querySelector(".count")).not.toBeInTheDocument();
+    expect(allPill).toHaveAttribute("aria-busy", "true");
+    expect(allPill).toBeDisabled();
+    expect(allPill).toHaveTextContent(/^전체$/);
+    expect(allPill.querySelector(".count")).not.toBeInTheDocument();
+    expect(allPill.querySelector('[data-slot="filter-count-placeholder"]')).toHaveAttribute("aria-hidden", "true");
+    for (const name of [/^예정/, /^발송 성공/, /^발송 실패/, /^발송 취소/]) {
+      expect(within(filterBar).getByRole("button", { name })).toBeVisible();
+    }
     const upcomingPill = within(filterBar).getByRole("button", { name: /^예정/ });
     expect(upcomingPill).not.toHaveClass("filter-pill-skeleton");
     expect(upcomingPill).toHaveTextContent("1");
@@ -620,10 +627,17 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     const filterBar = container.querySelector('[data-component$="_filters"]') as HTMLElement;
     await userEvent.setup().click(within(filterBar).getByRole("button", { name: /^발송 성공/ }));
 
-    const allPill = within(filterBar).getByText("전체").closest("button");
+    const allPill = within(filterBar).getByRole("button", { name: "전체" });
+    expect(allPill).toBeVisible();
     expect(allPill).toHaveClass("filter-pill-skeleton");
-    expect(allPill).toHaveAttribute("aria-hidden", "true");
-    expect(allPill?.querySelector(".count")).not.toBeInTheDocument();
+    expect(allPill).toHaveAttribute("aria-busy", "true");
+    expect(allPill).toBeDisabled();
+    expect(allPill).toHaveTextContent(/^전체$/);
+    expect(allPill.querySelector(".count")).not.toBeInTheDocument();
+    expect(allPill.querySelector('[data-slot="filter-count-placeholder"]')).toHaveAttribute("aria-hidden", "true");
+    for (const name of [/^예정/, /^발송 성공/, /^발송 실패/, /^발송 취소/]) {
+      expect(within(filterBar).getByRole("button", { name })).toBeVisible();
+    }
     const sentPill = within(filterBar).getByRole("button", { name: /^발송 성공/ });
     expect(sentPill).not.toHaveClass("filter-pill-skeleton");
     expect(sentPill).toHaveTextContent("1");

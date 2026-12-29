@@ -78,6 +78,53 @@ describe("EmployeeScheduleScreen", () => {
     jest.clearAllMocks();
   });
 
+  it("keeps the visible card, controls, calendar and agenda mounted as data arrives", () => {
+    mockClients([], { isLoading: true, hasData: false, isFetching: true });
+    const { container, rerender } = render(<EmployeeScheduleScreen />);
+    const selectors = [
+      '[data-slot="sliding-card"]',
+      '[data-slot="stage"]',
+      '[data-slot="list-pane"]',
+      '[data-slot="schedule-content"]',
+      '[data-slot="schedule-header"]',
+      '[data-source-component="DetailTabPills"]',
+      '[data-source-component="ListCard"]',
+      '[data-slot="search-bar"]',
+      '[data-slot="month-controls"]',
+      '[data-slot="calendar-grid"]',
+      '[data-slot="calendar-day"]',
+      '[data-slot="selected-day-agenda"]',
+      '[data-slot="schedule-entry-list"]',
+    ];
+    const nodes = selectors.map((selector) => container.querySelector(selector));
+    nodes.forEach((node) => expect(node).toBeVisible());
+    const count = container.querySelector('[data-slot="agenda-header"] [data-slot="schedule-count"]');
+    expect(count).toBeVisible();
+    expect(count).not.toHaveTextContent("0건");
+    expect(screen.getByRole("heading", { name: "서비스 일정" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "달력" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "목록" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "다음 달" }).querySelector("svg")).toBeVisible();
+    expect(container.querySelector('[data-slot="search-bar"] svg')).toBeVisible();
+    expect(screen.getByRole("status", { name: "일정 로딩 중" })).toBeInTheDocument();
+    expect(screen.queryByText("선택한 날짜의 일정이 없습니다.")).not.toBeInTheDocument();
+
+    const client = makeClient(1, { startDate: "2026-09-16" });
+    mockClients([client], { hasData: true, isFetching: true });
+    rerender(<EmployeeScheduleScreen />);
+    expect(screen.getByRole("button", { name: /고객 1/ })).toBeVisible();
+    const row = screen.getByRole("button", { name: /고객 1/ });
+    selectors.forEach((selector, index) => expect(container.querySelector(selector)).toBe(nodes[index]));
+
+    mockClients([client, makeClient(2, { startDate: "2026-09-16" })], { hasData: true });
+    rerender(<EmployeeScheduleScreen />);
+    expect(screen.getByRole("button", { name: /고객 1/ })).toBe(row);
+    expect(screen.getByRole("button", { name: /고객 2/ })).toBeVisible();
+    expect(count).toHaveTextContent("2건");
+    expect(screen.queryByRole("status", { name: "일정 로딩 중" })).not.toBeInTheDocument();
+    selectors.forEach((selector, index) => expect(container.querySelector(selector)).toBe(nodes[index]));
+  });
+
   it("places search on its own row above the month controls in both views", () => {
     mockClients([]);
     const { container } = render(<EmployeeScheduleScreen />);

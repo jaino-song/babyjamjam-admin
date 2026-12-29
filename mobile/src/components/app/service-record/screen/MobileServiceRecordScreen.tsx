@@ -222,6 +222,9 @@ export function MobileServiceRecordScreen({
                                 {INVALID_TITLE}
                             </div>
                             <p className="text-base text-v3-text-muted">{invalidReason === "not_found" ? WRONG_LINK_COPY : INVALID_COPY}</p>
+                            <p className="text-base text-v3-text-muted" data-component={bodyChild("body_invalid-center_recovery")}>
+                                받으신 문자에서 링크를 다시 열어 주세요. 계속 열리지 않으면 문자를 보낸 지점에 문의해 주세요.
+                            </p>
                         </div>
                     </StatusBody>
                 )}

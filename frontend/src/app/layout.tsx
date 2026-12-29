@@ -6,6 +6,7 @@ import { LocaleProvider } from "@/providers/LocaleProvider";
 import { getLocale } from "./actions/locale";
 import { Toaster } from "@/components/ui/toaster";
 import { LeaveGuardPopStateBootstrap } from "@/providers/LeaveGuardPopStateBootstrap";
+import { GLINT_UI_SCALE_BOOTSTRAP } from "@/components/app/v3/glintUiScaleBootstrap";
 
 const Pretendard = localFont({
   src: "./fonts/Pretendard.woff2",
@@ -49,6 +50,7 @@ export default async function RootLayout({
   return (
     <html lang={locale}>
       <body className={`${Pretendard.variable} antialiased min-h-screen`} suppressHydrationWarning>
+        <script dangerouslySetInnerHTML={{ __html: GLINT_UI_SCALE_BOOTSTRAP }} />
         <LeaveGuardPopStateBootstrap />
         <div data-component="desktop_shell_root">
           <div data-component="desktop_shell_root_providers">

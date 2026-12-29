@@ -85,18 +85,49 @@ describe("StatsBar document jobs card", () => {
     expect(card.querySelector('[data-slot="stat-mini-marker"]')).toBeNull();
   });
 
-  it("keeps the always card at zero", async () => {
-    jest.spyOn(eformsignApi, "getDocumentJobSummary").mockResolvedValue(makeSummary());
+  it("keeps an always-visible card in the same slot until the pending summary resolves to zero", async () => {
+    let resolveSummary!: (summary: ReturnType<typeof makeSummary>) => void;
+    jest.spyOn(eformsignApi, "getDocumentJobSummary").mockReturnValue(new Promise((resolve) => { resolveSummary = resolve; }));
 
-    render(
+    const { container } = render(
       <JobsTestWrapper queryClient={createTestQueryClient()}>
         <StatsBar name="contracts" items={ITEMS} showDocumentJobs="always" />
       </JobsTestWrapper>,
     );
 
-    const card = await screen.findByRole("button", CARD);
-    await waitFor(() => expect(card).toHaveTextContent("0"));
+    const card = screen.getByRole("button", CARD);
+    const label = within(card).getByText("전자문서 처리중");
+    const bar = container.querySelector('[data-slot="stats-bar"]');
+    const sibling = card.nextElementSibling;
+    expect(bar?.firstElementChild).toBe(card);
+    expect(card.querySelector('[data-slot="stat-mini-value"]')).toHaveClass("skeleton-base");
+
+    await act(async () => { resolveSummary(makeSummary()); });
+    await waitFor(() => expect(card).toHaveTextContent("0건"));
+    expect(screen.getByRole("button", CARD)).toBe(card);
+    expect(within(card).getByText("전자문서 처리중")).toBe(label);
+    expect(card.nextElementSibling).toBe(sibling);
     expect(card).not.toHaveTextContent("실패");
+  });
+
+  it("preserves the always-visible slot when the summary changes its label to a failure", async () => {
+    let resolveSummary!: (summary: ReturnType<typeof makeSummary>) => void;
+    jest.spyOn(eformsignApi, "getDocumentJobSummary").mockReturnValue(new Promise((resolve) => { resolveSummary = resolve; }));
+
+    render(
+      <JobsTestWrapper queryClient={createTestQueryClient()}>
+        <StatsBar name="desktop_messages_sections" items={ITEMS} showDocumentJobs="always" />
+      </JobsTestWrapper>,
+    );
+
+    const card = screen.getByRole("button", CARD);
+    const label = within(card).getByText("전자문서 처리중");
+    expect(card).toHaveClass("[&_[data-slot=stat-mini-label]]:min-h-[calc(34px*var(--glint-ui-scale,1))]");
+    await act(async () => { resolveSummary(makeSummary({ unresolvedJobIds: ["job-failed"] })); });
+
+    expect(await screen.findByRole("button", { name: "문서 처리 실패 작업 보기" })).toBe(card);
+    expect(within(card).getByText("문서 처리 실패")).toBe(label);
+    expect(card).toHaveTextContent("1건");
   });
 
   it.each([390, 1280])("clears branch-A confirmation and detail after a branch switch at %spx", async width => {

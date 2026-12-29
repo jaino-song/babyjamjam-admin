@@ -1,4 +1,6 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
+import { createElement, useLayoutEffect } from "react";
+import { renderToString } from "react-dom/server.node";
 import {
   getGlintUiScaleForViewport,
   getGlintUiScaleForWindow,
@@ -18,6 +20,7 @@ describe("Glint UI Scale", () => {
     Object.defineProperty(window, "innerWidth", {
       configurable: true,
       value: originalViewport.width,
+      writable: true,
     });
     Object.defineProperty(window, "innerHeight", {
       configurable: true,
@@ -97,36 +100,102 @@ describe("Glint UI Scale", () => {
     );
   });
 
-  it("starts with the CSS fallback and hydrates to the same width-based value", () => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
-    Object.defineProperty(window, "outerWidth", { configurable: true, value: 1440 });
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
-    const queuedFrames: FrameRequestCallback[] = [];
-    const requestFrameSpy = jest
-      .spyOn(window, "requestAnimationFrame")
-      .mockImplementation((callback) => {
-        queuedFrames.push(callback);
-        return queuedFrames.length;
-      });
-    const cancelFrameSpy = jest
-      .spyOn(window, "cancelAnimationFrame")
-      .mockImplementation(() => undefined);
+  it.each([
+    [1280, 1024, "0.765"],
+    [1440, 1440, "0.9"],
+    [1152, 1440, "0.9"],
+  ])("measures %ipx inner and %ipx outer widths during the initial layout phase", (innerWidth, outerWidth, scale) => {
+    const readInnerWidth = jest.fn(() => innerWidth);
+    const measuredInLayout = jest.fn();
+    Object.defineProperty(window, "innerWidth", { configurable: true, get: readInnerWidth });
+    Object.defineProperty(window, "outerWidth", { configurable: true, value: outerWidth });
+    const requestFrameSpy = jest.spyOn(window, "requestAnimationFrame");
 
     try {
-      const { result } = renderHook(() => useGlintUiScaleStyle(true));
-
-      expect(result.current?.["--glint-ui-scale"]).toBe(
-        "var(--glint-ui-viewport-scale, 1)",
-      );
-
-      act(() => {
-        queuedFrames.splice(0).forEach((callback) => callback(0));
+      const { result } = renderHook(() => {
+        const style = useGlintUiScaleStyle(true);
+        useLayoutEffect(() => {
+          measuredInLayout(readInnerWidth.mock.calls.length > 0);
+        }, []);
+        return style;
       });
 
-      expect(result.current?.["--glint-ui-scale"]).toBe("0.9");
+      expect(measuredInLayout).toHaveBeenCalledWith(true);
+      expect(result.current?.["--glint-ui-scale"]).toBe(scale);
+      expect(requestFrameSpy).not.toHaveBeenCalled();
     } finally {
       requestFrameSpy.mockRestore();
-      cancelFrameSpy.mockRestore();
+    }
+  });
+
+  it("renders the CSS fallback on the server and hydrates to the measured scale", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
+    Object.defineProperty(window, "outerWidth", { configurable: true, value: 1024 });
+    const cssFallback = "var(--glint-ui-viewport-scale, 1)";
+    const recordScale = jest.fn();
+
+    function ScaledContainer() {
+      const style = useGlintUiScaleStyle(true);
+      recordScale(style?.["--glint-ui-scale"]);
+      return createElement("div", { style });
+    }
+
+    const element = createElement(ScaledContainer);
+    const container = document.createElement("div");
+    container.innerHTML = renderToString(element);
+    const scaledContainer = container.firstElementChild;
+    expect(scaledContainer).toHaveStyle(`--glint-ui-scale: ${cssFallback}`);
+    recordScale.mockClear();
+
+    const onRecoverableError = jest.fn();
+    render(element, { container, hydrate: true, onRecoverableError });
+
+    expect(recordScale).toHaveBeenNthCalledWith(1, cssFallback);
+    expect(onRecoverableError).not.toHaveBeenCalled();
+    expect(container.firstElementChild).toBe(scaledContainer);
+    expect(scaledContainer).toHaveStyle("--glint-ui-scale: 0.765");
+  });
+
+  it("keeps the server CSS reference through hydration when prepaint owns the inherited scale", () => {
+    const cssReference = "var(--glint-ui-viewport-scale, 1)";
+    const recordScale = jest.fn();
+    const addListener = jest.spyOn(window, "addEventListener");
+    document.body.style.setProperty("--glint-ui-viewport-scale", "0.8538");
+
+    function ScaledContainer() {
+      const style = useGlintUiScaleStyle(true);
+      recordScale(style?.["--glint-ui-scale"]);
+      return createElement("div", { style });
+    }
+
+    try {
+      const element = createElement(ScaledContainer);
+      const container = document.createElement("div");
+      document.body.append(container);
+      container.innerHTML = renderToString(element);
+      const scaledContainer = container.firstElementChild;
+      const onRecoverableError = jest.fn();
+
+      render(element, { container, hydrate: true, onRecoverableError });
+
+      expect(recordScale.mock.calls).toEqual([[cssReference], [cssReference]]);
+      expect(onRecoverableError).not.toHaveBeenCalled();
+      expect(container.firstElementChild).toBe(scaledContainer);
+      expect(scaledContainer).toHaveStyle(`--glint-ui-scale: ${cssReference}`);
+      expect(addListener.mock.calls.some(([type]) => type === "resize")).toBe(false);
+    } finally {
+      document.body.style.removeProperty("--glint-ui-viewport-scale");
+      addListener.mockRestore();
+    }
+  });
+
+  it("retains the disabled style contract with the prepaint scale", () => {
+    document.body.style.setProperty("--glint-ui-viewport-scale", "0.8538");
+    try {
+      const { result } = renderHook(() => useGlintUiScaleStyle(false));
+      expect(result.current).toBeUndefined();
+    } finally {
+      document.body.style.removeProperty("--glint-ui-viewport-scale");
     }
   });
 
@@ -147,9 +216,6 @@ describe("Glint UI Scale", () => {
 
     try {
       const { result } = renderHook(() => useGlintUiScaleStyle(true));
-      act(() => {
-        queuedFrames.splice(0).forEach((callback) => callback(0));
-      });
       expect(result.current?.["--glint-ui-scale"]).toBe("0.8");
 
       Object.defineProperty(window, "innerHeight", { configurable: true, value: 420 });
@@ -183,9 +249,6 @@ describe("Glint UI Scale", () => {
 
     try {
       const { result } = renderHook(() => useGlintUiScaleStyle(true));
-      act(() => {
-        queuedFrames.splice(0).forEach((callback) => callback(0));
-      });
       expect(result.current?.["--glint-ui-scale"]).toBe("0.9");
 
       // 125% zoom: the page is 1152 CSS px wide inside the same 1440px window.

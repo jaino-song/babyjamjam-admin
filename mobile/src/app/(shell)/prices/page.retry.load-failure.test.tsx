@@ -18,6 +18,7 @@ jest.mock("@/hooks/useGetAuthUser", () => ({
 }));
 
 jest.mock("@/components/app/mobile-redesign/primitives", () => ({
+  FilterPills: jest.requireActual("@/components/app/mobile-redesign/primitives").FilterPills,
   ListCard: ({ count, filters, beforeFilters, children }: {
     count?: React.ReactNode;
     filters?: Array<{ label: string; count: string }>;
@@ -178,6 +179,72 @@ describe("mobile prices page retry with the real hooks", () => {
     fullPrice: "1,000",
     grant: "500",
     actualPrice: "500",
+  });
+
+  it("loads an uncached year in the same slots and ignores its response after switching back", async () => {
+    let releaseYear: (() => void) | undefined;
+    const pendingYear = new Promise<void>((resolve) => { releaseYear = resolve; });
+    mockedGet.mockImplementation(async (_url, config) => {
+      await pendingYear;
+      const type = (config as { params: { type: string } }).params.type;
+      return { data: type === SECOND_TYPE ? [priceRow(2, type)] : [] };
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(voucherQueryKeys.voucherYears, [2025, 2026]);
+    for (const type of VOUCHER_TYPES) {
+      queryClient.setQueryData(
+        voucherQueryKeys.voucherPriceInfos(type, 2026),
+        type === FIRST_TYPE ? [priceRow(1, type)] : [],
+      );
+    }
+    render(<QueryClientProvider client={queryClient}><PricesPage /></QueryClientProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "2026년" }));
+    expect(screen.getByText(FIRST_TYPE)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "2025년" }));
+    expect(screen.getByTestId("rows-skeleton")).toBeInTheDocument();
+    expect(screen.queryByText(FIRST_TYPE)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "2026년" }));
+    await act(async () => { releaseYear?.(); });
+    await waitFor(() => expect(queryClient.getQueryData(
+      voucherQueryKeys.voucherPriceInfos(SECOND_TYPE, 2025),
+    )).toEqual([priceRow(2, SECOND_TYPE)]));
+    expect(screen.getByRole("button", { name: "2026년" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(FIRST_TYPE)).toBeInTheDocument();
+    expect(screen.queryByText(SECOND_TYPE)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("rows-skeleton")).not.toBeInTheDocument();
+  });
+
+  it("keeps the partial rows and notice when a failed type retry waits for the network", async () => {
+    let shouldFail = true;
+    mockedGet.mockImplementation(async (url, config) => {
+      if (url === "/voucher-price-infos/years") return { data: [2026] };
+      const type = (config as { params: { type: string } }).params.type;
+      if (type === SECOND_TYPE && shouldFail) throw new Error("price load failed");
+      return { data: type === FIRST_TYPE || type === SECOND_TYPE ? [priceRow(type === FIRST_TYPE ? 1 : 2, type)] : [] };
+    });
+    renderPage();
+    expect(await screen.findByText(FIRST_TYPE)).toBeInTheDocument();
+    const retry = screen.getByRole("button", { name: "다시 시도" });
+
+    try {
+      act(() => onlineManager.setOnline(false));
+      shouldFail = false;
+      fireEvent.click(retry);
+
+      await waitFor(() => expect(screen.getByRole("button", { name: "다시 시도 중" })).toBeDisabled());
+      expect(screen.getByText(FIRST_TYPE)).toBeInTheDocument();
+      expect(screen.queryByTestId("rows-skeleton")).not.toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent("최신 정보를 불러오지 못했습니다");
+      expect(priceCalls(SECOND_TYPE)).toHaveLength(1);
+
+      act(() => onlineManager.setOnline(true));
+      expect(await screen.findByText(SECOND_TYPE)).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      onlineManager.setOnline(true);
+    }
   });
 
   it("keeps the loaded row, the count and the notice on screen while a failed type is retried", async () => {

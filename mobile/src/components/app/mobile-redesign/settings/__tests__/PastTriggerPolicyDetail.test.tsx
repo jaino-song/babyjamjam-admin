@@ -163,7 +163,7 @@ describe("actual settings route manual configuration", () => {
     fireEvent.change(start, { target: { value: "08:00" } });
     expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
     fireEvent.change(start, { target: { value: "21:00" } });
-    fireEvent.click(screen.getByRole("switch", { name: "심야 시간 메세지 전송 금지" }));
+    fireEvent.click(screen.getByRole("switch", { name: "심야 시간 메시지 전송 금지" }));
     fireEvent.click(screen.getByRole("button", { name: "고객" }));
     expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
     expect(api.updateMessageAutomationConfig).not.toHaveBeenCalled();

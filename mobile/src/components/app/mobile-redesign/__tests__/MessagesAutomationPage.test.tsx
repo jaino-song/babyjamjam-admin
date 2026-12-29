@@ -41,7 +41,7 @@ describe("MessagesAutomationPage", () => {
     expect(container.querySelector('[data-component="mobile_messages_automation_page_content_list-card"]'))
       .toContainElement(container.querySelector('[data-component="mobile_messages_automation_page_content_list-card_body"]'));
     expect(MESSAGE_NAVIGATION_ITEMS.map((item) => item.title)).toEqual([
-      "메세지 제작",
+      "메시지 제작",
       "전송하기",
       "발송 기록",
       "템플릿",
