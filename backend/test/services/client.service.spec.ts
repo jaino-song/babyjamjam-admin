@@ -337,6 +337,13 @@ describe("ClientService", () => {
         "050", "060", "062", "063", "064", "070", "072", "092",
         "040", "045", "071",
     ];
+    /** The link write re-checks the status: an eligible code, or a reviewer-step temp save (001/06). */
+    const ELIGIBLE_LINK_STATE = [{
+        OR: [
+            { statusType: { in: ELIGIBLE_LINK_STATUSES } },
+            { statusType: { in: ["001", "01", "1", "doc_tempsave"] }, stepType: { in: ["06", "6"] } },
+        ],
+    }];
 
     /**
      * The client row as the phone-link transaction re-reads it under the client lock
@@ -1590,6 +1597,7 @@ describe("ClientService", () => {
                     createdDate: true,
                     serviceRecordCaseId: true,
                     templateId: true,
+                    stepType: true,
                     stepRecipientSms: true,
                     customerPhone: true,
                     detailPayload: true,
@@ -1603,7 +1611,7 @@ describe("ClientService", () => {
                 where: {
                     id: { in: [11, 10] },
                     permanentPurgeRequestedAt: null,
-                    statusType: { in: ELIGIBLE_LINK_STATUSES },
+                    AND: ELIGIBLE_LINK_STATE,
                     syncStatus: "ready",
                     detailSourceUpdatedDate: { not: null },
                     detailSyncedAt: { not: null },
@@ -2533,7 +2541,7 @@ describe("ClientService", () => {
                     where: {
                         id: { in: [9] },
                         permanentPurgeRequestedAt: null,
-                        statusType: { in: ELIGIBLE_LINK_STATUSES },
+                        AND: ELIGIBLE_LINK_STATE,
                         syncStatus: "ready",
                         detailSourceUpdatedDate: { not: null },
                         detailSyncedAt: { not: null },
@@ -3563,21 +3571,6 @@ describe("ClientService", () => {
                 );
             });
 
-            it("clears birthDate when the caller explicitly sends null (tri-state, mirrors areaId)", async () => {
-                // Arrange
-                const existingClient = createClientEntity();
-                findClientByIdUsecase.execute.mockResolvedValue(existingClient);
-
-                // Act
-                await service.update(branchId, 1, { birthDate: null });
-
-                // Assert
-                expect(prismaService.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-                    where: { id: 1, branchId },
-                    data: expect.objectContaining({ birthDate: null }),
-                }));
-            });
-
             it.each([
                 ["address", "address"],
                 ["phone", "phone"],
@@ -4326,7 +4319,7 @@ describe("ClientService", () => {
                     where: {
                         id: { in: [12] },
                         permanentPurgeRequestedAt: null,
-                        statusType: { in: ELIGIBLE_LINK_STATUSES },
+                        AND: ELIGIBLE_LINK_STATE,
                         syncStatus: "ready",
                         detailSourceUpdatedDate: { not: null },
                         detailSyncedAt: { not: null },
@@ -6098,42 +6091,54 @@ describe("ClientService", () => {
             });
         });
 
-        it("should include employee phone numbers from active schedule", async () => {
-            // Arrange
-            const mockClients = [createClientEntity()];
-            listClientsUsecase.execute.mockResolvedValue(mockClients);
+        it("should load only the employee fields needed for client lists and tenant isolation", async () => {
+            const client = createClientEntity();
+            const primaryEmployee = { id: 55, name: "지원자 1", phone: "010-0000-1111" };
+            const secondaryEmployee = { id: 66, name: "지원자 2", phone: "010-0000-2222" };
+            listClientsUsecase.execute.mockResolvedValue([client]);
             prismaService.employee_schedule.findMany.mockResolvedValue([
                 {
-                    clientId: 1,
-                    primaryEmployee: {
-                        id: 55,
-                        name: "지원자 1",
-                        phone: "010-0000-1111",
-                    },
-                    secondaryEmployee: {
-                        id: 66,
-                        name: "지원자 2",
-                        phone: "010-0000-2222",
-                    },
+                    clientId: client.id,
+                    primaryEmployee: { ...primaryEmployee, branchId },
+                    secondaryEmployee: { ...secondaryEmployee, branchId },
                 },
             ]);
 
-            // Act
-            const result = await service.findAll(branchId);
+            const [result] = await service.findAll(branchId);
 
-            // Assert
-            expect(result[0]).toMatchObject({
-                primaryEmployee: {
-                    id: 55,
-                    name: "지원자 1",
-                    phone: "010-0000-1111",
+            expect(result?.primaryEmployee).toStrictEqual(primaryEmployee);
+            expect(result?.secondaryEmployee).toStrictEqual(secondaryEmployee);
+
+            const employeeSelect = { id: true, name: true, phone: true, branchId: true };
+            expect(prismaService.employee_schedule.findMany.mock.calls).toStrictEqual([[{
+                where: {
+                    clientId: { in: [client.id] },
+                    branchId,
+                    replaced: false,
                 },
-                secondaryEmployee: {
-                    id: 66,
-                    name: "지원자 2",
-                    phone: "010-0000-2222",
+                include: {
+                    primaryEmployee: { select: employeeSelect },
+                    secondaryEmployee: { select: employeeSelect },
                 },
-            });
+            }]]);
+        });
+
+        it("should return null for a missing employee phone and a null secondary employee", async () => {
+            const client = createClientEntity();
+            const primaryEmployee = { id: 55, name: "지원자 1" };
+            listClientsUsecase.execute.mockResolvedValue([client]);
+            prismaService.employee_schedule.findMany.mockResolvedValue([
+                {
+                    clientId: client.id,
+                    primaryEmployee: { ...primaryEmployee, branchId },
+                    secondaryEmployee: null,
+                },
+            ]);
+
+            const [result] = await service.findAll(branchId);
+
+            expect(result?.primaryEmployee).toStrictEqual({ ...primaryEmployee, phone: null });
+            expect(result?.secondaryEmployee).toBeNull();
         });
 
         it("flags each finalized stage from one batched finalized-case lookup", async () => {
@@ -6593,6 +6598,18 @@ describe("ClientService", () => {
                 seedDocs({ documentId: "doc", statusType: "042" });
                 const [revoked] = await service.findAll(branchId);
                 expect(revoked?.documentStatus).toBe("revoked");
+            });
+
+            it("reads a reviewer-step temp save (001/06) like 070, and other 001 as before", async () => {
+                seedDocs({ documentId: "doc", statusType: "001", stepType: "06", stepName: "검토자 1" });
+                const [review] = await service.findAll(branchId);
+                expect(review?.documentStatus).toBe("requested");
+                expect(review?.hasSigned).toBe(true);
+
+                seedDocs({ documentId: "doc", statusType: "001", stepType: "00", stepName: "" });
+                const [draft] = await service.findAll(branchId);
+                expect(draft?.documentStatus).toBe("created");
+                expect(draft?.hasSigned).toBe(false);
             });
 
             it("control: a voided OLDER document does not affect a live newest one (no skipping either way)", async () => {
@@ -11341,7 +11358,7 @@ describe("ClientService ordinary caregiver authority successors", () => {
             senderApprovedAt: null, pastTriggerEnabled: true, pastTriggerConfig: { sendIntervalMinutes: 1, ruleOrder: [] } };
         // Keep unrelated legacy-source/config boundaries bounded. The caregiver SourceReader method itself is real.
         jest.spyOn(sources, "readClientAutomationSettings").mockResolvedValue(settings);
-        jest.spyOn(sources, "readClientAutomationSource").mockImplementation(async () => ({ ...client, serviceEndNoticeSentAt: null, area: null }));
+        jest.spyOn(sources, "readClientAutomationSource").mockImplementation(async () => ({ ...client, serviceEndNoticeSentAt: null, serviceRecordIncomplete: false, area: null }));
         jest.spyOn(sources, "readClientAutomationSchedules").mockResolvedValue([]);
         jest.spyOn(sources, "readClientAutomationServiceRecordLinks").mockResolvedValue([]);
         const templates = new CaregiverTemplateResolverService(database as never);

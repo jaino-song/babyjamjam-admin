@@ -943,7 +943,9 @@ export class ServiceRecordEditAgentCapabilitiesProvider implements AgentCapabili
         // for this call or refuses, so nothing below can act on a draft somebody else owns.
         let started: Awaited<ReturnType<AdminServiceRecordEditService["startOwnDraft"]>>;
         try {
-            started = await this.editor.startOwnDraft(branchId, clientId, userId, {});
+            started = await this.editor.startOwnDraft(branchId, clientId, userId, {
+                expectedSourceCaseVersion: open.sourceCaseVersion,
+            });
         } catch (error) {
             // Only the draft-creation conflict (REQUEST_CONFLICT) means a draft is open; any other 409
             // (a stale source, a closed case…) goes through the normal editor-error mapping.

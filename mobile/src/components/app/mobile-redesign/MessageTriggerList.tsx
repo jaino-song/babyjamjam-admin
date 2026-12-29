@@ -1,22 +1,26 @@
 "use client";
 
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageSquareText, type LucideIcon } from "lucide-react";
 import {
   MESSAGE_EVENT_LABELS,
   MESSAGE_RECIPIENT_LABELS,
   SERVICE_RECORD_LINK_RULE_ID,
+  SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS,
   getMessageTemplateLabel,
+  type ServiceRecordReminderTriggerTemplateKey,
 } from "@babyjamjam/shared";
 
 import {
   SettingsListCard,
   SettingsListItem,
   SettingsListRowsSkeleton,
+  type SettingsListCardProps,
 } from "@/components/app/mobile-redesign/settings/SettingsListCard";
+import { SERVICE_RECORD_REMINDER_RECIPIENT_LABEL } from "@/components/app/mobile-redesign/settings/settings-items";
+import { ListCountSkeleton } from "@/components/app/mobile-redesign/primitives";
 import { Switch } from "@/components/ui/switch";
-import { LoadingState } from "@/components/app/ui/LoadingState";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import {
   useUpdateMessageTriggerRuleBranchActivation,
@@ -61,6 +65,22 @@ interface LiveTriggerDisplayRow extends BaseTriggerDisplayRow {
 
 type TriggerDisplayRow = LiveTriggerDisplayRow;
 
+const SERVICE_RECORD_REMINDER_TIMING: Readonly<Record<ServiceRecordReminderTriggerTemplateKey, string>> = {
+  SERVICE_RECORD_REMINDER: "기록이 없는 날의 다음 날 오전 9시",
+  SERVICE_RECORD_MISSED_DATES: "서비스 종료일 오전 9시",
+};
+
+function isServiceRecordReminderTemplateKey(
+  templateKey: string,
+): templateKey is ServiceRecordReminderTriggerTemplateKey {
+  return (SERVICE_RECORD_REMINDER_TRIGGER_TEMPLATE_KEYS as readonly string[]).includes(templateKey);
+}
+
+/** The two caregiver reminders are system rules: only the branch switch is theirs to change. */
+function isServiceRecordReminderRule(rule: MessageTriggerRule) {
+  return isServiceRecordReminderTemplateKey(rule.templateKey);
+}
+
 const EVENT_SORT_ORDER: Record<TriggerEventType, number> = {
   CLIENT_CREATED: 0,
   SERVICE_START: 1,
@@ -76,6 +96,11 @@ function getRuleTimingLabel(rule: MessageTriggerRule) {
   // getServiceRecordLinkScheduledFor computes this timing, not the carrier rule's sendTime.
   if (rule.id === SERVICE_RECORD_LINK_RULE_ID) {
     return "서비스 시작 1일 전 12:00 (한국 시간) · 늦게 등록되면 즉시 발송";
+  }
+  // The two missed-record reminders carry a nominal event and offset only; their real timing is
+  // fixed by their own scheduler, so the generic "서비스 시작일 당일" text would be wrong.
+  if (isServiceRecordReminderTemplateKey(rule.templateKey)) {
+    return SERVICE_RECORD_REMINDER_TIMING[rule.templateKey];
   }
   const eventLabel = MESSAGE_EVENT_LABELS[rule.eventType];
 
@@ -149,7 +174,7 @@ export function MessageTriggerList({
   onEditGroup,
   onCreate,
   selectedId = null,
-  beforeItems,
+  automationSettings,
 }: {
   "data-component": string;
   canManage: boolean;
@@ -157,10 +182,11 @@ export function MessageTriggerList({
   onEditGroup?: (group: MessageTriggerRuleGroupView) => void;
   onCreate?: () => void;
   selectedId?: string | null;
-  beforeItems?: ReactNode;
+  automationSettings?: SettingsListCardProps["automationSettings"];
 }) {
   const sub = (suffix: string) => `${dataComponent}_${suffix}`;
-  const branchId = useGetAuthUser().data?.branchId ?? null;
+  const auth = useGetAuthUser();
+  const branchId = auth.data?.branchId ?? null;
   const queryClient = useQueryClient();
   const groupMutation = useMutation({
     mutationFn: (captured: { group: MessageTriggerRuleGroupView; branchId: string }) => { const { group } = captured; return messageRuleGroupsApi.update(group.id, { name: group.name, recipientMode: group.recipientMode, eventType: group.eventType, offsetType: group.offsetType, offsetDays: group.offsetDays, sendTime: group.sendTime, targetClientStatus: group.targetClientStatus, retryOnFailure: group.retryOnFailure, isActive: !group.isActive, recipientTemplates: group.recipientTemplates, expectedVersion: group.version }, captured.branchId); },
@@ -174,19 +200,21 @@ export function MessageTriggerList({
     refetch: refetchRules,
     isFetching: isRulesFetching,
   } = useQuery<MessageTriggerRuleGroupList>({ queryKey: [...messageTriggerKeys.all, "rule-groups", branchId], queryFn: () => messageRuleGroupsApi.list(branchId!), enabled: Boolean(branchId) });
-  const isRulesLoadPending = isRulesLoading || (isRulesPaused && rulesResponse === undefined);
+  const isRulesLoadPending = auth.isPending || auth.isLoading || isRulesLoading || (isRulesPaused && rulesResponse === undefined);
   const updateRuleMutation = useUpdateMessageTriggerRule();
   const branchActivationMutation = useUpdateMessageTriggerRuleBranchActivation();
 
   const {
-    data: logsResponse = [],
+    data: logsResponse,
     isError: isLogsError,
     isLoading: isLogsLoading,
+    isPaused: isLogsPaused,
   } = useQuery<MessageLogRecord[]>({
     queryKey: ["messages", "logs", "all", branchId],
     queryFn: () => fetchAllMessageLogs<MessageLogRecord>(),
     enabled: Boolean(branchId),
   });
+  const isLogCountPending = isLogsLoading || (isLogsPaused && logsResponse === undefined);
 
   const rules = useMemo<MessageTriggerRule[]>(() => (
     rulesResponse?.standaloneRules ?? []
@@ -201,7 +229,7 @@ export function MessageTriggerList({
   const displayRows = useMemo<TriggerDisplayRow[]>(() => {
     const standalone: TriggerDisplayRow[] = [...rules].sort(compareTriggerRules).map((rule) => {
       const matchingLogs = logs.filter((log) => isCurrentMonthLog(log) && matchesTriggerLog(log, rule));
-      return { kind: "live", rule, title: getRuleTitle(rule), timingLabel: `${getRuleTimingLabel(rule)} · ${MESSAGE_RECIPIENT_LABELS[rule.recipientType]}`, channelLabel: "SMS", icon: MessageSquareText, tone: "primary", monthlyCount: isLogsLoading || isLogsError ? null : matchingLogs.length, failedCount: isLogsLoading || isLogsError ? null : matchingLogs.filter((log) => log.status === "failed").length };
+      return { kind: "live", rule, title: getRuleTitle(rule), timingLabel: `${getRuleTimingLabel(rule)} · ${isServiceRecordReminderRule(rule) ? SERVICE_RECORD_REMINDER_RECIPIENT_LABEL : MESSAGE_RECIPIENT_LABELS[rule.recipientType]}`, channelLabel: "SMS", icon: MessageSquareText, tone: "primary", monthlyCount: isLogCountPending || isLogsError ? null : matchingLogs.length, failedCount: isLogCountPending || isLogsError ? null : matchingLogs.filter((log) => log.status === "failed").length };
     });
     const groups: TriggerDisplayRow[] = (rulesResponse?.groups ?? []).flatMap((group) => {
       const first = group.rules[0];
@@ -210,10 +238,10 @@ export function MessageTriggerList({
       const matching = logs.filter((log) => isCurrentMonthLog(log) && group.rules.some((child) => matchesTriggerLog(log, child)));
       const recipient = group.recipientMode === "BOTH_EMPLOYEES" ? "주보조모두" : MESSAGE_RECIPIENT_LABELS[group.recipientMode];
       const anchor = group.recipientMode !== "CLIENT" && (group.eventType === "SERVICE_START" || group.eventType === "SERVICE_END") ? " · 배정 일정 기준" : "";
-      return [{ kind: "live" as const, rule, group, title: group.name, timingLabel: `${getRuleTimingLabel(rule)} · ${recipient}${anchor}`, channelLabel: "SMS" as const, icon: MessageSquareText, tone: "primary" as const, monthlyCount: isLogsLoading || isLogsError ? null : matching.length, failedCount: isLogsLoading || isLogsError ? null : matching.filter((log) => log.status === "failed").length }];
+      return [{ kind: "live" as const, rule, group, title: group.name, timingLabel: `${getRuleTimingLabel(rule)} · ${recipient}${anchor}`, channelLabel: "SMS" as const, icon: MessageSquareText, tone: "primary" as const, monthlyCount: isLogCountPending || isLogsError ? null : matching.length, failedCount: isLogCountPending || isLogsError ? null : matching.filter((log) => log.status === "failed").length }];
     });
     return [...groups, ...standalone];
-  }, [isLogsError, isLogsLoading, logs, rules, rulesResponse]);
+  }, [isLogsError, isLogCountPending, logs, rules, rulesResponse]);
 
   const handleToggle = useCallback((row: TriggerDisplayRow) => {
     if (row.group) {
@@ -222,7 +250,7 @@ export function MessageTriggerList({
     }
     const nextActive = !row.rule.isActive;
 
-    if (row.rule.branchId === null) {
+    if (row.rule.branchId === null || isServiceRecordReminderRule(row.rule)) {
       branchActivationMutation.mutate({
         id: row.rule.id,
         dto: { isActive: nextActive },
@@ -242,12 +270,13 @@ export function MessageTriggerList({
     <SettingsListCard
       data-component={dataComponent}
       title="자동 전송"
+      countLabel="규칙"
       count={isRulesLoadPending || (isRulesError && rulesResponse === undefined) ? "—" : displayRows.length}
       subtitle="메시지 자동 전송 규칙을 정할 수 있어요"
       actionLabel={canManage && onCreate ? "+ 규칙" : undefined}
       onAction={canManage ? onCreate : undefined}
+      automationSettings={automationSettings}
     >
-      {beforeItems}
       {groupMutation.isError ? <p role="alert">자동 전송 규칙을 저장하지 못했습니다. 최신 정보를 다시 불러와 주세요.</p> : null}
       {!isRulesLoading && isRulesError ? (
         <QueryErrorState
@@ -267,11 +296,11 @@ export function MessageTriggerList({
           // synthetic rule is one example — and must not be editable or toggleable here,
           // mirroring the desktop guard (frontend/src/components/app/messages/
           // TriggerRulesManager.tsx:525,564,712).
-          const isSystemRule = row.rule.branchId === null;
+          const isSystemRule = row.rule.branchId === null || isServiceRecordReminderRule(row.rule);
 
           const itemBase = sub(`item-${toDataComponentToken(rowKey)}`);
-          const countLabel = isLogsLoading
-            ? <LoadingState inline size="sm" label="발송 건수 집계 중" data-component={`${itemBase}_copy_subtitle_count-loading`} />
+          const countLabel = isLogCountPending
+            ? <ListCountSkeleton data-component={`${itemBase}_copy_subtitle_count_loading`} />
             : isLogsError
               ? "집계 실패"
               : `${monthLabel} ${row.monthlyCount ?? 0}건`;
@@ -282,7 +311,18 @@ export function MessageTriggerList({
               data-component={itemBase}
               icon={row.icon}
               title={row.title}
-              subtitle={<>{countLabel} · {row.timingLabel} · {row.channelLabel}</>}
+              subtitle={<>
+                <span
+                  className="flex min-h-[calc(0.95rem*var(--glint-ui-scale,1))] items-center"
+                  data-component={`${itemBase}_copy_subtitle_count`}
+                  role={isLogCountPending ? "status" : undefined}
+                  aria-label={isLogCountPending ? "발송 건수 집계 중" : undefined}
+                >
+                  {countLabel}
+                </span>
+                <span className="block">{row.timingLabel} · {row.channelLabel}</span>
+              </>}
+              layout="automation-rule"
               isSelected={selectedId === rowKey}
               onSelect={!canManage
                 ? undefined
@@ -315,11 +355,11 @@ export function MessageTriggerList({
       })}
 
       {isRulesLoadPending ? (
-        <SettingsListRowsSkeleton data-component={sub("items_loading")} />
+        <SettingsListRowsSkeleton data-component={sub("items_loading")} rowCount={5} layout="automation-rule" />
       ) : null}
 
       {!isRulesLoadPending && !isRulesError && displayRows.length === 0 ? (
-        <div className="message-empty-state" data-component={sub("items_empty")}>
+        <div className="message-empty-state" data-slot="message-empty-state" data-component={sub("items_empty")}>
           등록된 자동 전송 트리거가 없습니다.
         </div>
       ) : null}

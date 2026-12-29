@@ -40,6 +40,13 @@ let systemState: ReturnType<typeof query<SystemTemplate[]>>;
 let userState: ReturnType<typeof query<MessageTemplate[]>>;
 let branch = 'QA-branch-a';
 const renderMaker = () => render(<MessageMaker data-component="mobile_messages-compose_page" />);
+async function waitForEditableBody() {
+  return waitFor(() => {
+    const body = screen.getByLabelText('메시지 본문');
+    expect(body).toBeEnabled();
+    return body;
+  });
+}
 async function chooseTemplate(name: string) {
   const user = userEvent.setup();
   await user.click(screen.getByRole('combobox', { name: /템플릿 선택/ }));
@@ -77,7 +84,7 @@ describe('MessageMaker', () => {
     </MessagesPermissionGuard></QueryClientProvider>);
     await waitFor(() => expect(settingsApi.getMessageSenderApproval).toHaveBeenCalledTimes(1));
     if (status === 'denied') await act(async () => { resolveApproval(approval); });
-    await screen.findByLabelText('메시지 본문');
+    await waitForEditableBody();
     await chooseTemplate('사용자 안내');
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     await user.type(screen.getByRole('textbox', { name: /사용자 성함/ }), 'QA-제작');
@@ -88,7 +95,7 @@ describe('MessageMaker', () => {
     await user.type(body, 'QA-수동 제작');
     await user.click(screen.getByRole('button', { name: '복사' }));
     expect(writeText).toHaveBeenCalledWith('QA-수동 제작');
-    expect(screen.getByRole('button', { name: '메세지 제작' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '메시지 제작' })).toBeEnabled();
     expect(screen.getByRole('button', { name: '설정' })).toBeEnabled();
     expect(screen.getByRole('button', { name: '전송하기' })).toBeDisabled();
     expect(screen.queryByText('메시지 전송 권한이 필요합니다.')).not.toBeInTheDocument();
@@ -114,9 +121,16 @@ describe('MessageMaker', () => {
     mockAuth.mockReturnValue({ ...query(undefined), ...flags, refetch } as unknown as ReturnType<typeof useGetAuthUser>);
     renderMaker();
     expect(screen.getByRole('status')).toHaveTextContent(guidance);
-    expect(screen.queryByLabelText('메시지 본문')).not.toBeInTheDocument();
+    if (flags.isLoading) {
+      const body = screen.getByLabelText('메시지 본문');
+      expect(body).toBeDisabled();
+      expect(body).toHaveValue('');
+    } else {
+      expect(screen.queryByLabelText('메시지 본문')).not.toBeInTheDocument();
+    }
     expect(mockSystem).not.toHaveBeenCalled();
     expect(mockUser).not.toHaveBeenCalled();
+    expect(useBankAccountInfos).not.toHaveBeenCalled();
     if (flags.isError) {
       fireEvent.click(screen.getByRole('button', { name: '지점 정보 다시 시도' }));
       expect(refetch).toHaveBeenCalledTimes(1);
@@ -124,8 +138,8 @@ describe('MessageMaker', () => {
   });
   it('defaults to maker and PRICE_INFO with plain name and no recipient or send effects', async () => {
     const { container } = renderMaker();
-    await screen.findByLabelText('메시지 본문');
-    expect(screen.getByRole('button', { name: '메세지 제작' })).toHaveAttribute('aria-pressed', 'true');
+    await waitForEditableBody();
+    expect(screen.getByRole('button', { name: '메시지 제작' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('combobox', { name: /템플릿 선택/ })).toHaveTextContent('비용 안내');
     const name = screen.getByRole('textbox', { name: /성함/ });
     expect(name.tagName).toBe('INPUT');
@@ -140,7 +154,7 @@ describe('MessageMaker', () => {
     expect(labels.indexOf('바우처 연도')).toBeLessThan(labels.indexOf('지역'));
   });
   it('preserves server order and group labels and permits empty provider, user and custom templates', async () => {
-    renderMaker(); await screen.findByLabelText('메시지 본문');
+    renderMaker(); await waitForEditableBody();
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: /템플릿 선택/ }));
     expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['서버 제공인력 안내', '서비스 내용', '비용 안내', '사용자 안내', '직접 작성']);
@@ -158,7 +172,7 @@ describe('MessageMaker', () => {
   });
   it('preserves the selected template, variables and manual body through same-branch auth refresh and retained-data error', async () => {
     const view = renderMaker();
-    await screen.findByLabelText('메시지 본문');
+    await waitForEditableBody();
     await chooseTemplate('사용자 안내');
     const user = userEvent.setup();
     await user.type(screen.getByRole('textbox', { name: /사용자 성함/ }), 'QA-작성자');
@@ -187,7 +201,7 @@ describe('MessageMaker', () => {
       { area, bankName: 'QA-fictional-bank', accNum: 'QA-fictional-account' },
     ]) as unknown as ReturnType<typeof useBankAccountInfos>);
     renderMaker();
-    await screen.findByLabelText('메시지 본문');
+    await waitForEditableBody();
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'area' }));
     await user.click(await screen.findByRole('option', { name: label }));
@@ -195,7 +209,7 @@ describe('MessageMaker', () => {
     expect(screen.getByLabelText('메시지 본문')).toHaveValue(`${label} QA-fictional-bank QA-fictional-account`);
   });
   it('shows loading and stale catalog errors without an editable or copyable old body and retries', async () => {
-    const view = renderMaker(); await screen.findByLabelText('메시지 본문');
+    const view = renderMaker(); await waitForEditableBody();
     systemState = { ...systemState, isError: true };
     view.rerender(<MessageMaker data-component="mobile_messages-compose_page" />);
     expect(screen.getByRole('alert')).toHaveTextContent('템플릿을 불러오지 못했습니다');
@@ -206,33 +220,41 @@ describe('MessageMaker', () => {
     systemState = { ...systemState, isError: false, isLoading: true };
     view.rerender(<MessageMaker data-component="mobile_messages-compose_page" />);
     expect(screen.getByRole('status')).toHaveTextContent('템플릿을 불러오는 중');
-    expect(screen.queryByLabelText('메시지 본문')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('메시지 본문')).toBeDisabled();
+    expect(screen.getByLabelText('메시지 본문')).toHaveValue('');
+    expect(screen.getByRole('button', { name: '복사' })).toBeDisabled();
     systemState = { ...systemState, isLoading: false };
     view.rerender(<MessageMaker data-component="mobile_messages-compose_page" />);
-    expect(await screen.findByLabelText('메시지 본문')).toHaveValue(fixtures[2].content);
+    expect(await waitForEditableBody()).toHaveValue(fixtures[2].content);
   });
   it('settles an empty catalog to direct composition and otherwise selects first server entry', async () => {
     systemState = query([]);
     const view = renderMaker();
-    expect(await screen.findByLabelText('메시지 본문')).toHaveValue('');
+    expect(await waitForEditableBody()).toHaveValue('');
     expect(screen.getByRole('combobox', { name: /템플릿 선택/ })).toHaveTextContent('직접 작성');
     branch = 'QA-branch-b'; systemState = query([fixtures[0], fixtures[1]]);
     view.rerender(<MessageMaker data-component="mobile_messages-compose_page" />);
-    await screen.findByLabelText('메시지 본문');
+    await waitForEditableBody();
     expect(screen.getByRole('combobox', { name: /템플릿 선택/ })).toHaveTextContent('서버 제공인력 안내');
   });
   it('clears the whole editing session on branch transition and waits for user-template revalidation', async () => {
-    const view = renderMaker(); await screen.findByLabelText('메시지 본문');
-    fireEvent.change(screen.getByLabelText('메시지 본문'), { target: { value: 'QA-이전 지점 본문' } });
+    const view = renderMaker();
+    const previousBody = await waitForEditableBody();
+    fireEvent.change(previousBody, { target: { value: 'QA-이전 지점 본문' } });
     branch = 'QA-branch-b';
     let resolve!: (value: { isError: boolean }) => void;
     userState.refetch.mockImplementation(() => new Promise(done => { resolve = done; }));
     systemState = query([systemFixture('INFO', '새 지점 안내', '{{name}} 새 지점')]);
     view.rerender(<MessageMaker data-component="mobile_messages-compose_page" />);
-    expect(screen.queryByLabelText('메시지 본문')).not.toBeInTheDocument();
+    const pendingBody = screen.getByLabelText('메시지 본문');
+    expect(pendingBody).not.toBe(previousBody);
+    expect(pendingBody).toBeDisabled();
+    expect(pendingBody).toHaveValue('');
+    expect(screen.getByRole('button', { name: '복사' })).toBeDisabled();
     await waitFor(() => expect(userState.refetch).toHaveBeenCalledTimes(2));
     resolve({ isError: false });
-    expect(await screen.findByLabelText('메시지 본문')).toHaveValue('{{name}} 새 지점');
+    expect(await waitForEditableBody()).toBe(pendingBody);
+    expect(pendingBody).toHaveValue('{{name}} 새 지점');
     expect(screen.getByRole('textbox', { name: /성함/ })).toHaveValue('');
     expect(screen.getByRole('combobox', { name: /템플릿 선택/ })).toHaveTextContent('새 지점 안내');
   });

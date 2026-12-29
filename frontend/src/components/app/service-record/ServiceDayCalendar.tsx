@@ -41,6 +41,7 @@ export interface ServiceDayCalendarProps {
     onNext: () => void;
     describeDay: (iso: string) => ServiceDayCell;
     onSelectDay: (iso: string) => void;
+    variant?: "schedule" | "missing-session";
     "data-component": string;
 }
 
@@ -77,8 +78,10 @@ export function ServiceDayCalendar({
     onNext,
     describeDay,
     onSelectDay,
+    variant = "schedule",
     "data-component": dataComponent,
 }: ServiceDayCalendarProps) {
+    const inserting = variant === "missing-session";
     const locale = useLocale();
     const dateLocale = locale === "en" ? "en-US" : "ko-KR";
     const weekdayFormat = new Intl.DateTimeFormat(dateLocale, { weekday: "short", timeZone: "UTC" });
@@ -149,10 +152,14 @@ export function ServiceDayCalendar({
                     const day = index + 1;
                     const iso = isoOf(year, month, day);
                     const cell = describeDay(iso);
-                    const interactive = cell.state !== "before-start" && cell.state !== "unavailable";
+                    const interactive = inserting
+                        ? cell.state === "available" || cell.state === "selected"
+                        : cell.state !== "before-start" && cell.state !== "unavailable";
                     const isSession = cell.state === "selected" || cell.state === "fixed";
                     const label = dayLabel(iso);
-                    const ariaLabel = isSession
+                    const ariaLabel = inserting
+                        ? `${label} ${cell.order !== null ? `#${cell.order} ${cell.state === "fixed" ? "제출완료" : "선택됨"}` : interactive ? "삽입 가능" : "선택 불가"}`
+                        : isSession
                         ? t(locale, `${TEXT}.${cell.state === "fixed" ? "day-session-fixed" : "day-session-removable"}`)
                             .replace("{date}", label)
                             .replace("{order}", String(cell.order ?? ""))
@@ -161,22 +168,28 @@ export function ServiceDayCalendar({
                         <button
                             key={iso}
                             type="button"
+                            data-component={inserting ? `${dataComponent}_grid_day` : undefined}
                             data-slot="day"
                             data-date={iso}
                             data-state={cell.state}
                             disabled={!interactive}
                             aria-pressed={interactive ? isSession : undefined}
-                            aria-label={interactive ? ariaLabel : label}
+                            aria-label={inserting || interactive ? ariaLabel : label}
                             className={cn(
                                 CELL_BASE,
                                 CELL_STYLE[cell.state],
+                                inserting && "min-h-11 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-v3-primary",
+                                inserting && cell.state === "available" && "border-v3-primary bg-v3-primary-light text-v3-primary",
                                 isSession && cell.extra && "border-v3-green bg-v3-green",
                             )}
                             onClick={() => onSelectDay(iso)}
                         >
                             {isSession && cell.order !== null ? (
-                                <span aria-hidden="true" className="absolute left-1.5 top-1 text-[8.5px] font-extrabold opacity-75 max-sm:hidden">
-                                    {cell.order}
+                                <span aria-hidden="true" className={cn(
+                                    "text-[8.5px] font-extrabold",
+                                    inserting ? "order-2 mt-0.5" : "absolute left-1.5 top-1 opacity-75 max-sm:hidden",
+                                )}>
+                                    {inserting ? `#${cell.order}` : cell.order}
                                 </span>
                             ) : null}
                             <span>{day}</span>
@@ -188,7 +201,13 @@ export function ServiceDayCalendar({
                 })}
             </div>
 
-            <div
+            {inserting ? (
+                <div data-component={`${dataComponent}_legend`} data-slot="legend" className="flex flex-wrap gap-3 text-xs font-semibold text-v3-text-muted">
+                    <span><i aria-hidden="true" className="mr-1.5 inline-block size-3 rounded border border-v3-primary bg-v3-primary-light align-[-2px]" />삽입 가능</span>
+                    <span><i aria-hidden="true" className="mr-1.5 inline-block size-3 rounded bg-v3-primary align-[-2px]" />제출완료</span>
+                    <span><i aria-hidden="true" className="mr-1.5 inline-block size-3 rounded border border-v3-border bg-v3-dim-white align-[-2px]" />선택 불가</span>
+                </div>
+            ) : <div
                 data-component={`${dataComponent}_legend`}
                 className="mt-2 flex flex-wrap gap-3 text-[11px] font-bold text-v3-text-muted"
             >
@@ -212,7 +231,7 @@ export function ServiceDayCalendar({
                     <i aria-hidden="true" className="mr-1.5 inline-block size-3 rounded bg-[repeating-linear-gradient(135deg,#fff_0_3px,hsl(214_20%_88%)_3px_6px)] align-[-2px]" />
                     {t(locale, `${TEXT}.legend-unavailable`)}
                 </span>
-            </div>
+            </div>}
         </div>
     );
 }

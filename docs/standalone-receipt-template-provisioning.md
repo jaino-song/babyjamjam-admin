@@ -9,4 +9,6 @@
 3. 발행을 허용한 지점마다 위 경로에 PNG를 한 번만 업로드한다. 이미 있는 객체는 덮어쓰지 않는다.
 4. 업로드한 객체를 다시 내려받고 SHA-256이 `TEMPLATE_SHA256`과 일치하는지 확인한다.
 
-양식이 없거나 사용할 수 없으면 `RECEIPT_TEMPLATE_UNAVAILABLE`로 거절된다. 문자 발신번호가 승인되지 않았으면 `MESSAGE_SENDER_NOT_APPROVED`로 거절된다.
+계약 기반 영수증(자동 종료 안내 포함)도 이 양식으로 만든다. 양식이 없거나 사용할 수 없으면 계약서 PDF의 영수증 쪽을 대신 보낸다.
+
+고객 메뉴의 수동 영수증은 양식이 없거나 사용할 수 없으면 `RECEIPT_TEMPLATE_UNAVAILABLE`로 거절된다. 문자 발신번호가 승인되지 않았으면 `MESSAGE_SENDER_NOT_APPROVED`로 거절된다.

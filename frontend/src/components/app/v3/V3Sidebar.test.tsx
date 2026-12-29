@@ -15,7 +15,18 @@ jest.mock("./SidebarNotifications", () => ({ SidebarNotifications: () => null })
 jest.mock("./SidebarAccountMenu", () => ({ SidebarAccountMenu: () => null }));
 jest.mock("./useGlintUiScale", () => ({ useGlintUiScaleStyle: () => ({}) }));
 
-describe("V3Sidebar agent navigation", () => {
+describe("V3Sidebar", () => {
+  it("renders the fixed sidebar and links without an entrance animation", () => {
+    mockPathname = "/clients";
+    render(<V3Sidebar />);
+
+    const sidebar = screen.getByRole("complementary", { name: "Sidebar Navigation" });
+    expect(sidebar).toHaveClass("fixed", "left-0", "top-0");
+    expect(sidebar).not.toHaveClass("animate-v3-slide-right");
+    expect(sidebar).toHaveAttribute("data-source-component", "V3Sidebar");
+    expect(within(sidebar).getByRole("link", { name: "고객" })).toBeVisible();
+  });
+
   it("renders the agent link directly after dashboard in the main group", () => {
     mockPathname = "/dashboard";
     render(<V3Sidebar />);

@@ -42,6 +42,29 @@ describe("AutoFillMsgCard", () => {
     expect(handleMessageChange).toHaveBeenCalledWith("수정된 메시지");
   });
 
+  it("names the message field and pending skeleton under their direct parent body path", () => {
+    const body = "desktop_messages_sections_generated-msg-detail-content_body";
+
+    const { container, rerender } = render(
+      <AutoFillMsgCard title="생성 메시지" copyButtonText="복사" message="본문" handleCopy={jest.fn()} />,
+    );
+
+    const bodyEl = container.querySelector(`[data-component="${body}"]`) as HTMLElement;
+    const field = screen.getByRole("textbox", { name: "메시지 본문" });
+    expect(bodyEl).toBeInTheDocument();
+    expect(field).toHaveAttribute("data-component", `${body}_field`);
+    expect(bodyEl).toContainElement(field);
+    expect(container.querySelector('[data-component="desktop_messages_sections_msg-field"]')).toBeNull();
+
+    rerender(
+      <AutoFillMsgCard title="생성 메시지" copyButtonText="복사" message="" pending handleCopy={jest.fn()} />,
+    );
+    const pendingEl = container.querySelector(`[data-component="${body}_pending"]`) as HTMLElement;
+    expect(pendingEl).toBeInTheDocument();
+    expect(bodyEl).toContainElement(pendingEl);
+    expect(screen.getByRole("textbox", { name: "메시지 본문" })).toHaveAttribute("data-component", `${body}_field`);
+  });
+
   it("can render detail sections without the internal detail grid wrapper", () => {
     const { container } = render(
       <div data-testid="parent-grid">

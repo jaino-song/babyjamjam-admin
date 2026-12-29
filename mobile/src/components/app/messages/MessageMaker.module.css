@@ -1,0 +1,4 @@
+.messagesContent {
+  /* Reserve the outer scroll gutter before template fields can cause overflow. */
+  scrollbar-gutter: stable;
+}

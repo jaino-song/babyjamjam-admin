@@ -779,7 +779,8 @@
         "DOCUMENT_FINALIZE_IN_PROGRESS",
         "EFORMSIGN_TERMINAL_FAILURE",
         "DOCUMENT_FINALIZE_UNCONFIRMED",
-        "DOCUMENT_FINALIZE_FAILED"
+        "DOCUMENT_FINALIZE_FAILED",
+        "CONTRACT_END_DATE_BEFORE_START"
       ],
       "implementation_sha": "c09d2253f",
       "basis_sha": "087638855",
@@ -77214,6 +77215,247 @@
       "review_task": null,
       "spec_mapping_status": "mapped-em-v1",
       "spec_mapping_note": "The compare-and-set refusal is catalog-shaped. Known conflicts and durable failures retain separate retry and reporting behavior."
+    },
+    {
+      "id": "owner-4d683084e67d",
+      "path": "backend/application/services/service-record-link-bundle.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "The raw-error intake gate flags the Nest ConflictException import and constructor. Every explicit throw in this service goes through changed(), which constructs an HTTP 409 with codeOnlyProblemBody for the existing SERVICE_RECORD_WRITE_TARGET_CHANGED code in packages/shared/src/errors/problem-details.ts. It covers malformed reset IDs, stale reset replays, invalid selections or too few members, a missing or unsendable schedule source or a changed client or schedule incarnation, changed assignments or recipient phone, expired members, and locked bundle or v1 phone challenges.",
+      "seams": [
+        {
+          "line": 2,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 171,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "service-record-one-link-raw-error-intake",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-CORE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [
+        "SERVICE_RECORD_WRITE_TARGET_CHANGED"
+      ],
+      "outcome_evidence": "The shared body marks the refusal NOT_APPLIED. The unit spec asserts HTTP 409 for invalid selections before opening a transaction. The real-DB spec asserts HTTP 409 for foreign or stale selection scope, locked challenges, and stale reset replays.",
+      "consumer_paths": [
+        "ServiceRecordLinkGroupService.prepareBundle, reset, resetBundle, and revokeScalarResetMember",
+        "ServiceRecordLinkGroupService.send and automaticAdmission"
+      ],
+      "test_evidence": [
+        "backend/test/services/service-record-link-bundle.service.spec.ts",
+        "backend/test/integrity/sms/service-record-bundle-access.real-db.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Registered code only. The shared problem-body helper supplies catalog copy without embedding request or credential data."
+    },
+    {
+      "id": "owner-b714ee158cd6",
+      "path": "backend/application/services/admin-service-record-missing-session.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Invalid client IDs use BadRequestException with problemBody (VALIDATION_FAILED, 400) and a path field error for /clientId. Stale or ineligible plans and recognized database write conflicts use ConflictException with codeOnlyProblemBody (REQUEST_CONFLICT, 409). Unexpected transaction failures are rethrown.",
+      "seams": [
+        {
+          "line": 2,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 164,
+          "kinds": [
+            "catch_boundary"
+          ]
+        }
+      ],
+      "discovery_task_id": "sr-insert-inventory-1226",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-API-01",
+        "EM-API-04",
+        "EM-VAL-03",
+        "EM-STATE-01"
+      ],
+      "public_codes": [
+        "VALIDATION_FAILED",
+        "REQUEST_CONFLICT"
+      ],
+      "outcome_evidence": "Client ID validation precedes the transaction. The missing-session E2E suite asserts REQUEST_CONFLICT for stale confirmation and a database unique-key failure, with no insertion audit and no partial row moves.",
+      "consumer_paths": [
+        "GET /admin/service-records/client/:clientId/cases/:caseId/missing-session",
+        "POST /admin/service-records/client/:clientId/cases/:caseId/missing-session"
+      ],
+      "test_evidence": [
+        "backend/test/e2e/missing-session.e2e.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Both NestJS exceptions carry catalog problem bodies with matching statuses and a NOT_APPLIED outcome. The field error identifies its location as path."
+    },
+    {
+      "id": "owner-0dd5dc38c2c2",
+      "path": "backend/infrastructure/database/repositories/admin-service-record-missing-session.repository.ts",
+      "root": "backend/infrastructure/",
+      "classification": "migrated",
+      "reason": "A missing client or service-record case in the requested scope uses NotFoundException with codeOnlyProblemBody (RESOURCE_NOT_FOUND, 404). The same generic response covers scope misses without disclosing resource ownership.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "sr-insert-inventory-1226",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-API-01",
+        "EM-API-04",
+        "EM-SEC-03"
+      ],
+      "public_codes": [
+        "RESOURCE_NOT_FOUND"
+      ],
+      "outcome_evidence": "The scoped lookups run before the transaction operation. The missing-session E2E suite asserts 404 on both GET and POST for cross-branch access.",
+      "consumer_paths": [
+        "backend/application/services/admin-service-record-missing-session.service.ts (getOptions and previewOrConfirm via withCase)"
+      ],
+      "test_evidence": [
+        "backend/test/e2e/missing-session.e2e.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "The repository's code-only 404 uses the catalog body and carries no resource identifiers."
     }
   ]
 }

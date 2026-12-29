@@ -4,9 +4,10 @@ import type { ReactNode } from "react";
 import { SystemTemplatesManager } from "../SystemTemplatesManager";
 
 const mockUseSystemTemplates = jest.fn();
+const mockUseSystemTemplate = jest.fn();
 jest.mock("@/features/system-templates/hooks", () => ({
   useSystemTemplates: () => mockUseSystemTemplates(),
-  useSystemTemplate: () => ({ data: undefined, isLoading: false, isError: false }),
+  useSystemTemplate: () => mockUseSystemTemplate(),
 }));
 // Keep the real AnimatedSlotList/ListPanel: this test exercises the manager's
 // grouping connection, while avoiding the unrelated editor's data hooks.
@@ -17,6 +18,10 @@ jest.mock("@/components/app/v3", () => ({
 jest.mock("@/components/app/ui/SystemTemplateEditor", () => ({ SystemTemplateEditor: () => null }));
 jest.mock("@/features/system-templates/components/VersionHistory", () => ({ VersionHistory: () => null }));
 jest.mock("@/components/app/my-templates/template-preview", () => ({ TemplatePreview: () => null }));
+
+beforeEach(() => {
+  mockUseSystemTemplate.mockReturnValue({ data: undefined, isLoading: false, isError: false });
+});
 
 it("wires the owner manager's two server groups into the real list in catalog order", () => {
   const entries = [
@@ -50,4 +55,40 @@ it("wires the owner manager's two server groups into the real list in catalog or
   expect(rows).toHaveLength(14);
   rows.forEach((row, index) => expect(within(row).getByText(entries[index][1])).toBeInTheDocument());
   expect(screen.getByText("메시지 템플릿")).toBeInTheDocument();
+});
+
+it("keeps the selected template subtitle slot mounted while its description loads", () => {
+  const template = {
+    id: "GREETING",
+    templateKey: "GREETING",
+    name: "첫 인사",
+    group: "mother",
+    groupLabel: "산모 대상",
+    content: "",
+    requiredVariables: [],
+    customVariables: [],
+  };
+  mockUseSystemTemplates.mockReturnValue({ data: [template], isLoading: false, isError: false });
+  mockUseSystemTemplate.mockReturnValue({ data: undefined, isLoading: true, isError: false });
+  const props = { dataComponent: "desktop_system-admin_template-manager", initialTemplateKey: "GREETING" };
+  const { container, rerender } = render(<SystemTemplatesManager {...props} />);
+  const subtitleBase = `${props.dataComponent}_detail-panel_header_title-group_subtitle`;
+  const subtitle = container.querySelector(`[data-component="${subtitleBase}"]`);
+  const skeleton = subtitle?.querySelector(`[data-component="${subtitleBase}_text-skeleton"]`);
+
+  expect(screen.queryByText("오너 기본 템플릿")).not.toBeInTheDocument();
+  expect(skeleton).toHaveAttribute("data-slot", "skeleton");
+  expect(skeleton?.closest('[aria-hidden="true"]')).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "첫 인사" })).toBeVisible();
+
+  const description = "초기 상담에서 업체와 대표 연락처를 안내하고 서비스 문의에 필요한 정보를 전달하는 메시지입니다.";
+  const completeTemplate = { ...template, description };
+  mockUseSystemTemplates.mockReturnValue({ data: [completeTemplate], isLoading: false, isError: false });
+  rerender(<SystemTemplatesManager {...props} />);
+  expect(subtitle).toHaveTextContent(description);
+  expect(skeleton).not.toBeInTheDocument();
+
+  mockUseSystemTemplate.mockReturnValue({ data: completeTemplate, isLoading: false, isError: false });
+  rerender(<SystemTemplatesManager {...props} />);
+  expect(screen.getByText(description).closest('[data-slot="panel-subtitle"]')).toBe(subtitle);
 });

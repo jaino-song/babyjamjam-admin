@@ -77,12 +77,12 @@ function request(body = payload(), overrides = {}) {
   };
 }
 
-function expectCode(fn, code) {
+function expectCode(fn, code, label) {
   assert.throws(fn, (error) => {
-    assert.ok(error instanceof WebhookSecurityError);
-    assert.equal(error.code, code);
+    assert.ok(error instanceof WebhookSecurityError, label);
+    assert.equal(error.code, code, label);
     return true;
-  });
+  }, label);
 }
 
 test('accepts a signed synthetic documented issue-alert payload', () => {
@@ -210,8 +210,7 @@ test('enforces exact actor and installation/project/organization/alert allowlist
 
   for (const [label, body, code] of cases) {
     const requestData = request(body);
-    expectCode(() => authenticateWebhook({ ...requestData, clientSecret: TEST_SIGNING_KEY, config: CONFIG, now: NOW }), code);
-    assert.notEqual(label, '');
+    expectCode(() => authenticateWebhook({ ...requestData, clientSecret: TEST_SIGNING_KEY, config: CONFIG, now: NOW }), code, label);
   }
 });
 
@@ -256,8 +255,7 @@ test('requires signed event timestamps and rejects stale, future, conflicting, o
         event: { ...payload().data.event, timestamp: timestamp / 1000, datetime: new Date(timestamp).toISOString() },
       },
     });
-    expectCode(() => authenticateWebhook({ ...request(body), clientSecret: TEST_SIGNING_KEY, config: CONFIG, now: NOW }), code);
-    assert.notEqual(label, '');
+    expectCode(() => authenticateWebhook({ ...request(body), clientSecret: TEST_SIGNING_KEY, config: CONFIG, now: NOW }), code, label);
   }
 
   const invalid = payload({ data: { ...payload().data, event: { ...payload().data.event, timestamp: 'not-a-time' } } });

@@ -39,6 +39,20 @@ export interface ContractSupersedeTarget {
     documentId: string;
 }
 
+/** The start date and duration for which the present end date is kept instead of calculated. */
+export interface KeptEndDateInputs {
+    startDate: string;
+    voucherDuration: string;
+}
+
+/** A prefilled contract keeps its end date when it comes with a customer and a start date. */
+const keptEndDateInputsOfPrefill = (
+    clientId: number | null,
+    startDate: string,
+    endDate: string,
+    voucherDuration: string,
+): KeptEndDateInputs | null => (clientId !== null && startDate && endDate ? { startDate, voucherDuration } : null);
+
 interface FormStore {
     // Client selection
     clientId: number | null;
@@ -62,6 +76,8 @@ interface FormStore {
     // Contract details
     startDate: string;
     endDate: string;
+    /** Writing the end date clears this; whoever keeps the written date sets it again. */
+    keptEndDateInputs: KeptEndDateInputs | null;
     fullPrice: string;
     grant: string;
     actualPrice: string;
@@ -101,6 +117,7 @@ interface FormStore {
     // Contract details setters
     setStartDate: (startDate: string) => void;
     setEndDate: (endDate: string) => void;
+    setKeptEndDateInputs: (keptEndDateInputs: KeptEndDateInputs | null) => void;
     setFullPrice: (fullPrice: string) => void;
     setGrant: (grant: string) => void;
     setActualPrice: (actualPrice: string) => void;
@@ -162,6 +179,7 @@ export const useFormStore = create<FormStore>((set) => {
         // Contract details
         startDate: "",
         endDate: "",
+        keptEndDateInputs: null,
         fullPrice: "",
         grant: "",
         actualPrice: "",
@@ -236,7 +254,8 @@ export const useFormStore = create<FormStore>((set) => {
         }),
         // Contract details setters
         setStartDate: (startDate: string) => set({ startDate }),
-        setEndDate: (endDate: string) => set({ endDate }),
+        setEndDate: (endDate: string) => set({ endDate, keptEndDateInputs: null }),
+        setKeptEndDateInputs: (keptEndDateInputs: KeptEndDateInputs | null) => set({ keptEndDateInputs }),
         setFullPrice: (fullPrice: string) => set({ fullPrice }),
         setGrant: (grant: string) => set({ grant }),
         setActualPrice: (actualPrice: string) => set({ actualPrice }),
@@ -266,6 +285,12 @@ export const useFormStore = create<FormStore>((set) => {
             pricesManuallyEdited: false,
             startDate: client.startDate || "",
             endDate: client.endDate || "",
+            keptEndDateInputs: keptEndDateInputsOfPrefill(
+                client.id,
+                client.startDate || "",
+                client.endDate || "",
+                client.duration ? String(client.duration) : "",
+            ),
             paymentDate: client.copaymentReceivedDate || todayIsoDate(),
             employeeId: client.primaryEmployee?.id ?? null,
             employeeName: client.primaryEmployee?.name ?? "",
@@ -297,6 +322,12 @@ export const useFormStore = create<FormStore>((set) => {
             employee2Phone: prefill.employee2Id != null ? prefill.employee2Phone ?? "" : "",
             startDate: prefill.startDate ?? "",
             endDate: prefill.endDate ?? "",
+            keptEndDateInputs: keptEndDateInputsOfPrefill(
+                prefill.clientId ?? null,
+                prefill.startDate ?? "",
+                prefill.endDate ?? "",
+                prefill.voucherDuration ?? "",
+            ),
             fullPrice: prefill.fullPrice ?? "",
             grant: prefill.grant ?? "",
             actualPrice: prefill.actualPrice ?? "",
@@ -330,6 +361,7 @@ export const useFormStore = create<FormStore>((set) => {
             employee2Phone: "",
             startDate: "",
             endDate: "",
+            keptEndDateInputs: null,
             fullPrice: "",
             grant: "",
             actualPrice: "",

@@ -4,6 +4,7 @@ import {
   MESSAGE_JOB_CANCEL_COPY,
   MESSAGE_JOB_RESEND_COPY,
   MESSAGE_FAILURE_REASON_FALLBACK,
+  MESSAGE_RECEIPT_RECOVERY_REFUSED_REASON,
   createProblemDetails,
 } from "@babyjamjam/shared";
 
@@ -599,10 +600,17 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     const filterBar = container.querySelector('[data-component$="_filters"]') as HTMLElement;
     await userEvent.setup().click(within(filterBar).getByRole("button", { name: /^예정/ }));
 
-    const allPill = within(filterBar).getByText("전체").closest("button");
+    const allPill = within(filterBar).getByRole("button", { name: "전체" });
+    expect(allPill).toBeVisible();
     expect(allPill).toHaveClass("filter-pill-skeleton");
-    expect(allPill).toHaveAttribute("aria-hidden", "true");
-    expect(allPill?.querySelector(".count")).not.toBeInTheDocument();
+    expect(allPill).toHaveAttribute("aria-busy", "true");
+    expect(allPill).toBeDisabled();
+    expect(allPill).toHaveTextContent(/^전체$/);
+    expect(allPill.querySelector(".count")).not.toBeInTheDocument();
+    expect(allPill.querySelector('[data-slot="filter-count-placeholder"]')).toHaveAttribute("aria-hidden", "true");
+    for (const name of [/^예정/, /^발송 성공/, /^발송 실패/, /^발송 취소/]) {
+      expect(within(filterBar).getByRole("button", { name })).toBeVisible();
+    }
     const upcomingPill = within(filterBar).getByRole("button", { name: /^예정/ });
     expect(upcomingPill).not.toHaveClass("filter-pill-skeleton");
     expect(upcomingPill).toHaveTextContent("1");
@@ -619,10 +627,17 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     const filterBar = container.querySelector('[data-component$="_filters"]') as HTMLElement;
     await userEvent.setup().click(within(filterBar).getByRole("button", { name: /^발송 성공/ }));
 
-    const allPill = within(filterBar).getByText("전체").closest("button");
+    const allPill = within(filterBar).getByRole("button", { name: "전체" });
+    expect(allPill).toBeVisible();
     expect(allPill).toHaveClass("filter-pill-skeleton");
-    expect(allPill).toHaveAttribute("aria-hidden", "true");
-    expect(allPill?.querySelector(".count")).not.toBeInTheDocument();
+    expect(allPill).toHaveAttribute("aria-busy", "true");
+    expect(allPill).toBeDisabled();
+    expect(allPill).toHaveTextContent(/^전체$/);
+    expect(allPill.querySelector(".count")).not.toBeInTheDocument();
+    expect(allPill.querySelector('[data-slot="filter-count-placeholder"]')).toHaveAttribute("aria-hidden", "true");
+    for (const name of [/^예정/, /^발송 성공/, /^발송 실패/, /^발송 취소/]) {
+      expect(within(filterBar).getByRole("button", { name })).toBeVisible();
+    }
     const sentPill = within(filterBar).getByRole("button", { name: /^발송 성공/ });
     expect(sentPill).not.toHaveClass("filter-pill-skeleton");
     expect(sentPill).toHaveTextContent("1");
@@ -921,6 +936,23 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
       description: "재발송 요청을 접수했어요",
       variant: "success",
     }));
+  });
+
+  it.each([
+    { draft: "an outdated draft", variables: { supersededTriggerJobId: "job-1" }, retryButtons: 0 },
+    { draft: "a current draft", variables: {}, retryButtons: 1 },
+  ])("shows $retryButtons retry button(s) for the failed log of $draft", async ({ variables, retryButtons }) => {
+    mockUseMessageHistory.mockReturnValue({
+      isLoading: false,
+      isError: false,
+      data: [{ ...sentRecord, id: 79, status: "failed", variables, errorMessage: "실패" }],
+    });
+    render(<MessagesHistoryPage />);
+
+    await userEvent.setup().click(screen.getByRole("button", { name: /김문자/ }));
+
+    expect(screen.getByText("실패 사유")).toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: "재발송" })).toHaveLength(retryButtons);
   });
 
   it("keeps the history resend recipient and labels while closing", async () => {
@@ -1502,6 +1534,29 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
       expect(button).toBeDisabled();
     });
 
+    it.each([
+      [
+        "receipt_recovery_not_proven",
+        `${MESSAGE_JOB_RESEND_COPY.notSent} ${MESSAGE_RECEIPT_RECOVERY_REFUSED_REASON}`,
+      ],
+      ["Client data changed", MESSAGE_JOB_RESEND_COPY.notSent],
+    ])("never shows the raw reason %s of a canceled job resend", async (reason, description) => {
+      const user = userEvent.setup();
+      const mutateAsync = jest.fn().mockResolvedValue({ id: JOB_UUID, status: "canceled", reason });
+      mockUseResendMessageTriggerJob.mockReturnValue({ mutateAsync, isPending: false });
+      mockJobHistory();
+      render(<MessagesHistoryPage />);
+
+      await openJobDetail(user);
+      await confirmResend(user);
+
+      await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+      expect(mockToast).toHaveBeenCalledWith({
+        title: MESSAGE_JOB_RESEND_COPY.action,
+        description,
+        variant: "destructive",
+      });
+    });
     it("keeps the failed-log retry on the history retry mutation with its old labels", async () => {
       const user = userEvent.setup();
       const failedRecord = { ...sentRecord, id: 91, status: "failed" as const, errorMessage: "등록되지 않은 발신번호입니다." };

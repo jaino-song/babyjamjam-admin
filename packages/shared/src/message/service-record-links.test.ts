@@ -1,4 +1,5 @@
 import {
+  isRecordLinkGroupSnapshotV2,
   renderServiceRecordLinks,
   SERVICE_RECORD_LINK_DEFAULT_TEMPLATE,
   type RenderServiceRecordLinksInput,
@@ -214,5 +215,113 @@ describe("renderServiceRecordLinks", () => {
     });
     expect(render({ householdBabyCount, members, variables: { ...variables, employeeName: employeeName + "a" } }))
       .toEqual({ ok: false, reason: "message_too_large" });
+  });
+});
+
+const bundleUrl = `https://example.test/service-record/efl_bundle__${"b".repeat(35)}`;
+const bundleMembers = [fifth, first].map((member) => ({ ...member, url: bundleUrl, babyName: "이아기" }));
+const bundleRender = { version: 2 as const, householdBabyCount: 5, members: bundleMembers };
+
+describe("renderServiceRecordLinks v2", () => {
+  it("uses rank order and one URL in the default message and the button", () => {
+    expect(render(bundleRender)).toEqual({
+      ok: true,
+      content: `${approvedIntro}\n첫째와 다섯째의 제공기록지를 아래 링크에서 각각 작성해 주세요.\n${approvedBody}제공기록지 링크\n${bundleUrl}`,
+      buttonUrl: bundleUrl,
+    });
+    expect(bundleMembers.map(({ activeRank }) => activeRank)).toEqual([5, 1]);
+  });
+
+  it.each([legacyPlaceholder, "{{serviceRecordLinks}}"])("only expands one %s and omits baby names", (placeholder) => {
+    expect(render({
+      ...bundleRender,
+      template: `{{employeeName}} {{babyName}} {{ child }} ${placeholder} 중간 ${placeholder} 뒤`,
+      variables: { ...variables, babyName: "이아기", child: "김아기" },
+    })).toEqual({
+      ok: true,
+      content: `테스트 제공인력 {{babyName}} {{ child }} 첫째와 다섯째의 제공기록지를 아래 링크에서 각각 작성해 주세요.\n\n제공기록지 링크\n${bundleUrl} 중간  뒤`,
+      buttonUrl: bundleUrl,
+    });
+  });
+
+  it("prefers the plural placeholder when both are present", () => {
+    expect(render({ ...bundleRender, template: "{{serviceRecordUrl}} 앞 {{ serviceRecordLinks }} 뒤" })).toEqual({
+      ok: true,
+      content: ` 앞 첫째와 다섯째의 제공기록지를 아래 링크에서 각각 작성해 주세요.\n\n제공기록지 링크\n${bundleUrl} 뒤`,
+      buttonUrl: bundleUrl,
+    });
+  });
+
+  it.each([
+    [bundleMembers[0]],
+    [bundleMembers[0], { ...bundleMembers[1], activeRank: 5 }],
+    [bundleMembers[0], { ...bundleMembers[1], url: first.url }],
+    [bundleMembers[0], { ...bundleMembers[1], url: bundleUrl.replace("example.test", "EXAMPLE.test:443") }],
+    bundleMembers.map((member) => ({ ...member, url: bundleUrl + "A" })),
+    bundleMembers.map((member) => ({ ...member, url: bundleUrl + "?redirect=other" })),
+  ].map((invalid) => [invalid]))("rejects an invalid bundle scope or URL", (members) => {
+    expect(render({ ...bundleRender, members })).toEqual({ ok: false, reason: "invalid_members" });
+  });
+
+  it("requires explicit v2 and preserves the v1 rejection of duplicate URLs", () => {
+    expect(render({ ...bundleRender, version: undefined })).toEqual({ ok: false, reason: "invalid_members" });
+    expect(render({ ...bundleRender, version: 1 })).toEqual({ ok: false, reason: "invalid_members" });
+  });
+
+  it("rejects extra URLs introduced directly or through template variables", () => {
+    expect(render({ ...bundleRender, template: `${bundleUrl} ${legacyPlaceholder}` }))
+      .toEqual({ ok: false, reason: "invalid_template" });
+    expect(render({ ...bundleRender, variables: { ...variables, employeeName: second.url } }))
+      .toEqual({ ok: false, reason: "invalid_template" });
+    expect(render({ ...bundleRender, template: `${legacyPlaceholder}suffix` }))
+      .toEqual({ ok: false, reason: "invalid_template" });
+    expect(render({ ...bundleRender, template: "{{employeeName}}" }))
+      .toEqual({ ok: false, reason: "missing_link_placeholder" });
+  });
+
+  it("budgets the one URL and rank instruction at the carrier byte limit", () => {
+    const template = "{{employeeName}} " + legacyPlaceholder;
+    const result = render({ ...bundleRender, template, variables: { employeeName: "가" } });
+    if (!result.ok) throw new Error("Bundle render failed");
+    const bytes = result.content.length + (result.content.match(/[가-힣]/g)?.length ?? 0);
+    const employeeName = "가" + "a".repeat(2000 - bytes);
+    expect(render({ ...bundleRender, template, variables: { employeeName } })).toEqual({
+      ok: true, content: result.content.replace(/^가/, employeeName), buttonUrl: bundleUrl,
+    });
+    expect(render({ ...bundleRender, template, variables: { employeeName: employeeName + "a" } }))
+      .toEqual({ ok: false, reason: "message_too_large" });
+  });
+});
+
+describe("isRecordLinkGroupSnapshotV2", () => {
+  const first = { caseId: "10000000-0000-4000-8000-00000000000a", assignmentVersion: 3 };
+  const second = { caseId: "10000000-0000-4000-8000-000000000002", assignmentVersion: 7 };
+  const proof = {
+    version: 2,
+    bundleId: "20000000-0000-4000-8000-000000000001",
+    sourceHash: "fixture-source",
+    accessMembers: [first, second],
+    members: [second],
+  };
+
+  it("accepts all access members and only the newly due occurrence member", () => {
+    expect(isRecordLinkGroupSnapshotV2(proof)).toBe(true);
+    expect(isRecordLinkGroupSnapshotV2({ ...proof, members: proof.accessMembers })).toBe(true);
+  });
+
+  it.each([
+    { version: 1 },
+    { bundleId: "not-a-uuid" },
+    { accessMembers: [second] },
+    { accessMembers: [first, { ...first, caseId: first.caseId.toUpperCase() }] },
+    { members: [] },
+    { members: [second, second] },
+    { members: [{ ...second, caseId: "30000000-0000-4000-8000-000000000001" }] },
+    { members: [{ ...second, assignmentVersion: 8 }] },
+    { members: [{ ...second, assignmentVersion: 1.5 }] },
+    { previewHash: null },
+    { requestIds: ["not-a-uuid"] },
+  ])("rejects a malformed or inconsistent proof (%j)", (overrides) => {
+    expect(isRecordLinkGroupSnapshotV2({ ...proof, ...overrides })).toBe(false);
   });
 });

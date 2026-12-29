@@ -23,6 +23,9 @@ export function DetailSkeleton({
   return (
     <div
       data-component={name}
+      data-slot="detail-skeleton"
+      data-source-component="DetailSkeleton"
+      aria-busy="true"
       className="h-full min-h-0 overflow-y-auto rounded-[28px] bg-white shadow-v3"
     >
       {/* Header skeleton */}

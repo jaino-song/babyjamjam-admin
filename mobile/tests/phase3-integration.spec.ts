@@ -341,48 +341,59 @@ test.describe("Phase 3.1 functional integration matrix", () => {
   test("5. records auth-refresh and transport retry totals for 401/403/network/5xx", async ({ page }) => {
     await installPhase3ShellFixture(page);
     await installMessagesApprovalFixture(page);
-    let historyRequests = 0;
-    let refreshRequests = 0;
+    let historyRequestTimes: number[] = [];
+    let refreshRequestTimes: number[] = [];
     let historyMode: "401" | "403" | "network" | "503" = "401";
     await page.route("**/api/auth/refresh**", async (route) => {
-      refreshRequests += 1;
+      refreshRequestTimes.push(Date.now());
       await route.fulfill(phase3Json({ success: true }));
     });
     await page.route("**/api/message-trigger-jobs/upcoming**", async (route) => {
       await route.fulfill(phase3Json([]));
     });
     await page.route("**/api/message-logs/page**", async (route) => {
-      historyRequests += 1;
+      historyRequestTimes.push(Date.now());
       if (historyMode === "401") {
         await route.fulfill(phase3Json({ message: "unauthorized" }, 401));
       } else if (historyMode === "403") {
         await route.fulfill(phase3Json({ message: "forbidden" }, 403));
       } else if (historyMode === "network") {
         await route.abort("failed");
-      } else if (historyRequests === 1) {
+      } else if (historyRequestTimes.length === 1) {
         await route.fulfill(phase3Json({ message: "temporary" }, 503));
       } else {
         await route.fulfill(historyPage([]));
       }
     });
 
-    const runAndReadCount = async (mode: typeof historyMode) => {
+    // The page polls the history every 5 s, and on a slow load a poll can arrive
+    // before the counts are read. Count only the first load and its immediate
+    // retries: what was requested within 4 s of its first history request.
+    const runAndReadCounts = async (mode: typeof historyMode) => {
       await page.goto("about:blank");
       historyMode = mode;
-      historyRequests = 0;
-      refreshRequests = 0;
+      historyRequestTimes = [];
+      refreshRequestTimes = [];
+      const firstHistoryRequest = page.waitForRequest(
+        (request) => new URL(request.url()).pathname.startsWith("/api/message-logs/page"),
+      );
       await page.goto("/messages/history");
+      await firstHistoryRequest;
       await page.waitForTimeout(mode === "network" || mode === "503" ? 2200 : 1200);
-      return historyRequests;
+      const pollCutoff = historyRequestTimes[0] + 4_000;
+      return {
+        history: historyRequestTimes.filter((time) => time < pollCutoff).length,
+        refresh: refreshRequestTimes.filter((time) => time < pollCutoff).length,
+      };
     };
 
-    const unauthorized = await runAndReadCount("401");
-    expect(refreshRequests).toBe(1);
+    const unauthorized = await runAndReadCounts("401");
+    expect(unauthorized.refresh).toBe(1);
     const attempts = {
-      unauthorized,
-      forbidden: await runAndReadCount("403"),
-      network: await runAndReadCount("network"),
-      server: await runAndReadCount("503"),
+      unauthorized: unauthorized.history,
+      forbidden: (await runAndReadCounts("403")).history,
+      network: (await runAndReadCounts("network")).history,
+      server: (await runAndReadCounts("503")).history,
     };
     // A 401 with a successful refresh and a network failure each resend history once.
     // 403 and 503 each get one history request.

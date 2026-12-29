@@ -1,4 +1,4 @@
-import { useFormStore } from "./form-store";
+import { useMessageFormStore } from "./message-form-store";
 import { useTemplateStore } from "./template-store";
 
 let lastScopedBranchId: string | null | undefined;
@@ -13,7 +13,7 @@ let lastScopedBranchId: string | null | undefined;
 export function syncMessageDraftScope(branchId: string | null): void {
   if (lastScopedBranchId === branchId) return;
 
-  useFormStore.getState().resetAll();
+  useMessageFormStore.getState().resetAll();
   useTemplateStore.getState().resetVariableValues();
   lastScopedBranchId = branchId;
 }

@@ -27,6 +27,7 @@ import {
     ListReviewStageContractsUsecase,
     DispatchDocumentHeadlessUsecase,
     FinalizeDocumentHeadlessUsecase,
+    ContractReviewEditUsecase,
     AdoptEformsignDocUsecase,
     MirrorUnassignedEformsignDocUsecase,
     BackfillEformsignDocsUsecase,
@@ -167,6 +168,7 @@ import { HolidayModule } from "./holiday.module";
         // Use cases - Headless dispatch (BJJ-90)
         DispatchDocumentHeadlessUsecase,
         FinalizeDocumentHeadlessUsecase,
+        ContractReviewEditUsecase,
         AdoptEformsignDocUsecase,
         MirrorUnassignedEformsignDocUsecase,
         LinkMirroredEformsignDocByPhoneUsecase,

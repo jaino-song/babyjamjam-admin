@@ -1,5 +1,11 @@
 import { AxiosError, AxiosHeaders } from "axios";
-import { createProblemDetails, MESSAGE_JOB_RESEND_COPY } from "@babyjamjam/shared";
+import {
+  createProblemDetails,
+  MESSAGE_JOB_RESEND_COPY,
+  MESSAGE_RECEIPT_RECOVERY_REFUSED_REASON,
+  normalizeMessageHistoryPresentation,
+  type MessageLogRecord,
+} from "@babyjamjam/shared";
 import { canRetryFailedHistory, canResendSetupJob, retryMessageHistory, resendMessageTriggerJob } from "./retry-history";
 
 describe("shared resend feedback", () => {
@@ -26,9 +32,18 @@ describe("shared resend feedback", () => {
       .toEqual({ variant: "destructive", description: MESSAGE_JOB_RESEND_COPY.conflict });
   });
   it("requires a numeric failed log and management permission", () => {
-    expect(canRetryFailedHistory({ id: 42, status: "failed" }, true)).toBe(true);
-    expect(canRetryFailedHistory({ id: "42", status: "failed" }, true)).toBe(false);
-    expect(canRetryFailedHistory({ id: 42, status: "failed" }, false)).toBe(false);
+    expect(canRetryFailedHistory({ id: 42, status: "failed", isOutdatedDraft: false }, true)).toBe(true);
+    expect(canRetryFailedHistory({ id: "42", status: "failed", isOutdatedDraft: false }, true)).toBe(false);
+    expect(canRetryFailedHistory({ id: 42, status: "failed", isOutdatedDraft: false }, false)).toBe(false);
+  });
+  it.each([
+    ["carrying the retired-draft key", { supersededTriggerJobId: "job" }, false],
+    ["without the key", {}, true],
+  ])("decides the retry of a failed log %s", (_label, variables, expected) => {
+    const log = {
+      id: 42, status: "failed", templateKey: "SERVICE_END_NOTICE", provider: "aligo_sms", variables,
+    } as unknown as MessageLogRecord;
+    expect(canRetryFailedHistory(normalizeMessageHistoryPresentation(log), true)).toBe(expected);
   });
   it("requires a setup job with a trigger job id and management permission", () => {
     const row = { provider: "message_job", status: "needs_setup", triggerJobId: "job" };
@@ -46,5 +61,21 @@ describe("shared resend feedback", () => {
     const resend = jest.fn().mockResolvedValue({ status, reason });
     expect(await resendMessageTriggerJob(resend, "job")).toEqual({ variant, description });
     expect(resend).toHaveBeenCalledWith("job");
+  });
+  it.each([
+    [
+      "shows the sentence for the refused-receipt token",
+      "receipt_recovery_not_proven",
+      `${MESSAGE_JOB_RESEND_COPY.notSent} ${MESSAGE_RECEIPT_RECOVERY_REFUSED_REASON}`,
+    ],
+    ["shows only the not-sent copy for an unreadable reason", "some_machine_token", MESSAGE_JOB_RESEND_COPY.notSent],
+    [
+      "keeps a Korean reason",
+      "사용자가 발송을 취소함",
+      `${MESSAGE_JOB_RESEND_COPY.notSent} 사용자가 발송을 취소함`,
+    ],
+  ])("%s on a canceled job resend", async (_label, reason, description) => {
+    const resend = jest.fn().mockResolvedValue({ status: "canceled", reason });
+    expect(await resendMessageTriggerJob(resend, "job")).toEqual({ variant: "destructive", description });
   });
 });

@@ -17,6 +17,8 @@ import { lockAuthorityScope, compareAndSetAuthority, type AuthorityState, type A
 
 import { assertLinkedIntent, intentIdentityWhere, linkedIntents, normalizeVerifiedAuthority } from "../utils/eformsign-contract-authority-release";
 import { saveContractCopaymentDate } from "../utils/save-contract-copayment-date";
+import { appendDocumentJobFailureEvent } from "../utils/document-job-failure-event";
+import { failureEventEligibleSql } from "./sb.eformsign-document-job.repository";
 
 type Job = Prisma.eformsign_document_jobGetPayload<Record<string, never>>;
 type Intent = Prisma.eformsign_dispatch_intentGetPayload<Record<string, never>>;
@@ -147,7 +149,17 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
     private async startIntent(tx: Prisma.TransactionClient, input: PrepareEformsignDispatchIntentInput, copaymentReceivedDate?: Date) {
         const existing = await tx.eformsign_dispatch_intent.findUnique({ where: { businessKey: input.businessKey } });
         let row = existing ?? await tx.eformsign_dispatch_intent.create({ data: { ...input, status: "prepared" } });
+        // A finalize intent released before any send (`prepared`) is a refused
+        // attempt that sent nothing; its retry may carry a corrected input
+        // (a different end date) against the same business key, because the
+        // key moves only with the local document's updatedDate. Only that row
+        // takes the new fingerprint, in the same CAS that starts it. Started,
+        // uncertain and accepted rows, and every creation intent, still
+        // conflict on a different fingerprint.
+        const takesNewFingerprint = row.action === "finalize" && input.action === "finalize"
+            && row.status === "prepared" && row.fingerprint !== input.fingerprint;
         for (const key of ["branchId", "clientId", "localDocumentId", "assignmentId", "templateId", "action", "generation", "fingerprint"] as const) {
+            if (key === "fingerprint" && takesNewFingerprint) continue;
             if ((row[key] ?? null) !== (input[key] ?? null)) fail("REQUEST_CONFLICT");
         }
         if (input.providerDocumentId && row.providerDocumentId && row.providerDocumentId !== input.providerDocumentId) fail("REQUEST_CONFLICT");
@@ -158,9 +170,12 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
         }
         if (["accepted", "reconciled_delivered"].includes(row.status)) return { intent: intentEntity(row), disposition: "already_accepted" as const };
         if (["started", "uncertain"].includes(row.status)) return { intent: intentEntity(row), disposition: "uncertain" as const };
-        const updated = await tx.eformsign_dispatch_intent.updateMany({ where: { id: row.id, status: row.status, attemptCount: row.attemptCount },
-            data: { status: "started", attemptCount: { increment: 1 }, startedAt: new Date(), uncertainAt: null, uncertainReason: null } });
+        const updated = await tx.eformsign_dispatch_intent.updateMany({
+            where: { id: row.id, status: row.status, attemptCount: row.attemptCount, ...(takesNewFingerprint ? { fingerprint: row.fingerprint } : {}) },
+            data: { status: "started", attemptCount: { increment: 1 }, startedAt: new Date(), uncertainAt: null, uncertainReason: null,
+                ...(takesNewFingerprint ? { fingerprint: input.fingerprint } : {}) } });
         if (updated.count !== 1) fail();
+        if (takesNewFingerprint) row = { ...row, fingerprint: input.fingerprint };
         if (!existing && copaymentReceivedDate && input.clientId != null) {
             await saveContractCopaymentDate(tx, input.branchId, input.clientId, copaymentReceivedDate);
         }
@@ -249,6 +264,8 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
                     lastErrorCode: nextAttemptAt ? errorCode : "PRE_SEND_RETRY_EXHAUSTED", leaseToken: null, heartbeatAt: null,
                     ...(nextAttemptAt ? {} : { completedAt: new Date(), activeKey: null }) } });
             if (result.count !== 1) fail();
+            // Exhaustion only: a scheduled retry is not an alert. Last write before commit.
+            if (!nextAttemptAt) await appendDocumentJobFailureEvent(tx, { id: state.job.id, branchId: state.job.branchId }, failureEventEligibleSql("failed", false));
             return nextAttemptAt ? "retry" as const : "failed" as const;
         });
     }

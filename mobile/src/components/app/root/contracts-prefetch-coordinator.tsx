@@ -13,8 +13,6 @@ import {
   DASHBOARD_DUE_STALE_TIME,
   fetchDashboardDue,
 } from "@/hooks/useDashboardDue";
-import { clientQueryKeys } from "@/hooks/useClients";
-import { api } from "@/lib/api/client";
 import { isoDateInKorea } from "@/lib/date/business-days";
 import { eformsignApi } from "@/services/api";
 
@@ -47,15 +45,6 @@ export function ContractsPrefetchCoordinator(): null {
             queryKey: dashboardQueryKeys.due(isoDateInKorea(new Date())),
             queryFn: fetchDashboardDue,
             staleTime: DASHBOARD_DUE_STALE_TIME,
-          });
-
-          void queryClient.prefetchQuery({
-            queryKey: clientQueryKeys.list(1, 50, undefined),
-            queryFn: async () => {
-              const { data } = await api.get("/clients", { params: { page: 1, limit: 50 } });
-              return data;
-            },
-            staleTime: 60_000,
           });
         }
 

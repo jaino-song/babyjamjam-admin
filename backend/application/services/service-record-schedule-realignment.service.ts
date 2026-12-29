@@ -1,4 +1,5 @@
 /** Shared schedule conflict, planned-vector, token-expiry and automation-intent helpers. */
+import { setRecordBundleMemberExpiry } from "application/policies/service-record-link-bundle.policy";
 import { ConflictException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import {
@@ -126,6 +127,9 @@ export async function refreshTokenExpiry(
         },
         data: { expiresAt },
     });
+    await setRecordBundleMemberExpiry(tx, {
+        branchId, caseId, ...(options.raiseOnly ? { expiresAt: { lt: expiresAt } } : {}),
+    }, expiresAt);
 }
 
 /**

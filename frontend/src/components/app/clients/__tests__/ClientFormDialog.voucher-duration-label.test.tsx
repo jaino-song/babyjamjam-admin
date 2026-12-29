@@ -64,7 +64,9 @@ describe.each(["dialog", "panel"] as const)("ClientForm %s real duration select"
     </QueryClientProvider>);
     await screen.findByLabelText("서비스 기간");
     if (mode === "create") {
-      fireEvent.click(screen.getByRole("tab", { name: "바우처 고객" }));
+      const voucherTab = screen.getByRole("tab", { name: "바우처 고객" });
+      expect(voucherTab).toHaveAttribute("aria-selected", String(surface === "panel"));
+      if (surface === "dialog") fireEvent.click(voucherTab);
       fireEvent.change(screen.getByLabelText("바우처 연도"), { target: { value: "2025" } });
       fireEvent.change(screen.getByLabelText("바우처 유형"), { target: { value: "A가1형" } });
     }

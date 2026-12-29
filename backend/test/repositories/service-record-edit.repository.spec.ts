@@ -191,7 +191,8 @@ describe("ServiceRecordEditRepository", () => {
             create: jest.fn().mockResolvedValue(draftRow()),
         };
         const tx = {
-            $queryRaw: jest.fn().mockResolvedValue([{ id: caseId }]),
+            $queryRaw: jest.fn().mockResolvedValue([{ version: 7 }]),
+            admin_audit_event: { count: jest.fn().mockResolvedValue(0) },
             service_record_edit_draft,
         };
         const repository = new ServiceRecordEditRepository({
@@ -242,7 +243,11 @@ describe("ServiceRecordEditRepository", () => {
             sourceSnapshot: { status: "IN_PROGRESS" },
         };
         function repositoryOver(draftTable: Record<string, jest.Mock>) {
-            const tx = { $queryRaw: jest.fn().mockResolvedValue([{ id: caseId }]), service_record_edit_draft: draftTable };
+            const tx = {
+                $queryRaw: jest.fn().mockResolvedValue([{ version: 7 }]),
+                admin_audit_event: { count: jest.fn().mockResolvedValue(0) },
+                service_record_edit_draft: draftTable,
+            };
             return {
                 tx,
                 repository: new ServiceRecordEditRepository({
@@ -294,7 +299,8 @@ describe("ServiceRecordEditRepository", () => {
             create: jest.fn().mockRejectedValue(uniqueError()),
         };
         const tx = {
-            $queryRaw: jest.fn().mockResolvedValue([{ id: caseId }]),
+            $queryRaw: jest.fn().mockResolvedValue([{ version: 7 }]),
+            admin_audit_event: { count: jest.fn().mockResolvedValue(0) },
             service_record_edit_draft,
         };
         const repository = new ServiceRecordEditRepository({

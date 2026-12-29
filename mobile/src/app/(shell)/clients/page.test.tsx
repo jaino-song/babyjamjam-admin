@@ -123,6 +123,7 @@ jest.mock("@/components/app/mobile-redesign/primitives", () => ({
 }));
 
 jest.mock("@/components/app/mobile-redesign/detail-sheet", () => ({
+  ...jest.requireActual("@/components/app/mobile-redesign/detail-sheet"),
   MobileDetailSheet: ({
     detail,
     list,
@@ -295,6 +296,9 @@ describe("ClientsPage URL-selected detail identity", () => {
     await waitFor(() => expect(requests.has(2)).toBe(true));
     expect(screen.queryByRole("button", { name: "delete client 1" })).not.toBeInTheDocument();
     expect(screen.getByRole("status", { name: "고객 정보 새로고침 중" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "고객 정보 새로고침 중" })).toHaveClass("sr-only");
+    expect(screen.queryByTestId("client-detail-1")).not.toBeInTheDocument();
+    expect(view.container.querySelector('[data-slot="spinner"]')).toBeNull();
 
     await act(async () => {
       requests.get(2)?.resolve(makeClient(2));
@@ -331,6 +335,8 @@ describe("ClientsPage URL-selected detail identity", () => {
     });
     expect(screen.queryByRole("button", { name: "delete client 1" })).not.toBeInTheDocument();
     expect(screen.getByRole("status", { name: "고객 정보 새로고침 중" })).toBeInTheDocument();
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.queryByTestId("client-detail-1")).not.toBeInTheDocument();
 
     await act(async () => {
       requests.get(2)?.resolve(makeClient(2));
@@ -363,6 +369,147 @@ describe("ClientsPage URL-selected detail identity", () => {
       expect(screen.getByTestId("list-card-header-count")).toHaveTextContent("고객 1명");
       expect(screen.getByRole("button", { name: "전체 1" })).toBeInTheDocument();
     });
+  });
+});
+
+const REFRESH_STATUS = { name: "고객 정보 새로고침 중" };
+const PENDING_LABELS = ["이름", "생년월일", "출산 예정일", "연락처", "주소"];
+
+// Nothing the old top refresh block used (spinner / LoadingState) or a replacement skeleton may
+// exist while the loaded detail refreshes in place.
+function expectNoInFlowRefreshUi(container: HTMLElement) {
+  expect(container.querySelector('[data-slot="loading-state"]')).toBeNull();
+  expect(container.querySelector('[data-source-component="LoadingState"]')).toBeNull();
+  expect(container.querySelector('[data-slot="spinner"]')).toBeNull();
+  expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
+  expect(container.querySelector('[data-component$="_pending"]')).toBeNull();
+}
+
+describe("ClientsPage detail refresh without an in-flow loader", () => {
+  beforeEach(() => {
+    mockClientId = null;
+    jest.clearAllMocks();
+    mockedUseClient.mockReturnValue({ data: undefined } as ReturnType<typeof useClient>);
+    mockedUseInfiniteClients.mockReturnValue({
+      allClients: [makeClient(1), makeClient(2)],
+      allFilteredClients: [makeClient(1), makeClient(2)],
+      total: 2,
+      isLoading: false,
+      isFetching: false,
+    } as unknown as ReturnType<typeof useInfiniteClients>);
+    mockedUseDeleteClient.mockReturnValue({
+      isPending: false,
+      mutateAsync: jest.fn().mockResolvedValue(undefined),
+    } as unknown as ReturnType<typeof useDeleteClient>);
+  });
+
+  it("keeps the opened row's detail node in place through a pending refresh, a failure and a retry", async () => {
+    const requests: Array<{ resolve: (client: Client) => void; reject: (error: Error) => void }> = [];
+    mockedFetchClient.mockImplementation(() => new Promise<Client>((resolve, reject) => {
+      requests.push({ resolve, reject });
+    }));
+    const { container } = renderPage(new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+
+    fireEvent.click(screen.getByRole("button", { name: "고객 1" }));
+    const detailNode = screen.getByTestId("client-detail-1");
+    await waitFor(() => expect(requests).toHaveLength(1));
+
+    // Pending: the same node, an sr-only status only, and no loader of any kind.
+    expect(screen.getByTestId("client-detail-1")).toBe(detailNode);
+    expect(screen.getByRole("status", REFRESH_STATUS)).toHaveClass("sr-only");
+    expectNoInFlowRefreshUi(container);
+
+    // Failure: the detail stays, the existing error and retry appear, the status goes away.
+    await act(async () => {
+      requests[0].reject(new Error("refresh failed"));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("고객 정보를 불러오지 못했습니다.");
+    expect(screen.queryByRole("status", REFRESH_STATUS)).not.toBeInTheDocument();
+    expect(screen.getByTestId("client-detail-1")).toBe(detailNode);
+    expectNoInFlowRefreshUi(container);
+
+    // Retry: status again, still the same node and no loader.
+    fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", REFRESH_STATUS)).toHaveClass("sr-only");
+    expect(screen.getByTestId("client-detail-1")).toBe(detailNode);
+    expectNoInFlowRefreshUi(container);
+
+    // Resolution: new data lands in the same node.
+    await act(async () => {
+      requests[1].resolve({ ...makeClient(1), name: "새 이름" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId("client-detail-1")).toHaveTextContent("새 이름"));
+    expect(screen.getByTestId("client-detail-1")).toBe(detailNode);
+    expect(screen.queryByRole("status", REFRESH_STATUS)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expectNoInFlowRefreshUi(container);
+  });
+
+  it("shows a spinner-free pending detail for a direct link with no data, then errors, retries and loads", async () => {
+    mockClientId = "7";
+    const requests: Array<{ resolve: (client: Client) => void; reject: (error: Error) => void }> = [];
+    mockedFetchClient.mockImplementation(() => new Promise<Client>((resolve, reject) => {
+      requests.push({ resolve, reject });
+    }));
+    const { container } = renderPage(new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+
+    await waitFor(() => expect(requests).toHaveLength(1));
+    const pending = container.querySelector('[data-component$="_pending"]') as HTMLElement;
+    expect(pending).not.toBeNull();
+    for (const label of PENDING_LABELS) expect(within(pending).getByText(label)).toBeInTheDocument();
+    expect(within(pending).getByText("고객 정보")).toBeInTheDocument();
+    expect(screen.getByRole("status", REFRESH_STATUS)).toHaveClass("sr-only");
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.queryByTestId("client-detail-7")).not.toBeInTheDocument();
+    expect(container.querySelector('[data-slot="spinner"]')).toBeNull();
+    expect(container.querySelector('[data-source-component="LoadingState"]')).toBeNull();
+    expect(within(pending).queryAllByRole("button")).toHaveLength(0);
+
+    await act(async () => {
+      requests[0].reject(new Error("not found"));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("고객 정보를 불러오지 못했습니다.");
+    expect(container.querySelector('[data-component$="_pending"]')).toBeNull();
+    expect(screen.queryByRole("status", REFRESH_STATUS)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(container.querySelector('[data-component$="_pending"]')).not.toBeNull();
+    expect(screen.getByRole("status", REFRESH_STATUS)).toBeInTheDocument();
+
+    await act(async () => {
+      requests[1].resolve(makeClient(7));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId("client-detail-7")).toBeInTheDocument());
+    expect(container.querySelector('[data-component$="_pending"]')).toBeNull();
+    expect(screen.queryByRole("status", REFRESH_STATUS)).not.toBeInTheDocument();
+  });
+
+  it("shows neither pending UI nor status after a successful delete while the URL id is still supplied", async () => {
+    mockClientId = "1";
+    mockedFetchClient.mockResolvedValue(makeClient(1));
+    const mutateAsync = jest.fn().mockResolvedValue(undefined);
+    mockedUseDeleteClient.mockReturnValue({
+      isPending: false,
+      mutateAsync,
+    } as unknown as ReturnType<typeof useDeleteClient>);
+    const { container } = renderPage(new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+
+    await waitFor(() => expect(screen.getByTestId("client-detail-1")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "delete client 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "confirm client delete" }));
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledWith(1));
+
+    await waitFor(() => expect(screen.queryByTestId("client-detail-1")).not.toBeInTheDocument());
+    expect(container.querySelector('[data-component$="_pending"]')).toBeNull();
+    expect(screen.queryAllByRole("status")).toHaveLength(0);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
 

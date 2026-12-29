@@ -1,10 +1,12 @@
 import { EformsignDocEntity } from "domain/entities/eformsign-doc.entity";
 import type { Prisma } from "@prisma/client";
+import type { ClientRecordCompletion } from "domain/value-objects/service-status.vo";
 
 export interface EformsignLinkConfirmationCandidate {
     documentId: string;
     documentName: string | null;
     statusType: string;
+    stepType: string;
     statusDetail: string;
     createdDate: Date;
     branchId: string | null;
@@ -25,6 +27,11 @@ export interface EformsignDocClientSummary {
     clientName: string;
     clientPhone: string | null;
     providerName: string | null;
+    /**
+     * End date (YYYY-MM-DD) of the linked client, only when this document is the client's current
+     * contract. Null for every other document: an older contract covers an earlier period.
+     */
+    clientEndDate: string | null;
 }
 
 export interface EformsignDocDisplayFields {
@@ -262,6 +269,19 @@ export interface ReviewStageContract {
     autoFinalizeAttempts: number;
     autoFinalizeLastAttemptAt: Date | null;
     autoFinalizeLastError: string | null;
+    /** End date (YYYY-MM-DD) of the linked client; null when the contract has no linked client or the client has none. */
+    clientEndDate: string | null;
+    /**
+     * Service-record completion of the linked client ("none" when there is no
+     * linked client or no countable in-house record case). Read together with
+     * `clientEndDate` to decide whether the record-completion rule applies.
+     */
+    clientRecordCompletion: ClientRecordCompletion;
+    /**
+     * Whether this is the linked client's current contract (고객-05). `clientEndDate` describes
+     * this contract's service period only when it is.
+     */
+    isCurrentContract: boolean;
 }
 
 export interface IEformsignDocRepository {
@@ -338,8 +358,9 @@ export interface IEformsignDocRepository {
     /**
      * Unscoped pool of contracts waiting for the provider at the review request
      * (070) or provider confirm step (060). Excludes the customer's signing step.
+     * A document id narrows the pool to that contract, empty when it is not in it.
      */
-    findReviewStageContracts(): Promise<ReviewStageContract[]>;
+    findReviewStageContracts(documentId?: string): Promise<ReviewStageContract[]>;
     /**
      * Records one failed auto-finalize attempt and returns the new attempt count,
      * so the caller can tell exactly when the retry budget was exhausted.

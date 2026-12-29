@@ -21,7 +21,7 @@ import {
 } from "@/lib/phone";
 import { useLocale } from "@/providers/LocaleProvider";
 import { renderTemplate } from "@/lib/template-utils";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { AutoFillMsgCard } from "../templates/AutoFillMsgCard";
 import { ContactInput } from "./form-components/ContactInput";
 import { TemplateFieldGridItem } from "./form-components/TemplateFieldGrid";
@@ -39,6 +39,8 @@ interface ServiceRecordLinkMessageFormProps {
   mode?: "service-feedback-link" | "receipt-link";
 }
 
+// 영수증 링크의 전화번호 칸은 보여 주기만 해요. 저장된 번호를 다시 쓰지 않아요.
+const keepShownPhone = () => {};
 const ALIGNED_AUTOCOMPLETE_CLASS_NAME =
   "grid gap-[calc(7px*var(--glint-ui-scale,1))] space-y-0";
 
@@ -60,14 +62,14 @@ export const ServiceRecordLinkMessageForm = ({
     employeeId,
     employeeName,
     employeePhone,
-    setClientId,
+    setLinkTarget,
     setName: setClientName,
-    setPhone: setClientPhone,
+    setLinkPhone,
+    resetClientFields,
     setEmployeeSelection,
-    setIsEmployeeManualEntry,
     setEmployeePhone,
     resetEmployeeFields,
-  } = useFormStore();
+  } = useMessageFormStore();
   const {
     data: systemTemplate,
     isError: isSystemTemplateError,
@@ -163,7 +165,10 @@ export const ServiceRecordLinkMessageForm = ({
         // The prepare response is authoritative. Keep the send form's visible
         // identity aligned with the exact payload that will be sent.
         setClientName(prepared.clientName);
-        setClientPhone(prepared.recipientPhone);
+        // 같은 번호면 그대로 둬요. 메시지 화면에서 고른 받는 사람 번호가 링크용으로 바뀌면 안 돼요.
+        if (normalizeKoreanPhoneLookupKey(useMessageFormStore.getState().phone) !== prepared.recipientPhone) {
+          setLinkPhone(prepared.recipientPhone);
+        }
         setReceiptPreparationError(null);
       })
       .catch((error) => {
@@ -190,7 +195,7 @@ export const ServiceRecordLinkMessageForm = ({
     receiptPreparationAttempt,
     receiptSelectionKey,
     setClientName,
-    setClientPhone,
+    setLinkPhone,
   ]);
 
   const resolvedEmployeeName = employeeName.trim() || "{{employeeName}}";
@@ -199,7 +204,9 @@ export const ServiceRecordLinkMessageForm = ({
   const legacyPreparation = currentPreparation?.kind !== "group" ? currentPreparation : null;
   const groupPreparation = currentPreparation?.kind === "group" ? currentPreparation : null;
   const serviceRecordLinkValue = groupPreparation
-    ? groupPreparation.members.map(({ serviceRecordUrl }) => serviceRecordUrl).join("\n")
+    ? groupPreparation.version === 2
+      ? groupPreparation.serviceRecordUrl
+      : groupPreparation.members.map(({ serviceRecordUrl }) => serviceRecordUrl).join("\n")
     : legacyPreparation?.serviceRecordUrl;
   const serviceRecordLinkDisplayValue = serviceRecordLinkValue
     ?? (record.pending
@@ -280,7 +287,6 @@ export const ServiceRecordLinkMessageForm = ({
 
     setRegisteredEmployee({ id: nextEmployeeId, phone: employee.phone });
     setEmployeeSelection(nextEmployeeId, employee.name, employee.phone);
-    setIsEmployeeManualEntry(false);
   };
 
   const handleEmployeeManualNameChange = (value: string) => {
@@ -293,7 +299,6 @@ export const ServiceRecordLinkMessageForm = ({
     }
 
     setEmployeeSelection(null, nextName, employeePhone);
-    setIsEmployeeManualEntry(true);
   };
 
   const handleClientChange = (
@@ -303,27 +308,19 @@ export const ServiceRecordLinkMessageForm = ({
     record.clearSelection();
     setPreparedReceiptLink(null);
     setReceiptPreparationError(null);
-    if (!client || nextClientId === null) {
-      setClientId(null);
-      if (mode === "receipt-link") {
-        setClientName("");
-        setClientPhone("");
-      }
-      return;
-    }
+    // 여기서 고르는 고객은 링크 대상이지 메시지 받는 사람이 아니에요. 템플릿 화면이 같은 값을 쓰니
+    // 앞 사람의 값은 모두 비우고, 전화번호는 링크용으로만 담아요.
+    resetClientFields();
+    if (!client || nextClientId === null) return;
 
-    setClientId(nextClientId);
-    setClientName(client.name);
-    if (mode === "receipt-link") {
-      setClientPhone(client.phone ?? "");
-    }
+    setLinkTarget(nextClientId, client.name, client.phone);
   };
 
   const handleClientManualNameChange = (value: string) => {
     record.clearSelection();
     setPreparedReceiptLink(null);
     setReceiptPreparationError(null);
-    setClientId(null);
+    resetClientFields();
     setClientName(value);
   };
 
@@ -348,7 +345,7 @@ export const ServiceRecordLinkMessageForm = ({
       <TemplateFieldGridItem dataComponent="desktop_messages_sections_service-end-notice-client-phone-field">
         <ContactInput
           phone={clientPhone}
-          setPhone={setClientPhone}
+          setPhone={keepShownPhone}
           label="산모님 전화번호"
           placeholder="010-0000-0000"
           required
@@ -421,11 +418,11 @@ export const ServiceRecordLinkMessageForm = ({
       {record.eligible.length > 0 ? (
         <fieldset data-component="desktop_messages_sections_service-feedback-link-form_cases" data-slot="cases">
           <legend data-component="desktop_messages_sections_service-feedback-link-form_cases_legend" data-slot="legend">제공기록지 선택</legend>
-          {record.eligible.map(({ record: item }) => (
+          {record.eligible.map(({ record: item }, index) => (
             <label key={item.caseId} className="flex items-center gap-2" data-slot="option"
-              data-component="desktop_messages_sections_service-feedback-link-form_cases_option">
+              data-component={`desktop_messages_sections_service-feedback-link-form_cases_option-${index + 1}`}>
               <Checkbox
-                data-component="desktop_messages_sections_service-feedback-link-form_cases_option_checkbox"
+                data-component={`desktop_messages_sections_service-feedback-link-form_cases_option-${index + 1}_checkbox`}
                 data-slot="case-select"
                 checked={record.chosen.some(({ record }) => record.caseId === item.caseId)}
                 onCheckedChange={(checked) => record.toggleCase(item.caseId, checked === true)}

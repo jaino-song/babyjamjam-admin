@@ -78,7 +78,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { matchesSearchQuery } from "@/lib/search/korean-search";
-import { Skeleton } from "@/components/ui/skeleton";
+import { MessageHistoryRowSkeleton } from "@/components/app/mobile-redesign/MessageHistoryRowSkeleton";
 import "@/components/app/mobile-redesign/redesign.css";
 
 interface StatusMeta {
@@ -455,45 +455,6 @@ function UnavailableCount({ dataComponent }: { dataComponent?: string }) {
   );
 }
 
-// Loading placeholder for one row, shaped like the row it stands in for so the
-// list does not reflow when the data lands: an upcoming row puts a badge above
-// a timestamp in a split trailing column, a past row stacks three copy lines
-// with the badge underneath. Mirrors desktop's AnimatedSlotList skeleton slots
-// instead of the single centered spinner this replaced.
-function RowSkeleton({ dataComponent, variant }: {
-  dataComponent: string;
-  variant: "upcoming" | "past";
-}) {
-  const line = "rounded-md bg-v3-dim-white";
-
-  return (
-    <div className="message-data-row" data-component={dataComponent} aria-hidden>
-      <Skeleton className="h-10 w-10 flex-none rounded-xl bg-v3-dim-white" />
-      {variant === "upcoming" ? (
-        <div className="message-data-row-copy message-data-row-copy-split">
-          <div className="message-data-row-info">
-            <Skeleton className={`h-3 w-24 ${line}`} />
-            <Skeleton className={`mt-1 h-3 w-32 max-w-full ${line}`} />
-          </div>
-          <div className="message-data-status-group">
-            <Skeleton className="h-5 w-16 rounded-full bg-v3-dim-white" />
-            <Skeleton className={`h-3 w-12 ${line}`} />
-          </div>
-        </div>
-      ) : (
-        <div className="message-data-row-copy">
-          <div className="message-data-row-info">
-            <Skeleton className={`h-3 w-28 ${line}`} />
-            <Skeleton className={`mt-1 h-3 w-40 max-w-full ${line}`} />
-            <Skeleton className={`mt-1 h-3 w-20 ${line}`} />
-          </div>
-          <Skeleton className="mt-1 h-5 w-16 rounded-full bg-v3-dim-white" />
-        </div>
-      )}
-    </div>
-  );
-}
-
 function ZoneCount({ dataComponent, isLoading, value }: {
   dataComponent: string;
   isLoading: boolean;
@@ -795,10 +756,11 @@ export function MessagesHistoryPage() {
           variant: "destructive",
         });
       } else if (response.status === "canceled") {
+        const reason = formatMessageFailureReason(response.reason);
         toast({
           title: MESSAGE_JOB_RESEND_COPY.action,
-          description: response.reason
-            ? `${MESSAGE_JOB_RESEND_COPY.notSent} ${response.reason}`
+          description: reason
+            ? `${MESSAGE_JOB_RESEND_COPY.notSent} ${reason}`
             : MESSAGE_JOB_RESEND_COPY.notSent,
           variant: "destructive",
         });
@@ -1036,7 +998,7 @@ export function MessagesHistoryPage() {
                         ) : null}
                         {isUpcomingError && upcomingJobs.length === 0 ? null : isUpcomingZoneLoading && !isUpcomingError ? (
                           Array.from({ length: 3 }, (_, index) => (
-                            <RowSkeleton
+                            <MessageHistoryRowSkeleton
                               key={index}
                               dataComponent={`${HISTORY_LIST_BASE}_content_list-card_body_zone-upcoming_row-skeleton`}
                               variant="upcoming"
@@ -1086,7 +1048,7 @@ export function MessagesHistoryPage() {
                         ) : null}
                         {isHistoryError && historyRecords.length === 0 ? null : isHistoryZoneLoading && !isHistoryError ? (
                           Array.from({ length: 4 }, (_, index) => (
-                            <RowSkeleton
+                            <MessageHistoryRowSkeleton
                               key={index}
                               dataComponent={`${HISTORY_LIST_BASE}_content_list-card_body_zone-past_row-skeleton`}
                               variant="past"

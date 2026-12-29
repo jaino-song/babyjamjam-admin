@@ -1,6 +1,6 @@
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { MessageTriggerList } from "../MessageTriggerList";
 import {
@@ -170,14 +170,43 @@ describe("MessageTriggerList", () => {
     expect(screen.getByText("실제 서비스 시작 규칙")).toBeInTheDocument();
     expect(screen.queryByText("고객 등록 환영")).not.toBeInTheDocument();
 
-    await waitFor(() => {
-      expect(screen.getByText(new RegExp(`${monthLabel()} 2건 · 서비스 시작 1일 전`))).toBeInTheDocument();
-    });
-    expect(
-      document.querySelector(
-        '[data-component="mobile_messages_triggers_test_list_item-rule-start_copy_subtitle"]',
-      ),
-    ).toHaveTextContent(`${monthLabel()} 2건 · 서비스 시작 1일 전 14:37 (한국 시간) · 고객 · SMS`);
+    const count = await screen.findByText(`${monthLabel()} 2건`);
+    const subtitle = count.closest('[data-component$="_copy_subtitle"]');
+    expect(subtitle).toHaveTextContent("서비스 시작 1일 전 14:37 (한국 시간) · 고객 · SMS");
+  });
+
+  it("keeps the long rule row, edit arrow and switch mounted while the log count loads", async () => {
+    let resolveLogs!: (logs: []) => void;
+    mockFetchAllMessageLogs.mockReturnValueOnce(new Promise(resolve => {
+      resolveLogs = resolve;
+    }));
+    const name = "서비스 시작 하루 전 고객과 제공인력에게 서비스 기록 링크 보내기";
+    mockGroupQuery.mockReturnValue({ data: [createRule({ name })], isLoading: false, isError: false });
+    const { container } = renderPage(jest.fn());
+    const card = container.querySelector('[data-source-component="SettingsListCard"]');
+    const row = container.querySelector('[data-trigger-id="rule-start"]');
+    const layout = row?.querySelector('[data-slot="settings-row-layout"]');
+    const switchSlot = row?.querySelector('[data-slot="settings-row-control"]');
+    const chevron = layout?.querySelector('[data-slot="settings-row-chevron"]');
+    const toggle = screen.getByRole("switch", { name: `${name} 비활성화` });
+    const title = screen.getByText(name);
+    expect(title).not.toHaveClass("truncate");
+    expect(layout).toHaveClass("automationRule");
+    expect(layout).toContainElement(title);
+    expect(switchSlot).toContainElement(toggle);
+    expect(layout).not.toContainElement(toggle);
+    expect(chevron).toBeVisible();
+    expect(screen.getByRole("status", { name: "발송 건수 집계 중" })).toBeInTheDocument();
+    expect(screen.queryByText(`${monthLabel()} 0건`)).not.toBeInTheDocument();
+
+    resolveLogs([]);
+    await screen.findByText(`${monthLabel()} 0건`);
+    expect(container.querySelector('[data-source-component="SettingsListCard"]')).toBe(card);
+    expect(container.querySelector('[data-trigger-id="rule-start"]')).toBe(row);
+    expect(row?.querySelector('[data-slot="settings-row-layout"]')).toBe(layout);
+    expect(row?.querySelector('[data-slot="settings-row-control"]')).toBe(switchSlot);
+    expect(row?.querySelector('[data-slot="settings-row-chevron"]')).toBe(chevron);
+    expect(screen.getByRole("switch", { name: `${name} 비활성화` })).toBe(toggle);
   });
 
   it("displays the computed service-record timing instead of its carrier rule timing", () => {
@@ -192,6 +221,65 @@ describe("MessageTriggerList", () => {
     renderPage();
     expect(screen.getByText(/서비스 시작 1일 전 12:00 \(한국 시간\) · 늦게 등록되면 즉시 발송 · 주 담당 제공인력 · SMS/)).toBeInTheDocument();
     expect(screen.getByText(/서비스 시작 당일 15:00 \(한국 시간\) · 고객 · SMS/)).toBeInTheDocument();
+  });
+
+  describe("caregiver missed-record reminder rules", () => {
+    const reminderRule = () => createRule({
+      id: "rule-uuid-reminder", branchId: null, name: "제공기록지 미작성 알림",
+      eventType: "SERVICE_START", offsetType: "SAME_DAY", offsetDays: 0, sendTime: "09:00",
+      recipientType: "PRIMARY_EMPLOYEE", templateKey: "SERVICE_RECORD_REMINDER", isActive: true,
+    });
+    const missedDatesRule = () => createRule({
+      id: "rule-uuid-missed", branchId: null, name: "제공기록지 미제출 날짜 안내",
+      eventType: "SERVICE_END", offsetType: "SAME_DAY", offsetDays: 0, sendTime: "09:00",
+      recipientType: "PRIMARY_EMPLOYEE", templateKey: "SERVICE_RECORD_MISSED_DATES", isActive: false,
+    });
+
+    it("shows both rules with their own timing, never the nominal event and offset", async () => {
+      mockGroupQuery.mockReturnValue({ data: [reminderRule(), missedDatesRule()], isError: false, isLoading: false });
+      renderPage(jest.fn());
+
+      const reminder = await screen.findByText("제공기록지 미작성 알림");
+      expect(reminder.closest("[data-trigger-key]")).toHaveTextContent("기록이 없는 날의 다음 날 오전 9시 · 담당 제공인력 · SMS");
+      const missed = screen.getByText("제공기록지 미제출 날짜 안내");
+      expect(missed.closest("[data-trigger-key]")).toHaveTextContent("서비스 종료일 오전 9시 · 담당 제공인력 · SMS");
+      expect(document.body).not.toHaveTextContent("서비스 시작 당일");
+      expect(document.body).not.toHaveTextContent("서비스 종료 당일");
+    });
+
+    it("toggles with the branch-activation call for that rule id and nothing else", async () => {
+      mockGroupQuery.mockReturnValue({ data: [reminderRule(), missedDatesRule()], isError: false, isLoading: false });
+      renderPage(jest.fn());
+
+      fireEvent.click(await screen.findByRole("switch", { name: "제공기록지 미작성 알림 비활성화" }));
+      expect(branchActivationMutate).toHaveBeenLastCalledWith({ id: "rule-uuid-reminder", dto: { isActive: false } });
+
+      fireEvent.click(screen.getByRole("switch", { name: "제공기록지 미제출 날짜 안내 활성화" }));
+      expect(branchActivationMutate).toHaveBeenLastCalledWith({ id: "rule-uuid-missed", dto: { isActive: true } });
+      expect(branchActivationMutate).toHaveBeenCalledTimes(2);
+      expect(updateMutate).not.toHaveBeenCalled();
+    });
+
+    it("has no edit or delete: the row does not open the editor and shows no chevron", async () => {
+      const onEdit = jest.fn();
+      mockGroupQuery.mockReturnValue({ data: [reminderRule(), missedDatesRule()], isError: false, isLoading: false });
+      renderPage(onEdit);
+
+      fireEvent.click(await screen.findByText("제공기록지 미작성 알림"));
+      fireEvent.click(screen.getByText("제공기록지 미제출 날짜 안내"));
+      expect(onEdit).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: /제공기록지 미작성 알림 설정/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /삭제/ })).not.toBeInTheDocument();
+    });
+
+    it("stays on branch activation even if a row ever carried a branch id", async () => {
+      mockGroupQuery.mockReturnValue({ data: [{ ...reminderRule(), branchId: "branch-1" }], isError: false, isLoading: false });
+      renderPage(jest.fn());
+
+      fireEvent.click(await screen.findByRole("switch", { name: "제공기록지 미작성 알림 비활성화" }));
+      expect(branchActivationMutate).toHaveBeenCalledWith({ id: "rule-uuid-reminder", dto: { isActive: false } });
+      expect(updateMutate).not.toHaveBeenCalled();
+    });
   });
 
   it("updates the selected real rule when the toggle row is pressed", async () => {
@@ -295,7 +383,9 @@ describe("MessageTriggerList", () => {
     expect(screen.queryByText("0개")).not.toBeInTheDocument();
     expect(screen.queryByText("등록된 자동 전송 트리거가 없습니다.")).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(container.querySelector('[data-component$="_items_loading_row"]')).toBeInTheDocument();
+    const rows = container.querySelectorAll('[data-component$="_items_loading_row"]');
+    expect(rows).toHaveLength(5);
+    for (const row of rows) expect(row).toHaveClass("automationRule");
   });
 
   it("preserves the empty state for disabled pending rules that are not paused", () => {

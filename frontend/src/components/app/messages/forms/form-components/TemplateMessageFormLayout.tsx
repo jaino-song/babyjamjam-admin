@@ -68,7 +68,7 @@ export function TemplateMessageFormFrame({
   }
 
   return (
-    <div data-component={dataComponent} className={cn("flex flex-col gap-4 animate-fade-in", className)}>
+    <div data-component={dataComponent} className={cn("flex flex-col gap-4", className)}>
       {fields ? <TemplateFieldGrid layout={fieldsLayout}>{fields}</TemplateFieldGrid> : null}
       {messageCard}
     </div>

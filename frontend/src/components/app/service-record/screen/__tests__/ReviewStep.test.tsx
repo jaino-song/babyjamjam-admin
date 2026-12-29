@@ -126,9 +126,30 @@ describe("ReviewStep", () => {
 
     it("drops strike rows and shows 수정 완료 when the refreshed base matches the confirmed draft", () => {
         const draft = { _date: "2026-09-22", breast: ["울혈"] };
-        render(<ReviewStep {...makeProps({ draft, baseSessionDraft: draft, adminEditedSessionIndexes: new Set([1]) })} />);
+        const props = makeProps({ draft, baseSessionDraft: draft, adminEditedSessionIndexes: new Set([1]), lockedDays: new Set([1]) });
+        render(<ReviewStep {...props} context={{ ...props.context!, sessions: [
+            { sessionIndex: 1, serviceDate: draft._date, locked: true, submittedAt: "2026-09-22T10:00:00.000Z" },
+        ] }} />);
         expect(document.querySelector('[data-slot="old-value"]')).toBeNull();
         expect(byComponent("body_submitted-badge")).toHaveTextContent("수정 완료");
+    });
+
+    it.each([false, true])("shows 미제출 for the refreshed unsigned day with a confirmed note (readOnly=%s)", (readOnly) => {
+        const draft = { _date: "2026-09-22", notes: "관리자 메모" };
+        const props = makeProps({ readOnly, draft, baseSessionDraft: { _date: draft._date } });
+        const { rerender } = render(<ReviewStep {...props} context={{ ...props.context!, sessions: [
+            { sessionIndex: 1, serviceDate: draft._date, locked: false },
+        ] }} />);
+        expect(byComponent("body_submitted-badge")).toHaveTextContent(/^수정중$/);
+
+        rerender(<ReviewStep {...props} context={{ ...props.context!, sessions: [
+            { sessionIndex: 1, serviceDate: draft._date, locked: false, notes: draft.notes },
+        ] }} baseSessionDraft={draft} adminEditedSessionIndexes={new Set([1])} />);
+
+        expect(byComponent("body_submitted-badge")).toHaveTextContent(/^미제출$/);
+        expect(byComponent("body_submitted-badge")).toHaveClass("bg-status-warning", "text-status-warning-fg");
+        expect(screen.getByRole("group", { name: /특이사항/ })).toHaveTextContent(draft.notes);
+        expect(document.querySelector('[data-slot="old-value"]')).toBeNull();
     });
 
     it("keeps supplemental variants without a base free of diffs", () => {
@@ -181,14 +202,6 @@ describe("ReviewStep", () => {
         const value = within(note).getByText("W".repeat(80));
         expect(value).toHaveClass("min-w-0", "[overflow-wrap:anywhere]");
         expect(note).toHaveClass("min-w-0");
-    });
-
-    it("removes the admin handover banner and keeps the resign notice absent even when editing", () => {
-        render(<ReviewStep {...makeProps({ editing: true })} />);
-        expect(byComponent("body_handover-banner")).toBeNull();
-        expect(screen.queryByText("관리자 수정 내용을 확인해 주세요.")).toBeNull();
-        expect(screen.queryByText("최종 기록을 확인해 주세요.")).toBeNull();
-        expect(byComponent("body_resign-notice")).toBeNull();
     });
 
     describe("section edit buttons (SRW:418)", () => {

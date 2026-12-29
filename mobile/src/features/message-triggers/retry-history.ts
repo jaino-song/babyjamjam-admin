@@ -1,4 +1,4 @@
-import { MESSAGE_JOB_RESEND_COPY, normalizeApiError } from "@babyjamjam/shared";
+import { isOutdatedMessageDraft, MESSAGE_JOB_RESEND_COPY, normalizeApiError } from "@babyjamjam/shared";
 
 /** Return the bare job id, never the prefixed history row id. */
 export function getResendableJobId(
@@ -9,10 +9,11 @@ export function getResendableJobId(
 }
 
 export function canRetryFailedHistory(
-  record: { id: number | string; status: string } | null,
+  record: { id: number | string; status: string; variables: Record<string, unknown> | null | undefined } | null,
   canManage: boolean,
 ): boolean {
-  return canManage && record !== null && typeof record.id === "number" && record.status === "failed";
+  return canManage && record !== null && typeof record.id === "number" && record.status === "failed"
+    && !isOutdatedMessageDraft(record.variables);
 }
 
 /** The global and client detail flows share locally authored, safe retry feedback. */

@@ -310,6 +310,7 @@ function createHarness(options: {
             changes: input.changes ?? {},
         }))),
         findActiveDraft: jest.fn().mockResolvedValue(options.activeDraft ?? null),
+        findActiveDraftForStart: jest.fn().mockResolvedValue(options.activeDraft ?? null),
         findDraft: jest.fn().mockResolvedValue(options.activeDraft ?? draft()),
         findDraftById: jest.fn().mockResolvedValue(options.targetDraft ?? { serviceRecordCaseId: CASE_ID }),
         loadSource: jest.fn().mockResolvedValue(options.source ?? sourceSnapshot()),

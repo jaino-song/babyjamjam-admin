@@ -123,6 +123,7 @@ const mockUseSystemTemplates = jest.fn();
 const mockUseSystemTemplate = jest.fn();
 const mockUseGetAuthUser = jest.fn();
 const mockUpdateSystemTemplate = jest.fn();
+const mockTriggerRulesManager = jest.fn(() => null);
 
 function mockAuthUser(data: Record<string, unknown> | null) {
   mockUseGetAuthUser.mockReturnValue({
@@ -165,7 +166,7 @@ jest.mock("@/components/app/messages/MessageTenantApplicationSettings", () => ({
   MessageTenantApplicationSettings: () => null,
 }));
 jest.mock("@/components/app/messages/TriggerRulesManager", () => ({
-  TriggerRulesManager: () => null,
+  TriggerRulesManager: () => mockTriggerRulesManager(),
 }));
 
 jest.mock("@/components/app/messages/MessageApprovalGate", () => ({
@@ -502,6 +503,7 @@ function getDetailPanel() {
 
 beforeEach(() => {
   mockDocumentJobsActive = false;
+  mockTriggerRulesManager.mockClear();
   mockSearchParams = new URLSearchParams();
   document.cookie = "selected_branch_id=branch-test; path=/";
   mockAuthUser({ id: "user-1", role: "user", branchRole: "manager" });
@@ -584,6 +586,34 @@ describe("MessagesPage template identity on SMS send", () => {
     expect(sent).toMatchObject({ receiver: "010-1111-2222", message, templateRef });
     expect(check).toHaveBeenCalledWith(sent, "branch-test");
   });
+
+  it("says why from the header button when a value is still unfilled, and sends nothing", async () => {
+    const template = {
+      id: "branch-nickname", name: "별명 인사", content: "{{nickname}}님 안녕하세요.",
+      variables: ["nickname", "phone"].map((key) => ({ key, label: key, type: "text", required: false })),
+    };
+    mockUseSystemTemplates.mockReturnValue({ data: [], isLoading: false, isError: false });
+    mockUseMessageTemplates.mockReturnValue({ data: [template] });
+    const check = jest.mocked(messageDeliveryApi.checkSmsDuplicate);
+    const send = jest.mocked(messageDeliveryApi.sendSms);
+    check.mockReset();
+    send.mockReset();
+    render(<MessagesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "지점 템플릿" }));
+    fireEvent.click(screen.getByRole("button", { name: /별명 인사/ }));
+    fireEvent.click(screen.getByRole("combobox", { name: "휴대 전화번호" }));
+    const phone = await screen.findByLabelText("휴대 전화번호 검색");
+    fireEvent.change(phone, { target: { value: "01011112222" } });
+    fireEvent.keyDown(phone, { key: "Enter" });
+    const submit = screen.getByRole("button", { name: "즉시 발송" });
+    await waitFor(() => expect(submit).toBeEnabled());
+
+    fireEvent.click(submit);
+
+    expect(await screen.findByText("아직 채워지지 않은 값이 있어요. 빈 칸을 입력하거나 본문을 고쳐 주세요")).toBeInTheDocument();
+    expect(check).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
 });
 
 describe("MessagesPage template send responsive layout", () => {
@@ -656,7 +686,8 @@ describe("messages status StatMinis", () => {
   }
 
   function expectCounts(values: string[]) {
-    const cards = Array.from(stats().children);
+    const [jobs, ...cards] = Array.from(stats().children);
+    expect(jobs).toBe(screen.getByRole("button", { name: "전자문서 처리중 작업 보기" }));
     expect(cards).toHaveLength(values.length);
     values.forEach((value, index) => expect(cards[index]).toHaveTextContent(value));
   }
@@ -779,6 +810,81 @@ describe("messages page — server system-template catalog", () => {
     const rows = within(list).getAllByRole("button");
     expect(rows).toHaveLength(14);
     rows.forEach((row, index) => expect(within(row).getByText(entries[index][1])).toBeInTheDocument());
+  });
+
+  describe("missed-record reminder templates", () => {
+    const providerGroup = { group: "provider", groupLabel: "제공인력 대상" };
+    const reminder = buildSystemTemplate({
+      id: "system-template-reminder",
+      templateKey: "SERVICE_RECORD_REMINDER",
+      name: "제공기록지 미작성 알림",
+      description: "기록이 제출되지 않은 날의 다음 날 오전 9시에 제공인력에게 발송",
+      content: "{{employeeName}} 관리사님, {{clientName}} 산모님의 {{missedDate}} 제공기록지가 아직 제출되지 않았습니다.",
+      requiredVariables: [
+        { key: "employeeName", label: "관리사님 성함", required: true, type: "text" },
+        { key: "clientName", label: "산모님 성함", required: true, type: "text" },
+        { key: "missedDate", label: "미제출 날짜", required: true, type: "text" },
+      ],
+      ...providerGroup,
+    });
+    const missedDates = buildSystemTemplate({
+      id: "system-template-missed-dates",
+      templateKey: "SERVICE_RECORD_MISSED_DATES",
+      name: "제공기록지 미제출 날짜 안내",
+      description: "서비스 종료일 오전 9시에, 제출되지 않은 날짜가 있는 제공인력에게 발송",
+      content: "{{employeeName}} 관리사님, 오늘은 {{clientName}} 산모님의 서비스 종료일입니다. 미제출: {{missedDates}}",
+      requiredVariables: [
+        { key: "employeeName", label: "관리사님 성함", required: true, type: "text" },
+        { key: "clientName", label: "산모님 성함", required: true, type: "text" },
+        { key: "missedDates", label: "미제출 날짜 목록", required: true, type: "text" },
+      ],
+      ...providerGroup,
+    });
+    const previewText = '[data-component="desktop_messages_sections_section-content_templates-section_split-layout_detail-panel_preview_preview-message-text"]';
+
+    it.each([
+      {
+        name: "제공기록지 미작성 알림",
+        template: reminder,
+        body: "{{employeeName}} 관리사님, {{clientName}} 산모님의 {{missedDate}} 제공기록지가 아직 제출되지 않았습니다.",
+        variableLabels: ["관리사님 성함", "산모님 성함", "미제출 날짜"],
+      },
+      {
+        name: "제공기록지 미제출 날짜 안내",
+        template: missedDates,
+        body: "{{employeeName}} 관리사님, 오늘은 {{clientName}} 산모님의 서비스 종료일입니다. 미제출: {{missedDates}}",
+        variableLabels: ["관리사님 성함", "산모님 성함", "미제출 날짜 목록"],
+      },
+    ])("shows $name under 제공인력 대상 with description, variable chips, body, 직접 발송 불가 and a phone preview", async ({ template, body, variableLabels }) => {
+      mockUseSystemTemplates.mockReturnValue({ data: [reminder, missedDates], isLoading: false, isError: false });
+      mockUseSystemTemplate.mockImplementation((key: string) => ({
+        data: [reminder, missedDates].find((item) => item.templateKey === key),
+        isLoading: false,
+        isError: false,
+      }));
+      const { container } = render(<MessagesPage />);
+      fireEvent.click(screen.getAllByRole("button", { name: "템플릿" })[0]);
+
+      const list = container.querySelector('[data-component="desktop_messages_sections_split-layout_list-panel-4_templates-list_slots"]') as HTMLElement;
+      expect(within(list).getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["제공인력 대상"]);
+      const rows = within(list).getAllByRole("button");
+      expect(rows).toHaveLength(2);
+      rows.forEach((row) => expect(within(row).getByText("직접 발송 불가")).toBeInTheDocument());
+      const row = within(list).getByRole("button", { name: new RegExp(template.name) });
+      expect(row).toHaveTextContent(template.description);
+
+      fireEvent.click(row);
+      // The variable chips are mounted by the editor after the first paint.
+      await waitFor(() => expect(readContent()).toBe(body));
+      for (const label of variableLabels) {
+        expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+      }
+      expect(document.querySelector('[data-component="desktop_messages_sections_template-detail-send-availability"]'))
+        .toHaveTextContent("이 화면에서는 직접 발송할 수 없습니다.");
+
+      fireEvent.click(screen.getByRole("tab", { name: "미리보기" }));
+      expect(document.querySelector(previewText)).toHaveTextContent(body);
+    });
   });
 
   it("saves only the newly selected template's content and variables after switching editors", async () => {
@@ -912,19 +1018,57 @@ describe("messages page — server system-template catalog", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "템플릿" })[0]);
     fireEvent.click(screen.getByText("새 서버 템플릿"));
 
-    expect(screen.queryByRole("textbox", { name: "템플릿 내용" })).not.toBeInTheDocument();
+    // The editor frame is mounted but locked: its label stays, only the values wait, and the
+    // list's older text never becomes a draft.
+    const lockedField = screen.getByRole("textbox", { name: "템플릿 내용" });
+    expect(lockedField).toHaveAttribute("contenteditable", "false");
+    expect(readContent()).toBe("");
     expect(screen.queryByText("선택한 템플릿 정보를 불러오지 못했습니다.")).not.toBeInTheDocument();
-    expect(
-      document.querySelector(
-        '[data-component="desktop_messages_sections_templates_split-layout_detail-panel_header_title-group_title-row_title-skeleton"]',
-      ),
-    ).toBeInTheDocument();
+    const title = screen.getByRole("heading", { name: listTemplate.name });
+    const loading = screen.getByRole("status", { name: "템플릿 내용을 불러오는 중" });
+    const detail = loading.closest('[data-slot="detail-panel"]');
+    const footerAction = screen.getByRole("button", { name: "저장" });
+    expect(detail).toContainElement(title);
+    expect(footerAction).toBeDisabled();
+    expect(screen.getByRole("button", { name: "되돌리기" })).toBeDisabled();
+    mockUpdateSystemTemplate.mockClear();
+    fireEvent.click(footerAction);
+    expect(mockUpdateSystemTemplate).not.toHaveBeenCalled();
 
     mockUseSystemTemplate.mockReturnValue({ data: detailTemplate, isLoading: false, isError: false });
     rerender(<MessagesPage />);
 
     expect(readContent()).toBe("상세의 최신 본문");
+    expect(screen.getByRole("textbox", { name: "템플릿 내용" })).toBe(lockedField);
+    expect(screen.getByRole("heading", { name: listTemplate.name })).toBe(title);
+    expect(screen.getByRole("button", { name: "저장" })).toBe(footerAction);
+    expect(footerAction).toBeDisabled();
+    expect(loading).not.toBeInTheDocument();
+  });
+
+  it("ignores an earlier template response while the selected template is still loading", () => {
+    mockAuthUser({ id: "owner-1", role: "owner" });
+    const first = buildSystemTemplate({ templateKey: "FUTURE_TEMPLATE_A", name: "첫 대상", content: "늦게 도착한 본문" });
+    const second = buildSystemTemplate({ templateKey: "FUTURE_TEMPLATE", name: "다음 대상", content: "현재 선택 본문" });
+    mockUseSystemTemplates.mockReturnValue({ data: [first, second], isLoading: false, isError: false });
+    mockUseSystemTemplate.mockReturnValue({ data: undefined, isLoading: true, isError: false });
+    const { rerender } = render(<MessagesPage />);
+    fireEvent.click(screen.getAllByRole("button", { name: "템플릿" })[0]);
+    fireEvent.click(screen.getByText("첫 대상"));
+    fireEvent.click(screen.getByText("다음 대상"));
+
+    mockUseSystemTemplate.mockReturnValue({ data: first, isLoading: true, isError: false });
+    rerender(<MessagesPage />);
+    expect(screen.getByRole("heading", { name: "다음 대상" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "템플릿 내용을 불러오는 중" })).toBeInTheDocument();
+    // The earlier response is another template's text: it never reaches the locked editor.
+    expect(screen.getByRole("textbox", { name: "템플릿 내용" })).toHaveAttribute("contenteditable", "false");
+    expect(readContent()).toBe("");
     expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
+
+    mockUseSystemTemplate.mockReturnValue({ data: second, isLoading: false, isError: false });
+    rerender(<MessagesPage />);
+    expect(readContent()).toBe("현재 선택 본문");
   });
 
   it("preserves a dirty draft when fresher detail data arrives and previews that draft", () => {
@@ -1152,6 +1296,31 @@ describe("messages page — merged 발송 기록 section", () => {
     expect(
       within(getDetailPanel() as HTMLElement).getByRole("button", { name: "발송 취소" }),
     ).toBeInTheDocument();
+  });
+
+  it("extends the parent _body data-component path through the scheduled message body down to its field", () => {
+    mockData({
+      upcoming: [buildUpcomingJob({ payload: { ...buildUpcomingJob().payload, messageBody: "예약 본문입니다." } as never })],
+    });
+
+    render(<MessagesPage />);
+    goToHistorySection();
+
+    fireEvent.click(screen.getByText("김서연"));
+    fireEvent.click(within(getDetailPanel() as HTMLElement).getByRole("tab", { name: "메시지 내용" }));
+
+    const parentPath =
+      "desktop_messages_sections_upcoming-detail-message_body_generated-msg-detail-content-body";
+    const card = document.querySelector(`[data-component="${parentPath}"]`) as HTMLElement;
+    expect(card).not.toBeNull();
+
+    const body = card.querySelector('[data-slot="scheduled-message-body"]') as HTMLElement;
+    expect(body).not.toBeNull();
+    expect(body).toHaveAttribute("data-component", `${parentPath}_message-body`);
+
+    const field = within(body).getByLabelText("메시지 내용");
+    expect(field).toHaveAttribute("data-component", `${parentPath}_message-body_field`);
+    expect(field).toHaveValue("예약 본문입니다.");
   });
 
   it.each([
@@ -1488,6 +1657,77 @@ describe("messages page — merged 발송 기록 section", () => {
 });
 
 describe("messages page — ?section= deep link", () => {
+  function startPendingTriggerLink() {
+    mockSearchParams = new URLSearchParams("section=triggers");
+    mockUseGetAuthUser.mockReturnValue({
+      data: undefined,
+      isPending: true,
+      isLoading: true,
+      isFetching: true,
+      isError: false,
+    });
+    return render(<MessagesPage />);
+  }
+
+  it.each(["manager", "user"])(
+    "shows the trigger loading panels while the role is pending, then settles for a branch %s",
+    (branchRole) => {
+      const { container, rerender } = startPendingTriggerLink();
+      const triggerSection = '[data-slot="trigger-rules-section"]';
+      const sendSection = '[data-component="desktop_messages_sections_section-content_send-section"]';
+      const pending = container.querySelector<HTMLElement>(triggerSection)!;
+      expect(pending).toBeInTheDocument();
+      expect(container.querySelector(sendSection)).not.toBeInTheDocument();
+      expect(pending.querySelector('[data-source-component="ListPanel"]')).toBeInTheDocument();
+      expect(pending.querySelector('[data-source-component="DetailPanel"]')).toBeInTheDocument();
+      expect(pending.querySelector('[data-slot="animated-slot-list-item"][data-state="loading"]')).toBeInTheDocument();
+      expect(within(pending).getByText("자동 발송")).toBeInTheDocument();
+      expect(within(pending).getByRole("button", { name: "활성화" })).toBeDisabled();
+      expect(within(pending).getByText("메시지 발송 시점, 수신자, 메시지 템플릿을 설정해서 자동 전송을 설정할 수 있어요.")).toBeInTheDocument();
+      expect(within(pending).getByRole("tab", { name: "규칙 설정" })).toHaveAttribute("aria-disabled", "true");
+      expect(within(pending).getByRole("button", { name: "저장" })).toBeDisabled();
+      expect(mockTriggerRulesManager).not.toHaveBeenCalled();
+
+      mockAuthUser({ id: "user-1", role: "user", branchRole });
+      rerender(<MessagesPage />);
+
+      if (branchRole === "manager") {
+        expect(mockTriggerRulesManager).toHaveBeenCalled();
+        expect(container.querySelector(sendSection)).not.toBeInTheDocument();
+      } else {
+        expect(mockTriggerRulesManager).not.toHaveBeenCalled();
+        expect(container.querySelector(triggerSection)).not.toBeInTheDocument();
+        expect(container.querySelector(sendSection)).toBeInTheDocument();
+      }
+    },
+  );
+
+  it("lets an explicit nav selection override a pending trigger link", () => {
+    const { container, rerender } = startPendingTriggerLink();
+    goToHistorySection();
+
+    mockAuthUser({ id: "user-1", role: "user", branchRole: "manager" });
+    rerender(<MessagesPage />);
+
+    expect(container.querySelector('[data-component="desktop_messages_sections_section-content_history-section"]')).toBeInTheDocument();
+    expect(mockTriggerRulesManager).not.toHaveBeenCalled();
+  });
+
+  it("shows the send fallback when approval is denied before the role loads", () => {
+    mockUseMessageSenderApproval.mockReturnValue({
+      data: { isApproved: false },
+      isLoading: false,
+    });
+
+    const { container } = startPendingTriggerLink();
+
+    expect(container.querySelector('[data-slot="trigger-rules-section"]')).not.toBeInTheDocument();
+    expect(screen.getByTestId("approval-gate-blocked")).toHaveAttribute(
+      "data-component", "desktop_messages_sections_section-content_templates-section_approval-gate",
+    );
+    expect(mockTriggerRulesManager).not.toHaveBeenCalled();
+  });
+
   it("opens the requested section on arrival", async () => {
     mockSearchParams = new URLSearchParams("section=history");
     mockData({ history: [] });
@@ -1778,6 +2018,19 @@ describe("messages page — 추가 정보 필요 job 재발송 (BJJ-444)", () =>
     await waitFor(() => expect(mockRetryMutateAsync).toHaveBeenCalledTimes(1));
     expect(mockRetryMutateAsync).toHaveBeenCalledWith(101);
     expect(mockResendMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { draft: "an outdated draft", variables: { supersededTriggerJobId: jobUuid }, retryButtons: 0 },
+    { draft: "a current draft", variables: {} as Record<string, string>, retryButtons: 1 },
+  ])("shows $retryButtons retry button(s) for the failed log of $draft", ({ variables, retryButtons }) => {
+    mockData({ history: [buildHistoryRecord({ status: "failed", variables, errorMessage: "발송 오류" })] });
+    render(<MessagesPage />);
+    goToHistorySection();
+    fireEvent.click(screen.getByText("이하은"));
+
+    expect(within(getDetailPanel() as HTMLElement).getByText("발송 실패")).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-component$="_detail-retry"]')).toHaveLength(retryButtons);
   });
 
   it("keeps failed badges and disables retry for a blocked but not resent log", () => {
