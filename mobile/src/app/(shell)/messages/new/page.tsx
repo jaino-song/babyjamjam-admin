@@ -963,7 +963,8 @@ function isAmountKey(key: string) {
   return role !== null && PRICE_AMOUNT_KEYS.includes(role);
 }
 
-// A value for a price field is also the value of its aliases the template has.
+// A value for a price field is also the value of its aliases the template has and of those the
+// draft already holds from another template, so no alias keeps what it was before.
 function setPriceRole(
   values: Record<string, string>,
   role: PriceRole,
@@ -971,9 +972,54 @@ function setPriceRole(
   variables: readonly { key: string }[],
 ) {
   values[role] = value;
-  variables.forEach((variable) => {
-    if (getPriceRole(variable.key) === role) values[variable.key] = value;
+  [...variables.map((variable) => variable.key), ...Object.keys(values)].forEach((key) => {
+    if (getPriceRole(key) === role) values[key] = value;
   });
+}
+
+// Updates by field name, a price field's carried to every alias of it.
+function applyValueUpdates(
+  values: Record<string, string>,
+  updates: Record<string, string>,
+  variables: readonly { key: string }[],
+) {
+  Object.entries(updates).forEach(([key, value]) => {
+    const role = getPriceRole(key);
+    if (role) setPriceRole(values, role, value, variables);
+    else values[key] = value;
+  });
+}
+
+// The fields a template has that the draft has no entry for yet (it was made on another template)
+// take what the draft already says under another alias, else what the client's record says. A
+// field that is there, even emptied by hand, is not touched.
+function withTemplateValues(draft: RecipientDraft, variables: readonly { key: string }[]): RecipientDraft {
+  const added: Record<string, string> = {};
+  variables.forEach(({ key }) => {
+    if (draft.values[key] !== undefined) return;
+    const role = getPriceRole(key);
+    const siblings = role ? Object.keys(draft.values).filter((other) => getPriceRole(other) === role) : [];
+    const source = role && siblings.includes(role) ? role : siblings[0];
+    const value = source !== undefined
+      ? draft.values[source]
+      : draft.client ? getClientVariableValue(key, draft.client) : "";
+    if (value) added[key] = value;
+  });
+  return Object.keys(added).length === 0 ? draft : { ...draft, values: { ...draft.values, ...added } };
+}
+
+function isKnownPeriod(duration: string) {
+  return WHOLE_NUMBER.test(duration) && Number(duration) > 0;
+}
+
+// Two bases that both name a type, or both name a period, and differ in it: whatever else is
+// missing from either, they are not the same price.
+function isConflictingBasis(first: PriceBasis, second: PriceBasis) {
+  const types = [first.type, second.type].map(normalizeVoucherTypeValue);
+  const typesDiffer = types[0] !== "" && types[1] !== "" && types[0] !== types[1];
+  const periodsDiffer = isKnownPeriod(first.duration) && isKnownPeriod(second.duration)
+    && !isSamePeriod(first.duration, second.duration);
+  return typesDiffer || periodsDiffer;
 }
 
 // The period as the price table writes it: whole days with no leading zeros. Anything else is
@@ -1021,18 +1067,22 @@ function getAmountsOf(values: Record<string, string>) {
 // Amounts belong to the type and period they were set for. When an edit moves a draft to another
 // type and period they are taken off, not left beside it, and held for the case she comes back to
 // the one they were for. Typing that is not yet a type and period leaves them as they are; they
-// are not sent while they cannot be told to fit (see getStaleAmountsIssue).
+// are not sent while they cannot be told to fit (see getStaleAmountVariable).
 function withPeriodEdit(draft: RecipientDraft): RecipientDraft {
   const current = getDraftPriceBasis(draft);
-  if (!isCompleteBasis(current)) return draft;
+  const complete = isCompleteBasis(current);
   const recorded = draft.amountsBasis;
   const held = draft.heldAmounts;
   const returns = held !== null && isSameBasis(held.basis, current);
   if (recorded !== null && isSameBasis(recorded, current)) return draft;
+  // A known type or period that differs from the one the amounts are for takes them off, with
+  // the other part still missing; typing short of that waits for a type and period.
+  const conflicts = recorded !== null && isConflictingBasis(recorded, current);
+  if (!complete && !conflicts && !returns) return draft;
   // Amounts typed before there was a type and period are for the first one that comes; amounts a
   // record gave with a part missing stay for the period it gave, not for another.
   if (recorded !== null && !isCompleteBasis(recorded) && isCompatibleBasis(recorded, current)) {
-    return { ...draft, amountsBasis: current };
+    return complete ? { ...draft, amountsBasis: current } : draft;
   }
   const amounts = getAmountsOf(draft.values);
   const leaving: HeldAmounts | null = recorded !== null && Object.keys(amounts).length > 0
@@ -1737,6 +1787,19 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       : null;
   const selectedTemplateVariables = selectedTemplate.variables;
   const recipientNameVariable = selectedTemplateVariables.find((variable) => variable.key === "name");
+  // A template switched to has fields the drafts were not made with; they take what the drafts
+  // and the clients' records already say (the notice has its own fields and keeps them).
+  if (selectedTemplateId !== SERVICE_END_NOTICE_TEMPLATE_ID) {
+    const sync = (draft: RecipientDraft) => withTemplateValues(draft, selectedTemplateVariables);
+    const open = recipients.length === 0 ? sync(openDraft) : openDraft;
+    const chips = recipients.map((item) => {
+      const draft = sync(item.draft);
+      return draft === item.draft ? item : { ...item, draft };
+    });
+    if (open !== openDraft || chips.some((item, index) => item !== recipients[index])) {
+      setRoster({ chips, open });
+    }
+  }
   // Delivery is derived from the shared system-template contract. In
   // particular, SERVICE_END_NOTICE can never fall through to generic SMS if
   // its UI option is renamed or another system-template key is introduced.
@@ -2021,8 +2084,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       .sort((a, b) => getScreenPosition(a) - getScreenPosition(b));
     if (amountVariables.length === 0) return null;
     const { amountsBasis } = draft;
-    const unverified = amountsBasis !== null && isCompleteBasis(amountsBasis)
-      && !isSameBasis(amountsBasis, getDraftPriceBasis(draft));
+    const currentBasis = getDraftPriceBasis(draft);
+    const unverified = amountsBasis !== null && !isSameBasis(amountsBasis, currentBasis)
+      && (isCompleteBasis(amountsBasis) || isConflictingBasis(amountsBasis, currentBasis));
     return amountVariables.find((variable) => {
       const isEmpty = !draft.values[variable.key]?.trim();
       return isEmpty ? draft.heldAmounts !== null : unverified;
@@ -2441,7 +2505,11 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   };
 
   const updateTemplateVariables = (updates: Record<string, string>) => {
-    updateShownDraft((draft) => ({ ...draft, values: { ...draft.values, ...updates }, text: null }));
+    updateShownDraft((draft) => {
+      const values = { ...draft.values };
+      applyValueUpdates(values, updates, selectedTemplateVariables);
+      return { ...draft, values, text: null };
+    });
   };
 
   const handleTemplateVariableChange = (key: string, value: string) => {
@@ -2487,14 +2555,22 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const handlePriceInfoYearChange = (value: string) => {
     // The select reports an empty value when the year changes without a choice.
     if (!value) return;
-    updateShownDraft((draft) => ({
-      ...draft,
-      chosenYear: Number(value),
-      // Amounts held from another year's table are no more the ones of this year.
-      heldAmounts: null,
-      values: { ...draft.values, duration: "", weeks: "", fullPrice: "", grant: "", actualPrice: "" },
-      text: null,
-    }));
+    updateShownDraft((draft) => {
+      const values = { ...draft.values };
+      applyValueUpdates(
+        values,
+        { duration: "", weeks: "", fullPrice: "", grant: "", actualPrice: "" },
+        selectedTemplateVariables,
+      );
+      return {
+        ...draft,
+        chosenYear: Number(value),
+        // Amounts held from another year's table are no more the ones of this year.
+        heldAmounts: null,
+        values,
+        text: null,
+      };
+    });
   };
 
   const handlePriceInfoTypeChange = (value: string) => {
@@ -2525,12 +2601,15 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return;
     }
 
-    updateShownDraft((draft) => ({
-      ...draft,
-      amountsFromTable: true,
-      values: { ...draft.values, duration: value, weeks: String(Math.floor(Number(value) / 5)) },
-      text: null,
-    }));
+    updateShownDraft((draft) => {
+      const values = { ...draft.values };
+      applyValueUpdates(
+        values,
+        { duration: value, weeks: String(Math.floor(Number(value) / 5)) },
+        selectedTemplateVariables,
+      );
+      return { ...draft, amountsFromTable: true, values, text: null };
+    });
   };
 
   const handlePriceInfoAreaChange = (value: string) => {

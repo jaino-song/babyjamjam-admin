@@ -1089,7 +1089,7 @@ describe("NewMessagePage", () => {
     expect(await screen.findByRole("button", { name: "박서연 수신자 제거" })).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByLabelText("메시지 본문")).toHaveValue(
-        "박서연 산모님~♡\n서비스 시작일: {{serviceDate}}\n산후관리서비스 관련 안내사항을 보내드립니다 :)",
+        "박서연 산모님~♡\n서비스 시작일: 2026. 06. 10.\n산후관리서비스 관련 안내사항을 보내드립니다 :)",
       );
     });
   });
@@ -3711,6 +3711,136 @@ describe("NewMessagePage", () => {
             const [request] = await send(1);
             expect(request!.message).toBe("오하늘|15");
           });
+
+          describe("a period or type that is known while the other is not", () => {
+            it("takes stored amounts off a changed period when the client has no type, and gives them back", async () => {
+              mockUseAllClients.mockReturnValue({ data: [{ ...stored10, type: null }], isLoading: false });
+              await openDirect();
+              expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+
+              typeInto("duration", "15");
+
+              expect(body().value).toBe(`오하늘|15|${NONE}`);
+              await sendRefused();
+
+              typeInto("duration", "10");
+              await expectSent("오하늘", `10|${STORED_AMOUNTS}`);
+            });
+
+            it("keeps the stored amounts of a client with no type while the period is left as it was", async () => {
+              mockUseAllClients.mockReturnValue({ data: [{ ...stored10, type: null }], isLoading: false });
+              await openDirect();
+
+              typeInto("duration", "010");
+
+              await expectSent("오하늘", `010|${STORED_AMOUNTS}`);
+            });
+
+            it("sends amounts typed for the new period of a client with no type", async () => {
+              mockUseAllClients.mockReturnValue({ data: [{ ...stored10, type: null }], isLoading: false });
+              await openDirect();
+              typeInto("duration", "15");
+              typeInto("fullPrice", "3,100,000");
+              typeInto("grant", "2,300,000");
+              typeInto("actualPrice", "800,000");
+
+              await expectSent("오하늘", "15|3,100,000/2,300,000/800,000");
+            });
+
+            it("takes stored amounts off a changed type when the client has no period", async () => {
+              mockUseAllClients.mockReturnValue({ data: [{ ...stored10, duration: null }], isLoading: false });
+              await openDirect(`{{name}}|{{type}}|${ALL}`);
+              const storedType = field("type").value;
+              expect(storedType).not.toBe("");
+
+              typeInto("type", "A가-2형");
+
+              expect(body().value).toBe(`오하늘|A가-2형|${NONE}`);
+              await sendRefused();
+            });
+          });
+
+          describe("aliases across templates", () => {
+            const OLD_ALIASES = "{{name}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}";
+            const NEW_ALIASES = "{{name}}|{{duration}}|{{fullPrice}}/{{grant}}/{{actualPrice}}";
+            const openTwo = async () => {
+              mockUseBranchTemplates.mockReturnValue([
+                { id: "t1", name: "지점 안내", content: OLD_ALIASES },
+                { id: "t2", name: "지점 별칭", content: NEW_ALIASES },
+              ]);
+              await openPrice();
+              await selectTemplate("지점 안내");
+              await pick("오하늘");
+            };
+
+            it("sends the period typed on another template's alias with the amounts typed beside it", async () => {
+              await openTwo();
+              expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+
+              await selectTemplate("지점 별칭");
+              expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+              typeInto("duration", "15");
+              typeInto("fullPrice", "3,100,000");
+              typeInto("grant", "2,300,000");
+              typeInto("actualPrice", "800,000");
+              await selectTemplate("지점 안내");
+
+              await expectSent("오하늘", "15|3,100,000/2,300,000/800,000");
+            });
+
+            it("shows a period typed on one alias on the other even before amounts are typed", async () => {
+              await openTwo();
+              await selectTemplate("지점 별칭");
+
+              typeInto("duration", "15");
+              await selectTemplate("지점 안내");
+
+              expect(field("serviceDuration").value).toBe("15");
+              expect(body().value).toBe(`오하늘|15|${NONE.replace("fullPrice", "totalPrice").replace("grant", "governmentGrant").replace("actualPrice", "ownPrice")}`);
+              await sendRefused();
+            });
+
+            it("fills the fields a template switched to has from what the draft and the record say", async () => {
+              mockUseBranchTemplates.mockReturnValue([
+                { id: "t1", name: "지점 안내", content: "{{name}} 산모님" },
+                {
+                  id: "t2",
+                  name: "지점 별칭",
+                  content: "{{voucherType}}|{{serviceDuration}}|{{serviceWeeks}}|{{address}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}",
+                },
+              ]);
+              await openPrice();
+              await selectTemplate("지점 안내");
+              await pick("오하늘");
+              await selectTemplate("금액 및 계좌번호");
+              await waitFor(() => expect(body().value).toContain("오하늘|2주|10|"));
+
+              await selectTemplate("지점 별칭");
+
+              const filled = body().value;
+              expect(filled).not.toMatch(/\{\{(voucherType|serviceDuration|serviceWeeks|address|totalPrice)\}\}/);
+              expect(filled).toContain("|10|2|");
+              expect(filled).toContain("인천 연수구 송도대로 1");
+              expect(filled).toContain(STORED_AMOUNTS);
+            });
+
+            it("leaves a field staff emptied by hand empty when the template is switched again", async () => {
+              mockUseBranchTemplates.mockReturnValue([
+                { id: "t1", name: "지점 안내", content: "{{name}}|{{address}}" },
+                { id: "t2", name: "지점 별칭", content: "{{name}}|{{clientAddress}}" },
+              ]);
+              await openPrice();
+              await selectTemplate("지점 안내");
+              await pick("오하늘");
+              typeInto("address", "");
+
+              await selectTemplate("지점 별칭");
+              await selectTemplate("지점 안내");
+
+              expect(field("address").value).toBe("");
+              expect(body().value).toBe("오하늘|{{address}}");
+            });
+          });
         });
       });
     });
@@ -4881,7 +5011,8 @@ describe("NewMessagePage", () => {
         await pick("박서연");
         await selectTemplate("지점 안내");
 
-        expect(body().value).toBe("박서연|{{address}}");
+        // Her own record gives it on the template that has the field, not what was typed before.
+        expect(body().value).toBe("박서연|인천 연수구 송도대로 1");
       });
 
       it("gives nothing of a removed chip to the next one while other chips stay", async () => {
