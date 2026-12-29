@@ -11,6 +11,15 @@ export interface FailurePopupCopy {
   actionLabel: string;
 }
 
+/**
+ * `last_error_code` of a finalize job the backend refused because the end date is before
+ * the start date the contract prints. The job fails at once (no retry) and its key is free,
+ * so the fix is a corrected end date on the contract, not a recovery of this job.
+ */
+export const END_DATE_BEFORE_CONTRACT_START_CODE = "END_DATE_BEFORE_CONTRACT_START";
+const END_DATE_BEFORE_CONTRACT_START_REASON = "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.";
+const END_DATE_BEFORE_CONTRACT_START_NEXT_ACTION = "종료일을 확인한 뒤 계약서에서 다시 처리해 주세요.";
+
 const FALLBACK_COPY: FailurePopupCopy = {
   title: "전자문서 작업 실패",
   description: "확인이 필요한 전자문서가 있어요.",
@@ -23,10 +32,18 @@ const FALLBACK_COPY: FailurePopupCopy = {
  * copy so the popup is never blank while its details load.
  */
 export function describeFailurePopup(
-  job: Pick<EformsignDocumentJobResponse, "jobType" | "recoveryKind" | "clientName" | "documentKind" | "failureReasonCode"> & Partial<Pick<EformsignDocumentJobResponse, "retryable" | "cancellable" | "progressStep" | "progressDetail">> | undefined,
+  job: Pick<EformsignDocumentJobResponse, "jobType" | "recoveryKind" | "clientName" | "documentKind" | "failureReasonCode"> & Partial<Pick<EformsignDocumentJobResponse, "retryable" | "cancellable" | "progressStep" | "progressDetail" | "lastErrorCode">> | undefined,
 ): FailurePopupCopy {
   if (!job) return FALLBACK_COPY;
   const who = `${job.clientName?.trim() || "고객"} 님`;
+
+  if (job.jobType === "finalize_document" && job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_CODE) {
+    return {
+      title: "검토완료 처리 실패",
+      description: `${who} · ${END_DATE_BEFORE_CONTRACT_START_REASON} ${END_DATE_BEFORE_CONTRACT_START_NEXT_ACTION}`,
+      actionLabel: "확인하기",
+    };
+  }
 
   if (job.documentKind === "service_record") {
     const failure = describeServiceRecordFailure(job);
@@ -73,8 +90,11 @@ export function describeFailurePopup(
 export function isRecoverableJob(job: {
   source?: "staff" | "auto_finalize" | null;
   recoveryKind?: "manual_send" | "verify_result" | null;
+  lastErrorCode?: string | null;
 }): boolean {
   if (job.source === "auto_finalize") return false;
+  // Nothing was sent and nothing is held: a corrected end date makes a new job.
+  if (job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_CODE) return false;
   return job.recoveryKind === "manual_send" || job.recoveryKind === "verify_result";
 }
 
@@ -243,6 +263,9 @@ export function describeJobFailureDetail(job: FailureDetailJob): JobFailureDetai
     ...job,
     failureReasonCode: initialDocumentStateLabel(job.lastErrorCode) ? job.lastErrorCode : job.failureReasonCode,
   });
+  if (job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_CODE) {
+    return { reason: END_DATE_BEFORE_CONTRACT_START_REASON, nextAction: END_DATE_BEFORE_CONTRACT_START_NEXT_ACTION };
+  }
   const code = job.failureReasonCode;
   const reason = describeFailureReason(job);
   const actionKind = isRecoverableJob(job) ? job.recoveryKind ?? undefined : undefined;

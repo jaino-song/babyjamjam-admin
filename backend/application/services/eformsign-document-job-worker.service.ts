@@ -41,7 +41,10 @@ import {
     CLIENT_REPOSITORY,
     IClientRepository,
 } from "domain/repositories/client.repository.interface";
-import type { StaffCompletionPrefillAmounts } from "application/services/eformsign.service";
+import {
+    STAFF_COMPLETION_END_BEFORE_START_REASON,
+    type StaffCompletionPrefillAmounts,
+} from "application/services/eformsign.service";
 import { createEformsignWorkerPrincipal } from "application/services/eformsign-credential-boundary.service";
 import { SchedulerLeaseService } from "application/services/scheduler-lease.service";
 import { ContractSupersedeService } from "application/services/contract-supersede.service";
@@ -111,6 +114,21 @@ function isLockUnavailableRefusal(
 ): boolean {
     return "reason" in result
         && result.reason === "operation_lock_unavailable"
+        && "outcome" in result
+        && result.outcome === "NOT_APPLIED";
+}
+
+/** `last_error_code` of a finalize job refused because its end date precedes the contract start. */
+export const END_DATE_BEFORE_CONTRACT_START_JOB_CODE = "END_DATE_BEFORE_CONTRACT_START";
+
+/**
+ * The finalize use case refused before any send: the end date is earlier than the
+ * start date the contract prints. Matches the exact reason and its NOT_APPLIED
+ * outcome; anything else keeps the ambiguity rules.
+ */
+function isEndBeforeContractStartRefusal(result: FinalizeHeadlessResult): boolean {
+    return "reason" in result
+        && result.reason === STAFF_COMPLETION_END_BEFORE_START_REASON
         && "outcome" in result
         && result.outcome === "NOT_APPLIED";
 }
@@ -1012,6 +1030,18 @@ export class EformsignDocumentJobWorkerService {
             );
 
             if (!result.ok) {
+                if (isEndBeforeContractStartRefusal(result)) {
+                    // A permanent, input-caused refusal made before this step sent
+                    // anything: any earlier step of this run was already confirmed
+                    // to have advanced the workflow. Retrying cannot change the end
+                    // date, so fail at once with the cause, free the active key (a
+                    // staff job; the nightly job keeps its own key rules) and let a
+                    // corrected submission start a new job.
+                    const failed = await this.repository.markFailed(job.id, leaseToken, END_DATE_BEFORE_CONTRACT_START_JOB_CODE);
+                    await this.recordAutoFinalizeTerminalOutcome(job, failed, END_DATE_BEFORE_CONTRACT_START_JOB_CODE);
+                    this.notifyTransition(failed);
+                    return;
+                }
                 // A later step's failure must not erase an earlier step's send:
                 // `latestProgressStep` only remembers the most recent step.
                 if (
@@ -1366,7 +1396,14 @@ export class EformsignDocumentJobWorkerService {
             if (!recoveryKind) return;
 
             const clientName = await this.resolveClientName(job);
-            const copy = recoveryKind === "verify_result"
+            const endBeforeStart = job.jobType === "finalize_document"
+                && job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_JOB_CODE;
+            const copy = endBeforeStart
+                ? {
+                    title: `검토완료 처리 실패 · ${clientName}`,
+                    body: "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 다시 처리해 주세요.",
+                }
+                : recoveryKind === "verify_result"
                 ? {
                     title: `전자문서 결과 확인 필요 · ${clientName}`,
                     body: "전송 여부를 확인하지 못했어요. 눌러서 결과를 확인해 주세요.",
@@ -1390,7 +1427,11 @@ export class EformsignDocumentJobWorkerService {
                     documentId,
                     jobId: job.id,
                     recoveryKind,
-                    url: `/contracts?recoverJobId=${encodeURIComponent(job.id)}`,
+                    // The fix is a corrected end date on the contract itself, not a
+                    // recovery of this job.
+                    url: endBeforeStart && job.documentId
+                        ? `/contracts?documentId=${encodeURIComponent(job.documentId)}`
+                        : `/contracts?recoverJobId=${encodeURIComponent(job.id)}`,
                 },
                 { dedupe: { type: EFORMSIGN_DOCUMENT_JOB_FAILED_NOTIFICATION_TYPE, documentId } },
             );
