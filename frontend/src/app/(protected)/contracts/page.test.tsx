@@ -677,15 +677,17 @@ describe("ContractDetail service completion date", () => {
 
   async function renderContractsPage(
     pendingMapping: Promise<EformsignDocClientSummary[]>,
-    initialMapping = [clientSummary],
-    openingMapping: Promise<EformsignDocClientSummary[]> = Promise.resolve(initialMapping),
+    initialMapping: EformsignDocClientSummary[] | Error = [clientSummary],
+    openingMapping: Promise<EformsignDocClientSummary[]> = initialMapping instanceof Error
+      ? Promise.resolve([])
+      : Promise.resolve(initialMapping),
   ) {
     const doc = documentFixture();
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     // Calls: the page load, the refetch opening the review dialog makes (answers at once, unchanged),
     // then every later refetch waits on `pendingMapping`.
     const getMapping = jest.spyOn(eformsignApi, "getDocumentClientNames")
-      .mockResolvedValueOnce(initialMapping)
+      .mockImplementationOnce(() => initialMapping instanceof Error ? Promise.reject(initialMapping) : Promise.resolve(initialMapping))
       .mockReturnValueOnce(openingMapping)
       .mockReturnValue(pendingMapping);
     jest.spyOn(eformsignApi, "getDocumentStatusCounts").mockResolvedValue({ documents: [] });
@@ -1086,13 +1088,24 @@ describe("ContractDetail service completion date", () => {
       expect(date).toHaveValue("2026-03-19");
     });
 
-    it("stays usable with the contract date when the refetch fails", async () => {
+    it("keeps the cached client end date when the refetch fails", async () => {
       const opening = deferredMapping();
       await renderContractsPage(deferredMapping().promise, withEndDate("2026-03-24"), opening.promise);
 
       const { date, submit } = await openReview();
       expect(submit).toBeDisabled();
       await act(async () => opening.reject(new Error("summaries unavailable")));
+
+      await waitFor(() => expect(submit).toBeEnabled());
+      expect(date).toHaveValue("2026-03-24");
+    });
+
+    it("falls back to the contract date when the first load failed and nothing is cached", async () => {
+      const opening = deferredMapping();
+      await renderContractsPage(deferredMapping().promise, new Error("summaries unavailable"), opening.promise);
+
+      const { date, submit } = await openReview();
+      await act(async () => opening.reject(new Error("still unavailable")));
 
       await waitFor(() => expect(date).toHaveValue("2026-03-20"));
       expect(submit).toBeEnabled();
@@ -1124,6 +1137,7 @@ describe("ContractDetail service completion date", () => {
     expect(getOverview.mock.calls).toEqual([[42]]);
   });
 
+  // A failed refetch is not an answer: the cached summary stays, so the client and its last visit still apply.
   it.each([43, null, "error"])("discards the old default in the same page dialog when the mapping settles to %s", async (clientId) => {
     const mapping = deferredMapping();
     const newClient = deferredOverview();
@@ -1143,7 +1157,11 @@ describe("ContractDetail service completion date", () => {
       else mapping.resolve(typeof clientId === "number" ? [{ ...clientSummary, clientId }] : []);
     });
 
-    if (typeof clientId !== "number") {
+    if (clientId === "error") {
+      await waitFor(() => expect(submit).toBeEnabled());
+      expect(date).toHaveValue("2026-03-15");
+      expect(getOverview.mock.calls).toEqual([[42]]);
+    } else if (clientId === null) {
       await waitFor(() => expect(date).toHaveValue("2026-03-20"));
       expect(getOverview.mock.calls).toEqual([[42]]);
     } else {

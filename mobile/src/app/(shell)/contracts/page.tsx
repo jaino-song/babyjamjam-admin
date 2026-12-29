@@ -2623,7 +2623,6 @@ export default function ContractsPage() {
     data: documentClientSummaries = [],
     isPending: isClientSummariesPending,
     isFetching: isClientSummariesFetching,
-    isError: isClientSummariesError,
   } = useQuery({
     queryKey: ["eformsign-doc-client-names"],
     queryFn: eformsignApi.getDocumentClientNames,
@@ -2651,15 +2650,16 @@ export default function ContractsPage() {
     () => new Map(documentClientSummaries.map((summary) => [summary.documentId, summary])),
     [documentClientSummaries],
   );
-  // Untouched, the date follows the summaries: it waits while they load or refetch, and a failed
-  // refetch falls back to the contract's own date rather than the copy it could not refresh.
+  // Untouched, the date follows the summaries: it waits while they load or refetch. A failed
+  // refetch leaves the cached summary in place and the date uses it; the contract's own date
+  // applies only when there is no summary at all.
   const isFinalizeEndDatePending = finalizeEndDateEdit === null
     && (isClientSummariesPending || isClientSummariesFetching);
   let finalizeEndDateInput = finalizeEndDateEdit ?? "";
   if (finalizeDoc && finalizeEndDateEdit === null && !isFinalizeEndDatePending) {
     finalizeEndDateInput = contractEndDateInputValue(
       finalizeDoc,
-      isClientSummariesError ? null : documentClientSummaryById.get(finalizeDoc.id)?.clientEndDate,
+      documentClientSummaryById.get(finalizeDoc.id)?.clientEndDate,
     );
   }
 
