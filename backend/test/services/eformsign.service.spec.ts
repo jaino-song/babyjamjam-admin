@@ -1,3 +1,4 @@
+import { Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import * as crypto from "crypto";
 
@@ -779,6 +780,152 @@ describe("EformsignService", () => {
             { id: "계약 종료 월", value: "11", enabled: true, required: false },
             { id: "계약 종료 일", value: "30", enabled: true, required: false },
         ]));
+    });
+
+    describe("staff completion service period prefill", () => {
+        type PrefillOptions = { prefill?: { fields: Array<{ id: string; value: string; enabled: boolean; required: boolean }> } };
+
+        const mockDocumentFetch = (fields?: Array<{ id: string; value: string; type?: string }>) =>
+            jest.spyOn(global, "fetch").mockImplementation(async () => new Response(
+                JSON.stringify({
+                    detail_template_info: { id: "template-seogu" },
+                    ...(fields ? { fields } : {}),
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } },
+            ));
+
+        const servicePeriodEntries = (options: PrefillOptions) =>
+            options.prefill!.fields.filter((f) => f.id === "서비스 기간");
+
+        it("rewrites only the end of a dashed service period to the completion end date", async () => {
+            const service = new EformsignService(createConfigService());
+            mockDocumentFetch([{ id: "서비스 기간", value: "2026-12-07 ~ 2026-12-11", type: "text" }]);
+
+            const options = await service.generateStaffCompletionOptions(
+                "doc-1", "access", "refresh", "2026-12-18",
+            ) as PrefillOptions;
+
+            expect(servicePeriodEntries(options)).toEqual([
+                { id: "서비스 기간", value: "2026-12-07 ~ 2026-12-18", enabled: true, required: false },
+            ]);
+            expect(options.prefill!.fields.map((f) => f.id)).toEqual([
+                "계약 종료 년도", "계약 종료 월", "계약 종료 일", "서비스 기간",
+            ]);
+        });
+
+        it("rewrites only the end of a compact service period and keeps the compact format", async () => {
+            const service = new EformsignService(createConfigService());
+            mockDocumentFetch([{ id: "서비스 기간", value: "20261207 ~ 20261211", type: "text" }]);
+
+            const options = await service.generateStaffCompletionOptions(
+                "doc-1", "access", "refresh", "2026-12-18",
+            ) as PrefillOptions;
+
+            expect(servicePeriodEntries(options)).toEqual([
+                { id: "서비스 기간", value: "20261207 ~ 20261218", enabled: true, required: false },
+            ]);
+        });
+
+        it("prefills the service period alongside amounts when no explicit service period is given", async () => {
+            const service = new EformsignService(createConfigService());
+            mockDocumentFetch([{ id: "서비스 기간", value: "2026-12-07 ~ 2026-12-11", type: "text" }]);
+
+            const options = await service.generateStaffCompletionOptions(
+                "doc-1", "access", "refresh", "2026-12-18",
+                { fullPrice: 1000, grant: 500, actualPrice: 500 },
+            ) as PrefillOptions;
+
+            expect(servicePeriodEntries(options)).toEqual([
+                { id: "서비스 기간", value: "2026-12-07 ~ 2026-12-18", enabled: true, required: false },
+            ]);
+            expect(options.prefill!.fields.map((f) => f.id)).toEqual(expect.arrayContaining([
+                "서비스 비용", "정부지원금", "본인부담금", "서비스 가격",
+            ]));
+        });
+
+        it("lets an explicit service period win verbatim and keeps a single entry", async () => {
+            const service = new EformsignService(createConfigService());
+            const fetchMock = mockDocumentFetch([{ id: "서비스 기간", value: "2026-12-07 ~ 2026-12-11", type: "text" }]);
+
+            const options = await service.generateStaffCompletionOptions(
+                "doc-1", "access", "refresh", "2026-12-18",
+                { fullPrice: 1000, grant: 500, actualPrice: 500, servicePeriod: "20261201 ~ 20261218" },
+            ) as PrefillOptions;
+
+            expect(servicePeriodEntries(options)).toEqual([
+                { id: "서비스 기간", value: "20261201 ~ 20261218", enabled: true, required: false },
+            ]);
+            // The vendor value is not needed when the caller supplies the period.
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+
+        it("prefills the end date only when the document has no service period field", async () => {
+            const service = new EformsignService(createConfigService());
+            const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation();
+            mockDocumentFetch([{ id: "이용자 성명", value: "김고객", type: "text" }]);
+
+            const options = await service.generateStaffCompletionOptions(
+                "doc-1", "access", "refresh", "2026-12-18",
+            ) as PrefillOptions;
+
+            expect(options.prefill!.fields.map((f) => f.id)).toEqual(["계약 종료 년도", "계약 종료 월", "계약 종료 일"]);
+            expect(warn).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["a duration", "10일"],
+            ["an empty value", ""],
+            ["a mixed-format range", "2026-12-07 ~ 20261211"],
+            ["a single date", "2026-12-07"],
+        ])("prefills the end date only and warns without the value for %s", async (_label, value) => {
+            const service = new EformsignService(createConfigService());
+            const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation();
+            mockDocumentFetch([{ id: "서비스 기간", value, type: "text" }]);
+
+            const options = await service.generateStaffCompletionOptions(
+                "doc-secret-1", "access", "refresh", "2026-12-18",
+            ) as PrefillOptions;
+
+            expect(options.prefill!.fields.map((f) => f.id)).toEqual(["계약 종료 년도", "계약 종료 월", "계약 종료 일"]);
+            expect(warn).toHaveBeenCalledTimes(1);
+            const logged = JSON.stringify(warn.mock.calls);
+            expect(logged).toContain("doc-secret-1");
+            if (value) expect(logged).not.toContain(value);
+        });
+
+        it("asks the vendor for fields for the completion options", async () => {
+            const service = new EformsignService(createConfigService());
+            const fetchMock = mockDocumentFetch([{ id: "서비스 기간", value: "2026-12-07 ~ 2026-12-11", type: "text" }]);
+
+            await service.generateStaffCompletionOptions("doc-1", "access", "refresh", "2026-12-18");
+
+            const url = new URL(String(fetchMock.mock.calls[0]![0]));
+            expect(url.searchParams.get("include_fields")).toBe("true");
+            expect(url.searchParams.get("include_detail_template_info")).toBe("true");
+        });
+
+        it("keeps the workflow-state request free of fields", async () => {
+            const service = new EformsignService(createConfigService());
+            const fetchMock = mockDocumentFetch();
+
+            await service.fetchDocumentWorkflowState("doc-1", "access");
+
+            const url = new URL(String(fetchMock.mock.calls[0]![0]));
+            expect(url.searchParams.has("include_fields")).toBe(false);
+            expect(url.searchParams.get("include_detail_template_info")).toBe("true");
+            expect(fetchMock.mock.calls[0]![1]).toEqual(expect.objectContaining({ signal: expect.any(AbortSignal) }));
+        });
+
+        it("does not read the document fields when there is neither an end date nor amounts", async () => {
+            const service = new EformsignService(createConfigService());
+            const fetchMock = mockDocumentFetch([{ id: "서비스 기간", value: "2026-12-07 ~ 2026-12-11", type: "text" }]);
+
+            const options = await service.generateStaffCompletionOptions("doc-1", "access", "refresh");
+
+            expect(options).not.toHaveProperty("prefill");
+            const url = new URL(String(fetchMock.mock.calls[0]![0]));
+            expect(url.searchParams.has("include_fields")).toBe(false);
+        });
     });
 
     describe("staff completion amount prefill", () => {

@@ -47,6 +47,45 @@ export interface EformsignDocumentWorkflowState {
 }
 
 const ISO_END_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+// The contract prints the whole service period in one text field. It is stored
+// either as `YYYY-MM-DD ~ YYYY-MM-DD` or as `YYYYMMDD ~ YYYYMMDD`.
+const SERVICE_PERIOD_FIELD_ID = "서비스 기간";
+const DASHED_SERVICE_PERIOD_REGEX = /^(\d{4}-\d{2}-\d{2})\s*~\s*\d{4}-\d{2}-\d{2}$/;
+const COMPACT_SERVICE_PERIOD_REGEX = /^(\d{8})\s*~\s*\d{8}$/;
+
+type StaffCompletionServicePeriodStart =
+    | { kind: "absent" }
+    | { kind: "unrecognized" }
+    | { kind: "found"; start: string; compact: boolean };
+
+/**
+ * The start date the document already prints in its `서비스 기간` field. A
+ * template without the field is `absent`; a field whose value is neither stored
+ * format (a duration such as `10일`, or empty) is `unrecognized`.
+ */
+function readStaffCompletionServicePeriodStart(doc: unknown): StaffCompletionServicePeriodStart {
+    const record = doc as { fields?: unknown; document?: { fields?: unknown } } | null | undefined;
+    const fields = record?.fields ?? record?.document?.fields;
+    if (!Array.isArray(fields)) return { kind: "absent" };
+
+    const entries = fields.filter((field): field is { id: string; value?: unknown } =>
+        typeof field === "object"
+        && field !== null
+        && typeof (field as { id?: unknown }).id === "string"
+        && (field as { id: string }).id.trim() === SERVICE_PERIOD_FIELD_ID,
+    );
+    if (entries.length === 0) return { kind: "absent" };
+
+    for (const { value } of entries) {
+        if (typeof value !== "string") continue;
+        const trimmed = value.trim();
+        const dashed = DASHED_SERVICE_PERIOD_REGEX.exec(trimmed);
+        if (dashed) return { kind: "found", start: dashed[1]!, compact: false };
+        const compact = COMPACT_SERVICE_PERIOD_REGEX.exec(trimmed);
+        if (compact) return { kind: "found", start: compact[1]!, compact: true };
+    }
+    return { kind: "unrecognized" };
+}
 export const EFORMSIGN_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 export const EFORMSIGN_DOWNLOAD_TIMEOUT_MS = 30_000;
 export const EFORMSIGN_STATUS_READ_TIMEOUT_MS = 2_000;
@@ -315,9 +354,12 @@ export class EformsignService {
         prefillAmounts?: StaffCompletionPrefillAmounts,
     ) {
         this.assertConfigured();
+        // The end date is also printed inside `서비스 기간`; unless the caller
+        // supplies the whole period, its current start comes from the document.
+        const needsDocumentServicePeriod = prefillEndDate !== undefined && !prefillAmounts?.servicePeriod;
         const doc = this.vendorStubsEnabled
             ? buildEformsignStubDocument(documentId)
-            : await this.fetchStaffCompletionDocument(documentId, accessToken);
+            : await this.fetchStaffCompletionDocument(documentId, accessToken, undefined, needsDocumentServicePeriod);
         const templateId =
             doc?.detail_template_info?.id ??
             doc?.template?.id ??
@@ -326,7 +368,7 @@ export class EformsignService {
             throw new BadGatewayException(codeOnlyProblemBody("UPSTREAM_INVALID_RESPONSE"));
         }
 
-        const prefill = this.buildStaffCompletionPrefill(prefillEndDate, prefillAmounts);
+        const prefill = this.buildStaffCompletionPrefill(documentId, doc, prefillEndDate, prefillAmounts);
 
         return {
             company: {
@@ -358,6 +400,8 @@ export class EformsignService {
     }
 
     private buildStaffCompletionPrefill(
+        documentId: string,
+        doc: unknown,
         prefillEndDate?: string,
         prefillAmounts?: StaffCompletionPrefillAmounts,
     ) {
@@ -385,6 +429,11 @@ export class EformsignService {
                 { id: EFORMSIGN_END_DATE_FIELD_IDS.month, value: month!, enabled: true, required: false },
                 { id: EFORMSIGN_END_DATE_FIELD_IDS.day, value: day!, enabled: true, required: false },
             );
+
+            if (!prefillAmounts?.servicePeriod) {
+                const servicePeriod = this.buildDocumentServicePeriodField(documentId, doc, prefillEndDate);
+                if (servicePeriod) dateFields.push(servicePeriod);
+            }
         }
 
         // Plain integer strings without separators, matching what
@@ -402,6 +451,27 @@ export class EformsignService {
             : [];
 
         return { fields: [...dateFields, ...amountFields] };
+    }
+
+    /** Moves the end of the document's own `서비스 기간` to the completion end date, keeping its format. */
+    private buildDocumentServicePeriodField(documentId: string, doc: unknown, prefillEndDate: string) {
+        const current = readStaffCompletionServicePeriodStart(doc);
+        if (current.kind === "absent") return undefined;
+        if (current.kind === "unrecognized") {
+            // Never log the value: it can carry customer data.
+            this.logger.warn(
+                `Document ${documentId} has a 서비스 기간 field in neither stored format; prefilling the end date only`,
+            );
+            return undefined;
+        }
+
+        const end = current.compact ? prefillEndDate.replace(/-/g, "") : prefillEndDate;
+        return {
+            id: SERVICE_PERIOD_FIELD_ID,
+            value: `${current.start} ~ ${end}`,
+            enabled: true,
+            required: false,
+        };
     }
 
     /**
@@ -1002,8 +1072,10 @@ export class EformsignService {
         documentId: string,
         accessToken: string,
         signal?: AbortSignal,
+        includeFields = false,
     ): Promise<any> {
         const params = new URLSearchParams({ include_detail_template_info: "true" });
+        if (includeFields) params.set("include_fields", "true");
         const docRes = await fetch(`${this.EFORMSIGN_DOC_API_URL}/v2.0/api/documents/${documentId}?${params}`, {
             headers: { Authorization: `Bearer ${accessToken}` },
             ...(signal ? { signal } : {}),
