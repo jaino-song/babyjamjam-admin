@@ -4,6 +4,7 @@ import { buildEformsignDispatchBusinessKey } from "application/services/eformsig
 import { ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { SUPERSEDED_PROGRESS_STEP } from "domain/entities/eformsign-document-job.entity";
 import { compareAndSetAuthority, type AuthorityState, type AuthorityPatch } from "./eformsign-contract-authority";
+import { isReviewerTempSave } from "domain/utils/eformsign-status-code";
 
 type Job = Prisma.eformsign_document_jobGetPayload<Record<string, never>>;
 type Intent = Prisma.eformsign_dispatch_intentGetPayload<Record<string, never>>;
@@ -122,7 +123,9 @@ export async function normalizeVerifiedAuthority(tx: Prisma.TransactionClient, a
     const doc = await tx.eformsign_doc.findUnique({ where: { documentId: a.providerDocumentId } });
     if (!doc || doc.branchId !== a.branchId || doc.clientId !== a.clientId || doc.documentKind !== "contract" || !doc.templateId
         || doc.permanentPurgeRequestedAt || doc.voidedAt || doc.serviceRecordCaseId || doc.revisionId
-        || ["001", "047", "049", "099"].includes(doc.statusType) || doc.stepType === "00") conflict();
+        // A temp save at the reviewer step is a signed contract under review, not a draft.
+        || (["001", "047", "049", "099"].includes(doc.statusType) && !isReviewerTempSave(doc.statusType, doc.stepType))
+        || doc.stepType === "00") conflict();
     for (const row of refs) {
         if (provenNoEffect(row)) continue;
         const frozen = object(object(job.payload)?.[row.action === "create" ? "contractDispatch" : "contractDraft"]);

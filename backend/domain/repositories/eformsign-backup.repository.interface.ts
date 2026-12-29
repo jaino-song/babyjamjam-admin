@@ -25,6 +25,7 @@ export interface BackupDocumentRow {
     documentKind: string | null;
     documentName: string | null;
     statusType: string;
+    stepType: string;
     detailPayload: unknown;
     customerName: string | null;
     createdDate: Date;
@@ -46,7 +47,7 @@ export interface BackupFileRow {
     sha256: string;
     sourceUpdatedDate: Date;
     eformsignDoc: {
-        statusType: string; permanentPurgeRequestedAt: Date | null;
+        statusType: string; stepType: string; permanentPurgeRequestedAt: Date | null;
         syncStatus: string; detailSourceUpdatedDate: Date | null;
     };
 }

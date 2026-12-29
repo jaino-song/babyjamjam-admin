@@ -349,7 +349,7 @@
       "approvalPolicy": "strong",
       "idempotencyPolicy": "provider-key",
       "sourceFile": "application/usecases/eformsign-doc/contract-external-agent-capabilities.provider.ts",
-      "sourceDigest": "8218e95ef27200baf660a37b1e3046b3252c6d822d9e109ff7b31e9d8c73a2de"
+      "sourceDigest": "849b98b2d3687b049b4296b8f103bfdbd846101e2efa12793f0f31d2b31142c7"
     },
     {
       "name": "contracts.recent",
