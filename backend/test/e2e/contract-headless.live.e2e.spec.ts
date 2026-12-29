@@ -39,6 +39,13 @@ import type { EformsignApiDocumentResponse } from "domain/repositories/eformsign
  * provider-review case uses the real Seogu multi-step template, assigns only the customer
  * participant prerequisite to the configured eformsign service member without SMS, then
  * exercises the production FinalizeDocumentHeadlessUsecase through every provider-owned step.
+ *
+ * Optional environment, used only together (setting just one throws):
+ *   LIVE_CONTRACT_BRANCH_SLUG  slug of an active branch to run under
+ *   LIVE_CONTRACT_TEMPLATE_ID  eformsign contract template id used by the provider-review case
+ * When both are set they replace the LIVE_CONTRACT_AREA doc_template lookup, so a database
+ * without doc_template rows can still run the suite. The creation case's production dispatch
+ * still looks up the area template itself.
  */
 const LIVE = process.env["LIVE_E2E"] === "1";
 const RUN_ID = Date.now().toString(36);
@@ -46,6 +53,13 @@ const TEST_TAG = `E2E-CONTRACT-${RUN_ID}-삭제예정`;
 const TEST_AREA = process.env["LIVE_CONTRACT_AREA"]?.trim() || "Seogu";
 const TEST_CUSTOMER_PHONE = "01000000000";
 const REVIEW_END_DATE = "2026-11-30";
+// The review case is created with an earlier end and a dated service period (the
+// format production writes), so completing it with REVIEW_END_DATE must move the end.
+const REVIEW_CREATED_END_DATE = "2026-11-27";
+const REVIEW_CREATED_SERVICE_PERIOD = "2026-11-24 ~ 2026-11-27";
+const REVIEW_COMPLETED_SERVICE_PERIOD = "2026-11-24 ~ 2026-11-30";
+const LIVE_BRANCH_SLUG = process.env["LIVE_CONTRACT_BRANCH_SLUG"]?.trim() || undefined;
+const LIVE_TEMPLATE_ID = process.env["LIVE_CONTRACT_TEMPLATE_ID"]?.trim() || undefined;
 const SEEDED_CLIENT_END_DATE = "2026-12-31";
 const TEST_SIGNATURE =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -55,6 +69,7 @@ const buildContract = (
     customerName: string,
     caretakerName: string,
     caretakerPhone: string,
+    overrides: Partial<ContractDataDto> = {},
 ): ContractDataDto => ({
     customerName,
     customerContact: TEST_CUSTOMER_PHONE,
@@ -81,6 +96,7 @@ const buildContract = (
     grant: "800000",
     actualPrice: "200000",
     issuerPhone: "01000000000",
+    ...overrides,
 });
 
 (LIVE ? describe : describe.skip)("maternity contract live E2E — headless creation and review", () => {
@@ -175,15 +191,33 @@ const buildContract = (
         headlessService = moduleRef.get(EformsignHeadlessService, { strict: false });
         eformsignClient = moduleRef.get(EFORMSIGN_CLIENT_REPOSITORY, { strict: false });
 
-        const areaTemplate = await prisma.doc_template.findFirst({
-            where: { areaId: TEST_AREA, area: { branch: { isActive: { not: false } } } },
-            select: { templateId: true, area: { select: { branchId: true } } },
-        });
-        if (!areaTemplate?.templateId || !areaTemplate.area.branchId) {
-            throw new Error(`${TEST_AREA} contract template is not configured for an active live-test branch`);
+        if (Boolean(LIVE_BRANCH_SLUG) !== Boolean(LIVE_TEMPLATE_ID)) {
+            throw new Error("LIVE_CONTRACT_BRANCH_SLUG and LIVE_CONTRACT_TEMPLATE_ID must be set together");
         }
-        branchId = areaTemplate.area.branchId;
-        contractTemplateId = areaTemplate.templateId;
+        if (LIVE_BRANCH_SLUG && LIVE_TEMPLATE_ID) {
+            const branch = await prisma.branch.findUnique({
+                where: { slug: LIVE_BRANCH_SLUG },
+                select: { id: true, isActive: true },
+            });
+            if (!branch) {
+                throw new Error(`LIVE_CONTRACT_BRANCH_SLUG "${LIVE_BRANCH_SLUG}" does not match any branch`);
+            }
+            if (branch.isActive === false) {
+                throw new Error(`LIVE_CONTRACT_BRANCH_SLUG "${LIVE_BRANCH_SLUG}" is not an active branch`);
+            }
+            branchId = branch.id;
+            contractTemplateId = LIVE_TEMPLATE_ID;
+        } else {
+            const areaTemplate = await prisma.doc_template.findFirst({
+                where: { areaId: TEST_AREA, area: { branch: { isActive: { not: false } } } },
+                select: { templateId: true, area: { select: { branchId: true } } },
+            });
+            if (!areaTemplate?.templateId || !areaTemplate.area.branchId) {
+                throw new Error(`${TEST_AREA} contract template is not configured for an active live-test branch`);
+            }
+            branchId = areaTemplate.area.branchId;
+            contractTemplateId = areaTemplate.templateId;
+        }
 
         const maxEmployee = await prisma.employee.aggregate({ _max: { id: true } });
         employeeId = (maxEmployee._max.id ?? 0) + 1;
@@ -341,7 +375,12 @@ const buildContract = (
     it("real provider-review automation completes the contract and converges the client mirror", async () => {
         const customerName = `검토-${TEST_TAG}`;
         const token = await access();
-        const contractData = buildContract(customerName, employeeName, employeePhone);
+        const contractData = buildContract(customerName, employeeName, employeePhone, {
+            endMonth: "11",
+            endDay: "27",
+            endDate: REVIEW_CREATED_END_DATE,
+            contractDuration: REVIEW_CREATED_SERVICE_PERIOD,
+        });
         const documentOption = eformsignService.generateDocumentOptions(
             contractData,
             token.oauth_token.access_token,
@@ -438,6 +477,10 @@ const buildContract = (
         );
         expect(EFORMSIGN_COMPLETED_STATUS_CODES.has(reviewStage.current_status.status_type)).toBe(false);
         expect(reviewStage.current_status.step_name).toContain("제공기관");
+        // Before completion the printed period still ends on the creation end date.
+        expect(
+            reviewStage.fields?.find((field) => field.id === "서비스 기간")?.value,
+        ).toBe(REVIEW_CREATED_SERVICE_PERIOD);
 
         await createEformsignDoc.execute(branchId, {
             documentId: documentId!,
@@ -515,9 +558,8 @@ const buildContract = (
         const client = await prisma.client.findUnique({ where: { id: reviewClientId } });
         expect(client?.eDocId).toBe(documentId);
         expect(extractEformsignContractEndDate(detail)).toEqual(d(REVIEW_END_DATE));
-        // The printed 서비스 기간 range must end on the same date (dashed or compact).
-        const servicePeriod = eformsignDocumentFieldValue(detail, ["서비스 기간"]);
-        expect(servicePeriod?.replace(/\D/g, "").endsWith(REVIEW_END_DATE.replace(/-/g, ""))).toBe(true);
+        // Completion moves only the end of the printed 서비스 기간 to the same date.
+        expect(eformsignDocumentFieldValue(detail, ["서비스 기간"])).toBe(REVIEW_COMPLETED_SERVICE_PERIOD);
         expect(client?.endDate).toEqual(d(SEEDED_CLIENT_END_DATE));
 
         const captureDirectory = process.env["LIVE_CAPTURE_PDF_DIR"]?.trim();
