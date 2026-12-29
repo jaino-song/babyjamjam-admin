@@ -122,9 +122,10 @@ interface RecipientDraft {
   // Which of the amounts held in the values that table is the source of, one by one: a hand edit
   // of an amount takes it out, and the year stands only for the ones still in it.
   tableAmountRoles: PriceRole[];
-  // The amounts taken off when the type or period they were set for changed, for the case she
-  // comes back to it.
-  heldAmounts: HeldAmounts | null;
+  // The amounts taken off when the type or period they were set for changed, one set for each
+  // type and period, for the case she comes back to one of them. A client's own record is held
+  // here too, for the period it is for, when staff were already at another one.
+  heldAmounts: HeldAmounts[];
   // A period was typed beside amounts that were typed for no period yet and is not finished: they
   // are bound to it when it is (see withPeriodEdit).
   periodPending: boolean;
@@ -166,7 +167,7 @@ interface HeldAmounts {
 }
 
 const EMPTY_DRAFT: RecipientDraft = {
-  values: {}, area: "", chosenYear: null, client: null, amountsFromTable: false, amountsBasis: null, amountsYear: null, tableAmountRoles: [], heldAmounts: null, periodPending: false, text: null,
+  values: {}, area: "", chosenYear: null, client: null, amountsFromTable: false, amountsBasis: null, amountsYear: null, tableAmountRoles: [], heldAmounts: [], periodPending: false, text: null,
 };
 
 interface TemplateOption {
@@ -969,7 +970,7 @@ function getClientDraft(
       : null,
     amountsYear: keptTableRoles.length > 0 ? base.amountsYear : null,
     tableAmountRoles: keptTableRoles,
-    heldAmounts: null,
+    heldAmounts: [],
     periodPending: false,
     text: null,
   };
@@ -979,9 +980,10 @@ function getClientDraft(
 // the amounts it holds are hers, for her type and period, and the price table gives only what it
 // does not. What staff already did on the draft that waited for her list is kept where it does
 // not conflict with her record: a period or weeks typed (or being typed) is theirs, so her stored
-// amounts, which are for her own period, are not mixed into it; amounts typed by hand for roles
-// her record has nothing for stay and are not replaced by the table; the text, held amounts and
-// a period still being typed are not touched.
+// amounts, which are for her own period, are not mixed into it but are held for it, as a pick
+// would have them, to come back with the period she is on record for; amounts typed by hand for
+// roles her record has nothing for stay and are not replaced by the table; the text, the other
+// held amounts and a period still being typed are not touched.
 function getLinkedClientDraft(
   base: RecipientDraft,
   client: Client,
@@ -1016,12 +1018,32 @@ function getLinkedClientDraft(
     amountsFromTable: picked.amountsFromTable && !handTyped,
     ...(keepsPeriod
       ? {
-        heldAmounts: base.heldAmounts,
+        heldAmounts: withClientRecordHeld(base.heldAmounts, client, variables),
         periodPending: base.periodPending,
         amountsBasis: base.periodPending ? base.amountsBasis : picked.amountsBasis,
       }
       : {}),
   };
+}
+
+// Her stored amounts, held for her own type and period (see getLinkedClientDraft). They replace
+// whatever staff typed and held for that same period, which she is on record for.
+function withClientRecordHeld(
+  held: readonly HeldAmounts[],
+  client: Client,
+  variables: readonly { key: string }[],
+): HeldAmounts[] {
+  const stored = getStoredAmounts(client);
+  if (stored.length === 0 || client.duration == null) return [...held];
+  const basis = getDraftPriceBasis({ ...EMPTY_DRAFT, client });
+  const amounts: Record<string, string> = {};
+  stored.forEach(([role, value]) => setPriceRole(amounts, role, value, variables));
+  const forHerPeriod = (entry: HeldAmounts) => isSamePeriod(entry.basis.duration, basis.duration)
+    && (entry.basis.type === "" || entry.basis.type === basis.type);
+  return [
+    ...held.filter((entry) => !forHerPeriod(entry)),
+    { basis, year: null, tableRoles: [], amounts, fromTable: stored.length < PRICE_AMOUNT_KEYS.length },
+  ];
 }
 
 // Nothing entered for a chip outlives it. With no chip the name box is the name field again, so
@@ -1187,9 +1209,11 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
   const current = getDraftPriceBasis(draft);
   const complete = isCompleteBasis(current);
   const recorded = draft.amountsBasis;
-  const held = draft.heldAmounts;
   // Held amounts from the table of another year are not this year's, whatever the period.
-  const returns = held !== null && isSameBasis(held.basis, current) && (held.year === null || held.year === year);
+  const returned = draft.heldAmounts.find(
+    (entry) => isSameBasis(entry.basis, current) && (entry.year === null || entry.year === year),
+  );
+  const returns = returned !== undefined;
   if (recorded !== null && isSameBasis(recorded, current)) return draft;
   // Amounts typed before there was a type and period are for the first one that comes, each part
   // as soon as it is known; amounts a record gave with a part missing stay for the period it
@@ -1212,13 +1236,18 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
     }
     : null;
   const cleared = Object.fromEntries(Object.keys(amounts).map((key) => [key, ""]));
-  if (returns) {
+  // What is held for the other types and periods stays, and what leaves now is held for its own.
+  const heldAfter = (except?: HeldAmounts): HeldAmounts[] => [
+    ...draft.heldAmounts.filter((entry) => entry !== except && !(leaving && isSameBasis(entry.basis, leaving.basis))),
+    ...(leaving ? [leaving] : []),
+  ];
+  if (returned) {
     // Only what was held for this period comes back; none of the other period's amounts stay.
     // Every name the draft has for an amount takes what was held for it, also one typed on
     // another template after they were held, so none is left blank and none keeps another's.
-    const restored: Record<string, string> = { ...draft.values, ...cleared, ...held.amounts };
+    const restored: Record<string, string> = { ...draft.values, ...cleared, ...returned.amounts };
     const heldByRole = new Map<PriceRole, string>();
-    Object.entries(held.amounts).forEach(([key, value]) => {
+    Object.entries(returned.amounts).forEach(([key, value]) => {
       const role = getPriceRole(key);
       if (role && value.trim() && !heldByRole.has(role)) heldByRole.set(role, value);
     });
@@ -1229,11 +1258,11 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
     return {
       ...draft,
       values: restored,
-      amountsFromTable: held.fromTable,
-      amountsBasis: held.basis,
-      amountsYear: held.year,
-      tableAmountRoles: held.tableRoles,
-      heldAmounts: leaving,
+      amountsFromTable: returned.fromTable,
+      amountsBasis: returned.basis,
+      amountsYear: returned.year,
+      tableAmountRoles: returned.tableRoles,
+      heldAmounts: heldAfter(returned),
     };
   }
   if (!leaving) return draft;
@@ -1244,7 +1273,7 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
     amountsBasis: null,
     amountsYear: null,
     tableAmountRoles: [],
-    heldAmounts: leaving,
+    heldAmounts: heldAfter(),
   };
 }
 
@@ -2344,6 +2373,10 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   // The sends taken back before they reached the network, and the one waiting for the connection.
   const cancelledSubmissionsRef = useRef(new WeakSet<SmsSubmission>());
   const queuedSubmissionRef = useRef<SmsSubmission | null>(null);
+  // The duplicate check that is out, until it is answered or given up. A quote change that was
+  // finished (the box left, an amount typed) gives it up for good: putting the quote back later
+  // does not bring it back, and what its answer says is no longer heard.
+  const duplicateCheckRef = useRef<{ submission: SmsSubmission; givenUp: boolean } | null>(null);
   // What the latest render says of the amounts every recipient would be sent: the request body does
   // not change with the price year, so a send the user already started is held to this at the
   // moments it is made and confirmed, not to the screen it began on.
@@ -2473,7 +2506,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     const yearMoved = draft.amountsYear !== null && draft.amountsYear !== getDraftYear(draft, voucherYears ?? []);
     return amountVariables.find((variable) => {
       const isEmpty = !draft.values[variable.key]?.trim();
-      if (isEmpty) return draft.heldAmounts !== null;
+      if (isEmpty) return draft.heldAmounts.length > 0;
       return unverified || (yearMoved && draft.tableAmountRoles.includes(getPriceRole(variable.key)!));
     }) ?? null;
   };
@@ -2737,7 +2770,24 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     setErrorMessage(QUOTE_CHANGED_MESSAGE);
   }, [sendPayloadFingerprint, effectiveYearKey, sendMutation.isPaused]);
 
+  // A change of what is sent that is finished takes back the check that is out, at once: the
+  // screen asks to be checked again and the send is free for another attempt, which the answer
+  // to the old check cannot reach. A period still being typed is not a change yet, so typing it
+  // back to what it was keeps the check; one that was left and then put back does not.
+  useEffect(() => {
+    const attempt = duplicateCheckRef.current;
+    if (!attempt || isPeriodOpenRef.current() || attempt.submission.fingerprint === currentDraftRef.current) return;
+    attempt.givenUp = true;
+    duplicateCheckRef.current = null;
+    inFlightRef.current = false;
+    setIsDuplicateChecking(false);
+    setDuplicateConfirmation(null);
+    setErrorMessage(QUOTE_CHANGED_MESSAGE);
+  });
+
   const checkDuplicates = async (submission: SmsSubmission, requireConfirmation = false) => {
+    const attempt = { submission, givenUp: false };
+    duplicateCheckRef.current = attempt;
     setIsDuplicateChecking(true);
     let mutationStarted = false;
     try {
@@ -2754,7 +2804,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       while (isPeriodOpenRef.current() && !unmountedRef.current) {
         await new Promise<void>((resolve) => { periodSettleWaitersRef.current.add(resolve); });
       }
-      if (unmountedRef.current) return;
+      if (unmountedRef.current || attempt.givenUp) return;
       // The amounts may have lost their price year while the check was out.
       if (amountsGuardRef.current.stale && currentDraftRef.current === submission.fingerprint) {
         amountsGuardRef.current.report();
@@ -2767,6 +2817,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         setErrorMessage(QUOTE_CHANGED_MESSAGE);
         return;
       }
+      duplicateCheckRef.current = null;
       setSendError(null);
       setSendRetryFingerprint(null);
       if (requireConfirmation || checks.some(({ check }) => check.matchIds.length > 0)) {
@@ -2777,11 +2828,15 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         startSend(submission);
       }
     } catch (error) {
-      setErrorMessage(getUserErrorMessage(error));
+      if (!attempt.givenUp) setErrorMessage(getUserErrorMessage(error));
     } finally {
-      setIsDuplicateChecking(false);
-      // A mutation retains the synchronous lock until onSettled.
-      if (!mutationStarted) inFlightRef.current = false;
+      // A check given up was let go of when it was, and what is in flight now is another one's.
+      if (!attempt.givenUp) {
+        if (duplicateCheckRef.current === attempt) duplicateCheckRef.current = null;
+        setIsDuplicateChecking(false);
+        // A mutation retains the synchronous lock until onSettled.
+        if (!mutationStarted) inFlightRef.current = false;
+      }
     }
   };
 
@@ -3063,7 +3118,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         // Amounts held from another year's table are no more the ones of this year.
         amountsYear: null,
         tableAmountRoles: [],
-        heldAmounts: null,
+        heldAmounts: [],
         values,
         text: null,
       };

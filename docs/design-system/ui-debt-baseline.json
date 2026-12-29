@@ -680,10 +680,10 @@
     },
     "mobile/src/app/(shell)/messages/new/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "1512:10-1512:24|pageLocalComponent"
+        "1541:10-1541:24|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "3773:23-3778:24|rawUiElement"
+        "3828:23-3833:24|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/notification/page.tsx": {

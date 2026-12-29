@@ -3402,6 +3402,146 @@ describe("NewMessagePage", () => {
 
             await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
           });
+
+          // Her record comes first for her own period, also when staff were at another one before
+          // she arrived: the way back to it gives her stored amounts, as a pick does.
+          describe("her stored amounts when the period goes back to hers", () => {
+            const BRANCH = `{{name}}|{{type}}|{{duration}}|${ALL}`;
+            const openLate = async (content = BRANCH) => {
+              mockBranchTemplate(content);
+              link(31);
+              listPending();
+              view = renderPage();
+              await selectTemplate("지점 안내");
+            };
+            const expectHers = () => {
+              expect(field("fullPrice").value).toBe("2,000,000");
+              expect(field("grant").value).toBe("1,500,000");
+              expect(field("actualPrice").value).toBe("500,000");
+            };
+            const expectSentAsHers = async () => {
+              await selectTemplate("금액 및 계좌번호");
+              await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+              const [request] = await send(1);
+              expect(request!.message).toBe(`오하늘|2주|10|${STORED}`);
+              expect(JSON.stringify(request)).not.toContain("2,300,000");
+              expect(JSON.stringify(request)).not.toContain("3,100,000");
+            };
+
+            it("gives them back when the period typed before she arrived is changed to hers", async () => {
+              await openLate();
+              typeInto("duration", "15");
+
+              await listArrives();
+              expect(field("duration").value).toBe("15");
+              expect(field("fullPrice").value).toBe("");
+              typeInto("duration", "10");
+
+              expectHers();
+              await expectSentAsHers();
+            });
+
+            it("gives them back when the period is changed to hers in a box that has the focus, once the box is left", async () => {
+              const user = typist();
+              await openLate();
+              await user.type(field("duration"), "15");
+              await user.tab();
+
+              await listArrives();
+              await user.clear(field("duration"));
+              await user.type(field("duration"), "10");
+              expect(field("duration")).toHaveFocus();
+              await user.tab();
+
+              expectHers();
+              await expectSentAsHers();
+            });
+
+            it("gives hers, not what staff typed and held for the same period, when she arrived after they went to another one", async () => {
+              await openLate();
+              typeInto("type", "A통합-2형");
+              typeInto("duration", "10");
+              typeAmounts();
+              typeInto("duration", "15");
+              expect(field("fullPrice").value).toBe("");
+
+              await listArrives();
+              typeInto("duration", "10");
+
+              expectHers();
+              await expectSentAsHers();
+            });
+
+            it("gives them back to every name the template has for them", async () => {
+              await openLate("{{name}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}");
+              typeInto("serviceDuration", "15");
+
+              await listArrives();
+              typeInto("serviceDuration", "10");
+
+              expect(field("totalPrice").value).toBe("2,000,000");
+              expect(field("governmentGrant").value).toBe("1,500,000");
+              expect(field("ownPrice").value).toBe("500,000");
+              const [request] = await send(1);
+              expect(request!.message).toBe(`오하늘|10|${STORED}`);
+            });
+
+            it("keeps hers through other periods and amounts staff typed on the way, and gives each of theirs back", async () => {
+              await openLate();
+              typeInto("duration", "15");
+              await listArrives();
+              typeAmounts();
+              typeInto("duration", "20");
+              typeInto("fullPrice", "4,100,000");
+              typeInto("grant", "3,000,000");
+              typeInto("actualPrice", "1,100,000");
+              typeInto("duration", "12");
+              expect(field("fullPrice").value).toBe("");
+
+              typeInto("duration", "20");
+              expect(field("fullPrice").value).toBe("4,100,000");
+              typeInto("duration", "15");
+              expect(field("fullPrice").value).toBe("3,100,000");
+              expect(field("actualPrice").value).toBe("800,000");
+              typeInto("duration", "10");
+
+              expectHers();
+              await expectSentAsHers();
+            });
+
+            it("gives back what was adjusted by hand on her period, not her record, on a repeated switch", async () => {
+              await openLate();
+              typeInto("duration", "15");
+              await listArrives();
+              typeInto("duration", "10");
+              expectHers();
+              typeInto("fullPrice", "2,100,000");
+
+              typeInto("duration", "15");
+              expect(field("fullPrice").value).toBe("");
+              typeInto("duration", "10");
+
+              expect(field("fullPrice").value).toBe("2,100,000");
+              expect(field("grant").value).toBe("1,500,000");
+              expect(field("actualPrice").value).toBe("500,000");
+            });
+
+            it("keeps what staff typed and held for another period when hers is held beside it", async () => {
+              await openLate();
+              typeInto("type", "A통합-2형");
+              typeInto("duration", "20");
+              typeAmounts();
+              typeInto("duration", "15");
+
+              await listArrives();
+              typeInto("duration", "20");
+              expect(field("fullPrice").value).toBe("3,100,000");
+              typeInto("duration", "10");
+
+              expectHers();
+              await expectSentAsHers();
+            });
+          });
         });
 
         it("fills all three amounts from the table for a client without stored amounts picked on a template with price fields", async () => {
@@ -5563,6 +5703,129 @@ describe("NewMessagePage", () => {
                       await act(async () => {});
                       expect(sentRequests()).toHaveLength(1);
                       expect(sentRequests()[0]!.message).toBe(KEPT);
+                    });
+
+                    // A change of the quote that was finished takes the check back for good: the same
+                    // quote put back afterwards is not the one that was asked about.
+                    it("does not send from the answer when another period was left offline and the original one put back before it", async () => {
+                      const user = typist();
+                      await open();
+                      const answer = await startCheck();
+                      disconnect();
+
+                      await typeFifteen(user);
+                      await user.tab();
+                      await act(async () => {});
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                      await retype(user, "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(body().value).toBe(KEPT);
+                      await reconnect();
+                      await answer();
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                    });
+
+                    it("does not open the duplicate dialog of the original quote after it was changed and put back", async () => {
+                      const user = typist();
+                      await open();
+                      let answer!: (value: unknown) => void;
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(1));
+
+                      await typeFifteen(user);
+                      await user.tab();
+                      await retype(user, "10");
+                      await user.tab();
+                      await act(async () => {
+                        answer({ data: { checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [91], latestSentAt: null, payloadHash: "hash-current" } });
+                      });
+
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                    });
+
+                    it("lets a new attempt made after the change go on, whatever the old check answers later", async () => {
+                      const user = typist();
+                      await open();
+                      const answerOld = await startCheck();
+                      await typeFifteen(user);
+                      await user.tab();
+                      await act(async () => {});
+                      await retype(user, "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(sendButton()).toBeEnabled();
+
+                      let answerNew!: (value: unknown) => void;
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise((resolve) => { answerNew = resolve; }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(2));
+                      expect(sendButton()).toBeDisabled();
+                      await answerOld();
+
+                      // The late answer of the old check neither sends nor frees the new attempt.
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      mockApiPost.mockImplementation((_url: string, payload: { receiver: string }) =>
+                        Promise.resolve(validSmsResponse(payload.receiver)));
+                      await act(async () => { answerNew(CHECKED); });
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(2);
+                    });
+
+                    it("does not hold a failed old check against the new attempt either", async () => {
+                      const user = typist();
+                      await open();
+                      let failOld!: (error: unknown) => void;
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise((_resolve, reject) => { failOld = reject; }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(1));
+                      await typeFifteen(user);
+                      await user.tab();
+                      await act(async () => {});
+                      expect(sendButton()).toBeEnabled();
+                      await retype(user, "10");
+                      await user.tab();
+                      await act(async () => {});
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise(() => {}));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(2));
+
+                      await act(async () => { failOld(new Error("network down")); });
+
+                      expect(sendButton()).toBeDisabled();
+                      expect(sentRequests()).toHaveLength(0);
+                    });
+
+                    it("keeps the check when the period typed away is typed back before the box is left", async () => {
+                      const user = typist();
+                      await open();
+                      const answer = await startCheck();
+                      await typeFifteen(user);
+                      await retype(user, "10");
+
+                      await answer();
+                      expect(sentRequests()).toHaveLength(0);
+                      await user.tab();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
                     });
                   });
 
