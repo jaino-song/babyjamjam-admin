@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   CONTRACT_REVIEW_EDIT_COPY,
   contractReviewEditFieldNotes,
@@ -23,47 +23,43 @@ import {
   type ContractReviewEditValues,
 } from "@babyjamjam/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { X } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { InputField } from "@/components/app/v3/InputField";
 import { Input } from "@/components/app/v3/Input";
 import { Button } from "@/components/ui/button";
-import {
-  Sheet,
-  SheetClose,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import { useSheetExit } from "@/components/ui/use-sheet-exit";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { eformsignApi } from "@/services/api";
 
-const SOURCE_COMPONENT = "ContractReviewEditSheet";
+const SOURCE_COMPONENT = "ContractReviewEditPane";
 
-interface ContractReviewEditSheetProps {
+interface ContractReviewEditPaneProps {
   "data-component": string;
   documentId: string;
-  onClose: () => void;
+  /** Tells openings apart: one reopened while the last still slides out reads the document again. */
+  opening: number;
+  /** Back to the detail. After a save it says whether the new end date leaves the review window. */
+  onClose: (leavesReview?: boolean) => void;
+  /** The host keeps the sheet from closing while this is true. */
+  onSavingChange: (saving: boolean) => void;
   /** The document may have changed: refetch whatever shows it. A saved attempt passes its changes. */
   onDocumentChanged: (saved?: ContractReviewEditSavePayload["changes"]) => void;
 }
 
 /** Edits the values of a signed contract that is waiting at the review step. */
-export function ContractReviewEditSheet({
+export function ContractReviewEditPane({
   "data-component": dataComponent,
   documentId,
+  opening,
   onClose,
+  onSavingChange,
   onDocumentChanged,
-}: ContractReviewEditSheetProps) {
+}: ContractReviewEditPaneProps) {
   const { toast } = useToast();
-  const { open, close, exitWatcher } = useSheetExit();
   const formId = useId();
   // Only what the user typed. It survives a failed save and a reload of the document.
   const [edits, setEdits] = useState<ContractReviewEditValues>({});
@@ -86,7 +82,7 @@ export function ContractReviewEditSheet({
   }, []);
 
   const snapshot = useQuery({
-    queryKey: ["contract-review-edit", documentId],
+    queryKey: ["contract-review-edit", documentId, opening],
     queryFn: () => eformsignApi.getContractReviewEdit(documentId),
     retry: false,
     gcTime: 0,
@@ -106,7 +102,7 @@ export function ContractReviewEditSheet({
         description: contractReviewEditSuccessMessage(saved.contractEndDate, calendar),
       });
       onDocumentChanged(saved);
-      close(onClose);
+      onClose(contractReviewEndDateLeavesWindow(saved.contractEndDate, calendar));
     },
     onError: (error: unknown) => {
       if (!shownRef.current) {
@@ -124,6 +120,10 @@ export function ContractReviewEditSheet({
     },
   });
   const isSaving = saveMutation.isPending;
+  useLayoutEffect(() => {
+    onSavingChange(isSaving);
+    return () => onSavingChange(false);
+  }, [isSaving, onSavingChange]);
 
   const current = snapshot.data?.values ?? {};
   const { fields, changes, errorFor, hasErrors, canSave } =
@@ -176,10 +176,6 @@ export function ContractReviewEditSheet({
   const reload = async () => {
     const result = await snapshot.refetch();
     if (!result.isError) setFailure(null);
-  };
-
-  const requestClose = () => {
-    if (!isSaving) close(onClose);
   };
 
   const renderField = (field: ContractReviewEditFieldSpec) => {
@@ -315,75 +311,68 @@ export function ContractReviewEditSheet({
   };
 
   return (
-    <Sheet
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) requestClose();
-      }}
+    <div
+      data-component={dataComponent}
+      data-slot="contract-review-edit-pane"
+      data-source-component={SOURCE_COMPONENT}
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      <SheetContent
-        side="bottom"
-        inert={!open || undefined}
-        overlayClassName="z-[200]"
-        data-component={dataComponent}
-        data-source-component={SOURCE_COMPONENT}
-        className="z-[201] flex max-h-[94dvh] w-full min-w-0 flex-col gap-0 overflow-hidden rounded-t-[28px] bg-white p-0"
-      >
-        {exitWatcher}
-        <SheetHeader data-component={`${dataComponent}_header`} className="gap-1 px-4 pb-3 pr-16 pt-4">
-          <SheetTitle className="text-[1.25rem] font-bold text-v3-dark">{CONTRACT_REVIEW_EDIT_COPY.title}</SheetTitle>
-          <SheetDescription className="text-xs font-semibold text-v3-text-muted">
-            {CONTRACT_REVIEW_EDIT_COPY.notice}
-          </SheetDescription>
-          <SheetClose asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="닫기"
-              disabled={isSaving}
-              data-component={`${dataComponent}_header_close`}
-              className="absolute right-2 top-2 size-11 rounded-xl bg-white text-v3-text-muted"
-            >
-              <X size={20} strokeWidth={2} />
-            </Button>
-          </SheetClose>
-        </SheetHeader>
-
-        <div
-          data-component={`${dataComponent}_body`}
-          className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 pb-4"
-        >
-          {renderBody()}
-        </div>
-
-        <SheetFooter
-          data-component={`${dataComponent}_footer`}
-          className="mt-0 flex-row gap-2 border-t border-v3-border bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"
-        >
-          <Button
+      <div data-component={`${dataComponent}_header`} className="shrink-0 px-4 pb-3 pt-3">
+        <div className="flex items-center gap-3">
+          {/* The PDF preview's back control, with a 44px touch area. */}
+          <button
             type="button"
-            variant="neutral"
+            className="contract-preview-back relative after:absolute after:-inset-1.5 disabled:opacity-50"
+            data-component={`${dataComponent}_header_back`}
+            aria-label="계약 상세로 돌아가기"
             disabled={isSaving}
-            data-component={`${dataComponent}_footer_cancel`}
-            className="h-11 min-w-0 flex-1 rounded-2xl"
-            onClick={requestClose}
+            onClick={() => onClose()}
           >
-            {CONTRACT_REVIEW_EDIT_COPY.cancel}
-          </Button>
-          <Button
-            type="submit"
-            form={formId}
-            loading={isSaving}
-            loadingLabel={CONTRACT_REVIEW_EDIT_COPY.saving}
-            disabled={!snapshot.data || !canSave}
-            data-component={`${dataComponent}_footer_save`}
-            className="h-11 min-w-0 flex-1 rounded-2xl"
-          >
-            {CONTRACT_REVIEW_EDIT_COPY.save}
-          </Button>
-        </SheetFooter>
-      </SheetContent>
-    </Sheet>
+            <ArrowLeft size={18} strokeWidth={2.5} />
+            <span>돌아가기</span>
+          </button>
+          <h2 data-component={`${dataComponent}_header_title`} className="text-base font-extrabold text-v3-dark">
+            {CONTRACT_REVIEW_EDIT_COPY.title}
+          </h2>
+        </div>
+        <p data-component={`${dataComponent}_header_notice`} className="mt-2 text-xs font-semibold text-v3-text-muted">
+          {CONTRACT_REVIEW_EDIT_COPY.notice}
+        </p>
+      </div>
+
+      <div
+        data-component={`${dataComponent}_body`}
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 pb-4"
+      >
+        {renderBody()}
+      </div>
+
+      <div
+        data-component={`${dataComponent}_footer`}
+        className="flex shrink-0 gap-2 border-t border-v3-border p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"
+      >
+        <Button
+          type="button"
+          variant="neutral"
+          disabled={isSaving}
+          data-component={`${dataComponent}_footer_cancel`}
+          className="h-11 min-w-0 flex-1 rounded-2xl"
+          onClick={() => onClose()}
+        >
+          {CONTRACT_REVIEW_EDIT_COPY.cancel}
+        </Button>
+        <Button
+          type="submit"
+          form={formId}
+          loading={isSaving}
+          loadingLabel={CONTRACT_REVIEW_EDIT_COPY.saving}
+          disabled={!snapshot.data || !canSave}
+          data-component={`${dataComponent}_footer_save`}
+          className="h-11 min-w-0 flex-1 rounded-2xl"
+        >
+          {CONTRACT_REVIEW_EDIT_COPY.save}
+        </Button>
+      </div>
+    </div>
   );
 }

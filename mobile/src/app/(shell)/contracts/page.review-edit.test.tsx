@@ -100,7 +100,8 @@ jest.mock("@/services/api", () => {
 const LIST = "mobile_contracts_detail-sheet_stack_list-page_content_list-card";
 const ACTIONS = "mobile_contracts_detail-sheet_stack_detail-page_actions";
 const EDIT = `${ACTIONS}_edit`;
-const SHEET = "mobile_contracts_review-edit_sheet";
+const PANE = "mobile_contracts_detail-sheet_stack_detail-page_edit";
+const SLIDE = "mobile_contracts_detail-sheet_stack_detail-page_slide_stage";
 
 interface DocOptions {
   statusType?: string;
@@ -180,6 +181,32 @@ async function openDetail(options: DocOptions = {}) {
   fireEvent.click(byDataComponent(`${LIST}_body_row`)!);
   await tick();
   expect(byDataComponent("mobile_contracts_detail-sheet_stack_detail-page_actions")).not.toBeNull();
+}
+
+const listPane = () => byDataComponent(`${SLIDE}_list-pane`)!;
+const editPane = () => byDataComponent(`${SLIDE}_detail-pane`)!;
+
+function expectEditView(open: boolean) {
+  const [shown, hidden] = open ? [editPane(), listPane()] : [listPane(), editPane()];
+  expect(shown).not.toHaveAttribute("inert");
+  expect(shown).not.toHaveAttribute("aria-hidden", "true");
+  expect(hidden).toHaveAttribute("inert");
+  expect(hidden).toHaveAttribute("aria-hidden", "true");
+}
+
+async function openEditView() {
+  fireEvent.click(byDataComponent(EDIT)!);
+  await tick();
+  await screen.findByLabelText("제공인력 1 성명");
+}
+
+const providerInput = () => screen.getByLabelText("제공인력 1 성명") as HTMLInputElement;
+const sheetClose = () => byDataComponent("mobile_contracts_detail-sheet_stack_detail-page_header_close")!;
+const sheetIsOpen = () => byDataComponent("mobile_contracts_detail-sheet_stack")!.classList.contains("show-detail");
+
+/** Past the slide, when the view that left is dropped. */
+async function finishSlide() {
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
 }
 
 function actionLabels(): string[] {
@@ -342,7 +369,7 @@ describe("a completion date typed before an edit", () => {
     fireEvent.click(byDataComponent(EDIT)!);
     await tick();
     fireEvent.change(await screen.findByLabelText(label), { target: { value } });
-    fireEvent.click(byDataComponent(`${SHEET}_footer_save`)!);
+    fireEvent.click(byDataComponent(`${PANE}_footer_save`)!);
     await tick();
   }
 
@@ -384,8 +411,8 @@ describe("a completion date typed before an edit", () => {
     await typeAndCancel("270105");
 
     await saveEdit("계약 종료일", "2026-12-31");
-    fireEvent.click(byDataComponent(`${SHEET}_footer_cancel`)!);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+    fireEvent.click(byDataComponent(`${PANE}_footer_cancel`)!);
+    await finishSlide();
 
     expect(await reopenedValue()).toBe("270105");
   });
@@ -399,7 +426,7 @@ describe("saving from the contract detail", () => {
     fireEvent.change(await screen.findByLabelText("제공인력 1 성명"), { target: { value: "새이름" } });
   }
 
-  const save = () => fireEvent.click(byDataComponent(`${SHEET}_footer_save`)!);
+  const save = () => fireEvent.click(byDataComponent(`${PANE}_footer_save`)!);
 
   function invalidatedKeys(spy: jest.SpyInstance): unknown[] {
     return spy.mock.calls.map(([filters]) => (filters as { queryKey: unknown }).queryKey);
@@ -412,7 +439,7 @@ describe("saving from the contract detail", () => {
     ["eformsign-document-details"],
   ];
 
-  it("opens the sheet for this document and closes it after a save, refreshing what shows it", async () => {
+  it("goes back to the detail after a save, refreshing what shows the document", async () => {
     await editProviderName();
     expect(mockReadValues).toHaveBeenCalledWith("d1");
     const invalidate = jest.spyOn(queryClient, "invalidateQueries");
@@ -422,13 +449,14 @@ describe("saving from the contract detail", () => {
     await tick();
 
     expect(mockSaveValues).toHaveBeenCalledWith("d1", { revision: 3, changes: { provider1Name: "새이름" } });
-    expect(byDataComponent(SHEET)).toBeNull();
+    expectEditView(false);
+    expect(byDataComponent(EDIT)).toHaveFocus();
     expect(invalidatedKeys(invalidate)).toEqual(expect.arrayContaining(EXPECTED_KEYS));
     expect(mockGetDocument.mock.calls.length).toBeGreaterThan(reads);
     expect(mockToast).toHaveBeenCalledWith({ variant: "success", description: "문서를 수정했습니다." });
   });
 
-  it("refreshes the same after an uncertain result and keeps the sheet with the typed value", async () => {
+  it("refreshes the same after an uncertain result and keeps the edit view with the typed value", async () => {
     mockSaveValues.mockRejectedValue(new Error("timeout"));
     await editProviderName();
     const invalidate = jest.spyOn(queryClient, "invalidateQueries");
@@ -438,18 +466,149 @@ describe("saving from the contract detail", () => {
 
     expect(invalidatedKeys(invalidate)).toEqual(expect.arrayContaining(EXPECTED_KEYS));
     expect(screen.getByLabelText("제공인력 1 성명")).toHaveValue("새이름");
-    expect(byDataComponent(`${SHEET}_body_form_reload`)).not.toBeNull();
+    expectEditView(true);
+    expect(byDataComponent(`${PANE}_body_form_reload`)).not.toBeNull();
   });
 
-  it("keeps the sheet open when the role query refetches", async () => {
+  it.each([
+    ["the list and document", () => undefined],
+    ["the role", () => mockAuthUser.mockReturnValue({ data: { branchRole: "staff" }, isFetching: true })],
+  ])("keeps the edit view and the typed value when %s is refetched", async (_label, change) => {
     await editProviderName();
-    mockAuthUser.mockReturnValue({ data: { branchRole: "manager" }, isFetching: true });
+    change();
+    mockGetDocument.mockResolvedValue({ ...reviewDoc(), updated_date: 1_700_000_000_001 });
 
     await act(async () => {
       jest.mocked(useEformsignDocumentEvents).mock.lastCall?.[0].onDocsChanged({});
     });
     await tick();
 
-    expect(screen.getByLabelText("제공인력 1 성명")).toHaveValue("새이름");
+    expectEditView(true);
+    expect(providerInput()).toHaveValue("새이름");
+    expect(mockReadValues).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves focus to the contract options when the new end date takes 문서 수정 away", async () => {
+    mockReadValues.mockResolvedValue({ revision: 3, values: { contractEndDate: "2026-12-30" } });
+    await openDetail();
+    fireEvent.click(byDataComponent(EDIT)!);
+    await tick();
+    fireEvent.change(await screen.findByLabelText("계약 종료일"), { target: { value: "2027-03-15" } });
+
+    save();
+    await tick();
+
+    expectEditView(false);
+    expect(document.activeElement).toHaveAttribute("data-slot", "contract-options-trigger");
+  });
+});
+
+describe("the edit view inside the detail sheet", () => {
+  it("slides in below the sheet header without a second dialog", async () => {
+    await openDetail();
+    expectEditView(false);
+    const sheetName = screen.getByRole("dialog").getAttribute("aria-labelledby");
+
+    await openEditView();
+
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.getByRole("dialog")).toContainElement(byDataComponent(PANE));
+    expectEditView(true);
+    expect(editPane()).toHaveFocus();
+    expect(editPane()).toHaveAccessibleName("문서 수정");
+    expect(screen.getByRole("dialog")).toHaveAttribute("aria-labelledby", sheetName);
+    expect(document.getElementById(sheetName!)).toHaveTextContent("김가나");
+    expect(sheetClose()).toBeEnabled();
+  });
+
+  it.each([
+    ["돌아가기", () => fireEvent.click(byDataComponent(`${PANE}_header_back`)!)],
+    ["취소", () => fireEvent.click(byDataComponent(`${PANE}_footer_cancel`)!)],
+    ["Escape", () => fireEvent.keyDown(providerInput(), { key: "Escape" })],
+  ])("returns to the detail on %s and drops what was typed", async (_label, leave) => {
+    await openDetail();
+    await openEditView();
+    fireEvent.change(providerInput(), { target: { value: "버릴값" } });
+
+    leave();
+    await tick();
+
+    expectEditView(false);
+    expect(sheetIsOpen()).toBe(true);
+    expect(byDataComponent(EDIT)).toHaveFocus();
+    // Still drawn while it slides out, then gone.
+    expect(providerInput()).toHaveValue("버릴값");
+    await finishSlide();
+    expect(byDataComponent(PANE)).toBeNull();
+
+    await openEditView();
+    expect(providerInput()).toHaveValue("이전이름");
+    expect(mockReadValues).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts from a fresh read when reopened before the slide has ended", async () => {
+    await openDetail();
+    await openEditView();
+    fireEvent.change(providerInput(), { target: { value: "버릴값" } });
+    fireEvent.click(byDataComponent(`${PANE}_header_back`)!);
+    await tick();
+
+    await openEditView();
+
+    expectEditView(true);
+    expect(providerInput()).toHaveValue("이전이름");
+    expect(mockReadValues).toHaveBeenCalledTimes(2);
+  });
+
+  it("closes the sheet on a second Escape", async () => {
+    await openDetail();
+    await openEditView();
+
+    fireEvent.keyDown(providerInput(), { key: "Escape" });
+    await tick();
+    expect(sheetIsOpen()).toBe(true);
+    fireEvent.keyDown(byDataComponent(EDIT)!, { key: "Escape" });
+    await tick();
+
+    expect(sheetIsOpen()).toBe(false);
+  });
+
+  it.each([
+    ["X", sheetClose],
+    ["the scrim", () => byDataComponent("mobile_contracts_detail-sheet_stack_scrim")!],
+  ])("closes with the whole sheet on %s and reopens at the detail", async (_label, target) => {
+    await openDetail();
+    await openEditView();
+
+    fireEvent.click(target());
+    await tick();
+
+    expect(sheetIsOpen()).toBe(false);
+    expect(byDataComponent(PANE)).toBeNull();
+
+    fireEvent.click(byDataComponent(`${LIST}_body_row`)!);
+    await tick();
+    expectEditView(false);
+    expect(byDataComponent(PANE)).toBeNull();
+  });
+
+  it("cannot be left while saving", async () => {
+    mockSaveValues.mockReturnValue(new Promise(() => undefined));
+    await openDetail();
+    await openEditView();
+    fireEvent.change(providerInput(), { target: { value: "새이름" } });
+    fireEvent.click(byDataComponent(`${PANE}_footer_save`)!);
+    await tick();
+
+    const scrim = byDataComponent("mobile_contracts_detail-sheet_stack_scrim")!;
+    for (const control of [sheetClose(), scrim, byDataComponent(`${PANE}_header_back`)!, byDataComponent(`${PANE}_footer_cancel`)!]) {
+      expect(control).toBeDisabled();
+      fireEvent.click(control);
+    }
+    fireEvent.keyDown(editPane(), { key: "Escape" });
+    await tick();
+
+    expect(sheetIsOpen()).toBe(true);
+    expectEditView(true);
   });
 });

@@ -5,13 +5,13 @@ import {
     type ProblemError,
 } from "@babyjamjam/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AxiosError, AxiosHeaders } from "axios";
 import { Fragment, StrictMode, type ComponentType, type ReactNode } from "react";
 
 import { eformsignApi } from "@/services/api";
 
-import { ContractReviewEditSheet } from "../ContractReviewEditSheet";
+import { ContractReviewEditPane } from "../ContractReviewEditPane";
 
 const mockToast = jest.fn();
 jest.mock("@/hooks/use-toast", () => ({
@@ -42,7 +42,7 @@ const VALUES = {
     provider1Contact: "010-0000-0000",
 };
 
-const BASE = "mobile_test_review-edit_sheet";
+const BASE = "mobile_test_review-edit_pane";
 const FORM = `${BASE}_body_form`;
 
 function axiosProblem(code: ProblemCode, errors?: ProblemError[]): AxiosError {
@@ -62,15 +62,18 @@ function axiosProblem(code: ProblemCode, errors?: ProblemError[]): AxiosError {
 
 const onClose = jest.fn();
 const onDocumentChanged = jest.fn();
+const onSavingChange = jest.fn();
 
 function renderSheet(Wrapper: ComponentType<{ children: ReactNode }> = Fragment) {
     const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
     render(
         <Wrapper>
         <QueryClientProvider client={queryClient}>
-            <ContractReviewEditSheet
+            <ContractReviewEditPane
                 data-component={BASE}
                 documentId="doc-1"
+                opening={1}
+                onSavingChange={onSavingChange}
                 onClose={onClose}
                 onDocumentChanged={onDocumentChanged}
             />
@@ -216,7 +219,7 @@ describe("leading and trailing spaces", () => {
         type("제공인력 1 연락처", "010-0000-0000 ");
 
         expect(saveButton()).toBeDisabled();
-        fireEvent.submit(saveButton().closest("[role=dialog]")!.querySelector("form")!);
+        fireEvent.submit(byDataComponent(FORM)!);
         expect(save).not.toHaveBeenCalled();
     });
 
@@ -427,7 +430,7 @@ describe("saving", () => {
         expect(onDocumentChanged).toHaveBeenCalled();
     });
 
-    it("locks the sheet while pending and sends one request", async () => {
+    it("locks the form while pending, reports it, and sends one request", async () => {
         let resolve: (value: unknown) => void = () => undefined;
         save.mockReturnValue(new Promise((done) => { resolve = done; }));
         await openLoaded();
@@ -441,12 +444,14 @@ describe("saving", () => {
         expect(input("제공인력 1 성명")).toBeDisabled();
         expect(saveButton()).toBeDisabled();
         expect(screen.getByRole("button", { name: "취소" })).toBeDisabled();
-        fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+        expect(screen.getByRole("button", { name: "계약 상세로 돌아가기" })).toBeDisabled();
+        expect(onSavingChange).toHaveBeenLastCalledWith(true);
         expect(onClose).not.toHaveBeenCalled();
         expect(save).toHaveBeenCalledTimes(1);
 
         resolve({ ok: true });
         await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(onSavingChange).toHaveBeenLastCalledWith(false));
     });
 
     it("keeps the typed values through a conflict and saves them against the reloaded revision", async () => {
@@ -517,7 +522,8 @@ describe("on a phone", () => {
         }
         expect(saveButton()).toHaveClass("h-11");
         expect(screen.getByRole("button", { name: "취소" })).toHaveClass("h-11");
-        expect(screen.getByRole("button", { name: "닫기" })).toHaveClass("size-11");
+        // The preview's back look, with a 44px touch area.
+        expect(screen.getByRole("button", { name: "계약 상세로 돌아가기" })).toHaveClass("contract-preview-back", "after:-inset-1.5");
     });
 
     it("scrolls the fields and keeps save and cancel outside the scroll area", async () => {
@@ -529,38 +535,36 @@ describe("on a phone", () => {
         expect(byDataComponent(`${BASE}_footer`)!.contains(saveButton())).toBe(true);
     });
 
-    it("closes from 취소, the close button, the backdrop and Escape when nothing is being saved", async () => {
-        const closers = [
-            () => fireEvent.click(screen.getByRole("button", { name: "취소" })),
-            () => fireEvent.click(screen.getByRole("button", { name: "닫기" })),
-            () => fireEvent.pointerDown(document.querySelector('[data-slot="sheet-overlay"]')!),
-            () => fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" }),
-        ];
-        for (const close of closers) {
-            await openLoaded();
-            // Radix starts listening for outside presses one tick after mounting.
-            await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
-            close();
-            await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-            cleanup();
-            onClose.mockClear();
-        }
+    it("is part of the page it sits in: no dialog, a back control and a title", async () => {
+        await openLoaded();
+
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(screen.getByRole("heading", { name: "문서 수정" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "계약 상세로 돌아가기" })).toHaveTextContent("돌아가기");
+        expect(byDataComponent(`${BASE}_header_back`)).not.toBeNull();
     });
 
-    it("stays open for the backdrop, the close button and Escape while saving", async () => {
-        save.mockReturnValue(new Promise(() => undefined));
+    it.each(["취소", "계약 상세로 돌아가기"])("goes back from %s when nothing is being saved", async (name) => {
+        await openLoaded();
+
+        fireEvent.click(screen.getByRole("button", { name }));
+
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(onClose.mock.calls[0]).toEqual([]);
+    });
+});
+
+describe("what going back after a save says about the review window", () => {
+    it.each([
+        ["an end date that leaves it", "2027-03-15", true],
+        ["no new end date", undefined, false],
+    ])("after %s", async (_label, endDate, leavesReview) => {
         await openLoaded();
         type("제공인력 1 성명", "새이름");
+        if (endDate) type("계약 종료일", endDate);
         fireEvent.click(saveButton());
-        await screen.findByText(/최대 1분/);
 
-        expect(screen.getByRole("button", { name: "닫기" })).toBeDisabled();
-        fireEvent.click(screen.getByRole("button", { name: "닫기" }));
-        fireEvent.pointerDown(document.querySelector('[data-slot="sheet-overlay"]')!);
-        fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-
-        expect(screen.getByRole("dialog")).toBeInTheDocument();
-        expect(onClose).not.toHaveBeenCalled();
+        await waitFor(() => expect(onClose).toHaveBeenCalledWith(leavesReview));
     });
 });
 

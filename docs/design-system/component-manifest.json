@@ -2452,15 +2452,15 @@
         ]
       },
       {
-        "name": "ContractReviewEditSheet",
+        "name": "ContractReviewEditPane",
         "layer": "organism",
-        "import": "@/components/app/contracts/ContractReviewEditSheet",
-        "file": "mobile/src/components/app/contracts/ContractReviewEditSheet.tsx",
+        "import": "@/components/app/contracts/ContractReviewEditPane",
+        "file": "mobile/src/components/app/contracts/ContractReviewEditPane.tsx",
         "exports": [
-          "ContractReviewEditSheet"
+          "ContractReviewEditPane"
         ],
         "replaces": [
-          "page-local bottom sheet form for editing contract document values"
+          "page-local or second-sheet form for editing contract document values inside the detail sheet"
         ],
         "requiredFor": [
           "editing a signed contract's values at the review step"
