@@ -32,6 +32,7 @@ import {
   isValidKoreanPhoneNumber,
   normalizeKoreanPhoneLookupKey,
 } from "@/lib/phone";
+import { extractVariables } from "@/lib/template-utils";
 import {
   getLmsTitle,
   getTextByteLength,
@@ -43,6 +44,8 @@ import { useFieldInputStates } from "@/hooks/useFieldInputStates";
 import { toFieldMessageView } from "@/lib/forms/field-message-text";
 import { useLocale } from "@/providers/LocaleProvider";
 import { useMessageFormStore } from "@/stores/message-form-store";
+import { matchVoucherType } from "@/stores/message-voucher";
+import { useMessageVoucherAmounts } from "./form-components/useMessageVoucher";
 import { syncMessageDraftScope } from "@/stores/message-draft-scope";
 import { useActiveBranchId, isBranchContextAligned } from "@/features/system-templates/branch-context";
 import { describeReceiptLinkError } from "@/lib/receipt-link";
@@ -341,9 +344,12 @@ export function TemplateSendForm({
     tone: "success" | "error";
     message: string;
     requestId?: string;
+    isHeldBack?: boolean;
   } | null>(null);
   const [duplicateSendCandidates, setDuplicateSendCandidates] = useState<DuplicateSendMatch[] | null>(null);
   const [recipientQueue, setRecipientQueue] = useState<RecipientQueueItem[]>([]);
+  // Who stood behind a person taken off for an unfinished text, so she returns to her place.
+  const takenOffRef = useRef(new Map<string, string[]>());
   const [smsOutcomeLocked, setSmsOutcomeLocked] = useState(false);
   const submissionGuardRef = useRef<SubmissionGuard>("idle");
   const duplicateSubmissionRef = useRef<SmsSubmissionSnapshot | null>(null);
@@ -369,32 +375,35 @@ export function TemplateSendForm({
     clientId,
     name,
     phone,
+    fullPrice,
+    grant,
+    actualPrice,
     isLinkPhone,
     employeeId,
     employeeName,
     employeePhone,
     voucherType,
     voucherDuration,
-    voucherYear,
     area,
-    setActualPrice,
     setAddress,
+    setAmounts,
     setArea,
     setBirthday,
     setClientId,
     setEndDate,
-    setFullPrice,
-    setGrant,
     setName,
     setPhone,
     setPickedPhone,
     setStartDate,
     setVoucherDuration,
+    setVoucherIssuanceYear,
     setVoucherType,
+    setVoucherYear,
     resetClientFields,
     resetLinkTarget,
     resetEmployeeFields,
   } = useMessageFormStore();
+  const voucherYear = useMessageVoucherAmounts();
 
   const branchContextReady = Boolean(
     isDraftScopeReady
@@ -483,11 +492,16 @@ export function TemplateSendForm({
           || normalizeKoreanPhoneLookupKey(receiptLinkPreparation.recipientPhone) !== recipientPhone
           ? "산모 정보가 변경되었습니다. 산모를 다시 선택해 영수증 링크를 준비해 주세요"
           : null;
+  const hasUnfilledValue = extractVariables(trimmedMessage).length > 0;
   const messageValidationMessage = !trimmedMessage
     ? "메시지 본문을 입력해 주세요"
     : isBodyTooLong
       ? `본문은 최대 ${MAX_BODY_LENGTH}자까지 입력할 수 있어요`
-      : null;
+      : hasUnfilledValue
+        ? requiresPriceInfoFields && !(fullPrice && grant && actualPrice)
+          ? "바우처 금액이 비어 있어요. 유형·기간·연도를 확인하거나 본문을 고쳐 주세요"
+          : "아직 채워지지 않은 값이 있어요. 빈 칸을 입력하거나 본문을 고쳐 주세요"
+        : null;
   const templateValidationMessage = !templateReady
     ? "지점 기본 템플릿을 불러오는 중이라 발송할 수 없습니다."
     : null;
@@ -522,6 +536,15 @@ export function TemplateSendForm({
     trimmedMessage,
   ]);
   const hasQueuedRecipients = recipientQueue.length > 0;
+  // A valid person on screen whose text cannot be sent, not yet listed, would be left out without
+  // a word. Send stays pressable for her and says why instead.
+  const isHeldBack = !isPreparedLinkDelivery && isRecipientValid && Boolean(messageValidationMessage)
+    && !recipientQueue.some((item) => item.phone === recipientPhone && item.clientId === selectedClientId);
+  // The same goes for someone half entered beside a list: a number that is not whole, or one
+  // without the name this tab needs.
+  const isHalfEntered = hasQueuedRecipients && Boolean(recipientPhone && recipientValidationMessage)
+    && !recipientQueue.some((item) => item.phone === recipientPhone);
+  const staysPressable = isHeldBack || isHalfEntered;
   const validationMessage = templateValidationMessage
     ?? (!branchContextReady
       ? "지점이 변경되어 발송할 수 없습니다. 현재 지점에서 수신자를 다시 입력해 주세요."
@@ -529,12 +552,12 @@ export function TemplateSendForm({
         ? serviceRecordValidationMessage
         : isReceiptLinkDelivery
           ? receiptLinkValidationMessage
-        : hasQueuedRecipients
+        : hasQueuedRecipients && !staysPressable
           ? null
           : recipientValidationMessage ?? templateFieldValidationMessage ?? messageValidationMessage);
   const isSubmitDisabled = !branchContextReady
     || !templateReady
-    || Boolean(validationMessage)
+    || (Boolean(validationMessage) && !staysPressable)
     || (isServiceRecordLinkDelivery && !serviceRecordLinkPreparation)
     || (isReceiptLinkDelivery && !receiptLinkPreparation)
     || isSending
@@ -574,6 +597,11 @@ export function TemplateSendForm({
     if (!isPreparedLinkDelivery && smsOutcomeLockedRef.current && smsLockedFeedbackRef.current && feedback !== smsLockedFeedbackRef.current) setFeedback(smsLockedFeedbackRef.current);
   }, [feedback, isPreparedLinkDelivery, smsOutcomeLocked]);
 
+  // The refusal for a person held back goes once its reason is gone.
+  useEffect(() => {
+    if (feedback?.isHeldBack && feedback.message !== validationMessage) setFeedback(null);
+  }, [feedback, validationMessage]);
+
   const clearFeedbackUnlessSmsLocked = () => {
     if (!smsOutcomeLockedRef.current) {
       setFeedback(null);
@@ -600,7 +628,10 @@ export function TemplateSendForm({
       const existingIndex = currentQueue.findIndex((item) => item.phone === currentQueueItem.phone);
 
       if (existingIndex === -1) {
-        return [...currentQueue, currentQueueItem];
+        const behind = takenOffRef.current.get(currentQueueItem.phone) ?? [];
+        const next = currentQueue.findIndex((item) => behind.includes(item.phone));
+        const place = next === -1 ? currentQueue.length : next;
+        return [...currentQueue.slice(0, place), currentQueueItem, ...currentQueue.slice(place)];
       }
 
       const existingItem = currentQueue[existingIndex];
@@ -618,6 +649,36 @@ export function TemplateSendForm({
     });
   }, [currentQueueItem, settledQueueItem, requiresRecipientName]);
 
+  // 값이 덜 채워졌거나 비었거나 너무 긴 글은 보내지 않아요. 그 사람이 목록에 있으면 지금 글이 아니니
+  // 빼요. 템플릿을 불러오는 동안 화면의 글은 그 사람의 글이 아니에요.
+  // 목록에 올릴 때처럼, 한 번 더 그려도 그대로일 때만 빼요.
+  // While staff search, or have erased the name, the text on screen is nobody's new text yet.
+  const isBetweenPeople = isRecipientSearchOpen || (requiresRecipientName && !recipientName);
+  const hasUnsendableText = templateReady && Boolean(messageValidationMessage);
+  const unsendableRecipient = useMemo(
+    () => (hasUnsendableText && recipientPhone && !isBetweenPeople
+      ? { phone: recipientPhone, clientId: selectedClientId, message: trimmedMessage }
+      : null),
+    [hasUnsendableText, isBetweenPeople, recipientPhone, selectedClientId, trimmedMessage],
+  );
+  const [settledUnsendable, setSettledUnsendable] = useState(unsendableRecipient);
+  useEffect(() => {
+    setSettledUnsendable(unsendableRecipient);
+  }, [unsendableRecipient]);
+
+  useEffect(() => {
+    if (!unsendableRecipient || settledUnsendable !== unsendableRecipient) return;
+
+    setRecipientQueue((currentQueue) => {
+      const place = currentQueue.findIndex(
+        (item) => item.phone === unsendableRecipient.phone && item.clientId === unsendableRecipient.clientId,
+      );
+      if (place === -1) return currentQueue;
+      takenOffRef.current.set(unsendableRecipient.phone, currentQueue.slice(place + 1).map((item) => item.phone));
+      return currentQueue.filter((_, index) => index !== place);
+    });
+  }, [unsendableRecipient, settledUnsendable]);
+
   useEffect(() => {
     onSubmitStateChange?.({
       formId: resolvedFormId,
@@ -634,11 +695,16 @@ export function TemplateSendForm({
     setAddress(client.address ?? "");
     setStartDate(client.startDate ?? "");
     setEndDate(client.endDate ?? "");
-    setFullPrice(client.fullPrice ?? "");
-    setGrant(client.grant ?? "");
-    setActualPrice(client.actualPrice ?? "");
-    setVoucherType(client.type ?? "");
+    setVoucherType(matchVoucherType(client.type ?? ""));
     setVoucherDuration(getClientDurationInDays(client));
+    // 연도는 다시 고객을 따라요. 금액은 유형·기간·연도를 담은 뒤에 담아요.
+    setVoucherYear(null);
+    setVoucherIssuanceYear(client.voucherIssuanceYear ?? null);
+    setAmounts({
+      fullPrice: client.fullPrice ?? "",
+      grant: client.grant ?? "",
+      actualPrice: client.actualPrice ?? "",
+    });
     setArea(client.areaId ?? "");
   };
 
@@ -712,6 +778,7 @@ export function TemplateSendForm({
 
   const handleRemoveQueuedRecipient = (itemToRemove: RecipientQueueItem) => {
     requestKeysRef.current.delete(itemToRemove.id);
+    takenOffRef.current.delete(itemToRemove.phone);
     setRecipientQueue((currentQueue) => currentQueue.filter((item) => item.id !== itemToRemove.id));
 
     if (itemToRemove.phone === recipientPhone) {
@@ -751,6 +818,10 @@ export function TemplateSendForm({
     </div>
   ) : null;
 
+  // A refused send marks the name and number boxes. With recipients already queued, that is only while
+  // someone is half entered: once she is complete or emptied there is nothing to mark.
+  const showsRefusal = rejectedSubmitCount > 0 && (!hasQueuedRecipients || isHalfEntered);
+
   // The phone field of the autocomplete layouts shows its own problems in its
   // label row instead of the top alert (recipients already queued make it optional).
   const phoneSlotMessage: ClientAutocompleteLabelMessage | null = (() => {
@@ -771,7 +842,7 @@ export function TemplateSendForm({
 
   // The recipient name field explains a missing name in its own label row too.
   const recipientNameMessage: ClientAutocompleteLabelMessage | null =
-    requiresRecipientName && !recipientName && rejectedSubmitCount > 0
+    requiresRecipientName && !recipientName && showsRefusal
       ? { tone: "error", text: "산모님 성함을 입력해 주세요" }
       : null;
 
@@ -957,6 +1028,7 @@ export function TemplateSendForm({
       } else {
         if (submissionStillCurrent) {
           setFeedback({ tone: "success", message: acceptedSummaryText });
+          takenOffRef.current.clear();
           setRecipientQueue([]);
           handleClearRecipient({ clearFeedback: false });
         }
@@ -1210,12 +1282,22 @@ export function TemplateSendForm({
       return;
     }
 
+    // The browser's check is passed over for empty boxes only. A wrong value, such as a number
+    // outside its range, still stops the send.
+    const wrongBox = Array.from(event.currentTarget.querySelectorAll("input")).find(
+      ({ validity }) => validity.rangeUnderflow || validity.rangeOverflow || validity.stepMismatch,
+    );
+    if (wrongBox) {
+      wrongBox.reportValidity();
+      return;
+    }
+
     if (validationMessage) {
       setRejectedSubmitCount((count) => count + 1);
       // A recipient name or phone problem is explained by that field's own message;
       // the top alert stays for problems that belong to no single field.
-      const isRecipientFieldProblem = validationMessage === recipientValidationMessage;
-      setFeedback(isRecipientFieldProblem ? null : { tone: "error", message: validationMessage });
+      const isRecipientFieldProblem = validationMessage === recipientValidationMessage && !isHeldBack;
+      setFeedback(isRecipientFieldProblem ? null : { tone: "error", message: validationMessage, isHeldBack });
       if (isPreparedLinkDelivery) {
         toast({ variant: "destructive", description: validationMessage });
       }
@@ -1311,6 +1393,10 @@ export function TemplateSendForm({
       data-template-id={templateId}
       className={cn("flex min-h-0 flex-col gap-4 rounded-[20px] bg-v3-dim-white p-5", className)}
       onSubmit={handleSubmit}
+      // The browser would hold the press on an empty required box. That would hide why someone is
+      // left out, and would stop a send whose text needs nothing from the box: the person on
+      // screen is complete, or nobody is on screen and the list is what goes out.
+      noValidate={staysPressable || currentQueueItem !== null || (hasQueuedRecipients && !recipientName && !recipientPhone)}
     >
       <div data-component="desktop_messages_sections_template-send-form_header" className="flex items-start justify-between gap-4">
         <div className="min-w-0">
@@ -1374,7 +1460,7 @@ export function TemplateSendForm({
                     label="휴대 전화번호"
                     placeholder="010-1234-5678"
                     required
-                    submitted={rejectedSubmitCount > 0}
+                    submitted={showsRefusal}
                   />
                 </TemplateFieldGridItem>
               </>

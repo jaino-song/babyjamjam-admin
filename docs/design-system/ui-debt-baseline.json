@@ -681,11 +681,10 @@
     },
     "mobile/src/app/(shell)/messages/new/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "942:10-942:24|pageLocalComponent"
+        "1015:10-1015:24|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "2425:27-2431:28|rawUiElement",
-        "2708:23-2713:24|rawUiElement"
+        "2910:23-2915:24|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/notification/page.tsx": {
