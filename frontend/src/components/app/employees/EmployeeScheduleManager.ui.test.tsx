@@ -134,7 +134,7 @@ describe("EmployeeScheduleManager query load failures", () => {
             expect(container.querySelector('[data-component="test_schedule_manager_list_row"]')).toHaveTextContent("박서연");
         } else {
             expect(screen.getByText("조회 기간의 일정이 없습니다.")).toBeInTheDocument();
-            expect(screen.getByText(/· 0건/)).toBeInTheDocument();
+            expect(document.querySelector('[data-slot="schedule-list-count"]')).toHaveTextContent("· 0건");
         }
         fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
         expect(refetch).toHaveBeenCalledTimes(1);
@@ -149,7 +149,7 @@ describe("EmployeeScheduleManager query load failures", () => {
         renderManager();
         fireEvent.click(screen.getByRole("tab", { name: "목록" }));
         expect(screen.getByText("조회 기간의 일정이 없습니다.")).toBeInTheDocument();
-        expect(screen.getByText(/· 0건/)).toBeInTheDocument();
+        expect(document.querySelector('[data-slot="schedule-list-count"]')).toHaveTextContent("· 0건");
         expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
 
@@ -203,7 +203,7 @@ describe("EmployeeScheduleManager interactions", () => {
 
         expect(dayButton).toBeInTheDocument();
         fireEvent.click(dayButton!);
-        expect(screen.getByText("1건")).toBeInTheDocument();
+        expect(document.querySelector('[data-slot="agenda-count"]')).toHaveTextContent("1건");
         expect(screen.queryByText("일정 유형")).not.toBeInTheDocument();
 
         const agendaRow = container.querySelector('[data-component="test_schedule_manager_agenda_row"]');
@@ -277,6 +277,7 @@ describe("EmployeeScheduleManager interactions", () => {
         expect(screen.getByRole("alert")).toHaveTextContent("일정을 불러오지 못했습니다");
         fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
         expect(refetch).toHaveBeenCalledTimes(1);
-        expect(container.querySelector('[data-slot="schedule-error"]')).toBeInTheDocument();
+        expect(container.querySelector('[data-component="test_schedule_manager_error"]')).toBeInTheDocument();
+        expect(container.querySelector('[data-slot="schedule-workspace"]')).toBeInTheDocument();
     });
 });

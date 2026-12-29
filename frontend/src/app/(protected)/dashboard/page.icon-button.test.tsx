@@ -4,6 +4,7 @@ import DashboardPage from "./page";
 
 const mockSearchParams = new URLSearchParams("clientId=1");
 jest.mock("next/navigation", () => ({
+  usePathname: () => "/dashboard",
   useRouter: () => ({ replace: jest.fn() }),
   useSearchParams: () => mockSearchParams,
   redirect: jest.fn(),

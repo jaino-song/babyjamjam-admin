@@ -1,13 +1,14 @@
 "use client";
 
 import type { CSSProperties } from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 
 const GLINT_UI_BASE_VIEWPORT_WIDTH = 1600;
 const GLINT_UI_MOBILE_BREAKPOINT = 768;
 const GLINT_UI_MIN_DESKTOP_SCALE = 0.765;
 const GLINT_UI_MAX_DESKTOP_SCALE = 0.99;
-const GLINT_UI_VIEWPORT_SCALE_CSS_VALUE = "var(--glint-ui-viewport-scale, 1)";
+const GLINT_UI_VIEWPORT_SCALE_PROPERTY = "--glint-ui-viewport-scale";
+const GLINT_UI_VIEWPORT_SCALE_CSS_VALUE = `var(${GLINT_UI_VIEWPORT_SCALE_PROPERTY}, 1)`;
 // Page-zoom steps offered by Chrome/Edge and Safari. Firefox-only steps are left
 // out on purpose: every extra step makes it likelier that a docked DevTools pane
 // or browser side panel (which also widens outerWidth) is mistaken for zoom.
@@ -79,29 +80,36 @@ function getGlintUiViewportScaleValue(): string {
 function useStableGlintUiScaleValue(enabled: boolean): string {
   const [scaleValue, setScaleValue] = useState(GLINT_UI_VIEWPORT_SCALE_CSS_VALUE);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled) {
+      return;
+    }
+
+    // Prepaint owns the inherited value and resize listeners for this document.
+    // Keep the server style intact when the bootstrap has already run.
+    if (document.body.style.getPropertyValue(GLINT_UI_VIEWPORT_SCALE_PROPERTY)) {
       return;
     }
 
     let animationFrameId = 0;
 
-    const updateViewportScale = () => {
-      window.cancelAnimationFrame(animationFrameId);
-      animationFrameId = window.requestAnimationFrame(() => {
-        const nextScaleValue = getGlintUiViewportScaleValue();
-        setScaleValue((currentScaleValue) => currentScaleValue === nextScaleValue ? currentScaleValue : nextScaleValue);
-      });
+    const measureViewportScale = () => {
+      setScaleValue(getGlintUiViewportScaleValue());
     };
 
-    updateViewportScale();
-    window.addEventListener("resize", updateViewportScale);
-    window.visualViewport?.addEventListener("resize", updateViewportScale);
+    const scheduleViewportScaleUpdate = () => {
+      window.cancelAnimationFrame(animationFrameId);
+      animationFrameId = window.requestAnimationFrame(measureViewportScale);
+    };
+
+    measureViewportScale();
+    window.addEventListener("resize", scheduleViewportScaleUpdate);
+    window.visualViewport?.addEventListener("resize", scheduleViewportScaleUpdate);
 
     return () => {
       window.cancelAnimationFrame(animationFrameId);
-      window.removeEventListener("resize", updateViewportScale);
-      window.visualViewport?.removeEventListener("resize", updateViewportScale);
+      window.removeEventListener("resize", scheduleViewportScaleUpdate);
+      window.visualViewport?.removeEventListener("resize", scheduleViewportScaleUpdate);
     };
   }, [enabled]);
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { CalendarClock, CalendarPlus, ChevronLeft, ChevronRight, RefreshCcw } from "lucide-react";
 
 import { useClientDetailController } from "@/components/app/clients/client-detail-controller";
@@ -8,6 +9,7 @@ import { ListEmptyState } from "@/components/app/v3";
 import { StatusPill } from "@/components/app/ui/status-badge";
 import {
   ListCard,
+  ListCountSkeleton,
   ListItemRow,
   ListRowsSkeleton,
 } from "@/components/app/mobile-redesign/primitives";
@@ -108,7 +110,7 @@ function ScheduleCalendar({
           </span>
         ))}
       </div>
-      <div className={`${styles.calendarDays} grid grid-cols-7`} data-slot="calendar-days">
+      <div className={`${styles.calendarDays} grid grid-cols-7`} data-component={`${dataComponent}_days`} data-slot="calendar-days">
         {calendarDays.map((day) => {
           const entries = entriesByDate.get(day.dateKey) ?? [];
           const isSelected = selectedDateKey === day.dateKey;
@@ -131,7 +133,7 @@ function ScheduleCalendar({
               aria-current={isToday ? "date" : undefined}
               aria-pressed={isSelected}
               disabled={!day.isInHorizon}
-              data-component={`${dataComponent}_day`}
+              data-component={`${dataComponent}_days_day`}
               data-slot="calendar-day"
               data-date={day.dateKey}
               data-state={state}
@@ -148,16 +150,17 @@ function ScheduleCalendar({
                 <span>{day.date.getDate()}</span>
                 {isToday ? <span className="text-[0.58rem] text-v3-primary">오늘</span> : null}
               </span>
-              <span className={styles.eventDots} data-slot="calendar-events">
+              <span className={styles.eventDots} data-component={`${dataComponent}_days_day_events`} data-slot="calendar-events">
                 {entries.slice(0, 3).map((entry) => (
                   <span
                     key={entry.id}
                     title={`${SCHEDULE_KIND_LABELS[entry.kind]} · ${entry.clientName}`}
                     className={`${styles.eventDot} ${entry.kind === "end" ? styles.eventDotEnd : ""} ${entry.kind === "replacement" ? styles.eventDotReplacement : ""}`}
+                    data-slot="calendar-event-dot"
                     data-kind={entry.kind}
                   />
                 ))}
-                {entries.length > 3 ? <span className={styles.eventCount}>+{entries.length - 3}</span> : null}
+                {entries.length > 3 ? <span className={styles.eventCount} data-slot="calendar-event-count">+{entries.length - 3}</span> : null}
               </span>
             </Button>
           );
@@ -173,6 +176,8 @@ interface ScheduleEntryRowsProps {
   selectedEntryId: string | null;
   onEntrySelect: (entry: ScheduleEntry) => void;
   emptyMessage?: string;
+  isLoading: boolean;
+  error: ReactNode;
 }
 
 function ScheduleEntryRows({
@@ -181,25 +186,29 @@ function ScheduleEntryRows({
   selectedEntryId,
   onEntrySelect,
   emptyMessage = "조회 기간의 일정이 없습니다.",
+  isLoading,
+  error,
 }: ScheduleEntryRowsProps) {
-  if (entries.length === 0) {
-    return <ListEmptyState name={`${dataComponent}_empty`} message={emptyMessage} />;
-  }
-
   return (
     <div data-component={dataComponent} data-slot="schedule-entry-list">
-      {entries.map((entry, index) => {
+      {error ?? (isLoading ? (
+        <div role="status" aria-label="일정 로딩 중" data-component={`${dataComponent}_loading`} data-slot="schedule-loading">
+          <ListRowsSkeleton data-component={`${dataComponent}_loading_rows`} rowCount={1} />
+        </div>
+      ) : entries.length === 0 ? (
+        <ListEmptyState name={`${dataComponent}_empty`} message={emptyMessage} />
+      ) : entries.map((entry) => {
         const Icon = KIND_ICON[entry.kind];
         return (
           <ListItemRow
             key={entry.id}
             data-component={`${dataComponent}_row`}
             className={selectedEntryId === entry.id ? "bg-v3-primary-light" : undefined}
-            style={{ animationDelay: `${Math.min(index, 4) * 40}ms` }}
             left={
               <span
                 className={`list-avatar av-${KIND_TONE[entry.kind]}`}
                 data-component={`${dataComponent}_row_icon`}
+                data-slot="schedule-entry-icon"
               >
                 <Icon size={16} strokeWidth={2} />
               </span>
@@ -217,7 +226,7 @@ function ScheduleEntryRows({
             onClick={() => onEntrySelect(entry)}
           />
         );
-      })}
+      }))}
     </div>
   );
 }
@@ -244,7 +253,7 @@ function ScheduleMonthControls({
       data-component={dataComponent}
       data-slot="month-controls"
     >
-      <span className={styles.range}>
+      <span className={styles.range} data-component={`${dataComponent}_range`} data-slot="month-range">
         {formatDateForDisplay(range.horizonStart, ".")} ~ {formatDateForDisplay(range.horizonEnd, ".")}
       </span>
       <div className="flex items-center gap-1">
@@ -364,14 +373,42 @@ export function EmployeeScheduleScreen({
     }
   };
 
-  const kindFilterItems = SCHEDULE_KIND_FILTERS.map((filter) => ({
-    label: filter.label,
-    count: searchFilteredEntries.filter((entry) => filter.key === "all" || entry.kind === filter.key).length,
-  }));
   const activeKindLabel = SCHEDULE_KIND_FILTERS.find((filter) => filter.key === kindFilter)?.label ?? "전체";
-
   const listBase = `${dataComponent}_sliding-card_stage_list-pane_content`;
   const cardBase = `${listBase}_${viewMode}-card`;
+  const countsUnknown = isScheduleLoading || isScheduleLoadFailed;
+  const showCount = (count: number, base: string, suffix = "") => (
+    <span className={styles.dataCount} data-component={base} data-slot="schedule-count">
+      {isScheduleLoading ? (
+        <ListCountSkeleton data-component={`${base}_skeleton`} />
+      ) : countsUnknown ? "—" : `${count}${suffix}`}
+    </span>
+  );
+  const kindFilterItems = SCHEDULE_KIND_FILTERS.map((filter) => ({
+    label: filter.label,
+    count: showCount(
+      searchFilteredEntries.filter((entry) => filter.key === "all" || entry.kind === filter.key).length,
+      `${cardBase}_filters_pill_count`,
+    ),
+  }));
+  const initialError = isScheduleLoadFailed ? (
+    <Alert variant="destructive" role="alert">
+      <AlertTitle>일정을 불러오지 못했습니다</AlertTitle>
+      <AlertDescription>
+        잠시 후 다시 시도해 주세요.
+        <Button
+          type="button"
+          variant="v3-outline"
+          size="sm"
+          className="mt-3"
+          data-component={`${cardBase}_body_${viewMode === "calendar" ? "agenda_rows" : "rows"}_retry`}
+          onClick={() => void refetch()}
+        >
+          다시 시도
+        </Button>
+      </AlertDescription>
+    </Alert>
+  ) : null;
 
   const listPane = (
     <div
@@ -402,7 +439,7 @@ export function EmployeeScheduleScreen({
         data-component={cardBase}
         className={styles.listCard}
         title={viewMode === "calendar" ? formatMonthLabel(visibleMonth) : "전체 일정"}
-        count={viewMode === "calendar" ? undefined : `${filteredEntries.length}건`}
+        count={viewMode === "calendar" ? undefined : showCount(filteredEntries.length, `${cardBase}_header_count`, "건")}
         filters={kindFilterItems}
         activeFilter={activeKindLabel}
         onFilterChange={(label) => {
@@ -447,9 +484,9 @@ export function EmployeeScheduleScreen({
               data-component={`${cardBase}_body_agenda`}
               data-slot="selected-day-agenda"
             >
-              <div className="section-header flex items-center justify-between">
+              <div className="section-header flex items-center justify-between" data-component={`${cardBase}_body_agenda_header`} data-slot="agenda-header">
                 <span>{formatSelectedDate(dateFromKey(selectedDateKey))}</span>
-                <span className="text-v3-text-muted">{selectedDateEntries.length}건</span>
+                {showCount(selectedDateEntries.length, `${cardBase}_body_agenda_header_count`, "건")}
               </div>
               <ScheduleEntryRows
                 dataComponent={`${cardBase}_body_agenda_rows`}
@@ -457,6 +494,8 @@ export function EmployeeScheduleScreen({
                 selectedEntryId={selectedEntry?.id ?? null}
                 onEntrySelect={handleEntrySelect}
                 emptyMessage="선택한 날짜의 일정이 없습니다."
+                isLoading={isScheduleLoading}
+                error={initialError}
               />
             </section>
           </>
@@ -466,6 +505,8 @@ export function EmployeeScheduleScreen({
             entries={filteredEntries}
             selectedEntryId={selectedEntry?.id ?? null}
             onEntrySelect={handleEntrySelect}
+            isLoading={isScheduleLoading}
+            error={initialError}
           />
         )}
       </ListCard>
@@ -478,53 +519,15 @@ export function EmployeeScheduleScreen({
       data-component={dataComponent}
       data-slot="employee-schedule-screen"
     >
-      {isScheduleLoading ? (
-        <div
-          className="shell-content flex min-h-0 flex-1 flex-col"
-          role="status"
-          aria-label="일정 로딩 중"
-          data-component={`${dataComponent}_loading`}
-          data-slot="schedule-loading"
-        >
-          <ListCard
-            data-component={`${dataComponent}_loading-card`}
-            title="서비스 일정"
-            filters={[]}
-            loadMore={false}
-          >
-            <ListRowsSkeleton data-component={`${dataComponent}_loading-card_rows`} />
-          </ListCard>
-        </div>
-      ) : isScheduleLoadFailed ? (
-        <div className="shell-content flex min-h-0 flex-1 flex-col" data-component={`${dataComponent}_error`}>
-          <Alert variant="destructive" role="alert">
-            <AlertTitle>일정을 불러오지 못했습니다</AlertTitle>
-            <AlertDescription>
-              잠시 후 다시 시도해 주세요.
-              <Button
-                type="button"
-                variant="v3-outline"
-                size="sm"
-                className="mt-3"
-                data-component={`${dataComponent}_error_retry`}
-                onClick={() => void refetch()}
-              >
-                다시 시도
-              </Button>
-            </AlertDescription>
-          </Alert>
-        </div>
-      ) : (
-        <SlidingCard
-          data-component={`${dataComponent}_sliding-card`}
-          open={Boolean(selectedEntry)}
-          onBack={handleBack}
-          backLabel="서비스 일정"
-          detailKey={selectedEntry?.id ?? null}
-          list={listPane}
-          detail={detailController.detail}
-        />
-      )}
+      <SlidingCard
+        data-component={`${dataComponent}_sliding-card`}
+        open={Boolean(selectedEntry)}
+        onBack={handleBack}
+        backLabel="서비스 일정"
+        detailKey={selectedEntry?.id ?? null}
+        list={listPane}
+        detail={detailController.detail}
+      />
       {detailController.deleteModal}
     </section>
   );

@@ -56,16 +56,19 @@ jest.mock("@/components/app/mobile-redesign/ClientRegistrationPolicySettings", (
 jest.mock("@/components/app/mobile-redesign/MessageTriggerList", () => ({
   MessageTriggerList: ({
     canManage,
+    automationSettings,
     onCreate,
     onEdit,
     onEditGroup,
   }: {
     canManage: boolean;
+    automationSettings?: ReactElement | "loading";
     onCreate?: () => void;
     onEdit?: (rule: MockRule) => void;
     onEditGroup?: (group: MessageTriggerRuleGroupView) => void;
   }) => (
     <div data-testid="message-trigger-list">
+      {automationSettings === "loading" ? <div data-testid="automation-settings-placeholder" /> : automationSettings}
       {canManage ? <button type="button" onClick={onCreate}>+ 규칙</button> : null}
       {canManage && mockGroups[0] ? <button type="button" onClick={() => onEditGroup?.(mockGroups[0])}>그룹 편집 열기</button> : null}
       {canManage && mockRules[0] ? (
@@ -288,6 +291,30 @@ describe("MessagesTriggersPage", () => {
     expectDetailVisible(container);
     expect(screen.getByText("규칙 편집 화면")).toBeInTheDocument();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it("reserves settings while authority is loading and only mounts policy controls for a manager", () => {
+    const manager = { branchId: "branch-1", role: "user", branchRole: "manager" };
+    mockUseGetAuthUser.mockReturnValue({ isPending: true });
+    const { rerender } = render(<MessagesTriggersPage />);
+    expect(screen.getByTestId("automation-settings-placeholder")).toBeInTheDocument();
+    expect(screen.queryByTestId("client-registration-policy")).not.toBeInTheDocument();
+
+    mockUseGetAuthUser.mockReturnValue({ data: manager });
+    rerender(<MessagesTriggersPage />);
+    expect(screen.queryByTestId("automation-settings-placeholder")).not.toBeInTheDocument();
+    expect(screen.getByTestId("client-registration-policy")).toBeInTheDocument();
+
+    mockUseGetAuthUser.mockReturnValue({ data: manager, isFetching: true });
+    rerender(<MessagesTriggersPage />);
+    expect(screen.getByTestId("automation-settings-placeholder")).toBeInTheDocument();
+    expect(screen.queryByTestId("client-registration-policy")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "+ 규칙" })).not.toBeInTheDocument();
+
+    mockUseGetAuthUser.mockReturnValue({ data: { ...manager, branchRole: "staff" } });
+    rerender(<MessagesTriggersPage />);
+    expect(screen.queryByTestId("automation-settings-placeholder")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("client-registration-policy")).not.toBeInTheDocument();
   });
 
   it("keeps an authorized detail open during refetch and closes it after demotion", () => {

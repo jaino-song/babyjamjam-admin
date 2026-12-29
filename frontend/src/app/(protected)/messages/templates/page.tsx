@@ -336,15 +336,26 @@ export default function TemplatesPage() {
         "--message-section-nav-content-offset": `${SECTION_NAV_RAIL_WIDTH_PX}px`,
       } as CSSProperties}
     >
-      <StatsBar items={[]} showDocumentJobs="whenActive" name="desktop_messages_sections_templates" />
+      <StatsBar items={[]} showDocumentJobs="always" name="desktop_messages_sections_templates" />
       <SplitLayout data-component="desktop_messages_sections_templates_split-layout" hasSelection={!!activeTemplateId} onBack={() => setSelectedValue(null)}>
         <ListPanel data-component="desktop_messages_sections_templates_split-layout_list-panel"
           title="지점 템플릿 수정"
           subtitle="새로 만든 템플릿은 모두 지점 템플릿으로 저장됩니다."
           headerActions={
             <div data-component="desktop_messages_sections_templates_split-layout_list-panel_templates-header-actions" className="flex items-center gap-1.5">
-              <HeaderActionButton icon={Plus} label="새 템플릿" href="/messages/templates/new" />
-              <HeaderActionButton icon={ArrowLeft} label="돌아가기" href="/messages" variant="muted" />
+              <HeaderActionButton
+                icon={Plus}
+                label="새 템플릿"
+                href="/messages/templates/new"
+                className="w-[calc(84px*var(--glint-ui-scale,1))] shrink-0 justify-center whitespace-nowrap px-[calc(9px*var(--glint-ui-scale,1))]"
+              />
+              <HeaderActionButton
+                icon={ArrowLeft}
+                label="돌아가기"
+                href="/messages"
+                variant="muted"
+                className="w-[calc(80px*var(--glint-ui-scale,1))] shrink-0 justify-center whitespace-nowrap px-[calc(9px*var(--glint-ui-scale,1))]"
+              />
             </div>
           }
           emptyState={isBranchTemplatesError && branchTemplatesData === undefined ? (

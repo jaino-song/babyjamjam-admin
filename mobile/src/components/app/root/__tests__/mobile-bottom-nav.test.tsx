@@ -48,6 +48,16 @@ describe("MobileBottomNav", () => {
     expect(screen.getByRole("navigation")).toHaveAttribute("data-variant", "standard");
   });
 
+  it("renders the standard nav on /prices before the prices page mounts", () => {
+    mockUsePathname.mockReturnValue("/prices");
+
+    render(<MobileBottomNav />);
+
+    expect(document.body).not.toHaveClass("mobile-prices-route");
+    expect(screen.getByRole("navigation")).toHaveAttribute("data-variant", "standard");
+    expect(screen.getAllByRole("link")).toHaveLength(5);
+  });
+
   it.each(["/clients", "/calls", "/contracts", "/consultations", "/all"])("preserves existing nav styling on %s", (pathname) => {
     mockUsePathname.mockReturnValue(pathname);
     render(<MobileBottomNav />);
@@ -101,15 +111,15 @@ describe("MobileBottomNav", () => {
   it.each(["/messages", "/messages/compose", "/messages/new", "/messages/history"])("keeps the message tab active on %s", pathname => {
     mockUsePathname.mockReturnValue(pathname);
     render(<MobileBottomNav />);
-    expect(screen.getByRole("link", { name: "메세지" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "메시지" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("renders 메세지 as an active nav link navigating to /messages", () => {
+  it("renders 메시지 as an active nav link navigating to /messages", () => {
     mockUsePathname.mockReturnValue("/messages/new");
 
     render(<MobileBottomNav />);
 
-    const messagesLink = screen.getByRole("link", { name: "메세지" });
+    const messagesLink = screen.getByRole("link", { name: "메시지" });
     expect(messagesLink).toBeInTheDocument();
     expect(messagesLink).toHaveAttribute("href", "/messages");
     expect(messagesLink).toHaveAttribute("aria-current", "page");

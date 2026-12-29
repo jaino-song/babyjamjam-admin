@@ -4,7 +4,7 @@ import type {
   MessageSenderApprovalResponse,
 } from "@babyjamjam/shared/types/message";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { settingsApi } from "@/services/api";
 
@@ -315,7 +315,7 @@ describe("MessagesSettingsPage", () => {
     const { container, rerenderPage } = renderPage();
 
     fireEvent.click(
-      await screen.findByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }),
+      await screen.findByRole("switch", { name: "심야 시간 메시지 전송 금지 활성화" }),
     );
 
     expect(mockPush).toHaveBeenCalledWith("?item=quiet-hours", { scroll: false });
@@ -347,7 +347,7 @@ describe("MessagesSettingsPage", () => {
     const { rerenderPage } = renderPage();
 
     fireEvent.click(
-      await screen.findByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }),
+      await screen.findByRole("switch", { name: "심야 시간 메시지 전송 금지 활성화" }),
     );
     mockSearchParams = new URLSearchParams({ item: "quiet-hours" });
     rerenderPage();
@@ -363,7 +363,7 @@ describe("MessagesSettingsPage", () => {
 
     mockSearchParams = new URLSearchParams();
     rerenderPage();
-    expect(screen.getByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }))
+    expect(screen.getByRole("switch", { name: "심야 시간 메시지 전송 금지 활성화" }))
       .not.toBeChecked();
   });
 
@@ -371,7 +371,7 @@ describe("MessagesSettingsPage", () => {
     const { rerenderPage } = renderPage();
 
     fireEvent.click(
-      await screen.findByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }),
+      await screen.findByRole("switch", { name: "심야 시간 메시지 전송 금지 활성화" }),
     );
     mockSearchParams = new URLSearchParams({ item: "quiet-hours" });
     rerenderPage();
@@ -393,7 +393,7 @@ describe("MessagesSettingsPage", () => {
     expect(mockedSettingsApi.updateMessageAutomationConfig).not.toHaveBeenCalled();
     mockSearchParams = new URLSearchParams();
     rerenderPage();
-    expect(screen.getByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }))
+    expect(screen.getByRole("switch", { name: "심야 시간 메시지 전송 금지 활성화" }))
       .not.toBeChecked();
   });
 
@@ -562,6 +562,28 @@ describe("MessagesSettingsPage", () => {
     fireEvent.click(itemButton);
 
     expect(mockPush).toHaveBeenCalledTimes(1);
+  });
+
+  it("reuses the reserved count badge content as settings queries settle", async () => {
+    let resolveApproval: (value: MessageSenderApprovalResponse) => void = () => undefined;
+    mockedSettingsApi.getMessageSenderApproval.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveApproval = resolve; }),
+    );
+    const { container } = renderPage();
+    const count = container.querySelector<HTMLElement>('[data-slot="settings-list-count"]')!;
+    const badge = count?.closest('[data-component$="_header_title-row_count"]');
+    const placeholder = count?.querySelector('[data-source-component="ListCountSkeleton"]');
+    expect(badge).toBeInTheDocument();
+    expect(placeholder).toBeInTheDocument();
+
+    await screen.findByRole("switch", { name: "중복 전송 확인 활성화" });
+    expect(placeholder).toBeInTheDocument();
+
+    await act(async () => { resolveApproval(APPROVED); });
+
+    expect(await within(count).findByText(`${POLICIES.policies.length + 3}개`)).toBeVisible();
+    expect(badge).toContainElement(count);
+    expect(placeholder).not.toBeInTheDocument();
   });
 
   it("keeps a deep-linked detail closed while settings are loading", async () => {

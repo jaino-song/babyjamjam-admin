@@ -1288,7 +1288,7 @@ describe("NewMessagePage", () => {
     expect(screen.getByText("새 메시지")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "즉시 발송" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "전송하기" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "메세지 제작" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "메시지 제작" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "설정" })).toBeEnabled();
     expect(container.querySelector('[data-loading="true"]')).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "전송하기" }));

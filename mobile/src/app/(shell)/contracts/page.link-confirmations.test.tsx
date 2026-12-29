@@ -255,6 +255,35 @@ describe("review dialog end date", () => {
     expect(endDateInput()).toHaveValue(expected);
   });
 
+  it("keeps Shift+Tab inside the dialog and wraps from the end date to the confirm button", async () => {
+    mockGetDocumentClientNames.mockResolvedValue(clientSummary("2026-12-21"));
+    const user = await openReviewDialog();
+    await waitFor(() => expect(endDateInput()).toHaveValue("261221"));
+    const dialog = screen.getByRole("dialog", { name: "최종 확인" });
+    expect(endDateInput()).toHaveFocus();
+
+    await user.tab({ shift: true });
+    expect(dialog).toContainElement(window.document.activeElement as HTMLElement);
+    expect(window.document.activeElement).toBe(within(dialog).getByRole("button", { name: "완료" }));
+
+    await user.tab({ shift: true });
+    expect(window.document.activeElement).toBe(within(dialog).getByRole("button", { name: "취소" }));
+    await user.tab({ shift: true });
+    expect(window.document.activeElement).toBe(endDateInput());
+  });
+
+  it("dismisses on Escape and leaves the parent detail sheet visible", async () => {
+    mockGetDocumentClientNames.mockResolvedValue(clientSummary("2026-12-21"));
+    const user = await openReviewDialog();
+    expect(screen.getByRole("dialog", { name: "최종 확인" })).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "최종 확인" })).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "검토하기" })).toBeVisible();
+    expect(screen.getAllByText("검토대상 고객").length).toBeGreaterThan(0);
+  });
+
   it("holds completion until the client's end date arrives, then fills it in", async () => {
     let resolveSummaries: (value: unknown) => void = () => undefined;
     mockGetDocumentClientNames.mockReturnValue(new Promise((resolve) => { resolveSummaries = resolve; }));

@@ -115,6 +115,7 @@ jest.mock("@/components/app/mobile-redesign/ClientRegistrationPolicySettings", (
 }));
 
 jest.mock("@/components/app/mobile-redesign/detail-sheet", () => ({
+  ...jest.requireActual("@/components/app/mobile-redesign/detail-sheet"),
   MobileDetailSheet: ({ detail }: { detail: ReactNode }) => <>{detail}</>,
   MobileSearchBar: () => null,
 }));

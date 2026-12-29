@@ -33,7 +33,7 @@ import { useNavigationPending } from "@/hooks/use-navigation-pending";
 import { useToast } from "@/hooks/use-toast";
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
+import { Skeleton } from "@/components/ui/skeleton";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 
 import styles from "./file-upload-screen.module.css";
@@ -281,8 +281,13 @@ export function FileUploadScreen() {
             isRetrying={capabilitiesQuery.isFetching}
           />
         ) : !capabilitiesReady ? (
-          <Spinner role="status" aria-label="업로드 설정 불러오는 중"
-            data-component="mobile_files-upload_screen_root_scroll_capabilities-loading" />
+          <LoadingState
+            inline
+            size="sm"
+            label="업로드 설정 불러오는 중"
+            className="sr-only"
+            data-component="mobile_files-upload_screen_root_scroll_capabilities-loading"
+          />
         ) : null}
 
         <div
@@ -373,13 +378,43 @@ export function FileUploadScreen() {
 
         <section data-component="mobile_files-upload_screen_root_scroll_category-card" data-slot="form-card" className={styles.formCard}>
           <div data-component="mobile_files-upload_screen_root_scroll_category-card_row" data-slot="form-row" className={styles.formRow}>
-            <label data-slot="form-label" className={styles.formLabel}>
+            <label id="file-category-label" data-slot="form-label" className={styles.formLabel}>
               카테고리 <span className={styles.required}>*</span>
             </label>
-            <div data-component="mobile_files-upload_screen_root_scroll_category-card_row_grid" data-slot="category-grid" className={styles.categoryGrid}>
+            {/* A fixed-size viewport: the area is the same height while the options load and after,
+                whatever the number of options. Rows beyond it scroll inside; no option is dropped. */}
+            <div
+              data-component="mobile_files-upload_screen_root_scroll_category-card_row_grid"
+              data-slot="category-grid"
+              role="group"
+              aria-labelledby="file-category-label"
+              aria-busy={categoriesLoading || undefined}
+              data-loading={categoriesLoading ? "" : undefined}
+              className={styles.categoryGrid}
+            >
               {categoriesLoading ? (
-                <Spinner role="status" aria-label="카테고리 불러오는 중"
-                  data-component="mobile_files-upload_screen_root_scroll_category-card_row_grid_loading" />
+                <>
+                  <LoadingState
+                    label="카테고리 불러오는 중"
+                    className="sr-only"
+                    data-component="mobile_files-upload_screen_root_scroll_category-card_row_grid_loading"
+                  />
+                  {/* One chip row with the real chip frame; only the icon and name wait. Not selectable. */}
+                  {[0, 1].map((index) => (
+                    <div
+                      key={index}
+                      data-component="mobile_files-upload_screen_root_scroll_category-card_row_grid_chip-placeholder"
+                      data-slot="category-chip-placeholder"
+                      aria-hidden="true"
+                      className={`${styles.categoryChip} ${styles.categoryChipPending}`}
+                    >
+                      <span data-slot="category-chip-icon" className={styles.categoryChipIcon}>
+                        <Skeleton className="h-full w-full rounded-[8px]" />
+                      </span>
+                      <Skeleton className={styles.categoryChipLabelPlaceholder} />
+                    </div>
+                  ))}
+                </>
               ) : categoriesQuery.isError ? (
                 <QueryErrorState size="inline"
                   dataComponent="mobile_files-upload_screen_root_scroll_category-card_row_grid_error"
@@ -391,6 +426,7 @@ export function FileUploadScreen() {
                   data-component="mobile_files-upload_screen_root_scroll_category-card_row_grid_chip"
                   data-slot="category-chip"
                   aria-pressed={selectedCategory?.id === category.id}
+                  title={category.label}
                   type="button"
                   className={`${styles.categoryChip} ${selectedCategory?.id === category.id ? styles.selected : ""}`}
                   onClick={() => {
@@ -403,7 +439,7 @@ export function FileUploadScreen() {
                   <span data-slot="category-chip-icon" className={`${styles.categoryChipIcon} ${styles[category.kind]}`}>
                     <category.icon size={14} strokeWidth={2.5} aria-hidden="true" />
                   </span>
-                  {category.label}
+                  <span data-slot="category-chip-label" className={styles.categoryChipLabel}>{category.label}</span>
                 </button>
               ))}
               {categoriesQuery.isSuccess && categories.length === 0 && (

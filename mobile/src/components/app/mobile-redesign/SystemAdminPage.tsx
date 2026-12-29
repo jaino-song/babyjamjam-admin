@@ -19,9 +19,11 @@ import { MobileSectionNav } from "@/components/app/mobile-redesign/primitives";
 import { SlidingCard } from "@/components/app/mobile-redesign/sliding-card";
 import { PolicyInfoRows } from "@/components/app/mobile-redesign/settings/PolicyInfoRows";
 import {
+  SettingsCountSlot,
   SettingsListCard,
   SettingsListItem,
   SettingsListRowsSkeleton,
+  type SettingsCountState,
 } from "@/components/app/mobile-redesign/settings/SettingsListCard";
 import { StatusPill } from "@/components/app/ui/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -179,6 +181,11 @@ function accountRows(users: readonly SystemAdminUser[]) {
     { id: "user", label: ROLE_LABELS.user, count: users.filter((user) => user.role === "user").length },
     { id: "owner", label: ROLE_LABELS.owner, count: users.filter((user) => user.role === "owner").length },
   ];
+}
+
+function listCountState(query: { isError: boolean; data: unknown }): SettingsCountState {
+  if (query.data !== undefined) return "ready";
+  return query.isError ? "unavailable" : "pending";
 }
 
 function stopRowClick(event: React.SyntheticEvent): void {
@@ -449,6 +456,10 @@ export function SystemAdminPage(): ReactElement {
 
   const branchesQuery = useQuery({ queryKey: ["systemAdminBranchRequests"], queryFn: getSystemAdminBranchRequests });
   const usersQuery = useQuery({ queryKey: ["systemAdminUsers"], queryFn: getSystemAdminUsers });
+  // A count is only a fact once its query succeeded: an empty array that is still loading (or
+  // failed) must never read as "0개".
+  const branchCountState = listCountState(branchesQuery);
+  const accountCountState = listCountState(usersQuery);
   const branches = useMemo(() => branchesQuery.data ?? [], [branchesQuery.data]);
   const users = useMemo(() => usersQuery.data ?? [], [usersQuery.data]);
   const activeBranches = useMemo(() => branches.filter((branch) => branch.isActive), [branches]);
@@ -557,34 +568,35 @@ export function SystemAdminPage(): ReactElement {
       data-component={LIST_BASE}
       title="지점 관리"
       count={filteredBranches.length}
+      countState={branchCountState}
       subtitle="지점 운영 정보와 메시지 발신번호 신청을 관리할 수 있어요"
       actionLabel="지점 추가"
       onAction={openCreateBranch}
     >
       <div className="flex flex-col gap-2">
         <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide">
-          {branchRows(branches).map((filter) => <Button key={filter.id} type="button" variant={branchFilter === filter.id ? "v3-soft" : "ghost"} size="sm" className="h-8 shrink-0 rounded-full px-3 text-[0.68rem]" onClick={() => setBranchFilter(filter.id)}>{filter.label} {filter.count}</Button>)}
+          {branchRows(branches).map((filter) => <Button key={filter.id} type="button" variant={branchFilter === filter.id ? "v3-soft" : "ghost"} size="sm" className="h-8 shrink-0 rounded-full px-3 text-[0.68rem]" onClick={() => setBranchFilter(filter.id)} data-component={`${LIST_BASE}_filter-${filter.id}`}>{filter.label} <SettingsCountSlot data-component={`${LIST_BASE}_filter-${filter.id}_count`} state={branchCountState}>{filter.count}</SettingsCountSlot></Button>)}
         </div>
         <Input variant="v3" value={branchSearch} onChange={(event) => setBranchSearch(event.target.value)} placeholder="지점명, 지역, 담당자 검색" aria-label="지점 검색" data-component={`${LIST_BASE}_search`} />
       </div>
-      {branchesQuery.isLoading ? <SettingsListRowsSkeleton data-component={`${LIST_BASE}_loading`} rowCount={5} /> : filteredBranches.map((branch) => {
+      {branchesQuery.isPending ? <SettingsListRowsSkeleton data-component={`${LIST_BASE}_loading`} rowCount={5} /> : filteredBranches.map((branch) => {
         const status = approvalLabel(branch.messageSenderApproval.approvalStatus);
         return <SettingsListItem key={branch.id} data-component={`${LIST_BASE}_item-${branch.id}`} icon={Building2} title={branch.name} subtitle={`${locationLabel(branch)} · ${branch.isActive ? "운영 중" : "비활성"}`} isSelected={itemParam === branch.id} onSelect={() => openItem(branch.id)} control={<StatusControl data-component={`${LIST_BASE}_item-${branch.id}_status`} label={status.label} variant={status.variant} />} />;
       })}
-      {!branchesQuery.isLoading && filteredBranches.length === 0 ? <p data-component={`${LIST_BASE}_empty`} className="py-10 text-center text-[calc(0.72rem*var(--glint-ui-scale,1))] text-v3-text-muted">{branchesQuery.isError ? "지점 정보를 불러오지 못했습니다." : "조건에 맞는 지점이 없습니다."}</p> : null}
+      {!branchesQuery.isPending && filteredBranches.length === 0 ? <p data-component={`${LIST_BASE}_empty`} className="py-10 text-center text-[calc(0.72rem*var(--glint-ui-scale,1))] text-v3-text-muted">{branchesQuery.isError ? "지점 정보를 불러오지 못했습니다." : "조건에 맞는 지점이 없습니다."}</p> : null}
       {branchesQuery.isError ? <Button type="button" variant="outline" size="sm" onClick={() => void branchesQuery.refetch()} data-component={`${LIST_BASE}_retry`}>다시 시도</Button> : null}
     </SettingsListCard>
   ) : (
-    <SettingsListCard data-component={LIST_BASE} title="계정 관리" count={filteredUsers.length} subtitle="등록된 계정과 소속, 권한을 확인할 수 있어요">
+    <SettingsListCard data-component={LIST_BASE} title="계정 관리" count={filteredUsers.length} countState={accountCountState} subtitle="등록된 계정과 소속, 권한을 확인할 수 있어요">
       <div className="flex flex-col gap-2">
-        <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide">{accountRows(users).map((filter) => <Button key={filter.id} type="button" variant={accountFilter === filter.id ? "v3-soft" : "ghost"} size="sm" className="h-8 shrink-0 rounded-full px-3 text-[0.68rem]" onClick={() => setAccountFilter(filter.id)}>{filter.label} {filter.count}</Button>)}</div>
+        <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide">{accountRows(users).map((filter) => <Button key={filter.id} type="button" variant={accountFilter === filter.id ? "v3-soft" : "ghost"} size="sm" className="h-8 shrink-0 rounded-full px-3 text-[0.68rem]" onClick={() => setAccountFilter(filter.id)} data-component={`${LIST_BASE}_filter-${filter.id}`}>{filter.label} <SettingsCountSlot data-component={`${LIST_BASE}_filter-${filter.id}_count`} state={accountCountState}>{filter.count}</SettingsCountSlot></Button>)}</div>
         <Input variant="v3" value={accountSearch} onChange={(event) => setAccountSearch(event.target.value)} placeholder="이름, 이메일, 지점 검색" aria-label="계정 검색" data-component={`${LIST_BASE}_search`} />
       </div>
-      {usersQuery.isLoading ? <SettingsListRowsSkeleton data-component={`${LIST_BASE}_loading`} rowCount={5} /> : filteredUsers.map((user) => {
+      {usersQuery.isPending ? <SettingsListRowsSkeleton data-component={`${LIST_BASE}_loading`} rowCount={5} /> : filteredUsers.map((user) => {
         const status = accountStatus(user);
         return <SettingsListItem key={user.id} data-component={`${LIST_BASE}_item-${user.id}`} icon={user.role === "owner" ? ShieldCheck : UserCheck} title={user.name ?? user.email ?? "이름 미등록"} subtitle={`${roleLabel(user.approvalStatus === "pending" ? user.requestedRole : user.role)} · ${user.branches.map((branch) => branch.name).join(", ") || (user.role === "owner" ? "오너 전용" : "소속 없음")}`} isSelected={itemParam === user.id} onSelect={() => openItem(user.id)} control={<StatusControl data-component={`${LIST_BASE}_item-${user.id}_status`} label={status.label} variant={status.variant} />} />;
       })}
-      {!usersQuery.isLoading && filteredUsers.length === 0 ? <p data-component={`${LIST_BASE}_empty`} className="py-10 text-center text-[calc(0.72rem*var(--glint-ui-scale,1))] text-v3-text-muted">{usersQuery.isError ? "계정 정보를 불러오지 못했습니다." : "조건에 맞는 계정이 없습니다."}</p> : null}
+      {!usersQuery.isPending && filteredUsers.length === 0 ? <p data-component={`${LIST_BASE}_empty`} className="py-10 text-center text-[calc(0.72rem*var(--glint-ui-scale,1))] text-v3-text-muted">{usersQuery.isError ? "계정 정보를 불러오지 못했습니다." : "조건에 맞는 계정이 없습니다."}</p> : null}
       {usersQuery.isError ? <Button type="button" variant="outline" size="sm" onClick={() => void usersQuery.refetch()} data-component={`${LIST_BASE}_retry`}>다시 시도</Button> : null}
     </SettingsListCard>
   );

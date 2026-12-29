@@ -7,8 +7,7 @@ import { Building2, LogOut, PenLine } from "lucide-react";
 import { useRouter } from "next/navigation";
 
 import { menuGroups as defaultMenuGroups } from "./mockup-data";
-import type { MenuGroup } from "./mockup-data";
-import { MenuGroups } from "./primitives";
+import { MenuGroups, type MobileMenuGroupItems } from "./primitives";
 import { t } from "@/lib/i18n/translations";
 import type { Locale } from "@/app/actions/locale";
 import { APP_VERSION } from "@/lib/env";
@@ -23,6 +22,7 @@ const ALL_SETTINGS_SOURCE_COMPONENT = "AllSettingsRedesign";
  * base lives here instead of being threaded through a prop.
  */
 const ALL_MENU_BASE = "mobile_all_page_menu";
+const BRANCH_SWITCH_BASE = `${ALL_MENU_BASE}_branch-switch`;
 
 const DEFAULT_PROFILE_NAME = "사용자";
 const DEFAULT_PROFILE_ROLE = "스태프";
@@ -46,16 +46,18 @@ function getAvatarInitial(name: string) {
 }
 
 export interface AllSettingsRedesignProps {
-  menuGroups?: MenuGroup[];
+  menuGroups?: MobileMenuGroupItems[];
+  ownerAccess?: "allowed" | "unavailable" | "denied";
 }
 
-export function AllSettingsRedesign({ menuGroups = defaultMenuGroups }: AllSettingsRedesignProps) {
+export function AllSettingsRedesign({ menuGroups = defaultMenuGroups, ownerAccess }: AllSettingsRedesignProps) {
   const router = useRouter();
   const locale = useLocale();
   const user = useInitialUser();
   const profileName = user?.name ?? DEFAULT_PROFILE_NAME;
   const profileRole = getRoleLabel(locale, user?.role);
-  const isOwner = user?.role === "owner";
+  const showBranchSwitch = user?.role === "owner" && ownerAccess !== "denied";
+  const branchSwitchUnavailable = ownerAccess === "unavailable";
 
   useEffect(() => {
     document.body.classList.add("mobile-all-route");
@@ -70,9 +72,10 @@ export function AllSettingsRedesign({ menuGroups = defaultMenuGroups }: AllSetti
       data-component={ALL_MENU_BASE}
       data-source-component={ALL_SETTINGS_SOURCE_COMPONENT}
       className="menu-content"
+      data-slot="menu-content"
       style={{ paddingBottom: 76 }}
     >
-      <div className="profile-card pop-up" data-component={`${ALL_MENU_BASE}_profile-card`}>
+      <div className="profile-card" data-slot="profile-card" data-component={`${ALL_MENU_BASE}_profile-card`}>
         <div className="profile-avatar">{getAvatarInitial(profileName)}</div>
         <div className="profile-info">
           <div className="profile-name">{profileName}</div>
@@ -94,15 +97,28 @@ export function AllSettingsRedesign({ menuGroups = defaultMenuGroups }: AllSetti
 
       <MenuGroups groups={menuGroups} dataComponent={ALL_MENU_BASE} />
 
-      {isOwner && (
+      {showBranchSwitch && (
         <button
           type="button"
           className="branch-switch-btn"
-          data-component={`${ALL_MENU_BASE}_branch-switch`}
-          onClick={() => router.push("/select-branch")}
+          data-slot="branch-switch-btn"
+          data-component={BRANCH_SWITCH_BASE}
+          disabled={branchSwitchUnavailable}
+          aria-hidden={branchSwitchUnavailable || undefined}
+          onClick={branchSwitchUnavailable ? undefined : () => router.push("/select-branch")}
         >
-          <Building2 size={16} strokeWidth={2.5} />
-          지점 변경
+          {branchSwitchUnavailable ? (
+            <span
+              className="menu-label-placeholder skeleton-base animate-pulse"
+              data-slot="menu-label-placeholder"
+              data-component={`${BRANCH_SWITCH_BASE}_label-placeholder`}
+            />
+          ) : (
+            <>
+              <Building2 size={16} strokeWidth={2.5} />
+              지점 변경
+            </>
+          )}
         </button>
       )}
 

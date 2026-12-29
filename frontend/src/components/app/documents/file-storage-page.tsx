@@ -55,7 +55,7 @@ export function FileStoragePage() {
   const isDocumentsLoading = isLoading || (isPaused && documentsData === undefined);
   const uploadCapabilitiesQuery = useDocumentUploadCapabilities();
   const { data: uploadCapabilities } = uploadCapabilitiesQuery;
-  const { data: categoriesData } = useDocumentCategories();
+  const { data: categoriesData, isLoading: isCategoriesLoading, isPaused: isCategoriesPaused } = useDocumentCategories();
   const categories = categoriesData ?? [];
   const uploadMutation = useUploadDocument();
   const updateMutation = useUpdateDocument();
@@ -157,14 +157,14 @@ export function FileStoragePage() {
   return (
     <PageSection name="desktop_files_page">
       <StatsBar
-        name="desktop_files_page" showDocumentJobs="whenActive"
+        name="desktop_files_page" showDocumentJobs="always"
         items={[
-          { icon: FolderOpen, value: stats.total, label: "전체 파일", counter: "건" },
-          { icon: Tag, value: stats.categoryCount, label: "카테고리", counter: "개", colorIndex: 1 },
+          { icon: FolderOpen, value: stats.total, label: "전체 파일", counter: "건", isLoading: isDocumentsLoading },
+          { icon: Tag, value: stats.categoryCount, label: "카테고리", counter: "개", colorIndex: 1, isLoading: isCategoriesLoading || (isCategoriesPaused && categoriesData === undefined) },
         ]}
       />
 
-      <SplitLayout data-component="desktop_files_page_split-layout" hasSelection={!!selectedDocument} onBack={() => setSelectedDocId(null)}>
+      <SplitLayout data-component="desktop_files_page_split-layout" hasSelection={!!selectedDocument || Boolean(selectedDocId && (isDocumentsLoading || (isError && documentsData === undefined)))} onBack={() => setSelectedDocId(null)}>
         <ListPanel data-component="desktop_files_page_split-layout_list-panel"
           title="파일 목록"
           tabs={filterItems}
@@ -252,7 +252,7 @@ export function FileStoragePage() {
             />
         </ListPanel>
 
-        {isDocumentsLoading ? (
+        {selectedDocId && !selectedDocument && isDocumentsLoading ? (
           <DetailSkeleton
             name="desktop_files_page_split-layout_track_panel_detail-skeleton"
             headerActions={3}
@@ -270,6 +270,16 @@ export function FileStoragePage() {
             onEdit={() => setEditDoc(selectedDocument)}
             onDelete={() => setDeleteDoc(selectedDocument)}
           />
+        ) : selectedDocId && isError && documentsData === undefined ? (
+          <DetailPanel data-component="desktop_files_page_split-layout_track_panel_detail-panel">
+            <QueryErrorState
+              dataComponent="desktop_files_page_split-layout_track_panel_detail-panel_main_scroll-content_load-error"
+              size="panel"
+              title="선택한 문서를 불러오지 못했습니다"
+              onRetry={() => void refetch()}
+              isRetrying={isFetching}
+            />
+          </DetailPanel>
         ) : (
           <EmptyState data-component="desktop_files_page_split-layout_track_panel_detail-panel" icon={FolderOpen} message="파일을 선택하면 상세 정보가 표시됩니다" />
         )}

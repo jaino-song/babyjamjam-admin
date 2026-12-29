@@ -159,7 +159,8 @@ export function MessagesSettingsPage(): ReactElement {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const selectedItemId = useSearchParams().get("item");
-  const branchId = useGetAuthUser().data?.branchId ?? null;
+  const auth = useGetAuthUser();
+  const branchId = auth.data?.branchId ?? null;
   const configKey = ["settings", "message-automation-config", branchId] as const;
   const configQuery = useQuery({ queryKey: configKey, queryFn: () => settingsApi.getMessageAutomationConfig(branchId!), enabled: Boolean(branchId) });
   const [draftState, setDraftState] = useState<{ branchId: string; expectedVersion: string | null; configuration: MessageAutomationPolicyConfiguration } | null>(null);
@@ -265,6 +266,10 @@ export function MessagesSettingsPage(): ReactElement {
     }),
   });
   const displayConfiguration = configQuery.isError || !persisted?.permissions.canRead ? undefined : configuration;
+  const configurationPending = !configQuery.data && (auth.isLoading || configQuery.isLoading || configQuery.isPaused);
+  const approvalPending = !approvalQuery.data && (approvalQuery.isLoading || approvalQuery.isPaused);
+  const policiesPending = !policiesQuery.data && (policiesQuery.isLoading || policiesQuery.isPaused);
+  const serviceRecordLinkPending = !triggerRulesQuery.data && (triggerRulesQuery.isLoading || triggerRulesQuery.isPaused);
   const items = useMemo(
     () =>
       buildSettingsListItems({
@@ -285,6 +290,10 @@ export function MessagesSettingsPage(): ReactElement {
         policyActivations: policiesQuery.data?.policyActivations,
         configuration: displayConfiguration,
         canWriteConfiguration: canWriteConfig,
+        configurationPending,
+        clientRegistrationPending: clientRegistration.isLoading,
+        policiesPending,
+        serviceRecordLinkPending,
       }),
     [
       approvalQuery.data,
@@ -294,6 +303,10 @@ export function MessagesSettingsPage(): ReactElement {
       triggerRulesQuery.data,
       canWriteConfig,
       displayConfiguration,
+      configurationPending,
+      clientRegistration.isLoading,
+      policiesPending,
+      serviceRecordLinkPending,
     ],
   );
   const selectedItem = useMemo(
@@ -301,8 +314,8 @@ export function MessagesSettingsPage(): ReactElement {
     [items, selectedItemId],
   );
   const isInitialLoading =
-    approvalQuery.isLoading ||
-    policiesQuery.isLoading ||
+    approvalPending ||
+    policiesPending ||
     clientRegistration.isLoading;
 
   const handleToggle = (id: string, enabled: boolean) => {
@@ -406,7 +419,7 @@ export function MessagesSettingsPage(): ReactElement {
     }
 
     if (["trigger-dispatch", "trigger-job-retry", "sms-retry", PAST_TRIGGER_POLICY_ID, "duplicate-send-confirmation", "quiet-hours"].includes(selectedItem.id)) {
-      if (configQuery.isLoading) return <Spinner data-component={`${detailBase}_loading`} role="status" aria-label="메시지 설정을 불러오는 중" />;
+      if (configurationPending) return <Spinner data-component={`${detailBase}_loading`} role="status" aria-label="메시지 설정을 불러오는 중" />;
       if (!configuration || !persisted?.permissions.canRead || configQuery.isError || !branchId) return <p role="alert">메시지 설정을 불러올 수 없습니다. 다시 불러온 뒤 편집해 주세요.</p>;
       return <div data-component={`${detailBase}_configuration`} className="flex flex-col gap-3">
         <DetailContent data-component={`${detailBase}_detail-content`} item={selectedItem} />
@@ -422,9 +435,11 @@ export function MessagesSettingsPage(): ReactElement {
     );
   })();
   const detailStatusLabel =
-    selectedItem?.kind === "tenant-application" ||
-    selectedItem?.kind === "automation-policy" ||
-    selectedItem?.kind === "duplicate-send-policy"
+    !selectedItem?.statusPending && (
+      selectedItem?.kind === "tenant-application" ||
+      selectedItem?.kind === "automation-policy" ||
+      selectedItem?.kind === "duplicate-send-policy"
+    )
       ? selectedItem.statusLabel
       : null;
 
@@ -478,7 +493,8 @@ export function MessagesSettingsPage(): ReactElement {
                     ? CLIENT_REGISTRATION_POLICY_ITEM_ID
                     : null)
                 }
-                isLoading={isInitialLoading}
+                isLoading={approvalPending || policiesPending}
+                policiesPending={policiesPending}
                 policiesError={policiesQuery.isError}
                 onRetryPolicies={() => policiesQuery.refetch()}
                 approvalError={approvalQuery.isError}

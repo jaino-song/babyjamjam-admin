@@ -292,7 +292,7 @@ it("locks 첫째 기록지 and offers a select for 둘째 기록지, retaining a
   expect(first).toHaveValue("주 제공인력 · 박주");
   expect(first).toHaveAttribute("readonly");
   expect(second()).toHaveDisplayValue("보조 제공인력 1 · 김보조");
-  expect(second()).toHaveAttribute("data-component", `${prefix}_record-owner-card_baby-2-field_select-wrap_select`);
+  expect(second()).toHaveAttribute("data-component", `${prefix}_record-owner-card_baby-2-field_record-owner_select-wrap_select`);
   choose(second(), "0");
   choose(providerPicker(0), "13");
   expect(second()).toHaveDisplayValue("주 제공인력 · 이보조");
