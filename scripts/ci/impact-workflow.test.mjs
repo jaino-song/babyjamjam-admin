@@ -52,8 +52,44 @@ const playwrightReportUpload = (app,folder) => ({
   uses:'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02',if:'always()',
   with:{name:`${app}-${folder}`,path:`${app}/${folder}/`,'retention-days':30},
 });
-// Project only after the entire affected block matches, including its unchanged neighbours.
+// Project only after each affected block matches, including its unchanged neighbours.
 function mobileE2EStepsAtBase(steps,baseSteps) {
+  const setupStart=baseSteps.findIndex(step=>step.name==='Apply database migrations');
+  assert.ok(setupStart>0,'mobile e2e: setup exists in the base');
+  const baseSetup=baseSteps.slice(setupStart,setupStart+6);
+  const [migrate,seed,startBackend,waitForBackend,mobileBuild,browsers]=baseSetup;
+  const setup={
+    name:'Prepare backend, mobile build, and Chromium',
+    shell:'bash',
+    run:[
+      'set -euo pipefail',
+      '',
+      '(',
+      ...[migrate.run,...seed.run.trimEnd().split('\n'),backendBuildStep.run].map(command=>'  '+command),
+      ') &',
+      'backend_pid=$!',
+      '',
+      browsers.run+' &',
+      'chromium_pid=$!',
+      '',
+      'NODE_ENV='+mobileBuild.env.NODE_ENV+' NEXT_PUBLIC_E2E_TEST='+mobileBuild.env.NEXT_PUBLIC_E2E_TEST+' '+mobileBuild.run+' &',
+      'mobile_pid=$!',
+      '',
+      '# Reap every child even if one fails, so no partial setup can start the backend.',
+      'status=0',
+      'wait "$backend_pid" || status=$?',
+      'wait "$chromium_pid" || status=$?',
+      'wait "$mobile_pid" || status=$?',
+      'exit "$status"',
+      '',
+    ].join('\n'),
+  };
+  assert.equal(steps.filter(step=>step.name===setup.name).length,1,'mobile e2e: exactly one combined setup step');
+  assert.deepEqual(steps.slice(setupStart-1,setupStart+4),[
+    baseSteps[setupStart-1],setup,startBackend,waitForBackend,baseSteps[setupStart+6],
+  ],'mobile e2e: exact parallel setup and backend readiness block');
+  steps=[...steps.slice(0,setupStart),...baseSetup,...steps.slice(setupStart+3)];
+
   const start=baseSteps.findIndex(step=>step.name==='Rebuild mobile app with operational copilot shell');
   assert.ok(start>=0,'mobile e2e: copilot rebuild exists in the base');
   const baseBlock=baseSteps.slice(start,start+4);
@@ -893,9 +929,23 @@ test('mobile advisory waits only for impact and keeps every step/service and the
   assertMobileE2ERouting(b);
   const {steps:_bSteps,...bRest}=b,{steps:aSteps,...aRest}=a;
   assert.deepEqual({...bRest,needs:a.needs,if:a.if,'runs-on':a['runs-on']},aRest);
-  const steps=stepsWithoutBackendBuild(b,'mobile e2e');
+  const steps=b.steps;
   const project=steps=>mobileE2EStepsAtBase(steps,aSteps);
   assert.deepEqual(project(steps),aSteps,'every other step is unchanged');
+  const setup=steps.findIndex(step=>step.name==='Prepare backend, mobile build, and Chromium');
+  for(const mutate of [
+    copy=>{copy[setup].run=copy[setup].run.replace('wait "$backend_pid" || status=$?', 'wait "$backend_pid" || true');},
+    copy=>{copy[setup].run=copy[setup].run.replace('db:seed:auth-e2e', 'db:seed:e2e');},
+    copy=>{copy[setup].env={NODE_ENV:'production'};},
+    copy=>{copy[setup].if='false';},
+    copy=>{delete copy[setup].shell;},
+    copy=>{[copy[setup],copy[setup+1]]=[copy[setup+1],copy[setup]];},
+  ]) {
+    const copy=structuredClone(steps);mutate(copy);
+    assert.throws(()=>project(copy),/exact parallel setup and backend readiness block/);
+  }
+  const duplicate=steps.toSpliced(setup,0,steps[setup]);
+  assert.throws(()=>project(duplicate),/exactly one combined setup step/);
   const copilot=steps.findIndex(step=>step.name==='Run mobile operational copilot against the real backend');
   const upload=steps.findIndex(step=>step.name==='Upload operational copilot Playwright report');
   for(const mutate of [
