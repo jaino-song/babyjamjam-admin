@@ -870,7 +870,10 @@ function getStoredAmounts(client: Client) {
   return Object.values(amounts).every(Boolean) ? amounts : null;
 }
 
-// A client's chip: what was already there, under what the client's own record says.
+// A client's chip: what was already there, under what the client's own record says. Her record
+// comes first: amounts typed before the pick for another type or period than hers are not hers and
+// are dropped, all of them under every name, so none stays beside her stored amounts or comes back
+// with them. What does not conflict (other fields, amounts for her own type and period) stays.
 function getClientDraft(
   base: RecipientDraft,
   client: Client,
@@ -878,7 +881,13 @@ function getClientDraft(
   isPriceInfo: boolean,
   bankAccountInfos: readonly BankAccountInfo[],
 ): RecipientDraft {
-  const values: Record<string, string> = { ...base.values, name: client.name };
+  const typedAmounts = getAmountsOf(base.values);
+  const typedBasis = base.amountsBasis ?? getDraftPriceBasis(base);
+  const conflicts = Object.keys(typedAmounts).length > 0
+    && isConflictingBasis(typedBasis, getDraftPriceBasis({ ...EMPTY_DRAFT, client }));
+  const values: Record<string, string> = Object.fromEntries(Object.entries(base.values)
+    .filter(([key]) => !getClientVariableValue(key, client) && !(conflicts && isAmountKey(key))));
+  values.name = client.name;
   // Whether any of the client's stored amounts came into the draft, under whatever name the
   // template gives it: even one alone is for the type and period of her record.
   let copiedAmount = false;
@@ -1098,9 +1107,21 @@ function withPeriodEdit(draft: RecipientDraft): RecipientDraft {
   const cleared = Object.fromEntries(Object.keys(amounts).map((key) => [key, ""]));
   if (returns) {
     // Only what was held for this period comes back; none of the other period's amounts stay.
+    // Every name the draft has for an amount takes what was held for it, also one typed on
+    // another template after they were held, so none is left blank and none keeps another's.
+    const restored: Record<string, string> = { ...draft.values, ...cleared, ...held.amounts };
+    const heldByRole = new Map<PriceRole, string>();
+    Object.entries(held.amounts).forEach(([key, value]) => {
+      const role = getPriceRole(key);
+      if (role && value.trim() && !heldByRole.has(role)) heldByRole.set(role, value);
+    });
+    Object.keys(restored).forEach((key) => {
+      const role = getPriceRole(key);
+      if (role && PRICE_AMOUNT_KEYS.includes(role)) restored[key] = heldByRole.get(role) ?? "";
+    });
     return {
       ...draft,
-      values: { ...draft.values, ...cleared, ...held.amounts },
+      values: restored,
       amountsFromTable: held.fromTable,
       amountsBasis: held.basis,
       heldAmounts: leaving,
@@ -2365,11 +2386,6 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     // The notice keeps a mother who is picked again. Otherwise a chip starts from the client's
     // record, over what was typed while there was no chip.
     const kept = isServiceEndNoticeSelected ? recipients.find((item) => item.clientId === client.id) : undefined;
-    const open = {
-      ...openDraft,
-      values: Object.fromEntries(Object.entries(openDraft.values)
-        .filter(([key]) => !getClientVariableValue(key, client))),
-    };
     const selectedRecipient: RecipientChip = {
       id: `client-${client.id}`,
       clientId: client.id,
@@ -2381,7 +2397,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       draft: kept
         ? { ...kept.draft, client, values: { ...kept.draft.values, name: client.name } }
         : getClientDraft(
-          open,
+          openDraft,
           client,
           selectedTemplateVariables,
           selectedTemplate.id === PRICE_INFO_TEMPLATE_ID,

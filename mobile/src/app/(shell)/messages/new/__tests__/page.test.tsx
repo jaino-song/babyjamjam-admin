@@ -3938,6 +3938,208 @@ describe("NewMessagePage", () => {
                   expect(body().value).toBe("오하늘|10|2,000,000/{{governmentGrant}}/{{ownPrice}}");
                 });
               });
+
+              // The client's record comes first: amounts typed before she was picked, for another type
+              // or period than hers, go, whatever they are called, and none comes back with her own.
+              describe("a client picked over amounts typed before for another period", () => {
+                const WITH_ALL = `{{name}}|{{duration}}|${ALL}`;
+                const ONLY_TOTAL = { ...stored10, grant: null, actualPrice: null } as Client;
+                const typeBefore = async (client: Client, content = WITH_ALL, period = "15") => {
+                  withAmounts(client);
+                  mockUseBranchTemplates.mockReturnValue([
+                    { id: "t1", name: "지점 안내", content },
+                    { id: "t2", name: "지점 별칭", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                  ]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  typeInto("duration", period);
+                  if (period === "15") {
+                    typeInto("grant", "2,300,000");
+                    typeInto("actualPrice", "800,000");
+                  } else {
+                    typeInto("grant", "1,500,000");
+                    typeInto("actualPrice", "500,000");
+                  }
+                  await pick(client.name);
+                };
+                const sentText = () => JSON.stringify(sentRequests());
+
+                it("drops the other period's amounts and keeps her period and total, and does not send them", async () => {
+                  await typeBefore(ONLY_TOTAL);
+
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{grant}}/{{actualPrice}}");
+                  expect(field("grant").value).toBe("");
+                  expect(field("actualPrice").value).toBe("");
+                  await sendRefused();
+                  expect(sentText()).not.toContain("2,300,000");
+                  expect(sentText()).not.toContain("800,000");
+                });
+
+                it("drops them under every name the template gave them", async () => {
+                  withAmounts(ONLY_TOTAL);
+                  mockUseBranchTemplates.mockReturnValue([
+                    { id: "t1", name: "지점 안내", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                    { id: "t2", name: "지점 전체", content: WITH_ALL },
+                  ]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  typeInto("serviceDuration", "15");
+                  typeInto("totalPrice", "3,100,000");
+                  typeInto("governmentGrant", "2,300,000");
+                  typeInto("ownPrice", "800,000");
+                  await pick("오하늘");
+
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{governmentGrant}}/{{ownPrice}}");
+                  await selectTemplate("지점 전체");
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{grant}}/{{actualPrice}}");
+                  await sendRefused();
+                  expect(sentText()).not.toContain("3,100,000");
+                });
+
+                it("does not mix the periods after the price message and a return to her period", async () => {
+                  await typeBefore(ONLY_TOTAL);
+                  typeInto("duration", "15");
+
+                  await selectTemplate("금액 및 계좌번호");
+                  await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+                  await selectTemplate("지점 안내");
+                  typeInto("duration", "10");
+
+                  expect(body().value).not.toContain("2,300,000");
+                  expect(body().value).not.toContain("800,000");
+                  await sendRefused();
+                  expect(sentText()).not.toContain("2,300,000");
+
+                  await selectTemplate("금액 및 계좌번호");
+                  await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+                });
+
+                it("prices her from the table of her own period on the price message", async () => {
+                  await typeBefore(ONLY_TOTAL);
+
+                  await selectTemplate("금액 및 계좌번호");
+
+                  await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+                });
+
+                it("takes the other period's amounts off a client with none stored, and the table gives hers", async () => {
+                  await typeBefore(open15, WITH_ALL, "10");
+                  expect(body().value).toBe("조아라|15|{{fullPrice}}/{{grant}}/{{actualPrice}}");
+                  await sendRefused();
+
+                  await selectTemplate("금액 및 계좌번호");
+
+                  await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
+                });
+
+                it("keeps what does not conflict: amounts for her own period and other fields", async () => {
+                  await typeBefore(ONLY_TOTAL, WITH_ALL, "10");
+
+                  await expectSent("오하늘", `10|${STORED_AMOUNTS}`);
+                });
+
+                it("keeps amounts typed before for a period she has not, when she has none to conflict", async () => {
+                  withAmounts({ ...stored10, duration: null, grant: null, actualPrice: null } as Client);
+                  mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: WITH_ALL }]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  typeInto("duration", "15");
+                  typeInto("grant", "2,300,000");
+                  typeInto("actualPrice", "800,000");
+                  await pick("오하늘");
+
+                  expect(field("duration").value).toBe("15");
+                  expect(field("grant").value).toBe("2,300,000");
+                });
+
+                it("leaves the next recipient with her own record only", async () => {
+                  mockUseAllClients.mockReturnValue({ data: [ONLY_TOTAL, second10], isLoading: false });
+                  mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: WITH_ALL }]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  typeInto("duration", "15");
+                  typeInto("grant", "2,300,000");
+                  typeInto("actualPrice", "800,000");
+                  await pick("오하늘");
+                  await pick("배보라");
+
+                  expect(body().value).toBe(`배보라|10|${STORED_AMOUNTS}`);
+                  const select = (name: string) => fireEvent.click(
+                    screen.getByRole("button", { name: new RegExp(`^${name}( ?, 입력 필요)?$`) }),
+                  );
+                  select("오하늘");
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{grant}}/{{actualPrice}}");
+                  select("배보라");
+                  expect(body().value).toBe(`배보라|10|${STORED_AMOUNTS}`);
+                });
+              });
+
+              describe("amounts held for a period she returns to", () => {
+                const WITH_ALL = `{{name}}|{{duration}}|${ALL}`;
+                const openAll = async () => {
+                  withAmounts(stored10);
+                  mockUseBranchTemplates.mockReturnValue([
+                    { id: "t1", name: "지점 안내", content: WITH_ALL },
+                    { id: "t2", name: "지점 별칭", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                  ]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  await pick("오하늘");
+                  expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS_ALL}`);
+                };
+                const STORED_AMOUNTS_ALL = "2,000,000/1,500,000/500,000";
+
+                it("gives back to an alias typed later too, so it is not blank and is sent", async () => {
+                  await openAll();
+                  typeInto("duration", "15");
+                  await selectTemplate("지점 별칭");
+                  typeInto("totalPrice", "3,100,000");
+                  typeInto("governmentGrant", "2,300,000");
+                  typeInto("ownPrice", "800,000");
+
+                  typeInto("serviceDuration", "10");
+
+                  expect(field("totalPrice").value).toBe("2,000,000");
+                  expect(field("governmentGrant").value).toBe("1,500,000");
+                  expect(field("ownPrice").value).toBe("500,000");
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`오하늘|10|${STORED_AMOUNTS_ALL}`);
+                  expect(JSON.stringify(request)).not.toContain("3,100,000");
+                });
+
+                it("gives back to an alias that was emptied, and to the template it was held on", async () => {
+                  await openAll();
+                  typeInto("duration", "15");
+                  await selectTemplate("지점 별칭");
+                  typeInto("totalPrice", "3,100,000");
+                  typeInto("totalPrice", "");
+                  typeInto("serviceDuration", "10");
+
+                  expect(field("totalPrice").value).toBe("2,000,000");
+                  await selectTemplate("지점 안내");
+                  expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS_ALL}`);
+                  expect(field("fullPrice").value).toBe("2,000,000");
+                });
+
+                it("does not give back what another period typed on an alias that was not held", async () => {
+                  await openAll();
+                  typeInto("duration", "15");
+                  await selectTemplate("지점 별칭");
+                  typeInto("totalPrice", "3,100,000");
+                  typeInto("governmentGrant", "2,300,000");
+                  typeInto("ownPrice", "800,000");
+
+                  typeInto("serviceDuration", "10");
+                  await selectTemplate("지점 안내");
+
+                  expect(body().value).not.toContain("3,100,000");
+                  expect(body().value).not.toContain("2,300,000");
+                });
+              });
             });
 
           });
