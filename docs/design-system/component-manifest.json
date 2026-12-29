@@ -2452,6 +2452,21 @@
         ]
       },
       {
+        "name": "ContractReviewEditSheet",
+        "layer": "organism",
+        "import": "@/components/app/contracts/ContractReviewEditSheet",
+        "file": "mobile/src/components/app/contracts/ContractReviewEditSheet.tsx",
+        "exports": [
+          "ContractReviewEditSheet"
+        ],
+        "replaces": [
+          "page-local bottom sheet form for editing contract document values"
+        ],
+        "requiredFor": [
+          "editing a signed contract's values at the review step"
+        ]
+      },
+      {
         "name": "ActivityTimeline",
         "layer": "organism",
         "import": "@/components/app/v3",
