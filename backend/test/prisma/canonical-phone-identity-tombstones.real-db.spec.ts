@@ -137,7 +137,7 @@ describeReal("canonical phone identity migration vs client tombstones (real Post
         for (const attempt of [1, 2]) {
             for (const file of patches) {
                 try {
-                    replay(file);
+                    await replay(file);
                 } catch (error) {
                     const detail = error instanceof Error ? error.message : "execution failed";
                     throw new Error(`dev patch ${file}, attempt ${attempt}: ${detail}`);
@@ -160,11 +160,11 @@ describeReal("canonical phone identity migration vs client tombstones (real Post
         ] });
 
         const replay = await createCanonicalPhoneReplay(BACKEND_DIR);
-        expect(() => replay(MIGRATION)).toThrow(new Error("Prisma schema engine dbExecute failed"));
+        await expect(replay(MIGRATION)).rejects.toThrow(new Error("Prisma schema engine dbExecute failed"));
         expect(await snapshot([client])).toEqual(before);
 
         await prisma.employee.deleteMany({ where: { branchId } });
-        replay(MIGRATION);
+        await replay(MIGRATION);
         expect(await snapshot([client])).toEqual([{ id: client, phoneNormalized: "01055556666", deletedAt: null }]);
     });
 
