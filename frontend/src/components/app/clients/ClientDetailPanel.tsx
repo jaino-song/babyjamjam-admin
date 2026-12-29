@@ -94,7 +94,7 @@ import {
     DetailTabs,
 } from "@/components/app/v3";
 import { formatKoreanPhoneNumber, normalizeKoreanPhoneLookupKey } from "@/lib/phone";
-import { mapDocStatusLabel, type DocumentStatusLabel } from "@/lib/eformsign/status-codes";
+import { mapDocStatusLabel, normalizeStatusCode, type DocumentStatusLabel } from "@/lib/eformsign/status-codes";
 import type { EformsignDocument } from "@/lib/eformsign/types";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { eformsignApi, type EformsignLinkConfirmation, type LocalEformsignDocRecord } from "@/services/api";
@@ -838,6 +838,8 @@ function ClientContractsList({
 }) {
     // Display-only: the built-in calendar stands in until the branch calendar loads.
     const { calendar } = useBusinessDayCalendar();
+    // The server lets only these roles edit a contract's values.
+    const canEditContracts = canManageBranchFromAuthQuery(useGetAuthUser());
     const queryClient = useQueryClient();
     const { toast } = useToast();
     const [voidTargetId, setVoidTargetId] = useState<string | null>(null);
@@ -967,8 +969,16 @@ function ClientContractsList({
                     statusLabel !== "철회됨" &&
                     statusLabel !== "기간 만료" &&
                     statusLabel !== "파기됨";
+                // 검토 필요 can also come from the step name; the server edits only 070 and 001/06.
+                const providerStatus = normalizeStatusCode(doc.statusType);
+                const isAtReviewerStep =
+                    providerStatus === "070" || (providerStatus === "001" && doc.stepType?.trim() === "06");
                 const isReviewEditable =
-                    doc.documentKind === "contract" && statusLabel === "검토 필요" && !isVoided;
+                    canEditContracts &&
+                    doc.documentKind === "contract" &&
+                    isAtReviewerStep &&
+                    statusLabel === "검토 필요" &&
+                    !isVoided;
                 return (
                     <InfoCard
                         key={doc.documentId}

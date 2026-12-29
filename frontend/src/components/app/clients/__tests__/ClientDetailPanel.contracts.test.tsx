@@ -62,6 +62,13 @@ jest.mock("@/hooks/useBusinessDayCalendar", () => ({
     }),
 }));
 
+const mockUseGetAuthUser = jest.fn();
+jest.mock("@/hooks/useGetAuthUser", () => ({ useGetAuthUser: () => mockUseGetAuthUser() }));
+const BRANCH_MANAGER = { data: { role: "user", branchRole: "manager" } };
+beforeEach(() => {
+    mockUseGetAuthUser.mockReturnValue(BRANCH_MANAGER);
+});
+
 const mockToast = jest.fn();
 jest.mock("@/hooks/use-toast", () => ({
     useToast: () => ({ toast: mockToast }),
@@ -878,6 +885,44 @@ describe("ClientDetailPanel contracts area: 문서 수정 at the review step", (
         openContractsTab();
 
         await screen.findByRole("button", { name: "문서 보기" });
+        expect(editButton()).not.toBeInTheDocument();
+    });
+
+    // The server lets only the owner and the branch's admin or manager read and save.
+    it.each([
+        ["the owner", { data: { role: "owner" } }],
+        ["a branch admin", { data: { role: "user", branchRole: "admin" } }],
+        ["a branch manager", BRANCH_MANAGER],
+    ])("offers it to %s", async (_label, authQuery) => {
+        mockUseGetAuthUser.mockReturnValue(authQuery);
+        getDocuments.mockResolvedValue([reviewDoc]);
+        openContractsTab();
+
+        expect(await screen.findByRole("button", { name: "문서 수정" })).toBeInTheDocument();
+    });
+
+    it.each([
+        ["a branch member", { data: { role: "user", branchRole: "member" } }],
+        ["a user whose role is still loading", { ...BRANCH_MANAGER, isFetching: true }],
+        ["a user whose role could not be read", { isError: true }],
+    ])("does not offer it to %s", async (_label, authQuery) => {
+        mockUseGetAuthUser.mockReturnValue(authQuery);
+        getDocuments.mockResolvedValue([reviewDoc]);
+        openContractsTab();
+
+        await screen.findByRole("button", { name: "문서 보기" });
+        expect(editButton()).not.toBeInTheDocument();
+    });
+
+    // These cards also read 검토 필요, but the server only edits a document at 070 or 001/06.
+    it.each([
+        ["a participant request", { ...reviewDoc, statusType: "060", stepType: "05", stepName: "제공기관 검토" }],
+        ["another status at step 06", { ...reviewDoc, statusType: "002", stepType: "06" }],
+    ])("does not offer it on %s that reads 검토 필요", async (_label, doc) => {
+        getDocuments.mockResolvedValue([doc]);
+        openContractsTab();
+
+        expect(await screen.findByText("검토 필요")).toBeInTheDocument();
         expect(editButton()).not.toBeInTheDocument();
     });
 
