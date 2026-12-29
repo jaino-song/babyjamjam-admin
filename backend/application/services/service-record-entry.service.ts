@@ -38,8 +38,7 @@ import { SERVICE_RECORD_EDIT_REPOSITORY, type IServiceRecordEditRepository } fro
 import { UnsupportedKoreanHolidayYearError, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
-import { ServiceRecordVersionConflict } from "application/utils/service-record-version-conflict";
-import { codeOnlyProblemBody, codeOnlyProblemException, problemBody } from "application/utils/problem-bodies";
+import { ServiceRecordVersionConflict, codeOnlyProblemBody, codeOnlyProblemException, problemBody } from "application/utils/problem-bodies";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { isRecordWindowOpen, isTerminationPending, readLatestTerminationState } from "infrastructure/database/utils/client-termination-latch";
 import { AdminServiceRecordMissingSessionService } from "./admin-service-record-missing-session.service";

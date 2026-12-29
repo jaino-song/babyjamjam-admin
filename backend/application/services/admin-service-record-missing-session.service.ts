@@ -12,8 +12,7 @@ import {
 import { blankPermissions, insertedBlanks } from "application/policies/service-record-inserted-blank.policy";
 import type { CaregiverMissingSessionDto } from "interface/dto/service-record-entry.dto";
 import type { ServiceRecordTokenContext } from "./service-record-token.service";
-import { ServiceRecordVersionConflict } from "application/utils/service-record-version-conflict";
-import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
+import { ServiceRecordVersionConflict, codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { successfulMissingSessionAuditScope } from "domain/repositories/service-record-insertion-audit";
 import {
