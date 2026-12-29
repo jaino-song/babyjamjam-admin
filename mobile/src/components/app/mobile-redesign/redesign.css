@@ -2111,6 +2111,19 @@ body.mobile-all-route .menu-row {
 .detail-actions:not(.action-row) {
   display: flex;
 }
+/* Contract detail with 문서 수정 (three or four actions): no label may be cut at 360px. */
+.detail-actions.detail-actions-with-edit:not(.action-row) {
+  flex-wrap: wrap;
+}
+.detail-actions.detail-actions-with-edit > .btn {
+  flex: 1 1 auto;
+  white-space: nowrap;
+}
+/* Exactly four go two by two. */
+.detail-actions.detail-actions-with-edit > .btn:first-child:nth-last-child(4),
+.detail-actions.detail-actions-with-edit > .btn:first-child:nth-last-child(4) ~ .btn {
+  flex: 1 1 calc(50% - 4px);
+}
 /* Only horizontal rows with exactly two actions use the shared ratio. */
 .detail-actions:not(.flex-col) > .btn:first-child:nth-last-child(2) {
   flex: 1 1 0;

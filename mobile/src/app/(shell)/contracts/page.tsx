@@ -27,7 +27,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 
-import { isMutationFailureMessage, MESSAGE_HISTORY_STATUS_LABELS, normalizeApiError, resolveProblemPresentation } from "@babyjamjam/shared";
+import {
+  CONTRACT_REVIEW_EDIT_COPY,
+  isContractReviewEditStep,
+  isMutationFailureMessage,
+  MESSAGE_HISTORY_STATUS_LABELS,
+  normalizeApiError,
+  resolveProblemPresentation,
+} from "@babyjamjam/shared";
 import { useEformsignAuth } from "@/hooks/useEformsignAuth";
 import { useEformsignDocumentEvents } from "@/hooks/useEformsignDocumentEvents";
 import {
@@ -40,6 +47,8 @@ import { useEmployees, type Employee } from "@/hooks/useEmployees";
 import { useListInfiniteScroll } from "@/hooks/useListInfiniteScroll";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { useToast } from "@/hooks/use-toast";
+import { useGetAuthUser } from "@/hooks/useGetAuthUser";
+import { canManageBranchFromAuthQuery } from "@/lib/auth/branch-role-policy";
 import { openAuthenticatedEventSource } from "@/lib/api/authenticated-fetch";
 import { useAllVoucherPriceInfos } from "@/hooks/useVoucherData";
 import { fetchAllMessageLogs } from "@/lib/messages/logs";
@@ -84,6 +93,7 @@ import {
   type HeadlessProgressState,
 } from "@/lib/eformsign/headless-progress";
 import { HeadlessProgressModal } from "@/components/app/eformsign/HeadlessProgressModal";
+import { ContractReviewEditSheet } from "@/components/app/contracts/ContractReviewEditSheet";
 import { ContractLinkConfirmationsNotice } from "@/components/app/contracts/contract-link-confirmations-notice";
 import { ContractPdfViewerPlaceholder } from "@/components/app/contracts/contract-pdf-viewer-placeholder";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
@@ -1423,6 +1433,7 @@ function ContractDetailContent({
   onRefreshMutationOutcome,
   onSendReceiptLink: sendReceiptLink,
   onFocusFinalizeDate,
+  onEditValues,
 }: {
   doc: EformsignDocument;
   metadata?: EformsignDocClientSummary;
@@ -1440,6 +1451,8 @@ function ContractDetailContent({
   onRefreshMutationOutcome: (documentId: string) => void;
   onSendReceiptLink: (doc: EformsignDocument) => void | Promise<void>;
   onFocusFinalizeDate: (documentId: string) => void;
+  /** Passed only to roles that manage the branch. */
+  onEditValues?: (doc: EformsignDocument) => void;
 }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -1489,6 +1502,15 @@ function ContractDetailContent({
   const receiptOperation = mutationOutcomes.find((record) => record.operation === "receipt");
   const isReceiptSendBlocked = receiptOperation?.state === "blocked"
     || receiptOperation?.state === "in-flight";
+  const canEditValues = Boolean(onEditValues)
+    && !isServiceRecord
+    && reviewNeeded
+    && isContractReviewEditStep(doc.current_status?.status_type, doc.current_status?.step_type)
+    && !doc.voided_at;
+  const finalizeOperation = mutationOutcomes.find((record) => record.operation === "finalize");
+  // Completion and an edit of the same document must not run together.
+  const isEditValuesBlocked = finalizeOperation?.state === "blocked"
+    || finalizeOperation?.state === "in-flight";
   const mutationOutcomeBase = "mobile_contracts_detail-sheet_stack_detail-page_content_mutation-outcome";
   useEffect(() => {
     const downloadControllers = downloadControllersRef.current;
@@ -1693,6 +1715,8 @@ function ContractDetailContent({
       {!isPreviewOpen || (reviewNeeded && onFinalize) ? (
         <MobileDetailActions data-component="mobile_contracts_detail-sheet_stack_detail-page_actions"
           name="contracts"
+          // With 문서 수정 there are three or four actions; the class keeps their labels uncut.
+          className={canEditValues && !isPreviewOpen ? "detail-actions-with-edit" : undefined}
           actions={[
             ...(!isPreviewOpen
               ? [
@@ -1702,6 +1726,17 @@ function ContractDetailContent({
                     onClick: () => setPreviewDocumentId(doc.id),
                     dataComponent: "mobile_contracts_detail-sheet_stack_detail-page_actions_preview",
                   },
+                  ...(canEditValues
+                    ? [
+                        {
+                          label: CONTRACT_REVIEW_EDIT_COPY.action,
+                          variant: "secondary" as const,
+                          onClick: () => onEditValues?.(doc),
+                          disabled: isEditValuesBlocked,
+                          dataComponent: "mobile_contracts_detail-sheet_stack_detail-page_actions_edit",
+                        },
+                      ]
+                    : []),
                   // 영수증 문자 sends the service-end receipt link — this ContractDetailContent
                   // is shared with the 제공기록지 (service-record) detail, which has no receipt
                   // to send, so the action is gated to contracts only (isServiceRecord).
@@ -2048,6 +2083,9 @@ export default function ContractsPage() {
   const contractOperationStateRef = useRef<ContractOperationGuardState>(new Map());
   const [, setContractOperationVersion] = useState(0);
   const isDeleteDocumentBusy = isDeletingDocument || deleteDocument.isPending;
+  const canManageBranch = canManageBranchFromAuthQuery(useGetAuthUser());
+  // Held apart from the button's conditions: a role refetch must not close an open editor.
+  const [valuesEditDocumentId, setValuesEditDocumentId] = useState<string | null>(null);
 
   const beginContractMutation = useCallback(
     (operation: ContractMutationOperation, resourceId: string): boolean => {
@@ -2756,6 +2794,22 @@ export default function ContractsPage() {
     [queryClient],
   );
 
+  const openValuesEdit = useCallback((doc: EformsignDocument) => {
+    setValuesEditDocumentId(doc.id);
+  }, []);
+
+  const refreshAfterValuesEdit = useCallback(
+    (documentId: string) => {
+      invalidateContractDocumentQueries(queryClient, [
+        eformsignQueryKeys.documents(),
+        ["eformsign-doc-client-names"],
+        ["eformsign-document-detail", documentId],
+        ["eformsign-document-details"],
+      ]);
+    },
+    [queryClient],
+  );
+
   const focusFinalizeDate = useCallback(
     (documentId: string) => {
       const targetDocument = selectedDetailDoc?.id === documentId
@@ -3169,6 +3223,7 @@ export default function ContractsPage() {
             onRefreshMutationOutcome={refreshMutationOutcome}
             onSendReceiptLink={handleReceiptLinkSend}
             onFocusFinalizeDate={focusFinalizeDate}
+            onEditValues={canManageBranch ? openValuesEdit : undefined}
           />
         ) : (
           <div className="detail-body" />
@@ -3180,6 +3235,16 @@ export default function ContractsPage() {
   return (
     <>
       {mainSheet}
+
+      {valuesEditDocumentId ? (
+        <ContractReviewEditSheet
+          key={valuesEditDocumentId}
+          data-component="mobile_contracts_review-edit_sheet"
+          documentId={valuesEditDocumentId}
+          onClose={() => setValuesEditDocumentId(null)}
+          onDocumentChanged={() => refreshAfterValuesEdit(valuesEditDocumentId)}
+        />
+      ) : null}
 
       <MobileTwoButtonModal
         data-component="mobile_contracts_delete-confirmation_modal"
