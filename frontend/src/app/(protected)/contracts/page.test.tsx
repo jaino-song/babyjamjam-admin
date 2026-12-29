@@ -11,6 +11,7 @@ import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import type { ServiceRecordOverview, ServiceRecordSession } from "@/features/service-records/types";
 import type { EformsignDocument } from "@/lib/eformsign/types";
+import { queryKeyRootsForKinds } from "@/lib/realtime/entity-query-keys";
 import { ContractStatsBar } from "@/components/app/contracts/ContractStatsBar";
 
 import ContractsPage, { ContractDetail, contractStatsQueryKeys, getContractStatsValues } from "./page";
@@ -676,13 +677,19 @@ describe("ContractDetail service completion date", () => {
 
   async function renderContractsPage(
     pendingMapping: Promise<EformsignDocClientSummary[]>,
-    initialMapping = [clientSummary],
+    initialMapping: EformsignDocClientSummary[] | Error = [clientSummary],
+    openingMapping: Promise<EformsignDocClientSummary[]> = initialMapping instanceof Error
+      ? Promise.resolve([])
+      : Promise.resolve(initialMapping),
   ) {
     const doc = documentFixture();
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // Calls: the page load, the refetch opening the review dialog makes (answers at once, unchanged),
+    // then every later refetch waits on `pendingMapping`.
     const getMapping = jest.spyOn(eformsignApi, "getDocumentClientNames")
-      .mockResolvedValueOnce(initialMapping)
-      .mockReturnValueOnce(pendingMapping);
+      .mockImplementationOnce(() => initialMapping instanceof Error ? Promise.reject(initialMapping) : Promise.resolve(initialMapping))
+      .mockReturnValueOnce(openingMapping)
+      .mockReturnValue(pendingMapping);
     jest.spyOn(eformsignApi, "getDocumentStatusCounts").mockResolvedValue({ documents: [] });
     jest.spyOn(eformsignApi, "getAllDocuments").mockResolvedValue({ documents: [doc], total_rows: 1, limit: 20, skip: 0 });
     jest.spyOn(eformsignApi, "getDocument").mockResolvedValue(doc);
@@ -959,7 +966,7 @@ describe("ContractDetail service completion date", () => {
     expect(opened.date).toHaveValue("2026-03-15");
     fireEvent.click(opened.submit);
     expect(eformsignApi.enqueueDocumentFinalization).not.toHaveBeenCalled();
-    expect(getMapping).toHaveBeenCalledTimes(2);
+    expect(getMapping).toHaveBeenCalledTimes(3);
     expect(queryClient.getQueryData(["eformsign-client-names", "qa-branch"])).toEqual([clientSummary]);
     fireEvent.click(opened.cancel);
 
@@ -1028,6 +1035,83 @@ describe("ContractDetail service completion date", () => {
     await waitFor(() => expect(dialog.getByLabelText("서비스 완료일")).toHaveValue("2026-03-20"));
   });
 
+  describe("client end date freshness", () => {
+    const withEndDate = (clientEndDate: string): EformsignDocClientSummary[] => [{ ...clientSummary, clientEndDate }];
+
+    it("shows the end date of a client change that arrived while the page was open", async () => {
+      const refetched = deferredMapping();
+      const { queryClient } = await renderContractsPage(refetched.promise, withEndDate("2026-03-24"));
+      const { date, submit } = await openReview();
+      await waitFor(() => expect(date).toHaveValue("2026-03-24"));
+
+      // What the realtime stream does for a `client` event.
+      act(() => {
+        for (const queryKey of queryKeyRootsForKinds(["client"])) void queryClient.invalidateQueries({ queryKey });
+      });
+      await waitFor(() => expect(submit).toBeDisabled());
+      await act(async () => refetched.resolve(withEndDate("2026-03-27")));
+
+      await waitFor(() => expect(date).toHaveValue("2026-03-27"));
+      expect(submit).toBeEnabled();
+    });
+
+    it("reads the summary again on opening, holds completion until it settles, then shows the fresh date", async () => {
+      const opening = deferredMapping();
+      const { getMapping } = await renderContractsPage(deferredMapping().promise, withEndDate("2026-03-24"), opening.promise);
+      const trigger = await screen.findByRole("button", { name: "검토 완료 확인" });
+      expect(getMapping).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(trigger);
+      const dialog = within(await screen.findByRole("dialog"));
+      expect(getMapping).toHaveBeenCalledTimes(2);
+      expect(dialog.getByLabelText("서비스 완료일")).toHaveValue("");
+      expect(dialog.getByRole("button", { name: "완료" })).toBeDisabled();
+      expect(serviceRecordsApi.getClientOverview).not.toHaveBeenCalled();
+
+      await act(async () => opening.resolve(withEndDate("2026-03-27")));
+      await waitFor(() => expect(dialog.getByLabelText("서비스 완료일")).toHaveValue("2026-03-27"));
+      expect(dialog.getByRole("button", { name: "완료" })).toBeEnabled();
+    });
+
+    it("keeps a date the staff typed while the refetch settles", async () => {
+      const opening = deferredMapping();
+      await renderContractsPage(deferredMapping().promise, withEndDate("2026-03-24"), opening.promise);
+
+      const { date, submit } = await openReview();
+      expect(submit).toBeDisabled();
+      fireEvent.change(date, { target: { value: "20260319" } });
+      expect(date).toHaveValue("2026-03-19");
+      expect(submit).toBeEnabled();
+
+      await act(async () => opening.resolve(withEndDate("2026-03-27")));
+      await waitFor(() => expect(submit).toBeEnabled());
+      expect(date).toHaveValue("2026-03-19");
+    });
+
+    it("keeps the cached client end date when the refetch fails", async () => {
+      const opening = deferredMapping();
+      await renderContractsPage(deferredMapping().promise, withEndDate("2026-03-24"), opening.promise);
+
+      const { date, submit } = await openReview();
+      expect(submit).toBeDisabled();
+      await act(async () => opening.reject(new Error("summaries unavailable")));
+
+      await waitFor(() => expect(submit).toBeEnabled());
+      expect(date).toHaveValue("2026-03-24");
+    });
+
+    it("falls back to the contract date when the first load failed and nothing is cached", async () => {
+      const opening = deferredMapping();
+      await renderContractsPage(deferredMapping().promise, new Error("summaries unavailable"), opening.promise);
+
+      const { date, submit } = await openReview();
+      await act(async () => opening.reject(new Error("still unavailable")));
+
+      await waitFor(() => expect(date).toHaveValue("2026-03-20"));
+      expect(submit).toBeEnabled();
+    });
+  });
+
   it.each([false, true])("reuses the same client lookup through a mapping refetch, in flight=%s", async (inFlight) => {
     const mapping = deferredMapping();
     const overview = deferredOverview();
@@ -1043,7 +1127,7 @@ describe("ContractDetail service completion date", () => {
       await waitFor(() => expect(submit).toBeEnabled());
     }
     act(() => { void queryClient.invalidateQueries({ queryKey: ["eformsign-client-names"] }); });
-    await waitFor(() => expect(getMapping).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getMapping).toHaveBeenCalledTimes(3));
     if (inFlight) await act(async () => overview.resolve(records));
     await waitFor(() => expect(date).toHaveValue("2026-03-15"));
     await waitFor(() => expect(submit).toBeDisabled());
@@ -1053,6 +1137,7 @@ describe("ContractDetail service completion date", () => {
     expect(getOverview.mock.calls).toEqual([[42]]);
   });
 
+  // A failed refetch is not an answer: the cached summary stays, so the client and its last visit still apply.
   it.each([43, null, "error"])("discards the old default in the same page dialog when the mapping settles to %s", async (clientId) => {
     const mapping = deferredMapping();
     const newClient = deferredOverview();
@@ -1072,7 +1157,11 @@ describe("ContractDetail service completion date", () => {
       else mapping.resolve(typeof clientId === "number" ? [{ ...clientSummary, clientId }] : []);
     });
 
-    if (typeof clientId !== "number") {
+    if (clientId === "error") {
+      await waitFor(() => expect(submit).toBeEnabled());
+      expect(date).toHaveValue("2026-03-15");
+      expect(getOverview.mock.calls).toEqual([[42]]);
+    } else if (clientId === null) {
       await waitFor(() => expect(date).toHaveValue("2026-03-20"));
       expect(getOverview.mock.calls).toEqual([[42]]);
     } else {
