@@ -615,6 +615,7 @@ function ClientFormContent({
     const searchParams = useSearchParams();
     const locale = useLocale();
     const isEditMode = !!client;
+    const defaultVoucherClient = surface === "panel" && !isEditMode;
     const isCut = client != null && isSessionCutClient(client);
     const queryClient = useQueryClient();
     const selectedBranchId = normalizedBranchId(useActiveBranchId());
@@ -668,7 +669,7 @@ function ClientFormContent({
         endDate: "",
         copaymentReceivedDate: "",
         careCenter: false,
-        voucherClient: false,
+        voucherClient: defaultVoucherClient,
         breastPump: false,
         allowSaturdayService: false,
         allowSundayService: false,
@@ -1406,7 +1407,7 @@ function ClientFormContent({
                     endDate: "",
                     copaymentReceivedDate: "",
                     careCenter: false,
-                    voucherClient: false,
+                    voucherClient: defaultVoucherClient,
                     breastPump: false,
                     allowSaturdayService: false,
                     allowSundayService: false,
@@ -1478,7 +1479,7 @@ function ClientFormContent({
                 setPendingTermination(null);
             });
         }
-    }, [clearPrefillName, client, open, prefillName, readAuth, resetFieldStates]);
+    }, [clearPrefillName, client, defaultVoucherClient, open, prefillName, readAuth, resetFieldStates]);
 
     useLayoutEffect(() => {
         const session = formSessionRef.current;
