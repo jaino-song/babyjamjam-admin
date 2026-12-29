@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+/* eslint-disable react-hooks/set-state-in-effect -- draft follows server data while clean */
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarCheck } from "lucide-react";
 import { normalizeApiError } from "@babyjamjam/shared";
@@ -30,24 +31,27 @@ export function ContractAutomationEditor({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient();
   const query = useQuery({ queryKey: QUERY_KEY, queryFn: settingsApi.getContractAutomationPolicies });
   const saved = query.data?.autoFinalize;
-  // Holds unsaved edits only; without one the form shows the server values.
   const [draft, setDraft] = useState<ContractAutoFinalizeConfig | null>(null);
-  const isDirty = draft !== null;
-  const current = draft ?? saved;
+  const [isDirty, setIsDirty] = useState(false);
   const mutation = useMutation({
     mutationFn: settingsApi.updateContractAutoFinalizeConfig,
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: QUERY_KEY });
-      setDraft(null);
+      setIsDirty(false);
     },
   });
 
+  useEffect(() => {
+    if (saved && !isDirty) setDraft(saved);
+  }, [isDirty, saved]);
+
   const updateDraft = (patch: Partial<ContractAutoFinalizeConfig>) => {
-    if (!current) return;
-    setDraft({ ...current, ...patch });
+    if (!draft) return;
+    setDraft({ ...draft, ...patch });
+    setIsDirty(true);
   };
   const save = async () => {
-    if (!draft) return;
+    if (!draft || !isDirty) return;
     try {
       await mutation.mutateAsync(draft);
       onClose();
@@ -55,7 +59,13 @@ export function ContractAutomationEditor({ onClose }: { onClose: () => void }) {
       // mutation state surfaces the server error without closing the editor.
     }
   };
-  const reset = () => setDraft(null);
+  const reset = () => {
+    if (saved) {
+      setDraft(saved);
+      setIsDirty(false);
+    }
+  };
+  const current = draft ?? saved;
 
   return (
     <MobileDetailPage data-component={EDITOR_BASE} name="contract-automation-editor">
