@@ -40,6 +40,7 @@ export { InfoCard } from './InfoCard';
 export { FormCard } from './FormCard';
 export type { FormCardProps } from './FormCard';
 export { InfoRow } from './InfoRow';
+export { ScrollFocusBox } from './ScrollFocusBox';
 export { ActivityTimeline } from './ActivityTimeline';
 export { StatusBadge } from './StatusBadge';
 export type { StatusType } from './StatusBadge';

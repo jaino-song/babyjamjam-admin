@@ -8,7 +8,7 @@ describe("SectionNav", () => {
     expect(SECTION_NAV_RAIL_WIDTH_PX).toBe(132);
   });
 
-  it("labels the navigation and exposes the selected section state", () => {
+  it("renders the labeled navigation without an entrance animation and exposes the selected section", () => {
     render(
       <SectionNav
         data-component="desktop_v3_tests_section-nav"
@@ -22,7 +22,9 @@ describe("SectionNav", () => {
       />,
     );
 
-    expect(screen.getByRole("navigation", { name: "메시지 기능" })).toBeInTheDocument();
+    const navigation = screen.getByRole("navigation", { name: "메시지 기능" });
+    expect(navigation).toBeVisible();
+    expect(navigation).not.toHaveClass("animate-v3-slide-up");
     screen.getAllByRole("button", { name: "전송하기" }).forEach((button) => {
       expect(button).toHaveAttribute("type", "button");
       expect(button).toHaveAttribute("aria-pressed", "true");

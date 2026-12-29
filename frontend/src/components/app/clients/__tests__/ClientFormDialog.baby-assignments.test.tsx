@@ -1219,6 +1219,8 @@ describe("desktop client service-record allocation", () => {
     const retry = await screen.findByRole("button", { name: "다시 확인" });
     click("저장");
     expect(retry).toHaveFocus();
+    expect(retry).toHaveAttribute("data-slot", "retry");
+    expect(retry.getAttribute("data-component")).toMatch(/_legacy-record_retry$/);
     expect(patch).not.toHaveBeenCalled();
 
     get.mockImplementation(defaultGet);
@@ -1515,6 +1517,7 @@ describe("desktop client service-record allocation", () => {
     select("관할 지역", "Incheon");
     await waitFor(() => expect(screen.getByRole("button", { name: "다음" })).toBeEnabled());
     next();
+    fireEvent.click(screen.getByRole("tab", { name: "자부담 고객" }));
     expect(screen.queryByLabelText("태아 유형")).not.toBeInTheDocument();
     next();
     expectInactiveSlots(2);

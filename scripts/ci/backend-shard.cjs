@@ -3,13 +3,14 @@ const { isAbsolute, relative, resolve, sep } = require('node:path');
 
 const backendRoot = resolve(__dirname, '../../backend');
 const databaseSeconds = new Map([
-  ['test/prisma/canonical-phone-identity-tombstones.real-db.spec.ts', 240],
+  // Rounded up from a 33.8s Jest run on disposable PostgreSQL 18.
+  ['test/prisma/canonical-phone-identity-tombstones.real-db.spec.ts', 35],
   ['test/integrity/sms/receipt-recovery.real-db.spec.ts', 110],
   ['test/integrity/sms/service-record-link-recovery.real-db.spec.ts', 34],
 ]);
 const modes = new Map([
   ['unit', {
-    count: 4,
+    count: 2,
     weight: (_, path) => 8 + Math.min(24, Math.ceil(statSync(path).size / 1024)),
   }],
   ['real-database', {count: 2, weight: key => databaseSeconds.get(key) ?? 3}],

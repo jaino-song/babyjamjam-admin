@@ -779,7 +779,8 @@
         "DOCUMENT_FINALIZE_IN_PROGRESS",
         "EFORMSIGN_TERMINAL_FAILURE",
         "DOCUMENT_FINALIZE_UNCONFIRMED",
-        "DOCUMENT_FINALIZE_FAILED"
+        "DOCUMENT_FINALIZE_FAILED",
+        "CONTRACT_END_DATE_BEFORE_START"
       ],
       "implementation_sha": "c09d2253f",
       "basis_sha": "087638855",

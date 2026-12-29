@@ -42,6 +42,11 @@ export function fieldProblemException(code: ProblemCode, error: ProblemError): H
     return new HttpException(problemBody(code, error), PROBLEM_CATALOG[code].status);
 }
 
+/** `fieldProblemException` for a rejection that names several fields. */
+export function fieldProblemsException(code: ProblemCode, errors: ProblemError[]): HttpException {
+    return new HttpException({ ...problemBody(code, errors[0]!), errors }, PROBLEM_CATALOG[code].status);
+}
+
 /**
  * Shape an employee rejection that carries only its public code — no field
  * errors (resource-not-found, active-assignment conflict). Same contract
@@ -83,4 +88,9 @@ export function uncertainProblemBody(
         recovery: { action: "CHECK_STATUS", retry: { mode: "NEVER" } },
         message: PROBLEM_CATALOG[code].detail["ko-KR"],
     };
+}
+
+/** A mutation whose actual result is unknown, at the HTTP status of its catalog code. */
+export function uncertainProblemException(code: ProblemCode): HttpException {
+    return new HttpException(uncertainProblemBody(code), PROBLEM_CATALOG[code].status);
 }

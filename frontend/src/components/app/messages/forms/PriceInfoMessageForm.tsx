@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, useRef, useCallback, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import voucherOptions from "../templates/json/voucher.json";
 import { AutoFillMsgCard } from "../templates/AutoFillMsgCard";
 import bankAccountJSON from "../templates/json/bank-account.json";
@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/tooltip";
 import { TemplateFieldGridItem } from "./form-components/TemplateFieldGrid";
 import { useMessageEdit } from "./form-components/useMessageEdit";
+import { useMessageVoucher } from "./form-components/useMessageVoucher";
 import {
   TemplateMessageFormFrame,
   type TemplateMessageFormLayout,
@@ -108,9 +109,7 @@ export const PriceInfoMessageForm = ({
   // Subscribe to Zustand store
   const {
     name,
-    voucherType,
     voucherDuration,
-    voucherYear,
     fullPrice,
     grant,
     actualPrice,
@@ -118,12 +117,11 @@ export const PriceInfoMessageForm = ({
     setName,
     setVoucherType,
     setVoucherDuration,
-    setFullPrice,
-    setActualPrice,
-    setGrant,
+    setAmounts,
     setVoucherYear,
     setArea,
   } = useMessageFormStore();
+  const { year: voucherYear, voucherType, isStale } = useMessageVoucher();
 
   // Bank account info query
   const { data: bankAccountInfos = [] } = useBankAccountInfos();
@@ -154,12 +152,7 @@ export const PriceInfoMessageForm = ({
     accNum: bankAccountInfo?.accNum ?? "",
   };
 
-  const setVoucherAmounts = useCallback((amounts: ReturnType<typeof getVoucherAmounts>) => {
-    setFullPrice(amounts.fullPrice);
-    setGrant(amounts.grant);
-    setActualPrice(amounts.actualPrice);
-  }, [setFullPrice, setGrant, setActualPrice]);
-  const clearVoucherAmounts = () => setVoucherAmounts({ fullPrice: "", grant: "", actualPrice: "" });
+  const clearVoucherAmounts = () => setAmounts({ fullPrice: "", grant: "", actualPrice: "" });
 
   // Voucher type change handler
   const handleVoucherTypeChange = (value: string) => {
@@ -172,7 +165,7 @@ export const PriceInfoMessageForm = ({
     const selectedVoucher = voucherPriceInfos.find(v => v.duration === duration);
     if (selectedVoucher) {
       setVoucherDuration(selectedVoucher.duration);
-      setVoucherAmounts(getVoucherAmounts(selectedVoucher));
+      setAmounts(getVoucherAmounts(selectedVoucher));
     }
   };
 
@@ -183,11 +176,12 @@ export const PriceInfoMessageForm = ({
   // A choice writes the table's amounts itself. Here the table only fills in for a missing one,
   // so a picked client's own stored amounts stay.
   useEffect(() => {
-    if (!voucherDuration || (fullPrice && grant && actualPrice)) return;
+    // 유형·기간·연도가 바뀐 금액은 보내기 폼이 채워요. 여기서 담으면 원래 금액을 잃어요.
+    if (!voucherDuration || isStale || (fullPrice && grant && actualPrice)) return;
 
     const selectedVoucher = voucherPriceInfos.find(v => v.duration === voucherDuration);
-    if (selectedVoucher) setVoucherAmounts(getVoucherAmounts(selectedVoucher));
-  }, [voucherDuration, voucherPriceInfos, fullPrice, grant, actualPrice, setVoucherAmounts]);
+    if (selectedVoucher) setAmounts(getVoucherAmounts(selectedVoucher));
+  }, [voucherDuration, voucherPriceInfos, fullPrice, grant, actualPrice, isStale, setAmounts]);
 
   const handleDurationTooltipOpen = (open: boolean) => {
     if (!formData.type && open) {
@@ -344,6 +338,8 @@ export const PriceInfoMessageForm = ({
         <Select
           value={String(voucherYear)}
           onValueChange={(value: string) => {
+            // 연도가 밖에서 바뀌면 선택창이 빈 값을 한 번 알려요.
+            if (!value) return;
             setVoucherYear(Number(value));
             setVoucherDuration("");
             clearVoucherAmounts();

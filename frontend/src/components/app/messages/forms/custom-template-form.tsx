@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { MessageTemplate } from "@/lib/template/types";
+import { MessageTemplate, TemplateVariable } from "@/lib/template/types";
 import { renderTemplate } from "@/lib/template/variable-parser";
 import { useMessageFormStore } from "@/stores/message-form-store";
 import { useTemplateStore } from "@/stores/template-store";
@@ -21,6 +21,14 @@ interface CustomTemplateFormProps {
     onPreviewMessageChange?: (message: string) => void;
     renderLayout?: TemplateMessageFormLayout;
     showMessageSide?: boolean;
+}
+
+// 숫자 칸이 받지 않는 값(범위 밖, 정수 단위가 아닌 값)인지 봐요.
+function isRefusedByBox({ type, min, max }: TemplateVariable, value: string) {
+    if (type !== "number") return false;
+    const number = Number(value);
+    const steps = min === undefined ? 0 : number - min;
+    return number < (min ?? -Infinity) || number > (max ?? Infinity) || Math.abs(steps - Math.round(steps)) > 1e-9;
 }
 
 export const CustomTemplateForm = ({
@@ -94,11 +102,14 @@ export const CustomTemplateForm = ({
     };
 
     const templateValues = template.variables.reduce<Record<string, string>>((acc, variable) => {
-        acc[variable.key] = getVariableValue(variable.key);
+        const value = getVariableValue(variable.key);
+        // 그런 값으로는 글을 만들지 않아요. 빈 칸처럼 두면 목록에도 오르지 않아요.
+        acc[variable.key] = isRefusedByBox(variable, value) ? "" : value;
         return acc;
     }, {});
     const templateMessage = renderTemplate(template.content, templateValues);
-    const [generatedMessage, editMessage] = useMessageEdit(templateMessage);
+    const requiresRecipientName = template.variables.some((variable) => variable.key === "name");
+    const [generatedMessage, editMessage] = useMessageEdit(templateMessage, requiresRecipientName);
 
     const handleCopy = () => {
         return navigator.clipboard.writeText(generatedMessage);
@@ -119,7 +130,6 @@ export const CustomTemplateForm = ({
     const visibleVariables = renderLayout
         ? template.variables.filter((variable) => variable.key !== "name" && variable.key !== "phone")
         : template.variables;
-    const requiresRecipientName = template.variables.some((variable) => variable.key === "name");
 
     const fields = (
         <>

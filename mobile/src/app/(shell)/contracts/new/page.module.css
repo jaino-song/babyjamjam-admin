@@ -207,6 +207,11 @@
   text-transform: none;
 }
 
+/* Holds the badge's place while the amounts load, so it appears without moving the title. */
+.autoBadgePending {
+  visibility: hidden;
+}
+
 .optionalBadge {
   padding: 2px 6px;
   border-radius: 4px;
@@ -321,6 +326,23 @@
   padding-right: 32px;
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+/* A loading amount keeps the field's frame; only the digits are replaced by the skeleton. */
+.priceInput .formInput[aria-busy="true"] {
+  background: white;
+  cursor: progress;
+  opacity: 1;
+}
+
+.priceSkeleton {
+  position: absolute;
+  top: 50%;
+  right: 38px;
+  width: 84px;
+  height: 16px;
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 
 .priceInput span {

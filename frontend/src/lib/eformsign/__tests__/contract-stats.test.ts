@@ -298,4 +298,16 @@ describe("foldContractStats with a voided contract (계약 파기, BJJ-439)", ()
       ]),
     ).toEqual({ reviewNeeded: 1, signed: 1, sendRequired: 1, drafting: 1, expired: 1 });
   });
+
+  it("counts a reviewer-step temp save (001/06) with the review step and other 001 as drafting", () => {
+    const reviewStep = { step_type: "06", step_name: "제공기관 검토", step_recipient_types: ["01"] };
+    expect(
+      foldContractStats([
+        { status_type: "001", ...reviewStep, display_status: "review" },
+        { status_type: "001", ...reviewStep, display_status: "signed" },
+        { status_type: "001", step_type: "00", step_name: "", step_recipient_types: [] },
+        { status_type: "001", step_type: "05", step_name: "제공기관 검토", step_recipient_types: ["01"] },
+      ]),
+    ).toEqual({ reviewNeeded: 1, signed: 1, sendRequired: 0, drafting: 2, expired: 0 });
+  });
 });

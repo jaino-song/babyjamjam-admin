@@ -244,9 +244,12 @@ test.describe('Client Creation Flow', () => {
             await expect(panel.getByRole('tablist', { name: '고객 유형' })).toBeVisible();
         });
 
-        test('defaults to a self-pay client with out-of-pocket durations', async ({ page }) => {
-            await expect(page.getByRole('tab', { name: '자부담 고객' })).toHaveAttribute('aria-selected', 'true');
-            await expect(page.getByRole('tab', { name: '바우처 고객' })).toHaveAttribute('aria-selected', 'false');
+        test('defaults to a voucher client and shows out-of-pocket durations after switching to self-pay', async ({ page }) => {
+            const selfPayTab = page.getByRole('tab', { name: '자부담 고객' });
+            await expect(page.getByRole('tab', { name: '바우처 고객' })).toHaveAttribute('aria-selected', 'true');
+            await expect(selfPayTab).toHaveAttribute('aria-selected', 'false');
+
+            await selfPayTab.click();
 
             const duration = page.getByRole('combobox', { name: '서비스 기간' });
             await expect(duration.getByRole('option', { name: '1주 (5일)' })).toHaveCount(1);

@@ -7,7 +7,6 @@ import { BellRing, Mail, Send } from "lucide-react";
 import { normalizeApiError } from "@babyjamjam/shared";
 
 import { LoadingState } from "@/components/app/ui/LoadingState";
-import { ButtonLoadingContent } from "@/components/ui/button";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { Switch } from "@/components/ui/switch";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
@@ -22,6 +21,7 @@ import {
 import "@/components/app/mobile-redesign/redesign.css";
 
 import { NotificationSettingsRow } from "./_components/notification-settings-row";
+import { NotificationTestSendButton } from "./_components/notification-test-send-button";
 
 /** Canonical data-component base for the /notification settings route. */
 const NOTIFICATION_SETTINGS_BASE = "mobile_notification_settings";
@@ -50,7 +50,23 @@ export default function NotificationPage() {
     error: appNotificationError,
     subscribe: subscribeAppNotifications,
     unsubscribe: unsubscribeAppNotifications,
+    statusCheck: appNotificationStatusCheck = "ready",
+    retryStatusCheck: retryAppNotificationStatusCheck,
+    vapidKeyStatus = "ready",
+    isVapidKeyRetrying = false,
+    retryVapidKey,
   } = usePushNotification();
+  // Support and subscription are unknown until the browser probe settles: wait, don't guess.
+  const isAppNotificationStatusPending = PWA_NOTIFICATIONS_ENABLED && appNotificationStatusCheck === "pending";
+  const isAppNotificationStatusFailed = PWA_NOTIFICATIONS_ENABLED && appNotificationStatusCheck === "failed";
+  // Enabling needs the VAPID key; turning an existing subscription off never does.
+  const isAppNotificationKeyBlocking =
+    PWA_NOTIFICATIONS_ENABLED
+    && isAppNotificationSupported
+    && !isAppNotificationEnabled
+    && appNotificationPermission !== "denied"
+    && vapidKeyStatus !== "ready";
+  const isAppNotificationKeyFailed = isAppNotificationKeyBlocking && vapidKeyStatus === "failed";
   const isOwner = user?.role === "owner";
   const accountEmail = user?.email?.trim() ?? "";
   const emailNotificationUserId = user?.id ?? "";
@@ -81,7 +97,10 @@ export default function NotificationPage() {
   });
   const appNotificationDisabled =
     isAppNotificationLoading
+    || isAppNotificationStatusPending
+    || isAppNotificationStatusFailed
     || isAppNotificationUpdating
+    || isAppNotificationKeyBlocking
     || !PWA_NOTIFICATIONS_ENABLED
     || !isAppNotificationSupported
     || appNotificationPermission === "denied";
@@ -100,7 +119,9 @@ export default function NotificationPage() {
     ? "이메일 알림은 현재 비활성화되어 있습니다."
     : !accountEmail
       ? <LoadingState inline size="sm" label="현재 계정 이메일을 불러오는 중입니다" data-component={`${NOTIFICATION_SETTINGS_CHANNEL_SECTION}_email-row_info_meta_loading`} />
-      : notificationPreferencesQuery.isFetching
+      // Re-fetching the same account's saved preference keeps the description it already has;
+      // only a preference that has never loaded waits with the spinner.
+      : notificationPreferencesQuery.isFetching && !hasEmailPreference
         ? <LoadingState inline size="sm" label="이메일 알림 설정을 불러오는 중입니다" data-component={`${NOTIFICATION_SETTINGS_CHANNEL_SECTION}_email-row_info_meta_loading`} />
         : updateNotificationPreferencesMutation.isError
           ? "이메일 알림 설정을 저장하지 못했어요. 이전 설정을 유지해요."
@@ -193,7 +214,7 @@ export default function NotificationPage() {
         data-slot="notification-settings-content"
       >
         <div
-          className="list-card pop-up notification-settings-card"
+          className="list-card notification-settings-card"
           data-component={`${NOTIFICATION_SETTINGS_BASE}_content_card`}
           data-slot="notification-settings-card"
         >
@@ -211,10 +232,32 @@ export default function NotificationPage() {
                 dataComponent={`${NOTIFICATION_SETTINGS_CHANNEL_SECTION}_app-row`}
                 label="앱 알림"
                 icon={BellRing}
-                tone={isAppNotificationEnabled ? "primary" : "muted"}
-                description={(
+                tone={isAppNotificationEnabled && !isAppNotificationStatusPending && !isAppNotificationStatusFailed ? "primary" : "muted"}
+                isDescriptionPending={isAppNotificationStatusPending}
+                isControlPending={isAppNotificationStatusPending}
+                pendingControlLabel="앱 알림 상태를 불러오는 중"
+                isControlUnavailable={isAppNotificationStatusFailed}
+                unavailableControlLabel="앱 알림 상태를 확인할 수 없음"
+                description={isAppNotificationStatusFailed ? (
+                  <QueryErrorState
+                    dataComponent={`${NOTIFICATION_SETTINGS_CHANNEL_SECTION}_app-row_load-error`}
+                    size="inline"
+                    title="앱 알림 상태를 확인하지 못했어요"
+                    onRetry={() => retryAppNotificationStatusCheck?.()}
+                  />
+                ) : (
                   <>
-                    {appNotificationDescription}
+                    {isAppNotificationKeyFailed ? (
+                      <QueryErrorState
+                        dataComponent={`${NOTIFICATION_SETTINGS_CHANNEL_SECTION}_app-row_info_meta_key-error`}
+                        size="inline"
+                        title="앱 알림 설정 정보를 불러오지 못했어요"
+                        onRetry={() => retryVapidKey?.()}
+                        isRetrying={isVapidKeyRetrying}
+                      />
+                    ) : (
+                      appNotificationDescription
+                    )}
                     {appNotificationError ? (
                       <span className="notification-row-error">{appNotificationError}</span>
                     ) : null}
@@ -278,17 +321,11 @@ export default function NotificationPage() {
                   tone="primary"
                   description="모든 구독된 디바이스에 테스트 알림을 전송합니다."
                   rightContent={(
-                    <button
-                      type="button"
-                      data-component={`${NOTIFICATION_SETTINGS_ADMIN_SECTION}_test-row_control_send-button`}
-                      className={`notification-action-pill${testNotificationMutation.isPending ? " relative" : ""}`}
-                      aria-busy={testNotificationMutation.isPending || undefined}
-                      data-loading={testNotificationMutation.isPending ? "" : undefined}
-                      onClick={() => testNotificationMutation.mutate()}
-                      disabled={testNotificationMutation.isPending}
-                    >
-                      <ButtonLoadingContent loading={testNotificationMutation.isPending} loadingLabel="전송 중">발송</ButtonLoadingContent>
-                    </button>
+                    <NotificationTestSendButton
+                      dataComponent={`${NOTIFICATION_SETTINGS_ADMIN_SECTION}_test-row_control_send-button`}
+                      isPending={testNotificationMutation.isPending}
+                      onSend={() => testNotificationMutation.mutate()}
+                    />
                   )}
                 />
               </div>

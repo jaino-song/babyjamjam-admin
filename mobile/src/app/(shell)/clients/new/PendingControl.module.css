@@ -1,0 +1,30 @@
+.pendingControl {
+  position: relative;
+}
+
+/* A pending value is drawn inside the control's own padding, clear of its border and chevron. */
+.valueSkeleton {
+  position: absolute;
+  top: 50%;
+  left: 14px;
+  width: min(45%, 150px);
+  height: 16px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.titleSkeleton {
+  display: inline-block;
+  width: 48px;
+  height: 1em;
+  vertical-align: bottom;
+}
+
+/* The toggle's selected side is the unknown: hide the indicator and mute both labels until it is known. */
+.pendingControl[data-pending="selection"] [role="tablist"] > [aria-hidden="true"] {
+  visibility: hidden;
+}
+
+.pendingControl[data-pending="selection"] [role="tab"] {
+  color: hsl(var(--v3-text-muted));
+}

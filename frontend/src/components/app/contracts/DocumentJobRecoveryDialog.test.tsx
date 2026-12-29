@@ -591,6 +591,48 @@ describe("DocumentJobRecoveryDialog", () => {
       expect(finalizeSpy).not.toHaveBeenCalled();
     });
 
+    describe("a finalize job refused for an end date before the contract start", () => {
+      const REFUSED = { documentId: "doc-9", lastErrorCode: "END_DATE_BEFORE_CONTRACT_START" } as const;
+
+      it("states the cause, says nothing was sent, and offers no send", async () => {
+        claimSpy.mockReset().mockResolvedValue(finalizeClaim(REFUSED));
+        renderDialog();
+
+        expect(await screen.findByText("종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 아무것도 전송되지 않았어요.")).toBeInTheDocument();
+        expect(screen.queryByText(/끝내 실패/)).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /보내기|전송|새로 작성/ })).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "처리됨으로 표시" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: OPEN_LABEL })).toBeInTheDocument();
+        expect(createSpy).not.toHaveBeenCalled();
+        expect(finalizeSpy).not.toHaveBeenCalled();
+      });
+
+      it("can be marked handled and then opens the contract", async () => {
+        claimSpy.mockReset().mockResolvedValue(finalizeClaim(REFUSED));
+        const { onViewDocument, onClose, onStartFresh } = renderDialog();
+        const order = trackOrder(onStartFresh, onViewDocument);
+
+        await clickButton(await button(OPEN_LABEL));
+
+        await waitFor(() => expect(onViewDocument).toHaveBeenCalledWith("doc-9"));
+        expect(order).toEqual(["resolve", "viewDocument"]);
+        expect(resolveSpy).toHaveBeenCalledWith("job-1");
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(finalizeSpy).not.toHaveBeenCalled();
+      });
+
+      it("can be marked handled without opening the contract", async () => {
+        claimSpy.mockReset().mockResolvedValue(finalizeClaim(REFUSED));
+        const { onViewDocument, onClose } = renderDialog();
+
+        await openConfirmAndApprove("처리됨으로 표시", "처리됨으로 표시");
+
+        await waitFor(() => expect(resolveSpy).toHaveBeenCalledWith("job-1"));
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+        expect(onViewDocument).not.toHaveBeenCalled();
+      });
+    });
+
     it.each([
       ["a 409", httpError(409, { code: "JOB_NOT_RECOVERABLE", status: "completed" }), "이미 처리됐거나 찾을 수 없는 작업이에요."],
       ["a final 5xx", httpError(502), "처리됨으로 표시하지 못했어요. 다시 시도해 주세요."],

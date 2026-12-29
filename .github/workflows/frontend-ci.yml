@@ -46,15 +46,25 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
-        lane: [static, build, jest-1, jest-2]
+        lane: [jest-1, jest-2, static, build]
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           # The e2e copy drift gate diffs against a base commit; the default
           # depth-1 checkout has no history for it to resolve and the gate
           # would silently skip.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 2
+        with:
           fetch-depth: 0
           persist-credentials: false
 
@@ -138,6 +148,15 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 2
         with:
           fetch-depth: 0
           persist-credentials: false

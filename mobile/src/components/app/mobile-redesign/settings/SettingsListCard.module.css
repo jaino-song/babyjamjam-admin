@@ -1,0 +1,74 @@
+.labeledCountHeader {
+  /* Keep the action column when permissions are still loading. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) calc(72px * var(--glint-ui-scale, 1));
+}
+
+.labeledCount {
+  /* Reserve space for 규칙, four digits and 개. Longer labels and counts can grow. */
+  flex: none;
+  justify-content: center;
+  min-inline-size: calc(4ch + 3em + 0.25rem + 16px * var(--glint-ui-scale, 1));
+  inline-size: max-content;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.settingsListCount {
+  /* Fit both the count text and the existing 1.75rem × 0.7rem skeleton. */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: max(1.75rem, 3.5em);
+  block-size: max(0.7rem, 1em);
+  white-space: nowrap;
+}
+
+.settingsRowLayout {
+  gap: max(12px, calc(11px * var(--glint-ui-scale, 1)));
+}
+
+.automationSettings {
+  /* Reserve one title line and up to three description lines for each setting. */
+  --settings-row-min-block-size: calc((1.1rem + 3 * 0.95rem + 24px) * var(--glint-ui-scale, 1));
+}
+
+.automationRule {
+  /* Two title lines, one count line and three timing lines, plus gap, padding and borders. */
+  --settings-row-min-block-size: calc((2 * 1.1rem + 4 * 0.95rem + 19px) * var(--glint-ui-scale, 1));
+  padding-block: calc(7px * var(--glint-ui-scale, 1));
+}
+
+.settingsRowControl {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: calc(35px * var(--glint-ui-scale, 1));
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.settingsRowTrailingControl:has(> [data-slot="switch"], > [data-slot="skeleton"]) {
+  display: flex;
+  align-items: center;
+}
+
+.settingsRowTrailingControl [data-slot="switch"],
+.settingsRowControl [data-slot="switch"] {
+  position: relative;
+  pointer-events: auto;
+}
+
+.settingsRowTrailingControl [data-slot="switch"]::after,
+.settingsRowControl [data-slot="switch"]::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: max(100%, 44px);
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+
+.settingsRowControl [data-slot="switch-thumb"] {
+  transition: none;
+}

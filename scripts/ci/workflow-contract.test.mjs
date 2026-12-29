@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classifyPaths } from "./impact.mjs";
+import { checkoutRetriesAtBase } from "./impact-checkout-projection.mjs";
 
 const WORKSPACE_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
 const BABY_CASE_KEYS_MIGRATION_NAME = "20261126010000_baby_case_keys";
@@ -142,6 +143,71 @@ function assertUsesPinnedActions(workflow, fileName) {
     }
 }
 
+test("designated CI jobs require the exact bounded checkout pair", async () => {
+    for (const fileName of [
+        "backend-ci.yml", "frontend-ci.yml", "mobile-ci.yml", "ci-impact.yml",
+        "backend-full-flow-ci.yml", "shared-contracts-ci.yml", "mobile-unit-ci.yml", "playwright.yml",
+    ]) {
+        const workflow = await readWorkflow(fileName);
+        assert.ok(checkoutRetriesAtBase(workflow, fileName) !== workflow, `${fileName} must project the bounded checkout pair`);
+    }
+});
+
+test("checkout contract rejects unsafe or ineffective retries", async (t) => {
+    const fileName = "backend-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    const condition = "        if: steps.checkout.outcome != 'success'";
+    const retry = workflow.match(/^      - uses: actions\/checkout@[^\n]+\n        if: steps\.checkout\.outcome != 'success'\n        timeout-minutes: 2\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n/m)?.[0];
+    assert.ok(retry, "backend checks define the retry fixture");
+
+    for (const [label, replacement] of [
+        ["missing retry", ""],
+        ["step inserted before retry", "      - run: pnpm install\n" + retry],
+        ["duplicate retry", retry + retry],
+        ["skipped retry", retry.replace(condition, "        if: false")],
+        ["runs even on cancellation", retry.replace(condition, `${condition} && always()`)],
+        ["uses masked conclusion", retry.replace(".outcome", ".conclusion")],
+        ["ignores final failure", retry.replace("        with:", "        continue-on-error: true\n        with:")],
+        ["wider retry timeout", retry.replace("timeout-minutes: 2", "timeout-minutes: 3")],
+        ["changed credential persistence", retry.replace("persist-credentials: false", "persist-credentials: true")],
+        ["changed revision", retry.replace("          fetch-depth: 0", "          ref: main\n          fetch-depth: 0")],
+        ["extra authentication input", retry.replace("          fetch-depth: 0", "          ssh-key: unapproved\n          fetch-depth: 0")],
+        ["changed fetch depth", retry.replace("fetch-depth: 0", "fetch-depth: 1")],
+        ["disabled workspace cleanup", retry.replace("          fetch-depth: 0", "          clean: false\n          fetch-depth: 0")],
+        ["changed pin", retry.replace(/@[0-9a-f]{40}/, "@v4")],
+    ]) {
+        await t.test(label, () => {
+            assert.notEqual(replacement, retry);
+            assert.throws(() => checkoutRetriesAtBase(workflow.replace(retry, () => replacement), fileName),
+                /backend-ci.yml checks: (exact immediate checkout retry|only two checkout attempts)/);
+        });
+    }
+
+    assert.throws(() => checkoutRetriesAtBase(workflow.replace("timeout-minutes: 1\n", "timeout-minutes: 2\n"), fileName),
+        /backend-ci.yml checks: exact first checkout/);
+
+    const mobile = await readWorkflow("mobile-ci.yml");
+    const unguardedUpload = mobile.replace(/^        if: always\(\) && \(steps\.checkout[^\n]+$/m, "        if: always()");
+    assert.notEqual(unguardedUpload, mobile);
+    assert.throws(() => checkoutRetriesAtBase(unguardedUpload, "mobile-ci.yml"), /requires a successful checkout/);
+});
+
+test("Playwright rejects always-running uploads after failed checkout", async () => {
+    const fileName = "playwright.yml";
+    const workflow = await readWorkflow(fileName);
+    const uploads = stepBlocks(jobBlock(workflow, "test", fileName), "test", fileName)
+        .filter((step) => step[0].includes("uses: actions/upload-artifact@"));
+    assert.equal(uploads.length, 6, "all Playwright reports and the backend log must be covered");
+
+    for (const upload of uploads) {
+        const guarded = upload.join("\n");
+        const unguarded = guarded.replace(/^        if: always\(\) && \(steps\.checkout[^\n]+$/m, "        if: always()");
+        assert.notEqual(unguarded, guarded, "the raw upload must have a checkout guard");
+        assert.throws(() => checkoutRetriesAtBase(workflow.replace(guarded, () => unguarded), fileName),
+            /playwright.yml test: .* requires a successful checkout/);
+    }
+});
+
 test("mobile unit gate selects source and configuration changes but not docs-only paths", async () => {
     const workflow = await readWorkflow("mobile-unit-ci.yml");
 
@@ -168,7 +234,8 @@ test("mobile unit gate selects source and configuration changes but not docs-onl
     assert.match(workflow, /run: pnpm --filter \.\/mobile test/);
     assert.doesNotMatch(workflow, /- 'mobile\/\*\*'/, "a broad mobile glob would select docs-only changes");
     assert.doesNotMatch(workflow, /- 'mobile\/docs\/\*\*'/, "docs-only mobile changes must stay out of the unit gate");
-    assert.doesNotMatch(workflow, /continue-on-error:/, "a skipped or failing unit gate must not be hidden");
+    assert.doesNotMatch(checkoutRetriesAtBase(workflow, "mobile-unit-ci.yml"), /continue-on-error:/,
+        "a skipped or failing unit gate must not be hidden");
     assertUsesPinnedActions(workflow, "mobile-unit-ci.yml");
 });
 
@@ -229,7 +296,7 @@ test("standalone mobile Jest delegates only an exact dev pull request", async (t
 test("standalone mobile contracts run with checkout and Node 20 before pnpm", async () => {
     const fileName = "mobile-unit-ci.yml";
     const workflow = await readWorkflow(fileName);
-    const job = mobileUnitJob(workflow);
+    const job = mobileUnitJob(checkoutRetriesAtBase(workflow, fileName));
     const steps = stepBlocks(job, "mobile-unit", fileName);
     assert.match(workflow, /^permissions:\n  contents: read$/m);
     assert.doesNotMatch(workflow, /^ {2,}[A-Za-z-]+: write$/m);
@@ -291,7 +358,7 @@ test("standalone mobile fallback keeps frozen install, cache, and mandatory CI J
 
 test("required Mobile CI listens on dev PRs and runs the same mandatory Jest", async () => {
     const fileName = "mobile-ci.yml";
-    const workflow = await readWorkflow(fileName);
+    const workflow = checkoutRetriesAtBase(await readWorkflow(fileName), fileName);
     const prTrigger = triggerBlock(workflow, "pull_request", fileName);
     const branches = prTrigger.match(/^    branches: \[([^\n]+)\]$/m);
     assert.ok(branches?.[1].split(",").map((branch) => branch.trim()).includes("dev"));
@@ -375,7 +442,8 @@ test("shared contract gate covers the package and all three consumers", async ()
     assert.match(workflow, /jobs:\n  shared-contracts:/);
     assert.match(workflow, /run: pnpm --filter @babyjamjam\/shared run type-check/);
     assert.match(workflow, /run: pnpm --filter @babyjamjam\/shared test/);
-    assert.doesNotMatch(workflow, /continue-on-error:/, "shared tests must remain a truthful gate");
+    assert.doesNotMatch(checkoutRetriesAtBase(workflow, "shared-contracts-ci.yml"), /continue-on-error:/,
+        "shared tests must remain a truthful gate");
     assertUsesPinnedActions(workflow, "shared-contracts-ci.yml");
 });
 
@@ -406,25 +474,37 @@ test("full-flow gate invokes only the local stubbed harness with bounded runtime
     assert.match(workflow, /EFORMSIGN_SERVICE_RECORD_TEMPLATE_ID:\s*tpl-test/);
     assert.match(workflow, /services:\n      postgres:/);
     assert.doesNotMatch(workflow, /secrets\./, "stubbed full-flow CI must not require provider secrets");
-    assert.doesNotMatch(workflow, /continue-on-error:/, "full-flow failures must remain visible");
+    assert.doesNotMatch(checkoutRetriesAtBase(workflow, "backend-full-flow-ci.yml"), /continue-on-error:/,
+        "full-flow failures must remain visible");
     assertUsesPinnedActions(workflow, "backend-full-flow-ci.yml");
 });
 
 function assertFullFlowScheduling(workflow, fileName) {
-    for (const jobId of ["message-automation-cron", "call-inbox"]) {
+    const fullFlow = jobBlock(workflow, "full-flow", fileName).join("\n");
+    assert.doesNotMatch(fullFlow, /^    (?:needs|if):/m, "full-flow starts in the first wave");
+
+    for (const jobId of ["message-automation-cron", "call-inbox", "baby-record-message-groups"]) {
         const job = jobBlock(workflow, jobId, fileName);
         assert.deepEqual(job.filter((line) => /^    needs:/.test(line)), ["    needs: full-flow"],
             `${jobId} waits only for full-flow`);
         assert.equal(jobCondition(job), "    if: always() && !cancelled()",
             `${jobId} runs after full-flow failure and skips workflow cancellation`);
     }
-    for (const jobId of ["full-flow", "baby-record-message-groups"]) {
-        const job = jobBlock(workflow, jobId, fileName).join("\n");
-        assert.doesNotMatch(job, /^    (?:needs|if):/m, `${jobId} starts in the first wave`);
-    }
+
+    const matrixJob = jobBlock(workflow, "baby-record-message-groups", fileName).join("\n");
+    const strategy = matrixJob.match(/^    strategy:\n(?:^ {6,}.*\n)*/m)?.[0];
+    assert.equal(strategy, [
+        "    strategy:",
+        "      fail-fast: false",
+        "      matrix:",
+        "        include:",
+        "          - database: throwaway_baby_send_work",
+        "          - database: throwaway_baby_bound_expiry",
+        "",
+    ].join("\n"), "baby-record message groups require both matrix entries with fail-fast disabled");
 }
 
-test("short full-flow jobs wait for the first wave and still run after prerequisite failure", async () => {
+test("four delayed full-flow jobs wait for the harness and still run after its failure", async () => {
     const fileName = "backend-full-flow-ci.yml";
     const workflow = await readWorkflow(fileName);
     assertFullFlowScheduling(workflow, fileName);
@@ -433,7 +513,13 @@ test("short full-flow jobs wait for the first wave and still run after prerequis
         ["call-inbox", (job) => job.replace("    needs: full-flow", "    needs: message-automation-cron"), /waits only for full-flow/],
         ["call-inbox", (job) => job.replace("always() && !cancelled()", "success()"), /runs after full-flow failure/],
         ["message-automation-cron", (job) => job.replace("always() && !cancelled()", "always()"), /skips workflow cancellation/],
-        ["baby-record-message-groups", (job) => job.replace("\n    name:", "\n    needs: full-flow\n    name:"), /starts in the first wave/],
+        ["full-flow", (job) => job.replace("\n    name:", "\n    if: false\n    name:"), /starts in the first wave/],
+        ["baby-record-message-groups", (job) => job.replace("    needs: full-flow\n", ""), /waits only for full-flow/],
+        ["baby-record-message-groups", (job) => job.replace("needs: full-flow", "needs: [full-flow, call-inbox]"), /waits only for full-flow/],
+        ["baby-record-message-groups", (job) => job.replace("always() && !cancelled()", "success()"), /runs after full-flow failure/],
+        ["baby-record-message-groups", (job) => job.replace("always() && !cancelled()", "always()"), /skips workflow cancellation/],
+        ["baby-record-message-groups", (job) => job.replace("fail-fast: false", "fail-fast: true"), /both matrix entries with fail-fast disabled/],
+        ["baby-record-message-groups", (job) => job.replace("          - database: throwaway_baby_bound_expiry\n", ""), /both matrix entries with fail-fast disabled/],
     ]) {
         const original = jobBlock(workflow, jobId, fileName).join("\n");
         const changed = change(original);

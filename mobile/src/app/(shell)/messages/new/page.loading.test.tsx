@@ -114,6 +114,8 @@ jest.mock("@/hooks/useClients", () => ({
 jest.mock("@/hooks", () => ({
   useBankAccountInfos: () => ({ data: [], isLoading: mockOptionsLoading }),
   useVoucherPriceInfos: () => ({ data: [], isLoading: mockOptionsLoading }),
+  useVoucherPriceTables: (tables: unknown[]) => tables.map(() => ({ data: [], isLoading: mockOptionsLoading })),
+  useVoucherYears: () => ({ data: undefined }),
 }));
 
 jest.mock("@/lib/api/client", () => ({

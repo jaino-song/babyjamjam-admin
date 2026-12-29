@@ -6,18 +6,11 @@ import { PrismaClient } from "@prisma/client";
 import { SbEmployeeRepository } from "infrastructure/database/repositories/sb.employee.repository";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { EmployeeEntity } from "domain/entities/employee.entity";
+import { assertThrowawayTarget, createCanonicalPhoneReplay } from "./canonical-phone-replay";
 
 // Same opt-in and target guard as the other test/prisma real-DB specs: nothing
 // connects unless both URLs identify the same loopback throwaway database.
 const describeReal = process.env["HOLIDAY_REVIEW_REAL_DB"] === "1" ? describe : describe.skip;
-
-function assertThrowawayTarget(databaseUrl = process.env["DATABASE_URL"], directUrl = process.env["DIRECT_URL"]): void {
-    if (!databaseUrl || !directUrl) throw new Error("Refusing real-DB spec without DATABASE_URL and DIRECT_URL");
-    if (databaseUrl !== directUrl) throw new Error("Refusing real-DB spec: DATABASE_URL and DIRECT_URL differ");
-    if (!/^postgresql:\/\/[A-Za-z0-9_.-]+@(localhost|127\.0\.0\.1)(:\d+)?\/[A-Za-z0-9_]*throwaway[A-Za-z0-9_]*$/.test(databaseUrl)) {
-        throw new Error("Refusing real-DB spec: target must be a loopback throwaway database");
-    }
-}
 
 const BACKEND_DIR = resolve(__dirname, "../..");
 const MIGRATION = "prisma/migrations/20260829130000_add_canonical_phone_identity/migration.sql";
@@ -140,10 +133,15 @@ describeReal("canonical phone identity migration vs client tombstones (real Post
         const patches = [...dev.matchAll(/--file (prisma\/migrations\/[^\s]+\/migration.sql)/g)]
             .flatMap((match) => match[1] ? [match[1]] : []);
         expect(patches.length).toBeGreaterThan(70);
+        const replay = await createCanonicalPhoneReplay(BACKEND_DIR);
         for (const attempt of [1, 2]) {
             for (const file of patches) {
-                const run = runPatch(file);
-                if (run.status !== 0) throw new Error(`dev patch ${file}, attempt ${attempt}: ${run.output}`);
+                try {
+                    await replay(file);
+                } catch (error) {
+                    const detail = error instanceof Error ? error.message : "execution failed";
+                    throw new Error(`dev patch ${file}, attempt ${attempt}: ${detail}`);
+                }
             }
         }
         expect(await prisma.employee.findUniqueOrThrow({ where: { id: original.id } })).toEqual(tomb);
@@ -151,6 +149,24 @@ describeReal("canonical phone identity migration vs client tombstones (real Post
         expect(await prisma.$queryRaw`SELECT indexname FROM pg_indexes WHERE schemaname = 'public'
             AND indexname IN ('employee_branch_id_phone_key', 'client_branch_phone_key')`).toEqual([]);
     }, 300_000);
+
+    it("schema engine reports patch failure and rolls back the earlier client backfill", async () => {
+        const branchId = await newBranch();
+        const client = await insertClient(branchId, "+82 10-5555-6666", null, null);
+        const before = await snapshot([client]);
+        await prisma.employee.createMany({ data: [
+            { branchId, name: "duplicate A", phone: "010-1111-2222", workArea: [], grade: "스탠다드" },
+            { branchId, name: "duplicate B", phone: "01011112222", workArea: [], grade: "스탠다드" },
+        ] });
+
+        const replay = await createCanonicalPhoneReplay(BACKEND_DIR);
+        await expect(replay(MIGRATION)).rejects.toThrow(new Error("Prisma schema engine dbExecute failed"));
+        expect(await snapshot([client])).toEqual(before);
+
+        await prisma.employee.deleteMany({ where: { branchId } });
+        await replay(MIGRATION);
+        expect(await snapshot([client])).toEqual([{ id: client, phoneNormalized: "01055556666", deletedAt: null }]);
+    });
 
     it("0717 still rejects all-row display duplicates and creates its original index before canonical supersession", async () => {
         const branchId = await newBranch();

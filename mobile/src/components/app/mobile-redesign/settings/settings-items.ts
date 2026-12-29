@@ -101,6 +101,8 @@ export type SettingsListItem = {
   active: boolean;
   disabled?: boolean;
   unavailable?: boolean;
+  statusPending?: boolean;
+  subtitlePending?: boolean;
   requiresApproval: boolean;
   rows?: MessageAutomationPolicyRow[];
 };
@@ -166,6 +168,10 @@ export function buildSettingsListItems({
   configuration,
   canWriteConfiguration,
   serviceRecordReminderRules,
+  configurationPending = false,
+  clientRegistrationPending = false,
+  policiesPending = false,
+  serviceRecordLinkPending = false,
 }: {
   serviceRecordReminderRules?: readonly ServiceRecordReminderRuleState[];
   approval: MessageSenderApprovalResponse | undefined;
@@ -173,6 +179,10 @@ export function buildSettingsListItems({
   clientAutoRegistration?: boolean;
   configuration?: MessageAutomationPolicyConfiguration;
   canWriteConfiguration?: boolean;
+  configurationPending?: boolean;
+  clientRegistrationPending?: boolean;
+  policiesPending?: boolean;
+  serviceRecordLinkPending?: boolean;
   policyActivations?: Partial<Record<MessageSettingsPolicyId, boolean>>;
 }): SettingsListItem[] {
   const items: SettingsListItem[] = [];
@@ -203,6 +213,8 @@ export function buildSettingsListItems({
       icon: getAutomationPolicyIcon(policy.id),
       kind: "automation-policy",
       active: policy.active,
+      statusPending: policy.id === SERVICE_RECORD_LINK_POLICY_ID && serviceRecordLinkPending,
+      subtitlePending: configurationPending && timing.length > 0,
       requiresApproval: policy.requiresApproval,
       rows: withCanonicalTimingRows(policy, configuration),
     });
@@ -241,6 +253,7 @@ export function buildSettingsListItems({
       icon: UserPlus,
       kind: "client-registration-policy",
       active: clientAutoRegistration,
+      statusPending: clientRegistrationPending,
       requiresApproval: false,
     },
     {
@@ -253,6 +266,8 @@ export function buildSettingsListItems({
       icon: Repeat2,
       kind: "duplicate-send-policy",
       active: policyActivations?.[DUPLICATE_SEND_POLICY_ITEM_ID] ?? true,
+      statusPending: policiesPending,
+      subtitlePending: configurationPending,
       requiresApproval: true,
       rows: DUPLICATE_SEND_ROWS.map((row) => row.id === "window" ? { ...row, value: configuration ? Number.isFinite(configuration.duplicateWindowHours) ? `최근 ${configuration.duplicateWindowHours}시간` : "입력 확인 필요" : "확인 불가" } : row),
     },
@@ -270,12 +285,14 @@ export function buildSettingsListItems({
   ] : [{ id: "configuration", label: "설정", value: "확인 불가" }];
   items.push({
     id: QUIET_HOURS_POLICY_ITEM_ID,
-    title: "심야 시간 메세지 전송 금지",
+    title: "심야 시간 메시지 전송 금지",
     subtitle: quiet ? `SMS/LMS · ${getPolicyStatusLabel(quiet.enabled)} · ${quiet.start || "입력 확인 필요"}~${quiet.end || "입력 확인 필요"} (한국 시간) · ${quietGroups || "선택된 대상 없음"} · ${quietAction}` : "SMS/LMS 전송 금지 설정을 불러올 수 없습니다.",
     statusLabel: quiet === undefined ? "확인 불가" : getPolicyStatusLabel(quiet.enabled),
     icon: Moon,
     kind: "automation-policy",
     active: quiet?.enabled === true,
+    statusPending: configurationPending,
+    subtitlePending: configurationPending,
     unavailable: quiet === undefined,
     rows: quietRows,
     disabled: canWriteConfiguration === false,

@@ -15,7 +15,7 @@ PRs using the protected base helper. It emits full scope on non-PR backend runs,
 including merge queues. The shard jobs require successful scope, and the
 required check verifies the scope outcome and the results of the selected jobs.
 
-Full backend CI uses four unit jobs and two real-database jobs. Each Jest
+Full backend CI uses two unit jobs and two real-database jobs. Each Jest
 filter partitions the paths Jest discovers with that job's existing selectors.
 The filter assigns the heaviest file first to the shard with the lowest total
 weight. Ties use the backend-relative path and the lowest shard number. This
@@ -43,12 +43,19 @@ Git's HTTP low-speed guard on the checkout step. Git aborts transfers that
 stay below 1,024 bytes per second for 20 seconds, and the pinned checkout
 action can retry the fetch. Total checkout time can exceed 20 seconds.
 
-## Backend full-flow scheduling
+## PR runner scheduling
 
-The full-flow harness and baby-record message-groups matrix start in the first
-wave. Message automation cron and call inbox wait for the full-flow job to
-finish, which frees two early runner slots. Both report their own results after
-success or failure of full-flow and skip when the workflow is cancelled.
+The backend full-flow harness is eligible immediately. Message automation cron,
+call inbox and both baby-record message-groups jobs wait for that harness to
+finish. All four can run independently after success or failure of the harness
+and skip when the workflow is cancelled. Deferring the two matrix entries frees
+two additional early runner slots.
+
+The frontend checks matrix allows three concurrent jobs and lists `jest-1`,
+`jest-2`, `static`, then `build`. This offers the longer lanes first so the
+build can wait for a matrix slot. Together the two changes can free three early
+slots for backend shards in a saturated PR burst. Actual starts depend on the
+GitHub-hosted queue and runner availability.
 
 ## Good tests that caught mistakes
 

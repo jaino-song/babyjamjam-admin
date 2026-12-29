@@ -28,8 +28,6 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 
 import { isMutationFailureMessage, MESSAGE_HISTORY_STATUS_LABELS, normalizeApiError, resolveProblemPresentation } from "@babyjamjam/shared";
-import { cn } from "@/lib/utils";
-import { ActionRow } from "@/components/ui/action-row";
 import { useEformsignAuth } from "@/hooks/useEformsignAuth";
 import { useEformsignDocumentEvents } from "@/hooks/useEformsignDocumentEvents";
 import {
@@ -47,9 +45,9 @@ import { useAllVoucherPriceInfos } from "@/hooks/useVoucherData";
 import { fetchAllMessageLogs } from "@/lib/messages/logs";
 import { formatDateForDisplay } from "@/lib/date/format-date-for-display";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
-import { EformsignDocument } from "@/lib/eformsign/types";
+import type { EformsignDocument, EformsignDocumentOption } from "@/lib/eformsign/types";
 import { KR_BUILTIN_CALENDAR, type KrBusinessDayCalendar } from "@/lib/date/business-days";
-import type { EformsignDocumentOption } from "@/lib/eformsign/types";
+import { invalidateContractDocumentQueries } from "@/lib/contracts/invalidate-document-queries";
 import {
   getStatusCategory,
   isContractReviewWindowOpen,
@@ -89,14 +87,6 @@ import { HeadlessProgressModal } from "@/components/app/eformsign/HeadlessProgre
 import { ContractLinkConfirmationsNotice } from "@/components/app/contracts/contract-link-confirmations-notice";
 import { ContractPdfViewerPlaceholder } from "@/components/app/contracts/contract-pdf-viewer-placeholder";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
-import {
-  TWO_BUTTON_MODAL_ACTIONS,
-  TWO_BUTTON_MODAL_BUTTON,
-  TWO_BUTTON_MODAL_HIDDEN_TITLE,
-  TWO_BUTTON_MODAL_LEFT_BUTTON,
-  TWO_BUTTON_MODAL_QUESTION,
-  TWO_BUTTON_MODAL_SURFACE,
-} from "@/components/app/ui/two-button-modal-look";
 import { ApprovalTwoButtonModal } from "@/components/app/ui/ApprovalTwoButtonModal";
 import { StatusPill } from "@/components/app/ui/status-badge";
 
@@ -107,6 +97,7 @@ import {
   type EformsignStatusCategoryParam,
   type EformsignStatusSignal,
 } from "@/services/api";
+import { ContractListLoadingRows } from "@/components/app/mobile-redesign/ListCardBody";
 import {
   Badge,
   ListCard,
@@ -291,28 +282,6 @@ const CONTRACT_EVENT_TYPE_KEYS = [
 ] as const;
 
 type UnknownRecord = Record<string, unknown>;
-
-function ContractListLoadingRows() {
-  return (
-    <>
-      {Array.from({ length: CONTRACT_LIST_INITIAL_VISIBLE_COUNT }).map((_, index) => (
-        <div
-          className="contracts-loading-row"
-          data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_loading-row"
-          aria-hidden="true"
-          key={`contracts-loading-row-${index}`}
-        >
-          <span className="contracts-loading-avatar skeleton-base" />
-          <span className="contracts-loading-text">
-            <span className="contracts-loading-name skeleton-base" />
-            <span className="contracts-loading-meta skeleton-base" />
-          </span>
-          <span className="contracts-loading-badge skeleton-base" />
-        </div>
-      ))}
-    </>
-  );
-}
 
 const CATEGORY_BY_DISPLAY_STATUS: Record<string, ContractCategory> = {
   pending: "drafting",
@@ -1108,7 +1077,12 @@ function buildClientPrefillFromContract(
 
 function contractEndDateInputValue(
   doc: EformsignDocument,
+  clientEndDate: string | null | undefined,
 ): string {
+  // 서명 뒤에 종료일이 바뀔 수 있어, 계약서에 적힌 날짜보다 고객의 최종 종료일을 먼저 쓴다.
+  const finalEndDate = normalizeDateToYymmdd(clientEndDate ?? "");
+  if (finalEndDate) return finalEndDate;
+
   const clientPrefill = buildClientPrefillFromContract(doc);
   if (clientPrefill.endDate) return clientPrefill.endDate;
 
@@ -2059,7 +2033,8 @@ export default function ContractsPage() {
   const deleteDocument = useDeleteEformsignDocument();
   const { isLoaded: isEformsignLoaded, openDocument } = useEformsign();
   const [finalizeDoc, setFinalizeDoc] = useState<EformsignDocument | null>(null);
-  const [finalizeEndDateInput, setFinalizeEndDateInput] = useState("");
+  // null이면 직원이 고치지 않은 상태라, 고객 정보가 늦게 와도 기본 날짜가 따라 바뀐다.
+  const [finalizeEndDateEdit, setFinalizeEndDateEdit] = useState<string | null>(null);
   const [isFinalizeDialogOpen, setIsFinalizeDialogOpen] = useState(false);
   const [isServiceRecordFinalizeConfirmOpen, setIsServiceRecordFinalizeConfirmOpen] = useState(false);
   const [isFinalizeSubmitting, setIsFinalizeSubmitting] = useState(false);
@@ -2148,7 +2123,7 @@ export default function ContractsPage() {
             closeStaffIframe();
             setStaffDocumentOption(null);
             setFinalizeDoc(null);
-            setFinalizeEndDateInput("");
+            setFinalizeEndDateEdit(null);
             completeContractMutation("finalize", documentId);
             toast({ variant: "success", description: "계약서를 완료 처리했어요" });
             queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
@@ -2194,6 +2169,11 @@ export default function ContractsPage() {
     toast,
   ]);
 
+  // The cached summary can predate a change to the client's end date; every opening reads it again.
+  const refreshDocumentClientSummaries = useCallback(() => {
+    void queryClient.refetchQueries({ queryKey: ["eformsign-doc-client-names"], exact: true });
+  }, [queryClient]);
+
   const openFinalize = (
     doc: EformsignDocument,
   ) => {
@@ -2210,18 +2190,14 @@ export default function ContractsPage() {
     setFinalizeProgress(INITIAL_HEADLESS_PROGRESS);
 
     if (isServiceRecordDocument(doc, serviceRecordTemplateIds)) {
-      setFinalizeEndDateInput("");
+      setFinalizeEndDateEdit(null);
       setIsFinalizeDialogOpen(false);
       setIsServiceRecordFinalizeConfirmOpen(true);
       return;
     }
 
-    setFinalizeEndDateInput(resolveFinalizeDateInput(
-      finalizeDoc?.id,
-      doc.id,
-      finalizeEndDateInput,
-      contractEndDateInputValue(doc),
-    ));
+    refreshDocumentClientSummaries();
+    setFinalizeEndDateEdit(resolveFinalizeDateInput(finalizeDoc?.id, doc.id, finalizeEndDateEdit, null));
     setIsServiceRecordFinalizeConfirmOpen(false);
     setIsFinalizeDialogOpen(true);
   };
@@ -2310,6 +2286,12 @@ export default function ContractsPage() {
       setFinalizeErrorHint("서비스 종료일을 6자리(YYMMDD)로 입력해주세요.");
       return;
     }
+    // A refetch can start between the last render and this click; its date is not in the input yet.
+    if (
+      !isServiceRecordFinalize
+      && finalizeEndDateEdit === null
+      && queryClient.isFetching({ queryKey: ["eformsign-doc-client-names"], exact: true }) > 0
+    ) return;
 
     const documentId = finalizeDoc.id;
     if (!beginContractMutation("finalize", documentId)) return;
@@ -2379,7 +2361,7 @@ export default function ContractsPage() {
             description: `${isServiceRecordFinalize ? "제공기록지" : "계약서"}를 완료 처리했어요`,
           });
           setFinalizeDoc(null);
-          setFinalizeEndDateInput("");
+          setFinalizeEndDateEdit(null);
         }, 800);
         return;
       }
@@ -2475,15 +2457,15 @@ export default function ContractsPage() {
     requireAccessToken: false,
   });
   const refreshContractsFromEvent = useCallback(
-    (event: { documentId?: string }) => {
-      // documents() 광역 prefix가 all/paginated/status-counts 하위 키를 전부 덮는다.
-      void queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
-      void queryClient.invalidateQueries({ queryKey: ["eformsign-doc-client-names"] });
-      void queryClient.invalidateQueries({ queryKey: ["eformsign-document-detail"] });
-
-      if (event.documentId) {
-        void queryClient.invalidateQueries({ queryKey: ["eformsign-document-detail", event.documentId] });
-      }
+    () => {
+      invalidateContractDocumentQueries(
+        queryClient,
+        [
+          eformsignQueryKeys.documents(),
+          ["eformsign-doc-client-names"],
+          ["eformsign-document-detail"],
+        ],
+      );
     },
     [queryClient],
   );
@@ -2637,7 +2619,11 @@ export default function ContractsPage() {
   };
   const isStatusCountsUnavailable = (isStatusCountsError || isTemplateIdLoadFailed) && statusCountsData === undefined;
   const isStatusCountsStale = isStatusCountsError && statusCountsData !== undefined;
-  const { data: documentClientSummaries = [] } = useQuery({
+  const {
+    data: documentClientSummaries = [],
+    isPending: isClientSummariesPending,
+    isFetching: isClientSummariesFetching,
+  } = useQuery({
     queryKey: ["eformsign-doc-client-names"],
     queryFn: eformsignApi.getDocumentClientNames,
     enabled: isAuthenticated,
@@ -2664,6 +2650,18 @@ export default function ContractsPage() {
     () => new Map(documentClientSummaries.map((summary) => [summary.documentId, summary])),
     [documentClientSummaries],
   );
+  // Untouched, the date follows the summaries: it waits while they load or refetch. A failed
+  // refetch leaves the cached summary in place and the date uses it; the contract's own date
+  // applies only when there is no summary at all.
+  const isFinalizeEndDatePending = finalizeEndDateEdit === null
+    && (isClientSummariesPending || isClientSummariesFetching);
+  let finalizeEndDateInput = finalizeEndDateEdit ?? "";
+  if (finalizeDoc && finalizeEndDateEdit === null && !isFinalizeEndDatePending) {
+    finalizeEndDateInput = contractEndDateInputValue(
+      finalizeDoc,
+      documentClientSummaryById.get(finalizeDoc.id)?.clientEndDate,
+    );
+  }
 
   const missingCustomerNameDocumentIds = useMemo(
     () =>
@@ -2764,13 +2762,9 @@ export default function ContractsPage() {
         ? selectedDetailDoc
         : displayDocuments.find((item) => item.id === documentId);
       if (!targetDocument || isServiceRecordDocument(targetDocument, serviceRecordTemplateIds)) return;
+      refreshDocumentClientSummaries();
       setFinalizeDoc(targetDocument);
-      setFinalizeEndDateInput(resolveFinalizeDateInput(
-        finalizeDoc?.id,
-        documentId,
-        finalizeEndDateInput,
-        contractEndDateInputValue(targetDocument),
-      ));
+      setFinalizeEndDateEdit(resolveFinalizeDateInput(finalizeDoc?.id, documentId, finalizeEndDateEdit, null));
       setFinalizeErrorHint(null);
       setIsServiceRecordFinalizeConfirmOpen(false);
       setIsFinalizeDialogOpen(true);
@@ -2779,7 +2773,14 @@ export default function ContractsPage() {
         if (input instanceof HTMLElement) input.focus();
       }, 0);
     },
-    [displayDocuments, finalizeDoc?.id, finalizeEndDateInput, selectedDetailDoc, serviceRecordTemplateIds],
+    [
+      displayDocuments,
+      finalizeDoc?.id,
+      finalizeEndDateEdit,
+      refreshDocumentClientSummaries,
+      selectedDetailDoc,
+      serviceRecordTemplateIds,
+    ],
   );
 
   // 섹션·검색·삭제 필터는 서버가 페이지 slice 이전에 적용한다.
@@ -2884,7 +2885,12 @@ export default function ContractsPage() {
   const totalDocs = totalRows;
   const activeSectionLabel = activeSection === "maternal-contracts" ? "산모 계약서" : activeSection === "service-records" ? "제공기록지" : "자동화";
   const listCount = activeSection === "automations" ? undefined : isContractsLoading ? (
-    <span className="contracts-count-placeholder skeleton-base" aria-label="계약서 불러오는 중" />
+    <span
+      className="contracts-count-placeholder skeleton-base"
+      data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_header_count-placeholder"
+      data-slot="contracts-count-placeholder"
+      aria-label="계약서 불러오는 중"
+    />
   ) : isListLoadFailed ? (
     "—"
   ) : (
@@ -2902,9 +2908,9 @@ export default function ContractsPage() {
       }}
       list={
         <div
-          className="shell-content flex-col gap-[calc(8px*var(--glint-ui-scale,1))]"
+          className="shell-content contracts-list-content flex-col gap-[calc(8px*var(--glint-ui-scale,1))]"
           data-component="mobile_contracts_detail-sheet_stack_list-page_content"
-          data-slot="list-content"
+          data-slot="contracts-list-content"
         >
           <MobileSectionNav
             data-component="mobile_contracts_detail-sheet_stack_list-page_content_section-nav"
@@ -2931,18 +2937,15 @@ export default function ContractsPage() {
             activeFilter={activeFilter}
             onFilterChange={(label) => setActiveFilter(label as FilterKey)}
             scrollRef={activeSection === "automations" ? undefined : scrollContainerRef}
-            loadMore={
-              activeSection === "automations" ? false : isContractsLoading ? (
-                <div
-                  className="contracts-load-more-placeholder skeleton-base"
-                  data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_load-more_placeholder"
-                  aria-hidden="true"
-                />
-              ) : (
-                isInitialLoad && hasMore
-              )
-            }
-            onLoadMore={loadMore}
+            loadMore={activeSection === "automations" ? false : isContractsLoading ? (
+              <div
+                className="contracts-load-more-placeholder skeleton-base"
+                data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_load-more_placeholder"
+                data-slot="contracts-load-more-placeholder"
+                aria-hidden="true"
+              />
+            ) : isInitialLoad && hasMore}
+            onLoadMore={activeSection === "automations" ? undefined : loadMore}
             isLoadingMore={isFetchingNextPage}
             beforeScroll={activeSection === "automations" ? undefined : (
               <>
@@ -2984,7 +2987,11 @@ export default function ContractsPage() {
                 onEdit={() => setIsAutomationEditorOpen(true)}
               />
             ) : isContractsLoading ? (
-              <ContractListLoadingRows />
+              <ContractListLoadingRows
+                data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_loading-row"
+                rowCount={CONTRACT_LIST_INITIAL_VISIBLE_COUNT}
+                serviceRecords={activeSection === "service-records"}
+              />
             ) : isListLoadFailed ? (
               <QueryErrorState
                 dataComponent="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_load-error"
@@ -3011,7 +3018,7 @@ export default function ContractsPage() {
               <>
                 {visibleSections.map((section) => (
                 <div className="section-block" key={section.key}>
-                  {section.docs.map((doc, idx) => {
+                  {section.docs.map((doc) => {
                     const cat = categorize(doc, calendar);
                     const tones = categoryTones(cat);
                     const meta = progressLabel(doc, calendar);
@@ -3035,6 +3042,7 @@ export default function ContractsPage() {
                     return (
                       <ListItemRow
                         key={doc.id}
+                        className={isServiceRecordRow ? "service-record-list-item" : undefined}
                         data-component="mobile_contracts_detail-sheet_stack_list-page_content_list-card_body_row"
                         left={
                           <div
@@ -3051,7 +3059,6 @@ export default function ContractsPage() {
                           </div>
                         }
                         name={name}
-                        style={{ animationDelay: `${Math.min(idx, 4) * 40}ms` }}
                         meta={
                           isServiceRecordRow ? (
                             <>
@@ -3217,59 +3224,46 @@ export default function ContractsPage() {
         onConfirm={handleFinalizeSubmit}
       />
 
-      {isFinalizeDialogOpen && finalizeDoc ? (
-        <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/60 p-5" data-component="mobile_contracts_finalize-dialog">
-          <div className={TWO_BUTTON_MODAL_SURFACE}>
-            <h2 className={TWO_BUTTON_MODAL_HIDDEN_TITLE}>최종 확인</h2>
-            <p className={TWO_BUTTON_MODAL_QUESTION}>
-              계약을 완료 처리하기 전에 서비스 종료일을 확인해주세요.
-            </p>
-            <label className="mb-1.5 block text-[0.7rem] font-bold uppercase tracking-wide text-v3-text-muted">
-              서비스 종료일
-            </label>
-            <input
-              id={CONTRACT_FINALIZE_END_DATE_INPUT_ID}
-              data-component={CONTRACT_FINALIZE_END_DATE_INPUT_ID}
-              className="box-border w-full rounded-xl border-[1.5px] border-v3-border bg-white px-3.5 py-3 text-[0.9rem] text-v3-dark outline-none focus:border-v3-primary"
-              value={finalizeEndDateInput}
-              onChange={(e) => setFinalizeEndDateInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
-              inputMode="numeric"
-              maxLength={6}
-              placeholder="YYMMDD"
-              autoFocus
-            />
-            {finalizeErrorHint ? (
-              <div className="mt-2 text-[0.72rem] font-semibold text-v3-burgundy">
-                {finalizeErrorHint}
-              </div>
-            ) : null}
-            <ActionRow className={TWO_BUTTON_MODAL_ACTIONS}>
-              <Button
-                type="button"
-                variant="neutral"
-                className={cn(TWO_BUTTON_MODAL_BUTTON, TWO_BUTTON_MODAL_LEFT_BUTTON)}
-                data-component="mobile_contracts_finalize-dialog_cancel"
-                onClick={closeFinalizeDialog}
-                disabled={isFinalizeSubmitting}
-              >
-                취소
-              </Button>
-              <Button
-                type="button"
-                variant="default"
-                className={TWO_BUTTON_MODAL_BUTTON}
-                data-component="mobile_contracts_finalize-dialog_confirm"
-                onClick={() => void handleFinalizeSubmit()}
-                disabled={isFinalizeSubmitting}
-                loading={isFinalizeSubmitting}
-                loadingLabel="처리 중"
-              >
-                완료
-              </Button>
-            </ActionRow>
+      <MobileTwoButtonModal
+        data-component="mobile_contracts_finalize-dialog"
+        open={isFinalizeDialogOpen && finalizeDoc !== null}
+        title="최종 확인"
+        description="계약을 완료 처리하기 전에 서비스 종료일을 확인해주세요."
+        cancelLabel="취소"
+        confirmLabel="완료"
+        confirmVariant="default"
+        actionOrder="cancel-confirm"
+        loading={isFinalizeSubmitting}
+        confirmDisabled={isFinalizeEndDatePending}
+        onOpenChange={(open) => {
+          if (!open && !isFinalizeSubmitting) closeFinalizeDialog();
+        }}
+        onCancel={closeFinalizeDialog}
+        onConfirm={handleFinalizeSubmit}
+      >
+        <label
+          htmlFor={CONTRACT_FINALIZE_END_DATE_INPUT_ID}
+          className="mb-1.5 block text-[0.7rem] font-bold uppercase tracking-wide text-v3-text-muted"
+        >
+          서비스 종료일
+        </label>
+        <input
+          id={CONTRACT_FINALIZE_END_DATE_INPUT_ID}
+          data-component={CONTRACT_FINALIZE_END_DATE_INPUT_ID}
+          className="box-border w-full rounded-xl border-[1.5px] border-v3-border bg-white px-3.5 py-3 text-[0.9rem] text-v3-dark outline-none focus:border-v3-primary"
+          value={finalizeEndDateInput}
+          onChange={(e) => setFinalizeEndDateEdit(e.target.value.replace(/\D/g, "").slice(0, 6))}
+          inputMode="numeric"
+          maxLength={6}
+          placeholder={isFinalizeEndDatePending ? "종료일 불러오는 중" : "YYMMDD"}
+          autoFocus
+        />
+        {finalizeErrorHint ? (
+          <div className="mt-2 text-[0.72rem] font-semibold text-v3-burgundy">
+            {finalizeErrorHint}
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </MobileTwoButtonModal>
 
       <HeadlessProgressModal
         open={isFinalizeProgressOpen}

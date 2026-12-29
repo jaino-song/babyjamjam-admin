@@ -5,6 +5,8 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffectEvent,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -61,6 +63,119 @@ const SHEET_DRAG_COMMIT_VELOCITY_PX_PER_MS = 0.5;
 const SHEET_DRAG_VELOCITY_RECENCY_MS = 100;
 const SHEET_DRAG_INTERACTIVE_SELECTOR =
   'button,a,input,select,textarea,[role="button"]';
+
+const RADIX_MODAL_SELECTOR = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+const SHEET_OVERLAY_SELECTOR = [
+  '[data-slot="dropdown-menu-content"]',
+  '[data-slot="dropdown-menu-sub-content"]',
+  '[data-slot="popover-content"]',
+  '[data-slot="select-content"]',
+  '[data-slot="dialog-content"]',
+  '[data-slot="alert-dialog-content"]',
+].map((selector) => `${selector}:not([data-state="closed"])`).concat("dialog[open]", RADIX_MODAL_SELECTOR).join(",");
+const TOAST_LIVE_REGION_SELECTOR = '[role="status"][aria-live]';
+const TOAST_CLOSE_SELECTOR = '[data-slot="toast-close"]';
+const SHEET_ANNOUNCEMENT_SELECTOR = `${TOAST_LIVE_REGION_SELECTOR}, [data-sonner-toaster]`;
+const ACTIVE_TOAST_CLOSE_SELECTOR = `${TOAST_LIVE_REGION_SELECTOR} > :not(.animate-out) > ${TOAST_CLOSE_SELECTOR}`;
+const SHEET_OVERLAY_SUPPORT_SELECTOR = [
+  '[data-radix-focus-guard]',
+  '[data-slot="dialog-overlay"][data-state="open"]',
+  '[data-slot="alert-dialog-overlay"][data-state="open"]',
+].join(",");
+const SHEET_TABBABLE_SELECTOR =
+  'a[href], button, input:not([type="hidden"]), select, textarea, [contenteditable="true"], [tabindex]';
+
+type ModalSheet = {
+  sheet: HTMLDivElement;
+  scrim: HTMLButtonElement | null;
+  lastFocused: HTMLElement | null;
+};
+const modalSheets: ModalSheet[] = [];
+const sheetInertElements = new Set<HTMLElement>();
+
+function syncSheetIsolation() {
+  const top = modalSheets.at(-1);
+  const nextInert = new Set<HTMLElement>();
+  if (top) {
+    // Radix menus, popovers, selects and dialogs may mount beside the app.
+    // Keep their portal branches and live regions available to the top sheet.
+    const allowed = new Set<Element>([
+      top.sheet,
+      ...document.body.querySelectorAll(
+        `${SHEET_OVERLAY_SELECTOR}, ${SHEET_ANNOUNCEMENT_SELECTOR}, ${SHEET_OVERLAY_SUPPORT_SELECTOR}`,
+      ),
+    ]);
+    if (top.scrim) allowed.add(top.scrim);
+
+    // Direct Radix dialogs, such as MobileTwoButtonModal, have an unlabelled
+    // overlay immediately before the content in the body portal.
+    for (const dialog of document.body.querySelectorAll(RADIX_MODAL_SELECTOR)) {
+      const overlay = dialog.previousElementSibling;
+      if (dialog.parentElement === document.body && overlay?.matches('[data-state="open"]:not([role])')) {
+        allowed.add(overlay);
+      }
+    }
+
+    const paths = new Set<Element>();
+    for (const target of allowed) {
+      for (let parent = target.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        paths.add(parent);
+      }
+    }
+    const visit = (parent: Element) => {
+      for (const child of parent.children) {
+        if (allowed.has(child)) continue;
+        if (paths.has(child)) visit(child);
+        else if (child instanceof HTMLElement) nextInert.add(child);
+      }
+    };
+    visit(document.body);
+  }
+  for (const element of sheetInertElements) {
+    if (nextInert.has(element)) continue;
+    element.removeAttribute("inert");
+    sheetInertElements.delete(element);
+  }
+  for (const element of nextInert) {
+    if (element.hasAttribute("inert")) continue;
+    element.setAttribute("inert", "");
+    sheetInertElements.add(element);
+  }
+}
+
+function getTabStops(root: HTMLElement) {
+  return Array.from(root.querySelectorAll<HTMLElement>(SHEET_TABBABLE_SELECTOR))
+    .filter((element) => {
+      if (element.tabIndex < 0 || element.matches(":disabled") || element.closest('[inert], [hidden], [aria-hidden="true"]')) {
+        return false;
+      }
+      if (typeof element.checkVisibility === "function") {
+        return element.checkVisibility({ visibilityProperty: true });
+      }
+      for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (style.display === "none" || style.visibility === "hidden") return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (a.tabIndex || Infinity) - (b.tabIndex || Infinity));
+}
+
+function focusSheet(sheet: HTMLElement) {
+  const target = getTabStops(sheet)[0] ?? sheet;
+  target.focus({ preventScroll: true });
+}
+
+function restoreSheetFocus(sheet: HTMLElement, opener: HTMLElement | null) {
+  const parent = modalSheets.at(-1)?.sheet;
+  if (opener?.isConnected && !opener.closest("[inert]") && (!parent || parent.contains(opener))) {
+    opener.focus({ preventScroll: true });
+  }
+  if (sheet.contains(document.activeElement) && document.activeElement instanceof HTMLElement) {
+    document.activeElement.blur();
+  }
+  if (parent && !parent.contains(document.activeElement)) focusSheet(parent);
+}
 
 interface SheetDragState {
   pointerId: number | null;
@@ -137,32 +252,163 @@ export function MobileDetailStack({
   closeDisabled?: boolean;
 }) {
   const sheetRef = useRef<HTMLDivElement>(null);
-  const openerRef = useRef<HTMLElement | null>(null);
-  const wasOpenRef = useRef(false);
+  const scrimRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const pendingRestoreRef = useRef<{ opener: HTMLElement | null } | null>(null);
+  const sheetTitleId = useId();
+  const isModal = detailRole === "dialog" && detailAriaModal === true;
+  const closeFromKeyboard = useEffectEvent(() => {
+    if (!closeDisabled) onClose();
+  });
+
+  useLayoutEffect(() => {
+    const sheet = sheetRef.current;
+    if (!sheet || !isModal || !isOpen || detailAriaLabelledBy) return;
+
+    const updateLabel = () => {
+      const title = sheet.querySelector<HTMLElement>("[data-slot='sheet-title'], .client-detail-name, h1, h2, h3");
+      if (!title) {
+        sheet.removeAttribute("aria-labelledby");
+        return;
+      }
+      if (!title.id) title.id = sheetTitleId;
+      sheet.setAttribute("aria-labelledby", title.id);
+    };
+    updateLabel();
+    const observer = new MutationObserver(updateLabel);
+    observer.observe(sheet, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [detailAriaLabelledBy, isModal, isOpen, sheetTitleId]);
 
   useLayoutEffect(() => {
     const sheet = sheetRef.current;
     if (!sheet) return;
+    const pendingRestore = pendingRestoreRef.current;
+    pendingRestoreRef.current = null;
+
+    if (!isOpen) {
+      if (pendingRestore) restoreSheetFocus(sheet, pendingRestore.opener);
+      sheet.setAttribute("inert", "");
+      sheet.setAttribute("aria-hidden", "true");
+      return;
+    }
 
     const active = document.activeElement;
-    if (isOpen && !wasOpenRef.current) {
-      openerRef.current = active instanceof HTMLElement && !sheet.contains(active)
-        ? active
-        : null;
-    }
-    if (!isOpen && active instanceof HTMLElement && sheet.contains(active)) {
-      const opener = openerRef.current;
-      if (opener?.isConnected && !sheet.contains(opener)) {
-        opener.focus({ preventScroll: true });
+    const parent = modalSheets.at(-1);
+    const previousFocus = parent && !parent.sheet.contains(active) ? parent.lastFocused : active;
+    const opener = pendingRestore?.opener ?? triggerRef.current ??
+      (previousFocus instanceof HTMLElement && !sheet.contains(previousFocus) ? previousFocus : null);
+    triggerRef.current = null;
+    sheet.removeAttribute("inert");
+    sheet.setAttribute("aria-hidden", "false");
+    const modal: ModalSheet = { sheet, scrim: scrimRef.current, lastFocused: null };
+    let focusedOverlay: Element | null = null;
+    let focusedToastTarget: HTMLElement | null = null;
+    const isTop = () => modalSheets.at(-1) === modal;
+
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      if (!isTop() || !(target instanceof HTMLElement)) return;
+      focusedToastTarget = null;
+      if (sheet.contains(target)) {
+        modal.lastFocused = target;
+        focusedOverlay = null;
+        return;
       }
-      // The opener may have unmounted or become unfocusable.
-      if (sheet.contains(document.activeElement)) active.blur();
+      const overlay = target.closest(SHEET_OVERLAY_SELECTOR);
+      if (overlay) {
+        focusedOverlay = overlay;
+        return;
+      }
+      if (target.closest(`${SHEET_ANNOUNCEMENT_SELECTOR}, [data-radix-focus-guard]`)) {
+        const toast = target.closest(`${TOAST_LIVE_REGION_SELECTOR} > *`);
+        if (toast?.querySelector(`:scope > ${TOAST_CLOSE_SELECTOR}`)) focusedToastTarget = target;
+        return;
+      }
+      focusSheet(sheet);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isTop() || event.defaultPrevented || event.isComposing) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest(SHEET_OVERLAY_SELECTOR)) return;
+
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeFromKeyboard();
+      }
+      if (event.key === "Tab") {
+        const sheetStops = getTabStops(sheet);
+        const sheetEdge = event.shiftKey ? sheetStops[0] : sheetStops.at(-1);
+        const current = document.activeElement;
+        if (current instanceof HTMLElement && current !== sheetEdge && sheetStops.includes(current)) return;
+
+        // The live region is outside the sheet. Visit its active toast after the sheet controls.
+        const toastStops = Array.from(document.body.querySelectorAll(ACTIVE_TOAST_CLOSE_SELECTOR))
+          .flatMap(({ parentElement: toast }) => toast && !sheet.contains(toast) ? getTabStops(toast) : []);
+        const stops = [...sheetStops, ...toastStops];
+        const currentIndex = stops.findIndex((stop) => stop === current);
+        const step = event.shiftKey ? -1 : 1;
+        const next = currentIndex === -1 ? undefined : stops[currentIndex + step];
+        const wrap = event.shiftKey ? stops.at(-1) : stops[0];
+        event.preventDefault();
+        (next ?? wrap ?? sheet).focus({ preventScroll: true });
+      }
+    };
+
+    const observer = isModal ? new MutationObserver(() => {
+      if (!isTop()) return;
+      syncSheetIsolation();
+      // A controlled Radix dialog or a departing toast may leave focus on the body.
+      const overlayRemoved = focusedOverlay && !focusedOverlay.isConnected;
+      const toastTargetRemoved = focusedToastTarget && !focusedToastTarget.isConnected;
+      if ((!overlayRemoved && !toastTargetRemoved) || document.activeElement !== document.body ||
+        sheet.closest('[aria-hidden="true"]')) return;
+      focusedOverlay = null;
+      focusedToastTarget = null;
+      if (modal.lastFocused?.isConnected && !modal.lastFocused.closest("[inert]")) {
+        modal.lastFocused.focus({ preventScroll: true });
+      }
+      if (!sheet.contains(document.activeElement)) focusSheet(sheet);
+    }) : null;
+    if (isModal) {
+      // Layout effects run inside-out. Keep a sheet mounted in this sheet above its parent.
+      const nestedIndex = modalSheets.findIndex((item) => sheet.contains(item.sheet));
+      modalSheets.splice(nestedIndex === -1 ? modalSheets.length : nestedIndex, 0, modal);
+      syncSheetIsolation();
+      document.addEventListener("focusin", onFocusIn);
+      document.addEventListener("keydown", onKeyDown);
+      if (isTop() && !sheet.contains(document.activeElement)) focusSheet(sheet);
+      observer?.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-state", "open", "aria-hidden"],
+      });
     }
-    // Apply isolation only after focus has left, including prop-driven closes.
-    sheet.setAttribute("aria-hidden", String(!isOpen));
-    sheet.toggleAttribute("inert", !isOpen);
-    wasOpenRef.current = isOpen;
-  }, [isOpen]);
+
+    return () => {
+      const restoreFocus = isTop() || (!isModal && sheet.contains(document.activeElement));
+      if (isModal) {
+        observer?.disconnect();
+        document.removeEventListener("focusin", onFocusIn);
+        document.removeEventListener("keydown", onKeyDown);
+        modalSheets.splice(modalSheets.indexOf(modal), 1);
+        syncSheetIsolation();
+      }
+      if (restoreFocus) {
+        // React can restore the old focused node during commit. On a controlled
+        // close, the next layout effect restores the trigger after that step.
+        const pending = { opener };
+        pendingRestoreRef.current = pending;
+        queueMicrotask(() => {
+          // Route changes can unmount the sheet instead of rendering it closed.
+          if (pendingRestoreRef.current !== pending || sheet.isConnected) return;
+          pendingRestoreRef.current = null;
+          if (document.activeElement === document.body) restoreSheetFocus(sheet, opener);
+        });
+      }
+    };
+  }, [isModal, isOpen]);
 
   const [isSheetDragging, setIsSheetDragging] = useState(false);
   const dragRef = useRef<SheetDragState>({
@@ -320,17 +566,32 @@ export function MobileDetailStack({
           data-component={listDataComponent ?? `${dataComponent}_stack_list-page`}
           data-slot="mobile-detail-stack-list-page"
           aria-hidden={list == null}
+          onClick={(event) => {
+            const opener = event.target instanceof Element
+              ? event.target.closest<HTMLElement>(SHEET_TABBABLE_SELECTOR)
+              : null;
+            if (isOpen || !opener || !event.currentTarget.contains(opener)) return;
+            // A pointer click on a button can leave focus on the body in Safari.
+            // Clear the candidate after the discrete update has committed.
+            triggerRef.current = opener;
+            queueMicrotask(() => {
+              if (triggerRef.current === opener) triggerRef.current = null;
+            });
+          }}
         >
           {list}
         </div>
         <button
+          ref={scrimRef}
           type="button"
           aria-label={closeLabel}
           className={cn("scrim", scrimClassName)}
           data-component={scrimDataComponent ?? `${dataComponent}_stack_scrim`}
           data-slot="mobile-detail-stack-scrim"
           onClick={onClose}
-          disabled={scrimDisabled}
+          disabled={!isOpen || scrimDisabled || closeDisabled}
+          tabIndex={isModal ? -1 : undefined}
+          aria-hidden={isModal || undefined}
         />
         <div
           ref={sheetRef}
@@ -343,8 +604,10 @@ export function MobileDetailStack({
           data-slot="mobile-detail-stack-detail-page"
           role={detailRole}
           aria-modal={detailAriaModal}
+          aria-label={isModal ? "상세 정보" : undefined}
           aria-labelledby={detailAriaLabelledBy}
           aria-describedby={detailAriaDescribedBy}
+          tabIndex={isModal ? -1 : undefined}
         >
           <div
             data-component={`${detailDataComponent ?? `${dataComponent}_stack_detail-page`}_handle`}
@@ -425,6 +688,8 @@ export function MobileDetailSheet({
       onClose={onClose}
       list={list}
       detailDataComponent={detailDataComponent}
+      detailRole="dialog"
+      detailAriaModal
       sheetTitle={sheetTitle}
       sectionClassName="mobile-detail-sheet relative flex flex-col flex-1 min-h-0 overflow-hidden -mx-4 -mb-24"
       sectionStyle={{ minHeight: "var(--mobile-detail-sheet-min-height, calc(100dvh - 80px))" }}
@@ -786,6 +1051,8 @@ export function DetailTabPills({
       ref={tabsRef}
       className="filter-row detail-tabs"
       data-component={dataComponent}
+      data-slot="detail-tabs"
+      data-source-component="DetailTabPills"
     >
       {tabs.map((tab) => {
         const isActive = activeTab === tab.id;
@@ -797,6 +1064,8 @@ export function DetailTabPills({
               buttonRefs.current[tab.id] = button;
             }}
             className={cn("filter-pill", isActive && "active")}
+            data-component={`${dataComponent}_tab`}
+            data-slot="detail-tab"
             data-tab={tab.id}
             aria-pressed={isActive}
             onClick={(event) => handleTabClick(event, tab.id)}
@@ -809,6 +1078,7 @@ export function DetailTabPills({
         ref={indicatorRef}
         className="detail-tabs-indicator"
         data-component={`${dataComponent}_indicator`}
+        data-slot="detail-tab-indicator"
       />
     </div>
   );

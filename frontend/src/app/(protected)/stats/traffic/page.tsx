@@ -8,9 +8,9 @@ import {
   StatsSourceEmpty,
   StatsSourceNotice,
 } from "@/components/app/stats/StatsPeriodSelector";
-import { Skeleton } from "@/components/ui/skeleton";
 import { StatsQueryError } from "@/features/stats/StatsQueryError";
 import { loadPostHogStat } from "@/features/stats/load-posthog-stat";
+import { StatsMetricFailure } from "@/features/stats/StatsMetricFailure";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { ROLES } from "@/lib/constants/roles";
 import { formatDateForDisplay } from "@/lib/date/format-date-for-display";
@@ -137,7 +137,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
         />
       </Block>
 
-      {hasPostHogError && <StatsQueryError dataComponent="desktop_stats-traffic_page_query-error" />}
+      <StatsQueryError failed={hasPostHogError} dataComponent="desktop_stats-traffic_page_query-error" />
 
       <StatsPeriodSelector
         basePath="/stats/traffic"
@@ -158,7 +158,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
           className="grid grid-cols-2 lg:grid-cols-5 gap-3"
         >
           <KpiCard
-            isLoading={posthogConfigured && summary === null}
+            isFailed={posthogConfigured && summary === null}
             iconEmoji="🌐"
             label="조회수 (오늘)"
             value={posthogConfigured && summary ? summary.today.pv.toLocaleString("ko-KR") : "—"}
@@ -166,7 +166,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
             dataComponent="desktop_stats-traffic_page_kpi_grid_card-pv"
           />
           <KpiCard
-            isLoading={posthogConfigured && summary === null}
+            isFailed={posthogConfigured && summary === null}
             iconEmoji="👥"
             label="방문자"
             value={posthogConfigured && summary ? summary.today.unique.toLocaleString("ko-KR") : "—"}
@@ -174,7 +174,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
             dataComponent="desktop_stats-traffic_page_kpi_grid_card-unique"
           />
           <KpiCard
-            isLoading={posthogConfigured && summary === null}
+            isFailed={posthogConfigured && summary === null}
             iconEmoji="⏱"
             label="평균 방문 시간"
             value={
@@ -186,7 +186,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
             valueSize="sm"
           />
           <KpiCard
-            isLoading={posthogConfigured && summary === null}
+            isFailed={posthogConfigured && summary === null}
             iconEmoji="↩"
             label={`이탈률 (${statsPeriodLabel(period)})`}
             value={posthogConfigured && summary ? summary.selectedRange.bounceRate.toFixed(1) : "—"}
@@ -195,7 +195,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
             dataComponent="desktop_stats-traffic_page_kpi_grid_card-bounce"
           />
           <KpiCard
-            isLoading={posthogConfigured && summary === null}
+            isFailed={posthogConfigured && summary === null}
             iconEmoji="✨"
             label={`${statsPeriodLabel(period)} 합계`}
             value={posthogConfigured && summary ? summary.selectedRange.total.pv.toLocaleString("ko-KR") : "—"}
@@ -231,7 +231,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
           {!posthogConfigured ? (
             <StatsSourceEmpty source="PostHog" dataComponent="desktop_stats-traffic_page_trend-unavailable" />
           ) : trend === null ? (
-            <Skeleton data-component="desktop_stats-traffic_page_trend_card_skeleton" className="h-32 w-full" />
+            <StatsMetricFailure variant="block" dataComponent="desktop_stats-traffic_page_trend_card_failure" />
           ) : selectedRange.every((point) => point.pv === 0) ? (
             <p className="text-center py-10 text-[0.85rem] text-v3-text-muted">
               {statsPeriodLabel(period)} 트래픽 데이터가 없어요.
@@ -317,7 +317,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
           {!posthogConfigured ? (
             <StatsSourceEmpty source="PostHog" dataComponent="desktop_stats-traffic_page_top-pages-unavailable" />
           ) : topPages === null ? (
-            <Skeleton data-component="desktop_stats-traffic_page_pages-sources_top-pages-card_skeleton" className="h-32 w-full" />
+            <StatsMetricFailure variant="block" dataComponent="desktop_stats-traffic_page_pages-sources_top-pages-card_failure" />
           ) : topPages.length === 0 ? (
             <p className="text-center py-6 text-[0.85rem] text-v3-text-muted">데이터 없음</p>
           ) : (
@@ -347,7 +347,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
                       <td className="px-3 py-3 text-right tabular-nums">{p.unique}</td>
                       <td className="px-3 py-3 text-right text-v3-text-muted tabular-nums">
                         {posthogConfigured && summary === null ? (
-                          <Skeleton data-component="desktop_stats-traffic_page_pages-sources_top-pages-card_body_row_share_skeleton" className="h-4 w-12" />
+                          <StatsMetricFailure variant="inline" dataComponent="desktop_stats-traffic_page_pages-sources_top-pages-card_body_row_share_failure" />
                         ) : `${share.toFixed(1)}%`}
                       </td>
                     </tr>
@@ -371,7 +371,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
           {!posthogConfigured ? (
             <StatsSourceEmpty source="PostHog" dataComponent="desktop_stats-traffic_page_sources-unavailable" />
           ) : sources === null ? (
-            <Skeleton data-component="desktop_stats-traffic_page_pages-sources_sources-card_skeleton" className="h-32 w-full" />
+            <StatsMetricFailure variant="block" dataComponent="desktop_stats-traffic_page_pages-sources_sources-card_failure" />
           ) : sources.length === 0 ? (
             <p className="text-center py-6 text-[0.85rem] text-v3-text-muted">데이터 없음</p>
           ) : (
@@ -418,7 +418,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
                 디바이스
               </div>
               {devices === null ? (
-                <Skeleton data-component="desktop_stats-traffic_page_device-region_device-card_devices_skeleton" className="h-32 w-full" />
+                <StatsMetricFailure variant="block" dataComponent="desktop_stats-traffic_page_device-region_device-card_devices_failure" />
               ) : (
                 <>
                   <div className="flex h-3 rounded-full overflow-hidden bg-v3-dim-white">
@@ -441,7 +441,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
                 브라우저
               </div>
               {browsers === null ? (
-                <Skeleton data-component="desktop_stats-traffic_page_device-region_device-card_browsers_skeleton" className="h-32 w-full" />
+                <StatsMetricFailure variant="block" dataComponent="desktop_stats-traffic_page_device-region_device-card_browsers_failure" />
               ) : browsers.length === 0 ? (
                 <p className="text-[0.78rem] text-v3-text-muted">데이터 없음</p>
               ) : (
@@ -476,7 +476,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
           {!posthogConfigured ? (
             <StatsSourceEmpty source="PostHog" dataComponent="desktop_stats-traffic_page_region-unavailable" />
           ) : regions === null ? (
-            <Skeleton data-component="desktop_stats-traffic_page_device-region_region-card_skeleton" className="h-32 w-full" />
+            <StatsMetricFailure variant="block" dataComponent="desktop_stats-traffic_page_device-region_region-card_failure" />
           ) : regions.length === 0 ? (
             <p className="text-center py-6 text-[0.85rem] text-v3-text-muted">
               지역 데이터가 없어요.

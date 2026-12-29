@@ -23,6 +23,7 @@ import { SchedulerLeaseService } from "./scheduler-lease.service";
 import {
     CONTRACT_AUTO_FINALIZE_MAX_ATTEMPTS,
     evaluateAutoFinalize,
+    resolveAutoFinalizeEndDate,
     isValidIsoDate,
 } from "./contract-auto-finalize.policy";
 
@@ -129,15 +130,40 @@ export class ContractAutoFinalizeSchedulerService {
         }
     }
 
+    /**
+     * The end date tonight's run would complete this contract with, or null when it would
+     * not take the contract. A nightly job asks before its first send, because the date it
+     * was queued with can be out of date.
+     */
+    async findDueEndDate(documentId: string): Promise<string | null> {
+        const sinceDate = this.configService.get<string>("CONTRACT_AUTO_FINALIZE_SINCE");
+        if (!isValidIsoDate(sinceDate)) return null;
+        const [contract] = await this.eformsignDocRepository.findReviewStageContracts(documentId);
+        if (!contract) return null;
+        const config = contract.branchId ? await this.readBranchConfig(contract.branchId) : undefined;
+        if (config?.enabled === false) return null;
+        const verdict = evaluateAutoFinalize(contract, {
+            sinceDate,
+            todayKst: isoDateInKorea(),
+            graceDays: config?.graceDays,
+            maxAttempts: config?.maxAttempts,
+        });
+        return verdict.eligible ? resolveAutoFinalizeEndDate(contract) : null;
+    }
+
+    private async readBranchConfig(branchId: string) {
+        return this.systemSettingService
+            ? this.systemSettingService.getContractAutoFinalizeConfig(branchId)
+            : DEFAULT_CONTRACT_AUTO_FINALIZE_CONFIG;
+    }
+
     private async processDueContracts(sinceDate: string): Promise<void> {
         const todayKst = isoDateInKorea();
         const contracts = await this.eformsignDocRepository.findReviewStageContracts();
         const branchIds = [...new Set(contracts.map((contract) => contract.branchId).filter((id): id is string => Boolean(id)))];
         const configs = new Map(await Promise.all(branchIds.map(async (branchId) => [
             branchId,
-            this.systemSettingService
-                ? await this.systemSettingService.getContractAutoFinalizeConfig(branchId)
-                : DEFAULT_CONTRACT_AUTO_FINALIZE_CONFIG,
+            await this.readBranchConfig(branchId),
         ] as const)));
 
         const due: ReviewStageContract[] = [];
@@ -212,13 +238,14 @@ export class ContractAutoFinalizeSchedulerService {
             return;
         }
 
+        const endDate = resolveAutoFinalizeEndDate(contract);
         const requestKey = `auto_finalize:${documentId}:${todayKst}`;
         try {
             const result = await this.documentJobService.enqueueFinalizeDocument({
                 branchId,
                 requestKey,
                 documentId,
-                prefillEndDate: contract.contractEndDate ?? undefined,
+                prefillEndDate: endDate ?? undefined,
                 source: "auto_finalize",
                 createdByUserId: null,
             });
@@ -229,7 +256,7 @@ export class ContractAutoFinalizeSchedulerService {
                 return;
             }
             this.logger.log(
-                `[Contract Auto Finalize] Enqueued ${documentId} (end date ${contract.contractEndDate}, request ${requestKey})`,
+                `[Contract Auto Finalize] Enqueued ${documentId} (end date ${endDate}, request ${requestKey})`,
             );
         } catch (error) {
             try {
@@ -286,11 +313,11 @@ export class ContractAutoFinalizeSchedulerService {
             return;
         }
         const customerLabel = contract.customerName ?? "고객 미확인";
-        await this.sendFailureNotification(
-            documentId,
-            branchId,
-            `${customerLabel}님의 계약서 자동 검토 완료가 ${maxAttempts}회 모두 실패했어요. 수동 확인이 필요합니다. (${reason})`,
-        );
+        // A refused end date is the same on every attempt; say what to fix, not only a code.
+        const body = reason === "END_DATE_BEFORE_CONTRACT_START"
+            ? `${customerLabel}님의 계약서 자동 검토 완료가 ${maxAttempts}회 모두 실패했어요. 종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인해 주세요. (${reason})`
+            : `${customerLabel}님의 계약서 자동 검토 완료가 ${maxAttempts}회 모두 실패했어요. 수동 확인이 필요합니다. (${reason})`;
+        await this.sendFailureNotification(documentId, branchId, body);
     }
 
     private async sendFailureNotification(documentId: string, branchId: string, body: string): Promise<void> {

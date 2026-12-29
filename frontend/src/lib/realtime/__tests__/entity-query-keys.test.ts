@@ -53,6 +53,8 @@ const REAL_KEYS: Record<RealtimeEntityKind, Array<[label: string, key: QueryKey]
         ["clientKeys.lists", clientKeys.lists()],
         ["clientQueryKeys.detail", clientQueryKeys.detail(1)],
         ["dashboardQueryKeys.stats", dashboardQueryKeys.stats()],
+        // The contracts page's document-to-client summary (end date offered by the review dialog).
+        ["document-to-client summaries (page-private literal)", ["eformsign-client-names", "branch-1"]],
     ],
     employee: [
         ["employeeQueryKeys.detail", employeeQueryKeys.detail(1)],
@@ -85,6 +87,8 @@ const REAL_KEYS: Record<RealtimeEntityKind, Array<[label: string, key: QueryKey]
         ["serviceRecordKeys.revisionHistory", serviceRecordKeys.revisionHistory(1)],
         ["serviceRecordKeys.revisionChanges", serviceRecordKeys.revisionChanges(1, "rev-1")],
         ["serviceRecordKeys.caregiverEditChanges", serviceRecordKeys.caregiverEditChanges(1, "edit-1")],
+        // A completed record moves the client's end date, which these summaries carry.
+        ["document-to-client summaries (page-private literal)", ["eformsign-client-names", "branch-1"]],
     ],
     inquiry: [
         ["consultationInquiryQueryKeys.list", consultationInquiryQueryKeys.list({ page: 1, limit: 20 })],
@@ -151,6 +155,7 @@ describe("queryKeyRootsForKinds", () => {
             serviceRecordKeys.all,
             employeeQueryKeys.all,
             clientKeys.serviceRecordMissing("branch-1").slice(0, 2),
+            ["eformsign-client-names"],
         ]);
         expect(reachesKey(queryKeyRootsForKinds(["service-record"]), clientKeys.list({ branchId: "branch-1" }))).toBe(false);
     });

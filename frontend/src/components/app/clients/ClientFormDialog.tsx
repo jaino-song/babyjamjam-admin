@@ -85,6 +85,7 @@ import {
     SERVICE_RECORD_DOCUMENT_CHANGE_LIST_TITLE,
 } from "@/components/app/v3/ContractInfoMismatch";
 import { EmployeeAutocomplete } from "./EmployeeAutocomplete";
+import { ClientVoucherYearSelect } from "./ClientVoucherYearSelect";
 import { EmployeeFormDialog } from "@/components/app/employees/EmployeeFormDialog";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
 import {
@@ -616,6 +617,7 @@ function ClientFormContent({
     const searchParams = useSearchParams();
     const locale = useLocale();
     const isEditMode = !!client;
+    const defaultVoucherClient = surface === "panel" && !isEditMode;
     const isCut = client != null && isSessionCutClient(client);
     const queryClient = useQueryClient();
     const selectedBranchId = normalizedBranchId(useActiveBranchId());
@@ -669,7 +671,7 @@ function ClientFormContent({
         endDate: "",
         copaymentReceivedDate: "",
         careCenter: false,
-        voucherClient: false,
+        voucherClient: defaultVoucherClient,
         breastPump: false,
         allowSaturdayService: false,
         allowSundayService: false,
@@ -898,7 +900,13 @@ function ClientFormContent({
     const skipNextEndDateRecalculationRef = useRef(false);
 
     // The service start date determines the default lookup year.
-    const { data: voucherYears = [] } = useVoucherYears();
+    const {
+        data: voucherYearsData,
+        isError: isVoucherYearsError,
+        isFetching: isVoucherYearsFetching,
+        refetch: refetchVoucherYears,
+    } = useVoucherYears();
+    const voucherYears = useMemo(() => voucherYearsData ?? [], [voucherYearsData]);
     const {
         data: availableClientAreas = [],
         isLoading: isAvailableClientAreasLoading,
@@ -930,6 +938,13 @@ function ClientFormContent({
         && isRealIsoDate(currentStartDate)
         && Number(currentStartDate.slice(0, 4)) === voucherYearFromDates;
     const resolvedVoucherYear = needsOpeningVoucherPrices ? voucherYearFromDates : voucherYear ?? voucherYearFromDates;
+    // Only a year the record or the user fixed is shown before the years list arrives; a year
+    // derived from the dates stays masked until the list confirms it.
+    const confirmedVoucherYear = needsOpeningVoucherPrices
+        ? null
+        : isEditMode && client && initializedEditClientId !== client.id
+            ? client.voucherIssuanceYear ?? null
+            : voucherYear;
     // Every year's rows: the stored amounts may be another year's table amounts than the start year's.
     const {
         data: openingVoucherPriceInfos,
@@ -959,14 +974,6 @@ function ClientFormContent({
         const durations = [...new Set(voucherPriceInfos.map(info => Number(info.duration)))];
         return durations.sort((a, b) => a - b);
     }, [voucherPriceInfos]);
-
-    const voucherYearOptions = useMemo(
-        () => voucherYears.map((year) => ({
-            value: String(year),
-            label: `${year}년`,
-        })),
-        [voucherYears]
-    );
 
     const voucherTypeOptions = useMemo(
         () => [
@@ -1409,7 +1416,7 @@ function ClientFormContent({
                     endDate: "",
                     copaymentReceivedDate: "",
                     careCenter: false,
-                    voucherClient: false,
+                    voucherClient: defaultVoucherClient,
                     breastPump: false,
                     allowSaturdayService: false,
                     allowSundayService: false,
@@ -1482,7 +1489,7 @@ function ClientFormContent({
                 setPendingTermination(null);
             });
         }
-    }, [clearPrefillName, client, open, prefillName, readAuth, resetFieldStates]);
+    }, [clearPrefillName, client, defaultVoucherClient, open, prefillName, readAuth, resetFieldStates]);
 
     useLayoutEffect(() => {
         const session = formSessionRef.current;
@@ -2078,7 +2085,7 @@ function ClientFormContent({
                             </FormHelperText>
                             <Button type="button" size="sm" variant="outline" disabled={isSubmitting}
                                 id={`${formId}-legacy-record-baby`} loading={firstAllocationRecord.isFetching}
-                                data-component={`${sectionBase}_legacy-record_retry`}
+                                data-component={`${sectionBase}_legacy-record_retry`} data-slot="retry"
                                 onClick={() => void firstAllocationRecord.refetch()}>
                                 {babyCopy("legacy-retry")}
                             </Button>
@@ -3297,17 +3304,19 @@ function ClientFormContent({
                                 label={t(locale, "clients.form.voucher-year")}
                                 labelAccessory={allocationLabelAccessory("voucherIssuanceYear", `${base}_service-grid_field-voucher-year`)}
                             >
-                                <FormNativeSelect
+                                <ClientVoucherYearSelect
                                     id="clients-form-voucher-year"
+                                    data-component={`${base}_service-grid_field-voucher-year_select-field`}
                                     disabled={areVoucherControlsLocked}
                                     {...allocationControlProps("voucherIssuanceYear")}
-                                    value={resolvedVoucherYear.toString()}
-                                    options={voucherYearOptions}
+                                    years={voucherYearsData}
+                                    isError={isVoucherYearsError}
+                                    isRetrying={isVoucherYearsFetching}
+                                    onRetry={() => void refetchVoucherYears()}
+                                    resolvedYear={resolvedVoucherYear}
+                                    confirmedYear={confirmedVoucherYear}
                                     placeholder={t(locale, "clients.form.voucher-year")}
                                     onValueChange={handleVoucherYearChange}
-                                    wrapDataComponent={`${base}_service-grid_field-voucher-year_select-wrap`}
-                                    selectDataComponent={`${base}_service-grid_field-voucher-year_select`}
-                                    iconDataComponent={`${base}_service-grid_field-voucher-year_select-icon`}
                                 />
                             </FormField>
 
@@ -3739,17 +3748,19 @@ function ClientFormContent({
                         label={t(locale, "clients.form.voucher-year")}
                         labelAccessory={allocationLabelAccessory("voucherIssuanceYear", `${base}_voucher-year-field`)}
                     >
-                        <FormNativeSelect
+                        <ClientVoucherYearSelect
                             id="clients-form-panel-voucher-year"
+                            data-component={`${base}_voucher-year-field_select-field`}
                             disabled={areVoucherControlsLocked}
                             {...allocationControlProps("voucherIssuanceYear")}
-                            value={resolvedVoucherYear.toString()}
-                            options={voucherYearOptions}
+                            years={voucherYearsData}
+                            isError={isVoucherYearsError}
+                            isRetrying={isVoucherYearsFetching}
+                            onRetry={() => void refetchVoucherYears()}
+                            resolvedYear={resolvedVoucherYear}
+                            confirmedYear={confirmedVoucherYear}
                             placeholder={t(locale, "clients.form.voucher-year")}
                             onValueChange={handleVoucherYearChange}
-                            wrapDataComponent={`${base}_voucher-year-field_select-wrap`}
-                            selectDataComponent={`${base}_voucher-year-field_select`}
-                            iconDataComponent={`${base}_voucher-year-field_select-icon`}
                         />
                     </FormField>
 

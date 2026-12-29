@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Calculator,
   ChevronRight,
@@ -8,6 +9,7 @@ import {
 } from "lucide-react";
 
 import {
+  FilterPills,
   ListCard,
   ListCountSkeleton,
   ListItemRow,
@@ -24,6 +26,7 @@ import { VoucherPriceUploadForm } from "@/components/app/settings/VoucherPriceUp
 import {
   useAllVoucherPrices,
   useVoucherYears,
+  voucherQueryKeys,
   VOUCHER_TYPES,
 } from "@/hooks/useVoucherData";
 import { resolveVoucherLookupYear } from "@/lib/voucher-year";
@@ -81,6 +84,7 @@ function formatWon(amount: number): string {
 }
 
 export default function PricesPage() {
+  const queryClient = useQueryClient();
   const { data: authUser, isLoading: isAuthUserLoading } = useGetAuthUser();
   const isOwner = authUser?.role === "owner";
   const {
@@ -118,15 +122,29 @@ export default function PricesPage() {
     isRetryingFailed: isPricesRetryingFailed = false,
     refetch: refetchPrices,
   } = useAllVoucherPrices(activeYear);
-  // Rows on screen win: loaded rows, or a completely known (possibly empty) list, are never replaced
-  // by skeletons or a failure panel while some voucher type loads or fails.
-  const isPricesKnown = rawRows.length > 0 || isPricesComplete;
-  const isLoading = isYearsLoading || (isYearsPaused && yearsData === undefined) || (activeYear !== undefined && (isPricesLoading || isPricesPaused) && !isPricesKnown);
+  const isPricesPending = isPricesLoading || isPricesPaused;
+  // A retry can pause while offline or overlap another type's first fetch.
+  const priceQueryStates = isPricesPaused || isPricesRetryingFailed
+    ? VOUCHER_TYPES.map((type) => queryClient.getQueryState(voucherQueryKeys.voucherPriceInfos(type, activeYear)))
+    : [];
+  const isPriceRetryPaused = priceQueryStates.some(
+    (query) => query?.fetchStatus === "paused" && query.errorUpdateCount > 0,
+  );
+  const isPricesRetrying = isPricesRetryingFailed || isPriceRetryPaused;
+  const haveAllPriceTypesSettled = priceQueryStates.every(
+    (query) => query !== undefined && (query.data !== undefined || query.errorUpdateCount > 0),
+  );
+  // A first fetch can add an earlier group. Complete lists and previously settled partial
+  // lists can stay visible while prices refetch.
+  const isPricesKnown = isPricesComplete ||
+    (rawRows.length > 0 && (!isPricesPending || (isPricesRetrying && haveAllPriceTypesSettled)));
+  const isLoading = isYearsLoading || (isYearsPaused && yearsData === undefined) ||
+    (activeYear !== undefined && isPricesPending && !isPricesKnown);
   // A failed load is judged against the data itself: cached years / rows stay on screen.
   const isYearsFailedWithoutData = isYearsError && yearsData === undefined;
-  const isPricesFailedWithoutData = isError && !isPricesKnown;
+  const isPricesFailedWithoutData = isError && rawRows.length === 0 && !isPricesComplete;
   // The prices notice also stays while a voucher type that failed before is being retried.
-  const isPricesNoticeVisible = (isError || isPricesRetryingFailed) && isPricesKnown;
+  const isPricesNoticeVisible = (isError || isPricesRetrying) && isPricesKnown;
   const isStaleNoticeVisible = (isYearsError && yearsData !== undefined) || isPricesNoticeVisible;
 
   const displayRows = useMemo<DisplayRow[]>(() => {
@@ -266,39 +284,15 @@ export default function PricesPage() {
               onFilterChange={(label) => setTypeFilter(label as TypeFilter)}
               loadMore={false}
               beforeFilters={
-                <div
-                  className="filter-row"
+                <FilterPills
                   data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_year-filter"
-                  style={{ paddingBottom: 0 }}
-                >
-                  {isYearsLoading
-                    ? Array.from({ length: 2 }).map((_, index) => (
-                        <button
-                          key={`year-skeleton-${index}`}
-                          type="button"
-                          className="filter-pill filter-pill-skeleton skeleton-base"
-                          data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_year-filter_pill"
-                          data-loading="true"
-                          aria-hidden="true"
-                          disabled
-                          tabIndex={-1}
-                        >
-                          <span className="filter-pill-skeleton-content">0000년</span>
-                        </button>
-                      ))
-                    : yearOptions.map((year) => (
-                        <button
-                          key={year}
-                          type="button"
-                          className={`filter-pill ${year === activeYear ? "active" : ""}`}
-                          data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_year-filter_pill"
-                          aria-pressed={year === activeYear}
-                          onClick={() => setYearFilter(year)}
-                        >
-                          {year}년
-                        </button>
-                      ))}
-                </div>
+                  className="price-year-filter"
+                  items={isYearsLoading || (isYearsPaused && yearsData === undefined)
+                    ? Array.from({ length: 3 }, () => ({ label: "", skeleton: true }))
+                    : yearOptions.map((year) => ({ label: `${year}년` }))}
+                  activeLabel={activeYear === undefined ? "" : `${activeYear}년`}
+                  onChange={(label) => setYearFilter(Number.parseInt(label, 10))}
+                />
               }
             >
               {isStaleNoticeVisible && (
@@ -312,15 +306,14 @@ export default function PricesPage() {
                   }}
                   isRetrying={
                     (isYearsError && yearsData !== undefined && isYearsFetching)
-                    || (isPricesNoticeVisible && isPricesFetching)
+                    || (isPricesNoticeVisible && (isPricesFetching || isPriceRetryPaused))
                   }
                 />
               )}
               {isLoading ? (
                 <ListRowsSkeleton
                   data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_rows-skeleton"
-                  rowCount={5}
-                  left={<span className="duration-badge skeleton-base" />}
+                  rowCount={6}
                   metaClassName="price-row-meta"
                   groupHeader
                   variantHeader={typeFilter === "전체"}
@@ -361,24 +354,25 @@ export default function PricesPage() {
                     className="variant-block"
                     key={variantSection.variant}
                     data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_variant"
+                    data-slot="variant-block"
                   >
                     {typeFilter === "전체" && (
-                      <div className="section-header-variant" data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_variant_header">{variantSection.variant}</div>
+                      <div className="section-header-variant" data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_variant_header" data-slot="section-header-variant">{variantSection.variant}</div>
                     )}
                     {variantSection.subgroups.map((sub) => (
                       <div
                         className="section-block"
                         key={sub.key}
                         data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_variant_section"
+                        data-slot="section-block"
                       >
-                        <div className="section-header" data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_variant_section_header">{sub.key}</div>
-                        {sub.rows.map((row, idx) => (
+                        <div className="section-header" data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_variant_section_header" data-slot="section-header">{sub.key}</div>
+                        {sub.rows.map((row) => (
                           <ListItemRow
                             key={row.name}
                             data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_variant_section_row"
-                            style={{ animationDelay: `${Math.min(idx, 4) * 40}ms` }}
                             left={
-                              <div className="duration-badge" data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_variant_section_row_icon">
+                              <div className="duration-badge" data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_variant_section_row_icon" data-slot="duration-badge">
                                 <Calculator size={20} strokeWidth={2.5} aria-hidden="true" />
                               </div>
                             }

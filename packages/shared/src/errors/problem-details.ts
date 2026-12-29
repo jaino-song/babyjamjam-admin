@@ -100,6 +100,9 @@ export type ProblemCode =
     | "EFORMSIGN_TERMINAL_FAILURE"
     | "DOCUMENT_FINALIZE_UNCONFIRMED"
     | "DOCUMENT_FINALIZE_FAILED"
+    // Registered completion end-date guard: the end date is before the start
+    // date the contract prints; refused before anything is written (review fix).
+    | "CONTRACT_END_DATE_BEFORE_START"
     // Registered account-state and reset-link codes (EM-CAT-03; shipped auth
     // identifiers formalized — frontend/mobile login modals and the shared
     // reset-password error map already key on these). BJJ-319 phase 6d2.
@@ -332,6 +335,8 @@ const PROBLEM_CODES: readonly ProblemCode[] = [
     "EFORMSIGN_TERMINAL_FAILURE",
     "DOCUMENT_FINALIZE_UNCONFIRMED",
     "DOCUMENT_FINALIZE_FAILED",
+    // Registered completion end-date guard (review fix).
+    "CONTRACT_END_DATE_BEFORE_START",
     // Registered account-state and reset-link codes (EM-CAT-03; shipped auth identifiers). BJJ-319 phase 6d2.
     "PENDING_APPROVAL",
     "ACCOUNT_REJECTED",
@@ -1303,6 +1308,17 @@ const PROBLEM_DEFINITIONS: Readonly<
         detail: {
             "ko-KR": "백엔드 자동 완료 처리에 실패했어요. 재시도하거나 화면에서 직접 완료 처리해 주세요.",
             "en-US": "The automated backend finalize failed. Retry or finish the step manually.",
+        },
+    },
+    CONTRACT_END_DATE_BEFORE_START: {
+        status: 409,
+        title: {
+            "ko-KR": "종료일이 계약 시작일보다 빨라요",
+            "en-US": "The end date is before the contract start date",
+        },
+        detail: {
+            "ko-KR": "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 계약서는 바뀌지 않았어요. 종료일을 확인한 뒤 다시 시도해 주세요. 서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 PC 화면의 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.",
+            "en-US": "The end date is before the start date printed in the contract, so completion was not applied. The contract was not changed. Check the end date and try again. If the service start date itself changed, correct the contract start date and service period with Edit document on a desktop while the contract is awaiting review; otherwise the contract has to be written again.",
         },
     },
     PENDING_APPROVAL: {
