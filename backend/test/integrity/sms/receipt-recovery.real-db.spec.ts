@@ -174,7 +174,8 @@ describeReal("automatic receipt eligibility recovery on PostgreSQL", () => {
         const standaloneIssue = new StandaloneReceiptIssueService(database, approval, loader, tokens, rules);
         const vendor = { syncDocument: jest.fn(async (): Promise<void> => { throw new Error("synthetic vendor read failure"); }) };
         const issue = new ReceiptLinkIssueService(clientRepo, docRepo, mirror, vendor as never, config,
-            { renderPageToPng: async () => Buffer.from("synthetic PNG") } as never, tokens, storage as never);
+            { renderPageToPng: async () => Buffer.from("synthetic PNG") } as never, tokens, storage as never,
+            loader, new StandaloneReceiptRenderer());
         const registry = new SmsTriggerPayloadEnricherRegistry();
         const enricher = new ReceiptLinkDeliveryEnricher(registry, issue, tokens, storage as never, tokenRepo, standalone);
         enricher.onModuleInit();

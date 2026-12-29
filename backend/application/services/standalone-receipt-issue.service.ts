@@ -3,19 +3,18 @@ import { BadRequestException, ConflictException, ForbiddenException, Inject, Inj
 import { Prisma } from "@prisma/client";
 import { randomBytes, randomUUID } from "node:crypto";
 import { isUUID } from "class-validator";
+import { buildClientReceiptSnapshot, receiptAmount, receiptServiceDate } from "application/utils/client-receipt-snapshot";
 import { codeOnlyProblemBody } from "application/utils/problem-bodies";
 import { MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { MANUAL_DEDUPE_MARKER, SERVICE_END_NOTICE_RULE_ID } from "domain/constants/service-end-notice-message";
 import type { MessageTriggerJobPayload } from "domain/entities/message-trigger-job.entity";
 import type { StandaloneReceiptRequest, StandaloneReceiptSnapshot } from "domain/entities/standalone-receipt-request";
 import { IMessageTriggerRuleRepository, MESSAGE_TRIGGER_RULE_REPOSITORY } from "domain/repositories/message-trigger-rule.repository.interface";
-import { isoDateInKorea } from "domain/utils/business-days";
 import { normalizePhone } from "domain/utils/normalize-phone";
 import { PhoneNumber } from "domain/value-objects/phone-number.vo";
-import { normalizeKoreanWon } from "domain/value-objects/money.vo";
 import { MESSAGE_AUTOMATION_DATABASE, type MessageAutomationDatabase } from "domain/repositories/message-automation-database.repository.interface";
 import {
-    isStandaloneReceiptCustomerName, isStandaloneReceiptDate, STANDALONE_RECEIPT_MAX_KRW, validateStandaloneReceiptSnapshot,
+    isStandaloneReceiptCustomerName, isStandaloneReceiptDate,
 } from "infrastructure/pdf/standalone-receipt-renderer";
 import {
     StandaloneReceiptTemplateLoader, StandaloneReceiptTemplateUnavailableError,
@@ -42,43 +41,14 @@ function missingFields(detail?: string) {
     return new BadRequestException({ code: "MISSING_RECEIPT_FIELDS", ...(detail === undefined ? {} : { detail }) });
 }
 
-function amount(value: string | null): number {
-    const normalized = normalizeKoreanWon(value);
-    if (normalized === null || BigInt(normalized) > BigInt(STANDALONE_RECEIPT_MAX_KRW)) throw missingFields();
-    return Number(normalized);
-}
-
-function serviceDate(date: Date | null): string {
-    try {
-        return date?.toISOString().slice(0, 10) ?? "";
-    } catch {
-        return "";
-    }
-}
-
-function snapshot(client: ReceiptClient, receivedDate: string, at: Date): StandaloneReceiptSnapshot {
-    const receipt = {
-        customerName: client.name,
-        serviceStartDate: serviceDate(client.startDate),
-        endDate: serviceDate(client.endDate),
-        receivedDate,
-        issueDate: isoDateInKorea(at),
-        fullPrice: amount(client.fullPrice),
-        grant: amount(client.grant),
-        actualPrice: amount(client.actualPrice),
-    };
-    validateStandaloneReceiptSnapshot(receipt);
-    return receipt;
-}
-
 function missingClientFields(client: ReceiptClient, birthday: string | null, phone: string | null) {
     const labels: string[] = [];
     if (!isStandaloneReceiptCustomerName(client.name)) labels.push("이름");
     if (!birthday) labels.push("생년월일");
     if (!phone) labels.push("연락처");
 
-    const start = serviceDate(client.startDate);
-    const end = serviceDate(client.endDate);
+    const start = receiptServiceDate(client.startDate);
+    const end = receiptServiceDate(client.endDate);
     const validStart = isStandaloneReceiptDate(start);
     const validEnd = isStandaloneReceiptDate(end);
     if (!validStart) labels.push("시작일");
@@ -91,7 +61,7 @@ function missingClientFields(client: ReceiptClient, birthday: string | null, pho
         ["본인부담금", client.actualPrice],
     ] as const) {
         try {
-            amount(value);
+            receiptAmount(value);
         } catch {
             labels.push(label);
         }
@@ -210,7 +180,7 @@ export class StandaloneReceiptIssueService {
 
             let receipt: StandaloneReceiptSnapshot;
             try {
-                receipt = snapshot(client, copaymentReceivedDate, at);
+                receipt = buildClientReceiptSnapshot(client, copaymentReceivedDate, at);
             } catch {
                 throw missingClientFields(client, birthday, phone);
             }

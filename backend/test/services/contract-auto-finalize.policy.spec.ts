@@ -1,6 +1,7 @@
 import {
     CONTRACT_AUTO_FINALIZE_MAX_ATTEMPTS,
     evaluateAutoFinalize,
+    resolveAutoFinalizeEndDate,
 } from "application/services/contract-auto-finalize.policy";
 
 describe("evaluateAutoFinalize", () => {
@@ -99,6 +100,39 @@ describe("evaluateAutoFinalize", () => {
         expect(verdict("2026-08-09", 1, { ...context, maxAttempts: 1 })).toEqual({
             eligible: false,
             reason: "attempts-exhausted",
+        });
+    });
+
+    describe("client's final end date", () => {
+        const contract = { contractEndDate: "2026-12-18", autoFinalizeAttempts: 0, expired: false };
+        const run = { sinceDate: "2026-12-01", todayKst: "2026-12-25", graceDays: 7 };
+
+        it("judges the client's current contract by the client's end date, later or earlier", () => {
+            // Signed for 12-18, ended 12-21: 7 days of grace run from 12-21.
+            const later = { ...contract, clientEndDate: "2026-12-21", isCurrentContract: true };
+            expect(evaluateAutoFinalize(later, run)).toEqual({ eligible: false, reason: "end-date-not-passed" });
+            expect(evaluateAutoFinalize(later, { ...run, todayKst: "2026-12-28" })).toEqual({ eligible: true });
+
+            const earlier = { ...contract, contractEndDate: "2026-12-28", clientEndDate: "2026-12-18", isCurrentContract: true };
+            expect(evaluateAutoFinalize(earlier, run)).toEqual({ eligible: true });
+            expect(evaluateAutoFinalize(earlier, { ...run, sinceDate: "2026-12-19" }))
+                .toEqual({ eligible: false, reason: "before-activation" });
+        });
+
+        it.each([
+            ["an older contract of the same client", { clientEndDate: "2026-12-31", isCurrentContract: false }],
+            ["a client without an end date", { clientEndDate: null, isCurrentContract: true }],
+            ["a contract without a linked client", {}],
+        ])("keeps the contract's own date for %s", (_label, client) => {
+            expect(resolveAutoFinalizeEndDate({ ...contract, ...client })).toBe("2026-12-18");
+            expect(evaluateAutoFinalize({ ...contract, ...client }, run)).toEqual({ eligible: true });
+        });
+
+        it("still leaves a contract whose own end date cannot be read for manual handling", () => {
+            expect(evaluateAutoFinalize(
+                { ...contract, contractEndDate: null, clientEndDate: "2026-12-10", isCurrentContract: true },
+                run,
+            )).toEqual({ eligible: false, reason: "no-end-date" });
         });
     });
 

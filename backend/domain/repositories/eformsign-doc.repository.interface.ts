@@ -26,6 +26,11 @@ export interface EformsignDocClientSummary {
     clientName: string;
     clientPhone: string | null;
     providerName: string | null;
+    /**
+     * End date (YYYY-MM-DD) of the linked client, only when this document is the client's current
+     * contract. Null for every other document: an older contract covers an earlier period.
+     */
+    clientEndDate: string | null;
 }
 
 export interface EformsignDocDisplayFields {
@@ -271,6 +276,11 @@ export interface ReviewStageContract {
      * `clientEndDate` to decide whether the record-completion rule applies.
      */
     clientRecordCompletion: ClientRecordCompletion;
+    /**
+     * Whether this is the linked client's current contract (고객-05). `clientEndDate` describes
+     * this contract's service period only when it is.
+     */
+    isCurrentContract: boolean;
 }
 
 export interface IEformsignDocRepository {
