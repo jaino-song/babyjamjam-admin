@@ -125,6 +125,9 @@ interface RecipientDraft {
   // The amounts taken off when the type or period they were set for changed, for the case she
   // comes back to it.
   heldAmounts: HeldAmounts | null;
+  // A period was typed beside amounts that were typed for no period yet and is not finished: they
+  // are bound to it when it is (see withPeriodEdit).
+  periodPending: boolean;
   // A hand edit of this recipient's text.
   text: string | null;
 }
@@ -136,6 +139,18 @@ class StaleAmountsSendError extends Error {
     this.name = "StaleAmountsSendError";
   }
 }
+
+// Thrown instead of posting a request whose recipients, text, amounts or price year are no longer
+// what is on the screen: a send that waited (offline, paused) for the connection, or for a check.
+class QuoteChangedSendError extends Error {
+  constructor() {
+    super("the quote changed after the send was captured");
+    this.name = "QuoteChangedSendError";
+  }
+}
+
+const QUOTE_CHANGED_MESSAGE =
+  "견적이 바뀌어 대기 중이던 발송을 취소했어요. 금액과 내용을 다시 확인한 뒤 다시 발송해 주세요.";
 
 interface PriceBasis {
   type: string;
@@ -151,7 +166,7 @@ interface HeldAmounts {
 }
 
 const EMPTY_DRAFT: RecipientDraft = {
-  values: {}, area: "", chosenYear: null, client: null, amountsFromTable: false, amountsBasis: null, amountsYear: null, tableAmountRoles: [], heldAmounts: null, text: null,
+  values: {}, area: "", chosenYear: null, client: null, amountsFromTable: false, amountsBasis: null, amountsYear: null, tableAmountRoles: [], heldAmounts: null, periodPending: false, text: null,
 };
 
 interface TemplateOption {
@@ -255,6 +270,8 @@ type SmsSubmission = {
   requests: SendMessageDeliverySmsRequest[];
   accepted: Map<string, SendResponse>;
   fingerprint: string;
+  // The price year each recipient's amounts were in effect for when it was captured.
+  yearKey: string;
   branchId: string;
 };
 
@@ -953,6 +970,7 @@ function getClientDraft(
     amountsYear: keptTableRoles.length > 0 ? base.amountsYear : null,
     tableAmountRoles: keptTableRoles,
     heldAmounts: null,
+    periodPending: false,
     text: null,
   };
 }
@@ -1060,6 +1078,11 @@ function withTemplateValues(draft: RecipientDraft, variables: readonly { key: st
   return Object.keys(added).length === 0 ? draft : { ...draft, values: { ...draft.values, ...added } };
 }
 
+function isPeriodVariable(key: string) {
+  const role = getPriceRole(key);
+  return role === "duration" || role === "weeks";
+}
+
 function isKnownPeriod(duration: string) {
   return WHOLE_NUMBER.test(duration) && Number(duration) > 0;
 }
@@ -1124,7 +1147,11 @@ function getAmountsOf(values: Record<string, string>) {
 // type and period they are taken off, not left beside it, and held for the case she comes back to
 // the one they were for. Typing that is not yet a type and period leaves them as they are; they
 // are not sent while they cannot be told to fit (see getStaleAmountVariable).
-function withPeriodEdit(draft: RecipientDraft, year: number): RecipientDraft {
+// While a period is still being typed (`typing`), the amounts that were typed for no period yet
+// are not bound to what is in the box: "1" on the way to "10" is not the period they are for.
+// They are bound when the period is finished, at its blur or at the next transition.
+function withPeriodEdit(source: RecipientDraft, year: number, typing = false): RecipientDraft {
+  const draft = !typing && source.periodPending ? { ...source, periodPending: false } : source;
   const current = getDraftPriceBasis(draft);
   const complete = isCompleteBasis(current);
   const recorded = draft.amountsBasis;
@@ -1136,7 +1163,7 @@ function withPeriodEdit(draft: RecipientDraft, year: number): RecipientDraft {
   // as soon as it is known; amounts a record gave with a part missing stay for the period it
   // gave, not for another.
   if (recorded !== null && !isCompleteBasis(recorded) && isCompatibleBasis(recorded, current)) {
-    return { ...draft, amountsBasis: current };
+    return typing ? { ...draft, periodPending: true } : { ...draft, amountsBasis: current };
   }
   // A known type or period that differs from the one the amounts are for takes them off, with
   // the other part still missing; typing short of that waits for a type and period.
@@ -1431,6 +1458,23 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const updateShownDraft = (change: (draft: RecipientDraft) => RecipientDraft) => {
     updateDraft(shownChip?.id ?? null, change);
   };
+  // A period that was being typed is finished: what was typed for no period yet is for it, and
+  // what was for another is taken off. At its blur and at every move to something else (a pick,
+  // a template, another chip, the send), so none of them works from a half-typed period.
+  const settleDraftPeriod = (draft: RecipientDraft) =>
+    draft.periodPending ? withPeriodEdit(draft, getDraftYear(draft, voucherYears ?? [])) : draft;
+  const settleAllPeriods = () => {
+    setRoster((current) => {
+      const open = settleDraftPeriod(current.open);
+      const settled = current.chips.map((item) => {
+        const draft = settleDraftPeriod(item.draft);
+        return draft === item.draft ? item : { ...item, draft };
+      });
+      return open === current.open && settled.every((item, index) => item === current.chips[index])
+        ? current
+        : { chips: settled, open };
+    });
+  };
   // The chip has taken the name, so the box is free for the next recipient.
   const commitNaming = () => {
     if (!namingRef.current) return;
@@ -1455,6 +1499,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   };
   const chooseChip = (chipId: string) => {
     if (chipId === shownChip?.id) return;
+    settleAllPeriods();
     commitNaming();
     emptyBoxBeside(recipients.find((item) => item.id === chipId));
     setShownId(chipId);
@@ -2059,15 +2104,36 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     requests: sendPayloads, branchId, authUserId: authUser?.id, templateId: selectedTemplateId,
   });
 
+  // The price year in effect for every recipient's amounts, where the template has any: a send
+  // is for the year it was captured in, which the request body alone does not say.
+  const effectiveYearKey = isPerRecipient && (selectedTemplate.id === PRICE_INFO_TEMPLATE_ID || selectedTemplateVariables.some((variable) => isAmountKey(variable.key)))
+    ? JSON.stringify(recipients.map((recipient) => [recipient.id, getDraftYear(recipient.draft, voucherYears ?? [])]))
+    : "";
   const currentDraftRef = useRef(sendPayloadFingerprint);
   currentDraftRef.current = sendPayloadFingerprint;
+  const currentYearKeyRef = useRef(effectiveYearKey);
+  currentYearKeyRef.current = effectiveYearKey;
+  // Whether a send captured earlier is still the one on the screen: same recipients and text
+  // (amounts included), branch and price year. Read through refs, so a send that waited in an
+  // earlier render's closure is compared with the latest screen, not the one it began on.
+  const isSubmissionCurrent = (submission: SmsSubmission) =>
+    submission.fingerprint === currentDraftRef.current && submission.yearKey === currentYearKeyRef.current;
+  // The page is gone: nobody is left to see or confirm what a queued send would say.
+  const unmountedRef = useRef(false);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => { unmountedRef.current = true; };
+  }, []);
+  // The sends taken back before they reached the network, and the one waiting for the connection.
+  const cancelledSubmissionsRef = useRef(new WeakSet<SmsSubmission>());
+  const queuedSubmissionRef = useRef<SmsSubmission | null>(null);
   // What the latest render says of the amounts every recipient would be sent: the request body does
   // not change with the price year, so a send the user already started is held to this at the
   // moments it is made and confirmed, not to the screen it began on.
   const amountsGuardRef = useRef<{ stale: boolean; report: () => void }>({ stale: false, report: () => {} });
   useEffect(() => {
     setDuplicateConfirmation(null);
-  }, [sendPayloadFingerprint]);
+  }, [sendPayloadFingerprint, effectiveYearKey]);
 
   const showVariableHint = useMemo(() => hasUnreplacedVariables(body), [body]);
   const isPriceInfoTemplateSelected = selectedTemplate.id === PRICE_INFO_TEMPLATE_ID;
@@ -2302,8 +2368,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       }
 
       const submission = capturedSubmission;
-      // The last moment before anything is posted: a quote the price years moved away from is not sent.
+      // The last moment before anything is posted, also when the send waited for the connection:
+      // what was captured is compared with the screen as it is now, and a quote that changed, left
+      // its price year, or lost its page is not sent.
+      if (unmountedRef.current || cancelledSubmissionsRef.current.has(submission) || !isSubmissionCurrent(submission)) {
+        throw new QuoteChangedSendError();
+      }
       if (amountsGuardRef.current.stale) throw new StaleAmountsSendError();
+      queuedSubmissionRef.current = null;
       const results = await Promise.allSettled(submission.requests.map(async payload => {
         const key = payload.idempotencyKey!;
         const accepted = submission.accepted.get(key);
@@ -2329,6 +2401,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return first.value;
     },
     onSuccess: (data, submission) => {
+      if (submission && queuedSubmissionRef.current === submission) queuedSubmissionRef.current = null;
       void invalidateMessageViews(queryClient);
       setErrorMessage(null);
       setSendError(null);
@@ -2353,6 +2426,15 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       setReceiptLinkPreparation(null);
     },
     onError: async (err, submission) => {
+      if (submission && queuedSubmissionRef.current === submission) queuedSubmissionRef.current = null;
+      if (err instanceof QuoteChangedSendError) {
+        // Taken back before the network: the draft stays as it is and asks to be checked again.
+        if (!unmountedRef.current && !(submission && cancelledSubmissionsRef.current.has(submission))) {
+          setDuplicateConfirmation(null);
+          setErrorMessage(QUOTE_CHANGED_MESSAGE);
+        }
+        return;
+      }
       if (err instanceof StaleAmountsSendError) {
         amountsGuardRef.current.report();
         return;
@@ -2384,10 +2466,33 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       setSendOutcomeLocked(submission === null ? !canRetryReceiptLink : isAmbiguous && !canReplayBatch);
       setSendRetryFingerprint(submission === null || canReplayBatch || normalized.outcome === "NOT_APPLIED" ? null : submission.fingerprint);
     },
-    onSettled: () => {
+    onSettled: (_data, _error, submission) => {
+      // A send already taken back was given up by whoever cancelled it; what is in flight now is
+      // another one's.
+      if (submission && cancelledSubmissionsRef.current.has(submission)) return;
       inFlightRef.current = false;
     },
   });
+
+  // The one place a captured send is handed to the network layer; it may still wait there for the
+  // connection, and is then held to the screen as it is when it runs and while it waits.
+  const startSend = (submission: SmsSubmission) => {
+    inFlightRef.current = true;
+    queuedSubmissionRef.current = submission;
+    sendMutation.mutate(submission);
+  };
+  // A send that waits for the connection while the quote changes is taken back at once, so
+  // the pending state does not outlive it and nothing of it is posted when the connection returns.
+  useEffect(() => {
+    const queued = queuedSubmissionRef.current;
+    if (!queued || !sendMutation.isPaused || isSubmissionCurrent(queued)) return;
+    cancelledSubmissionsRef.current.add(queued);
+    queuedSubmissionRef.current = null;
+    inFlightRef.current = false;
+    sendMutation.reset();
+    setDuplicateConfirmation(null);
+    setErrorMessage(QUOTE_CHANGED_MESSAGE);
+  }, [sendPayloadFingerprint, effectiveYearKey, sendMutation.isPaused]);
 
   const checkDuplicates = async (submission: SmsSubmission, requireConfirmation = false) => {
     setIsDuplicateChecking(true);
@@ -2400,10 +2505,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         if (!isDuplicateCheck(response.data)) throw new Error("중복 발송 확인 응답을 확인할 수 없습니다.");
         return { key: payload.idempotencyKey!, check: response.data };
       }));
-      if (currentDraftRef.current !== submission.fingerprint) return;
+      if (unmountedRef.current || currentDraftRef.current !== submission.fingerprint) return;
       // The amounts may have lost their price year while the check was out.
       if (amountsGuardRef.current.stale) {
         amountsGuardRef.current.report();
+        return;
+      }
+      if (!isSubmissionCurrent(submission)) {
+        setErrorMessage(QUOTE_CHANGED_MESSAGE);
         return;
       }
       setSendError(null);
@@ -2412,9 +2521,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         setShownDuplicateDescription(describeDuplicateConfirmation(checks));
         setDuplicateConfirmation({ submission, checks });
       } else {
-        inFlightRef.current = true;
         mutationStarted = true;
-        sendMutation.mutate(submission);
+        startSend(submission);
       }
     } catch (error) {
       setErrorMessage(getUserErrorMessage(error));
@@ -2487,6 +2595,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     // The notice keeps a mother who is picked again. Otherwise a chip starts from the client's
     // record, over what was typed while there was no chip.
     const kept = isServiceEndNoticeSelected ? recipients.find((item) => item.clientId === client.id) : undefined;
+    // A period still being typed is finished by the pick: her record is compared with what it says.
+    settleAllPeriods();
     const selectedRecipient: RecipientChip = {
       id: `client-${client.id}`,
       clientId: client.id,
@@ -2498,7 +2608,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       draft: kept
         ? { ...kept.draft, client, values: { ...kept.draft.values, name: client.name } }
         : getClientDraft(
-          openDraft,
+          settleDraftPeriod(openDraft),
           client,
           selectedTemplateVariables,
           selectedTemplate.id === PRICE_INFO_TEMPLATE_ID,
@@ -2598,8 +2708,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     setSelectedTemplateId(option.id);
     // A hand edit belongs to the template it was made on; everyone's values stay.
     setRoster((current) => ({
-      open: { ...current.open, text: null },
-      chips: current.chips.map((item) => ({ ...item, draft: { ...item.draft, text: null } })),
+      open: { ...settleDraftPeriod(current.open), text: null },
+      chips: current.chips.map((item) => ({ ...item, draft: { ...settleDraftPeriod(item.draft), text: null } })),
     }));
     setCustomText(null);
     setReceiptLinkPreparation(null);
@@ -2647,12 +2757,19 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         setPriceRole(values, followRole as PriceRole, followValue, selectedTemplateVariables);
       });
       if (!PRICE_AMOUNT_KEYS.includes(role)) {
-        return withPeriodEdit({ ...draft, values, text: null }, getDraftYear(draft, voucherYears ?? []));
+        return withPeriodEdit(
+          { ...draft, values, text: null },
+          getDraftYear(draft, voucherYears ?? []),
+          role === "duration" || role === "weeks",
+        );
       }
       // Amounts typed by hand are for the type and period in effect when they were typed, so the
       // others, still those of an earlier type or period, go.
       const basis = getDraftPriceBasis({ ...draft, values });
-      if (draft.amountsBasis && !isSameBasis(draft.amountsBasis, basis)) {
+      // Amounts typed for no type or period yet are for the one that is there now, not another.
+      const typedBefore = draft.amountsBasis !== null && !isCompleteBasis(draft.amountsBasis)
+        && isCompatibleBasis(draft.amountsBasis, basis);
+      if (draft.amountsBasis && !isSameBasis(draft.amountsBasis, basis) && !typedBefore) {
         PRICE_AMOUNT_KEYS.filter((amountRole) => amountRole !== role)
           .forEach((amountRole) => setPriceRole(values, amountRole, "", selectedTemplateVariables));
       }
@@ -2665,6 +2782,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         values,
         amountsFromTable: false,
         amountsBasis: basis,
+        periodPending: false,
         amountsYear: tableAmountRoles.length > 0 ? draft.amountsYear : null,
         tableAmountRoles,
         text: null,
@@ -2794,6 +2912,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    // A period still being typed is finished by the send.
+    settleAllPeriods();
     if (needsSenderApproval || isSenderApprovalLoading) {
       setErrorMessage(getUserErrorMessage("메시지 전송 권한이 필요합니다."));
       return;
@@ -2848,8 +2968,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         }),
         accepted: new Map(),
         fingerprint: sendPayloadFingerprint,
+        yearKey: effectiveYearKey,
         branchId,
       };
+    } else if (previousSubmission.yearKey !== effectiveYearKey) {
+      // The same text, sent again for the year it is in now.
+      submissionRef.current = { ...previousSubmission, yearKey: effectiveYearKey };
     }
 
     setErrorMessage(null);
@@ -2886,7 +3010,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     >
       <ApprovalTwoButtonModal
         data-component="mobile_messages_new_page_duplicate-confirmation"
-        open={Boolean(duplicateConfirmation && duplicateConfirmation.submission.fingerprint === sendPayloadFingerprint)}
+        open={Boolean(duplicateConfirmation && isSubmissionCurrent(duplicateConfirmation.submission))}
         onOpenChange={(open) => { if (!open) setDuplicateConfirmation(null); }}
         title="중복 발송을 확인해 주세요"
         description={shownDuplicateDescription}
@@ -2900,6 +3024,11 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
             amountsGuardRef.current.report();
             return;
           }
+          if (!isSubmissionCurrent(confirmation.submission)) {
+            setDuplicateConfirmation(null);
+            setErrorMessage(QUOTE_CHANGED_MESSAGE);
+            return;
+          }
           const decisions = new Map(confirmation.checks.map(({ key, check: { checkedAt, matchIds, payloadHash } }) =>
             [key, { confirmed: true as const, checkedAt, matchIds, payloadHash }]));
           const submission = {
@@ -2910,8 +3039,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
           };
           submissionRef.current = submission;
           setDuplicateConfirmation(null);
-          inFlightRef.current = true;
-          sendMutation.mutate(submission);
+          startSend(submission);
         }}
       />
       <div data-component="mobile_messages_new_page_screen" className={styles.phoneScreen}>
@@ -3148,6 +3276,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                             value={shownValues[variable.key] ?? ""}
                             placeholder={getVariablePlaceholder(variable)}
                             onChange={(event) => handleTemplateVariableChange(variable.key, event.target.value)}
+                            onBlur={isPeriodVariable(variable.key) ? settleAllPeriods : undefined}
                           />
                         </div>
                       );
