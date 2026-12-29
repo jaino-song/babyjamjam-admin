@@ -2951,6 +2951,49 @@ describe("nightly contract auto-finalization", () => {
         expect(autoFinalizeScheduler.recordParked).not.toHaveBeenCalled();
     });
 
+    describe("an end date before the contract start", () => {
+        const END_BEFORE_START = {
+            ...REFUSAL,
+            reason: "end_date_before_contract_start",
+            code: "CONTRACT_END_DATE_BEFORE_START",
+        };
+
+        it("is a pre-send failure with a retry, never a reconciliation", async () => {
+            const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize" });
+            const { worker, repository, reconciliation } = buildWorker({
+                repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+                finalize: { execute: jest.fn().mockResolvedValue(END_BEFORE_START) },
+            });
+
+            await worker.processDueJobs();
+
+            expect(repository.scheduleRetry).toHaveBeenCalledTimes(1);
+            expect(repository.scheduleRetry.mock.calls[0]![3]).toBe(PRE_SEND_FAILURE);
+            expect(repository.markReconciling).not.toHaveBeenCalled();
+            expect(reconciliation.reconcile).not.toHaveBeenCalled();
+        });
+
+        it("ends as a failed nightly job and notifies through the normal terminal-failure path", async () => {
+            const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize", attempts: 4 });
+            const failed = job({ ...claimed, status: "failed", autoFinalizeOutcomeAttempts: 3 });
+            const reason = "PRE_SEND_RETRY_EXHAUSTED";
+            const { worker, repository, autoFinalizeScheduler, reconciliation } = buildWorker({
+                repository: {
+                    claimDue: jest.fn().mockResolvedValue([claimed]),
+                    markFailed: jest.fn().mockResolvedValue(failed),
+                },
+                finalize: { execute: jest.fn().mockResolvedValue(END_BEFORE_START) },
+            });
+
+            await worker.processDueJobs();
+
+            expect(repository.markFailed).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, reason);
+            expect(autoFinalizeScheduler.recordTerminalFailure).toHaveBeenCalledWith("doc-auto", reason, 3);
+            expect(autoFinalizeScheduler.recordParked).not.toHaveBeenCalled();
+            expect(reconciliation.reconcile).not.toHaveBeenCalled();
+        });
+    });
+
     it.each([
         { source: "auto_finalize", transition: "moved", reason: "PROVIDER_STATE_UNFINISHED" },
         { source: "auto_finalize", transition: "moved", reason: undefined },

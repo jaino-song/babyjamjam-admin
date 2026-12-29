@@ -170,4 +170,32 @@ describe("POST /eformsign-docs/finalize-headless (denied targets)", () => {
             recovery: { action: "NONE", retry: { mode: "NEVER" } },
         });
     });
+
+    it("answers an end date before the contract start with its registered problem instead of an ok:false body", async () => {
+        eformsignDocService.findByDocumentId.mockResolvedValue({ documentId: "document-1" });
+        finalizeHeadlessUsecase.execute.mockResolvedValue({
+            ok: false,
+            reason: "end_date_before_contract_start",
+            fallbackHint: "iframe",
+            dispatchIntentId: "intent-7",
+            durationMs: 4,
+            code: "CONTRACT_END_DATE_BEFORE_START",
+            outcome: "NOT_APPLIED",
+            recovery: { action: "NONE", retry: { mode: "NEVER" } },
+        });
+
+        const response = await request(app.getHttpServer())
+            .post("/eformsign-docs/finalize-headless")
+            .send({ documentId: "document-1", prefillEndDate: "2026-12-04" });
+
+        // A reason token the screens do not know would read as a generic
+        // failure, and the "iframe" hint would reopen a retired fallback. The
+        // registered problem carries the Korean copy and nothing is retried.
+        expect(response.status).toBe(409);
+        expect(response.body).toMatchObject({
+            code: "CONTRACT_END_DATE_BEFORE_START",
+            outcome: "NOT_APPLIED",
+            recovery: { action: "NONE", retry: { mode: "NEVER" } },
+        });
+    });
 });
