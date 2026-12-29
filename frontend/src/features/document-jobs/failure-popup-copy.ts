@@ -20,7 +20,7 @@ export interface FailurePopupCopy {
 export const END_DATE_BEFORE_CONTRACT_START_CODE = "END_DATE_BEFORE_CONTRACT_START";
 const END_DATE_BEFORE_CONTRACT_START_CAUSE = "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.";
 const END_DATE_BEFORE_CONTRACT_START_REASON =
-  `${END_DATE_BEFORE_CONTRACT_START_CAUSE} 서비스 시작일 자체가 바뀌었다면 계약서를 새로 작성해야 해요.`;
+  `${END_DATE_BEFORE_CONTRACT_START_CAUSE} 서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.`;
 const END_DATE_BEFORE_CONTRACT_START_NEXT_ACTION = "종료일을 확인한 뒤 계약서에서 다시 처리해 주세요.";
 const END_DATE_BEFORE_CONTRACT_START_ACTION_LABEL = "확인하고 처리하기";
 
