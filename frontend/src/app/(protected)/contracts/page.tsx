@@ -1309,7 +1309,10 @@ export function ContractDetail({
   const readFinalizeClientMapping = () => {
     // Read the cache in case the summaries observer has yet to deliver a refetch or a new mapping.
     const mapping = queryClient.getQueryState<EformsignDocClientSummary[]>(documentClientSummariesKey(activeBranchId));
-    const status = mapping && mapping.fetchStatus !== "idle" ? "pending" : mapping?.status ?? documentClientSummaryStatus;
+    // A failed refetch keeps the cached summary, and it counts as the answer; only a failed first load has none.
+    const status = mapping && mapping.fetchStatus !== "idle"
+      ? "pending"
+      : mapping?.status === "error" && mapping.data !== undefined ? "success" : mapping?.status ?? documentClientSummaryStatus;
     if (status !== "success") return { status, clientId: null, clientEndDate: null };
     const summary = mapping ? mapping.data?.findLast(({ documentId }) => documentId === doc.id) : documentClientSummary;
     const ownSummary = summary?.documentId === doc.id ? summary : null;
