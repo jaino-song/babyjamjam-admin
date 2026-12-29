@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 
 import { ContractDocumentJobDetail } from "@/components/app/contracts/ContractDocumentJobDetail";
 import type { ContractDocumentJob } from "@/components/app/contracts/ContractDocumentJobsPopover";
-import { describeFailurePopup, describeJobFailureDetail } from "@/features/document-jobs/failure-popup-copy";
+import { describeFailurePopup, describeJobFailureDetail, isRecoverableJob } from "@/features/document-jobs/failure-popup-copy";
 import { makeJob } from "@/features/document-jobs/testing/jobs-test-utils";
 import { api } from '@/lib/api/client';
 
@@ -24,6 +24,48 @@ describe("describeFailurePopup", () => {
       description: "김하늘 님 · 검토완료를 자동으로 처리하지 못했어요. 계약서에서 다시 처리해 주세요.",
       actionLabel: "직접 처리하기",
     });
+  });
+
+  it("states the cause when a finalization failed because the end date is before the contract start", () => {
+    expect(describeFailurePopup(makeJob({
+      jobType: "finalize_document", recoveryKind: "manual_send", lastErrorCode: "END_DATE_BEFORE_CONTRACT_START",
+    }))).toEqual({
+      title: "검토완료 처리 실패",
+      description: "김하늘 님 · 종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 계약서에서 다시 처리해 주세요.",
+      actionLabel: "확인하기",
+    });
+  });
+});
+
+describe("end date before the contract start", () => {
+  const REFUSED: ContractDocumentJob = {
+    jobId: "refused-job", jobType: "finalize_document", status: "failed", source: "staff",
+    recoveryKind: "manual_send", documentKind: "service_contract", displayOperation: "review",
+    lastErrorCode: "END_DATE_BEFORE_CONTRACT_START",
+  };
+
+  it("gives the job detail the cause and no recovery action", () => {
+    expect(describeJobFailureDetail(REFUSED)).toEqual({
+      reason: "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.",
+      nextAction: "종료일을 확인한 뒤 계약서에서 다시 처리해 주세요.",
+    });
+  });
+
+  it("also covers the nightly run, which has no recovery either way", () => {
+    expect(describeJobFailureDetail({ ...REFUSED, source: "auto_finalize", recoveryKind: null })).toMatchObject({
+      reason: "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.",
+    });
+  });
+
+  it("is not a recoverable job, so the popup opens the contract instead of a recovery flow", () => {
+    expect(isRecoverableJob(REFUSED)).toBe(false);
+    expect(isRecoverableJob({ ...REFUSED, lastErrorCode: "PRE_SEND_RETRY_EXHAUSTED" })).toBe(true);
+  });
+
+  it("shows the cause in the job detail row", () => {
+    render(React.createElement(ContractDocumentJobDetail, { job: REFUSED }));
+    expect(screen.getByText("종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.")).toBeTruthy();
+    expect(screen.queryByText("수동 전송")).toBeNull();
   });
 });
 
