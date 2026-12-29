@@ -128,6 +128,8 @@ function build(params: { contracts: ContractFixture[]; tokenDocId: number }) {
         {} as unknown as PdfPageRasterizerService,
         tokenService,
         storage,
+        {} as never,
+        {} as never,
     );
     const enricher = new ReceiptLinkDeliveryEnricher(
         new SmsTriggerPayloadEnricherRegistry(),
