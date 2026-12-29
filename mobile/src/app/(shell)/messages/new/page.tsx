@@ -895,6 +895,23 @@ function getClientDraft(
   };
 }
 
+// Nothing is stored for a link client, so the price table gives her amounts, unless staff already
+// typed all three on the draft that waited for her list: those stay, and they are dropped only when
+// the type or period she brings makes them another price (withPriceBasis then takes the table's).
+function getLinkedClientDraft(base: RecipientDraft, client: Client): RecipientDraft {
+  const typedByHand = !base.amountsFromTable
+    && base.amountsBasis !== null
+    && PRICE_AMOUNT_KEYS.every((key) => /\d/.test(base.values[key] ?? ""));
+  return {
+    ...base,
+    values: { ...base.values, name: client.name },
+    client,
+    chosenYear: null,
+    // The link carries no amounts, so the price table gives them.
+    amountsFromTable: !typedByHand,
+  };
+}
+
 // Nothing entered for a chip outlives it. With no chip the name box is the name field again, so
 // what it holds is the name.
 function getLeftoverDraft(boxText: string): RecipientDraft {
@@ -1207,14 +1224,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
           if (current.chips.some((item) => item.clientId === initialClient.id)) return current;
           const isFirst = current.chips.length === 0;
           const base = isFirst ? current.open : EMPTY_DRAFT;
-          const draft: RecipientDraft = {
-            ...base,
-            values: { ...base.values, name: initialClient.name },
-            client: initialClient,
-            chosenYear: null,
-            // The link carries no amounts, so the price table gives them.
-            amountsFromTable: true,
-          };
+          const draft = getLinkedClientDraft(base, initialClient);
           return { chips: [{ ...chip, draft }, ...current.chips], open: isFirst ? EMPTY_DRAFT : current.open };
         });
       });
@@ -1227,11 +1237,11 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         setRoster((current) => ({
           ...current,
           open: {
-            ...current.open,
-            values: { ...current.open.values, name: current.open.values.name || initialClient.name },
-            client: initialClient,
-            chosenYear: null,
-            amountsFromTable: true,
+            ...getLinkedClientDraft(current.open, initialClient),
+            values: {
+              ...current.open.values,
+              name: current.open.values.name || initialClient.name,
+            },
           },
         }));
       });

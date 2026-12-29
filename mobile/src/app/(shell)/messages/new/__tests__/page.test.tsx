@@ -3132,6 +3132,100 @@ describe("NewMessagePage", () => {
           await expectSent("오하늘", `3주|15|3,100,000/2,300,000/800,000`);
         });
 
+        describe("a link client whose list answers late", () => {
+          const link = (id: number) => { mockSearchParams = new URLSearchParams({ clientId: String(id) }); };
+          const listPending = () => mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+          const typeAmounts = () => {
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+          };
+          async function listArrives() {
+            mockUseAllClients.mockReturnValue({ data: [stored10, open15, second10], isLoading: false });
+            view.rerender(
+              <QueryClientProvider client={new QueryClient()}>
+                <NewMessagePage />
+              </QueryClientProvider>,
+            );
+            await waitFor(() => expect(chip("조아라") ?? chip("오하늘")).toBeInTheDocument());
+          }
+
+          it("keeps all three amounts staff typed for the same type and period", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(32);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("type", "A통합-2형");
+            typeInto("duration", "15");
+            typeAmounts();
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("조아라|3주|15|3,100,000/2,300,000/800,000"));
+            const [request] = await send(1);
+            expect(request!.message).toBe("조아라|3주|15|3,100,000/2,300,000/800,000");
+            expect(JSON.stringify(request)).not.toContain("3,000,000");
+          });
+
+          it("takes the table amounts when what staff typed was for no type or period", async () => {
+            mockBranchTemplate(`{{name}}|${ALL}`);
+            link(31);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeAmounts();
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+          });
+
+          it("takes the table amounts when staff typed only some of the three", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(32);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("type", "A통합-2형");
+            typeInto("duration", "15");
+            typeInto("fullPrice", "3,100,000");
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
+          });
+
+          it("takes the table amounts for a link client when nothing was typed", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(31);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+          });
+
+          it("keeps the table amounts of a link client that loaded with the page", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(32);
+            view = renderPage();
+            await selectTemplate("지점 안내");
+
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
+          });
+        });
+
         it("fills all three amounts from the table for a client without stored amounts picked on a template with price fields", async () => {
           mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
           renderPage();
