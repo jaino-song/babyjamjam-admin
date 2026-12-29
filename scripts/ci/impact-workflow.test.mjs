@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { classifyPaths, complete } from './impact.mjs';
+import { checkoutRetriesAtBase } from './impact-checkout-projection.mjs';
 const root = resolve(import.meta.dirname, '../..');
 const base = 'e92aca0a18b14b072a2b70f54a557a67673f63a8';
 function parse(text) {
@@ -14,7 +15,8 @@ function parse(text) {
   parsed.on ??= parsed.true;
   return parsed;
 }
-const read = name => readFileSync(resolve(root,'.github/workflows',name),'utf8');
+const readRaw = name => readFileSync(resolve(root,'.github/workflows',name),'utf8');
+const read = name => checkoutRetriesAtBase(readRaw(name),name);
 const old = name => execFileSync('git',['show',`${base}:.github/workflows/${name}`],{cwd:root,encoding:'utf8'});
 function withStateIntegrityRealDatabaseStep(steps) {
   const name = 'Real-database specs (holiday calendar and review)';
@@ -423,6 +425,8 @@ const shallowCheckout = [
 ].join('\n');
 const slowCheckoutEnv = "        env:\n          GIT_HTTP_LOW_SPEED_LIMIT: '1024'\n          GIT_HTTP_LOW_SPEED_TIME: '20'\n";
 const checkoutWithSlowEnv = shallowCheckout.replace('        with:', `${slowCheckoutEnv}        with:`);
+const boundedFirstCheckout = checkoutWithSlowEnv.replace(slowCheckoutEnv,
+  '        id: checkout\n        timeout-minutes: 1\n        continue-on-error: true\n' + slowCheckoutEnv);
 
 // Project only the exact checkout prefix within the named job before comparing snapshots.
 function shallowCheckoutAtBase(text, id) {
@@ -437,15 +441,15 @@ for (const [file, ids] of Object.entries({
   'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'call-inbox', 'baby-record-message-groups'],
   'playwright.yml': ['test'],
   'mobile-unit-ci.yml': ['mobile-unit'],
-})) test(`${file}: slow checkout changes only the designated shallow steps`, () => {
-  const current = read(file);
+})) test(`${file}: bounded retries change only the designated shallow checkouts and their upload guards`, () => {
+  const current = readRaw(file);
   const before = execFileSync('git', ['show', `${shallowCheckoutBase}:.github/workflows/${file}`], {cwd: root, encoding: 'utf8'});
   const expected = file === 'backend-full-flow-ci.yml'
     ? before.replace('  baby-record-message-groups:\n',
       '  baby-record-message-groups:\n    needs: full-flow\n    if: always() && !cancelled()\n')
     : before;
   const assertSnapshot = text => {
-    const projected = ids.reduce(shallowCheckoutAtBase, text);
+    const projected = ids.reduce(shallowCheckoutAtBase, checkoutRetriesAtBase(text, file));
     if (file === 'backend-ci.yml') {
       assert.equal(jobText(projected, 'auth-e2e'), jobText(before, 'auth-e2e'), 'auth-e2e snapshot');
       // The shard jobs have their own snapshots. Reject any additional settings outside auth-e2e.
@@ -462,21 +466,32 @@ for (const [file, ids] of Object.entries({
   const jobEnv = slowCheckoutEnv.replace(/^ {4}/gm, '');
   for (const id of ids) {
     const job = jobText(current, id);
+    assert.equal(job.split(boundedFirstCheckout).length, 2, `${id}: one raw first checkout mutation target`);
     for (const [replacement, error] of [
-      [shallowCheckout, /exact step-scoped shallow checkout/],
-      [checkoutWithSlowEnv.replace("'20'", '20'), /exact step-scoped shallow checkout/],
-      [checkoutWithSlowEnv.replace("'1024'", "'2048'"), /exact step-scoped shallow checkout/],
-      [checkoutWithSlowEnv.replace('        with:', '          UNAPPROVED: true\n        with:'), /exact step-scoped shallow checkout/],
-      [checkoutWithSlowEnv.replace('persist-credentials: false', 'persist-credentials: true'), /exact step-scoped shallow checkout/],
-      [checkoutWithSlowEnv.replace(/@[0-9a-f]{40}/, '@v4'), /exact step-scoped shallow checkout/],
-      [checkoutWithSlowEnv + '          fetch-depth: 0\n', /snapshot/],
-      [checkoutWithSlowEnv + '        if: false\n', /snapshot/],
-      [checkoutWithSlowEnv + checkoutWithSlowEnv.replace('    steps:\n', ''), /snapshot/],
-      [jobEnv + shallowCheckout, /exact step-scoped shallow checkout/],
-      [jobEnv + checkoutWithSlowEnv, /snapshot/],
+      [boundedFirstCheckout.replace(slowCheckoutEnv, ''), /exact first checkout/],
+      [boundedFirstCheckout.replace("'20'", '20'), /exact first checkout/],
+      [boundedFirstCheckout.replace("'1024'", "'2048'"), /exact first checkout/],
+      [boundedFirstCheckout.replace('        with:', '          UNAPPROVED: true\n        with:'), /exact first checkout/],
+      [boundedFirstCheckout.replace('persist-credentials: false', 'persist-credentials: true'), /exact first checkout/],
+      [boundedFirstCheckout.replace(/@[0-9a-f]{40}/, '@v4'), /exact first checkout/],
+      [boundedFirstCheckout + '          fetch-depth: 0\n', /exact first checkout/],
+      [boundedFirstCheckout + '        if: false\n', /exact first checkout/],
+      [boundedFirstCheckout + boundedFirstCheckout.replace('    steps:\n', ''), /exact immediate checkout retry/],
+      [jobEnv + boundedFirstCheckout.replace(slowCheckoutEnv, ''), /exact first checkout/],
+      [jobEnv + boundedFirstCheckout, /snapshot/],
     ]) {
-      assert.throws(() => assertSnapshot(current.replace(job, () => job.replace(checkoutWithSlowEnv, replacement))), error);
+      const changed = job.replace(boundedFirstCheckout, () => replacement);
+      assert.notEqual(changed, job, `${id}: first checkout mutation must change the job`);
+      assert.throws(() => assertSnapshot(current.replace(job, () => changed)), error);
     }
+
+    const retryStart = job.indexOf(boundedFirstCheckout) + boundedFirstCheckout.length;
+    const retry = job.slice(retryStart).split(/(?=^      - )/m)[0];
+    assert.match(retry, /^      - uses: actions\/checkout@/);
+    const changedRetry = retry.replace(slowCheckoutEnv, '');
+    assert.notEqual(changedRetry, retry, `${id}: retry mutation must remove the step-scoped environment`);
+    const changed = job.slice(0, retryStart) + changedRetry + job.slice(retryStart + retry.length);
+    assert.throws(() => assertSnapshot(current.replace(job, () => changed)), /exact immediate checkout retry/);
   }
 });
 

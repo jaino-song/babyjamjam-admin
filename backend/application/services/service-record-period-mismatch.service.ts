@@ -344,6 +344,7 @@ export class ServiceRecordPeriodMismatchService {
             mayShrink = false;
             useProjections = false;
         }
+        if (actor === "provider" && clientStartDate !== null && endDate < clientStartDate) return unchanged;
         const setClientStart = !!household || !extendEndOnly;
         const newStart = setClientStart ? (startDate ? new Date(`${startDate}T00:00:00.000Z`) : null) : record.startDate;
         const newEnd = new Date(`${endDate}T00:00:00.000Z`);

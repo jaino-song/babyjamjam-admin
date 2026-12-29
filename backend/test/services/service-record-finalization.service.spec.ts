@@ -6,7 +6,7 @@ import {
 } from "application/services/service-record-lifecycle.service";
 import { isServiceRecordAccessTokenUsable } from "application/services/service-record-token.service";
 import { CreateAndSendServiceRecordSnapshotUsecase } from "application/usecases/eformsign-doc/create-and-send-service-record-snapshot.usecase";
-import { getServiceRecordFinalizationDueAt } from "domain/constants/service-record-link-message";
+import { getServiceRecordFinalizationDueAt, getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 
@@ -91,6 +91,12 @@ const NOT_RETIRED = { OR: [{ babyId: null }, { baby: { is: { active: true } } }]
 function setupClientCompletion(endDate = new Date("2026-12-11"), completedAt = new Date("2026-12-14T15:00:00+09:00")) {
     const fixture = setup();
     const { prisma, candidate } = fixture;
+    const client = {
+        startDate: new Date("2026-11-20"),
+        endDate,
+        serviceStatus: "active",
+        bookingConfirmedAt: new Date("2026-11-01"),
+    };
     const firstCase = {
         ...candidate,
         clientId: 11,
@@ -99,6 +105,16 @@ function setupClientCompletion(endDate = new Date("2026-12-11"), completedAt = n
         finalizationDueAt: getServiceRecordFinalizationDueAt(endDate),
         currentRevisionId: null,
     };
+    const countedCase = {
+        startDate: client.startDate,
+        endDate,
+        status: firstCase.status,
+        finalizedAt: null,
+        completedAt,
+        requiredSessionCount: 1,
+        days: [{ serviceDate: endDate, caseSessionIndex: 1 }],
+    };
+    const readCountableCases = jest.fn(async () => [countedCase]);
     const readLatch = jest.fn().mockResolvedValue(null);
     const findOpenSibling = jest.fn().mockResolvedValue(null);
     let cases: Array<Omit<typeof firstCase, "status" | "completedAt"> & {
@@ -113,13 +129,17 @@ function setupClientCompletion(endDate = new Date("2026-12-11"), completedAt = n
         failedAttempts: 0,
         expiresAt: new Date("2026-12-15T00:00:00+09:00"),
     };
-    Object.assign(prisma, { admin_audit_event: { findFirst: readLatch } });
+    Object.assign(prisma, {
+        admin_audit_event: { findFirst: readLatch },
+        client: { findFirst: jest.fn(async () => client) },
+    });
     Object.assign(prisma.service_record_case, {
         findUnique: jest.fn(async ({ where }: { where: { id: string } }) =>
             cases.find(record => record.id === where.id) ?? null),
         findFirst: findOpenSibling,
     });
-    prisma.service_record_case.findMany.mockReset().mockImplementation(async ({ where, cursor, take }) => {
+    prisma.service_record_case.findMany.mockReset().mockImplementation(async ({ where, select, cursor, take }) => {
+        if (select?.days) return readCountableCases();
         if (!where.snapshotChunks) return [];
         const candidates = cases.filter(record => where.OR.some(
             (condition: { status: string }) => condition.status === record.status,
@@ -134,6 +154,9 @@ function setupClientCompletion(endDate = new Date("2026-12-11"), completedAt = n
     return {
         ...fixture,
         firstCase,
+        client,
+        countedCase,
+        readCountableCases,
         readLatch,
         findOpenSibling,
         token,
@@ -141,7 +164,70 @@ function setupClientCompletion(endDate = new Date("2026-12-11"), completedAt = n
     };
 }
 
+function setupSkippedClientCompletion() {
+    const fixture = setupClientCompletion();
+    fixture.client.startDate = new Date("2026-12-10");
+    fixture.countedCase.startDate = fixture.client.startDate;
+    fixture.countedCase.days = [{ serviceDate: new Date("2026-12-09"), caseSessionIndex: 1 }];
+    fixture.token.expiresAt = getServiceRecordTokenExpiresAt(fixture.client.endDate);
+    return fixture;
+}
+
 describe("automatic finalization after client completion", () => {
+    it("holds a skipped completion before and after the next KST midnight", async () => {
+        const { service, prisma, token, snapshot } = setupSkippedClientCompletion();
+
+        for (const time of ["2026-12-14T15:01:00+09:00", "2026-12-15T00:01:00+09:00"]) {
+            const now = new Date(time);
+            await expect(service.processDueCases(now)).resolves.toBe(0);
+            expect(snapshot.executeCase).not.toHaveBeenCalled();
+            expect(prisma.$transaction).not.toHaveBeenCalled();
+            expect(token.active).toBe(true);
+            expect(isServiceRecordAccessTokenUsable(token, now.getTime())).toBe(true);
+        }
+    });
+
+    it("finalizes a skipped completion at the original caregiver link expiry", async () => {
+        const { service, client, token, snapshot } = setupSkippedClientCompletion();
+        const expiry = getServiceRecordTokenExpiresAt(client.endDate);
+
+        await expect(service.processDueCases(new Date(expiry.getTime() - 1))).resolves.toBe(0);
+        expect(snapshot.executeCase).not.toHaveBeenCalled();
+        await expect(service.processDueCases(expiry)).resolves.toBe(1);
+        expect(snapshot.executeCase).toHaveBeenCalledTimes(1);
+        expect(token.active).toBe(false);
+    });
+
+    it("finalizes an unlatched client immediately when the last counted day is on the start date", async () => {
+        const { service, client, countedCase, snapshot } = setupSkippedClientCompletion();
+        countedCase.days = [{ serviceDate: client.startDate, caseSessionIndex: 1 }];
+
+        await expect(service.processDueCases(new Date("2026-12-14T15:01:00+09:00"))).resolves.toBe(1);
+        expect(snapshot.executeCase).toHaveBeenCalledTimes(1);
+    });
+
+    it("holds a skipped completion first seen in the claim transaction", async () => {
+        const { service, prisma, countedCase, readCountableCases, token, snapshot } = setupSkippedClientCompletion();
+        readCountableCases.mockResolvedValueOnce([{
+            ...countedCase,
+            days: [{ serviceDate: countedCase.startDate, caseSessionIndex: 1 }],
+        }]);
+
+        await expect(service.processDueCases(new Date("2026-12-14T15:01:00+09:00"))).resolves.toBe(0);
+        expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(readCountableCases).toHaveBeenCalledTimes(2);
+        expect(snapshot.executeCase).not.toHaveBeenCalled();
+        expect(token.active).toBe(true);
+    });
+
+    it("finalizes a terminated client immediately even when the last counted day precedes the start date", async () => {
+        const { service, client, snapshot } = setupSkippedClientCompletion();
+        client.serviceStatus = "terminated";
+
+        await expect(service.processDueCases(new Date("2026-12-14T15:01:00+09:00"))).resolves.toBe(1);
+        expect(snapshot.executeCase).toHaveBeenCalledTimes(1);
+    });
+
     it("preserves caregiver access through the completion day and revokes it at the next KST midnight", async () => {
         const { service, prisma, firstCase, readLatch, token, snapshot } = setupClientCompletion();
         readLatch.mockResolvedValue({

@@ -83,17 +83,19 @@ test('unit sharding caps the file-size contribution at 24 KiB and breaks ties de
   ]);
 });
 
-test('database sharding keeps the long replay opposite the other heavy specs and reduces peak load', t => {
+test('database sharding balances the faster replay and record recovery opposite receipt recovery', t => {
   const other = Array.from({length: 55}, (_, index) => `test/integrity/fixture-${index}.spec.ts`);
   const names = [phone, receipt, record, ...other];
   const root = filesAt(t, []);
   const shards = getShards('real-database', names, root);
-  const expectedSeconds = new Map([[phone, 240], [receipt, 110], [record, 34]]);
+  const expectedSeconds = new Map([[phone, 35], [receipt, 110], [record, 34]]);
   const weight = name => expectedSeconds.get(name) ?? 3;
-  const [replay, rest] = shards;
-  assert.ok(replay.includes(phone));
-  assert.ok(rest.includes(receipt) && rest.includes(record));
-  assert.ok(Math.max(...loads(shards, weight)) < Math.max(...loads(legacyShards(names, 3), weight)));
+  const [receipts, rest] = shards;
+  assert.ok(receipts.includes(receipt));
+  assert.ok(rest.includes(record) && rest.includes(phone));
+  const [firstLoad, secondLoad] = loads(shards, weight);
+  assert.ok(Math.abs(firstLoad - secondLoad) <= 3);
+  assert.ok(Math.max(firstLoad, secondLoad) < Math.max(...loads(legacyShards(names, 2), weight)));
   assert.deepEqual(shards.flat().sort(), [...names].sort());
   assert.deepEqual(getShards('real-database', [...names].reverse(), filesAt(t, [])), shards);
   assert.deepEqual(getShards('real-database', other, root).flat().sort(), [...other].sort(),
