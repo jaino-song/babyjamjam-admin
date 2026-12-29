@@ -13,11 +13,12 @@ const createJestConfig = nextJest({
 });
 
 const localMaxWorkers = 3;
+const cpuCount = availableParallelism();
 
 const customJestConfig = {
-  // Jest defaults to one fewer worker than available CPUs for single runs.
-  ...(!process.env.CI && availableParallelism() > localMaxWorkers + 1
-    ? { maxWorkers: localMaxWorkers }
+  // Keep the local cap at or below Jest's default watch pool of half the CPUs.
+  ...(!process.env.CI && cpuCount > localMaxWorkers + 1
+    ? { maxWorkers: Math.min(localMaxWorkers, Math.floor(cpuCount / 2)) }
     : {}),
   cacheDirectory: "<rootDir>/node_modules/.cache/jest",
   testEnvironment: "jest-environment-jsdom",
