@@ -966,3 +966,50 @@ it("preserves an explicitly vertical two-action detail layout", () => {
   render(<MobileDetailActions data-component="mobile_clients_detail_actions" name="clients" className="flex-col" actions={[{ label: "취소", onClick: jest.fn() }, { label: "확인", onClick: jest.fn() }]} />);
   expect(screen.getByRole("button", { name: "취소" }).parentElement).not.toHaveClass("grid");
 });
+
+describe("MobileDetailSheet while its content holds it", () => {
+  const sheet = (props: { closeDisabled?: boolean; onEscape?: () => void; onClose: () => void }) => (
+    <MobileDetailSheet
+      data-component="mobile_tests_held_detail-sheet"
+      name="tests"
+      isOpen
+      list={<div />}
+      detail={<button type="button">안쪽</button>}
+      {...props}
+    />
+  );
+  const pressEscape = () => fireEvent.keyDown(screen.getByRole("button", { name: "안쪽" }), { key: "Escape" });
+  const closeButtons = () => screen.getAllByRole("button", { name: "상세 닫기", hidden: true });
+
+  it("ignores X, the scrim and Escape when closing is disabled", () => {
+    const onClose = jest.fn();
+    const onEscape = jest.fn();
+    render(sheet({ closeDisabled: true, onEscape, onClose }));
+
+    for (const button of closeButtons()) {
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    pressEscape();
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onEscape).not.toHaveBeenCalled();
+  });
+
+  it("gives Escape to the content that asks for it, and leaves X closing the sheet", () => {
+    const onClose = jest.fn();
+    const onEscape = jest.fn();
+    const { rerender } = render(sheet({ onEscape, onClose }));
+
+    pressEscape();
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(closeButtons().at(-1)!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    rerender(sheet({ onClose }));
+    pressEscape();
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});

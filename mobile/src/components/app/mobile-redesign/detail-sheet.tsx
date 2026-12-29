@@ -46,6 +46,7 @@ export type DetailAction = {
   busyLabel?: string;
   ariaLabel?: string;
   dataComponent?: string;
+  dataSlot?: string;
   className?: string;
 };
 
@@ -219,6 +220,7 @@ export function MobileDetailStack({
   sheetTitle,
   closeLabel = "상세 닫기",
   closeDisabled,
+  onEscape,
 }: {
   "data-component": string;
   /** @internal Zero-DOM wrapper identity; route callers must not override this. */
@@ -250,6 +252,8 @@ export function MobileDetailStack({
   sheetTitle?: ReactNode;
   closeLabel?: string;
   closeDisabled?: boolean;
+  /** Takes Escape instead of closing, for content with a level of its own to go back from. */
+  onEscape?: () => void;
 }) {
   const sheetRef = useRef<HTMLDivElement>(null);
   const scrimRef = useRef<HTMLButtonElement>(null);
@@ -258,7 +262,7 @@ export function MobileDetailStack({
   const sheetTitleId = useId();
   const isModal = detailRole === "dialog" && detailAriaModal === true;
   const closeFromKeyboard = useEffectEvent(() => {
-    if (!closeDisabled) onClose();
+    if (!closeDisabled) (onEscape ?? onClose)();
   });
 
   useLayoutEffect(() => {
@@ -664,6 +668,8 @@ export function MobileDetailSheet({
   detail,
   detailDataComponent,
   sheetTitle,
+  closeDisabled,
+  onEscape,
 }: {
   "data-component": string;
   name: string;
@@ -678,6 +684,8 @@ export function MobileDetailSheet({
    * one generated `data-component` value.
    */
   detailDataComponent?: string;
+  closeDisabled?: boolean;
+  onEscape?: () => void;
 }) {
   return (
     <MobileDetailStack
@@ -691,6 +699,8 @@ export function MobileDetailSheet({
       detailRole="dialog"
       detailAriaModal
       sheetTitle={sheetTitle}
+      closeDisabled={closeDisabled}
+      onEscape={onEscape}
       sectionClassName="mobile-detail-sheet relative flex flex-col flex-1 min-h-0 overflow-hidden -mx-4 -mb-24"
       sectionStyle={{ minHeight: "var(--mobile-detail-sheet-min-height, calc(100dvh - 80px))" }}
     >
@@ -838,6 +848,7 @@ export function MobileDetailActions({
               className={actionClassName}
               aria-label={action.ariaLabel}
               data-component={action.dataComponent ?? `${dataComponent}_action-${index + 1}`}
+              data-slot={action.dataSlot}
             >
               {action.label}
             </Link>
@@ -855,6 +866,7 @@ export function MobileDetailActions({
             aria-label={action.ariaLabel}
             data-loading={action.busy ? "" : undefined}
             data-component={action.dataComponent ?? `${dataComponent}_action-${index + 1}`}
+            data-slot={action.dataSlot}
           >
             <ButtonLoadingContent loading={action.busy} loadingLabel={action.busyLabel ?? "처리 중"}>
               {action.label}
