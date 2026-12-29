@@ -303,7 +303,8 @@ function frontendStepsAtBase(checks, previousSteps) {
   const {steps, strategy, ...job} = checks;
   assert.deepEqual(strategy, {
     'fail-fast': false,
-    matrix: {lane: ['static', 'build', 'jest-1', 'jest-2']},
+    'max-parallel': 3,
+    matrix: {lane: ['jest-1', 'jest-2', 'static', 'build']},
   }, 'frontend checks require the exact four-lane matrix');
   assert.deepEqual(job, {
     name: 'frontend application checks (${{ matrix.lane }})',
@@ -386,6 +387,9 @@ test('frontend checks reject matrix, shard, setup and gate regressions', async t
     ['missing matrix lane', job => job.strategy.matrix.lane.pop(), /exact four-lane matrix/],
     ['excluded matrix lane', job => { job.strategy.matrix.exclude = [{lane: 'jest-2'}]; }, /exact four-lane matrix/],
     ['fail-fast enabled', job => { job.strategy['fail-fast'] = true; }, /exact four-lane matrix/],
+    ['missing parallel limit', job => { delete job.strategy['max-parallel']; }, /exact four-lane matrix/],
+    ['four simultaneous lanes', job => { job.strategy['max-parallel'] = 4; }, /exact four-lane matrix/],
+    ['build offered before Jest', job => { job.strategy.matrix.lane = ['build', 'jest-1', 'jest-2', 'static']; }, /exact four-lane matrix/],
     ['job continue-on-error', job => { job['continue-on-error'] = true; }, /failure behavior/],
     ['missing first Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (1/2)'); }, /first Jest shard/],
     ['missing second Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (2/2)'); }, /require Jest shard 2\/2/],
@@ -435,6 +439,10 @@ for (const [file, ids] of Object.entries({
 })) test(`${file}: slow checkout changes only the designated shallow steps`, () => {
   const current = read(file);
   const before = execFileSync('git', ['show', `${shallowCheckoutBase}:.github/workflows/${file}`], {cwd: root, encoding: 'utf8'});
+  const expected = file === 'backend-full-flow-ci.yml'
+    ? before.replace('  baby-record-message-groups:\n',
+      '  baby-record-message-groups:\n    needs: full-flow\n    if: always() && !cancelled()\n')
+    : before;
   const assertSnapshot = text => {
     const projected = ids.reduce(shallowCheckoutAtBase, text);
     if (file === 'backend-ci.yml') {
@@ -444,7 +452,7 @@ for (const [file, ids] of Object.entries({
         assert.equal(projected.split(key).length, before.split(key).length, `${key} outside auth-e2e`);
       }
     } else {
-      assert.equal(projected, before, `${file} workflow snapshot`);
+      assert.equal(projected, expected, `${file} workflow snapshot`);
     }
   };
   assertSnapshot(current);
@@ -533,9 +541,9 @@ test('backend full events select every suite and PR-only skips require a valid s
   for (const id of ['unit', 'real-database']) assert.equal(jobs[id]['timeout-minutes'], 15);
   assert.deepEqual(jobs.unit.strategy, {
     'fail-fast': false,
-    matrix: {shard: "${{ fromJSON(needs.impact.outputs.scope-mode == 'related' && '[0]' || '[1,2,3,4]') }}"},
+    matrix: {shard: "${{ fromJSON(needs.impact.outputs.scope-mode == 'related' && '[0]' || '[1,2]') }}"},
   });
-  assert.equal(jobs.unit.name, "backend unit tests · ${{ matrix.shard == 0 && 'related' || format('shard {0}/4', matrix.shard) }}");
+  assert.equal(jobs.unit.name, "backend unit tests · ${{ matrix.shard == 0 && 'related' || format('shard {0}/2', matrix.shard) }}");
   assert.deepEqual(jobs['real-database'].strategy, {
     'fail-fast': false,
     matrix: {shard: [1, 2]},
@@ -669,17 +677,20 @@ test('backend unit step uses isolated ts-jest in full and related modes and keep
     String.raw`--testPathIgnorePatterns=<rootDir>/test/services/receipt-pdf-verifier\.service\.spec\.ts`,
   ];
   const full = [[...unitCommand, '--filter=../scripts/ci/backend-unit-shard.cjs']];
-  for (const shard of ['1', '2', '3', '4']) {
+  for (const shard of ['1', '2']) {
     assert.deepEqual(dispatchedCommands(run('full', shard)), full);
   }
-  assert.deepEqual(dispatchedCommands(run('full', '4', '[]', '7'), 7), full, 'Jest failure propagates with one invocation');
+  assert.deepEqual(dispatchedCommands(run('full', '2', '[]', '7'), 7), full, 'Jest failure propagates with one invocation');
   assert.deepEqual(dispatchedCommands(run('related', '0', '["backend/service.ts"]')), [[
     ...unitCommand, '--passWithNoTests', '--findRelatedTests', resolve(root, 'backend/service.ts'),
   ]]);
   const empty = run('related', '0');
   assert.equal(empty.status, 0, empty.stderr);
   assert.equal(empty.stdout, 'No changed backend source files for Jest\n');
-  for (const [mode, shard] of [['full', '0'], ['full', '5'], ['full', '01'], ['full', '1\n'], ['related', '1'], ['unknown', '1']]) {
+  for (const [mode, shard] of [
+    ['full', '0'], ['full', '3'], ['full', '4'], ['full', '5'],
+    ['full', '01'], ['full', '1\n'], ['related', '1'], ['unknown', '1'],
+  ]) {
     const result = run(mode, shard);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Invalid backend test mode or shard/);

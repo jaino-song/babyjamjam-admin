@@ -1400,9 +1400,10 @@ export function ContractDetail({
     // Read the cache in case the summaries observer has yet to deliver a refetch or a new mapping.
     const mapping = queryClient.getQueryState<EformsignDocClientSummary[]>(documentClientSummariesKey(activeBranchId));
     const status = mapping && mapping.fetchStatus !== "idle" ? "pending" : mapping?.status ?? documentClientSummaryStatus;
-    if (status !== "success") return { status, clientId: null };
+    if (status !== "success") return { status, clientId: null, clientEndDate: null };
     const summary = mapping ? mapping.data?.findLast(({ documentId }) => documentId === doc.id) : documentClientSummary;
-    return { status, clientId: summary?.documentId === doc.id ? summary.clientId : null };
+    const ownSummary = summary?.documentId === doc.id ? summary : null;
+    return { status, clientId: ownSummary?.clientId ?? null, clientEndDate: ownSummary?.clientEndDate ?? null };
   };
   const finalizeMapping = activeFinalizeDialog ? readFinalizeClientMapping() : null;
   const isFinalizeMappingPending = finalizeMapping?.status === "pending";
@@ -1424,6 +1425,7 @@ export function ContractDetail({
       && (!isFinalizeMappingPending || activeFinalizeDialog.lastSettledClientId !== undefined)
       && latestServiceDate !== undefined) {
     finalizeEndDate = latestServiceDate
+      ?? normalizeFinalizeEndDate(finalizeMapping?.clientEndDate)
       ?? normalizeFinalizeEndDate(detailedDocument.contract_end_date)
       ?? normalizeFinalizeEndDate(doc.contract_end_date)
       ?? normalizeFinalizeEndDate(formatIsoDateInput(

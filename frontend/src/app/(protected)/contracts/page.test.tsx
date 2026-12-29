@@ -884,6 +884,17 @@ describe("ContractDetail service completion date", () => {
     if (scenario === "missing client" || scenario === "failed client mapping") expect(getOverview).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["the client's final end date when no visit was submitted", emptyOverview, "2026-03-24"],
+    ["the latest submitted visit before the client's final end date", caseOverview("case-a", session("2026-03-18")), "2026-03-18"],
+  ])("uses %s", async (_label, overview, expected) => {
+    jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValue(overviewResponse(overview));
+    renderDetail({ documentClientSummary: { ...clientSummary, clientEndDate: "2026-03-24" } });
+
+    const { date } = await openReview();
+    await waitFor(() => expect(date).toHaveValue(expected));
+  });
+
   it("falls back to the split contract fields when contract_end_date is invalid", async () => {
     renderDetail({ documentClientSummary: null }, documentFixture({ contract_end_date: "2026-02-30" }));
 

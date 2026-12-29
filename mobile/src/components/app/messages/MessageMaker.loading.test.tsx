@@ -9,7 +9,7 @@ import { useSystemTemplates } from '@/features/system-templates/hooks/useSystemT
 import type { SystemTemplate } from '@/features/system-templates/types';
 import { useMessageTemplates } from '@/hooks/use-message-templates';
 import { useBankAccountInfos, useVoucherPriceInfos, type BankAccountInfo, type VoucherPriceInfo } from '@/hooks/useVoucherData';
-import styles from '@/app/(shell)/messages/new/page.module.css';
+import styles from './MessageMaker.module.css';
 
 import { MessageMaker } from './MessageMaker';
 
@@ -60,7 +60,7 @@ it("keeps the maker frame and body field mounted from branch loading through par
   const { container, rerender } = render(maker);
   const scrollSurface = container.querySelector('[data-slot="messages-content"]');
   expect(scrollSurface).toHaveClass(styles.messagesContent);
-  const css = readFileSync(join(process.cwd(), 'src/app/(shell)/messages/new/page.module.css'), 'utf8');
+  const css = readFileSync(join(process.cwd(), 'src/components/app/messages/MessageMaker.module.css'), 'utf8');
   expect(css).toMatch(/\.messagesContent\s*\{[^}]*scrollbar-gutter:\s*stable\s*;/);
 
   const card = container.querySelector('[data-source-component="ListCard"]');

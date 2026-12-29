@@ -210,6 +210,8 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
 
   baby-record-message-groups:
+    needs: full-flow
+    if: always() && !cancelled()
     name: backend baby-record message-groups e2e · local stubs · ${{ matrix.database }}
     timeout-minutes: 20
     runs-on: ubuntu-latest

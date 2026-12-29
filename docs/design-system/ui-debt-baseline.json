@@ -120,7 +120,7 @@
         "401:10-401:22|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "2132:7-2139:8|rawUiElement"
+        "2134:7-2141:8|rawUiElement"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
         "1123:36-1123:208|visualTailwindInPage",
@@ -129,13 +129,13 @@
         "1168:36-1168:208|visualTailwindInPage",
         "1189:36-1189:208|visualTailwindInPage",
         "1201:36-1201:208|visualTailwindInPage",
-        "1988:31-1988:138|visualTailwindInPage",
-        "1999:33-1999:140|visualTailwindInPage",
-        "2011:31-2011:138|visualTailwindInPage",
-        "2042:29-2042:136|visualTailwindInPage",
-        "2135:19-2135:233|visualTailwindInPage",
-        "2157:25-2157:232|visualTailwindInPage",
-        "2209:21-2209:177|visualTailwindInPage",
+        "1990:31-1990:138|visualTailwindInPage",
+        "2001:33-2001:140|visualTailwindInPage",
+        "2013:31-2013:138|visualTailwindInPage",
+        "2044:29-2044:136|visualTailwindInPage",
+        "2137:19-2137:233|visualTailwindInPage",
+        "2159:25-2159:232|visualTailwindInPage",
+        "2211:21-2211:177|visualTailwindInPage",
         "797:72-797:177|visualTailwindInPage",
         "870:27-874:18|visualTailwindInPage",
         "961:37-961:209|visualTailwindInPage"
@@ -629,30 +629,30 @@
     },
     "mobile/src/app/(shell)/contracts/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "1389:10-1389:24|pageLocalComponent",
-        "1414:10-1414:31|pageLocalComponent"
+        "1394:10-1394:24|pageLocalComponent",
+        "1419:10-1419:31|pageLocalComponent"
       ],
       "ui-architecture/no-page-style-constants": [
         "245:7-245:32|pageStyleConstant"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "1848:13-1854:14|rawUiElement",
-        "3215:13-3225:15|rawUiElement"
+        "1853:13-1859:14|rawUiElement",
+        "3226:13-3236:15|rawUiElement"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "1649:27-1649:155|visualTailwindInPage",
-        "1659:25-1659:70|visualTailwindInPage",
-        "1667:27-1667:96|visualTailwindInPage",
-        "1675:27-1675:96|visualTailwindInPage",
-        "1687:27-1687:96|visualTailwindInPage",
-        "3206:24-3206:96|visualTailwindInPage",
-        "3212:30-3212:111|visualTailwindInPage",
-        "3218:25-3218:172|visualTailwindInPage",
-        "3227:30-3227:82|visualTailwindInPage",
-        "3273:24-3273:91|visualTailwindInPage",
-        "3274:26-3274:139|visualTailwindInPage",
-        "3281:25-3281:65|visualTailwindInPage",
-        "3289:23-3289:56|visualTailwindInPage"
+        "1654:27-1654:155|visualTailwindInPage",
+        "1664:25-1664:70|visualTailwindInPage",
+        "1672:27-1672:96|visualTailwindInPage",
+        "1680:27-1680:96|visualTailwindInPage",
+        "1692:27-1692:96|visualTailwindInPage",
+        "3211:21-3211:93|visualTailwindInPage",
+        "3223:30-3223:111|visualTailwindInPage",
+        "3229:25-3229:172|visualTailwindInPage",
+        "3238:30-3238:82|visualTailwindInPage",
+        "3284:24-3284:91|visualTailwindInPage",
+        "3285:26-3285:139|visualTailwindInPage",
+        "3292:25-3292:65|visualTailwindInPage",
+        "3300:23-3300:56|visualTailwindInPage"
       ]
     },
     "mobile/src/app/(shell)/dashboard/page.tsx": {
@@ -681,11 +681,11 @@
     },
     "mobile/src/app/(shell)/messages/new/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "1051:10-1051:24|pageLocalComponent"
+        "942:10-942:24|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "3057:27-3063:28|rawUiElement",
-        "3391:23-3396:24|rawUiElement"
+        "2425:27-2431:28|rawUiElement",
+        "2708:23-2713:24|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/notification/page.tsx": {
