@@ -1772,6 +1772,8 @@ export function ContractDetail({
 
   const openFinalizeDialog = () => {
     if (!canFinalize || !isRenderedDetailSettled()) return;
+    // The cached summary can predate a change to the client's end date; every opening reads it again.
+    void queryClient.refetchQueries({ queryKey: documentClientSummariesKey(activeBranchId), exact: true });
     setFinalizeDialog({
       openingId: createFinalizeProgressId(),
       branchId: activeBranchId,

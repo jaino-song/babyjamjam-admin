@@ -44,7 +44,11 @@ describe("ENTITY_QUERY_ROOTS", () => {
   });
 
   it("maps each kind to the roots the app's key factories actually use", () => {
-    expect(ENTITY_QUERY_ROOTS.client).toEqual([clientQueryKeys.all, dashboardQueryKeys.dueAll().slice(0, 1)]);
+    expect(ENTITY_QUERY_ROOTS.client).toEqual([
+      clientQueryKeys.all,
+      dashboardQueryKeys.dueAll().slice(0, 1),
+      ["eformsign-doc-client-names"],
+    ]);
     expect(ENTITY_QUERY_ROOTS.employee).toEqual([employeeQueryKeys.all]);
     expect(ENTITY_QUERY_ROOTS.document).toEqual([
       clientQueryKeys.all,
@@ -63,6 +67,7 @@ describe("ENTITY_QUERY_ROOTS", () => {
     expect(templateQueryKeys.all).toEqual(messageTemplateKeys.all);
     expect(ENTITY_QUERY_ROOTS["service-record"]).toEqual([
       serviceRecordQueryKeys.all, employeeQueryKeys.all, clientKeys.serviceRecordMissing(),
+      ["eformsign-doc-client-names"],
     ]);
     expect(ENTITY_QUERY_ROOTS.inquiry).toEqual([consultationInquiryQueryKeys.all]);
     expect(ENTITY_QUERY_ROOTS.call).toEqual([callInboxKeys.all]);
@@ -137,6 +142,17 @@ describe("kinds reach the keys the screens really use", () => {
     expect(kindReaches("notification", documentQueryKeys.all)).toBe(false);
     expect(kindReaches("file", templateQueryKeys.all)).toBe(false);
   });
+
+  it.each(["client", "service-record"] as const)(
+    "%s reaches the contracts page's inline document-to-client summary key",
+    (kind) => {
+      // Inline literal in the page, not a factory: pin the page's actual shape.
+      const page = readFileSync(join(process.cwd(), "src/app/(shell)/contracts/page.tsx"), "utf8");
+      expect(/queryKey:\s*\["eformsign-doc-client-names"\]/.test(page)).toBe(true);
+
+      expect(kindReaches(kind, ["eformsign-doc-client-names"])).toBe(true);
+    },
+  );
 
   it("document reaches the contracts page's inline missing-customer-name key", () => {
     // The key is an inline literal in the page, not a factory, so pin the page's
