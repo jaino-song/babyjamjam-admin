@@ -68,6 +68,7 @@ export function useEformsignDocumentEvents({
     let invalidateTimer: number | null = null;
     let pendingEvent: EformsignDocsChangedEvent | undefined;
     let needsCatchUp = isDocumentHidden() || isOffline();
+    let windowBlurred = false;
     let lastDeliveredEventKey: string | null = null;
     let lastDeliveredAt = 0;
     let disposed = false;
@@ -200,6 +201,13 @@ export function useEformsignDocumentEvents({
       void connect();
     };
 
+    const catchUpOnReturn = () => {
+      // Visibility and pageshow also account for a subsequent window focus.
+      windowBlurred = false;
+      needsCatchUp = true;
+      if (reconnectTimer === null) resume();
+    };
+
     const handleVisibilityChange = () => {
       if (isDocumentHidden()) {
         suspend();
@@ -207,10 +215,27 @@ export function useEformsignDocumentEvents({
         return;
       }
 
-      resume();
+      // A visible transition can arrive even if the browser never notified us of hiding.
+      if (canSync()) clearReconnectTimer();
+      catchUpOnReturn();
+    };
+
+    const handleWindowBlur = (event: FocusEvent) => {
+      if (event.target === window) windowBlurred = true;
+    };
+
+    const handleWindowFocus = (event: FocusEvent) => {
+      if (event.target === window && windowBlurred && !isDocumentHidden()) catchUpOnReturn();
+    };
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) catchUpOnReturn();
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("blur", handleWindowBlur);
+    window.addEventListener("focus", handleWindowFocus);
+    window.addEventListener("pageshow", handlePageShow);
     window.addEventListener("offline", suspend);
     window.addEventListener("online", resume);
     void connect();
@@ -218,6 +243,9 @@ export function useEformsignDocumentEvents({
     return () => {
       disposed = true;
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("blur", handleWindowBlur);
+      window.removeEventListener("focus", handleWindowFocus);
+      window.removeEventListener("pageshow", handlePageShow);
       window.removeEventListener("offline", suspend);
       window.removeEventListener("online", resume);
       clearReconnectTimer();

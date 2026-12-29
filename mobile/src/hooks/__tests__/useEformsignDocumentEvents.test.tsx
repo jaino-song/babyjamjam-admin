@@ -1,6 +1,9 @@
+import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 
+import { eformsignQueryKeys } from "@/hooks/useEformsignDocuments";
 import { openAuthenticatedEventSource } from "@/lib/api/authenticated-fetch";
+import { invalidateContractDocumentQueries } from "@/lib/contracts/invalidate-document-queries";
 
 import { useEformsignDocumentEvents } from "../useEformsignDocumentEvents";
 
@@ -184,6 +187,7 @@ describe("useEformsignDocumentEvents", () => {
     act(() => {
       firstSource?.dispatch("open");
       firstSource?.dispatch("docs-changed", JSON.stringify({ documentId: "queued-before-hide" }));
+      window.dispatchEvent(new Event("blur"));
       setVisibilityState("hidden");
     });
 
@@ -211,11 +215,153 @@ describe("useEformsignDocumentEvents", () => {
       stream?.dispatch("open");
       stream?.dispatch("docs-changed", JSON.stringify({ documentId: "doc-1" }));
       jest.advanceTimersByTime(300);
+      window.dispatchEvent(new Event("focus"));
       stream?.dispatch("docs-changed", JSON.stringify({ documentId: "doc-1" }));
       jest.advanceTimersByTime(300);
     });
     expect(onDocsChanged).toHaveBeenCalledTimes(1);
     expect(onDocsChanged).toHaveBeenCalledWith({ documentId: "doc-1" });
+  });
+
+  it("refreshes a fresh contract query after each silent return on the same open stream", async () => {
+    const queryClient = new QueryClient();
+    const queryKey = eformsignQueryKeys.allDocuments();
+    let mirrorStatus = "waiting";
+    const readContracts = jest.fn(async () => mirrorStatus);
+    queryClient.setQueryData(queryKey, mirrorStatus);
+
+    const { unmount } = renderHook(() => {
+      useQuery({ queryKey, queryFn: readContracts, staleTime: 300_000 }, queryClient);
+      useEformsignDocumentEvents({
+        enabled: true,
+        onDocsChanged: () => invalidateContractDocumentQueries(queryClient, [eformsignQueryKeys.documents()]),
+      });
+    });
+    await flushConnection();
+    const stream = MockEventSource.instances[0];
+
+    act(() => {
+      stream.dispatch("open");
+      window.dispatchEvent(new Event("focus"));
+      // The popup hides the page without a hidden notification or a window blur.
+      setVisibilityState("hidden", false);
+      mirrorStatus = "completed";
+      jest.advanceTimersByTime(30_000);
+    });
+    expect(readContracts).not.toHaveBeenCalled();
+
+    await act(async () => {
+      setVisibilityState("visible");
+      jest.advanceTimersByTime(300);
+    });
+    expect(readContracts).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(queryKey)).toBe("completed");
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      jest.advanceTimersByTime(300);
+    });
+    expect(readContracts).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      setVisibilityState("hidden", false);
+      mirrorStatus = "archived";
+      setVisibilityState("visible");
+      window.dispatchEvent(new Event("focus"));
+      jest.advanceTimersByTime(300);
+    });
+    expect(readContracts).toHaveBeenCalledTimes(2);
+    expect(queryClient.getQueryData(queryKey)).toBe("archived");
+    expect(stream.readyState).toBe(MockEventSource.OPEN);
+    expect(mockOpenAuthenticatedEventSource).toHaveBeenCalledTimes(1);
+
+    act(() => jest.advanceTimersByTime(60_000));
+    expect(readContracts).toHaveBeenCalledTimes(2);
+    unmount();
+    queryClient.clear();
+  });
+
+  it.each(["focus", "persisted pageshow"])("coalesces a %s return with a document event", async (signal) => {
+    const onDocsChanged = jest.fn();
+    renderHook(() => useEformsignDocumentEvents({ enabled: true, onDocsChanged }));
+    await flushConnection();
+    const stream = MockEventSource.instances[0];
+
+    act(() => {
+      stream.dispatch("open");
+      window.dispatchEvent(new Event("blur"));
+      jest.advanceTimersByTime(300);
+    });
+    expect(onDocsChanged).not.toHaveBeenCalled();
+
+    act(() => {
+      if (signal === "focus") {
+        window.dispatchEvent(new Event("focus"));
+      } else {
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      }
+      jest.advanceTimersByTime(200);
+      stream.dispatch("docs-changed", JSON.stringify({ documentId: "doc-1" }));
+      jest.advanceTimersByTime(100);
+    });
+    expect(onDocsChanged).toHaveBeenCalledTimes(1);
+    expect(onDocsChanged).toHaveBeenCalledWith({ documentId: "doc-1" });
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      jest.advanceTimersByTime(300);
+    });
+    expect(onDocsChanged).toHaveBeenCalledTimes(1);
+    expect(mockOpenAuthenticatedEventSource).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores initial pageshow, stray window focus, and input focus transitions", async () => {
+    const onDocsChanged = jest.fn();
+    renderHook(() => useEformsignDocumentEvents({ enabled: true, onDocsChanged }));
+    await flushConnection();
+    const input = document.createElement("input");
+    document.body.append(input);
+
+    act(() => {
+      MockEventSource.instances[0].dispatch("open");
+      window.dispatchEvent(new PageTransitionEvent("pageshow"));
+      window.dispatchEvent(new Event("focus"));
+      input.focus();
+      input.blur();
+      input.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+      window.dispatchEvent(new Event("focus"));
+      jest.advanceTimersByTime(300);
+    });
+    input.remove();
+    expect(onDocsChanged).not.toHaveBeenCalled();
+    expect(mockOpenAuthenticatedEventSource).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["disable", "unmount"])("cancels pending return catch-up on %s", async (cleanup) => {
+    const onDocsChanged = jest.fn();
+    const { rerender, unmount } = renderHook(
+      (enabled) => useEformsignDocumentEvents({ enabled, onDocsChanged }),
+      { initialProps: true },
+    );
+    await flushConnection();
+    const stream = MockEventSource.instances[0];
+
+    act(() => {
+      stream.dispatch("open");
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    if (cleanup === "disable") rerender(false);
+    else unmount();
+
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      jest.advanceTimersByTime(30_000);
+    });
+    expect(stream.closed).toBe(true);
+    expect(onDocsChanged).not.toHaveBeenCalled();
+    expect(mockOpenAuthenticatedEventSource).toHaveBeenCalledTimes(1);
   });
 
   it.each(["foreground", "background"])("catches up after an offline gap with the same open stream in the %s", async (location) => {
@@ -247,7 +393,7 @@ describe("useEformsignDocumentEvents", () => {
       }
       jest.advanceTimersByTime(300);
       expect(onDocsChanged).toHaveBeenCalledTimes(1);
-      setVisibilityState("visible");
+      window.dispatchEvent(new Event("focus"));
       jest.advanceTimersByTime(300);
     });
 
@@ -267,7 +413,9 @@ describe("useEformsignDocumentEvents", () => {
       setOnline(false);
       setOnline(true);
       firstSource.dispatch("error");
+      setVisibilityState("hidden", false);
       setVisibilityState("visible");
+      window.dispatchEvent(new Event("focus"));
       jest.advanceTimersByTime(300);
     });
     await flushConnection();
@@ -277,7 +425,7 @@ describe("useEformsignDocumentEvents", () => {
     act(() => {
       firstSource.dispatch("docs-changed", JSON.stringify({ documentId: "stale" }));
       MockEventSource.instances[1].dispatch("open");
-      setVisibilityState("visible");
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
       jest.advanceTimersByTime(30_000);
     });
     expect(onDocsChanged).toHaveBeenCalledTimes(1);
@@ -376,6 +524,8 @@ describe("useEformsignDocumentEvents", () => {
     act(() => {
       MockEventSource.instances[0]?.dispatch("open");
       MockEventSource.instances[0]?.dispatch("error");
+      window.dispatchEvent(new Event("blur"));
+      window.dispatchEvent(new Event("focus"));
       jest.advanceTimersByTime(29_999);
     });
 
