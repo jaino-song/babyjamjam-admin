@@ -3,8 +3,7 @@
  * step. The values are written into the same vendor document and temp-saved, so it stays
  * at the review step (status 001, step type 06) with the customer's signature.
  */
-import { HttpException, Inject, Injectable, Logger } from "@nestjs/common";
-import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
+import { Inject, Injectable, Logger } from "@nestjs/common";
 import type { ProblemCode, ProblemError } from "@babyjamjam/shared/errors/problem-details";
 
 import { isActionableContractDocument } from "application/policies/contract-action-target.policy";
@@ -29,7 +28,11 @@ import {
     resolveEformsignDocDisplayStatus,
 } from "application/utils/eformsign-doc-display-status";
 import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
-import { codeOnlyProblemException, problemBody, uncertainProblemBody } from "application/utils/problem-bodies";
+import {
+    codeOnlyProblemException,
+    fieldProblemsException,
+    uncertainProblemException,
+} from "application/utils/problem-bodies";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
 import {
     EFORMSIGN_DOC_REPOSITORY,
@@ -76,15 +79,12 @@ function refuse(code: ProblemCode): never {
 }
 
 function invalid(errors: ProblemError[]): never {
-    throw new HttpException(
-        { ...problemBody("VALIDATION_FAILED", errors[0]!), errors },
-        PROBLEM_CATALOG.VALIDATION_FAILED.status,
-    );
+    throw fieldProblemsException("VALIDATION_FAILED", errors);
 }
 
 /** The save may or may not have reached the document. Never reported as success. */
 function unconfirmed(): never {
-    throw new HttpException(uncertainProblemBody("DISPATCH_UNCERTAIN"), PROBLEM_CATALOG.DISPATCH_UNCERTAIN.status);
+    throw uncertainProblemException("DISPATCH_UNCERTAIN");
 }
 
 function isAtReviewerStep(document: EformsignApiDocumentResponse): boolean {
