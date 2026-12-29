@@ -309,6 +309,45 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.tokens.map(({ expiresAt }) => expiresAt)).toEqual(Array(2).fill(date("2027-01-08")));
         });
 
+        it("does not write a provider projection that ends before the client start date", async () => {
+            const w = setup(false);
+            w.record.requiredSessionCount = 1;
+            w.record.plannedSessions = plannedVector("2026-12-22");
+            w.days.push(day(1, "2026-12-22", { employeeId: 7 }));
+            w.schedules[0]!.endDate = date("2026-12-29");
+
+            await expect(w.fit()).resolves.toEqual({
+                startDate: "2026-12-23", endDate: "2026-12-30", changed: false, scheduleIds: [],
+            });
+            noWrites(w);
+        });
+
+        it("shrinks a provider projection that ends on the client start date", async () => {
+            const w = setup(false);
+            w.record.requiredSessionCount = 1;
+            w.record.plannedSessions = plannedVector("2026-12-23");
+            w.days.push(day(1, "2026-12-23", { employeeId: 7 }));
+
+            await expect(w.fit()).resolves.toEqual({
+                startDate: "2026-12-23", endDate: "2026-12-23", changed: true, scheduleIds: [10],
+            });
+            expect([w.client, w.record, ...w.schedules].map(({ endDate }) => endDate))
+                .toEqual(Array(3).fill(date("2026-12-23")));
+        });
+
+        it("lets an admin fit the client to a case period earlier than the client's stored start", async () => {
+            const w = setup(false);
+            w.client.startDate = date("2026-12-31");
+            w.client.endDate = date("2027-01-08");
+            w.days.push(day(1, "2026-12-22"));
+
+            await expect(w.service.fitInTransaction(w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR },
+                { actor: "admin" })).resolves.toEqual({
+                startDate: "2026-12-22", endDate: "2026-12-30", changed: true, scheduleIds: [],
+            });
+            expect(w.client).toMatchObject({ startDate: date("2026-12-22"), endDate: date("2026-12-30") });
+        });
+
         it.each([
             { state: "a locked session", locked: true, endDate: "2026-12-30", changed: false },
             { state: "only a draft", locked: false, endDate: "2026-12-29", changed: true },

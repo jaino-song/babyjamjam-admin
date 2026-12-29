@@ -47,6 +47,7 @@ import { countableServiceRecordCaseWhere, openServiceRecordCaseWhere } from "dom
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
 import { clientRecordCompletionRuleApplies } from "domain/value-objects/service-status.vo";
 import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
+import { isClientCompletionBeforeStart } from "./service-record-client-completion.service";
 import { readServiceRecordCutoff } from "./service-record-cutoff";
 
 const CASE_BATCH_SIZE = 10;
@@ -630,7 +631,8 @@ export class ServiceRecordFinalizationService {
             },
             select: { id: true },
         });
-        return openSibling === null;
+        if (openSibling !== null) return false;
+        return !(await isClientCompletionBeforeStart(db, scope));
     }
 
     private async isClientTombstoned(caseId: string): Promise<boolean> {
