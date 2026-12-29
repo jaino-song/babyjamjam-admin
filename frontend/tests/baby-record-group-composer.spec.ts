@@ -180,7 +180,7 @@ test("the custom v2 preview uses one URL and a singleton selection returns to v1
     await chooseEmployee(page, employees[0].name);
     await chooseClient(page);
 
-    const body = page.locator('[data-component="desktop_messages_sections_msg-field"]');
+    const body = page.getByRole("textbox", { name: "메시지 본문" });
     const first = page.getByRole("checkbox", { name: "첫째 아기" });
     const second = page.getByRole("checkbox", { name: "둘째 아기" });
     await expect(body).toHaveValue(bundlePreview.content);
