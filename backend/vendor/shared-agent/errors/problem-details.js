@@ -111,6 +111,8 @@ const PROBLEM_CODES = [
     "EFORMSIGN_TERMINAL_FAILURE",
     "DOCUMENT_FINALIZE_UNCONFIRMED",
     "DOCUMENT_FINALIZE_FAILED",
+    // Registered completion end-date guard (review fix).
+    "CONTRACT_END_DATE_BEFORE_START",
     // Registered account-state and reset-link codes (EM-CAT-03; shipped auth identifiers). BJJ-319 phase 6d2.
     "PENDING_APPROVAL",
     "ACCOUNT_REJECTED",
@@ -1061,6 +1063,17 @@ const PROBLEM_DEFINITIONS = {
         detail: {
             "ko-KR": "백엔드 자동 완료 처리에 실패했어요. 재시도하거나 화면에서 직접 완료 처리해 주세요.",
             "en-US": "The automated backend finalize failed. Retry or finish the step manually.",
+        },
+    },
+    CONTRACT_END_DATE_BEFORE_START: {
+        status: 409,
+        title: {
+            "ko-KR": "종료일이 계약 시작일보다 빨라요",
+            "en-US": "The end date is before the contract start date",
+        },
+        detail: {
+            "ko-KR": "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 계약서는 바뀌지 않았어요. 종료일을 확인한 뒤 다시 시도해 주세요.",
+            "en-US": "The end date is before the start date printed in the contract, so completion was not applied. The contract was not changed. Check the end date and try again.",
         },
     },
     PENDING_APPROVAL: {
