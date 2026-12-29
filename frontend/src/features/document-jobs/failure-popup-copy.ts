@@ -13,12 +13,16 @@ export interface FailurePopupCopy {
 
 /**
  * `last_error_code` of a finalize job the backend refused because the end date is before
- * the start date the contract prints. The job fails at once (no retry) and its key is free,
- * so the fix is a corrected end date on the contract, not a recovery of this job.
+ * the start date the contract prints. The job fails at once (no retry) and its key is free.
+ * A staff job still goes through the recovery dialog, which never resends: staff mark it
+ * handled and open the contract to fix the end date.
  */
 export const END_DATE_BEFORE_CONTRACT_START_CODE = "END_DATE_BEFORE_CONTRACT_START";
-const END_DATE_BEFORE_CONTRACT_START_REASON = "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.";
+const END_DATE_BEFORE_CONTRACT_START_CAUSE = "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.";
+const END_DATE_BEFORE_CONTRACT_START_REASON =
+  `${END_DATE_BEFORE_CONTRACT_START_CAUSE} 서비스 시작일 자체가 바뀌었다면 계약서를 새로 작성해야 해요.`;
 const END_DATE_BEFORE_CONTRACT_START_NEXT_ACTION = "종료일을 확인한 뒤 계약서에서 다시 처리해 주세요.";
+const END_DATE_BEFORE_CONTRACT_START_ACTION_LABEL = "확인하고 처리하기";
 
 const FALLBACK_COPY: FailurePopupCopy = {
   title: "전자문서 작업 실패",
@@ -40,7 +44,7 @@ export function describeFailurePopup(
   if (job.jobType === "finalize_document" && job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_CODE) {
     return {
       title: "검토완료 처리 실패",
-      description: `${who} · ${END_DATE_BEFORE_CONTRACT_START_REASON} ${END_DATE_BEFORE_CONTRACT_START_NEXT_ACTION}`,
+      description: `${who} · ${END_DATE_BEFORE_CONTRACT_START_CAUSE} ${END_DATE_BEFORE_CONTRACT_START_NEXT_ACTION}`,
       actionLabel: "확인하기",
     };
   }
@@ -90,11 +94,8 @@ export function describeFailurePopup(
 export function isRecoverableJob(job: {
   source?: "staff" | "auto_finalize" | null;
   recoveryKind?: "manual_send" | "verify_result" | null;
-  lastErrorCode?: string | null;
 }): boolean {
   if (job.source === "auto_finalize") return false;
-  // Nothing was sent and nothing is held: a corrected end date makes a new job.
-  if (job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_CODE) return false;
   return job.recoveryKind === "manual_send" || job.recoveryKind === "verify_result";
 }
 
@@ -264,7 +265,13 @@ export function describeJobFailureDetail(job: FailureDetailJob): JobFailureDetai
     failureReasonCode: initialDocumentStateLabel(job.lastErrorCode) ? job.lastErrorCode : job.failureReasonCode,
   });
   if (job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_CODE) {
-    return { reason: END_DATE_BEFORE_CONTRACT_START_REASON, nextAction: END_DATE_BEFORE_CONTRACT_START_NEXT_ACTION };
+    // The cause replaces the generic reason; the recovery dialog (mark handled, open the contract)
+    // stays reachable for a staff job, under a label that does not promise a send.
+    return {
+      reason: END_DATE_BEFORE_CONTRACT_START_REASON,
+      nextAction: END_DATE_BEFORE_CONTRACT_START_NEXT_ACTION,
+      ...(isRecoverableJob(job) ? { actionKind: job.recoveryKind ?? undefined, actionLabel: END_DATE_BEFORE_CONTRACT_START_ACTION_LABEL } : {}),
+    };
   }
   const code = job.failureReasonCode;
   const reason = describeFailureReason(job);
