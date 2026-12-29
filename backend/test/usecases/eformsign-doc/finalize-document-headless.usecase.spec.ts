@@ -1271,7 +1271,7 @@ describe("FinalizeDocumentHeadlessUsecase end date before the contract start", (
         jest.restoreAllMocks();
     });
 
-    function build() {
+    function build(operationLock?: EformsignOperationLockService) {
         const eformsignService = {
             generateStaffCompletionOptions: jest.fn().mockRejectedValue(staffCompletionEndBeforeStartException()),
             fetchDocumentWorkflowState: jest.fn().mockResolvedValue({ statusCode: "070" }),
@@ -1302,7 +1302,7 @@ describe("FinalizeDocumentHeadlessUsecase end date before the contract start", (
             headlessService as never,
             createCredentialBoundary() as never,
             progressService as never,
-            undefined,
+            operationLock,
             undefined,
             repository as never,
             { assertAssignedClient: jest.fn().mockResolvedValue({ scheduleId: 1 }) } as never,
@@ -1310,6 +1310,33 @@ describe("FinalizeDocumentHeadlessUsecase end date before the contract start", (
         );
         return { usecase, headlessService, dispatchBoundary, progressService };
     }
+
+    // A 문서 수정 takes the same lock and can change the start date this check reads.
+    it("waits behind a 문서 수정, is refused once it runs, and leaves the lock free for another edit", async () => {
+        jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        const lock = new EformsignOperationLockService(null);
+        const { usecase, dispatchBoundary } = build(lock);
+        let release: () => void = () => undefined;
+        const editing = lock.runExclusive(
+            "finalize:doc-1",
+            () => new Promise<void>((resolve) => { release = resolve; }),
+            EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER,
+        );
+        const finalize = () => usecase.execute(
+            { documentId: "doc-1", branchId: "branch-1", prefillEndDate: "2026-12-04" },
+            TEST_PRINCIPAL,
+        );
+
+        await expect(finalize()).resolves.toMatchObject({ reason: "operation_in_progress", heldByReviewEdit: true });
+        expect(dispatchBoundary.claim).not.toHaveBeenCalled();
+
+        release();
+        await editing;
+
+        await expect(finalize()).resolves.toMatchObject({ reason: REASON, outcome: "NOT_APPLIED" });
+        await expect(lock.runExclusive("finalize:doc-1", async () => "edit", EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER))
+            .resolves.toBe("edit");
+    });
 
     it.each([
         ["a staff finalize", {}],
