@@ -1225,6 +1225,89 @@ function getPeriodUpdates(role: PriceRole, value: string): Partial<Record<PriceR
   return {};
 }
 
+interface PeriodBuffer {
+  // The chip whose draft the box belongs to; null for the open draft.
+  chipId: string | null;
+  key: string;
+  text: string;
+}
+
+// One change of a template field on a draft. `finished` is a period or weeks entry that is not
+// being typed any more (its box was left); otherwise a period is still on its way (see
+// withPeriodEdit).
+function withVariableChange(
+  draft: RecipientDraft,
+  key: string,
+  value: string,
+  variables: readonly { key: string }[],
+  year: number,
+  finished = false,
+): RecipientDraft {
+  const values = { ...draft.values, [key]: value };
+  const role = getPriceRole(key);
+  if (!role) return { ...draft, values, text: null };
+  setPriceRole(values, role, value, variables);
+  Object.entries(getPeriodUpdates(role, value)).forEach(([followRole, followValue]) => {
+    setPriceRole(values, followRole as PriceRole, followValue, variables);
+  });
+  if (!PRICE_AMOUNT_KEYS.includes(role)) {
+    return withPeriodEdit(
+      { ...draft, values, text: null },
+      year,
+      !finished && (role === "duration" || role === "weeks"),
+    );
+  }
+  // Amounts typed by hand are for the type and period in effect when they were typed, so the
+  // others, still those of an earlier type or period, go.
+  const basis = getDraftPriceBasis({ ...draft, values });
+  // Amounts typed for no type or period yet are for the one that is there now, not another.
+  const typedBefore = draft.amountsBasis !== null && !isCompleteBasis(draft.amountsBasis)
+    && isCompatibleBasis(draft.amountsBasis, basis);
+  if (draft.amountsBasis && !isSameBasis(draft.amountsBasis, basis) && !typedBefore) {
+    PRICE_AMOUNT_KEYS.filter((amountRole) => amountRole !== role)
+      .forEach((amountRole) => setPriceRole(values, amountRole, "", variables));
+  }
+  // Each amount knows where it came from: the one edited is by hand now, the ones still from
+  // the table are of its year, and with none left the year stands for nothing.
+  const tableAmountRoles = draft.tableAmountRoles
+    .filter((amountRole) => amountRole !== role && hasAmountOfRole(values, amountRole));
+  return {
+    ...draft,
+    values,
+    amountsFromTable: false,
+    amountsBasis: basis,
+    periodPending: false,
+    amountsYear: tableAmountRoles.length > 0 ? draft.amountsYear : null,
+    tableAmountRoles,
+    text: null,
+  };
+}
+
+// What a focused period or weeks box held, applied to the draft it was typed for as one finished
+// change. A box that ends where its draft already is changes nothing, so a hand edit of the text
+// survives a visit to it.
+function withPeriodBuffer(
+  roster: { chips: RecipientChip[]; open: RecipientDraft },
+  buffer: PeriodBuffer | null,
+  variables: readonly { key: string }[],
+  availableYears: number[],
+) {
+  if (!buffer) return roster;
+  const commit = (draft: RecipientDraft) => (draft.values[buffer.key] ?? "") === buffer.text
+    ? draft
+    : withVariableChange(draft, buffer.key, buffer.text, variables, getDraftYear(draft, availableYears), true);
+  if (buffer.chipId === null) {
+    const open = commit(roster.open);
+    return open === roster.open ? roster : { ...roster, open };
+  }
+  const chips = roster.chips.map((item) => {
+    if (item.id !== buffer.chipId) return item;
+    const draft = commit(item.draft);
+    return draft === item.draft ? item : { ...item, draft };
+  });
+  return chips.every((item, index) => item === roster.chips[index]) ? roster : { ...roster, chips };
+}
+
 // What the price message prices by, from the draft's own type and period. A client picked on a
 // template without those fields still has them on her record; the weeks follow the period; and
 // amounts set for another type or period are not kept, so the table gives them.
@@ -1458,22 +1541,48 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const updateShownDraft = (change: (draft: RecipientDraft) => RecipientDraft) => {
     updateDraft(shownChip?.id ?? null, change);
   };
+  // What a focused period or weeks box holds. The ref is what handlers read at once; the state is
+  // what the box shows.
+  const [periodBuffer, setPeriodBufferState] = useState<PeriodBuffer | null>(null);
+  const periodBufferRef = useRef<PeriodBuffer | null>(null);
+  const setPeriodBuffer = (next: PeriodBuffer | null) => {
+    periodBufferRef.current = next;
+    setPeriodBufferState(next);
+  };
+  const takePeriodBuffer = () => {
+    const taken = periodBufferRef.current;
+    if (taken) setPeriodBuffer(null);
+    return taken;
+  };
+  // What the box held goes into its draft (the one change, as if typed and left).
+  const commitPeriodBuffer = () => {
+    const taken = takePeriodBuffer();
+    if (!taken) return;
+    setRoster((current) => withPeriodBuffer(current, taken, selectedTemplateVariables, voucherYears ?? []));
+  };
   // A period that was being typed is finished: what was typed for no period yet is for it, and
   // what was for another is taken off. At its blur and at every move to something else (a pick,
   // a template, another chip, the send), so none of them works from a half-typed period.
   const settleDraftPeriod = (draft: RecipientDraft) =>
     draft.periodPending ? withPeriodEdit(draft, getDraftYear(draft, voucherYears ?? [])) : draft;
-  const settleAllPeriods = () => {
-    setRoster((current) => {
-      const open = settleDraftPeriod(current.open);
-      const settled = current.chips.map((item) => {
-        const draft = settleDraftPeriod(item.draft);
-        return draft === item.draft ? item : { ...item, draft };
-      });
-      return open === current.open && settled.every((item, index) => item === current.chips[index])
-        ? current
-        : { chips: settled, open };
+  const settleRoster = (current: { chips: RecipientChip[]; open: RecipientDraft }, taken: PeriodBuffer | null) => {
+    const entered = withPeriodBuffer(current, taken, selectedTemplateVariables, voucherYears ?? []);
+    const open = settleDraftPeriod(entered.open);
+    const settled = entered.chips.map((item) => {
+      const draft = settleDraftPeriod(item.draft);
+      return draft === item.draft ? item : { ...item, draft };
     });
+    return open === entered.open && settled.every((item, index) => item === entered.chips[index])
+      ? entered
+      : { chips: settled, open };
+  };
+  // Returns the roster as it is after, for a handler that works from the one it was rendered with.
+  const hasPendingPeriod = openDraft.periodPending || recipients.some((item) => item.draft.periodPending);
+  const resubmittingRef = useRef(false);
+  const settleAllPeriods = () => {
+    const taken = takePeriodBuffer();
+    setRoster((current) => settleRoster(current, taken));
+    return settleRoster(roster, taken);
   };
   // The chip has taken the name, so the box is free for the next recipient.
   const commitNaming = () => {
@@ -2594,9 +2703,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
     // The notice keeps a mother who is picked again. Otherwise a chip starts from the client's
     // record, over what was typed while there was no chip.
-    const kept = isServiceEndNoticeSelected ? recipients.find((item) => item.clientId === client.id) : undefined;
     // A period still being typed is finished by the pick: her record is compared with what it says.
-    settleAllPeriods();
+    const settled = settleAllPeriods();
+    const kept = isServiceEndNoticeSelected ? settled.chips.find((item) => item.clientId === client.id) : undefined;
     const selectedRecipient: RecipientChip = {
       id: `client-${client.id}`,
       clientId: client.id,
@@ -2608,7 +2717,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       draft: kept
         ? { ...kept.draft, client, values: { ...kept.draft.values, name: client.name } }
         : getClientDraft(
-          settleDraftPeriod(openDraft),
+          settled.open,
           client,
           selectedTemplateVariables,
           selectedTemplate.id === PRICE_INFO_TEMPLATE_ID,
@@ -2707,10 +2816,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     if (holdsLetters) setRecipientNameInputValue("");
     setSelectedTemplateId(option.id);
     // A hand edit belongs to the template it was made on; everyone's values stay.
-    setRoster((current) => ({
-      open: { ...settleDraftPeriod(current.open), text: null },
-      chips: current.chips.map((item) => ({ ...item, draft: { ...settleDraftPeriod(item.draft), text: null } })),
-    }));
+    const taken = takePeriodBuffer();
+    setRoster((current) => {
+      const settled = settleRoster(current, taken);
+      return {
+        open: { ...settled.open, text: null },
+        chips: settled.chips.map((item) => ({ ...item, draft: { ...item.draft, text: null } })),
+      };
+    });
     setCustomText(null);
     setReceiptLinkPreparation(null);
     setReceiptLinkPreparationError(null);
@@ -2722,6 +2835,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       setReceiptLinkPreparationError(null);
       setIsReceiptLinkPreparing(false);
     }
+    commitPeriodBuffer();
     const index = recipients.findIndex((item) => item.id === recipientId);
     // What the box holds for the removed chip's name goes with it.
     const wasNamedByBox = namingRef.current?.chipId === recipientId;
@@ -2748,46 +2862,27 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   };
 
   const handleTemplateVariableChange = (key: string, value: string) => {
-    updateShownDraft((draft) => {
-      const values = { ...draft.values, [key]: value };
-      const role = getPriceRole(key);
-      if (!role) return { ...draft, values, text: null };
-      setPriceRole(values, role, value, selectedTemplateVariables);
-      Object.entries(getPeriodUpdates(role, value)).forEach(([followRole, followValue]) => {
-        setPriceRole(values, followRole as PriceRole, followValue, selectedTemplateVariables);
-      });
-      if (!PRICE_AMOUNT_KEYS.includes(role)) {
-        return withPeriodEdit(
-          { ...draft, values, text: null },
-          getDraftYear(draft, voucherYears ?? []),
-          role === "duration" || role === "weeks",
-        );
-      }
-      // Amounts typed by hand are for the type and period in effect when they were typed, so the
-      // others, still those of an earlier type or period, go.
-      const basis = getDraftPriceBasis({ ...draft, values });
-      // Amounts typed for no type or period yet are for the one that is there now, not another.
-      const typedBefore = draft.amountsBasis !== null && !isCompleteBasis(draft.amountsBasis)
-        && isCompatibleBasis(draft.amountsBasis, basis);
-      if (draft.amountsBasis && !isSameBasis(draft.amountsBasis, basis) && !typedBefore) {
-        PRICE_AMOUNT_KEYS.filter((amountRole) => amountRole !== role)
-          .forEach((amountRole) => setPriceRole(values, amountRole, "", selectedTemplateVariables));
-      }
-      // Each amount knows where it came from: the one edited is by hand now, the ones still from
-      // the table are of its year, and with none left the year stands for nothing.
-      const tableAmountRoles = draft.tableAmountRoles
-        .filter((amountRole) => amountRole !== role && hasAmountOfRole(values, amountRole));
-      return {
-        ...draft,
-        values,
-        amountsFromTable: false,
-        amountsBasis: basis,
-        periodPending: false,
-        amountsYear: tableAmountRoles.length > 0 ? draft.amountsYear : null,
-        tableAmountRoles,
-        text: null,
-      };
-    });
+    // A period being typed in a focused box is not finished by a change made somewhere else.
+    commitPeriodBuffer();
+    updateShownDraft((draft) => withVariableChange(
+      draft,
+      key,
+      value,
+      selectedTemplateVariables,
+      getDraftYear(draft, voucherYears ?? []),
+    ));
+  };
+
+  // A period or weeks box that has the focus keeps what is typed in it to itself: the draft, the
+  // preview and the other fields stay as they were until the box is left, the form is submitted,
+  // or the screen moves to another recipient, client or template. A change made with no focus on
+  // the box (set from code) goes in at once.
+  const handleTemplateVariableInput = (key: string, input: HTMLInputElement) => {
+    if (isPeriodVariable(key) && input.ownerDocument.activeElement === input) {
+      setPeriodBuffer({ chipId: shownChip?.id ?? null, key, text: input.value });
+      return;
+    }
+    handleTemplateVariableChange(key, input.value);
   };
 
   // With no chip the name box is the name field. Beside a picked client, or a number that has a
@@ -2912,8 +3007,19 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    // A period still being typed is finished by the send.
-    settleAllPeriods();
+    // A period still being typed is finished by the send, and the send is of what that leaves:
+    // the screen is rendered again with it first, then submitted from there.
+    const form = e.currentTarget as HTMLFormElement;
+    if (!resubmittingRef.current && (periodBufferRef.current !== null || hasPendingPeriod)) {
+      flushSync(() => { settleAllPeriods(); });
+      resubmittingRef.current = true;
+      try {
+        form.requestSubmit();
+      } finally {
+        resubmittingRef.current = false;
+      }
+      return;
+    }
     if (needsSenderApproval || isSenderApprovalLoading) {
       setErrorMessage(getUserErrorMessage("메시지 전송 권한이 필요합니다."));
       return;
@@ -3273,10 +3379,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
                             data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_form-card_content_variables_row_input"
                             data-template-variable-key={variable.key}
                             inputMode={getVariableInputMode(variable)}
-                            value={shownValues[variable.key] ?? ""}
+                            value={
+                              periodBuffer?.key === variable.key && periodBuffer.chipId === (shownChip?.id ?? null)
+                                ? periodBuffer.text
+                                : shownValues[variable.key] ?? ""
+                            }
                             placeholder={getVariablePlaceholder(variable)}
-                            onChange={(event) => handleTemplateVariableChange(variable.key, event.target.value)}
-                            onBlur={isPeriodVariable(variable.key) ? settleAllPeriods : undefined}
+                            onChange={(event) => handleTemplateVariableInput(variable.key, event.currentTarget)}
+                            onBlur={isPeriodVariable(variable.key) ? () => { settleAllPeriods(); } : undefined}
                           />
                         </div>
                       );

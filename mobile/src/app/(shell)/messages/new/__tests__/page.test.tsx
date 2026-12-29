@@ -4309,6 +4309,171 @@ describe("NewMessagePage", () => {
                   const [request] = await send(1);
                   expect(request!.message).toBe(`오하늘|10|${STORED_AMOUNTS}`);
                 });
+
+                // The box that has the focus keeps what is typed in it to itself: nothing of the
+                // draft, the preview or the other fields moves until the box is left.
+                describe("a period typed in the box that has the focus", () => {
+                  const WITH_WEEKS = `{{name}}|{{weeks}}|{{duration}}|${ALL}`;
+                  const openRecord = async () => {
+                    await open(stored10);
+                    await pick("오하늘");
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                  };
+                  const sendAndSettle = async () => {
+                    mockApiPost.mockImplementation((_url: string, payload: { receiver: string; idempotencyKey: string }) =>
+                      Promise.resolve(validSmsResponse(payload.receiver)));
+                    await act(async () => {});
+                  };
+
+                  it("keeps every amount and the text while her 10 days are cleared and typed again as 1 and 0", async () => {
+                    const user = typist();
+                    await openRecord();
+
+                    await user.clear(field("duration"));
+                    expect(field("duration").value).toBe("");
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                    await user.type(field("duration"), "1");
+                    expect(field("duration").value).toBe("1");
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                    expect(field("grant").value).toBe("1,500,000");
+                    await user.type(field("duration"), "0");
+                    expect(field("duration").value).toBe("10");
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                    await user.tab();
+
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                    expect(field("fullPrice").value).toBe("2,000,000");
+                    const [request] = await send(1);
+                    expect(request!.message).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                  });
+
+                  it("leaves the weeks and the text alone while the period is typed, and follows it when it is left", async () => {
+                    const user = typist();
+                    withAmounts(stored10);
+                    mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: WITH_WEEKS }]);
+                    await openPrice();
+                    await selectTemplate("지점 안내");
+                    await pick("오하늘");
+                    expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+
+                    await user.clear(field("duration"));
+                    await user.type(field("duration"), "1");
+                    expect(field("weeks").value).toBe("2");
+                    expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+                    await user.type(field("duration"), "5");
+                    expect(field("weeks").value).toBe("2");
+                    expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+                    await user.tab();
+
+                    expect(field("duration").value).toBe("15");
+                    expect(field("weeks").value).toBe("3");
+                    expect(body().value).toBe(`오하늘|3|15|${NONE}`);
+                    await sendRefused();
+                  });
+
+                  it("does the same for the weeks box, whose period follows when it is left", async () => {
+                    const user = typist();
+                    withAmounts(stored10);
+                    mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: WITH_WEEKS }]);
+                    await openPrice();
+                    await selectTemplate("지점 안내");
+                    await pick("오하늘");
+
+                    await user.clear(field("weeks"));
+                    expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+                    expect(field("duration").value).toBe("10");
+                    await user.type(field("weeks"), "3");
+                    expect(field("duration").value).toBe("10");
+                    expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+                    await user.tab();
+
+                    expect(field("duration").value).toBe("15");
+                    expect(body().value).toBe(`오하늘|3|15|${NONE}`);
+                    await sendRefused();
+                  });
+
+                  it("keeps a hand edit of the text when the box is left where it started", async () => {
+                    const user = typist();
+                    await openRecord();
+                    fireEvent.change(body(), { target: { value: "직접 쓴 안내" } });
+
+                    await user.click(field("duration"));
+                    await user.keyboard("{End}{Backspace}{Backspace}1");
+                    await user.keyboard("0");
+                    await user.tab();
+
+                    expect(body().value).toBe("직접 쓴 안내");
+                  });
+
+                  it("takes the amounts off when another period is left, and gives them back when hers is typed again", async () => {
+                    const user = typist();
+                    await openRecord();
+
+                    await user.clear(field("duration"));
+                    await user.type(field("duration"), "15");
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                    await user.tab();
+                    expect(body().value).toBe(`오하늘|15|${NONE}`);
+                    expect(field("grant").value).toBe("");
+
+                    await user.clear(field("duration"));
+                    expect(body().value).toBe(`오하늘|15|${NONE}`);
+                    await user.type(field("duration"), "10");
+                    await user.tab();
+
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                  });
+
+                  it("finishes the period when another template is chosen from the box", async () => {
+                    const user = typist();
+                    await openRecord();
+
+                    await user.clear(field("duration"));
+                    await user.type(field("duration"), "15");
+                    await selectTemplate("지점 별칭");
+                    await selectTemplate("지점 안내");
+
+                    expect(body().value).toBe(`오하늘|15|${NONE}`);
+                    await sendRefused();
+                  });
+
+                  it("sends what the period left by Enter makes of the amounts, never the ones before it", async () => {
+                    const user = typist();
+                    await openRecord();
+                    await sendAndSettle();
+
+                    await user.clear(field("duration"));
+                    await user.type(field("duration"), "15{Enter}");
+                    await act(async () => {});
+
+                    expect(sentRequests()).toHaveLength(0);
+                    expect(body().value).toBe(`오하늘|15|${NONE}`);
+                    expect(JSON.stringify(sentRequests())).not.toContain("1,500,000");
+                  });
+
+                  it("sends once, with her amounts, when Enter leaves the period where it was", async () => {
+                    const user = typist();
+                    await openRecord();
+                    await sendAndSettle();
+
+                    await user.clear(field("duration"));
+                    await user.type(field("duration"), "10{Enter}");
+                    await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                    await act(async () => {});
+
+                    expect(sentRequests()).toHaveLength(1);
+                    expect(sentRequests()[0]!.message).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                  });
+
+                  it("still takes a change made with no focus on the box at once", async () => {
+                    await openRecord();
+
+                    fireEvent.change(field("duration"), { target: { value: "15" } });
+
+                    expect(body().value).toBe(`오하늘|15|${NONE}`);
+                    expect(field("duration").value).toBe("15");
+                  });
+                });
               });
 
               describe("amounts held for a period she returns to", () => {
