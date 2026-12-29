@@ -3,7 +3,8 @@ const { isAbsolute, relative, resolve, sep } = require('node:path');
 
 const backendRoot = resolve(__dirname, '../../backend');
 const databaseSeconds = new Map([
-  ['test/prisma/canonical-phone-identity-tombstones.real-db.spec.ts', 240],
+  // Rounded up from a 31.5s run on disposable PostgreSQL 18.
+  ['test/prisma/canonical-phone-identity-tombstones.real-db.spec.ts', 35],
   ['test/integrity/sms/receipt-recovery.real-db.spec.ts', 110],
   ['test/integrity/sms/service-record-link-recovery.real-db.spec.ts', 34],
 ]);
