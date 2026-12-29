@@ -3063,6 +3063,37 @@ describe("NewMessagePage", () => {
           await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
         });
 
+        it.each([
+          ["the period", "duration", "15"],
+          ["the weeks", "weeks", "3"],
+        ] as const)("keeps %s typed in a focused box when the link client's list arrives, and prices by it once the box is left", async (_label, key, typed) => {
+          const user = typist();
+          mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|{{weeks}}|${ALL}`);
+          mockSearchParams = new URLSearchParams({ clientId: "31" });
+          mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+          view = renderPage();
+          await selectTemplate("지점 안내");
+          await user.type(field(key), typed);
+          expect(field(key)).toHaveFocus();
+
+          mockUseAllClients.mockReturnValue({ data: [stored10, open15, second10], isLoading: false });
+          answerArrives();
+          await waitFor(() => expect(chip("오하늘")).toBeInTheDocument());
+
+          // The box still holds what was typed, and the 10-day record has not replaced it.
+          expect(field(key)).toHaveValue(typed);
+          expect(field(key)).toHaveFocus();
+          await user.tab();
+          expect(field("duration")).toHaveValue("15");
+          expect(field("fullPrice")).toHaveValue("");
+
+          await selectTemplate("금액 및 계좌번호");
+          await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+          const [request] = await send(1);
+          expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+          expect(JSON.stringify(request)).not.toContain("2,000,000/1,500,000");
+        });
+
         it("derives the period from the weeks when the template has no period field", async () => {
           mockBranchTemplate(`{{name}}|{{weeks}}|${ALL}`);
           await openPrice();

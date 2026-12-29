@@ -1519,6 +1519,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       : { chips: [], open: draft };
   });
   const { chips: recipients, open: openDraft } = roster;
+  const rosterRef = useRef(roster);
+  rosterRef.current = roster;
   const [shownId, setShownId] = useState<string | null>(null);
   const shownChip = recipients.find((item) => item.id === shownId) ?? recipients[recipients.length - 1] ?? null;
   const shownDraft = shownChip?.draft ?? openDraft;
@@ -1667,6 +1669,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         tone: "primary",
       };
       queueMicrotask(() => {
+        // The first chip takes over the open draft, and a period or weeks box being typed in
+        // belongs to that draft: it goes on to the chip, to be settled when the box is left.
+        const typed = periodBufferRef.current;
+        if (typed?.chipId === null && rosterRef.current.chips.length === 0) {
+          setPeriodBuffer({ ...typed, chipId: chip.id });
+        }
         setRoster((current) => {
           if (current.chips.some((item) => item.clientId === initialClient.id)) return current;
           const isFirst = current.chips.length === 0;
