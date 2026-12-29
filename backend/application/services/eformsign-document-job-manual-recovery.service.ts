@@ -13,6 +13,7 @@ import { EFORMSIGN_CONTRACT_RECOVERY_REPOSITORY, EFORMSIGN_CONTRACT_DRAFT_DISPAT
 import { eformsignExpiryDateFromRemainingDays } from "domain/utils/eformsign-expiry-date";
 import { assertStoredEformsignRecipients } from "infrastructure/config/eformsign-recipient-policy";
 import { OutboundRecipientBlockedError } from "infrastructure/config/outbound-recipient-policy";
+import { resolveReviewStageStatusCode } from "domain/utils/eformsign-status-code";
 
 const object = (value: unknown): Record<string, unknown> | null => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const publicId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.exec(value)?.[0] === value;
@@ -102,7 +103,7 @@ export class EformsignDocumentJobManualRecoveryService {
         const isDraft = status?.status_type === "001" && status.step_type === "00";
         const confirmed = context.workflow.steps.some(step => step.seq === status?.step_index && step.stepGroup === status.step_group && (
             (step.type === "participant" && ["060", "061", "062", "063", "064"].includes(status.status_type) && status.step_type === "05")
-            || (step.type === "reviewer" && ["070", "071", "072", "073", "074"].includes(status.status_type) && status.step_type === "06")
+            || (step.type === "reviewer" && ["070", "071", "072", "073", "074"].includes(resolveReviewStageStatusCode(status.status_type, status.step_type)) && status.step_type === "06")
             || (step.type === "complete" && status.status_type === "003" && status.step_type === "01")
         ));
         if ((!isDraft && !confirmed) || (isDraft && doc.current_status?._expired === true)) unsupported();

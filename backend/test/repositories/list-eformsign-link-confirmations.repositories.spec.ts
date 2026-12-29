@@ -32,14 +32,17 @@ describe("link confirmation repository reads", () => {
         expect(findDocuments).toHaveBeenCalledWith({
             where: {
                 branchId: "B", clientId: null, permanentPurgeRequestedAt: null,
-                statusType: { in: [...EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES] },
                 AND: [
+                    { OR: [
+                        { statusType: { in: [...EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES] } },
+                        { statusType: { in: ["001", "01", "1", "doc_tempsave"] }, stepType: { in: ["06", "6"] } },
+                    ] },
                     { OR: [{ documentKind: EFORMSIGN_DOCUMENT_KIND.CONTRACT }, { documentKind: null }] },
                 ],
             },
             orderBy: [{ createdDate: "desc" }, { id: "desc" }],
             select: {
-                documentId: true, documentName: true, statusType: true, statusDetail: true,
+                documentId: true, documentName: true, statusType: true, stepType: true, statusDetail: true,
                 createdDate: true, branchId: true, clientId: true, permanentPurgeRequestedAt: true,
                 documentKind: true, serviceRecordCaseId: true, templateId: true,
                 customerName: true, customerPhone: true, stepRecipientSms: true, detailPayload: true,
@@ -48,7 +51,7 @@ describe("link confirmation repository reads", () => {
     });
     it("narrows a client-filtered query by canonical phone or null-phone legacy SMS suffix", async () => {
         await new SbEformsignDocRepository(prisma).findLinkConfirmationCandidates("B", "01012345678");
-        expect(findDocuments.mock.calls[0][0].where.AND[1]).toEqual({ OR: [
+        expect(findDocuments.mock.calls[0][0].where.AND[2]).toEqual({ OR: [
             { customerPhone: "01012345678" },
             { customerPhone: null, stepRecipientSms: { contains: "5678" } },
         ] });

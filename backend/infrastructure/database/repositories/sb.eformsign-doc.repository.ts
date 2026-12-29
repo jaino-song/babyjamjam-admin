@@ -28,7 +28,12 @@ import {
     UpsertEformsignDocByDocumentIdOptions,
     UpsertUnassignedEformsignDocOptions,
 } from "domain/repositories/eformsign-doc.repository.interface";
-import { isProviderReviewWorkflowStep } from "domain/utils/eformsign-status-code";
+import {
+    isProviderReviewWorkflowStep,
+    isReviewerTempSave,
+    resolveReviewStageStatusCode,
+    reviewerTempSaveStorageFilter,
+} from "domain/utils/eformsign-status-code";
 import { clientCalendarDate, type ClientRecordCompletion } from "domain/value-objects/service-status.vo";
 import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 import {
@@ -144,8 +149,11 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                 branchId,
                 clientId: null,
                 permanentPurgeRequestedAt: null,
-                statusType: { in: [...EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES] },
                 AND: [
+                    { OR: [
+                        { statusType: { in: [...EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES] } },
+                        reviewerTempSaveStorageFilter(),
+                    ] },
                     { OR: [{ documentKind: EFORMSIGN_DOCUMENT_KIND.CONTRACT }, { documentKind: null }] },
                     ...(normalizedPhone === undefined ? [] : [{ OR: [
                         { customerPhone: normalizedPhone },
@@ -155,7 +163,7 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
             },
             orderBy: [{ createdDate: "desc" }, { id: "desc" }],
             select: {
-                documentId: true, documentName: true, statusType: true, statusDetail: true,
+                documentId: true, documentName: true, statusType: true, stepType: true, statusDetail: true,
                 createdDate: true, branchId: true, clientId: true, permanentPurgeRequestedAt: true,
                 documentKind: true, serviceRecordCaseId: true, templateId: true,
                 customerName: true, customerPhone: true, stepRecipientSms: true, detailPayload: true,
@@ -630,16 +638,19 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
         return current;
     }
 
-    async findReviewStageContracts(): Promise<ReviewStageContract[]> {
+    async findReviewStageContracts(documentId?: string): Promise<ReviewStageContract[]> {
         const docs = await this.prismaService.eformsign_doc.findMany({
             where: {
+                ...(documentId ? { documentId } : {}),
                 documentKind: EFORMSIGN_DOCUMENT_KIND.CONTRACT,
-                statusType: {
-                    in: [
+                AND: [{ OR: [
+                    { statusType: { in: [
                         ...SbEformsignDocRepository.REVIEW_STAGE_STATUS_STORAGE_VALUES,
                         ...SbEformsignDocRepository.PROVIDER_CONFIRM_STATUS_STORAGE_VALUES,
-                    ],
-                },
+                    ] } },
+                    // 001 is a review request only after a temp save at the reviewer step.
+                    reviewerTempSaveStorageFilter(),
+                ] }],
                 permanentPurgeRequestedAt: null,
                 voidedAt: null,
                 // A deleted (tombstoned) client's contract must never reach the
@@ -653,6 +664,7 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                 client: { select: { endDate: true } },
                 customerName: true,
                 statusType: true,
+                stepType: true,
                 stepName: true,
                 expired: true,
                 stepRecipientName: true,
@@ -664,7 +676,8 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
         });
 
         const providerStageDocs = docs.filter((doc) => {
-            if (SbEformsignDocRepository.REVIEW_STAGE_STATUS_STORAGE_VALUES.includes(doc.statusType)) {
+            if (SbEformsignDocRepository.REVIEW_STAGE_STATUS_STORAGE_VALUES.includes(doc.statusType)
+                || isReviewerTempSave(doc.statusType, doc.stepType)) {
                 return true;
             }
             if (!SbEformsignDocRepository.PROVIDER_CONFIRM_STATUS_STORAGE_VALUES.includes(doc.statusType)) {
@@ -1535,7 +1548,9 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                         notIn: [...UNASSIGNED_TERMINAL_STATUS_CODES],
                     },
                 }]),
-            ...(UNASSIGNED_FORWARD_STATUS_CODES_AFTER_REVIEW_STAGE.has(doc.statusType)
+            ...(UNASSIGNED_FORWARD_STATUS_CODES_AFTER_REVIEW_STAGE.has(
+                resolveReviewStageStatusCode(doc.statusType, doc.stepType),
+            )
                 ? []
                 : [{
                     OR: [
@@ -1571,7 +1586,7 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                                             },
                                         },
                                         ...(UNASSIGNED_FORWARD_STATUS_CODES_AFTER_REVIEW_STAGE
-                                            .has(doc.statusType)
+                                            .has(resolveReviewStageStatusCode(doc.statusType, doc.stepType))
                                             ? UNASSIGNED_REVIEW_STAGE_STATUS_STORAGE_VALUES
                                                 .map((statusType) => ({
                                                     detailPayload: {

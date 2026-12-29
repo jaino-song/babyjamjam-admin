@@ -5,7 +5,11 @@ import {
     type EformsignDocumentWorkflowState,
 } from "application/services/eformsign.service";
 import { FinalizeDocumentHeadlessUsecase } from "application/usecases/eformsign-doc/finalize-document-headless.usecase";
-import { EformsignOperationAlreadyRunningError } from "infrastructure/locking/eformsign-operation-lock.service";
+import {
+    EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER,
+    EformsignOperationAlreadyRunningError,
+    EformsignOperationLockService,
+} from "infrastructure/locking/eformsign-operation-lock.service";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
 
 const RECOVERY_NONE = { action: "NONE", retry: { mode: "NEVER" } } as const;
@@ -52,6 +56,34 @@ describe("FinalizeDocumentHeadlessUsecase", () => {
             recovery: RECOVERY_NONE,
         }));
         expect(credentialBoundary.withCredentials).not.toHaveBeenCalled();
+        expect(headlessService.dispatchFinalize).not.toHaveBeenCalled();
+    });
+    it.each([
+        ["a 문서 수정", EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER, true],
+        ["another finalize", undefined, undefined],
+    ])("says when the document is held by %s", async (_label, holder, heldByReviewEdit) => {
+        const headlessService = { dispatchFinalize: jest.fn() };
+        const lock = new EformsignOperationLockService(null);
+        let release: () => void = () => undefined;
+        const holding = lock.runExclusive(
+            "finalize:doc-1",
+            () => new Promise<void>((resolve) => { release = resolve; }),
+            holder,
+        );
+        const usecase = new FinalizeDocumentHeadlessUsecase(
+            {} as never,
+            headlessService as never,
+            createCredentialBoundary() as never,
+            { emit: jest.fn() } as never,
+            lock,
+        );
+
+        const result = await usecase.execute({ documentId: "doc-1" }, TEST_PRINCIPAL);
+        release();
+        await holding;
+
+        expect(result).toMatchObject({ ok: false, reason: "operation_in_progress", outcome: "NOT_APPLIED" });
+        expect((result as { heldByReviewEdit?: boolean }).heldByReviewEdit).toBe(heldByReviewEdit);
         expect(headlessService.dispatchFinalize).not.toHaveBeenCalled();
     });
     afterEach(() => {
@@ -1147,6 +1179,30 @@ describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
         },
     );
 
+    const REVIEW_TEMP_SAVE = { ...PROVIDER_REVIEW, statusCode: "001" };
+
+    it("dispatches for a reviewer-step temp save (001/06), like 070", async () => {
+        const { usecase, headlessService } = build(jest.fn().mockResolvedValue(REVIEW_TEMP_SAVE));
+
+        await run(usecase);
+
+        expect(headlessService.dispatchFinalize).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["00", "05"])("refuses a temp save at step type %s", async (stepType) => {
+        await expectRefusal(build(jest.fn().mockResolvedValue({ ...REVIEW_TEMP_SAVE, stepType })));
+    });
+
+    it.each([
+        ["070 becoming a temp save", PROVIDER_REVIEW, REVIEW_TEMP_SAVE],
+        ["a temp save becoming 070", REVIEW_TEMP_SAVE, PROVIDER_REVIEW],
+    ])("does not read %s at the same step as progress", async (_label, before, after) => {
+        const { result, dispatchBoundary } = await runAfterSend(before, [after], {});
+
+        expect(result).toMatchObject({ ok: false, code: "DOCUMENT_FINALIZE_UNCONFIRMED" });
+        expect(dispatchBoundary.markAccepted).not.toHaveBeenCalled();
+    });
+
     it("detects a nightly step type change to 6 without a leading zero", async () => {
         const { result } = await runAfterSend(PROVIDER_CONFIRM, [
             { ...PROVIDER_CONFIRM, statusCode: "070", stepType: "6" },
@@ -1215,7 +1271,7 @@ describe("FinalizeDocumentHeadlessUsecase end date before the contract start", (
         jest.restoreAllMocks();
     });
 
-    function build() {
+    function build(operationLock?: EformsignOperationLockService) {
         const eformsignService = {
             generateStaffCompletionOptions: jest.fn().mockRejectedValue(staffCompletionEndBeforeStartException()),
             fetchDocumentWorkflowState: jest.fn().mockResolvedValue({ statusCode: "070" }),
@@ -1246,7 +1302,7 @@ describe("FinalizeDocumentHeadlessUsecase end date before the contract start", (
             headlessService as never,
             createCredentialBoundary() as never,
             progressService as never,
-            undefined,
+            operationLock,
             undefined,
             repository as never,
             { assertAssignedClient: jest.fn().mockResolvedValue({ scheduleId: 1 }) } as never,
@@ -1254,6 +1310,33 @@ describe("FinalizeDocumentHeadlessUsecase end date before the contract start", (
         );
         return { usecase, headlessService, dispatchBoundary, progressService };
     }
+
+    // A 문서 수정 takes the same lock and can change the start date this check reads.
+    it("waits behind a 문서 수정, is refused once it runs, and leaves the lock free for another edit", async () => {
+        jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        const lock = new EformsignOperationLockService(null);
+        const { usecase, dispatchBoundary } = build(lock);
+        let release: () => void = () => undefined;
+        const editing = lock.runExclusive(
+            "finalize:doc-1",
+            () => new Promise<void>((resolve) => { release = resolve; }),
+            EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER,
+        );
+        const finalize = () => usecase.execute(
+            { documentId: "doc-1", branchId: "branch-1", prefillEndDate: "2026-12-04" },
+            TEST_PRINCIPAL,
+        );
+
+        await expect(finalize()).resolves.toMatchObject({ reason: "operation_in_progress", heldByReviewEdit: true });
+        expect(dispatchBoundary.claim).not.toHaveBeenCalled();
+
+        release();
+        await editing;
+
+        await expect(finalize()).resolves.toMatchObject({ reason: REASON, outcome: "NOT_APPLIED" });
+        await expect(lock.runExclusive("finalize:doc-1", async () => "edit", EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER))
+            .resolves.toBe("edit");
+    });
 
     it.each([
         ["a staff finalize", {}],

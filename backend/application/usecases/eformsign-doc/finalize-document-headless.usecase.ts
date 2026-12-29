@@ -19,6 +19,7 @@ import {
     EFORMSIGN_DOC_REPOSITORY,
     IEformsignDocRepository,
 } from "domain/repositories/eformsign-doc.repository.interface";
+import { isActionableContractDocument } from "application/policies/contract-action-target.policy";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
 import type { EformsignDocEntity } from "domain/entities/eformsign-doc.entity";
 import type { EformsignDispatchIntentEntity } from "domain/entities/eformsign-dispatch-intent.entity";
@@ -37,8 +38,10 @@ import {
 import {
     isProviderReviewWorkflowStep,
     normalizeEformsignStepType,
+    resolveReviewStageStatusCode,
 } from "domain/utils/eformsign-status-code";
 import {
+    EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER,
     EformsignOperationAlreadyRunningError,
     EformsignOperationLease,
     EformsignOperationLockService,
@@ -84,6 +87,8 @@ export interface FinalizeHeadlessFailure {
     durationMs: number;
     failedStep?: EformsignHeadlessProgressStep;
     dispatchIntentId?: string;
+    /** The lock is held by a 문서 수정, which never sends. Read by the job worker only. */
+    heldByReviewEdit?: true;
     /**
      * BJJ-319 phase 5-4b additive contract: every field above stays
      * byte-identical; these classify the same failure with the registered
@@ -156,7 +161,7 @@ function finalizeProblemFields(reason: string): {
 }
 
 function isLiveProviderStep(state: EformsignDocumentWorkflowState | null): boolean {
-    if (state?.statusCode === "070") return true;
+    if (resolveReviewStageStatusCode(state?.statusCode, state?.stepType) === "070") return true;
     if (state?.statusCode !== "060") return false;
 
     // At 060 the type does not establish whose turn it is. The shared helper
@@ -190,8 +195,13 @@ function workflowStateAdvanced(
     ];
     for (const key of comparableKeys) {
         if (requireStepChange && key === "statusCode") continue;
-        const before = initial[key];
-        const after = current[key];
+        // A reviewer-step temp save (001/06) is the same turn as 070, not progress.
+        const before = key === "statusCode" && initial.statusCode
+            ? resolveReviewStageStatusCode(initial.statusCode, initial.stepType)
+            : initial[key];
+        const after = key === "statusCode" && current.statusCode
+            ? resolveReviewStageStatusCode(current.statusCode, current.stepType)
+            : current[key];
         if (!before || !after) continue;
         if (requireStepChange && key === "stepType") {
             if (normalizeEformsignStepType(before) !== normalizeEformsignStepType(after)) return true;
@@ -246,6 +256,9 @@ export class FinalizeDocumentHeadlessUsecase {
                     ok: false,
                     reason: "operation_in_progress",
                     fallbackHint: "manual_check",
+                    ...(error.holder === EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER
+                        ? { heldByReviewEdit: true as const }
+                        : {}),
                     durationMs: Date.now() - start,
                     ...finalizeProblemFields("operation_in_progress"),
                 };
@@ -607,25 +620,10 @@ export class FinalizeDocumentHeadlessUsecase {
             // missing or cross-branch row.
             return { ok: false };
         }
-        if (!document
-            || !document.id
-            || !document.documentKind
-            || ![
-                EFORMSIGN_DOCUMENT_KIND.CONTRACT,
-                EFORMSIGN_DOCUMENT_KIND.SERVICE_RECORD_SNAPSHOT,
-            ].includes(document.documentKind)
-            || TERMINAL_STATUS_CODES.has(document.statusType)
-            // 071 (a reviewer rejection) is not terminal either (계약-04), but a rejected document
-            // is not finalized as if the review had not happened: refused here as it always was.
-            || isReviewerRejectedStatus(document.statusType)
-            // 040 is not terminal, but a document whose cancellation was requested is
-            // not finalized as if nothing happened (it was refused here while 040 was terminal).
-            || isRevokeRequestedStatus(document.statusType)
-            || document.expired
-            // A voided (파기) contract is dead: no finalize path, staff or queued, may reach the
-            // vendor/editor for it. Same denial shape as a terminal row.
-            || document.isVoided
-            || document.clientId === null) {
+        if (!isActionableContractDocument(document, [
+            EFORMSIGN_DOCUMENT_KIND.CONTRACT,
+            EFORMSIGN_DOCUMENT_KIND.SERVICE_RECORD_SNAPSHOT,
+        ])) {
             return { ok: false };
         }
 

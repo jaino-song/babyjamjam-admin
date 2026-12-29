@@ -94,11 +94,12 @@ import {
     DetailTabs,
 } from "@/components/app/v3";
 import { formatKoreanPhoneNumber, normalizeKoreanPhoneLookupKey } from "@/lib/phone";
-import { mapDocStatusLabel, type DocumentStatusLabel } from "@/lib/eformsign/status-codes";
+import { mapDocStatusLabel, normalizeStatusCode, type DocumentStatusLabel } from "@/lib/eformsign/status-codes";
 import type { EformsignDocument } from "@/lib/eformsign/types";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { eformsignApi, type EformsignLinkConfirmation, type LocalEformsignDocRecord } from "@/services/api";
 import { ServiceRecordLinkResetDialog, type ServiceRecordLinkResetSelection } from "@/components/app/clients/ServiceRecordLinkResetDialog";
+import { CONTRACT_REVIEW_EDIT_COPY, ContractReviewEditDialog } from "@/components/app/clients/ContractReviewEditDialog";
 import { ContractLinkConfirmDialog } from "@/components/app/clients/ContractLinkConfirmDialog";
 import {
     clientContractDocsQueryKey,
@@ -837,9 +838,12 @@ function ClientContractsList({
 }) {
     // Display-only: the built-in calendar stands in until the branch calendar loads.
     const { calendar } = useBusinessDayCalendar();
+    // The server lets only these roles edit a contract's values.
+    const canEditContracts = canManageBranchFromAuthQuery(useGetAuthUser());
     const queryClient = useQueryClient();
     const { toast } = useToast();
     const [voidTargetId, setVoidTargetId] = useState<string | null>(null);
+    const [editTargetId, setEditTargetId] = useState<string | null>(null);
     const [previewDoc, setPreviewDoc] = useState<LocalEformsignDocRecord | null>(null);
 
     const invalidateAfterVoidAttempt = () => {
@@ -847,6 +851,12 @@ function ClientContractsList({
         void queryClient.invalidateQueries({ queryKey: clientKeys.all });
         void queryClient.invalidateQueries({ queryKey: ["eformsign-documents"] });
         void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() });
+    };
+
+    // ["eformsign-documents"] covers the document detail queries; the PDF preview refetches on open.
+    const invalidateAfterDocumentEdit = () => {
+        void queryClient.invalidateQueries({ queryKey: clientContractDocsQueryKey(clientId) });
+        void queryClient.invalidateQueries({ queryKey: ["eformsign-documents"] });
     };
 
     // No optimistic update: the card changes only once the refetched server data says voided.
@@ -959,6 +969,16 @@ function ClientContractsList({
                     statusLabel !== "철회됨" &&
                     statusLabel !== "기간 만료" &&
                     statusLabel !== "파기됨";
+                // 검토 필요 can also come from the step name; the server edits only 070 and 001/06.
+                const providerStatus = normalizeStatusCode(doc.statusType);
+                const isAtReviewerStep =
+                    providerStatus === "070" || (providerStatus === "001" && doc.stepType?.trim() === "06");
+                const isReviewEditable =
+                    canEditContracts &&
+                    doc.documentKind === "contract" &&
+                    isAtReviewerStep &&
+                    statusLabel === "검토 필요" &&
+                    !isVoided;
                 return (
                     <InfoCard
                         key={doc.documentId}
@@ -1003,11 +1023,23 @@ function ClientContractsList({
                                     {CONTRACT_VOID_COPY.action}
                                 </Button>
                             ) : null}
+                            {isReviewEditable ? (
+                                <Button
+                                    type="button"
+                                    variant="neutral"
+                                    size="sm"
+                                    className="flex-1"
+                                    data-component={`${dataComponentPrefix}-contracts-card_edit`}
+                                    onClick={() => setEditTargetId(doc.documentId)}
+                                >
+                                    {CONTRACT_REVIEW_EDIT_COPY.action}
+                                </Button>
+                            ) : null}
                             <Button
                                 type="button"
                                 variant="positive"
                                 size="sm"
-                                className={isVoidable ? "w-3/4" : "w-full"}
+                                className={isReviewEditable ? "flex-1" : isVoidable ? "w-3/4" : "w-full"}
                                 data-component={`${dataComponentPrefix}-contracts-card_preview`}
                                 onClick={() => setPreviewDoc(doc)}
                             >
@@ -1038,6 +1070,15 @@ function ClientContractsList({
                     }
                 }}
             />
+            {editTargetId !== null ? (
+                <ContractReviewEditDialog
+                    key={editTargetId}
+                    data-component={`${dataComponentPrefix}-contracts-review-edit-dialog`}
+                    documentId={editTargetId}
+                    onClose={() => setEditTargetId(null)}
+                    onDocumentChanged={invalidateAfterDocumentEdit}
+                />
+            ) : null}
             <ContractDocumentPreviewModal
                 data-component={`${dataComponentPrefix}-contracts-document-preview`}
                 open={previewDoc !== null}

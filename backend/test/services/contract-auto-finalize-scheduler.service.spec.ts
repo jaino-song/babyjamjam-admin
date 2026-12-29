@@ -628,4 +628,56 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(1);
         expect(notificationService.sendToBranchUsers.mock.calls[0][2]).toContain("1회");
     });
+
+    // A nightly job asks again before it sends.
+    describe("findDueEndDate", () => {
+        const today = isoDateInKorea();
+        const tomorrow = isoDateInKorea(new Date(Date.now() + 24 * 60 * 60 * 1000));
+
+        it("returns the date tonight's run would complete the contract with, without enqueueing", async () => {
+            repository.findReviewStageContracts.mockResolvedValue([
+                contract({ contractEndDate: today }),
+            ]);
+
+            await expect(service.findDueEndDate("doc-1")).resolves.toBe(today);
+
+            expect(repository.findReviewStageContracts).toHaveBeenCalledWith("doc-1");
+            expect(documentJobService.enqueueFinalizeDocument).not.toHaveBeenCalled();
+        });
+
+        it("follows the client record on the client's current contract", async () => {
+            const clientEndDate = isoDateInKorea(new Date(Date.now() - 2 * 24 * 60 * 60 * 1000));
+            repository.findReviewStageContracts.mockResolvedValue([
+                contract({ contractEndDate: today, clientEndDate, isCurrentContract: true }),
+            ]);
+
+            await expect(service.findDueEndDate("doc-1")).resolves.toBe(clientEndDate);
+        });
+
+        it.each([
+            ["is no longer at a provider step", []],
+            ["now ends later", [contract({ contractEndDate: tomorrow })]],
+            ["expired", [contract({ expired: true })]],
+        ])("returns null when the contract %s", async (_label, contracts) => {
+            repository.findReviewStageContracts.mockResolvedValue(contracts);
+
+            await expect(service.findDueEndDate("doc-1")).resolves.toBeNull();
+        });
+
+        it("returns null when the branch has turned auto-finalize off", async () => {
+            systemSettingService.getContractAutoFinalizeConfig.mockResolvedValue({
+                enabled: false, graceDays: 0, maxAttempts: 3,
+            });
+            repository.findReviewStageContracts.mockResolvedValue([contract()]);
+
+            await expect(service.findDueEndDate("doc-1")).resolves.toBeNull();
+        });
+
+        it("returns null without a valid activation date", async () => {
+            configValues["CONTRACT_AUTO_FINALIZE_SINCE"] = undefined;
+            repository.findReviewStageContracts.mockResolvedValue([contract()]);
+
+            await expect(service.findDueEndDate("doc-1")).resolves.toBeNull();
+        });
+    });
 });
