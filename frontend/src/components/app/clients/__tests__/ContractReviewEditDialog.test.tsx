@@ -290,7 +290,8 @@ describe("an end date that leaves the review window", () => {
     });
 });
 
-// Completion writes the end date again, taken from the client record when it has one.
+// Completion writes the end date again, taken from the client record when it has one: into
+// 계약 종료일, and into the end of 서비스 기간 when that is written as two dates.
 describe("an end date that completion writes again", () => {
     const note = () => byDataComponent(`${BASE}_field-contract-end-date_completion-note`);
 
@@ -301,7 +302,7 @@ describe("an end date that completion writes again", () => {
         type("계약 종료일", "2026-12-15");
 
         expect(note()).toHaveTextContent(
-            "계약을 완료할 때는 고객 정보의 종료일이 들어갈 수 있으니, 고객 정보의 종료일도 같게 바꿔 주세요.",
+            "계약을 완료할 때는 고객 정보의 종료일이 계약 종료일과, 두 날짜로 적힌 서비스 기간의 끝날짜에 들어갈 수 있으니 고객 정보의 종료일도 같게 바꿔 주세요.",
         );
         expect(input("계약 종료일").getAttribute("aria-describedby")?.split(" ")).toContain(note()!.id);
     });
