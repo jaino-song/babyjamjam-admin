@@ -317,7 +317,7 @@ export function ContractReviewEditPane({
     >
       <div
         data-component={`${dataComponent}_body`}
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-4"
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain scroll-py-4 p-4"
       >
         <p
           data-component={`${dataComponent}_body_notice`}
