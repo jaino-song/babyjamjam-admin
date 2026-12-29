@@ -174,8 +174,9 @@ function readContractStartFieldsDate(doc: unknown): string | null {
 /**
  * The start date the contract prints, as an ISO date, or null when it cannot be
  * read. A caller-supplied service period is read on its own, without touching
- * the document (the fields are not requested for it). Otherwise the document's
- * `서비스 기간` start wins, then its 계약 시작 년도/월/일 fields.
+ * the document (the fields are not requested for it). Otherwise it is the later
+ * of the document's `서비스 기간` start and its 계약 시작 년도/월/일 fields, which
+ * 문서 수정 can set apart.
  */
 function readContractStartDate(doc: unknown, explicitServicePeriod: string | undefined): string | null {
     if (explicitServicePeriod) {
@@ -183,11 +184,11 @@ function readContractStartDate(doc: unknown, explicitServicePeriod: string | und
         return parsed ? isoDateFromStoredStart(parsed.start, parsed.compact) : null;
     }
     const period = readStaffCompletionServicePeriodStart(doc);
-    if (period.kind === "found") {
-        const fromPeriod = isoDateFromStoredStart(period.start, period.compact);
-        if (fromPeriod) return fromPeriod;
-    }
-    return readContractStartFieldsDate(doc);
+    const starts = [
+        period.kind === "found" ? isoDateFromStoredStart(period.start, period.compact) : null,
+        readContractStartFieldsDate(doc),
+    ].filter((start): start is string => start !== null);
+    return starts.sort()[starts.length - 1] ?? null;
 }
 export const EFORMSIGN_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 export const EFORMSIGN_DOWNLOAD_TIMEOUT_MS = 30_000;

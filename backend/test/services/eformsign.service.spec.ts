@@ -1000,14 +1000,25 @@ describe("EformsignService", () => {
             await expectRefused(service.generateStaffCompletionOptions("doc-1", "access", "refresh", "2026-12-04"));
         });
 
-        it("prefers the service period start over the 계약 시작 fields", async () => {
+        // 문서 수정 changes the two starts separately, so they can disagree.
+        it.each([
+            ["the 계약 시작 fields", "2026-12-01 ~ 2026-12-11", startFields("26", "12", "10")],
+            ["the service period", "2026-12-10 ~ 2026-12-11", startFields("26", "12", "01")],
+        ])("refuses an end date before the later start, printed in %s", async (_label, period, fields) => {
+            const service = new EformsignService(createConfigService());
+            mockDocumentFetch([{ id: "서비스 기간", value: period, type: "text" }, ...fields]);
+
+            await expectRefused(service.generateStaffCompletionOptions("doc-1", "access", "refresh", "2026-12-05"));
+        });
+
+        it("allows an end date on the later of the two starts", async () => {
             const service = new EformsignService(createConfigService());
             mockDocumentFetch([
                 { id: "서비스 기간", value: "2026-12-01 ~ 2026-12-11", type: "text" },
                 ...startFields("26", "12", "10"),
             ]);
 
-            const options = await service.generateStaffCompletionOptions("doc-1", "access", "refresh", "2026-12-05");
+            const options = await service.generateStaffCompletionOptions("doc-1", "access", "refresh", "2026-12-10");
 
             expect(options).toHaveProperty("prefill");
         });

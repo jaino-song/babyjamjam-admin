@@ -105,6 +105,13 @@ describe("historical atomic completion normalization at hold enforcement", () =>
         const before = structuredClone(f.state);
         await expect(new SbEformsignDocumentJobRepository(f.prisma).enqueue(next)).rejects.toThrow(); expect(f.state).toEqual(before);
     });
+    it("does not treat a reviewer-step temp save (001/06) as an unsent draft", async () => {
+        const f = await historical(), doc = f.state.docs.find((row: { documentId: string }) => row.documentId === "bound-doc");
+        doc.statusType = "001";
+        doc.stepType = "06";
+        await expect(new SbEformsignDocumentJobRepository(f.prisma).enqueue(next)).resolves.toBeDefined();
+    });
+
     it("retains a positively disproved predecessor beside a genuine human/draft effect", async () => {
         const f = runtimeFixture(); f.manual(); const opened = await f.service.open(J, { branchId: B, userId: U, branchRole: "manager" }); f.forward();
         await f.service.verify(J, { branchId: B, userId: U, branchRole: "manager" }, BigInt(opened.claimEpoch));
