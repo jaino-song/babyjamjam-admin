@@ -975,20 +975,52 @@ function getClientDraft(
   };
 }
 
-// Nothing is stored for a link client, so the price table gives her amounts, unless staff already
-// typed all three on the draft that waited for her list: those stay, and they are dropped only when
-// the type or period she brings makes them another price (withPriceBasis then takes the table's).
-function getLinkedClientDraft(base: RecipientDraft, client: Client): RecipientDraft {
-  const typedByHand = !base.amountsFromTable
-    && base.amountsBasis !== null
-    && PRICE_AMOUNT_KEYS.every((key) => /\d/.test(base.values[key] ?? ""));
+// A client opened from a link is quoted by the same rule as a pick: her record comes first, so
+// the amounts it holds are hers, for her type and period, and the price table gives only what it
+// does not. What staff already did on the draft that waited for her list is kept where it does
+// not conflict with her record: a period or weeks typed (or being typed) is theirs, so her stored
+// amounts, which are for her own period, are not mixed into it; amounts typed by hand for roles
+// her record has nothing for stay and are not replaced by the table; the text, held amounts and
+// a period still being typed are not touched.
+function getLinkedClientDraft(
+  base: RecipientDraft,
+  client: Client,
+  variables: TemplateInputVariable[],
+  isPriceInfo: boolean,
+  bankAccountInfos: readonly BankAccountInfo[],
+  availableYears: number[],
+): RecipientDraft {
+  const periodEntries = Object.entries(base.values).filter(([key, value]) => isPeriodVariable(key) && value.trim());
+  const typedDays = periodEntries.find(([key]) => getPriceRole(key) === "duration")?.[1].trim()
+    ?? (() => {
+      const weeks = periodEntries.find(([key]) => getPriceRole(key) === "weeks")?.[1].trim() ?? "";
+      return WHOLE_NUMBER.test(weeks) ? String(Number(weeks) * 5) : weeks;
+    })();
+  const recordDays = client.duration != null ? String(client.duration) : "";
+  const keepsPeriod = (periodEntries.length > 0 || base.periodPending)
+    && !(typedDays && recordDays && isSamePeriod(typedDays, recordDays));
+  // Her record has no say in a period staff typed for another one: nothing of it that is for her
+  // own period (the period itself, the amounts) comes in beside it.
+  const record: Client = keepsPeriod
+    ? { ...client, duration: null, fullPrice: null, grant: null, actualPrice: null }
+    : client;
+  const picked = getClientDraft(base, record, variables, isPriceInfo, bankAccountInfos, availableYears);
+  const handTyped = !base.amountsFromTable && base.amountsBasis !== null
+    && PRICE_AMOUNT_KEYS.every((key) => /\d/.test(picked.values[key] ?? ""));
   return {
-    ...base,
-    values: { ...base.values, name: client.name },
+    ...picked,
     client,
-    chosenYear: null,
-    // The link carries no amounts, so the price table gives them.
-    amountsFromTable: !typedByHand,
+    text: base.text,
+    // All three typed by hand stay, with what her record added for the others; fewer are given
+    // by the table, with hers.
+    amountsFromTable: picked.amountsFromTable && !handTyped,
+    ...(keepsPeriod
+      ? {
+        heldAmounts: base.heldAmounts,
+        periodPending: base.periodPending,
+        amountsBasis: base.periodPending ? base.amountsBasis : picked.amountsBasis,
+      }
+      : {}),
   };
 }
 
@@ -1642,6 +1674,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const [sendOutcomeLocked, setSendOutcomeLocked] = useState(false);
 
   const seededClientIdsRef = useRef<Set<number>>(new Set());
+  // The client from the link is quoted like a pick, from the template and price lists as they are
+  // when she arrives; the latest render fills this in.
+  const linkedDraftRef = useRef<((base: RecipientDraft, client: Client) => RecipientDraft) | null>(null);
+  // Whether the chip the page started with, for a client that was already there, still has her
+  // record to take.
+  const startChipAdoptsRef = useRef(Boolean(initialRecipient));
   const { data: authUser } = useGetAuthUser();
   const branchId = authUser?.branchId ?? null;
   const inFlightRef = useRef(false);
@@ -1675,11 +1713,19 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         if (typed?.chipId === null && rosterRef.current.chips.length === 0) {
           setPeriodBuffer({ ...typed, chipId: chip.id });
         }
+        const adoptsStartChip = startChipAdoptsRef.current;
+        startChipAdoptsRef.current = false;
         setRoster((current) => {
-          if (current.chips.some((item) => item.clientId === initialClient.id)) return current;
+          const existing = current.chips.find((item) => item.clientId === initialClient.id);
+          if (existing) {
+            // The chip the page started with takes her record once, before anything was done to it.
+            if (!adoptsStartChip || existing.id !== chip.id) return current;
+            const draft = linkedDraftRef.current!(existing.draft, initialClient);
+            return { ...current, chips: current.chips.map((item) => (item === existing ? { ...item, draft } : item)) };
+          }
           const isFirst = current.chips.length === 0;
           const base = isFirst ? current.open : EMPTY_DRAFT;
-          const draft = getLinkedClientDraft(base, initialClient);
+          const draft = linkedDraftRef.current!(base, initialClient);
           return { chips: [{ ...chip, draft }, ...current.chips], open: isFirst ? EMPTY_DRAFT : current.open };
         });
       });
@@ -1692,7 +1738,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         setRoster((current) => ({
           ...current,
           open: {
-            ...getLinkedClientDraft(current.open, initialClient),
+            ...linkedDraftRef.current!(current.open, initialClient),
             values: {
               ...current.open.values,
               name: current.open.values.name || initialClient.name,
@@ -2060,6 +2106,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       ? BRANCH_TEMPLATE_READINESS_MESSAGE
       : null;
   const selectedTemplateVariables = selectedTemplate.variables;
+  linkedDraftRef.current = (base, client) => getLinkedClientDraft(
+    base,
+    client,
+    selectedTemplateVariables,
+    selectedTemplate.id === PRICE_INFO_TEMPLATE_ID,
+    bankAccountInfos,
+    voucherYears ?? [],
+  );
   const recipientNameVariable = selectedTemplateVariables.find((variable) => variable.key === "name");
   // A template switched to has fields the drafts were not made with; they take what the drafts
   // already say under another alias (the notice has its own fields and keeps them).
@@ -2694,13 +2748,22 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         if (!isDuplicateCheck(response.data)) throw new Error("중복 발송 확인 응답을 확인할 수 없습니다.");
         return { key: payload.idempotencyKey!, check: response.data };
       }));
-      if (unmountedRef.current || currentDraftRef.current !== submission.fingerprint) return;
+      // A period still being typed is not finished: the answer is not compared with a quote that
+      // is about to change. It waits for the box to be left, as often as the connection comes and
+      // goes meanwhile, and is compared with the screen the box left behind.
+      while (isPeriodOpenRef.current() && !unmountedRef.current) {
+        await new Promise<void>((resolve) => { periodSettleWaitersRef.current.add(resolve); });
+      }
+      if (unmountedRef.current) return;
       // The amounts may have lost their price year while the check was out.
-      if (amountsGuardRef.current.stale) {
+      if (amountsGuardRef.current.stale && currentDraftRef.current === submission.fingerprint) {
         amountsGuardRef.current.report();
         return;
       }
-      if (!isSubmissionCurrent(submission) || periodDirtyRef.current()) {
+      // A quote that changed before the answer came is not sent from it, and says so; the same
+      // quote goes on once.
+      if (!isSubmissionCurrent(submission)) {
+        setDuplicateConfirmation(null);
         setErrorMessage(QUOTE_CHANGED_MESSAGE);
         return;
       }

@@ -1099,7 +1099,8 @@ describe("NewMessagePage", () => {
     expect(await screen.findByRole("button", { name: "박서연 수신자 제거" })).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByLabelText("메시지 본문")).toHaveValue(
-        "박서연 산모님~♡\n서비스 시작일: {{serviceDate}}\n산후관리서비스 관련 안내사항을 보내드립니다 :)",
+        // The link client is filled from her record as a pick is, the service date included.
+        "박서연 산모님~♡\n서비스 시작일: 2026. 06. 10.\n산후관리서비스 관련 안내사항을 보내드립니다 :)",
       );
     });
   });
@@ -3244,7 +3245,7 @@ describe("NewMessagePage", () => {
             await waitFor(() => expect(body().value).toBe("오하늘|3주|15|3,100,000/2,300,000/800,000"));
           });
 
-          it("takes the table amounts when what staff typed was for no type or period", async () => {
+          it("takes her stored amounts over what staff typed for no type or period, as a pick does", async () => {
             mockBranchTemplate(`{{name}}|${ALL}`);
             link(31);
             listPending();
@@ -3255,9 +3256,11 @@ describe("NewMessagePage", () => {
             await listArrives();
             await selectTemplate("금액 및 계좌번호");
 
-            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
             const [request] = await send(1);
-            expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+            expect(request!.message).toBe(`오하늘|2주|10|${STORED}`);
+            expect(JSON.stringify(request)).not.toContain("3,100,000");
+            expect(JSON.stringify(request)).not.toContain("2,300,000");
           });
 
           it("takes the table amounts when staff typed only some of the three", async () => {
@@ -3276,7 +3279,7 @@ describe("NewMessagePage", () => {
             await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
           });
 
-          it("takes the table amounts for a link client when nothing was typed", async () => {
+          it("takes her stored amounts for a link client when nothing was typed, the same ones a pick gives", async () => {
             mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
             link(31);
             listPending();
@@ -3286,7 +3289,107 @@ describe("NewMessagePage", () => {
             await listArrives();
             await selectTemplate("금액 및 계좌번호");
 
-            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|2주|10|${STORED}`);
+            expect(JSON.stringify(request)).not.toContain("2,300,000");
+          });
+
+          it("takes her stored amounts for a link client that loaded with the page", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(31);
+            view = renderPage();
+            await selectTemplate("지점 안내");
+
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|2주|10|${STORED}`);
+            expect(JSON.stringify(request)).not.toContain("2,300,000");
+          });
+
+          it("takes her stored amounts on the price message itself when she loaded with the page", async () => {
+            link(31);
+            await openPrice();
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+          });
+
+          it("keeps the period staff typed, with the table's amounts for it, and none of her stored ones", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(31);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("duration", "15");
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+            expect(JSON.stringify(request)).not.toContain("2,000,000");
+          });
+
+          it("keeps the amounts staff typed for a period that is not hers, and none of her stored ones", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(31);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("type", "A통합-2형");
+            typeInto("duration", "15");
+            typeAmounts();
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("오하늘|3주|15|3,100,000/2,300,000/800,000"));
+            const [request] = await send(1);
+            expect(request!.message).toBe("오하늘|3주|15|3,100,000/2,300,000/800,000");
+            expect(JSON.stringify(request)).not.toContain("2,000,000");
+          });
+
+          it("keeps what staff typed for an amount her record has none of, beside the ones it has", async () => {
+            const onlyTotal = priced({
+              id: 34, name: "도하나", phone: "01034340000", duration: 10, fullPrice: "2,000,000",
+            });
+            mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+            link(34);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeAmounts();
+
+            mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+            answerArrives();
+            await waitFor(() => expect(chip("도하나")).toBeInTheDocument());
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("도하나|2주|10|2,000,000/2,300,000/800,000"));
+            const [request] = await send(1);
+            expect(request!.message).toBe("도하나|2주|10|2,000,000/2,300,000/800,000");
+          });
+
+          it("keeps an amount edited after she arrived over her stored one", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(31);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+
+            await listArrives();
+            expect(field("fullPrice").value).toBe("2,000,000");
+            typeInto("fullPrice", "2,100,000");
+            typeInto("grant", "1,600,000");
+            typeInto("actualPrice", "500,000");
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,100,000/1,600,000/500,000"));
+            const [request] = await send(1);
+            expect(request!.message).toBe("오하늘|2주|10|2,100,000/1,600,000/500,000");
           });
 
           it("keeps the table amounts of a link client that loaded with the page", async () => {
@@ -5343,7 +5446,101 @@ describe("NewMessagePage", () => {
                       expect(sentRequests()).toHaveLength(1);
                     });
 
-                    it("does not send the quote the duplicate check was for if the period is being typed when it answers", async () => {
+                    const CHECKED = { data: { checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [], latestSentAt: null, payloadHash: "hash-current" } };
+                    const startCheck = async () => {
+                      let answer!: (value: unknown) => void;
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(1));
+                      return () => act(async () => { answer(CHECKED); });
+                    };
+
+                    it("waits for the box to be left when the duplicate check answers, and takes the changed quote back with a message", async () => {
+                      const user = typist();
+                      await open();
+                      const answer = await startCheck();
+
+                      await typeFifteen(user);
+                      await answer();
+
+                      // The period is not finished: nothing is judged or sent from what is typed.
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      await user.tab();
+                      await act(async () => {});
+
+                      expect(body().value).toBe("한봄|15|{{fullPrice}}/{{grant}}/{{actualPrice}}");
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                    });
+
+                    it("sends the unchanged quote once, after the box is left, when the period typed is the one it had", async () => {
+                      const user = typist();
+                      await open();
+                      const answer = await startCheck();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), "1");
+                      await answer();
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      await user.type(field("duration"), "0");
+                      expect(sentRequests()).toHaveLength(0);
+                      await user.tab();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(sentRequests()[0]!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("keeps waiting for the box through every disconnect and reconnect, then sends the unchanged quote once", async () => {
+                      const user = typist();
+                      await open();
+                      const answer = await startCheck();
+
+                      await user.clear(field("duration"));
+                      act(() => onlineManager.setOnline(false));
+                      await answer();
+                      await reconnect();
+                      act(() => onlineManager.setOnline(false));
+                      await reconnect();
+                      await user.type(field("duration"), "10");
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      await user.tab();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                    });
+
+                    it("takes the send back with a message when the quote changed before the duplicate check answered", async () => {
+                      await open();
+                      const answer = await startCheck();
+
+                      typeInto("grant", "1,700,000");
+                      await answer();
+
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                    });
+
+                    it("shows the duplicate dialog for the unchanged quote after the box is left, and sends once on its approval", async () => {
                       const user = typist();
                       await open();
                       let answer!: (value: unknown) => void;
@@ -5351,15 +5548,21 @@ describe("NewMessagePage", () => {
                       fireEvent.click(sendButton());
                       await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(1));
 
-                      await typeFifteen(user);
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), "10");
                       await act(async () => {
-                        answer({ data: { checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [], latestSentAt: null, payloadHash: "hash-current" } });
+                        answer({ data: { checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [91], latestSentAt: null, payloadHash: "hash-current" } });
                       });
-
                       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      await user.tab();
+
+                      expect(await screen.findByRole("dialog")).toHaveTextContent("중복 발송을 확인해 주세요");
                       expect(sentRequests()).toHaveLength(0);
-                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
-                      expect(sendButton()).toBeEnabled();
+                      fireEvent.click(screen.getByRole("button", { name: "확인 후 발송" }));
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
                     });
                   });
 
