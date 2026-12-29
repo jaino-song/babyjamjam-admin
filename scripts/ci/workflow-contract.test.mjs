@@ -561,8 +561,8 @@ test("backend pull requests and merge queues cannot receive the protected cutove
     const untrustedCutoverStep = cutoverSteps.find((step) => !step.join("\n").includes("secrets.AGENT_CUTOVER_MANIFEST_JSON"));
     assert.ok(trustedCutoverStep, `${fileName} must retain a protected-evidence cutover guard`);
     assert.ok(untrustedCutoverStep, `${fileName} must retain a secret-free pull-request and merge-queue cutover guard`);
-    assert.match(trustedCutoverStep.join("\n"), /^        if: github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch' \|\| github\.event_name == 'schedule'$/m);
-    assert.match(untrustedCutoverStep.join("\n"), /if:\s+github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'/);
+    assert.match(trustedCutoverStep.join("\n"), /^        if: matrix\.lane == 'static' && \(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch' \|\| github\.event_name == 'schedule'\)$/m);
+    assert.match(untrustedCutoverStep.join("\n"), /^        if: matrix\.lane == 'static' && \(github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'\)$/m);
     assert.match(trustedCutoverStep.join("\n"), /secrets\.AGENT_CUTOVER_MANIFEST_JSON/);
     assert.match(untrustedCutoverStep.join("\n"), /AGENT_RELEASE_CANDIDATE_SHA:\s+\$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
     assert.doesNotMatch(untrustedCutoverStep.join("\n"), /secrets\./);
