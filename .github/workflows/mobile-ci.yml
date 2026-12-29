@@ -318,16 +318,41 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Apply database migrations
-        run: pnpm --filter ./backend run db:migrate:deploy
-
-      - name: Seed e2e fixtures
+      # The mobile build only needs a valid API URL, as in the compile-only checks job.
+      - name: Prepare backend, mobile build, and Chromium
+        shell: bash
         run: |
-          pnpm --filter ./backend run db:seed:e2e
-          pnpm --filter ./backend run db:seed:auth-e2e
+          set -euo pipefail
 
-      - name: Build backend
-        run: pnpm --filter ./backend run build
+          (
+            pnpm --filter ./backend run db:migrate:deploy
+            pnpm --filter ./backend run db:seed:e2e
+            pnpm --filter ./backend run db:seed:auth-e2e
+            pnpm --filter ./backend run build
+          ) &
+          backend_pid=$!
+
+          pnpm --filter ./mobile exec playwright install --with-deps chromium &
+          chromium_pid=$!
+
+          NODE_ENV=production NEXT_PUBLIC_E2E_TEST=true pnpm --filter ./mobile exec next build &
+          mobile_pid=$!
+
+          # Reap every child even if one fails, so no partial setup can start the backend.
+          status=0
+          wait "$backend_pid" || {
+            status=$?
+            echo "::error::Backend preparation failed (exit $status)" >&2
+          }
+          wait "$chromium_pid" || {
+            status=$?
+            echo "::error::Chromium install failed (exit $status)" >&2
+          }
+          wait "$mobile_pid" || {
+            status=$?
+            echo "::error::Mobile build failed (exit $status)" >&2
+          }
+          exit "$status"
 
       - name: Start backend
         run: |
@@ -346,17 +371,6 @@ jobs:
           echo "Backend failed to become ready"
           cat /tmp/bjj-backend.log
           exit 1
-
-      - name: Build mobile app (production, E2E flags inlined)
-        env:
-          NEXT_PUBLIC_E2E_TEST: 'true'
-          # the job-level NODE_ENV=development is for the backend; the Next build
-          # and the `next start` webServer must run as production
-          NODE_ENV: production
-        run: pnpm --filter ./mobile exec next build
-
-      - name: Install Playwright browsers
-        run: pnpm --filter ./mobile exec playwright install --with-deps chromium
 
       # The full suite on every trigger, PRs included.
       #
