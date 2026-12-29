@@ -3218,6 +3218,180 @@ describe("NewMessagePage", () => {
             `조아라|3주|15|${T15}`,
           ]);
         });
+
+        describe("on the template the period is edited on", () => {
+          const DIRECT = `{{name}}|{{duration}}|${ALL}`;
+          const STORED_AMOUNTS = "2,000,000/1,500,000/500,000";
+          const openDirect = async (content = DIRECT) => {
+            mockBranchTemplate(content);
+            await openPrice();
+            await selectTemplate("지점 안내");
+            await pick("오하늘");
+          };
+          const sendRefused = async () => {
+            fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+            await act(async () => {});
+            expect(sentRequests()).toHaveLength(0);
+          };
+
+          it("takes the stale amounts off at once and refuses to send without them", async () => {
+            await openDirect();
+            expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+
+            typeInto("duration", "15");
+
+            expect(body().value).toBe(`오하늘|15|${NONE}`);
+            expect(field("fullPrice").value).toBe("");
+            await sendRefused();
+            expect(screen.getAllByText("입력해 주세요").length).toBeGreaterThan(0);
+          });
+
+          it("fills the table amounts when she then goes to the price message", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            await sendRefused();
+
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+          });
+
+          it("keeps the table amounts on the template after the price message gave them", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            await selectTemplate("금액 및 계좌번호");
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+
+            await selectTemplate("지점 안내");
+
+            await expectSent("오하늘", `15|${T15}`);
+          });
+
+          it("sends amounts staff typed for the new period", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+
+            await expectSent("오하늘", "15|3,100,000/2,300,000/800,000");
+          });
+
+          it("refuses amounts typed only in part", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            typeInto("fullPrice", "3,100,000");
+
+            expect(body().value).toBe("오하늘|15|3,100,000/{{grant}}/{{actualPrice}}");
+            await sendRefused();
+
+            typeInto("grant", "2,300,000");
+            await sendRefused();
+            typeInto("actualPrice", "800,000");
+            const [request] = await send(1);
+            expect(request!.message).toBe("오하늘|15|3,100,000/2,300,000/800,000");
+          });
+
+          it("gives her amounts back when the period is cleared and typed again as it was", async () => {
+            await openDirect();
+
+            typeInto("duration", "");
+            typeInto("duration", "1");
+            expect(body().value).toBe(`오하늘|1|${NONE}`);
+            typeInto("duration", "10");
+
+            await expectSent("오하늘", `10|${STORED_AMOUNTS}`);
+          });
+
+          it("holds an unfinished period's amounts for sending but does not lose them", async () => {
+            await openDirect();
+
+            typeInto("duration", "");
+            expect(body().value).toBe(`오하늘|{{duration}}|${STORED_AMOUNTS}`);
+            await sendRefused();
+            typeInto("duration", "1a");
+            await sendRefused();
+            expect(screen.getAllByText("금액을 확인해 주세요").length).toBeGreaterThan(0);
+            typeInto("duration", "010");
+
+            await expectSent("오하늘", `010|${STORED_AMOUNTS}`);
+          });
+
+          it("takes another period's amounts off too when she goes back and forth", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+
+            typeInto("duration", "10");
+            expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+            typeInto("duration", "15");
+
+            expect(body().value).toBe("오하늘|15|3,100,000/2,300,000/800,000");
+          });
+
+          it("keeps amounts when the type is typed by another spelling of the same type", async () => {
+            await openDirect(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            const type = field("type").value;
+
+            typeInto("type", type.replace(/-/g, " "));
+
+            expect(body().value).toContain(STORED_AMOUNTS);
+            typeInto("type", "A가-2형");
+            expect(body().value).toBe(`오하늘|A가-2형|10|${NONE}`);
+            await sendRefused();
+          });
+
+          it("follows the weeks and the aliases of the price fields", async () => {
+            await openDirect("{{name}}|{{serviceWeeks}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}");
+            expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+
+            typeInto("serviceWeeks", "3");
+
+            expect(body().value).toBe("오하늘|3|15|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}");
+            await sendRefused();
+            await selectTemplate("금액 및 계좌번호");
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+          });
+
+          it("leaves other recipients and templates without price fields alone", async () => {
+            await openDirect();
+            await pick("배보라");
+
+            typeInto("duration", "15");
+            await sendRefused();
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+
+            const sent = await send(2);
+            expect(sent.map((request) => request.message)).toEqual([
+              `오하늘|10|${STORED_AMOUNTS}`,
+              "배보라|15|3,100,000/2,300,000/800,000",
+            ]);
+          });
+
+          it("asks the price table nothing while the period is edited on a template", async () => {
+            await openDirect();
+            mockUseVoucherPriceInfos.mockClear();
+
+            typeInto("duration", "15");
+
+            expect(mockUseVoucherPriceInfos.mock.calls.every(([type]) => type === "")).toBe(true);
+          });
+
+          it("does not hold up a template that has no price field", async () => {
+            await openDirect("{{name}}|{{duration}}");
+
+            typeInto("duration", "15");
+
+            const [request] = await send(1);
+            expect(request!.message).toBe("오하늘|15");
+          });
+        });
       });
     });
 

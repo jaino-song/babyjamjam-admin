@@ -116,6 +116,9 @@ interface RecipientDraft {
   // The type and period the amounts held in the values were set for, when they came from a record
   // or by hand. Another type or period leaves them stale.
   amountsBasis: PriceBasis | null;
+  // The amounts taken off when the type or period they were set for changed, for the case she
+  // comes back to it.
+  heldAmounts: HeldAmounts | null;
   // A hand edit of this recipient's text.
   text: string | null;
 }
@@ -125,8 +128,14 @@ interface PriceBasis {
   duration: string;
 }
 
+interface HeldAmounts {
+  basis: PriceBasis;
+  amounts: Record<string, string>;
+  fromTable: boolean;
+}
+
 const EMPTY_DRAFT: RecipientDraft = {
-  values: {}, area: "", chosenYear: null, client: null, amountsFromTable: false, amountsBasis: null, text: null,
+  values: {}, area: "", chosenYear: null, client: null, amountsFromTable: false, amountsBasis: null, heldAmounts: null, text: null,
 };
 
 interface TemplateOption {
@@ -891,6 +900,7 @@ function getClientDraft(
     client,
     amountsFromTable: !amounts,
     amountsBasis: amounts ? getDraftPriceBasis({ ...EMPTY_DRAFT, client }) : null,
+    heldAmounts: null,
     text: null,
   };
 }
@@ -906,8 +916,48 @@ function getChipName(chip: RecipientChip) {
   return chip.clientId === null ? chip.draft.values.name?.trim() || chip.phone : chip.name;
 }
 
-const PRICE_AMOUNT_KEYS = ["fullPrice", "grant", "actualPrice"];
+type PriceRole = "type" | "duration" | "weeks" | "fullPrice" | "grant" | "actualPrice";
+const PRICE_AMOUNT_KEYS: readonly PriceRole[] = ["fullPrice", "grant", "actualPrice"];
+const PRICE_ROLE_BY_KEY: Readonly<Record<string, PriceRole>> = {
+  type: "type",
+  vouchertype: "type",
+  duration: "duration",
+  serviceduration: "duration",
+  weeks: "weeks",
+  serviceweeks: "weeks",
+  fullprice: "fullPrice",
+  totalprice: "fullPrice",
+  grant: "grant",
+  governmentgrant: "grant",
+  actualprice: "actualPrice",
+  ownprice: "actualPrice",
+  copayment: "actualPrice",
+};
 const WHOLE_NUMBER = /^\d+$/;
+
+// A template names its price fields by any of their aliases; what a key stands for is the same
+// as when a client's record fills it.
+function getPriceRole(key: string): PriceRole | null {
+  return PRICE_ROLE_BY_KEY[key.replace(/[_\-\s]/g, "").toLowerCase()] ?? null;
+}
+
+function isAmountKey(key: string) {
+  const role = getPriceRole(key);
+  return role !== null && PRICE_AMOUNT_KEYS.includes(role);
+}
+
+// A value for a price field is also the value of its aliases the template has.
+function setPriceRole(
+  values: Record<string, string>,
+  role: PriceRole,
+  value: string,
+  variables: readonly { key: string }[],
+) {
+  values[role] = value;
+  variables.forEach((variable) => {
+    if (getPriceRole(variable.key) === role) values[variable.key] = value;
+  });
+}
 
 function getWeeksOfDuration(duration: string) {
   return WHOLE_NUMBER.test(duration) ? String(Math.floor(Number(duration) / 5)) : "";
@@ -929,11 +979,58 @@ function isSameBasis(first: PriceBasis, second: PriceBasis) {
   return first.type === second.type && isSamePeriod(first.duration, second.duration);
 }
 
+// A known type and a period of whole days. Anything less is typing still under way or a value no
+// table has, which no amounts can be said to be for.
+function isCompleteBasis(basis: PriceBasis) {
+  return normalizeVoucherTypeValue(basis.type) !== "" && WHOLE_NUMBER.test(basis.duration) && Number(basis.duration) > 0;
+}
+
+function getAmountsOf(values: Record<string, string>) {
+  return Object.fromEntries(Object.entries(values).filter(([key, value]) => isAmountKey(key) && value.trim()));
+}
+
+// Amounts belong to the type and period they were set for. When an edit moves a draft to another
+// type and period they are taken off, not left beside it, and held for the case she comes back to
+// the one they were for. Typing that is not yet a type and period leaves them as they are; they
+// are not sent while they cannot be told to fit (see getStaleAmountsIssue).
+function withPeriodEdit(draft: RecipientDraft): RecipientDraft {
+  const current = getDraftPriceBasis(draft);
+  if (!isCompleteBasis(current)) return draft;
+  const recorded = draft.amountsBasis;
+  const held = draft.heldAmounts;
+  const returns = held !== null && isSameBasis(held.basis, current);
+  if (recorded !== null && isSameBasis(recorded, current)) return draft;
+  // Amounts typed before there was a type and period are for the first one that comes.
+  if (recorded !== null && !isCompleteBasis(recorded)) return { ...draft, amountsBasis: current };
+  const amounts = getAmountsOf(draft.values);
+  const leaving: HeldAmounts | null = recorded !== null && Object.keys(amounts).length > 0
+    ? { basis: recorded, amounts, fromTable: draft.amountsFromTable }
+    : null;
+  if (returns) {
+    return {
+      ...draft,
+      values: { ...draft.values, ...held.amounts },
+      amountsFromTable: held.fromTable,
+      amountsBasis: held.basis,
+      heldAmounts: leaving,
+    };
+  }
+  if (!leaving) return draft;
+  const cleared = Object.fromEntries(Object.keys(amounts).map((key) => [key, ""]));
+  return {
+    ...draft,
+    values: { ...draft.values, ...cleared },
+    amountsFromTable: true,
+    amountsBasis: null,
+    heldAmounts: leaving,
+  };
+}
+
 // A period is typed as days or as weeks, and the other follows it.
-function getPeriodUpdates(key: string, value: string): Record<string, string> {
+function getPeriodUpdates(role: PriceRole, value: string): Partial<Record<PriceRole, string>> {
   const trimmed = value.trim();
-  if (key === "duration" && WHOLE_NUMBER.test(trimmed)) return { weeks: getWeeksOfDuration(trimmed) };
-  if (key === "weeks" && WHOLE_NUMBER.test(trimmed)) return { duration: String(Number(trimmed) * 5) };
+  if (role === "duration" && WHOLE_NUMBER.test(trimmed)) return { weeks: getWeeksOfDuration(trimmed) };
+  if (role === "weeks" && WHOLE_NUMBER.test(trimmed)) return { duration: String(Number(trimmed) * 5) };
   return {};
 }
 
@@ -984,9 +1081,14 @@ function withTableAmounts(
     grant: formatCurrencyVariable(row?.grant),
     actualPrice: formatCurrencyVariable(row?.actualPrice),
   };
-  if (Object.entries(amounts).every(([key, value]) => (draft.values[key] ?? "") === value)) return draft;
+  const values: Record<string, string> = { ...draft.values, ...amounts };
+  Object.keys(draft.values).forEach((key) => {
+    const role = getPriceRole(key);
+    if (role && PRICE_AMOUNT_KEYS.includes(role)) values[key] = amounts[role as keyof typeof amounts];
+  });
+  if (Object.entries(values).every(([key, value]) => (draft.values[key] ?? "") === value)) return draft;
   // A hand edit of the text was made beside the earlier amounts.
-  return { ...draft, values: { ...draft.values, ...amounts }, amountsBasis: getDraftPriceBasis(draft), text: null };
+  return { ...draft, values, amountsBasis: getDraftPriceBasis(draft), text: null };
 }
 
 function isBranchTemplateReady(
@@ -1871,6 +1973,22 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     ...(selectedTemplate.id === PRICE_INFO_TEMPLATE_ID ? ["type", "duration", "bankAccount"] : []),
   ];
   const getScreenPosition = ({ key }: TemplateInputVariable) => screenFields.indexOf(variableSlotKey(key));
+  // The first amount the template shows that is not for the type and period it shows beside it:
+  // taken off for an edit of them and not yet given again, or kept from a type or period that
+  // cannot be told to be this one.
+  const getStaleAmountVariable = (draft: RecipientDraft) => {
+    const amountVariables = selectedTemplateVariables
+      .filter((variable) => isAmountKey(variable.key))
+      .sort((a, b) => getScreenPosition(a) - getScreenPosition(b));
+    if (amountVariables.length === 0) return null;
+    const { amountsBasis } = draft;
+    const unverified = amountsBasis !== null && isCompleteBasis(amountsBasis)
+      && !isSameBasis(amountsBasis, getDraftPriceBasis(draft));
+    return amountVariables.find((variable) => {
+      const isEmpty = !draft.values[variable.key]?.trim();
+      return draft.heldAmounts ? isEmpty : unverified && !isEmpty;
+    }) ?? null;
+  };
   const getDraftIssue = (draft: RecipientDraft): ValidationIssue | null => {
     const missingVariables = selectedTemplateVariables
       .filter((variable) => variable.required && !draft.values[variable.key]?.trim())
@@ -1891,6 +2009,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     }
     if (missingVariables.length > 0) {
       return { field: "price-info-year", message: "바우처 연도를 확인해 주세요.", short: "연도를 확인해 주세요" };
+    }
+    const staleAmountVariable = getStaleAmountVariable(draft);
+    if (staleAmountVariable) {
+      return {
+        field: { variable: staleAmountVariable.key },
+        message: `${staleAmountVariable.label}이(가) 바뀐 유형·기간의 금액이 아닙니다. 금액을 새로 입력하거나 금액 및 계좌번호 템플릿에서 불러온 뒤 보내 주세요.`,
+        short: "금액을 확인해 주세요",
+      };
     }
     const text = getText(draft);
     if (!text.trim()) return { field: "body", message: "메시지 본문을 입력해 주세요.", short: "본문을 입력해 주세요" };
@@ -2281,13 +2407,20 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
 
   const handleTemplateVariableChange = (key: string, value: string) => {
     updateShownDraft((draft) => {
-      const values = { ...draft.values, [key]: value, ...getPeriodUpdates(key, value) };
-      if (!PRICE_AMOUNT_KEYS.includes(key)) return { ...draft, values, text: null };
+      const values = { ...draft.values, [key]: value };
+      const role = getPriceRole(key);
+      if (!role) return { ...draft, values, text: null };
+      setPriceRole(values, role, value, selectedTemplateVariables);
+      Object.entries(getPeriodUpdates(role, value)).forEach(([followRole, followValue]) => {
+        setPriceRole(values, followRole as PriceRole, followValue, selectedTemplateVariables);
+      });
+      if (!PRICE_AMOUNT_KEYS.includes(role)) return withPeriodEdit({ ...draft, values, text: null });
       // Amounts typed by hand are for the type and period in effect when they were typed, so the
       // others, still those of an earlier type or period, go.
       const basis = getDraftPriceBasis({ ...draft, values });
       if (draft.amountsBasis && !isSameBasis(draft.amountsBasis, basis)) {
-        PRICE_AMOUNT_KEYS.filter((amountKey) => amountKey !== key).forEach((amountKey) => { values[amountKey] = ""; });
+        PRICE_AMOUNT_KEYS.filter((amountRole) => amountRole !== role)
+          .forEach((amountRole) => setPriceRole(values, amountRole, "", selectedTemplateVariables));
       }
       return { ...draft, values, amountsFromTable: false, amountsBasis: basis, text: null };
     });
