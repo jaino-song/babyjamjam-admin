@@ -20,7 +20,10 @@ import { PrismaService } from "infrastructure/database/prisma.service";
 import { TenantModule } from "infrastructure/tenant/tenant.module";
 import { EformsignDocModule } from "module/eformsign-doc.module";
 import { SchedulerLeaseModule } from "module/scheduler-lease.module";
-import { extractEformsignContractEndDate } from "application/utils/eformsign-contract-client-candidate";
+import {
+    eformsignDocumentFieldValue,
+    extractEformsignContractEndDate,
+} from "application/utils/eformsign-contract-client-candidate";
 import { createEformsignWorkerPrincipal } from "application/services/eformsign-credential-boundary.service";
 import type { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
 
@@ -512,6 +515,9 @@ const buildContract = (
         const client = await prisma.client.findUnique({ where: { id: reviewClientId } });
         expect(client?.eDocId).toBe(documentId);
         expect(extractEformsignContractEndDate(detail)).toEqual(d(REVIEW_END_DATE));
+        // The printed 서비스 기간 range must end on the same date (dashed or compact).
+        const servicePeriod = eformsignDocumentFieldValue(detail, ["서비스 기간"]);
+        expect(servicePeriod?.replace(/\D/g, "").endsWith(REVIEW_END_DATE.replace(/-/g, ""))).toBe(true);
         expect(client?.endDate).toEqual(d(SEEDED_CLIENT_END_DATE));
 
         const captureDirectory = process.env["LIVE_CAPTURE_PDF_DIR"]?.trim();
