@@ -1,4 +1,9 @@
-import { createProblemDetails, type ProblemCode, type ProblemError } from "@babyjamjam/shared";
+import {
+    CONTRACT_REVIEW_EDIT_MESSAGES,
+    createProblemDetails,
+    type ProblemCode,
+    type ProblemError,
+} from "@babyjamjam/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AxiosError, AxiosHeaders } from "axios";
@@ -6,7 +11,6 @@ import { AxiosError, AxiosHeaders } from "axios";
 import { eformsignApi } from "@/services/api";
 
 import { ContractReviewEditDialog } from "../ContractReviewEditDialog";
-import { CONTRACT_REVIEW_EDIT_MESSAGES } from "../contract-review-edit";
 
 const mockToast = jest.fn();
 jest.mock("@/hooks/use-toast", () => ({

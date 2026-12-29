@@ -14,6 +14,7 @@ import {
     HeadlessFinalizeResponse,
     VoidContractDocumentResponse,
 } from '@babyjamjam/shared/types/eformsign';
+import type { ContractReviewEditSavePayload, ContractReviewEditSnapshot } from "@babyjamjam/shared";
 import type { EformsignStatusCountsResponse } from "@/lib/eformsign/types";
 import {
     manualRecoveryJobIdSchema, matchesManualRecoveryClaim, openManualRecoveryResponseSchema,
@@ -271,32 +272,6 @@ export function normalizeDocumentListResponse(
     };
 }
 
-export type ContractReviewEditKey =
-    | "serviceCost"
-    | "governmentSupport"
-    | "selfPayment"
-    | "servicePeriod"
-    | "contractStartDate"
-    | "contractEndDate"
-    | "selfPaymentReceiptDate"
-    | "provider1Name"
-    | "provider1Contact"
-    | "provider2Name"
-    | "provider2Contact"
-    | "provider2ChangeDate";
-
-/** Only the fields the document actually has are present. */
-export type ContractReviewEditValues = Partial<Record<ContractReviewEditKey, string>>;
-
-export interface ContractReviewEditSnapshot {
-    revision: number;
-    values: ContractReviewEditValues;
-}
-
-export interface ContractReviewEditSavePayload {
-    revision: number;
-    changes: ContractReviewEditValues;
-}
 
 // eformsign APIs
 // Note: axios client baseURL is '/api', so paths here should NOT include '/api/' prefix
