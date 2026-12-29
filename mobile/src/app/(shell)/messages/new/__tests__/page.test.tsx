@@ -2978,6 +2978,247 @@ describe("NewMessagePage", () => {
 
         expect(body().value).toBe("정여름 9,999,000");
       });
+
+      describe("amounts follow the period and type in effect", () => {
+        const T10 = "2,300,000/1,800,000/500,000";
+        const T15 = "3,000,000/2,200,000/800,000";
+        const ALL = "{{fullPrice}}/{{grant}}/{{actualPrice}}";
+        // Stored amounts that no table row holds, so a stale copy cannot pass for a table price.
+        const stored10 = priced({
+          id: 31, name: "오하늘", phone: "01031310000", duration: 10,
+          fullPrice: "2,000,000", grant: "1,500,000", actualPrice: "500,000",
+        });
+        const open15 = priced({ id: 32, name: "조아라", phone: "01032320000", duration: 15 });
+        const second10 = priced({
+          id: 33, name: "배보라", phone: "01033330000", duration: 10,
+          fullPrice: "2,000,000", grant: "1,500,000", actualPrice: "500,000",
+        });
+
+        beforeEach(() => {
+          mockUseAllClients.mockReturnValue({ data: [stored10, open15, second10], isLoading: false });
+          const base = mockUseSystemTemplate.getMockImplementation()!;
+          mockUseSystemTemplate.mockImplementation((key: string) => {
+            const template = base(key);
+            return key === "PRICE_INFO"
+              ? {
+                data: {
+                  ...template.data,
+                  content: `{{name}}|{{weeks}}주|{{duration}}|${ALL}`,
+                  requiredVariables: ["name", "type", "duration", "weeks", "fullPrice", "grant", "actualPrice"]
+                    .map((variable) => ({ key: variable, label: variable, type: "string", required: true })),
+                },
+              }
+              : template;
+          });
+        });
+
+        const typeInto = (key: string, value: string) => fireEvent.change(field(key), { target: { value } });
+
+        it("prices a 10-day client from her stored amounts on the price message", async () => {
+          await openPrice();
+
+          await pick("오하늘");
+
+          await expectSent("오하늘", "2주|10|2,000,000/1,500,000/500,000");
+        });
+
+        it.each([
+          ["the period", "duration", "15"],
+          ["the weeks", "weeks", "3"],
+        ] as const)("prices the new period from the table when %s was edited on a template and she comes back", async (_label, key, value) => {
+          mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|{{weeks}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+          expect(field("fullPrice").value).toBe("2,000,000");
+
+          typeInto(key, value);
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+          const [request] = await send(1);
+          expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+          expect(JSON.stringify(request)).not.toContain("2,000,000/1,500,000");
+        });
+
+        it("derives the weeks from the period when the template has no weeks field", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+
+          typeInto("duration", "15");
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+        });
+
+        it("derives the period from the weeks when the template has no period field", async () => {
+          mockBranchTemplate(`{{name}}|{{weeks}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+
+          typeInto("weeks", "3");
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+          expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).toHaveTextContent("15일");
+        });
+
+        it("sends nothing for the new period while its table row is pending", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+          loadedYears = [];
+          answerArrives();
+
+          typeInto("duration", "15");
+          await selectTemplate("금액 및 계좌번호");
+
+          await expectRefused(`오하늘|3주|15|${NONE}`);
+          expect(body().value).not.toContain("2,000,000");
+        });
+
+        it("prices another voucher type from the table instead of the stored amounts", async () => {
+          mockBranchTemplate(`{{name}}|{{type}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+
+          typeInto("type", "A가-2형");
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+          expect(screen.getByRole("combobox", { name: "바우처 유형 *" })).toHaveTextContent("A가-2형");
+        });
+
+        it("sends nothing for a period the table has no row for", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+
+          typeInto("duration", "20");
+          typeInto("fullPrice", "");
+          await selectTemplate("금액 및 계좌번호");
+
+          await expectRefused(`오하늘|4주|20|${NONE}`);
+        });
+
+        it("keeps stored amounts whose period was not changed through a round trip", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+          await selectTemplate("금액 및 계좌번호");
+
+          await expectSent("오하늘", `2주|10|2,000,000/1,500,000/500,000`);
+        });
+
+        it("keeps amounts staff typed for the period they chose", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+          typeInto("duration", "15");
+          typeInto("fullPrice", "3,100,000");
+          typeInto("grant", "2,300,000");
+          typeInto("actualPrice", "800,000");
+
+          await selectTemplate("금액 및 계좌번호");
+
+          await expectSent("오하늘", `3주|15|3,100,000/2,300,000/800,000`);
+        });
+
+        it("fills all three amounts from the table for a client without stored amounts picked on a template with price fields", async () => {
+          mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+          renderPage();
+          await selectTemplate("지점 안내");
+          await pick("조아라");
+
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
+          const [request] = await send(1);
+          expect(request!.message).toBe(`조아라|3주|15|${T15}`);
+        });
+
+        it("fills all three amounts from the table for a client picked on a template without price fields", async () => {
+          mockBranchTemplate("{{name}} 산모님 안내");
+          renderPage();
+          await selectTemplate("지점 안내");
+          await pick("조아라");
+
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
+          expect(screen.getByRole("combobox", { name: "바우처 유형 *" })).toHaveTextContent("A통합-2형");
+          expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).toHaveTextContent("15일");
+          const [request] = await send(1);
+          expect(request!.message).toBe(`조아라|3주|15|${T15}`);
+        });
+
+        it("fills the amounts again when she goes to another period on the price message and back", async () => {
+          mockBranchTemplate("{{name}} 산모님 안내");
+          renderPage();
+          await selectTemplate("지점 안내");
+          await pick("조아라");
+          await selectTemplate("금액 및 계좌번호");
+          await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
+
+          await choose("서비스 기간 *", "10일");
+          expect(body().value).toBe(`조아라|2주|10|${T10}`);
+          await choose("서비스 기간 *", "15일");
+
+          expect(body().value).toBe(`조아라|3주|15|${T15}`);
+        });
+
+        it("prices a stored-amount client picked on a template without price fields from her stored amounts", async () => {
+          mockBranchTemplate("{{name}} 산모님 안내");
+          renderPage();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,000,000/1,500,000/500,000"));
+        });
+
+        it("prices a client picked again after she was removed on the price message", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+          typeInto("duration", "15");
+          removeChip("오하늘");
+          await pick("오하늘");
+
+          await selectTemplate("금액 및 계좌번호");
+
+          await expectSent("오하늘", `2주|10|2,000,000/1,500,000/500,000`);
+        });
+
+        it("keeps each recipient's own period and amounts", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+          typeInto("duration", "15");
+          await pick("배보라");
+          await pick("조아라");
+
+          await selectTemplate("금액 및 계좌번호");
+
+          const sent = await send(3);
+          expect(sent.map((request) => request.message)).toEqual([
+            `오하늘|3주|15|${T15}`,
+            `배보라|2주|10|2,000,000/1,500,000/500,000`,
+            `조아라|3주|15|${T15}`,
+          ]);
+        });
+      });
     });
 
     describe("refused pick in the number field of a template without a name", () => {

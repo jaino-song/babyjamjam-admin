@@ -113,12 +113,20 @@ interface RecipientDraft {
   client: Client | null;
   // Set when the amounts on the price message come from the price table, not from a client's record.
   amountsFromTable: boolean;
+  // The type and period the amounts held in the values were set for, when they came from a record
+  // or by hand. Another type or period leaves them stale.
+  amountsBasis: PriceBasis | null;
   // A hand edit of this recipient's text.
   text: string | null;
 }
 
+interface PriceBasis {
+  type: string;
+  duration: string;
+}
+
 const EMPTY_DRAFT: RecipientDraft = {
-  values: {}, area: "", chosenYear: null, client: null, amountsFromTable: false, text: null,
+  values: {}, area: "", chosenYear: null, client: null, amountsFromTable: false, amountsBasis: null, text: null,
 };
 
 interface TemplateOption {
@@ -882,6 +890,7 @@ function getClientDraft(
     chosenYear: null,
     client,
     amountsFromTable: !amounts,
+    amountsBasis: amounts ? getDraftPriceBasis({ ...EMPTY_DRAFT, client }) : null,
     text: null,
   };
 }
@@ -895,6 +904,60 @@ function getLeftoverDraft(boxText: string): RecipientDraft {
 // A number chip is called by the name typed for it, a client chip by the client's.
 function getChipName(chip: RecipientChip) {
   return chip.clientId === null ? chip.draft.values.name?.trim() || chip.phone : chip.name;
+}
+
+const PRICE_AMOUNT_KEYS = ["fullPrice", "grant", "actualPrice"];
+const WHOLE_NUMBER = /^\d+$/;
+
+function getWeeksOfDuration(duration: string) {
+  return WHOLE_NUMBER.test(duration) ? String(Math.floor(Number(duration) / 5)) : "";
+}
+
+// The type and period a draft is priced by: what was chosen or typed, else the client's record.
+function getDraftPriceBasis(draft: RecipientDraft): PriceBasis {
+  const { values, client } = draft;
+  const type = normalizeVoucherTypeValue(values.type ?? client?.type) || (values.type?.trim() ?? "");
+  const duration = values.duration?.trim() ?? (client?.duration != null ? String(client.duration) : "");
+  return { type, duration };
+}
+
+function isSamePeriod(first: string, second: string) {
+  return WHOLE_NUMBER.test(first) && WHOLE_NUMBER.test(second) ? Number(first) === Number(second) : first === second;
+}
+
+function isSameBasis(first: PriceBasis, second: PriceBasis) {
+  return first.type === second.type && isSamePeriod(first.duration, second.duration);
+}
+
+// A period is typed as days or as weeks, and the other follows it.
+function getPeriodUpdates(key: string, value: string): Record<string, string> {
+  const trimmed = value.trim();
+  if (key === "duration" && WHOLE_NUMBER.test(trimmed)) return { weeks: getWeeksOfDuration(trimmed) };
+  if (key === "weeks" && WHOLE_NUMBER.test(trimmed)) return { duration: String(Number(trimmed) * 5) };
+  return {};
+}
+
+// What the price message prices by, from the draft's own type and period. A client picked on a
+// template without those fields still has them on her record; the weeks follow the period; and
+// amounts set for another type or period are not kept, so the table gives them.
+function withPriceBasis(draft: RecipientDraft): RecipientDraft {
+  const { type, duration } = getDraftPriceBasis(draft);
+  const next = { ...draft.values };
+  if (type && next.type !== type) next.type = type;
+  if (duration && next.duration !== duration) next.duration = duration;
+  const weeks = getWeeksOfDuration(duration);
+  if ((next.weeks ?? "") !== weeks && (weeks || next.weeks)) next.weeks = weeks;
+  const basis = draft.amountsBasis;
+  const stale = !draft.amountsFromTable && basis !== null && !isSameBasis(basis, { type, duration });
+  const valuesChanged = Object.keys(next).some((key) => next[key] !== draft.values[key]);
+  if (!valuesChanged && !stale) return draft;
+  return {
+    ...draft,
+    values: next,
+    amountsFromTable: draft.amountsFromTable || stale,
+    amountsBasis: stale ? null : draft.amountsBasis,
+    text: valuesChanged || stale ? null : draft.text,
+  };
 }
 
 // The price year follows the service start date, also when the price years answer late.
@@ -923,7 +986,7 @@ function withTableAmounts(
   };
   if (Object.entries(amounts).every(([key, value]) => (draft.values[key] ?? "") === value)) return draft;
   // A hand edit of the text was made beside the earlier amounts.
-  return { ...draft, values: { ...draft.values, ...amounts }, text: null };
+  return { ...draft, values: { ...draft.values, ...amounts }, amountsBasis: getDraftPriceBasis(draft), text: null };
 }
 
 function isBranchTemplateReady(
@@ -1047,7 +1110,10 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       text: initialBody.trim() ? initialBody : null,
     };
     return initialRecipient
-      ? { chips: [{ ...initialRecipient, draft: { ...draft, client: initialClient } }], open: EMPTY_DRAFT }
+      ? {
+        chips: [{ ...initialRecipient, draft: { ...draft, client: initialClient, amountsFromTable: true } }],
+        open: EMPTY_DRAFT,
+      }
       : { chips: [], open: draft };
   });
   const { chips: recipients, open: openDraft } = roster;
@@ -1146,6 +1212,8 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
             values: { ...base.values, name: initialClient.name },
             client: initialClient,
             chosenYear: null,
+            // The link carries no amounts, so the price table gives them.
+            amountsFromTable: true,
           };
           return { chips: [{ ...chip, draft }, ...current.chips], open: isFirst ? EMPTY_DRAFT : current.open };
         });
@@ -1163,6 +1231,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
             values: { ...current.open.values, name: current.open.values.name || initialClient.name },
             client: initialClient,
             chosenYear: null,
+            amountsFromTable: true,
           },
         }));
       });
@@ -1218,7 +1287,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const { data: voucherYears } = useVoucherYears();
   const isPriceInfoChosen = selectedTemplateId === PRICE_INFO_TEMPLATE_ID;
   const getPriceTable = (draft: RecipientDraft) => ({
-    type: isPriceInfoChosen ? draft.values.type ?? "" : "",
+    type: isPriceInfoChosen ? withPriceBasis(draft).values.type ?? "" : "",
     year: getDraftYear(draft, voucherYears ?? []),
   });
   // The shown recipient's table first, for the duration select; every other recipient's too.
@@ -1235,9 +1304,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const voucherPriceInfos = priceTableQueries[0]?.data ?? [];
   const isVoucherPriceInfosLoading = priceTableQueries[0]?.isLoading ?? false;
   if (isPriceInfoChosen) {
-    const fill = (draft: RecipientDraft) => withTableAmounts(draft, getPriceTableQuery(draft)?.data ?? []);
+    const fill = (draft: RecipientDraft) => {
+      const priced = withPriceBasis(draft);
+      return withTableAmounts(priced, getPriceTableQuery(priced)?.data ?? []);
+    };
     // With chips the open draft holds no amounts and stays as it is.
-    const open = fill(openDraft);
+    const open = recipients.length === 0 ? fill(openDraft) : openDraft;
     const chips = recipients.map((item) => {
       const draft = fill(item.draft);
       return draft === item.draft ? item : { ...item, draft };
@@ -2208,7 +2280,17 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   };
 
   const handleTemplateVariableChange = (key: string, value: string) => {
-    updateTemplateVariables({ [key]: value });
+    updateShownDraft((draft) => {
+      const values = { ...draft.values, [key]: value, ...getPeriodUpdates(key, value) };
+      if (!PRICE_AMOUNT_KEYS.includes(key)) return { ...draft, values, text: null };
+      // Amounts typed by hand are for the type and period in effect when they were typed, so the
+      // others, still those of an earlier type or period, go.
+      const basis = getDraftPriceBasis({ ...draft, values });
+      if (draft.amountsBasis && !isSameBasis(draft.amountsBasis, basis)) {
+        PRICE_AMOUNT_KEYS.filter((amountKey) => amountKey !== key).forEach((amountKey) => { values[amountKey] = ""; });
+      }
+      return { ...draft, values, amountsFromTable: false, amountsBasis: basis, text: null };
+    });
   };
 
   // With no chip the name box is the name field. Beside a picked client, or a number that has a
