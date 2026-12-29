@@ -2200,6 +2200,11 @@ export default function ContractsPage() {
     toast,
   ]);
 
+  // The cached summary can predate a change to the client's end date; every opening reads it again.
+  const refreshDocumentClientSummaries = useCallback(() => {
+    void queryClient.refetchQueries({ queryKey: ["eformsign-doc-client-names"], exact: true });
+  }, [queryClient]);
+
   const openFinalize = (
     doc: EformsignDocument,
   ) => {
@@ -2222,6 +2227,7 @@ export default function ContractsPage() {
       return;
     }
 
+    refreshDocumentClientSummaries();
     setFinalizeEndDateEdit(resolveFinalizeDateInput(finalizeDoc?.id, doc.id, finalizeEndDateEdit, null));
     setIsServiceRecordFinalizeConfirmOpen(false);
     setIsFinalizeDialogOpen(true);
@@ -2311,6 +2317,12 @@ export default function ContractsPage() {
       setFinalizeErrorHint("서비스 종료일을 6자리(YYMMDD)로 입력해주세요.");
       return;
     }
+    // A refetch can start between the last render and this click; its date is not in the input yet.
+    if (
+      !isServiceRecordFinalize
+      && finalizeEndDateEdit === null
+      && queryClient.isFetching({ queryKey: ["eformsign-doc-client-names"], exact: true }) > 0
+    ) return;
 
     const documentId = finalizeDoc.id;
     if (!beginContractMutation("finalize", documentId)) return;
@@ -2638,7 +2650,12 @@ export default function ContractsPage() {
   };
   const isStatusCountsUnavailable = (isStatusCountsError || isTemplateIdLoadFailed) && statusCountsData === undefined;
   const isStatusCountsStale = isStatusCountsError && statusCountsData !== undefined;
-  const { data: documentClientSummaries = [], isPending: isClientSummariesPending } = useQuery({
+  const {
+    data: documentClientSummaries = [],
+    isPending: isClientSummariesPending,
+    isFetching: isClientSummariesFetching,
+    isError: isClientSummariesError,
+  } = useQuery({
     queryKey: ["eformsign-doc-client-names"],
     queryFn: eformsignApi.getDocumentClientNames,
     enabled: isAuthenticated,
@@ -2665,12 +2682,15 @@ export default function ContractsPage() {
     () => new Map(documentClientSummaries.map((summary) => [summary.documentId, summary])),
     [documentClientSummaries],
   );
-  const isFinalizeEndDatePending = finalizeEndDateEdit === null && isClientSummariesPending;
+  // Untouched, the date follows the summaries: it waits while they load or refetch, and a failed
+  // refetch falls back to the contract's own date rather than the copy it could not refresh.
+  const isFinalizeEndDatePending = finalizeEndDateEdit === null
+    && (isClientSummariesPending || isClientSummariesFetching);
   let finalizeEndDateInput = finalizeEndDateEdit ?? "";
-  if (finalizeDoc && finalizeEndDateEdit === null && !isClientSummariesPending) {
+  if (finalizeDoc && finalizeEndDateEdit === null && !isFinalizeEndDatePending) {
     finalizeEndDateInput = contractEndDateInputValue(
       finalizeDoc,
-      documentClientSummaryById.get(finalizeDoc.id)?.clientEndDate,
+      isClientSummariesError ? null : documentClientSummaryById.get(finalizeDoc.id)?.clientEndDate,
     );
   }
 
@@ -2773,6 +2793,7 @@ export default function ContractsPage() {
         ? selectedDetailDoc
         : displayDocuments.find((item) => item.id === documentId);
       if (!targetDocument || isServiceRecordDocument(targetDocument, serviceRecordTemplateIds)) return;
+      refreshDocumentClientSummaries();
       setFinalizeDoc(targetDocument);
       setFinalizeEndDateEdit(resolveFinalizeDateInput(finalizeDoc?.id, documentId, finalizeEndDateEdit, null));
       setFinalizeErrorHint(null);
@@ -2783,7 +2804,14 @@ export default function ContractsPage() {
         if (input instanceof HTMLElement) input.focus();
       }, 0);
     },
-    [displayDocuments, finalizeDoc?.id, finalizeEndDateEdit, selectedDetailDoc, serviceRecordTemplateIds],
+    [
+      displayDocuments,
+      finalizeDoc?.id,
+      finalizeEndDateEdit,
+      refreshDocumentClientSummaries,
+      selectedDetailDoc,
+      serviceRecordTemplateIds,
+    ],
   );
 
   // 섹션·검색·삭제 필터는 서버가 페이지 slice 이전에 적용한다.
