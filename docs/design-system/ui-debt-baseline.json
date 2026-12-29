@@ -637,7 +637,7 @@
       ],
       "ui-architecture/no-raw-ui-in-pages": [
         "1878:13-1884:14|rawUiElement",
-        "3315:9-3325:11|rawUiElement"
+        "3321:9-3331:11|rawUiElement"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
         "1666:27-1666:155|visualTailwindInPage",
@@ -645,13 +645,13 @@
         "1684:27-1684:96|visualTailwindInPage",
         "1692:27-1692:96|visualTailwindInPage",
         "1704:27-1704:96|visualTailwindInPage",
-        "3311:21-3311:102|visualTailwindInPage",
-        "3318:21-3318:168|visualTailwindInPage",
-        "3327:26-3327:78|visualTailwindInPage",
-        "3347:24-3347:91|visualTailwindInPage",
-        "3348:26-3348:139|visualTailwindInPage",
-        "3355:25-3355:65|visualTailwindInPage",
-        "3363:23-3363:56|visualTailwindInPage"
+        "3317:21-3317:102|visualTailwindInPage",
+        "3324:21-3324:168|visualTailwindInPage",
+        "3333:26-3333:78|visualTailwindInPage",
+        "3353:24-3353:91|visualTailwindInPage",
+        "3354:26-3354:139|visualTailwindInPage",
+        "3361:25-3361:65|visualTailwindInPage",
+        "3369:23-3369:56|visualTailwindInPage"
       ]
     },
     "mobile/src/app/(shell)/dashboard/page.tsx": {

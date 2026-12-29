@@ -286,7 +286,7 @@ describe("문서 수정 button", () => {
       .toContain("flex: 1 1 calc(50% - 4px);");
   });
 
-  it("is not available while completion of the same document is running or unconfirmed", async () => {
+  it("is not available while completion of the same document is running", async () => {
     await openDetail();
     const finalize = jest.spyOn(eformsignApi, "finalizeHeadless").mockReturnValue(new Promise(() => undefined));
     mockOpenEventSource.mockResolvedValue({ addEventListener: jest.fn(), close: jest.fn() });
@@ -302,6 +302,92 @@ describe("문서 수정 button", () => {
 
     expect(finalize).toHaveBeenCalledTimes(1);
     expect(byDataComponent(EDIT)).toBeDisabled();
+  });
+
+  // The server's lock and its live status check protect whatever is still unsettled.
+  it("is available again when a completion ended without finishing", async () => {
+    await openDetail();
+    const finalize = jest.spyOn(eformsignApi, "finalizeHeadless").mockRejectedValue(new Error("socket hang up"));
+    mockOpenEventSource.mockResolvedValue({ addEventListener: jest.fn(), close: jest.fn() });
+
+    fireEvent.click(byDataComponent(`${ACTIONS}_sign`)!);
+    await tick();
+    fireEvent.change(byDataComponent("mobile_contracts_finalize-dialog_end-date-field_input")!, {
+      target: { value: "261230" },
+    });
+    await tick();
+    fireEvent.click(byDataComponent("mobile_contracts_finalize-dialog_confirm-button")!);
+    await tick();
+
+    expect(finalize).toHaveBeenCalledTimes(1);
+    expect(byDataComponent(EDIT)).toBeEnabled();
+  });
+});
+
+describe("a completion date typed before an edit", () => {
+  const DATE_INPUT = "mobile_contracts_finalize-dialog_end-date-field_input";
+
+  async function typeAndCancel(value: string): Promise<string> {
+    fireEvent.click(byDataComponent(`${ACTIONS}_sign`)!);
+    await tick();
+    const prefill = (byDataComponent(DATE_INPUT) as HTMLInputElement).value;
+    fireEvent.change(byDataComponent(DATE_INPUT)!, { target: { value } });
+    await tick();
+    fireEvent.click(byDataComponent("mobile_contracts_finalize-dialog_cancel-button")!);
+    await tick();
+    return prefill;
+  }
+
+  async function saveEdit(label: string, value: string) {
+    fireEvent.click(byDataComponent(EDIT)!);
+    await tick();
+    fireEvent.change(await screen.findByLabelText(label), { target: { value } });
+    fireEvent.click(byDataComponent(`${SHEET}_footer_save`)!);
+    await tick();
+  }
+
+  async function reopenedValue(): Promise<string> {
+    fireEvent.click(byDataComponent(`${ACTIONS}_sign`)!);
+    await tick();
+    return (byDataComponent(DATE_INPUT) as HTMLInputElement).value;
+  }
+
+  beforeEach(() => {
+    mockReadValues.mockResolvedValue({
+      revision: 3,
+      values: { provider1Name: "이전이름", contractEndDate: "2026-12-30" },
+    });
+  });
+
+  it("is dropped when the edit changed the contract end date", async () => {
+    await openDetail();
+    const prefill = await typeAndCancel("270105");
+
+    await saveEdit("계약 종료일", "2026-12-31");
+
+    expect(mockSaveValues).toHaveBeenCalledWith("d1", { revision: 3, changes: { contractEndDate: "2026-12-31" } });
+    expect(await reopenedValue()).toBe(prefill);
+  });
+
+  it("is kept when the edit changed something else", async () => {
+    await openDetail();
+    await typeAndCancel("270105");
+
+    await saveEdit("제공인력 1 성명", "새이름");
+
+    expect(await reopenedValue()).toBe("270105");
+  });
+
+  it("is kept when the end date edit was not saved", async () => {
+    mockSaveValues.mockRejectedValue(new Error("socket hang up"));
+    await openDetail();
+    await typeAndCancel("270105");
+
+    await saveEdit("계약 종료일", "2026-12-31");
+    fireEvent.click(byDataComponent(`${SHEET}_footer_cancel`)!);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+
+    expect(await reopenedValue()).toBe("270105");
   });
 });
 

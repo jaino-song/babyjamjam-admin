@@ -1508,9 +1508,9 @@ function ContractDetailContent({
     && isContractReviewEditStep(doc.current_status?.status_type, doc.current_status?.step_type)
     && !doc.voided_at;
   const finalizeOperation = mutationOutcomes.find((record) => record.operation === "finalize");
-  // Completion and an edit of the same document must not run together.
-  const isEditValuesBlocked = finalizeOperation?.state === "blocked"
-    || finalizeOperation?.state === "in-flight";
+  // Completion and an edit of the same document must not run together. A completion that
+  // has ended no longer blocks: the server's lock and live status check cover what is left.
+  const isEditValuesBlocked = finalizeOperation?.state === "in-flight";
   const mutationOutcomeBase = "mobile_contracts_detail-sheet_stack_detail-page_content_mutation-outcome";
   useEffect(() => {
     const downloadControllers = downloadControllersRef.current;
@@ -3242,7 +3242,13 @@ export default function ContractsPage() {
           data-component="mobile_contracts_review-edit_sheet"
           documentId={valuesEditDocumentId}
           onClose={() => setValuesEditDocumentId(null)}
-          onDocumentChanged={() => refreshAfterValuesEdit(valuesEditDocumentId)}
+          onDocumentChanged={(saved) => {
+            refreshAfterValuesEdit(valuesEditDocumentId);
+            // A completion date typed before the new end date is out of date; prefill again.
+            if (saved?.contractEndDate !== undefined && finalizeDoc?.id === valuesEditDocumentId) {
+              setFinalizeEndDateEdit(null);
+            }
+          }}
         />
       ) : null}
 
