@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classifyPaths } from "./impact.mjs";
+import { checkoutRetriesAtBase } from "./impact-checkout-projection.mjs";
 
 const WORKSPACE_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
 const BABY_CASE_KEYS_MIGRATION_NAME = "20261126010000_baby_case_keys";
@@ -141,6 +142,52 @@ function assertUsesPinnedActions(workflow, fileName) {
         assert.match(line, /@[0-9a-f]{40}(?:\s|$)/, `${fileName} action must be pinned to a commit SHA: ${line}`);
     }
 }
+
+test("designated CI jobs require the exact bounded checkout pair", async () => {
+    for (const fileName of ["backend-ci.yml", "frontend-ci.yml", "mobile-ci.yml", "ci-impact.yml"]) {
+        const workflow = await readWorkflow(fileName);
+        assert.notEqual(checkoutRetriesAtBase(workflow, fileName), workflow);
+    }
+});
+
+test("checkout contract rejects unsafe or ineffective retries", async (t) => {
+    const fileName = "backend-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    const condition = "        if: steps.checkout.outcome != 'success'";
+    const retry = workflow.match(/^      - uses: actions\/checkout@[^\n]+\n        if: steps\.checkout\.outcome != 'success'\n        timeout-minutes: 2\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n/m)?.[0];
+    assert.ok(retry, "backend checks define the retry fixture");
+
+    for (const [label, replacement] of [
+        ["missing retry", ""],
+        ["step inserted before retry", "      - run: pnpm install\n" + retry],
+        ["duplicate retry", retry + retry],
+        ["skipped retry", retry.replace(condition, "        if: false")],
+        ["runs even on cancellation", retry.replace(condition, `${condition} && always()`)],
+        ["uses masked conclusion", retry.replace(".outcome", ".conclusion")],
+        ["ignores final failure", retry.replace("        with:", "        continue-on-error: true\n        with:")],
+        ["wider retry timeout", retry.replace("timeout-minutes: 2", "timeout-minutes: 3")],
+        ["changed credential persistence", retry.replace("persist-credentials: false", "persist-credentials: true")],
+        ["changed revision", retry.replace("          fetch-depth: 0", "          ref: main\n          fetch-depth: 0")],
+        ["extra authentication input", retry.replace("          fetch-depth: 0", "          ssh-key: unapproved\n          fetch-depth: 0")],
+        ["changed fetch depth", retry.replace("fetch-depth: 0", "fetch-depth: 1")],
+        ["disabled workspace cleanup", retry.replace("          fetch-depth: 0", "          clean: false\n          fetch-depth: 0")],
+        ["changed pin", retry.replace(/@[0-9a-f]{40}/, "@v4")],
+    ]) {
+        await t.test(label, () => {
+            assert.notEqual(replacement, retry);
+            assert.throws(() => checkoutRetriesAtBase(workflow.replace(retry, () => replacement), fileName),
+                /backend-ci.yml checks: (exact immediate checkout retry|only two checkout attempts)/);
+        });
+    }
+
+    assert.throws(() => checkoutRetriesAtBase(workflow.replace("timeout-minutes: 1\n", "timeout-minutes: 2\n"), fileName),
+        /backend-ci.yml checks: exact first checkout/);
+
+    const mobile = await readWorkflow("mobile-ci.yml");
+    const unguardedUpload = mobile.replace(/^        if: always\(\) && \(steps\.checkout[^\n]+$/m, "        if: always()");
+    assert.notEqual(unguardedUpload, mobile);
+    assert.throws(() => checkoutRetriesAtBase(unguardedUpload, "mobile-ci.yml"), /requires a successful checkout/);
+});
 
 test("mobile unit gate selects source and configuration changes but not docs-only paths", async () => {
     const workflow = await readWorkflow("mobile-unit-ci.yml");
@@ -291,7 +338,7 @@ test("standalone mobile fallback keeps frozen install, cache, and mandatory CI J
 
 test("required Mobile CI listens on dev PRs and runs the same mandatory Jest", async () => {
     const fileName = "mobile-ci.yml";
-    const workflow = await readWorkflow(fileName);
+    const workflow = checkoutRetriesAtBase(await readWorkflow(fileName), fileName);
     const prTrigger = triggerBlock(workflow, "pull_request", fileName);
     const branches = prTrigger.match(/^    branches: \[([^\n]+)\]$/m);
     assert.ok(branches?.[1].split(",").map((branch) => branch.trim()).includes("dev"));
