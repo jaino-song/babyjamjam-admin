@@ -11,6 +11,7 @@ import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { END_DATE_BEFORE_CONTRACT_START_CODE } from "@/features/document-jobs/failure-popup-copy";
 import { documentJobRecoveryPresentation, type DocumentJobRecoveryMetadata } from "@/features/document-jobs/recovery-presentation";
 import { useDocumentJobs } from "@/features/document-jobs/DocumentJobsProvider";
 import { SERVICE_RECORD_RECOVERY_COPY } from "@/features/document-jobs/service-record-recovery-copy";
@@ -40,6 +41,8 @@ const COPY = {
   manualSend: "자동 전송이 끝내 실패했어요. 아무것도 전송되지 않았어요.",
   manualSendFresh: "새로 작성하면 이 작업은 처리됨으로 닫혀요.",
   manualSendFinalize: "검토완료 자동 처리가 끝내 실패했어요. 아무것도 전송되지 않았어요.",
+  /** A refused end date: the cause, not "failed after retries", and still nothing sent. */
+  manualSendEndBeforeStart: "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 아무것도 전송되지 않았어요.",
   openedAfterResolve: "처리됨으로 표시했어요. 계약서에서 검토완료를 다시 눌러 주세요.",
 } as const;
 
@@ -455,7 +458,9 @@ function LegacyDocumentJobRecoveryDialog({
       return (
         <div data-component={sub("manual-send")} className="space-y-3">
           <p className="text-[calc(14px*var(--glint-ui-scale,1))] text-v3-text">
-            {jobType === "finalize_document" ? COPY.manualSendFinalize : COPY.manualSend}
+            {jobType === "finalize_document"
+              ? (job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_CODE ? COPY.manualSendEndBeforeStart : COPY.manualSendFinalize)
+              : COPY.manualSend}
           </p>
           {jobType === "create_document" ? (
             <p className="text-[calc(14px*var(--glint-ui-scale,1))] text-v3-text">{COPY.manualSendFresh}</p>
