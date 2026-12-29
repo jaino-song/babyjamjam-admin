@@ -70,15 +70,15 @@ function formatError(kind: ContractReviewEditKind, value: string): string | null
     return value.length <= MAX_TEXT_LENGTH ? null : CONTRACT_REVIEW_EDIT_MESSAGES.text;
 }
 
-/** What the user typed that differs from the document. */
+/** What the user typed that differs from the document. Surrounding spaces are not a change. */
 export function changedContractReviewValues(
     current: ContractReviewEditValues,
     edits: ContractReviewEditValues,
 ): ContractReviewEditValues {
     const changes: ContractReviewEditValues = {};
     for (const { key } of CONTRACT_REVIEW_EDIT_FIELD_SPECS) {
-        const edited = edits[key];
-        if (current[key] !== undefined && edited !== undefined && edited !== current[key]) {
+        const edited = edits[key]?.trim();
+        if (current[key] !== undefined && edited !== undefined && edited !== current[key]?.trim()) {
             changes[key] = edited;
         }
     }

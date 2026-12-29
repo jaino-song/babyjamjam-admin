@@ -491,8 +491,6 @@ export const eformsignApi = {
     supersedeDocument: async (documentId: string, clientId: number): Promise<void> => {
         await api.post(`/eformsign/documents/${encodeURIComponent(documentId)}/supersede`, { clientId });
     },
-    // 계약 파기 (BJJ-439). Sends no body; the server cancels an unsigned document's signing
-    // link first. A failure with no response leaves the outcome uncertain.
     /** Current values of a signed contract that waits for review, read from eformsign. */
     getContractReviewEdit: async (documentId: string) => {
         const { data } = await api.get<ContractReviewEditSnapshot>(
@@ -511,6 +509,8 @@ export const eformsignApi = {
         return data;
     },
 
+    // 계약 파기 (BJJ-439). Sends no body; the server cancels an unsigned document's signing
+    // link first. A failure with no response leaves the outcome uncertain.
     voidContractDocument: async (documentId: string): Promise<VoidContractDocumentResponse> => {
         const { data } = await api.post<VoidContractDocumentResponse>(
             `/eformsign/documents/${encodeURIComponent(documentId)}/void`,

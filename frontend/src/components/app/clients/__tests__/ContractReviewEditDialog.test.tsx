@@ -196,6 +196,41 @@ describe("validation at the field", () => {
     });
 });
 
+describe("leading and trailing spaces", () => {
+    it("does not treat them as a change", async () => {
+        await openLoaded();
+
+        type("제공인력 1 성명", "  이전이름 ");
+        type("제공인력 1 연락처", "010-0000-0000 ");
+
+        expect(saveButton()).toBeDisabled();
+        fireEvent.submit(saveButton().closest("[role=dialog]")!.querySelector("form")!);
+        expect(save).not.toHaveBeenCalled();
+    });
+
+    it("sends a real change without them", async () => {
+        await openLoaded();
+
+        type("제공인력 1 성명", "  새이름 ");
+        fireEvent.click(saveButton());
+
+        await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+        expect(save).toHaveBeenCalledWith("doc-1", { revision: 11, changes: { provider1Name: "새이름" } });
+    });
+
+    it("still refuses a value of spaces only", async () => {
+        await openLoaded();
+
+        type("제공인력 1 성명", "   ");
+        fireEvent.click(saveButton());
+
+        expect(byDataComponent(`${BASE}_field-provider-1-name_error`)).toHaveTextContent(
+            CONTRACT_REVIEW_EDIT_MESSAGES.required,
+        );
+        expect(save).not.toHaveBeenCalled();
+    });
+});
+
 describe("saving", () => {
     it("sends only the changed values with the revision, then toasts, refreshes and closes", async () => {
         await openLoaded();
