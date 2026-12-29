@@ -1517,6 +1517,7 @@ describe("desktop client service-record allocation", () => {
     select("관할 지역", "Incheon");
     await waitFor(() => expect(screen.getByRole("button", { name: "다음" })).toBeEnabled());
     next();
+    fireEvent.click(screen.getByRole("tab", { name: "자부담 고객" }));
     expect(screen.queryByLabelText("태아 유형")).not.toBeInTheDocument();
     next();
     expectInactiveSlots(2);
