@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { classifyPaths, complete } from './impact.mjs';
+import { checkoutRetriesAtBase } from './impact-checkout-projection.mjs';
 const root = resolve(import.meta.dirname, '../..');
 const base = 'e92aca0a18b14b072a2b70f54a557a67673f63a8';
 function parse(text) {
@@ -14,7 +15,7 @@ function parse(text) {
   parsed.on ??= parsed.true;
   return parsed;
 }
-const read = name => readFileSync(resolve(root,'.github/workflows',name),'utf8');
+const read = name => checkoutRetriesAtBase(readFileSync(resolve(root,'.github/workflows',name),'utf8'),name);
 const old = name => execFileSync('git',['show',`${base}:.github/workflows/${name}`],{cwd:root,encoding:'utf8'});
 function withStateIntegrityRealDatabaseStep(steps) {
   const name = 'Real-database specs (holiday calendar and review)';
