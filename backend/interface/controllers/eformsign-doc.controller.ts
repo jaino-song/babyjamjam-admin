@@ -649,6 +649,12 @@ export class EformsignDocController {
             failedCount: summary.failedCount,
             unresolvedCount: summary.unresolvedCount,
             unresolvedJobIds: summary.unresolvedJobIds,
+            ...(summary.failureHistory ? {
+                failureHistory: {
+                    head: summary.failureHistory.head,
+                    liveJobOrdinals: { ...summary.failureHistory.liveJobOrdinals },
+                },
+            } : {}),
         };
     }
 

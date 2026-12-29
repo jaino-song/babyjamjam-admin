@@ -106,6 +106,110 @@ it.each([useKeepPeriodMismatch, useFitPeriodMismatch])("propagates errors withou
 const secondCase = "10000000-0000-4000-8000-000000000002";
 const member = { caseId: secondCase, assignmentVersion: 7 };
 const target = { employeeId: 32, members: [member] };
+const groupTarget = { ...target, members: [
+    { caseId: "10000000-0000-4000-8000-000000000001", assignmentVersion: 3 }, member,
+] };
+const bundleToken = `efl_bundle__${"C".repeat(35)}`;
+const bundleUrl = `https://mobile.test/service-record/${bundleToken}`;
+const bundlePreview = {
+    kind: "group", version: 2, employeeId: groupTarget.employeeId,
+    bundleId: "20000000-0000-4000-8000-000000000001", householdBabyCount: 2,
+    serviceRecordUrl: bundleUrl, buttonUrl: bundleUrl, previewContent: `첫째, 둘째 제공기록지\n${bundleUrl}`,
+    members: groupTarget.members.map((member, index) => ({
+        ...member, activeRank: index + 1, serviceRecordUrl: bundleUrl, preparedLinkToken: bundleToken,
+    })),
+};
+
+it("sends the version 2 scope, URLs' shared token, and the same ID on an ambiguous retry", async () => {
+    const { wrapper } = setup();
+    const post = jest.mocked(api.post);
+    post.mockResolvedValueOnce({ data: bundlePreview }).mockRejectedValueOnce(new Error("Network Error"))
+        .mockResolvedValueOnce({ data: bundlePreview }).mockResolvedValueOnce({ data: { status: "sent" } });
+    const { result } = renderHook(useSendServiceRecordLink, { wrapper });
+    const input = { clientId: 13, scheduleId: 11, target: groupTarget };
+    await act(async () => {
+        await expect(result.current.mutateAsync(input)).rejects.toThrow("Network Error");
+        await expect(result.current.mutateAsync(input)).resolves.toEqual({ status: "sent" });
+    });
+    const requestId = (post.mock.calls[1][1] as { requestId: string }).requestId;
+    expect(requestId).toMatch(/^[\da-f-]{36}$/i);
+    const prepare = ["/admin/service-records/schedules/11/prepare-link", {
+        employeeId: groupTarget.employeeId, caseIds: groupTarget.members.map(({ caseId }) => caseId),
+    }];
+    const send = ["/admin/service-records/schedules/11/send-link", {
+        employeeId: groupTarget.employeeId, version: 2, requestId,
+        members: groupTarget.members.map((member) => ({ ...member, preparedLinkToken: bundleToken })),
+    }];
+    expect(post.mock.calls).toEqual([prepare, send, prepare, send]);
+});
+
+it.each([
+    ["bundle ID", { bundleId: "20000000-0000-4000-8000-000000000002" }],
+    ["bundle URL", { serviceRecordUrl: `https://other.mobile.test/service-record/${bundleToken}` }],
+])("rejects a changed %s after an ambiguous version 2 send", async (_scenario, override) => {
+    const { wrapper } = setup();
+    const retryPreview = { ...bundlePreview, ...override };
+    const { serviceRecordUrl } = retryPreview;
+    const post = jest.mocked(api.post);
+    post.mockResolvedValueOnce({ data: bundlePreview })
+        .mockRejectedValueOnce(new Error("Network Error"))
+        .mockResolvedValueOnce({ data: {
+            ...retryPreview,
+            buttonUrl: serviceRecordUrl,
+            previewContent: `첫째, 둘째 제공기록지\n${serviceRecordUrl}`,
+            members: retryPreview.members.map((member) => ({ ...member, serviceRecordUrl })),
+        } });
+    const { result } = renderHook(useSendServiceRecordLink, { wrapper });
+    const input = { clientId: 13, scheduleId: 11, target: groupTarget };
+
+    await act(async () => {
+        await expect(result.current.mutateAsync(input)).rejects.toThrow("Network Error");
+        await expect(result.current.mutateAsync(input)).rejects.toThrow("배정이 변경");
+    });
+
+    expect(post.mock.calls.map(([path]) => path)).toEqual([
+        "/admin/service-records/schedules/11/prepare-link",
+        "/admin/service-records/schedules/11/send-link",
+        "/admin/service-records/schedules/11/prepare-link",
+    ]);
+});
+
+it("preserves prepared v1 groups with distinct URLs and tokens", async () => {
+    const { wrapper } = setup();
+    const members = groupTarget.members.map((member, index) => ({
+        ...member, serviceRecordUrl: `https://mobile.test/service-record/individual-${index}`,
+        preparedLinkToken: `individual-${index}`,
+    }));
+    const post = jest.mocked(api.post);
+    post.mockResolvedValueOnce({ data: { kind: "group", employeeId: groupTarget.employeeId,
+        previewContent: members.map(({ serviceRecordUrl }) => serviceRecordUrl).join("\n"), members,
+    } }).mockResolvedValueOnce({ data: { status: "sent" } });
+    const { result } = renderHook(useSendServiceRecordLink, { wrapper });
+    await act(async () => { await result.current.mutateAsync({ scheduleId: 11, target: groupTarget }); });
+    expect(post).toHaveBeenLastCalledWith("/admin/service-records/schedules/11/send-link", {
+        employeeId: groupTarget.employeeId, requestId: expect.any(String),
+        members: members.map(({ caseId, assignmentVersion, preparedLinkToken }) => ({ caseId, assignmentVersion, preparedLinkToken })),
+    });
+});
+
+it.each([
+    ["different employee", { employeeId: 31 }],
+    ["different assignment", { members: [{ ...bundlePreview.members[0], assignmentVersion: 8 }, bundlePreview.members[1]] }],
+    ["different URL", { members: [{ ...bundlePreview.members[0], serviceRecordUrl: "https://mobile.test/other" }, bundlePreview.members[1]] }],
+    ["different token", { members: [{ ...bundlePreview.members[0], preparedLinkToken: "old" }, bundlePreview.members[1]] }],
+    ["extra URL", { previewContent: `${bundleUrl}\nhttps://mobile.test/other` }],
+    ["wrong button URL", { buttonUrl: "https://mobile.test/other" }],
+    ["wrong version", { version: 1 }],
+    ["malformed preview", { members: [null, bundlePreview.members[1]] }],
+])("rejects a bundle preview with %s before calling send", async (_scenario, override) => {
+    const { wrapper } = setup();
+    jest.mocked(api.post).mockResolvedValueOnce({ data: { ...bundlePreview, ...override } });
+    const { result } = renderHook(useSendServiceRecordLink, { wrapper });
+    await act(async () => {
+        await expect(result.current.mutateAsync({ scheduleId: 11, target: groupTarget })).rejects.toThrow("배정이 변경");
+    });
+    expect(api.post).toHaveBeenCalledTimes(1);
+});
 
 it("prepares and sends only the selected second case and keeps its persisted version", async () => {
     const { wrapper } = setup();

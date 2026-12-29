@@ -90,7 +90,7 @@ describe("SmsRetryService record-link sender approval prechecks", () => {
     beforeEach(() => {
         jest.useFakeTimers().setSystemTime(new Date("2026-12-09T03:00:00Z"));
         jest.resetAllMocks();
-        jest.mocked(resolveRecordLinkGroup).mockResolvedValue({ employeeId, links: [], householdBabyCount: 1, variables: {} });
+        jest.mocked(resolveRecordLinkGroup).mockResolvedValue({ version: 1, employeeId, links: [], householdBabyCount: 1, variables: {} });
         jest.mocked(allowsLegacyServiceRecordLink).mockResolvedValue(true);
         jest.mocked(lockServiceRecordWriteSet).mockResolvedValue({ scheduleIds: [scheduleId], employeeIds: [employeeId] });
         jest.mocked(lockRecordLinkSchedule).mockResolvedValue(undefined);

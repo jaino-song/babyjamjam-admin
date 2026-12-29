@@ -65,7 +65,7 @@ import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
 import { AutomationStatusNotice } from "@/components/app/ui/automation-status-notice";
 import { NotificationOneButtonModal } from "@/components/app/ui/NotificationOneButtonModal";
 import { ClientDetailModal } from "@/components/app/clients/ClientDetailModal";
-import { ServiceRecordLinkResetResultModal } from "@/components/app/clients/ServiceRecordLinkResetResultModal";
+import { ServiceRecordLinkResetResultModal, ServiceRecordLinkResetScope } from "@/components/app/clients/ServiceRecordLinkResetResultModal";
 import { ServiceRecordScheduleDialog } from "@/components/app/service-record/ServiceRecordScheduleDialog";
 import { useLocale } from "@/providers/LocaleProvider";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
@@ -279,10 +279,10 @@ export default function ClientsPage() {
     const [maternityContractClient, setMaternityContractClient] = useState<Client | null>(null);
     const [deleteTargetClientId, setDeleteTargetClientId] = useState<number | null>(null);
     const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(null);
-    const [resetLinkTargetClientId, setResetLinkTargetClientId] = useState<number | null>(null);
-    const [resetLinkResult, setResetLinkResult] = useState<ServiceRecordHouseholdResetResult | null>(null);
+    const [resetLinkTarget, setResetLinkTarget] = useState<{ clientId: number; branchId: string | null } | null>(null);
+    const [resetLinkResult, setResetLinkResult] = useState<(ServiceRecordHouseholdResetResult & { branchId: string | null }) | null>(null);
     const resetLinkInFlight = useRef(false);
-    const resetHousehold = useResetServiceRecordHousehold();
+    const { reset: resetHousehold, review, discard } = useResetServiceRecordHousehold(resetLinkTarget?.branchId === activeBranchId ? resetLinkTarget.clientId : null);
     const [isResettingLink, setIsResettingLink] = useState(false);
     const [serviceRecordScheduleClient, setServiceRecordScheduleClient] = useState<Client | null>(null);
     const { toast } = useToast();
@@ -513,23 +513,23 @@ export default function ClientsPage() {
     };
 
     const handleResetServiceRecordLinkConfirm = async () => {
-        if (resetLinkTargetClientId === null || resetLinkInFlight.current) return;
+        if (!resetLinkTarget || resetLinkTarget.branchId !== activeBranchId || !review.scope || resetLinkInFlight.current) return;
 
         resetLinkInFlight.current = true;
         setIsResettingLink(true);
         try {
-            const result = await resetHousehold(resetLinkTargetClientId);
-
+            const result = await resetHousehold(resetLinkTarget.clientId, review.scope);
+            discard();
             if (!result) {
-                toast({
-                    description: "현재 배정된 제공기록지를 선택해 주세요",
-                    variant: "destructive",
+                setResetLinkTarget(null);
+                toast({ variant: "destructive",
+                    description: "배정이 변경되었어요. 재설정할 제공기록지를 다시 확인해 주세요",
                 });
                 return;
             }
 
-            setResetLinkTargetClientId(null);
-            setResetLinkResult(result);
+            setResetLinkTarget(null);
+            setResetLinkResult({ ...result, branchId: activeBranchId });
         } catch {
             toast({
                 description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요",
@@ -1067,7 +1067,7 @@ export default function ClientsPage() {
                                         {canManageBranchFeatures && (
                                             <DropdownMenuItem
                                                 data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_reset-service-record-link"
-                                                onClick={() => setResetLinkTargetClientId(activeSelectedClient.id)}
+                                                onClick={() => setResetLinkTarget({ clientId: activeSelectedClient.id, branchId: activeBranchId })}
                                                 className="gap-2"
                                             >
                                                 <RotateCcw className="w-4 h-4" />
@@ -1146,9 +1146,12 @@ export default function ClientsPage() {
             ) : null}
 
             <TwoButtonModal
-                open={resetLinkTargetClientId !== null}
+                open={resetLinkTarget !== null && resetLinkTarget.branchId === activeBranchId}
                 onOpenChange={(open) => {
-                    if (!open && !isResettingLink) setResetLinkTargetClientId(null);
+                    if (!open && !isResettingLink) {
+                        discard();
+                        setResetLinkTarget(null);
+                    }
                 }}
                 data-component="desktop_clients_page_modals_reset-service-record-link-approval"
                 title="제공기록지 링크를 재설정하시겠습니까?"
@@ -1157,13 +1160,20 @@ export default function ClientsPage() {
                 approvalLabel="링크 재설정"
                 pendingLabel="재설정 중"
                 isPending={isResettingLink}
+                approvalDisabled={!review.scope?.plan.requests.length}
                 onApprove={() => void handleResetServiceRecordLinkConfirm()}
-            />
+            >
+                <ServiceRecordLinkResetScope
+                    data-component="desktop_clients_page_modals_reset-service-record-link-approval_body_scope"
+                    loading={review.loading}
+                    scope={review.scope}
+                />
+            </TwoButtonModal>
 
             <ServiceRecordLinkResetResultModal
                 data-component="desktop_clients_page_modals_reset-service-record-link-result"
-                open={resetLinkResult !== null}
-                household={resetLinkResult}
+                open={resetLinkResult !== null && resetLinkResult.branchId === activeBranchId}
+                household={resetLinkResult?.branchId === activeBranchId ? resetLinkResult : null}
                 onClose={() => setResetLinkResult(null)}
                 onCopy={(serviceRecordUrl) => void handleCopyResetServiceRecordLink(serviceRecordUrl)}
             />

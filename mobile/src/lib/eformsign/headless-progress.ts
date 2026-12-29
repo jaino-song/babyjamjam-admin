@@ -134,6 +134,13 @@ export function getSafeHeadlessFailureMessage(reason: string | undefined): strin
     return "백엔드 자동 처리에 실패했어요";
 }
 
+// For an alert that locks the page and tells staff not to create the contract again: a sentence
+// that asks for another try would contradict it, so such a reason gets no hint.
+export function getLockedHeadlessFailureHint(reason: string | undefined): string | undefined {
+    const message = getSafeHeadlessFailureMessage(reason);
+    return message.includes("다시 시도") ? undefined : message;
+}
+
 export function shouldOpenFinalizeIframe(
     fallbackHint: "iframe" | "manual_check" | undefined,
     transportOutcomeUnknown: boolean,

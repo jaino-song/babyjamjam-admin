@@ -37,7 +37,7 @@ export interface SmsTriggerPayloadEnricher {
     deriveStandaloneReceiptHistoryUrl?(request: StandaloneReceiptRequest, issuedTokenHash: string): string | undefined;
     validateStandaloneHandoff?(job: MessageTriggerJobEntity, url: string, tx: Prisma.TransactionClient): Promise<void>;
     /** Validate an already-approved staged payload without mutating its contents. */
-    validateStagedSnapshot?(job: MessageTriggerJobEntity): Promise<void>;
+    validateStagedSnapshot?(job: MessageTriggerJobEntity, tx?: Prisma.TransactionClient): Promise<void>;
 }
 
 export type ReceiptContractCheck =

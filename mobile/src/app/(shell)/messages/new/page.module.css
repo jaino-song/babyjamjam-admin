@@ -180,6 +180,51 @@
   inset: -13px;
 }
 
+/* Above the remove button's touch area, so a tap on the name chooses the chip. */
+.recipientChipSelect {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: -5px 0 -5px -5px;
+  padding: 5px 0 5px 5px;
+  border: 0;
+  border-radius: 999px 0 0 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.recipientChipShown {
+  background: hsl(var(--v3-primary));
+  color: white;
+}
+
+.recipientChipShown .recipientChipAvatar {
+  background: white;
+  color: hsl(var(--v3-primary));
+}
+
+.recipientChipShown .recipientChipX {
+  background: rgba(255, 255, 255, 0.22);
+  color: white;
+}
+
+.recipientChipIncomplete {
+  background: hsl(var(--v3-burgundy-light));
+  color: hsl(var(--v3-burgundy));
+}
+
+.recipientChipIncomplete .recipientChipAvatar {
+  background: hsl(var(--v3-burgundy));
+}
+
+.recipientChipIncomplete .recipientChipX {
+  color: hsl(var(--v3-burgundy));
+}
+
 .templateSelectTrigger {
   box-sizing: border-box;
   width: 100%;

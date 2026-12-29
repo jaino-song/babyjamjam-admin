@@ -51,7 +51,10 @@ PR을 `dev`에 열면 아래 워크플로가 돌고, 필수 체크는 GitHub 브
 |---|---|---|
 | `backend-ci.yml` | `verify` | type-check, lint, **migrations drift guard** (`prisma migrate diff --from-migrations … --to-schema-datamodel … --exit-code`), 단위 테스트, 배포 자동화 계약 테스트 (`backend/deploy/**/*.test.sh`) |
 | `backend-ci.yml` | `auth-e2e` (matrix `tenant_isolation_mode: observe, enforce`) | 인증 e2e. `enforce` leg는 테넌트 격리 위반을 실패로 만든다 |
-| `backend-full-flow-ci.yml` | `full-flow`, `call-inbox` | 전체 흐름 e2e, 워크플로 계약 |
+| `backend-full-flow-ci.yml` | `full-flow` | 워크플로 계약 테스트 (`scripts/ci`), 전체 흐름 e2e (`e2e:full-flow`) |
+| `backend-full-flow-ci.yml` | `message-automation-cron` | 워크플로 계약 테스트 (`scripts/ci`), 메시지 자동화 cron e2e (`e2e:message-automation-cron`) |
+| `backend-full-flow-ci.yml` | `call-inbox` | call-inbox e2e (`e2e:call-inbox`) |
+| `backend-full-flow-ci.yml` | `baby-record-message-groups` (matrix `database: throwaway_baby_send_work, throwaway_baby_bound_expiry`) | `prisma migrate deploy`, baby-record message-groups e2e (`baby-record-message-groups.e2e.spec.ts`) |
 | `frontend-ci.yml` / `mobile-ci.yml` | `verify` | type-check, lint, `lint:ui-architecture` **baseline 게이트**, e2e 문자열 drift, build |
 | `shared-contracts-ci.yml` | `shared-contracts` | `@babyjamjam/shared` type-check·테스트 |
 | `security.yml` | `osv` | lockfile 취약점 (fail-on-vuln) |

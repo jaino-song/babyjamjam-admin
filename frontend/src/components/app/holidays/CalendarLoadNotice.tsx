@@ -15,6 +15,7 @@ const DEFAULT_DATA_COMPONENT = "desktop_holidays_calendar-load-notice";
 export type CalendarNoticeError = BusinessDayCalendarError | "unsupported-year";
 
 export const UNSUPPORTED_YEAR_NOTICE_TEXT = "이 기간의 공휴일 정보가 아직 없어요. 종료일을 계산할 수 없어요.";
+export const CALENDAR_LOAD_FAILED_NOTICE_TEXT = "공휴일 정보를 불러오지 못했어요.";
 
 export interface CalendarLoadNoticeProps {
   /** `error` from useBusinessDayCalendar, or "unsupported-year" (no retry button). */
@@ -70,7 +71,7 @@ export function CalendarLoadNotice({
         className="flex flex-wrap items-center gap-2"
       >
         <FormHelperText tone="error" data-component={`${dataComponent}_message`}>
-          공휴일 정보를 불러오지 못했어요.
+          {CALENDAR_LOAD_FAILED_NOTICE_TEXT}
         </FormHelperText>
         <Button
           type="button"

@@ -17,6 +17,8 @@ import { lockAuthorityScope, compareAndSetAuthority, type AuthorityState, type A
 
 import { assertLinkedIntent, intentIdentityWhere, linkedIntents, normalizeVerifiedAuthority } from "../utils/eformsign-contract-authority-release";
 import { saveContractCopaymentDate } from "../utils/save-contract-copayment-date";
+import { appendDocumentJobFailureEvent } from "../utils/document-job-failure-event";
+import { failureEventEligibleSql } from "./sb.eformsign-document-job.repository";
 
 type Job = Prisma.eformsign_document_jobGetPayload<Record<string, never>>;
 type Intent = Prisma.eformsign_dispatch_intentGetPayload<Record<string, never>>;
@@ -262,6 +264,8 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
                     lastErrorCode: nextAttemptAt ? errorCode : "PRE_SEND_RETRY_EXHAUSTED", leaseToken: null, heartbeatAt: null,
                     ...(nextAttemptAt ? {} : { completedAt: new Date(), activeKey: null }) } });
             if (result.count !== 1) fail();
+            // Exhaustion only: a scheduled retry is not an alert. Last write before commit.
+            if (!nextAttemptAt) await appendDocumentJobFailureEvent(tx, { id: state.job.id, branchId: state.job.branchId }, failureEventEligibleSql("failed", false));
             return nextAttemptAt ? "retry" as const : "failed" as const;
         });
     }

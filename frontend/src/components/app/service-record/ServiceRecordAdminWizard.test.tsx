@@ -939,7 +939,7 @@ describe("per-session administrator editing", () => {
         await startCommit();
         expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", {
             sessions: [{ sessionIndex: 1, answers: { ...(stool === "이상변" ? { stool } : {}), stool_color: "가".repeat(80) } }],
-        });
+        }, undefined, 1);
     });
 
     it.each(["정상변", "이상변"])("allows other edits with an untouched historic 81-character colour under %s and omits it from answers", async (stool) => {
@@ -964,7 +964,7 @@ describe("per-session administrator editing", () => {
         await startCommit();
         expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", {
             sessions: [{ sessionIndex: 1, answers: { meals_meal: "4" } }],
-        });
+        }, undefined, 1);
     });
 
     it("uses the saved name of the selected twin for field errors and across day pages", () => {
@@ -1154,7 +1154,7 @@ describe("per-session administrator editing", () => {
                 { sessionIndex: 1, etcService: "첫 회차 메모" },
                 { sessionIndex: 2, etcService: "둘째 회차 메모" },
             ],
-        });
+        }, undefined, 1);
         expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledTimes(1);
         expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, undefined, [{ sessionIndex: 3, toDate: "2026-09-10", shiftFollowing: false }]);
         expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2, { householdDisplay: true });
@@ -1239,7 +1239,7 @@ describe("per-session administrator editing", () => {
             await screen.findByRole("button", { name: "수정 확정" });
 
             await expectPreviewNotRefresh();
-            expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { sessions: [{ sessionIndex: 1, etcService: "수정된 서비스" }] });
+            expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { sessions: [{ sessionIndex: 1, etcService: "수정된 서비스" }] }, undefined, 1);
         });
 
         it("reaches the preview for notes with surrounding whitespace", async () => {
@@ -1251,7 +1251,7 @@ describe("per-session administrator editing", () => {
             await screen.findByRole("button", { name: "수정 확정" });
 
             await expectPreviewNotRefresh();
-            expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { sessions: [{ sessionIndex: 1, notes: "특이사항" }] });
+            expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { sessions: [{ sessionIndex: 1, notes: "특이사항" }] }, undefined, 1);
         });
 
         it("never stages a header value with surrounding spaces, so the server's header trim cannot diverge", () => {
@@ -1516,7 +1516,7 @@ describe("per-session administrator editing", () => {
         await startCommit();
         expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", {
             sessions: [{ sessionIndex: 1, etcService: "수정된 서비스" }, { sessionIndex: 2, etcService: "" }],
-        });
+        }, undefined, 1);
         confirmInPreview();
         await screen.findByText("수정은 저장되었습니다. 최신 기록을 다시 불러와 주세요.");
         const cards = container.querySelectorAll('[data-slot="day"]');
@@ -1646,7 +1646,7 @@ describe("per-session administrator editing", () => {
         expect(jest.mocked(adminServiceRecordEditApi.discardDraft).mock.invocationCallOrder[0])
             .toBeLessThan(jest.mocked(adminServiceRecordEditApi.startDraft).mock.invocationCallOrder[0]);
         // Only this session's edit reaches the new draft, never the leftover one.
-        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { sessions: [{ sessionIndex: 2, etcService: "수정된 서비스" }] });
+        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { sessions: [{ sessionIndex: 2, etcService: "수정된 서비스" }] }, undefined, 1);
     });
 
     it("stages basic-information editing and saves it only after 수정 확정", async () => {
@@ -1662,7 +1662,7 @@ describe("per-session administrator editing", () => {
         expect(screen.queryByRole("button", { name: "기본정보 수정" })).not.toBeInTheDocument();
         expect(adminServiceRecordEditApi.startDraft).not.toHaveBeenCalled();
         await startCommit();
-        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { header: { momName: "이예지" } });
+        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { header: { momName: "이예지" } }, undefined, 1);
         expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
         confirmInPreview();
         await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
@@ -1744,7 +1744,7 @@ describe("per-session administrator editing", () => {
         fireEvent.click(confirm);
         await screen.findByRole("button", { name: "수정 확정" });
         await startCommit();
-        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { header: { momName: "이예지" } });
+        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { header: { momName: "이예지" } }, undefined, 1);
     });
 
     it("rejects newly entered name whitespace even when untouched birthdays are legacy values", () => {
@@ -1780,7 +1780,7 @@ describe("per-session administrator editing", () => {
         acceptEdit();
         await screen.findByRole("button", { name: "수정 확정" });
         await startCommit();
-        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { header: { momBirth: "1999-01-01" } });
+        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { header: { momBirth: "1999-01-01" } }, undefined, 1);
     });
 
     it.each(["김산모", "900101", "김아기", "260714", "3.2"])("does not save when a required header value (%s) is blank", (value) => {
@@ -2043,10 +2043,28 @@ describe("per-session administrator editing", () => {
         expect(days[2]).toHaveTextContent("2026.09.10");
         expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
         await startCommit();
-        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", undefined);
+        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", undefined, undefined, 1);
         expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, undefined, [{ sessionIndex: 1, toDate: "2026-09-08", shiftFollowing: true }]);
         confirmInPreview();
         await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
+    });
+
+    it("keeps the original version on an empty start when the case changes after preflight", async () => {
+        const freshState = { ...makeDraftState(), sourceFingerprint: "inserted-source", sourceCaseVersion: 2 };
+        jest.mocked(adminServiceRecordEditApi.startDraft).mockImplementationOnce(async () => {
+            jest.mocked(adminServiceRecordEditApi.getDraft).mockResolvedValue(freshState);
+            throw new AdminServiceRecordEditApiError(409, { code: "REQUEST_CONFLICT" });
+        });
+        const { container } = open();
+        pickDate(container, "1회차", "8일", "변경하기");
+        acceptEdit();
+        fireEvent.click(await screen.findByRole("button", { name: "수정 확정" }));
+
+        await waitFor(() => expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", undefined, undefined, 1));
+        expect(await screen.findByRole("dialog", { name: "새로운 수정 사항이 있어서 새로고침이 필요해요" })).toBeInTheDocument();
+        expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
+        expect(adminServiceRecordEditApi.previewDraft).not.toHaveBeenCalled();
+        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledTimes(1);
     });
 
     it.each([

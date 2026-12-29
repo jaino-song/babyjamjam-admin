@@ -1,13 +1,14 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { t } from "@/lib/i18n/translations";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { useLocale } from "@/providers/LocaleProvider";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
 import { renderTemplate } from "@/lib/template-utils";
 import { AutoFillMsgCard } from "../templates/AutoFillMsgCard";
 import { NameInput } from "./form-components/NameInput";
 import { TemplateFieldGridItem } from "./form-components/TemplateFieldGrid";
+import { useMessageEdit } from "./form-components/useMessageEdit";
 import {
   TemplateMessageFormFrame,
   type TemplateMessageFormLayout,
@@ -25,8 +26,7 @@ export const SurveyMessageForm = ({
   showMessageSide = true,
 }: SurveyMessageFormProps) => {
   const locale = useLocale();
-  const [messageOverride, setMessageOverride] = useState<string | null>(null);
-  const { name, setName } = useFormStore();
+  const { name, setName } = useMessageFormStore();
   const {
     data: systemTemplate,
     isError: isSystemTemplateError,
@@ -43,7 +43,7 @@ export const SurveyMessageForm = ({
   const templateMessage = systemTemplate?.content
     ? renderTemplate(systemTemplate.content, { name: normalizedName })
     : "";
-  const generatedMessage = messageOverride ?? templateMessage;
+  const [generatedMessage, editMessage] = useMessageEdit(templateMessage);
 
   const handleCopy = () => {
     return navigator.clipboard.writeText(generatedMessage);
@@ -61,10 +61,7 @@ export const SurveyMessageForm = ({
     <TemplateFieldGridItem>
       <NameInput
         name={name}
-        setName={(value) => {
-          setName(value);
-          setMessageOverride(null);
-        }}
+        setName={setName}
         label={t(locale, "survey-msg.name-label")}
         placeholder={t(locale, "survey-msg.name-placeholder")}
       />
@@ -83,7 +80,7 @@ export const SurveyMessageForm = ({
         { label: t(locale, "survey-msg.name-label"), value: name.trim() || "-" },
       ]}
       variableItems={variableItems}
-      onMessageChange={setMessageOverride}
+      onMessageChange={editMessage}
       handleCopy={handleCopy}
       showSide={showMessageSide}
     />

@@ -584,6 +584,34 @@ describe("MessagesPage template identity on SMS send", () => {
     expect(sent).toMatchObject({ receiver: "010-1111-2222", message, templateRef });
     expect(check).toHaveBeenCalledWith(sent, "branch-test");
   });
+
+  it("says why from the header button when a value is still unfilled, and sends nothing", async () => {
+    const template = {
+      id: "branch-nickname", name: "별명 인사", content: "{{nickname}}님 안녕하세요.",
+      variables: ["nickname", "phone"].map((key) => ({ key, label: key, type: "text", required: false })),
+    };
+    mockUseSystemTemplates.mockReturnValue({ data: [], isLoading: false, isError: false });
+    mockUseMessageTemplates.mockReturnValue({ data: [template] });
+    const check = jest.mocked(messageDeliveryApi.checkSmsDuplicate);
+    const send = jest.mocked(messageDeliveryApi.sendSms);
+    check.mockReset();
+    send.mockReset();
+    render(<MessagesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "지점 템플릿" }));
+    fireEvent.click(screen.getByRole("button", { name: /별명 인사/ }));
+    fireEvent.click(screen.getByRole("combobox", { name: "휴대 전화번호" }));
+    const phone = await screen.findByLabelText("휴대 전화번호 검색");
+    fireEvent.change(phone, { target: { value: "01011112222" } });
+    fireEvent.keyDown(phone, { key: "Enter" });
+    const submit = screen.getByRole("button", { name: "즉시 발송" });
+    await waitFor(() => expect(submit).toBeEnabled());
+
+    fireEvent.click(submit);
+
+    expect(await screen.findByText("아직 채워지지 않은 값이 있어요. 빈 칸을 입력하거나 본문을 고쳐 주세요")).toBeInTheDocument();
+    expect(check).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
 });
 
 describe("MessagesPage template send responsive layout", () => {
@@ -1853,6 +1881,19 @@ describe("messages page — 추가 정보 필요 job 재발송 (BJJ-444)", () =>
     await waitFor(() => expect(mockRetryMutateAsync).toHaveBeenCalledTimes(1));
     expect(mockRetryMutateAsync).toHaveBeenCalledWith(101);
     expect(mockResendMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { draft: "an outdated draft", variables: { supersededTriggerJobId: jobUuid }, retryButtons: 0 },
+    { draft: "a current draft", variables: {} as Record<string, string>, retryButtons: 1 },
+  ])("shows $retryButtons retry button(s) for the failed log of $draft", ({ variables, retryButtons }) => {
+    mockData({ history: [buildHistoryRecord({ status: "failed", variables, errorMessage: "발송 오류" })] });
+    render(<MessagesPage />);
+    goToHistorySection();
+    fireEvent.click(screen.getByText("이하은"));
+
+    expect(within(getDetailPanel() as HTMLElement).getByText("발송 실패")).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-component$="_detail-retry"]')).toHaveLength(retryButtons);
   });
 
   it("keeps failed badges and disables retry for a blocked but not resent log", () => {

@@ -145,7 +145,7 @@ interface FormStore {
   setEmployeeSelection: (employeeId: number | null, employeeName: string, employeePhone: string) => void;
 
   // Reset functions
-  resetClientFields: () => void;
+  resetAll: () => void;
 }
 
 export const useFormStore = create<FormStore>((set) => ({
@@ -163,7 +163,7 @@ export const useFormStore = create<FormStore>((set) => ({
     employeePhone,
   }),
 
-  resetClientFields: () => set({
+  resetAll: () => set({
     clientId: null,
     name: "",
     phone: "",
@@ -182,10 +182,10 @@ export const useFormStore = create<FormStore>((set) => ({
 
 ```typescript
 export function ClientForm() {
-  const { clientId, setClientId, name, setName, resetClientFields } = useFormStore();
+  const { clientId, setClientId, name, setName, resetAll } = useFormStore();
 
   const handleReset = () => {
-    resetClientFields();
+    resetAll();
   };
 
   return (
@@ -294,8 +294,8 @@ setEmployeePhone(employeePhone);
 ### 6. Provide Reset Functions
 ```typescript
 // ✅ Good - easy cleanup
-const { resetClientFields } = useFormStore();
-resetClientFields();
+const { resetAll } = useFormStore();
+resetAll();
 
 // ❌ Bad - manual reset is error-prone
 setClientId(null);

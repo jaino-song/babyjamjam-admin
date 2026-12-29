@@ -22,6 +22,7 @@ export interface AdminAuditEventInput {
     reason?: string | null;
     correlationId?: string | null;
     source?: string | null;
+    createdAt?: Date;
 }
 
 type AuditClient = PrismaService | Prisma.TransactionClient;
@@ -76,6 +77,7 @@ export class AdminAuditEventWriter {
                 reason: input.reason ?? null,
                 correlationId: input.correlationId ?? randomUUID(),
                 source: input.source ?? "backend",
+                ...(input.createdAt ? { createdAt: input.createdAt } : {}),
             },
         });
     }

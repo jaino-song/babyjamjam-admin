@@ -1,3 +1,4 @@
+import { setRecordBundleMemberExpiry } from "application/policies/service-record-link-bundle.policy";
 import { randomUUID } from "node:crypto";
 import { ConflictException, Logger } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
@@ -179,6 +180,7 @@ export async function applyClientServiceRecordCompletion(
         },
         data: { expiresAt },
     });
+    await setRecordBundleMemberExpiry(tx, { ...scope, expiresAt: { gt: expiresAt } }, expiresAt);
     const dispatchAt = options.backfill ? appliedAt : completedAt;
     await appendClientRecordCompletionLatch(tx, scope, originalEndDate, endDate, completedAt, dispatchAt);
     await tx.message_trigger_job.updateMany({

@@ -1,18 +1,23 @@
 import { useEffect, useMemo, useState } from "react";
 import type { PrepareServiceRecordLinkResponse } from "@babyjamjam/shared/types/service-record";
-import { caseServiceRecordLinkAssignment, legacyServiceRecordLinkAssignment, preparedServiceRecordMembers } from "@babyjamjam/shared/utils";
+import { caseServiceRecordLinkAssignment, legacyServiceRecordLinkAssignment } from "@babyjamjam/shared/utils";
+import { isIndividualServiceRecordLink, preparedServiceRecordGroup } from "@/features/service-records/api/service-record-link-preparation";
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { useClientServiceRecords } from "@/features/service-records/hooks/use-service-records";
+import { useActiveBranchId } from "@/features/system-templates/branch-context";
 import { isValidKoreanPhoneNumber, normalizeKoreanPhoneLookupKey } from "@/lib/phone";
 import type { ServiceRecordLinkPreparation } from "./TemplateMessageFormLayout";
 
 function verifyPreparation(
   response: PrepareServiceRecordLinkResponse,
   employeeId: number,
-  selected: { caseId: string; assignmentVersion: number }[],
+  selected: { caseId: string; assignmentVersion: number; babyId: string | null; rank: number | null }[],
 ): boolean {
-  if (!selected.length) return response.kind !== "group" && Boolean(response.preparedLinkToken && response.serviceRecordUrl);
-  return Boolean(preparedServiceRecordMembers(response, employeeId, selected));
+  if (!selected.length) return (response?.kind === undefined || response.kind === "legacy")
+    && typeof response?.preparedLinkToken === "string" && Boolean(response.preparedLinkToken.trim())
+    && isIndividualServiceRecordLink(response.serviceRecordUrl, response.preparedLinkToken)
+    && (response.previewContent === undefined || typeof response.previewContent === "string");
+  return Boolean(preparedServiceRecordGroup(response, employeeId, selected));
 }
 
 export function useServiceRecordPreparation({
@@ -24,8 +29,9 @@ export function useServiceRecordPreparation({
   registeredPhone: string;
   template: string | null;
 }) {
-  const overview = useClientServiceRecords(clientId, { enabled: employeeId !== null, refreshOnFocus: true });
-  const selectionScope = JSON.stringify([clientId, employeeId]);
+  const branchId = useActiveBranchId();
+  const overview = useClientServiceRecords(clientId, { enabled: employeeId !== null, refreshOnFocus: true, branchId: branchId ?? undefined });
+  const selectionScope = JSON.stringify([branchId, clientId, employeeId]);
   const [choice, setChoice] = useState<{ scope: string; excluded: string[] } | null>(null);
   const [result, setResult] = useState<{ key: string; value: ServiceRecordLinkPreparation | null } | null>(null);
   const [lastKey, setLastKey] = useState<string | null>(null);
@@ -36,14 +42,14 @@ export function useServiceRecordPreparation({
     const eligible = (employeeId === null ? [] : cases ?? []).flatMap((record) => {
       const assignment = caseServiceRecordLinkAssignment(record);
       return assignment && assignment.employeeId === employeeId ? [{ record, ...assignment }] : [];
-    });
+    }).sort((a, b) => (a.record.rank ?? 0) - (b.record.rank ?? 0));
     const excluded = choice?.scope === selectionScope ? choice.excluded : [];
     const chosen = eligible.filter(({ record }) => !excluded.includes(record.caseId));
     const scheduleIds = new Set(chosen.map(({ scheduleId }) => scheduleId));
     return {
       eligible,
       chosen,
-      selected: chosen.map(({ record, assignmentVersion }) => ({ caseId: record.caseId, assignmentVersion })),
+      selected: chosen.map(({ record, assignmentVersion }) => ({ caseId: record.caseId, babyId: record.babyId, rank: record.rank, assignmentVersion })),
       groupScheduleId: scheduleIds.size === 1 ? chosen[0].scheduleId : undefined,
     };
   }, [cases, choice, employeeId, selectionScope]);
@@ -56,7 +62,7 @@ export function useServiceRecordPreparation({
   const locked = Boolean(eligible.length || legacyAssignment);
   const online = !overview.isError && !overview.isFetching && !overview.isPaused;
   const key = scheduleId && employeeId !== null && isValidKoreanPhoneNumber(phone) && template
-    ? JSON.stringify([clientId, employeeId, scheduleId, phone, selected, template, serviceStartDate, attempt])
+    ? JSON.stringify([selectionScope, scheduleId, phone, selected, template, serviceStartDate, overview.dataUpdatedAt, attempt])
     : null;
 
   // Clear a previous credential even if the operator later returns to the same selection.
