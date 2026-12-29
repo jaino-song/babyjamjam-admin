@@ -369,6 +369,9 @@ jest.mock("@/hooks/useClients", () => ({
 jest.mock("@/hooks", () => ({
     useBankAccountInfos: () => mockUseBankAccountInfos(),
     useVoucherPriceInfos: (type: string, year?: number) => mockUseVoucherPriceInfos(type, year),
+    useVoucherPriceTables: (tables: { type: string; year: number }[]) =>
+        tables.map(({ type, year }) => mockUseVoucherPriceInfos(type, year)),
+    useVoucherYears: () => ({ data: undefined }),
 }));
 
 jest.mock("@/services/api", () => ({

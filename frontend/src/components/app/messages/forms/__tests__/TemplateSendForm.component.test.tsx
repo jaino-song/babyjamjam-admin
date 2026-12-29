@@ -71,6 +71,12 @@ jest.mock("@tanstack/react-query", () => ({
   useQueryClient: jest.fn(),
 }));
 
+// The voucher hooks read through the query mock above, which answers every query alike.
+jest.mock("@/hooks", () => ({
+  useVoucherYears: () => ({ data: [] }),
+  useVoucherPriceInfos: () => ({ data: undefined }),
+}));
+
 jest.mock("@/hooks/use-toast", () => ({
   useToast: jest.fn(),
 }));
