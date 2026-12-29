@@ -920,6 +920,48 @@ describe("SbEformsignDocumentJobRepository", () => {
             expect(statement).not.toContain("service_record_revision_operations");
         });
 
+        it("records the end-date refusal as the job's own code and frees a staff job's active key", async () => {
+            queryRaw.mockResolvedValueOnce([row({
+                job_type: "finalize_document", document_id: "doc-1", status: "failed",
+                active_key: null, last_error_code: "END_DATE_BEFORE_CONTRACT_START",
+            })]);
+            const transitioned = await repository.markFailed(row().id, leaseToken, "END_DATE_BEFORE_CONTRACT_START");
+            const statement = sqlText(queryRaw.mock.calls[0][0]);
+            const values = (queryRaw.mock.calls[0][0] as Prisma.Sql).values;
+            expect(values).toContain("END_DATE_BEFORE_CONTRACT_START");
+            expect(values).not.toContain("PRE_SEND_RETRY_EXHAUSTED");
+            // Only the nightly source keeps its key; a staff job's key is released.
+            expect(statement).toContain("AND source <> 'auto_finalize' THEN NULL");
+            expect(transitioned).toMatchObject({
+                status: "failed", lastErrorCode: "END_DATE_BEFORE_CONTRACT_START", activeKey: null,
+            });
+        });
+
+        it("accepts a corrected finalize job for the same document once the refused job has released its key", async () => {
+            // The refused job no longer holds `finalize:doc-1`, so the insert is not blocked by the
+            // unique active key and returns the new job instead of the old one.
+            const corrected = row({
+                id: "00000000-0000-0000-0000-000000000002", job_type: "finalize_document", document_id: "doc-1",
+                request_key: "corrected-request", active_key: "finalize:doc-1",
+                payload: { documentId: "doc-1", prefillEndDate: "2026-12-30" },
+            });
+            queryRaw.mockResolvedValueOnce([corrected]);
+            const result = await repository.enqueue({
+                branchId: row().branch_id,
+                clientId: 7,
+                documentId: "doc-1",
+                jobType: "finalize_document",
+                source: "staff",
+                requestKey: "corrected-request",
+                activeKey: "finalize:doc-1",
+                payload: { documentId: "doc-1", prefillEndDate: "2026-12-30" },
+                payloadFingerprint: "c".repeat(64),
+            });
+            expect(result.existing).toBe(false);
+            expect(result.job.id).toBe(corrected.id);
+            expect(queryRaw).toHaveBeenCalledTimes(1);
+        });
+
         it("keeps the terminal active_key rules unchanged", async () => {
             queryRaw.mockResolvedValueOnce([row({ status: "failed", active_key: null })]);
             await repository.markFailed(row().id, leaseToken, "PRE_SEND_RETRY_EXHAUSTED");
