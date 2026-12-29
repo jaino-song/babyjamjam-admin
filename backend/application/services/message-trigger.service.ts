@@ -1,4 +1,5 @@
-import { readClientRecordCompletionLatch, loadLatchedClientIds } from "infrastructure/database/utils/client-service-record-completion-latch";
+import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
+import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 import { SERVICE_END_NOTICE_RECEIPT_URL_TEMPLATE_VARIABLE } from "domain/constants/service-end-notice-message";
 import { BranchSystemTemplateSnapshotError } from "domain/entities/branch-system-template-snapshot";
 import { SmsTriggerDeliverySkipError } from "./sms-trigger-payload-enricher.registry";
@@ -8,7 +9,9 @@ import type { message_trigger_job } from "@prisma/client";
 import { lockClientForScheduleWrite } from "application/policies/employee-schedule-invariants.policy";
 import {
     RECEIPT_RECOVERY_PREFIX, RECEIPT_RECOVERY_REASONS, RECEIPT_RECOVERY_RECHECK_MS, RECEIPT_RECOVERY_REFUSED,
+    RECEIPT_RECOVERY_WAIT_LIMIT_MS,
     isReceiptRecoveryReason, readReceiptObservation, receiptRuleSlot, type ReceiptObservation,
+    RECEIPT_RECOVERY_REOPEN_LIMIT,
     type ReceiptRecoveryProof, type ReceiptRecoveryReason,
 } from "domain/constants/receipt-job-recovery";
 import { CanceledAutomationRetrySettingsService } from "./canceled-automation-retry-settings.service";
@@ -50,6 +53,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { captureBackendError } from "infrastructure/observability/service-record-sentry";
 import { normalizeKoreanPhoneLookupKey } from "infrastructure/database/repositories/stored-phone-lookup";
+import { failHeldReceiptDrafts } from "infrastructure/database/repositories/sb.message-trigger-job.repository";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import type { ServiceRecordRevisionDispatchContext } from "@babyjamjam/shared/types/service-record";
 import {
@@ -114,10 +118,16 @@ import {
 } from "domain/repositories/message-trigger-rule-branch-override.repository.interface";
 import { isManualMessageTriggerJob, isManualMessageTriggerRule } from "domain/constants/message-trigger-job-ownership";
 import { AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY, isReservedAutomationJob } from "domain/constants/agent-automation-storage";
+import {
+    SERVICE_RECORD_MISSED_DATES_RULE_ID,
+    SERVICE_RECORD_REMINDER_RULE_ID,
+    SERVICE_RECORD_REMINDER_SKIP_REASONS,
+    isServiceRecordReminderRuleId,
+} from "domain/constants/service-record-reminder-message";
 import { SERVICE_RECORD_LINK_ENDED_REASON, SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RULE_ID, getServiceRecordServiceEndedAt } from "domain/constants/service-record-link-message";
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
 import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
-import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
+import { SERVICE_STATUS, type ClientRecordCompletion } from "domain/value-objects/service-status.vo";
 import {
     MESSAGE_TRIGGER_JOB_REPOSITORY,
     IMessageTriggerJobRepository,
@@ -149,6 +159,7 @@ import {
     isSelectedMessageJobExpired,
     shouldSkipClientPreStartCatchUp,
     buildMessageRecipeDedupeKey, clientMessageOriginalSlot, employeeAssignmentScheduleFingerprint, formatMessageRecipeDate, getKstCalendarDate,
+    isBeforeServiceEndReminder, isServiceEndNoticeHeldForRecord,
     type ClientTriggerSource, type EmployeeAssignmentScheduleSource,
 } from "./message-trigger-recipes";
 import { normalizePhone } from "application/utils/normalize-phone";
@@ -239,6 +250,8 @@ const RESEND_JOB_CONFLICT_MESSAGE = "지금은 재전송할 수 없습니다. �
 const RESEND_TARGET_CHANGED_REASON = "발송 대상 일정이 변경되어 재전송하지 않았습니다";
 const RESEND_NEWER_SIBLING_REASON = "새 예약 메시지가 있어 재전송하지 않았습니다";
 const CLIENT_DATA_CHANGED_CANCEL_REASON = "Client data changed";
+/** Preview reason (a free string) for a client whose automatic end notice waits for the service record. */
+const SERVICE_END_NOTICE_HELD_PREVIEW_REASON = "제공기록지 완성 후 발송";
 const CATCH_UP_PREDECESSOR_PENDING_REASON = "보충 발송 이전 순위 job이 아직 끝나지 않음";
 const MS_PER_MINUTE = 60 * 1000;
 // The authorization fence only validates the current claim/source and commits
@@ -1506,7 +1519,9 @@ export class MessageTriggerService {
                 const rule = rules[0]!;
                 const recipe = buildClientMessageRecipe(rule, source, new Date());
                 let body: string | null = null;
-                let reason: string | null = recipe ? null : !source.phone ? "전화번호 없음" : "anchor 없음";
+                const held = rule.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE && !isBeforeServiceEndReminder(rule)
+                    && isServiceEndNoticeHeldForRecord(source);
+                let reason: string | null = recipe ? null : !source.phone ? "전화번호 없음" : held ? SERVICE_END_NOTICE_HELD_PREVIEW_REASON : "anchor 없음";
                 if (recipe) try { body = (await this.prisma.$transaction((tx) => this.deliveryService.resolveCanonicalDeliverySnapshot(MessageTriggerJobEntity.create(recipe), tx))).message; }
                 catch { reason = "template_unavailable"; }
                 const anchor = rule.eventType === MessageTriggerEventType.SERVICE_END ? source.endDate : rule.eventType === MessageTriggerEventType.SERVICE_START ? source.startDate : source.createdAt;
@@ -2337,8 +2352,8 @@ export class MessageTriggerService {
         const senderApproved = await hasApprovedReceiptSender(tx, branchId);
         const recipe = senderApproved && proof && !parent.canceledByUser
             ? await this.readReceiptRecipe(tx, parent, proof, parent.recoveryReason) : null;
-        const sendable = recipe === "recipient_data_missing" ? null : recipe;
-        const due = Math.max(parent.scheduledFor.getTime(), sendable?.job.scheduledFor.getTime() ?? 0);
+        const dueAt = recipe?.job ? recipe.job.scheduledFor : recipe?.dueAt;
+        const due = Math.max(parent.scheduledFor.getTime(), dueAt?.getTime() ?? 0);
         const recheck = now.getTime() + RECEIPT_RECOVERY_RECHECK_MS;
         const nextCheckAt = new Date(due > now.getTime() ? Math.min(due, recheck) : recheck);
         const transition = async (state: "eligible" | "ineligible_terminal" | "admitted", documentId?: number) => {
@@ -2352,11 +2367,11 @@ export class MessageTriggerService {
             });
             return updated.count === 1;
         };
-        if (!recipe || !proof || parent.clientId === null) {
+        if (!recipe || !proof || parent.clientId === null || now.getTime() > due + RECEIPT_RECOVERY_WAIT_LIMIT_MS) {
             await transition("ineligible_terminal");
             return;
         }
-        if (recipe === "recipient_data_missing" || !recipe.targetMatches || due > now.getTime()) {
+        if (!recipe.job || !recipe.targetMatches || due > now.getTime()) {
             await transition("eligible");
             return;
         }
@@ -2395,7 +2410,9 @@ export class MessageTriggerService {
 
     private async readReceiptRecipe(
         tx: Prisma.TransactionClient, parent: message_trigger_job, proof: ReceiptObservation, reason: ReceiptRecoveryReason,
-    ): Promise<{ job: MessageTriggerJobEntity; targetMatches: boolean } | "recipient_data_missing" | null> {
+    ): Promise<{ job: MessageTriggerJobEntity; targetMatches: boolean }
+        // Only the recipient's data is missing; `dueAt` is null when the end date itself is missing.
+        | { job: null; dueAt: Date | null } | null> {
         const { branchId, clientId, ruleId } = parent;
         if (!branchId || clientId === null || parent.employeeScheduleId !== null || !parent.recoveryEpoch
             || !await lockClientForScheduleWrite(tx, branchId, clientId)) return null;
@@ -2408,11 +2425,17 @@ export class MessageTriggerService {
         const options = { manual: isManualMessageTriggerJob(parent) };
         const recipe = buildClientMessageRecipe(rule, client, parent.scheduledFor, options);
         if (!recipe) {
-            // Report missing data only when a phone and service dates alone would make a recipe.
-            const completed = buildClientMessageRecipe(rule, { ...client, phone: client.phone || "-",
+            // Report missing data only when a phone and service dates alone would make a recipe. A client
+            // held for the open service record is waiting, not unreachable: lift the hold for this probe so
+            // `dated` is the recipe the hold suppressed and its due time keeps the 90-day limit running.
+            const held = !options.manual && rule.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
+                && isServiceEndNoticeHeldForRecord(client);
+            const reachable = { ...client, phone: client.phone || "-", ...(held ? { serviceRecordIncomplete: false } : {}) };
+            const dated = buildClientMessageRecipe(rule, reachable, parent.scheduledFor, options);
+            const completed = dated ?? buildClientMessageRecipe(rule, { ...reachable,
                 startDate: client.startDate ?? parent.scheduledFor, endDate: client.endDate ?? parent.scheduledFor },
             parent.scheduledFor, options);
-            return completed ? "recipient_data_missing" : null;
+            return completed ? { job: null, dueAt: dated?.scheduledFor ?? null } : null;
         }
         return { job: MessageTriggerJobEntity.create({ ...recipe, branchId }),
             targetMatches: await targetClientStatusAllowsSend(tx, rule.targetClientStatus, branchId, clientId) };
@@ -2441,10 +2464,10 @@ export class MessageTriggerService {
                 && observation?.epoch?.getTime() === epoch.getTime()
                 && observation.event === rule.eventType && observation.slot === receiptRuleSlot(rule));
             const blockedAt = job.canceledAt ?? new Date();
-            await tx.message_trigger_job.updateMany({
+            const cancelReason = senderApproved ? job.cancelReason : MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON;
+            const updated = await tx.message_trigger_job.updateMany({
                 where: { id: job.id, branchId, status: "processing", claimToken: job.claimToken, recoveryReason: null },
-                data: { status: "canceled", canceledAt: blockedAt, firstBlockedAt: blockedAt,
-                    cancelReason: senderApproved ? job.cancelReason : MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON,
+                data: { status: "canceled", canceledAt: blockedAt, firstBlockedAt: blockedAt, cancelReason,
                     claimToken: null, processingDeadlineAt: null, nextAttemptAt: null,
                     recoveryReason: proof?.reason ?? RECEIPT_RECOVERY_REFUSED, recoveryEpoch: eligible ? epoch : null,
                     recoveryState: eligible ? "eligible" : "ineligible_terminal",
@@ -2453,7 +2476,32 @@ export class MessageTriggerService {
                         event: observation.event, slot: observation.slot, documentId: proof?.documentId ?? null,
                     } } } : {}) },
             });
+            // A held receipt leaves no draft pending on its canceled original.
+            if (updated.count === 1) await failHeldReceiptDrafts(tx, branchId!, job.id, cancelReason);
         });
+    }
+
+    /** A recovery child refused during its preparation: its original waits again if a wait can follow, or the child ends. */
+    private async settleRefusedReceiptChild(job: MessageTriggerJobEntity, proof: ReceiptRecoveryProof | null): Promise<void> {
+        const branchId = job.branchId!;
+        // Without a proof there is nothing to wait for.
+        if (!proof) await this.persistTriggerJobStatus(job, "persist canceled trigger preparation");
+        await this.messageAutomationBranchLockService!.runExclusive(branchId, async tx => {
+            // The fence writes the child itself, and a reopening deletes it: nothing to persist afterwards.
+            if (proof) await this.fenceReceiptChild(tx, job, "processing", undefined, false, job.cancelReason!);
+            const ended = await tx.message_trigger_job.findFirst({ where: { id: job.id, branchId, status: "canceled" },
+                select: { cancelReason: true } });
+            if (ended) await failHeldReceiptDrafts(tx, branchId, job.id, ended.cancelReason);
+        });
+    }
+
+    /** The bulk cancel never calls a fence, so the drafts of the jobs it just canceled end here. */
+    private async cancelDeniedSenderReceiptJobs(tx: Prisma.TransactionClient, branchId: string, now: Date,
+        jobId?: string): Promise<void> {
+        const canceled = await this.jobRepository.cancelDueReceiptJobsForDeniedSender?.(branchId, now, tx, jobId) ?? [];
+        for (const id of canceled) {
+            await failHeldReceiptDrafts(tx, branchId, id, MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON);
+        }
     }
 
     /** The existing transport retry owns its branch, source, rule and job locks. */
@@ -2469,25 +2517,46 @@ export class MessageTriggerService {
         const proof = parent && readReceiptObservation(parent.payload);
         if (!parent || !proof || proof.admittedDocumentId == null) return false;
         const current = await this.readReceiptRecipe(tx, parent, proof, child.recoveryReason);
-        if (!current || current === "recipient_data_missing" || !current.targetMatches || child.recipientPhone !== current.job.recipientPhone
+        if (!current?.job || !current.targetMatches || child.recipientPhone !== current.job.recipientPhone
             || child.scheduledFor.getTime() !== Math.max(parent.scheduledFor.getTime(), child.createdAt.getTime(), current.job.scheduledFor.getTime())) return false;
         return (await this.smsDelivery.checkReceiptRecovery(branchId, clientId,
             { kind: "prepared", job, admittedDocumentId: proof.admittedDocumentId }, tx)).kind === "ready";
     }
 
-    private async fenceOrdinaryReceiptProvider(tx: Prisma.TransactionClient, job: MessageTriggerJobEntity) {
+    private async fenceOrdinaryReceiptProvider(tx: Prisma.TransactionClient, job: MessageTriggerJobEntity,
+        observation: ObservedReceiptRule | null) {
         const branchId = job.branchId!;
         const clientId = job.clientId!;
         const senderApproved = await hasApprovedReceiptSender(tx, branchId);
         const clientLocked = await lockClientForScheduleWrite(tx, branchId, clientId);
+        // Lock order: client, then rule, then documents, as readReceiptRecipe does.
+        const rule = senderApproved && clientLocked && observation
+            ? await this.lockReceiptRule(tx, branchId, job.ruleId) : null;
+        const epoch = rule
+            ? await this.receiptRetrySettings!.readMemberEpoch(branchId, job.ruleId, "current_contract_pdf_pending", tx) : null;
         const readiness = senderApproved && clientLocked
             ? await this.smsDelivery!.checkReceiptRecovery(branchId, clientId, { kind: "prepared", job }, tx) : null;
         if (readiness?.kind === "ready") return "allow" as const;
-        const updated = await tx.message_trigger_job.updateMany({
-            where: { id: job.id, branchId, clientId, status: "dispatching", claimToken: job.claimToken },
-            data: { status: "canceled", canceledAt: new Date(), claimToken: null, processingDeadlineAt: null, nextAttemptAt: null,
-                cancelReason: senderApproved ? RECEIPT_RECOVERY_REFUSED : MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON },
-        });
+        const canceledAt = new Date();
+        const claim = { id: job.id, branchId, clientId, status: "dispatching", claimToken: job.claimToken };
+        const canceled = { status: "canceled", canceledAt, claimToken: null, processingDeadlineAt: null, nextAttemptAt: null,
+            cancelReason: senderApproved ? RECEIPT_RECOVERY_REFUSED : MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON };
+        // A wait can outlive this refusal: the original waits, on the terms of a refused preparation.
+        const documentId = readiness?.kind === "waiting" ? readiness.preparedDocumentId : undefined;
+        const waiting = documentId !== undefined && rule && epoch && observation
+            && observation.epoch?.getTime() === epoch.getTime()
+            && observation.event === rule.eventType && observation.slot === receiptRuleSlot(rule)
+            && !await this.hasStartedReceiptAttempt(tx, branchId, job.id)
+            ? await tx.message_trigger_job.findFirst({ where: { ...claim, attempts: 0, canceledByUser: false,
+                originalJobId: null, firstBlockedAt: null, recoveryReason: null }, select: { payload: true } })
+            : null;
+        const updated = await tx.message_trigger_job.updateMany({ where: claim, data: waiting && observation ? {
+            ...canceled, firstBlockedAt: canceledAt, recoveryReason: "current_contract_pdf_pending", recoveryEpoch: epoch,
+            recoveryState: "eligible", nextCheckAt: new Date(canceledAt.getTime() + RECEIPT_RECOVERY_RECHECK_MS),
+            payload: { ...(waiting.payload as Prisma.JsonObject), receiptRecovery: {
+                event: observation.event, slot: observation.slot, documentId,
+            } },
+        } : canceled });
         return updated.count === 1 ? "canceled" as const : "lost" as const;
     }
 
@@ -2508,7 +2577,10 @@ export class MessageTriggerService {
         tx: Prisma.TransactionClient, selected: Pick<message_trigger_job, "id" | "branchId" | "claimToken">,
         stage: "pending" | "processing" | "dispatching", prepared?: MessageTriggerJobEntity,
         expire = false,
-    ): Promise<"allow" | "canceled" | "released" | "lost"> {
+        // The skip message of a preparation that already refused this child: readiness is not asked again,
+        // as its cause may be gone by now while nothing has prepared the child.
+        skipMessage?: string,
+    ): Promise<"allow" | "canceled" | "released" | "reopened" | "lost"> {
         const child = await tx.message_trigger_job.findFirst({ where: { id: selected.id, branchId: selected.branchId, status: stage,
             ...(stage === "pending" ? {} : { claimToken: selected.claimToken }) } });
         if (!child || !child.branchId || !child.originalJobId || child.canceledByUser || !isReceiptRecoveryReason(child.recoveryReason)
@@ -2520,7 +2592,9 @@ export class MessageTriggerService {
         const cancel = async (reason: string) => {
             const updated = await tx.message_trigger_job.updateMany({ where, data: { status: "canceled", canceledAt: new Date(),
                 cancelReason: reason, nextAttemptAt: null, claimToken: null, processingDeadlineAt: null } });
-            return updated.count === 1 ? "canceled" as const : "lost" as const;
+            if (updated.count !== 1) return "lost" as const;
+            await failHeldReceiptDrafts(tx, branchId, child.id, reason);
+            return "canceled" as const;
         };
         if (!await hasApprovedReceiptSender(tx, branchId)) return cancel(MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON);
         const parent = await tx.message_trigger_job.findFirst({ where: { id: child.originalJobId, branchId,
@@ -2531,7 +2605,7 @@ export class MessageTriggerService {
         if (!parent || !proof || proof.admittedDocumentId == null || child.clientId === null
             || !this.receiptRetrySettings || !this.smsDelivery) return cancel(RECEIPT_RECOVERY_REFUSED);
         const recipe = await this.readReceiptRecipe(tx, parent, proof, child.recoveryReason);
-        if (!recipe || recipe === "recipient_data_missing" || !recipe.targetMatches) return cancel(RECEIPT_RECOVERY_REFUSED);
+        if (!recipe?.job || !recipe.targetMatches) return cancel(RECEIPT_RECOVERY_REFUSED);
         const due = new Date(Math.max(child.createdAt.getTime(), parent.scheduledFor.getTime(), recipe.job.scheduledFor.getTime()));
         const changed = child.scheduledFor.getTime() !== due.getTime() || child.recipientPhone !== recipe.job.recipientPhone
             || agentBindingHash(agentAutomationSourcePayload(child.payload, child.templateKey))
@@ -2540,22 +2614,12 @@ export class MessageTriggerService {
         // A previously prepared draft may exist for a quiet/occurrence hold. Only
         // an unstarted draft can be retired when a refreshed snapshot is needed.
         if (changed) {
-            const started = await tx.message_log.findFirst({ where: { branchId, triggerJobId: child.id,
-                OR: [{ providerCallStartedAt: { not: null } }, { providerAcceptanceState: { not: "prepared" } }] },
-                select: { id: true } });
-            if (started) return cancel(RECEIPT_RECOVERY_REFUSED);
+            if (await this.hasStartedReceiptAttempt(tx, branchId, child.id)) return cancel(RECEIPT_RECOVERY_REFUSED);
             const updated = await tx.message_trigger_job.updateMany({ where, data: { status: "pending",
                 scheduledFor: due, recipientPhone: recipe.job.recipientPhone, payload: recipe.job.payload as unknown as Prisma.InputJsonObject,
                 claimToken: null, processingDeadlineAt: null, cancelReason: null } });
             if (updated.count !== 1) return "lost";
-            await tx.$executeRaw(Prisma.sql`
-                UPDATE message_log SET trigger_job_id = NULL, provider_acceptance_key = NULL,
-                    provider_acceptance_fingerprint = NULL, status = 'failed', next_retry_at = NULL,
-                    error_message = ${CLIENT_DATE_AUTOMATION_CHANGED_REASON}, updated_at = clock_timestamp(),
-                    variables = variables || jsonb_build_object('supersededTriggerJobId', ${child.id}::text)
-                WHERE branch_id = ${branchId}::uuid AND trigger_job_id = ${child.id} AND provider = 'aligo_sms'
-                  AND provider_acceptance_state = 'prepared' AND provider_call_started_at IS NULL
-            `);
+            await this.retireReceiptDrafts(tx, branchId, child.id, CLIENT_DATE_AUTOMATION_CHANGED_REASON);
             await this.bindReceiptChild(tx, branchId, child.id);
             return "released";
         }
@@ -2582,10 +2646,55 @@ export class MessageTriggerService {
             }
         }
         if (due > new Date()) return "lost";
-        const readiness = await this.smsDelivery.checkReceiptRecovery(branchId, child.clientId, prepared
-            ? { kind: "prepared", job: prepared, admittedDocumentId: proof.admittedDocumentId }
-            : { kind: "pinned", documentId: proof.admittedDocumentId }, tx);
-        return readiness.kind === "ready" ? "allow" : cancel(RECEIPT_RECOVERY_REFUSED);
+        const readiness = skipMessage !== undefined ? { kind: "waiting" as const }
+            : await this.smsDelivery.checkReceiptRecovery(branchId, child.clientId, prepared
+                ? { kind: "prepared", job: prepared, admittedDocumentId: proof.admittedDocumentId }
+                : { kind: "pinned", documentId: proof.admittedDocumentId }, tx);
+        if (readiness.kind === "ready") return "allow";
+        const refusedReason = skipMessage ?? RECEIPT_RECOVERY_REFUSED;
+        // A wait can outlive this refusal: the original waits again, unless an attempt of this
+        // child may have reached the provider or it has already done so too often.
+        if (readiness.kind === "terminal" || await this.hasStartedReceiptAttempt(tx, branchId, child.id)) {
+            return cancel(refusedReason);
+        }
+        const reopenings = proof.reopenings ?? 0;
+        const canceled = await cancel(refusedReason);
+        if (canceled === "lost") return canceled;
+        if (reopenings >= RECEIPT_RECOVERY_REOPEN_LIMIT) {
+            this.logger.warn(`Receipt recovery reopen limit reached for job ${parent.id}`);
+            return canceled;
+        }
+        const reopened = await tx.message_trigger_job.updateMany({
+            where: { id: parent.id, branchId, status: "canceled", canceledByUser: false, recoveryState: "admitted",
+                recoveryEpoch: child.recoveryEpoch, originalJobId: null },
+            data: { recoveryState: "eligible", nextCheckAt: new Date(Date.now() + RECEIPT_RECOVERY_RECHECK_MS),
+                payload: { ...(parent.payload as Prisma.JsonObject), receiptRecovery: { event: proof.event, slot: proof.slot,
+                    documentId: proof.admittedDocumentId, reopenings: reopenings + 1 } } },
+        });
+        if (reopened.count !== 1) return canceled;
+        await this.retireReceiptDrafts(tx, branchId, child.id, RECEIPT_RECOVERY_REFUSED);
+        // The next admission creates a new child, and an original has room for only one.
+        await tx.message_trigger_job.delete({ where: { id: child.id, branchId } });
+        this.logger.warn(`Receipt recovery reopened job ${parent.id} (${reopenings + 1})`);
+        return "reopened";
+    }
+
+    private async hasStartedReceiptAttempt(tx: Prisma.TransactionClient, branchId: string, jobId: string): Promise<boolean> {
+        return !!await tx.message_log.findFirst({ where: { branchId, triggerJobId: jobId,
+            OR: [{ providerCallStartedAt: { not: null } }, { providerAcceptanceState: { not: "prepared" } }] },
+            select: { id: true } });
+    }
+
+    /** Detaches a child's unstarted drafts, so no later read, release or resend can use them. */
+    private async retireReceiptDrafts(tx: Prisma.TransactionClient, branchId: string, jobId: string, reason: string): Promise<void> {
+        await tx.$executeRaw(Prisma.sql`
+            UPDATE message_log SET trigger_job_id = NULL, provider_acceptance_key = NULL,
+                provider_acceptance_fingerprint = NULL, status = 'failed', next_retry_at = NULL,
+                error_message = ${reason}, updated_at = clock_timestamp(),
+                variables = variables || jsonb_build_object('supersededTriggerJobId', ${jobId}::text)
+            WHERE branch_id = ${branchId}::uuid AND trigger_job_id = ${jobId} AND provider = 'aligo_sms'
+              AND provider_acceptance_state = 'prepared' AND provider_call_started_at IS NULL
+        `);
     }
 
     async dispatchDueJobs(): Promise<void> {
@@ -2615,7 +2724,7 @@ export class MessageTriggerService {
             for (const branchId of branchIds.filter(id => !approvedBranchIds.has(id))) {
                 await this.messageAutomationBranchLockService!.runExclusive(branchId, async tx => {
                     if (!await hasApprovedReceiptSender(tx, branchId)) {
-                        await this.jobRepository.cancelDueReceiptJobsForDeniedSender!(branchId, now, tx);
+                        await this.cancelDeniedSenderReceiptJobs(tx, branchId, now);
                     }
                 });
             }
@@ -3789,6 +3898,7 @@ export class MessageTriggerService {
                 endDate: true,
                 serviceStatus: true,
                 serviceEndNoticeSentAt: true,
+                bookingConfirmedAt: true,
                 duration: true,
                 fullPrice: true,
                 grant: true,
@@ -3796,12 +3906,17 @@ export class MessageTriggerService {
                 ...(supportsAreaId ? { area: { select: { bankAccountInfo: { select: { bankName: true, accNum: true } } } } } : {}),
                 ...(supportsCreatedAt ? { createdAt: true } : {}),
             },
-        }) as ClientTriggerSource[];
+        }) as Array<Omit<ClientTriggerSource, "serviceRecordIncomplete"> & { bookingConfirmedAt: Date | null }>;
 
-        const latched = new Set(rule.eventType === MessageTriggerEventType.SERVICE_END
-            ? await loadLatchedClientIds(transaction ?? this.prisma, branchId, clients.map(({ id }) => id)) : []);
-        for (const client of clients) {
-            if (latched.has(client.id)) continue;
+        // One read for the whole branch: the latch skip and the end-notice hold both come from it.
+        const completion = rule.eventType === MessageTriggerEventType.SERVICE_END
+            ? await loadClientRecordCompletion(transaction ?? this.prisma, branchId, clients.map(({ id }) => id))
+            : new Map<number, ClientRecordCompletion>();
+        for (const { bookingConfirmedAt, ...fields } of clients) {
+            const state = completion.get(fields.id);
+            if (state === "latched") continue;
+            const client: ClientTriggerSource = { ...fields,
+                serviceRecordIncomplete: state === "incomplete" && bookingConfirmedAt !== null };
             const job = this.buildClientJob(rule, client);
             await this.persistPendingJob(job, rule, includePast, rule.jobsStale, false, transaction);
         }
@@ -4675,6 +4790,21 @@ export class MessageTriggerService {
         return processed;
     }
 
+    /** Send-time read of the hold facts; the same pure function the builder uses decides. */
+    private async isServiceEndNoticeHeldForRecord(db: Prisma.TransactionClient, transaction: Prisma.TransactionClient | undefined,
+        branchId: string, clientId: number, ruleId: string): Promise<boolean> {
+        const client = await db.client.findFirst({ where: { id: clientId, branchId, deletedAt: null },
+            select: { serviceStatus: true, endDate: true, bookingConfirmedAt: true } });
+        if (!client) return false;
+        const state = (await loadClientRecordCompletion(db, branchId, [clientId])).get(clientId) ?? "none";
+        if (!isServiceEndNoticeHeldForRecord({ serviceRecordIncomplete: state === "incomplete" && client.bookingConfirmedAt !== null,
+            serviceRecordCompletedForDispatchAt: state === "latched" ? true : undefined,
+            serviceStatus: client.serviceStatus, endDate: client.endDate })) return false;
+        // The builder never holds a before-end rule (completion could not rebuild it); the job must not be held either.
+        const rule = await this.ruleRepository.findByIdIncludingGlobal(branchId, ruleId, transaction);
+        return !(rule && isBeforeServiceEndReminder(rule));
+    }
+
     private async attemptDispatchClaimedJob(
         job: MessageDispatchSelectedJob,
         sentIds: ReadonlySet<string>,
@@ -4691,6 +4821,13 @@ export class MessageTriggerService {
             && !isManualMessageTriggerRule({ id: job.ruleId, templateKey: job.templateKey });
         const receiptChild = job.dedupeKey.startsWith(RECEIPT_RECOVERY_PREFIX);
         if (receiptChild && (!automaticReceipt || resend)) return false;
+        // An automatic end notice may wait for the service record; a recovery child, a manual,
+        // task or reserved job never does (its client rule is not rebuilt at completion).
+        const holdableEndNotice = automaticJob && !receiptChild && !!job.branchId && job.clientId !== null
+            && job.employeeScheduleId === null && job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
+            && job.recipientType === MessageTriggerRecipientType.CLIENT && !job.payload.taskAutomationReference
+            && !isReservedAutomationJob(job);
+        let heldForRecordCanceled = false;
         let observedReceiptRule: ObservedReceiptRule | null = null;
         const automaticRecordLink = automaticJob && job.ruleId === SERVICE_RECORD_LINK_RULE_ID;
         const usesRecordLinkFence = automaticRecordLink && !!this.jobRepository.fenceServiceRecordLinkAttempt;
@@ -4713,6 +4850,21 @@ export class MessageTriggerService {
         const claim = async (transaction?: Prisma.TransactionClient): Promise<string | null> => {
             if (isRecordLinkGroup(job) && !sentIds.has(job.id)
                 && (!job.branchId || !transaction)) return null;
+            // The end notice waits for the service record. This runs before every receipt fence so a held job
+            // is cancelled with the reversible reason and never gets `first_blocked_at` or a recovery state.
+            if (holdableEndNotice && !sentIds.has(job.id) && (resend || transaction)
+                && await this.isServiceEndNoticeHeldForRecord(transaction ?? this.prisma, transaction, job.branchId!, job.clientId!, job.ruleId)) {
+                this.logger.log(`End notice job ${job.id} (branch ${job.branchId}, client ${job.clientId}) is held until the service record is complete`);
+                // A refused resend leaves the row needs_setup untouched; staff get the existing 409.
+                if (resend) return null;
+                const canceled = await transaction!.message_trigger_job.updateMany({
+                    where: { id: job.id, branchId: job.branchId!, clientId: job.clientId!, status: "pending", canceledByUser: false },
+                    data: { status: "canceled", canceledAt: new Date(), cancelReason: CLIENT_DATE_AUTOMATION_CHANGED_REASON,
+                        claimToken: null, nextAttemptAt: null },
+                });
+                heldForRecordCanceled = canceled.count === 1;
+                return null;
+            }
             if (automaticReceipt && transaction && !resend && !sentIds.has(job.id)) {
                 if (receiptChild) {
                     const fence = await this.fenceReceiptChild(transaction, job, "pending", undefined, true);
@@ -4720,7 +4872,7 @@ export class MessageTriggerService {
                     const current = await this.jobRepository.findByIdInBranch(job.branchId!, job.id, transaction);
                     if (!current || agentAutomationConcreteJobDigest(current) !== agentAutomationConcreteJobDigest(job)) return null;
                 } else if (!await hasApprovedReceiptSender(transaction, job.branchId!)) {
-                    await this.jobRepository.cancelDueReceiptJobsForDeniedSender?.(job.branchId!, new Date(), transaction, job.id);
+                    await this.cancelDeniedSenderReceiptJobs(transaction, job.branchId!, new Date(), job.id);
                     return null;
                 } else if (!await this.jobRepository.fenceOrdinaryReceiptPending?.(transaction, job, new Date())) {
                     return null;
@@ -4788,6 +4940,10 @@ export class MessageTriggerService {
             ? await this.messageAutomationBranchLockService.runExclusive(job.branchId, (transaction) => claim(transaction))
             : await claim();
         if (!claimed) {
+            if (heldForRecordCanceled) {
+                job.cancel(CLIENT_DATE_AUTOMATION_CHANGED_REASON);
+                return true;
+            }
             if (recordLinkCanceled) {
                 job.cancel(recordLinkCanceled);
                 return true;
@@ -4824,6 +4980,22 @@ export class MessageTriggerService {
         }
 
         if (!isManualMessageTriggerJob(job) && await this.cancelTerminatedClientServiceDateJob(job)) return true;
+
+        // A caregiver reminder whose assignment is gone says so in its own words. The authority gate refuses the same
+        // schedule states below, but with the consent reason; this check only decides the recorded reason.
+        if (isServiceRecordReminderRuleId(job.ruleId)) {
+            const schedule = job.employeeScheduleId && job.branchId && job.clientId !== null
+                ? await this.prisma.employee_schedule.findFirst({
+                    where: { id: job.employeeScheduleId, clientId: job.clientId, branchId: job.branchId },
+                    select: { replaced: true, terminatedAt: true },
+                })
+                : null;
+            if (!schedule || schedule.replaced || schedule.terminatedAt) {
+                job.cancel(`메시지 발송 건너뜀: ${SERVICE_RECORD_REMINDER_SKIP_REASONS.ASSIGNMENT_CHANGED}`);
+                await this.persistTriggerJobStatus(job, "persist ended service record reminder job");
+                return true;
+            }
+        }
 
         let linkClient: { serviceStatus: string | null; startDate: Date | null; endDate: Date | null; bookingConfirmedAt: Date | null } | null = null;
         if (automaticRecordLink && !usesRecordLinkFence) {
@@ -4916,7 +5088,10 @@ export class MessageTriggerService {
         }
 
         job.markProcessing(claimToken);
+        // A caregiver reminder has no recipe to rebuild from: its send-time recheck (the payload enricher)
+        // is what decides whether it still goes out.
         if (resend && automaticJob && job.ruleId !== SERVICE_RECORD_LINK_RULE_ID
+            && job.ruleId !== SERVICE_RECORD_REMINDER_RULE_ID && job.ruleId !== SERVICE_RECORD_MISSED_DATES_RULE_ID
             && !job.payload.agentAutomationSeal) {
             if (!(await this.rebuildClaimedJobFromRecipe(job, true))) return true;
         }
@@ -5004,9 +5179,10 @@ export class MessageTriggerService {
                 // Delivery policy skips can cancel in memory without writing
                 // the job. Persist through the claim-token fence so the row
                 // cannot remain processing or overwrite a newer claim.
-                const proof = automaticReceipt && !receiptChild && !resend ? this.smsDelivery!.receiptRefusal(job) : undefined;
-                if (proof !== undefined) await this.captureReceiptCancellation(job, proof, observedReceiptRule);
-                else await this.persistTriggerJobStatus(job, "persist canceled trigger preparation");
+                const proof = automaticReceipt && !resend ? this.smsDelivery!.receiptRefusal(job) : undefined;
+                if (proof === undefined) await this.persistTriggerJobStatus(job, "persist canceled trigger preparation");
+                else if (receiptChild) await this.settleRefusedReceiptChild(job, proof);
+                else await this.captureReceiptCancellation(job, proof, observedReceiptRule);
             }
             return true;
         }
@@ -5039,7 +5215,7 @@ export class MessageTriggerService {
         if (automaticReceipt) {
             this.smsDelivery!.setReceiptProviderFence(job, tx => receiptChild
                 ? this.fenceReceiptChild(tx, job, "dispatching", job)
-                : this.fenceOrdinaryReceiptProvider(tx, job));
+                : this.fenceOrdinaryReceiptProvider(tx, job, resend ? null : observedReceiptRule));
         }
         if (await this.deliverClaimedJob(job, preparation, resend) === "preserve-stored"
             || ((automaticReceipt || isRecordLinkGroup(job)) && !job.claimToken)) return true;
@@ -5430,6 +5606,9 @@ export class MessageTriggerService {
             await this.jobRepository.update(job);
             return true;
         } catch (error) {
+            // A refused recovery child is deleted when its original goes back to waiting: nothing to record.
+            if (job.dedupeKey.startsWith(RECEIPT_RECOVERY_PREFIX)
+                && !await this.jobRepository.findByIdInBranch(job.branchId!, job.id)) return false;
             const failure = isStandaloneReceiptJob(job) ? new Error("Standalone receipt preparation could not be persisted") : error;
             job.markFailed(failure instanceof Error ? failure.message : String(failure));
             try {

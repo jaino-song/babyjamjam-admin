@@ -32,7 +32,14 @@ describe("ChatWorkspaceStats truthful independent states", () => {
     it("loads each card independently and keeps provider status independent", () => {
         mockContracts.mockReturnValue({ data: undefined, isError: false, isPending: true, refetch: mockRetryContracts });
         render(<ChatWorkspaceStats data-component="desktop_chat_workspace_stats" />);
-        expect(screen.queryByText("계약서 필요")).not.toBeInTheDocument();
+        const contractLabel = screen.getByText("계약서 필요");
+        const contractCard = contractLabel.closest('[data-slot="stat-mini"]');
+        const contractValue = contractCard?.querySelector('[data-slot="stat-mini-value"]');
+        expect(contractLabel).toBeVisible();
+        expect(contractCard).toHaveAttribute("aria-busy", "true");
+        expect(contractCard?.querySelector('[data-slot="stat-mini-icon"] svg')).toBeInTheDocument();
+        expect(contractValue).toHaveClass("skeleton-base");
+        expect(contractValue).toBeEmptyDOMElement();
         expect(screen.getByText("종료 예정 산모")).toBeInTheDocument();
         expect(screen.getByText("2")).toBeInTheDocument();
         expect(screen.getByText("전자문서 실제 공급자 슬롯")).toBeInTheDocument();

@@ -8,6 +8,7 @@ import type { Client } from "@/lib/client/types";
 import DashboardPage from "./page";
 
 jest.mock("next/navigation", () => ({
+  usePathname: () => "/dashboard",
   useRouter: () => ({ replace: jest.fn() }),
   useSearchParams: () => new URLSearchParams(),
   redirect: jest.fn(),
@@ -74,7 +75,10 @@ function rowTexts(container: HTMLElement, field: "title" | "subtitle") {
 }
 
 function statValues(container: HTMLElement) {
-  return Array.from(container.querySelectorAll('[data-slot="stat-mini-value"]'), (node) => node.textContent);
+  // The shared jobs card is not a statistic of this page; its own loading is covered separately.
+  return Array.from(container.querySelectorAll('[data-slot="stat-mini-value"]'))
+    .filter((node) => !node.closest('[data-component*="_stats_document-jobs"]'))
+    .map((node) => node.textContent);
 }
 
 const originalObserver = Object.getOwnPropertyDescriptor(globalThis, "IntersectionObserver");

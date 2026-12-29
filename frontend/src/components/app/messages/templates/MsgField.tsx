@@ -3,14 +3,16 @@ import { Textarea } from "@/components/ui/textarea";
 interface MsgFieldProps {
   value: string;
   label: string;
+  /** Full data-component path of this field, owned by the caller (parent path + `_field`). */
+  dataComponent: string;
   onChange?: (value: string) => void;
 }
 
-export const MsgField = ({ value, label, onChange }: MsgFieldProps) => {
+export const MsgField = ({ value, label, dataComponent, onChange }: MsgFieldProps) => {
   return (
     <Textarea
       aria-label={label}
-      data-component="desktop_messages_sections_msg-field"
+      data-component={dataComponent}
       value={value}
       readOnly={!onChange}
       onChange={(e) => onChange?.(e.target.value)}

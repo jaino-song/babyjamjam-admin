@@ -1,6 +1,7 @@
 import { ConflictException, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { EMPLOYEE_SCHEDULE_OVERLAP_CODE } from "application/policies/employee-schedule-invariants.policy";
+import { applyClientServiceRecordCompletion, isClientCompletionBeforeStart } from "application/services/service-record-client-completion.service";
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
 import { refreshTokenExpiry } from "application/services/service-record-schedule-realignment.service";
 import { ServiceRecordTokenService } from "application/services/service-record-token.service";
@@ -133,6 +134,130 @@ describe("client service-record completion", () => {
         jest.mocked(captureServiceRecordError).mockClear();
     });
     afterEach(() => jest.useRealTimers());
+
+    it("skips client completion on submission when the last counted day is before the client start date", async () => {
+        const f = setup({ session: "2026-11-18" });
+        const record = await f.service.recompute(f.first.id, f.tx as never);
+        const originalEnd = at("2026-12-18");
+
+        expect(f.client.endDate).toEqual(originalEnd);
+        expect(f.schedule.endDate).toEqual(originalEnd);
+        expect(f.assignment.endDate).toEqual(originalEnd);
+        expect(record.endDate).toEqual(originalEnd);
+        expect(f.first.completedAt).toEqual(now);
+        expect(f.tx.admin_audit_event.create).not.toHaveBeenCalled();
+        expect(f.tokenExpiry()).toEqual(getServiceRecordTokenExpiresAt(originalEnd));
+        expect(f.tx.employee_schedule.updateMany).not.toHaveBeenCalled();
+        expect(f.tx.service_record_case.updateMany).not.toHaveBeenCalled();
+        expect(f.tx.service_record_assignment.updateMany).not.toHaveBeenCalled();
+        expect(f.tx.service_record_token.updateMany).not.toHaveBeenCalled();
+        expect(f.tx.message_trigger_job.updateMany).not.toHaveBeenCalled();
+        expect(f.tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+        expect(f.fence.appendScheduleWriteFence).not.toHaveBeenCalled();
+        expect(f.tx.client.updateMany.mock.calls.some(([{ data }]) => "endDate" in data)).toBe(false);
+    });
+
+    it("warns once when submission completion is skipped before the client start date", async () => {
+        const f = setup({ session: "2026-11-18" });
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        try {
+            await f.service.recompute(f.first.id, f.tx as never);
+
+            expect(warn.mock.calls).toStrictEqual([[{
+                message: "Completion skipped: last counted record is before the client start date",
+                clientId,
+                errorCode: "BEFORE_START",
+            }]]);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it("skips completion and message reconciliation on root recompute before the client start date", async () => {
+        const f = setup({ session: "2026-11-18" });
+        await f.service.recompute(f.first.id);
+
+        expect(f.messages.reconcileServiceRecordDateRules).not.toHaveBeenCalled();
+        expect(f.client.endDate).toEqual(at("2026-12-18"));
+        expect(f.tx.admin_audit_event.create).not.toHaveBeenCalled();
+    });
+
+    it("returns false before beforeWrite when the last counted day precedes the client start date", async () => {
+        const f = setup({ session: "2026-11-18", priorCompletion: true });
+        const beforeWrite = jest.fn();
+
+        await expect(applyClientServiceRecordCompletion(f.tx as never, scope, now, f.fence as never, { beforeWrite }))
+            .resolves.toBe(false);
+        expect(beforeWrite).not.toHaveBeenCalled();
+        expect(f.tx.client.updateMany).not.toHaveBeenCalled();
+        expect(f.tx.admin_audit_event.create).not.toHaveBeenCalled();
+    });
+
+    it("completes when the last counted day is on the client start date", async () => {
+        const f = setup({ session: "2026-11-20" });
+        await f.service.recompute(f.first.id, f.tx as never);
+
+        expect(f.client.endDate).toEqual(at("2026-11-20"));
+        expect(f.client.serviceStatus).toBe("completed");
+        expect(f.tx.admin_audit_event.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("detects only count-complete records before the start date without writing or warning", async () => {
+        const before = setup({ session: "2026-11-18", priorCompletion: true });
+        const onStart = setup({ session: "2026-11-20", priorCompletion: true });
+        const missingDay = setup({ session: "2026-11-18", priorCompletion: true });
+        missingDay.first.requiredSessionCount = 2;
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        try {
+            await expect(isClientCompletionBeforeStart(before.tx as never, scope)).resolves.toBe(true);
+            await expect(isClientCompletionBeforeStart(onStart.tx as never, scope)).resolves.toBe(false);
+            await expect(isClientCompletionBeforeStart(missingDay.tx as never, scope)).resolves.toBe(false);
+
+            for (const { tx, fence } of [before, onStart, missingDay]) {
+                expect(tx.admin_audit_event.create).not.toHaveBeenCalled();
+                expect(tx.client.updateMany).not.toHaveBeenCalled();
+                expect(tx.employee_schedule.updateMany).not.toHaveBeenCalled();
+                expect(tx.service_record_case.updateMany).not.toHaveBeenCalled();
+                expect(tx.service_record_assignment.updateMany).not.toHaveBeenCalled();
+                expect(tx.service_record_token.updateMany).not.toHaveBeenCalled();
+                expect(tx.message_trigger_job.updateMany).not.toHaveBeenCalled();
+                expect(tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+                expect(fence.appendScheduleWriteFence).not.toHaveBeenCalled();
+            }
+            expect(warn).not.toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it("repeatedly skips backfill before the client start date without a BEFORE_START warning", async () => {
+        const f = setup({ session: "2026-11-18", priorCompletion: true });
+        const backfillAt = new Date("2026-12-14T05:00:00Z");
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        try {
+            await expect(f.service.backfillCompletedClients(backfillAt)).resolves.toBe(0);
+            await expect(f.service.backfillCompletedClients(backfillAt)).resolves.toBe(0);
+
+            expect(f.client.endDate).toEqual(at("2026-12-18"));
+            expect(f.tx.client.updateMany).not.toHaveBeenCalled();
+            expect(f.tx.admin_audit_event.create).not.toHaveBeenCalled();
+            expect(f.messages.reconcileServiceRecordDateRules).not.toHaveBeenCalled();
+            expect(captureServiceRecordError).not.toHaveBeenCalled();
+            expect(warn).not.toHaveBeenCalledWith(expect.objectContaining({ errorCode: "BEFORE_START" }));
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it("preserves the existing rule that the last counted day across all cases decides completion", async () => {
+        const f = setup({ session: "2026-11-18", twins: true });
+        await f.service.recompute(f.first.id, f.tx as never);
+        await f.service.recompute(f.second.id, f.tx as never);
+
+        expect(f.client.endDate).toEqual(at("2026-12-11"));
+        expect(f.client.serviceStatus).toBe("completed");
+        expect(f.tx.admin_audit_event.create).toHaveBeenCalledTimes(1);
+    });
 
     it.each(["2026-12-18", "2026-12-06"])("sets the period to the last counted day from an original end of %s", async (end) => {
         const f = setup({ end });

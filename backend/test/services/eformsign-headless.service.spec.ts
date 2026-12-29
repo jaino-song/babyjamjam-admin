@@ -21,10 +21,19 @@ jest.mock("../../infrastructure/automation/eformsign-finalize-gates", () => ({
     runEformsignFinalizeGates: jest.fn().mockResolvedValue("success-latched"),
 }));
 
+jest.mock("../../infrastructure/automation/eformsign-temp-save-gates", () => ({
+    runEformsignTempSaveGates: jest.fn(async (_page: unknown, onSaveClick: () => void) => onSaveClick()),
+}));
+
 import { EformsignService } from "application/services/eformsign.service";
 import { EformsignHeadlessService } from "../../infrastructure/automation/eformsign-headless.service";
 import { runEformsignCreationGates } from "../../infrastructure/automation/eformsign-creation-gates";
 import { runEformsignFinalizeGates } from "../../infrastructure/automation/eformsign-finalize-gates";
+import { runEformsignTempSaveGates } from "../../infrastructure/automation/eformsign-temp-save-gates";
+import {
+    buildEformsignStubDocument,
+    EFORMSIGN_STUB_REVIEW_DOCUMENT_ID,
+} from "../../infrastructure/vendor-stubs/e2e-vendor-stubs";
 
 describe("EformsignHeadlessService", () => {
     let service: EformsignHeadlessService;
@@ -171,6 +180,15 @@ describe("EformsignHeadlessService", () => {
             await expect(service.dispatchFinalize(params)).resolves.toMatchObject({ ok: true });
             expect(getDocumentById).toHaveBeenCalledWith("test", "doc");
             expect(runEformsignFinalizeGates).toHaveBeenCalledTimes(1);
+        });
+
+        it("applies the same recipient check before a review temp save", async () => {
+            getDocumentById.mockResolvedValue({ current_status: { step_recipients: [] } });
+
+            await expect(service.dispatchReviewTempSave(params)).rejects.toThrow(/recipients could not be verified/);
+
+            expect(launchMock).not.toHaveBeenCalled();
+            expect(runEformsignTempSaveGates).not.toHaveBeenCalled();
         });
     });
 
@@ -520,6 +538,55 @@ describe("EformsignHeadlessService", () => {
             gateOutcome: "success-latched",
         }));
         expect(onProgress).toHaveBeenCalledWith("sent");
+    });
+
+    describe("dispatchReviewTempSave", () => {
+        const params = { documentId: "doc-9", documentOption: { mode: { type: "02", document_id: "doc-9" } } };
+
+        it("runs only the temp-save gate, never the finalize or creation gates", async () => {
+            await expect(service.dispatchReviewTempSave(params)).resolves.toMatchObject({
+                ok: true, saveClicked: true,
+            });
+
+            expect(runEformsignTempSaveGates).toHaveBeenCalledTimes(1);
+            expect(runEformsignFinalizeGates).not.toHaveBeenCalled();
+            expect(runEformsignCreationGates).not.toHaveBeenCalled();
+            expect(contextMock.close).toHaveBeenCalled();
+        });
+
+        it("reports that nothing was clicked when the gate fails before 임시 저장", async () => {
+            (runEformsignTempSaveGates as jest.Mock).mockRejectedValueOnce(new Error("menu button was not found"));
+
+            await expect(service.dispatchReviewTempSave(params)).resolves.toMatchObject({
+                ok: false, saveClicked: false,
+            });
+        });
+
+        it("reports the click when the SDK callback never arrives", async () => {
+            pageMock.waitForFunction
+                .mockResolvedValueOnce(undefined)
+                .mockRejectedValueOnce(new Error("Timeout 30000ms exceeded"));
+
+            await expect(service.dispatchReviewTempSave(params)).resolves.toMatchObject({
+                ok: false, saveClicked: true,
+            });
+        });
+
+        it("persists the values in the vendor stub without launching Chromium", async () => {
+            configGetMock.mockImplementation((key: string) => key === "E2E_VENDOR_STUBS" ? "1" : undefined);
+
+            await expect(service.dispatchReviewTempSave({
+                documentId: EFORMSIGN_STUB_REVIEW_DOCUMENT_ID,
+                documentOption: { prefill: { fields: [{ id: "제공인력 1 성명", value: "박제공" }] } },
+            })).resolves.toMatchObject({ ok: true, saveClicked: true });
+
+            const saved = buildEformsignStubDocument(EFORMSIGN_STUB_REVIEW_DOCUMENT_ID);
+            expect(saved.fields).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: "제공인력 1 성명", value: "박제공" }),
+            ]));
+            expect(saved.current_status).toMatchObject({ status_type: 1, step_type: 6 });
+            expect(launchMock).not.toHaveBeenCalled();
+        });
     });
 
     it("dispatchFinalize calls the finalize gate runner", async () => {

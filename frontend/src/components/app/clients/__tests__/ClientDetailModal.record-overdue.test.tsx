@@ -9,7 +9,7 @@ const client: Client = {
   address: null, phone: null, primaryEmployee: null, secondaryEmployee: null,
   type: "일반", duration: 10, fullPrice: null, grant: null, actualPrice: null,
   startDate: null, endDate: null, careCenter: false, voucherClient: false,
-  breastPump: false, serviceStatus: "active", bookingConfirmedAt: null,
+  breastPump: false, serviceStatus: "completed", bookingConfirmedAt: null,
   eDocId: null, hasSigned: false, documentStatus: null,
 };
 const headerSelector = '[data-component="desktop_clients-detail_modal_header"]';
@@ -27,7 +27,7 @@ function renderModal(client: Client) {
 it("shows the notice right after the header's status badge wrapper", () => {
   const header = renderModal({ ...client, serviceRecordOverdue: true });
   const notice = within(header).getByRole("status");
-  const badgeWrapper = within(header).getByText("진행중").parentElement;
+  const badgeWrapper = within(header).getByText("기록 미완료").parentElement;
 
   expect(notice).toBe(header.querySelector(noticeSelector));
   expect(notice.textContent).toBe("제공기록지가 완료되지 않았습니다. 확인해 주세요");
@@ -41,4 +41,26 @@ it.each([
 ])("does not render a notice when the flag is $name", ({ row }) => {
   const header = renderModal(row);
   expect(header.querySelector(noticeSelector)).not.toBeInTheDocument();
+});
+
+it("shows 기록 미완료 in the header when the record is overdue and 완료 otherwise", () => {
+  const overdueHeader = renderModal({ ...client, serviceRecordOverdue: true });
+  expect(within(overdueHeader).getByText("기록 미완료")).toBeInTheDocument();
+  expect(within(overdueHeader).queryByText("완료")).not.toBeInTheDocument();
+  expect(within(overdueHeader).getByText("제공기록지가 완료되지 않았습니다. 확인해 주세요")).toBeInTheDocument();
+});
+
+it.each([
+  { name: "false", row: { ...client, serviceRecordOverdue: false } },
+  { name: "absent", row: client },
+])("shows 완료 in the header when the flag is $name", ({ row }) => {
+  const header = renderModal(row);
+  expect(within(header).getByText("완료")).toBeInTheDocument();
+  expect(within(header).queryByText("기록 미완료")).not.toBeInTheDocument();
+});
+
+it("does not turn another status into 기록 미완료 even when the flag is set", () => {
+  const header = renderModal({ ...client, serviceStatus: "active", serviceRecordOverdue: true });
+  expect(within(header).getByText("진행중")).toBeInTheDocument();
+  expect(within(header).queryByText("기록 미완료")).not.toBeInTheDocument();
 });

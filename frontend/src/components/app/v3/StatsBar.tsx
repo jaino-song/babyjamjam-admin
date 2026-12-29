@@ -44,7 +44,7 @@ export function StatsBar({
   if (items.length === 0 && !documentJobsVisible) return null;
 
   return (
-    <div data-component={`${name}_stats`} className="flex flex-wrap gap-[calc(16px*var(--glint-ui-scale,1))]">
+    <div data-component={`${name}_stats`} data-slot="stats-bar" data-source-component="StatsBar" className="flex flex-wrap gap-[calc(16px*var(--glint-ui-scale,1))]">
       {showDocumentJobs ? (
         <DocumentJobsStatMini mode={showDocumentJobs} density={density} name={name} />
       ) : null}
@@ -57,7 +57,6 @@ export function StatsBar({
           label={item.label}
           counter={item.counter}
           colorIndex={item.colorIndex ?? idx}
-          animationDelay={`${idx * 0.08}s`}
           isLoading={item.isLoading ?? isLoading}
           density={density}
         />

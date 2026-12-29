@@ -15,6 +15,10 @@ export interface SurfaceCardProps {
   titleClassName?: string;
   subtitleClassName?: string;
   animated?: boolean;
+  /** Reserve the header's geometry with an invisible, inert placeholder. */
+  headerPlaceholder?: boolean;
+  /** Width reference for the placeholder subtitle; see AuthPanelHeader. */
+  headerPlaceholderSubtitle?: string;
   "data-component"?: string;
   dataComponents?: {
     card?: string;
@@ -35,6 +39,8 @@ export function SurfaceCard({
   titleClassName,
   subtitleClassName,
   animated = true,
+  headerPlaceholder = false,
+  headerPlaceholderSubtitle,
   "data-component": dataComponent,
   dataComponents,
 }: SurfaceCardProps) {
@@ -60,6 +66,8 @@ export function SurfaceCard({
         className={headerClassName}
         titleClassName={titleClassName}
         subtitleClassName={subtitleClassName}
+        placeholder={headerPlaceholder}
+        placeholderSubtitle={headerPlaceholderSubtitle}
         dataComponent={componentSlots.header}
         titleDataComponent={componentSlots.title}
         subtitleDataComponent={componentSlots.subtitle}

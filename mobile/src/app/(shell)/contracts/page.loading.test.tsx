@@ -6,6 +6,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { MoreVertical, X } from "lucide-react";
 
 import { ApprovalTwoButtonModal } from "@/components/app/ui/ApprovalTwoButtonModal";
+import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
 import * as modalLook from "@/components/app/ui/two-button-modal-look";
 import { ActionRow } from "@/components/ui/action-row";
 import { Button } from "@/components/ui/button";
@@ -32,7 +33,7 @@ function evaluate<T>(node: ts.Node, scope: Record<string, unknown>): T {
   const script = ts.transpileModule(`(${node.getText(source)})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.React },
   }).outputText;
-  return vm.runInNewContext(script, { React, Button, ActionRow, ApprovalTwoButtonModal, ...modalLook, MoreVertical, X, ...scope }) as T;
+  return vm.runInNewContext(script, { React, Button, ActionRow, ApprovalTwoButtonModal, MobileTwoButtonModal, ...modalLook, MoreVertical, X, ...scope }) as T;
 }
 
 function findSurface(component: string) {
@@ -45,9 +46,9 @@ const finalize = findSurface("mobile_contracts_finalize-dialog");
 
 function renderFinalizeDialog(busy: boolean, handleFinalizeSubmit = jest.fn(), closeFinalizeDialog = jest.fn()) {
   render(evaluate<React.ReactElement>(finalize, {
-    cn, isFinalizeSubmitting: busy, handleFinalizeSubmit, closeFinalizeDialog,
+    cn, isFinalizeDialogOpen: true, finalizeDoc: { id: "doc-1" }, isFinalizeSubmitting: busy, handleFinalizeSubmit, closeFinalizeDialog,
     CONTRACT_FINALIZE_END_DATE_INPUT_ID: "mobile_contracts_finalize-dialog_end-date",
-    finalizeEndDateInput: "261130", finalizeErrorHint: null, setFinalizeEndDateInput: jest.fn(),
+    finalizeEndDateInput: "261130", isFinalizeEndDatePending: false, finalizeErrorHint: null, setFinalizeEndDateEdit: jest.fn(),
   }));
 }
 
@@ -65,7 +66,7 @@ it.each([false, true])("shares the finalize modal look and uses only a Spinner w
   renderFinalizeDialog(busy, handleFinalizeSubmit, closeFinalizeDialog);
   const question = screen.getByText("계약을 완료 처리하기 전에 서비스 종료일을 확인해주세요.");
   expect(question).toHaveClass("text-balance", "py-5");
-  expect(question.parentElement).toHaveClass("max-w-[340px]", "min-h-[180px]");
+  expect(screen.getByRole("dialog", { name: "최종 확인" })).toHaveClass("max-w-[340px]", "min-h-[180px]");
   expect(screen.getByRole("heading", { name: "최종 확인" })).toHaveClass("sr-only");
   expect(screen.getByRole("textbox")).toHaveFocus();
   const cancel = screen.getByRole("button", { name: "취소" });

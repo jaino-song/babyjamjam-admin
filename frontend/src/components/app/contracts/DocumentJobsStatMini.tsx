@@ -102,9 +102,10 @@ export function DocumentJobsStatMini({
             label={label}
             counter="건"
             colorIndex={attentionCount > 0 ? 3 : 2}
-            animationDelay="0s"
             isLoading={isSummaryLoading}
             density={density}
+            // The summary can change the label from one line to two on the same card.
+            className={mode === "always" ? "[&_[data-slot=stat-mini-label]]:min-h-[calc(34px*var(--glint-ui-scale,1))]" : undefined}
             interactive
             aria-label={`${label} 작업 보기`}
           />

@@ -1,6 +1,9 @@
 "use client";
 
 import { useId, useMemo, useState } from "react";
+import { skipToken, useQuery, type QueryFunctionContext } from "@tanstack/react-query";
+
+import { missingSessionApi, type MissingSessionHistory } from "@/features/service-records/api/missing-session.api";
 
 import type {
     ServiceRecordRevisionFieldChange,
@@ -13,6 +16,7 @@ import {
 } from "@/features/service-records/hooks/use-service-records";
 import { ReviewRow, ReviewSection, ServiceRecordStepHeader, StickyActionBar } from "@/components/app/ui/service-record";
 import { Button } from "@/components/ui/button";
+import { LoadingState } from "@/components/app/ui/LoadingState";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 import {
@@ -20,6 +24,7 @@ import {
     formatRevisionTimestamp,
     revisionChangeLabel,
 } from "./revision-change-display";
+import { MissingSessionChanges } from "./MissingSessionChanges";
 import { BACK_LABEL } from "./screen/ids";
 
 const SOURCE_COMPONENT = "RevisionHistoryView";
@@ -42,6 +47,7 @@ export interface RevisionHistoryViewProps {
     "data-component": string;
     clientId: string;
     caseId?: string;
+    insertionCaseId?: string;
     babyLabel?: string | null;
     onBack: () => void;
 }
@@ -52,21 +58,33 @@ export interface RevisionHistoryViewProps {
  */
 type HistoryEntry =
     | { kind: "revision"; key: string; id: string; at: string; revisionNumber: number; label: string }
-    | { kind: "edit"; key: string; id: string; at: string; revisionNumber: 0; label: string };
+    | { kind: "edit"; key: string; id: string; at: string; revisionNumber: 0; label: string }
+    | { kind: "insertion"; key: string; id: string; at: string; revisionNumber: 0; label: string; insertion: MissingSessionHistory };
+
+const HISTORY_ORDER = { revision: 0, edit: 1, insertion: 2 };
 
 function numericClientId(clientId: string): number | null {
     const value = Number(clientId);
     return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-export function RevisionHistoryView({ "data-component": root, clientId, caseId, babyLabel, onBack }: RevisionHistoryViewProps) {
+export function RevisionHistoryView({
+    "data-component": root, clientId, caseId, insertionCaseId = caseId, babyLabel, onBack,
+}: RevisionHistoryViewProps) {
     const child = (suffix: string) => `${root}_${suffix}`;
     const labelId = useId();
     const numericId = numericClientId(clientId);
     const caseOptions = caseId ? [{ caseId }] : [];
     const history = useClientServiceRecordRevisionHistory(numericId, ...caseOptions);
-    // Revisions and caregiver edits in one list, newest first whatever order
-    // the server returned. Equal times: revision before edit, then by number/id.
+    const fetchInsertions = numericId !== null && insertionCaseId
+        ? ({ signal }: QueryFunctionContext) => missingSessionApi.get(clientId, insertionCaseId, signal)
+        : skipToken;
+    const insertions = useQuery({
+        queryKey: ["service-record-missing-session-history", clientId, insertionCaseId],
+        queryFn: fetchInsertions,
+        retry: false,
+    });
+    // Merge all three sources by their historical timestamps.
     const entries = useMemo<HistoryEntry[]>(() => {
         const merged: HistoryEntry[] = [
             ...(history.data?.revisions ?? []).map((revision): HistoryEntry => ({
@@ -85,17 +103,27 @@ export function RevisionHistoryView({ "data-component": root, clientId, caseId, 
                 revisionNumber: 0,
                 label: `${CAREGIVER_EDIT_LABEL} · ${edit.employeeName} · ${formatRevisionTimestamp(edit.editedAt)}`,
             })),
+            ...(insertions.data?.history ?? []).map((insertion): HistoryEntry => ({
+                kind: "insertion",
+                key: `insertion:${insertion.id}`,
+                id: insertion.id,
+                at: insertion.createdAt,
+                revisionNumber: 0,
+                label: `누락 회차 삽입 · ${formatRevisionTimestamp(insertion.createdAt)}`,
+                insertion,
+            })),
         ];
         return merged.sort((left, right) => (
             Date.parse(right.at) - Date.parse(left.at)
-            || (left.kind === right.kind ? 0 : left.kind === "revision" ? -1 : 1)
+            || HISTORY_ORDER[left.kind] - HISTORY_ORDER[right.kind]
             || right.revisionNumber - left.revisionNumber
             || right.id.localeCompare(left.id)
         ));
-    }, [history.data]);
+    }, [history.data, insertions.data]);
     const [chosenKey, setChosenKey] = useState<string | null>(null);
-    // The newest entry overall is selected on entering the view.
-    const selected = entries.find((entry) => entry.key === chosenKey) ?? entries[0] ?? null;
+    const loadingHistory = history.isPending || insertions.isLoading;
+    // Wait for both feeds to pick the newest entry before requesting its details.
+    const selected = loadingHistory ? null : entries.find((entry) => entry.key === chosenKey) ?? entries[0] ?? null;
     // Only the query of the selected kind is enabled.
     const revisionChanges = useClientServiceRecordRevisionChanges(numericId, selected?.kind === "revision" ? selected.id : null, ...caseOptions);
     const editChanges = useClientServiceRecordCaregiverEditChanges(numericId, selected?.kind === "edit" ? selected.id : null, ...caseOptions);
@@ -108,13 +136,13 @@ export function RevisionHistoryView({ "data-component": root, clientId, caseId, 
         : Boolean(revisionChanges.data && (revisionChanges.data.basicInfo.length > 0 || revisionSessions.length > 0));
 
     let body;
-    if (history.isPending) {
-        body = <p data-component={child("body_state-loading")} data-slot="state" className="text-sm text-v3-text-muted">불러오는 중…</p>;
-    } else if (history.isError) {
+    if (loadingHistory) {
+        body = <LoadingState data-component={child("body_state-loading")} size="sm" inline label="수정 이력 불러오는 중" />;
+    } else if (history.isError && entries.length === 0) {
         body = <p data-component={child("body_state-error")} data-slot="state" role="alert" className="text-sm text-v3-burgundy">{REVISION_HISTORY_LOAD_ERROR_COPY}</p>;
-    } else if (entries.length === 0) {
+    } else if (entries.length === 0 && !insertions.isError) {
         body = <p data-component={child("body_state-empty")} data-slot="state" className="text-sm text-v3-text-muted">{REVISION_HISTORY_EMPTY_COPY}</p>;
-    } else {
+    } else if (selected) {
         body = (
             <>
                 <div data-component={child("body_picker")} data-slot="picker" className="flex flex-col gap-2">
@@ -132,7 +160,12 @@ export function RevisionHistoryView({ "data-component": root, clientId, caseId, 
                         </SelectContent>
                     </Select>
                 </div>
-                {changes.isPending ? (
+                {selected.kind === "insertion" ? (
+                    <section data-component={child("body_insertion")} data-slot="insertion-detail" aria-label="누락 회차 삽입 내역" className="flex flex-col gap-2">
+                        {selected.insertion.actorName ? <p className="text-sm text-v3-text-muted">삽입한 관리자 {selected.insertion.actorName}</p> : null}
+                        <MissingSessionChanges data-component={child("body_insertion_changes")} insertion={selected.insertion} />
+                    </section>
+                ) : changes.isPending ? (
                     <p data-component={child("body_changes-loading")} data-slot="state" className="text-sm text-v3-text-muted">불러오는 중…</p>
                 ) : changes.isError ? (
                     <p data-component={child("body_changes-error")} data-slot="state" role="alert" className="text-sm text-v3-burgundy">{REVISION_CHANGES_LOAD_ERROR_COPY}</p>
@@ -174,6 +207,8 @@ export function RevisionHistoryView({ "data-component": root, clientId, caseId, 
                 data-component={child("body")}
                 className="flex min-w-0 flex-1 flex-col gap-[calc(14px*var(--glint-ui-scale,1))] px-[calc(16px*var(--glint-ui-scale,1))] pb-[calc(24px*var(--glint-ui-scale,1))] pt-[calc(16px*var(--glint-ui-scale,1))]"
             >
+                {history.isError && entries.length > 0 ? <p role="alert" data-component={child("body_state-error")} className="text-sm text-v3-burgundy">{REVISION_HISTORY_LOAD_ERROR_COPY}</p> : null}
+                {insertions.isError ? <p role="alert" data-component={child("body_insertion-error")} className="text-sm text-v3-burgundy">누락 회차 삽입 이력을 불러오지 못했어요.</p> : null}
                 {body}
             </div>
             <StickyActionBar data-component={child("body_actions")}>

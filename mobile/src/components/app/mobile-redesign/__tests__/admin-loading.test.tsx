@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import * as systemApi from "@/lib/api/system-admin";
@@ -94,7 +94,9 @@ it("announces account approval using a spinner button", async () => {
 it("uses the shared saving spinner for the website ribbon", async () => {
   mockParams = new URLSearchParams("item=ribbon");
   const cleanup = mount(<WebsiteAdminPage />);
-  fireEvent.change(await screen.findByLabelText("메시지"), { target: { value: "QA 알림" } });
+  const message = await screen.findByLabelText("메시지");
+  await waitFor(() => expect(message).toBeEnabled());
+  fireEvent.change(message, { target: { value: "QA 알림" } });
   fireEvent.click(screen.getByRole("button", { name: "설정 저장" }));
   expectBusy(await screen.findByRole("button", { name: "저장 중" }), "설정 저장");
   cleanup();

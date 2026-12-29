@@ -167,9 +167,11 @@ export const V3Sidebar = () => {
 
   return (
     <aside
-      className="hidden md:flex flex-col fixed left-0 top-0 h-full w-[calc(min(20vw,240px)*var(--glint-ui-scale,1))] bg-white z-40 rounded-tr-[32px] rounded-br-[32px] shadow-v3 animate-v3-slide-right overflow-hidden"
+      className="hidden md:flex flex-col fixed left-0 top-0 h-full w-[calc(min(20vw,240px)*var(--glint-ui-scale,1))] bg-white z-40 rounded-tr-[32px] rounded-br-[32px] shadow-v3 overflow-hidden"
       aria-label="Sidebar Navigation"
       data-component="desktop_chrome_sidebar"
+      data-slot="sidebar"
+      data-source-component="V3Sidebar"
       style={scaledStyle}
     >
       <div className="flex items-center justify-between gap-[calc(12px*var(--glint-ui-scale,1))] px-[calc(24px*var(--glint-ui-scale,1))] pt-[calc(32px*var(--glint-ui-scale,1))] pb-[calc(24px*var(--glint-ui-scale,1))]" data-component="desktop_chrome_sidebar_brand">

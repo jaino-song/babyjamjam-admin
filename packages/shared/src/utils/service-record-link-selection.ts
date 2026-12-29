@@ -8,6 +8,7 @@ import type {
     ServiceRecordOverview,
 } from "../types/service-record";
 import { serviceRecordBabyLabel, serviceRecordCaseLabel } from "../constants/service-record-display";
+import { hasSingleServiceRecordBundleUrl, serviceRecordBundleResponseToken } from "../message/service-record-links";
 
 export function legacyServiceRecordLinkAssignment(
     overview: ServiceRecordOverview,
@@ -60,6 +61,7 @@ export function serviceRecordResetUrl(response: ResetServiceRecordLinkResponse, 
     if ("members" in request) {
         const [expected] = request.members;
         if (!expected || request.members.length !== 1 || response.kind !== "group"
+            || (response.version !== undefined && response.version !== 1)
             || response.employeeId !== request.employeeId || !Array.isArray(response.members) || response.members.length !== 1) return;
         const [member] = response.members;
         if (member?.caseId === expected.caseId && member.assignmentVersion === expected.assignmentVersion) {
@@ -77,7 +79,8 @@ export function serviceRecordResetResultBabyLabel(
 ): string | null {
     if (record?.retired !== false || typeof record.caseId !== "string" || !record.caseId.trim()
         || typeof record.babyId !== "string" || !record.babyId.trim()) return null;
-    if (response.kind !== "group" || !Array.isArray(response.members) || response.members.length !== 1) return null;
+    if (response.kind !== "group" || (response.version !== undefined && response.version !== 1)
+        || !Array.isArray(response.members) || response.members.length !== 1) return null;
 
     const [member] = response.members;
     if (!member || member.caseId !== record.caseId || member.babyId !== record.babyId
@@ -101,6 +104,7 @@ export interface ServiceRecordHouseholdResetLink {
     activeRank: number;
     url: string;
     label?: string;
+    bundleId?: string;
 }
 
 export interface ServiceRecordHouseholdResetResult {
@@ -190,6 +194,9 @@ export function serviceRecordHouseholdResetLinks(
     }
     if (response.kind !== "group" || response.employeeId !== request.employeeId
         || !Array.isArray(response.members) || response.members.length !== request.members.length) return;
+    if (response.version === 2) {
+        if (!serviceRecordBundleResponseToken(response)) return;
+    } else if (response.version !== undefined && response.version !== 1) return;
 
     const expected = new Map(request.members.map(({ caseId, assignmentVersion }) => [caseId, assignmentVersion]));
     const links: ServiceRecordHouseholdResetLink[] = [];
@@ -204,6 +211,7 @@ export function serviceRecordHouseholdResetLinks(
         links.push({
             activeRank: member.activeRank,
             url: member.serviceRecordUrl,
+            ...(response.version === 2 && { bundleId: response.bundleId }),
             ...(expectedRank === member.activeRank && baby && baby.babyId === member.babyId && { label: baby.label }),
         });
     }
@@ -234,9 +242,25 @@ export async function resetServiceRecordHousehold(
 
 export function serviceRecordHouseholdResetDisplay(result?: ServiceRecordHouseholdResetResult | null) {
     if (!result || result.babyCount < 2) return;
+    type LinkField = { activeRank: number; url: string; label: string; copyLabel: string };
+    const links: LinkField[] = [];
+    const bundles = new Map<string, LinkField>();
+    for (const { activeRank, url, label, bundleId } of result.links) {
+        const rankLabel = resetRankLabel(activeRank);
+        const bundleKey = bundleId === undefined ? undefined : `${bundleId}:${url}`;
+        const bundle = bundleKey === undefined ? undefined : bundles.get(bundleKey);
+        if (bundle) {
+            bundle.label += `, ${label ?? rankLabel}`;
+            bundle.copyLabel += `, ${rankLabel}`;
+            continue;
+        }
+        const field = { activeRank, url, label: label ?? rankLabel, copyLabel: rankLabel };
+        if (bundleKey !== undefined) bundles.set(bundleKey, field);
+        links.push(field);
+    }
     return {
-        fields: result.links.map(({ activeRank, url, label }) => ({ activeRank, url, label: label ?? resetRankLabel(activeRank) })),
-        copyText: result.links.map(({ activeRank, url }) => `${resetRankLabel(activeRank)}: ${url}`).join("\n"),
+        fields: links.map(({ activeRank, url, label }) => ({ activeRank, url, label })),
+        copyText: links.map(({ copyLabel, url }) => `${copyLabel}: ${url}`).join("\n"),
         skippedLabels: (result.skippedLabels ?? result.skippedRanks.map(resetRankLabel)).join(", "),
     };
 }
@@ -249,10 +273,21 @@ export function preparedServiceRecordMembers(
 ) {
     if (!targets.length || response.kind !== "group" || response.employeeId !== employeeId || !response.previewContent?.trim()
         || !Array.isArray(response.members) || response.members.length !== targets.length) return;
-    const caseIds = new Set(response.members.map(({ caseId }) => caseId));
-    const urls = new Set(response.members.map(({ serviceRecordUrl }) => serviceRecordUrl));
-    const tokens = new Set(response.members.map(({ preparedLinkToken }) => preparedLinkToken));
-    if ([caseIds, urls, tokens].some((values) => values.size !== targets.length)) return;
+    if (response.version === 2) {
+        const token = serviceRecordBundleResponseToken(response);
+        const lastMember = response.members[response.members.length - 1];
+        if (!token || !lastMember || !Number.isSafeInteger(response.householdBabyCount)
+            || response.householdBabyCount < lastMember.activeRank
+            || response.buttonUrl !== response.serviceRecordUrl
+            || !hasSingleServiceRecordBundleUrl(response.previewContent, response.serviceRecordUrl)
+            || response.members.some(({ preparedLinkToken }) => preparedLinkToken !== token)) return;
+    } else {
+        if (response.version !== undefined && response.version !== 1) return;
+        const caseIds = new Set(response.members.map(({ caseId }) => caseId));
+        const urls = new Set(response.members.map(({ serviceRecordUrl }) => serviceRecordUrl));
+        const tokens = new Set(response.members.map(({ preparedLinkToken }) => preparedLinkToken));
+        if ([caseIds, urls, tokens].some((values) => values.size !== targets.length)) return;
+    }
     if (!response.members.every((member) => Boolean(member.preparedLinkToken && member.serviceRecordUrl)
         && response.previewContent.includes(member.serviceRecordUrl)
         && targets.some(({ caseId, assignmentVersion }) =>

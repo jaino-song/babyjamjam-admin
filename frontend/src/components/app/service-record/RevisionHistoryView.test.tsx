@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
+import { missingSessionApi } from "@/features/service-records/api/missing-session.api";
 import { adminServiceRecordEditApi } from "@/features/service-records/api/admin-service-record-edit.api";
 import type {
     ServiceRecordCaregiverEditChangesResponse,
@@ -471,11 +472,39 @@ describe("ServiceRecordAdminWizard 수정 이력 entry", () => {
     }
 
     beforeEach(() => {
+        jest.spyOn(missingSessionApi, "get").mockResolvedValue({
+            caseId: "case-1", expectedVersion: 1, eligibleDates: [], sessions: [], totalSessions: 3, history: [],
+        });
         jest.spyOn(adminServiceRecordEditApi, "getDraft").mockResolvedValue({
             draft: null, sourceChanged: false, sourceCaseVersion: 1, sourceFingerprint: "source-1",
         } as never);
     });
     afterEach(() => { jest.restoreAllMocks(); });
+
+    it("shows immutable insertion detail in the revision picker on a closed case", async () => {
+        jest.mocked(missingSessionApi.get).mockResolvedValueOnce({
+            caseId: "case-1", expectedVersion: 7, eligibleDates: [], sessions: [], totalSessions: 40,
+            history: [{
+                id: "insertion-1", createdAt: "2026-12-24T01:00:00Z", actorName: "개발QA 관리자",
+                serviceDate: "2026-12-15", sessionIndex: 7,
+                moves: [{ serviceDate: "2026-12-16", from: 7, to: 8 }],
+            }],
+        });
+        openWizard();
+        expect(missingSessionApi.get).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole("button", { name: "수정 이력 보기" }));
+
+        const insertion = await screen.findByRole("option", { name: "누락 회차 삽입 · 2026-12-24 10:00" });
+        expect(insertion).toHaveAttribute("aria-selected", "true");
+        expect(missingSessionApi.get).toHaveBeenCalledWith("42", "case-1", expect.any(AbortSignal));
+        const detail = screen.getByRole("region", { name: "누락 회차 삽입 내역" });
+        expect(within(detail).getByText("삽입한 관리자 개발QA 관리자")).toBeInTheDocument();
+        expect(within(detail).getByRole("row", { name: /12월 15일.*7회차 삽입/ })).toBeInTheDocument();
+        expect(within(detail).getByRole("row", { name: /12월 16일.*7회차 8회차/ })).toBeInTheDocument();
+        expect(within(detail).queryByText("미제출")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("option", { name: "#3 · 2026-09-12 00:05" }));
+        expect(await screen.findByText("김산모")).toBeInTheDocument();
+    });
 
     it("puts 기본정보 수정 and 수정 이력 보기 side by side with equal widths in one row", () => {
         const { container } = openWizard();

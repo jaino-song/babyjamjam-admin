@@ -1,28 +1,38 @@
 import {
   IsArray,
   IsBoolean,
+  IsInt,
   IsNumber,
-  IsNumberString,
+  IsObject,
   IsOptional,
   IsString,
+  Matches,
+  Min,
   ValidateNested,
 } from "class-validator";
 import { Type } from "class-transformer";
 
+// The apps' price readers accept only plain or comma-grouped digits, and one
+// other stored value fails the whole lookup for its voucher type.
+const VOUCHER_AMOUNT_PATTERN = /^(\d+|\d{1,3}(,\d{3})+)$/;
+// A whole number of days, at least 1, with no sign or decimal point.
+const DURATION_PATTERN = /^[1-9]\d*$/;
+const NOT_BLANK_PATTERN = /\S/;
+
 export class CreateVoucherPriceInfoDto {
-    @IsString()
+    @Matches(NOT_BLANK_PATTERN)
     type!: string;
 
-    @IsNumberString()
+    @Matches(DURATION_PATTERN)
     duration!: string;
 
-    @IsString()
+    @Matches(VOUCHER_AMOUNT_PATTERN)
     fullPrice!: string;
 
-    @IsString()
+    @Matches(VOUCHER_AMOUNT_PATTERN)
     grant!: string;
 
-    @IsString()
+    @Matches(VOUCHER_AMOUNT_PATTERN)
     actualPrice!: string;
 
     @IsNumber()
@@ -31,23 +41,23 @@ export class CreateVoucherPriceInfoDto {
 
 export class UpdateVoucherPriceInfoDto {
     @IsOptional()
-    @IsString()
+    @Matches(NOT_BLANK_PATTERN)
     type?: string | null;
 
     @IsOptional()
-    @IsNumberString()
+    @Matches(DURATION_PATTERN)
     duration?: string | null;
 
     @IsOptional()
-    @IsString()
+    @Matches(VOUCHER_AMOUNT_PATTERN)
     fullPrice?: string | null;
 
     @IsOptional()
-    @IsString()
+    @Matches(VOUCHER_AMOUNT_PATTERN)
     grant?: string | null;
 
     @IsOptional()
-    @IsString()
+    @Matches(VOUCHER_AMOUNT_PATTERN)
     actualPrice?: string | null;
 
     @IsOptional()
@@ -70,19 +80,20 @@ export class ContractVoucherPriceInfoDto {
 
 // 파싱된 바우처 가격 항목 DTO
 export class ParsedVoucherPriceItemDto {
-  @IsString()
+  @Matches(NOT_BLANK_PATTERN)
   type!: string;
 
-  @IsNumber()
+  @IsInt()
+  @Min(1)
   duration!: number;
 
-  @IsString()
+  @Matches(VOUCHER_AMOUNT_PATTERN)
   fullPrice!: string;
 
-  @IsString()
+  @Matches(VOUCHER_AMOUNT_PATTERN)
   grant!: string;
 
-  @IsString()
+  @Matches(VOUCHER_AMOUNT_PATTERN)
   actualPrice!: string;
 
   @IsOptional()
@@ -93,6 +104,8 @@ export class ParsedVoucherPriceItemDto {
 // Bulk Update 요청 DTO
 export class BulkUpdateVoucherPriceInfoDto {
   @IsArray()
+  // ValidateNested alone walks into an array item instead of refusing it.
+  @IsObject({ each: true })
   @ValidateNested({ each: true })
   @Type(() => ParsedVoucherPriceItemDto)
   items!: ParsedVoucherPriceItemDto[];

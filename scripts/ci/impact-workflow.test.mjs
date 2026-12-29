@@ -1,9 +1,13 @@
+import './isolate-git-env.mjs';
+
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { classifyPaths, complete } from './impact.mjs';
+import { checkoutRetriesAtBase } from './impact-checkout-projection.mjs';
 const root = resolve(import.meta.dirname, '../..');
 const base = 'e92aca0a18b14b072a2b70f54a557a67673f63a8';
 function parse(text) {
@@ -11,7 +15,8 @@ function parse(text) {
   parsed.on ??= parsed.true;
   return parsed;
 }
-const read = name => readFileSync(resolve(root,'.github/workflows',name),'utf8');
+const readRaw = name => readFileSync(resolve(root,'.github/workflows',name),'utf8');
+const read = name => checkoutRetriesAtBase(readRaw(name),name);
 const old = name => execFileSync('git',['show',`${base}:.github/workflows/${name}`],{cwd:root,encoding:'utf8'});
 function withStateIntegrityRealDatabaseStep(steps) {
   const name = 'Real-database specs (holiday calendar and review)';
@@ -120,15 +125,16 @@ function stepsWithoutReplayPgGate(steps,label) {
   assert.equal(steps.filter(step=>step.name===replayPgStep.name || step.run===replayPgStep.run).length,1,`${label}: exactly one replay test step`);
   return steps.filter((_,index)=>index!==anchor+1);
 }
-// The backend tsc peaks near Node's default ~2 GB heap (OOM in run 41173922396), so the
-// backend 'Type check' step raises it. Asserts that exact env and returns the steps without
-// it, so the caller can still compare every step exactly against the pinned base.
-const typeCheckHeapEnv = {NODE_OPTIONS:'--max-old-space-size=4096'};
-function stepsWithoutTypeCheckHeap(steps,label) {
-  const index=steps.findIndex(s=>s.name==='Type check');
-  assert.ok(index>=0,`${label}: Type check step exists`);
-  assert.deepEqual(steps[index].env,typeCheckHeapEnv,`${label}: Type check raises the Node heap`);
-  const copy=structuredClone(steps);delete copy[index].env;return copy;
+// Guard the CI project and heap before comparing the required step against the pinned base.
+const backendTypeCheckCommand = 'pnpm --filter ./backend run type-check';
+function backendTypeCheckAtBase(steps, label) {
+  const matches = steps.filter(step => step.name === 'Type check');
+  assert.equal(matches.length, 1, `${label}: exactly one Type check step`);
+  const [step] = matches;
+  const {env, run, ...otherFields} = step;
+  assert.deepEqual(env, {NODE_OPTIONS: '--max-old-space-size=4096'}, `${label}: Type check raises the Node heap`);
+  assert.equal(run, `${backendTypeCheckCommand} --project tsconfig.ci.json`, `${label}: Type check uses the additive CI project`);
+  return steps.map(candidate => candidate === step ? {...otherFields, run: backendTypeCheckCommand} : candidate);
 }
 // Preview Cloud Run concurrency was raised from 8 to 16: two admin tabs' long-lived realtime
 // requests filled 8 slots on the single instance and starved every other request (QA
@@ -276,19 +282,63 @@ function backendStepsAtBase(jobs, previousSteps) {
 
   const database = jobs['real-database'];
   for (const job of [jobs.unit, database]) {
-    assert.deepEqual(needs(job), ['test-scope']);
+    assert.deepEqual(needs(job), ['impact']);
     assert.equal(job['continue-on-error'], undefined);
     const setup = structuredClone(steps.slice(0, 4));
-    delete setup[0].with['fetch-depth'];
+    setup[0] = {...setup[0], with: {'persist-credentials': false}, env: backendCheckoutEnv};
     assert.deepEqual(job.steps.slice(0, -1), setup, 'dedicated jobs use the same dependency setup');
   }
   assert.deepEqual(database.services, jobs.checks.services, 'both jobs keep a dedicated ephemeral PostgreSQL service');
-  steps.push(database.steps.at(-1));
+  const databaseStep = database.steps.at(-1);
+  const { SHARD, ...databaseEnv } = databaseStep.env;
+  assert.equal(SHARD, '${{ matrix.shard }}');
+  const shardOption = ' --filter=../scripts/ci/backend-database-shard.cjs';
+  const shardCommand = `pnpm --filter ./backend test --runInBand${shardOption} test/prisma/ test/integrity/`;
+  assert.equal(databaseStep.run.split(shardCommand).length, 2, 'exactly one sharded real-database Jest command');
+  steps.push({...databaseStep, run: databaseStep.run.replace(shardCommand, shardCommand.replace(shardOption, '')), env: databaseEnv});
   return steps;
 }
 const reusable = parse(read('ci-impact.yml'));
 const loader = reusable.jobs.classify.steps.find(s=>s.id==='impact').run;
 const expectedNames={backend:'backend · type-check · lint · test',frontend:'frontend · type-check · lint · test · build',mobile:'type-check · lint · test · build'};
+function frontendStepsAtBase(checks, previousSteps) {
+  const {steps, strategy, ...job} = checks;
+  assert.deepEqual(strategy, {
+    'fail-fast': false,
+    'max-parallel': 3,
+    matrix: {lane: ['jest-1', 'jest-2', 'static', 'build']},
+  }, 'frontend checks require the exact four-lane matrix');
+  assert.deepEqual(job, {
+    name: 'frontend application checks (${{ matrix.lane }})',
+    needs: 'impact',
+    if: "needs.impact.outputs.frontend == 'true'",
+    'timeout-minutes': 30,
+    'runs-on': 'ubuntu-latest',
+  }, 'frontend checks preserve the job condition, dependency, runner, and failure behavior');
+
+  const laneCondition = lane => `matrix.lane == '${lane}'`;
+  const unitTests = previousSteps.find(step => step.name === 'Unit tests');
+  const firstShard = steps.findIndex(step => step.name === 'Unit tests (1/2)');
+  assert.ok(firstShard >= 0, 'frontend checks require the first Jest shard');
+  for (const shard of [1, 2]) {
+    assert.deepEqual(steps[firstShard + shard - 1], {
+      ...unitTests,
+      name: `Unit tests (${shard}/2)`,
+      if: laneCondition(`jest-${shard}`),
+      run: `${unitTests.run} --shard=${shard}/2`,
+    }, `frontend checks require Jest shard ${shard}/2 with its exact command and condition`);
+  }
+
+  const staticSteps = ['Type check', 'Lint', 'data-component re-entry guard', 'UI architecture gate', 'e2e copy drift gate'];
+  // Project only the validated lane predicates and Jest split out of the pinned comparison.
+  return [...steps.slice(0, firstShard), unitTests, ...steps.slice(firstShard + 2)].map(step => {
+    const lane = step.name === 'Build' ? 'build' : staticSteps.includes(step.name) ? 'static' : undefined;
+    if (lane === undefined) return step;
+    const {if: condition, ...historicalStep} = step;
+    assert.equal(condition, laneCondition(lane), `frontend ${step.name} must run in the ${lane} lane`);
+    return historicalStep;
+  });
+}
 function enabled(job,selected,event='pull_request',operation='ci') {
   // Execute authored job predicates, including GitHub's implicit success(needs).
   let expression=(job.if ?? 'true').replace(/^\$\{\{\s*|\s*\}\}$/g,'');
@@ -301,7 +351,7 @@ for(const app of apps) test(`${app}: parsed executable graph and stable gate`,()
   const file=`${app}-ci.yml`,text=read(file),w=parse(text),j=w.jobs;
   if(app==='backend') assertBackendChecksRunner(j.checks);
   assert.equal(j.verify.name,expectedNames[app]);assert.equal(j.impact.uses,'./.github/workflows/ci-impact.yml');assert.equal(j.impact.with.component,app);
-  assert.deepEqual(needs(j.checks),['impact']);assert.deepEqual(needs(j.verify),app==='backend'?['impact','checks','test-scope','unit','real-database']:['impact','checks']);assert.match(j.verify.if,/always\(\)/);
+  assert.deepEqual(needs(j.checks),['impact']);assert.deepEqual(needs(j.verify),app==='backend'?['impact','checks','unit','real-database']:['impact','checks']);assert.match(j.verify.if,/always\(\)/);
   assert.equal(w.permissions.contents,'read');assert.equal(w.on.pull_request.paths,undefined);assert.equal(w.on.merge_group?.paths,undefined);
   assert.equal(j.verify.services,undefined);assert.equal(j.verify.steps.find(s=>s.run)?.run,loader,'completion executes identical workflow-owned trusted loader');
   const gate=j.verify.steps.find(s=>s.env?.IMPACT_MODE==='gate');assert.equal(gate.env.COMPONENT,app);assert.equal(gate.env.REPORTED_SELECTION,`\${{ needs.impact.outputs.${app} }}`);assert.equal(gate.env.IMPACT_RESULT,'${{ needs.impact.result }}');assert.equal(gate.env.CHECKS_RESULT,'${{ needs.checks.result }}');
@@ -310,12 +360,13 @@ for(const app of apps) test(`${app}: parsed executable graph and stable gate`,()
     if(id==='verify') assert.equal(checkout.with['fetch-depth'],0);
   }
   const previousSteps = parse(old(file)).jobs.verify.steps;
-  const appSteps = (app==='backend'?backendStepsAtBase(j,previousSteps):j.checks.steps.filter(step=>step.name!=='CI impact routing contracts')).map(step=> {
+  const appSteps = (app==='frontend'?frontendStepsAtBase(j.checks,previousSteps)
+    :app==='backend'?backendStepsAtBase(j,previousSteps):j.checks.steps.filter(step=>step.name!=='CI impact routing contracts')).map(step=> {
     if(app==='backend' && step.uses?.startsWith('actions/checkout@')) {const copy=structuredClone(step);delete copy.with['fetch-depth'];return copy;}
     return step;
   });
-  assert.deepEqual(app==='backend'?stepsWithoutTypeCheckHeap(stepsWithoutStandbyContractTests(stepsWithoutAuthorityPgGates(stepsWithoutReplayPgGate(appSteps,file),file),file),file):appSteps,app==='backend'?withStateIntegrityRealDatabaseStep(previousSteps):previousSteps,'preserve all existing application checks');
-  if(app==='backend') {assertBackendJobChanges(parse(old(file)).jobs,j,file,['impact','test-scope','checks','unit','real-database']);assert.equal(j.checks.steps[0].with['fetch-depth'],0);}
+  assert.deepEqual(app==='backend'?backendTypeCheckAtBase(stepsWithoutStandbyContractTests(stepsWithoutAuthorityPgGates(stepsWithoutReplayPgGate(appSteps,file),file),file),file):appSteps,app==='backend'?withStateIntegrityRealDatabaseStep(previousSteps):previousSteps,'preserve all existing application checks');
+  if(app==='backend') {assertBackendJobChanges(parse(old(file)).jobs,j,file,['impact','checks','unit','real-database']);assert.equal(j.checks.steps[0].with['fetch-depth'],0);}
   const visited=new Set(),active=new Set();
   function visit(id) {assert.ok(j[id],`missing dependency ${id}`);assert.equal(active.has(id),false,`cycle at ${id}`);if(visited.has(id))return;active.add(id);for(const parent of needs(j[id]))visit(parent);active.delete(id);visited.add(id);}
   Object.keys(j).forEach(visit);
@@ -327,6 +378,122 @@ for(const app of apps) test(`${app}: parsed executable graph and stable gate`,()
   }
   if(app==='backend') {assert.equal(enabled(j.impact,{backend:true},'workflow_dispatch','lightnode-status'),false);assert.equal(enabled(j.verify,{backend:true},'workflow_dispatch','lightnode-status'),false);}
 });
+test('frontend checks reject matrix, shard, setup and gate regressions', async t => {
+  const file = 'frontend-ci.yml';
+  const checks = parse(read(file)).jobs.checks;
+  const previousSteps = parse(old(file)).jobs.verify.steps;
+  const assertFrontendChecks = job => assert.deepEqual(frontendStepsAtBase(job, previousSteps), previousSteps,
+    'preserve all existing frontend application checks');
+  assertFrontendChecks(checks);
+  const cases = [
+    ['missing matrix lane', job => job.strategy.matrix.lane.pop(), /exact four-lane matrix/],
+    ['excluded matrix lane', job => { job.strategy.matrix.exclude = [{lane: 'jest-2'}]; }, /exact four-lane matrix/],
+    ['fail-fast enabled', job => { job.strategy['fail-fast'] = true; }, /exact four-lane matrix/],
+    ['missing parallel limit', job => { delete job.strategy['max-parallel']; }, /exact four-lane matrix/],
+    ['four simultaneous lanes', job => { job.strategy['max-parallel'] = 4; }, /exact four-lane matrix/],
+    ['build offered before Jest', job => { job.strategy.matrix.lane = ['build', 'jest-1', 'jest-2', 'static']; }, /exact four-lane matrix/],
+    ['job continue-on-error', job => { job['continue-on-error'] = true; }, /failure behavior/],
+    ['missing first Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (1/2)'); }, /first Jest shard/],
+    ['missing second Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (2/2)'); }, /require Jest shard 2\/2/],
+    ['duplicate shard command', (_, step) => { step('Unit tests (2/2)').run = step('Unit tests (1/2)').run; }, /require Jest shard 2\/2/],
+    ['misrouted Jest shard', (_, step) => { step('Unit tests (2/2)').if = step('Unit tests (1/2)').if; }, /require Jest shard 2\/2/],
+    ['shard continue-on-error', (_, step) => { step('Unit tests (1/2)')['continue-on-error'] = true; }, /require Jest shard 1\/2/],
+    ['conditional install', (_, step) => { step('Install dependencies').if = "matrix.lane == 'static'"; }, /preserve all existing frontend application checks/],
+    ['shallow checkout', job => { job.steps[0].with['fetch-depth'] = 1; }, /preserve all existing frontend application checks/],
+    ['missing DOM guard', job => { job.steps = job.steps.filter(step => step.name !== 'data-component re-entry guard'); }, /preserve all existing frontend application checks/],
+    ['changed copy drift gate', (_, step) => { step('e2e copy drift gate').run += ' || true'; }, /preserve all existing frontend application checks/],
+    ['skipped UI architecture gate', (_, step) => { step('UI architecture gate').if = false; }, /must run in the static lane/],
+    ['wrong build lane', (_, step) => { step('Build').if = "matrix.lane == 'static'"; }, /must run in the build lane/],
+    ['step continue-on-error', (_, step) => { step('Lint')['continue-on-error'] = true; }, /preserve all existing frontend application checks/],
+  ];
+  for (const [label, mutate, error] of cases) {
+    await t.test(label, () => {
+      const copy = structuredClone(checks);
+      mutate(copy, name => copy.steps.find(step => step.name === name));
+      assert.throws(() => assertFrontendChecks(copy), error);
+    });
+  }
+});
+const shallowCheckoutBase = '57725af847aae0f88fb68b966eb905ebf98d3d5b';
+const shallowCheckout = [
+  '    steps:',
+  '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0',
+  '        with:',
+  '          persist-credentials: false',
+  '',
+].join('\n');
+const slowCheckoutEnv = "        env:\n          GIT_HTTP_LOW_SPEED_LIMIT: '1024'\n          GIT_HTTP_LOW_SPEED_TIME: '20'\n";
+const checkoutWithSlowEnv = shallowCheckout.replace('        with:', `${slowCheckoutEnv}        with:`);
+const boundedFirstCheckout = checkoutWithSlowEnv.replace(slowCheckoutEnv,
+  '        id: checkout\n        timeout-minutes: 1\n        continue-on-error: true\n' + slowCheckoutEnv);
+
+// Project only the exact checkout prefix within the named job before comparing snapshots.
+function shallowCheckoutAtBase(text, id) {
+  const job = jobText(text, id);
+  assert.ok(job?.includes(checkoutWithSlowEnv), `${id}: exact step-scoped shallow checkout`);
+  return text.replace(job, () => job.replace(checkoutWithSlowEnv, shallowCheckout));
+}
+
+for (const [file, ids] of Object.entries({
+  'shared-contracts-ci.yml': ['shared-contracts'],
+  'backend-ci.yml': ['auth-e2e'],
+  'backend-full-flow-ci.yml': ['full-flow', 'message-automation-cron', 'call-inbox', 'baby-record-message-groups'],
+  'playwright.yml': ['test'],
+  'mobile-unit-ci.yml': ['mobile-unit'],
+})) test(`${file}: bounded retries change only the designated shallow checkouts and their upload guards`, () => {
+  const current = readRaw(file);
+  const before = execFileSync('git', ['show', `${shallowCheckoutBase}:.github/workflows/${file}`], {cwd: root, encoding: 'utf8'});
+  const expected = file === 'backend-full-flow-ci.yml'
+    ? before.replace('  baby-record-message-groups:\n',
+      '  baby-record-message-groups:\n    needs: full-flow\n    if: always() && !cancelled()\n')
+    : before;
+  const assertSnapshot = text => {
+    const projected = ids.reduce(shallowCheckoutAtBase, checkoutRetriesAtBase(text, file));
+    if (file === 'backend-ci.yml') {
+      assert.equal(jobText(projected, 'auth-e2e'), jobText(before, 'auth-e2e'), 'auth-e2e snapshot');
+      // The shard jobs have their own snapshots. Reject any additional settings outside auth-e2e.
+      for (const key of ['GIT_HTTP_LOW_SPEED_LIMIT', 'GIT_HTTP_LOW_SPEED_TIME']) {
+        assert.equal(projected.split(key).length, before.split(key).length, `${key} outside auth-e2e`);
+      }
+    } else {
+      assert.equal(projected, expected, `${file} workflow snapshot`);
+    }
+  };
+  assertSnapshot(current);
+  const workflowEnv = slowCheckoutEnv.replace(/^ {8}/gm, '');
+  assert.throws(() => assertSnapshot(workflowEnv + current), /snapshot|GIT_HTTP_LOW_SPEED_LIMIT outside auth-e2e/);
+  const jobEnv = slowCheckoutEnv.replace(/^ {4}/gm, '');
+  for (const id of ids) {
+    const job = jobText(current, id);
+    assert.equal(job.split(boundedFirstCheckout).length, 2, `${id}: one raw first checkout mutation target`);
+    for (const [replacement, error] of [
+      [boundedFirstCheckout.replace(slowCheckoutEnv, ''), /exact first checkout/],
+      [boundedFirstCheckout.replace("'20'", '20'), /exact first checkout/],
+      [boundedFirstCheckout.replace("'1024'", "'2048'"), /exact first checkout/],
+      [boundedFirstCheckout.replace('        with:', '          UNAPPROVED: true\n        with:'), /exact first checkout/],
+      [boundedFirstCheckout.replace('persist-credentials: false', 'persist-credentials: true'), /exact first checkout/],
+      [boundedFirstCheckout.replace(/@[0-9a-f]{40}/, '@v4'), /exact first checkout/],
+      [boundedFirstCheckout + '          fetch-depth: 0\n', /exact first checkout/],
+      [boundedFirstCheckout + '        if: false\n', /exact first checkout/],
+      [boundedFirstCheckout + boundedFirstCheckout.replace('    steps:\n', ''), /exact immediate checkout retry/],
+      [jobEnv + boundedFirstCheckout.replace(slowCheckoutEnv, ''), /exact first checkout/],
+      [jobEnv + boundedFirstCheckout, /snapshot/],
+    ]) {
+      const changed = job.replace(boundedFirstCheckout, () => replacement);
+      assert.notEqual(changed, job, `${id}: first checkout mutation must change the job`);
+      assert.throws(() => assertSnapshot(current.replace(job, () => changed)), error);
+    }
+
+    const retryStart = job.indexOf(boundedFirstCheckout) + boundedFirstCheckout.length;
+    const retry = job.slice(retryStart).split(/(?=^      - )/m)[0];
+    assert.match(retry, /^      - uses: actions\/checkout@/);
+    const changedRetry = retry.replace(slowCheckoutEnv, '');
+    assert.notEqual(changedRetry, retry, `${id}: retry mutation must remove the step-scoped environment`);
+    const changed = job.slice(0, retryStart) + changedRetry + job.slice(retryStart + retry.length);
+    assert.throws(() => assertSnapshot(current.replace(job, () => changed)), /exact immediate checkout retry/);
+  }
+});
+
 test('backend checks runner pin rejects latest, 26.04, missing and array values',()=>{
   const text=read('backend-ci.yml'),block=jobText(text,'checks');
   const runner='    runs-on: ubuntu-24.04\n';
@@ -338,9 +505,45 @@ test('backend checks runner pin rejects latest, 26.04, missing and array values'
     assert.throws(()=>assertBackendChecksRunner(mutant.jobs.checks),/backend checks require the installed PG16 runner image/);
   }
 });
+const backendCheckoutEnv = {GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20'};
+const backendSelected = "(github.event_name != 'pull_request' || needs.impact.outputs.backend == 'true')";
+const scopeSucceeded = "needs.impact.outputs.scope-result == 'success'";
+const dbSelected = "needs.impact.outputs.scope-real-database == 'true'";
+function assertBackendShardRouting(jobs) {
+  assert.equal(jobs['test-scope'], undefined, 'backend scope reuses the classifier runner');
+  assert.equal(jobs.unit.if, `${backendSelected} && ${scopeSucceeded}`, 'unit requires selected backend with successful scope');
+  assert.equal(jobs['real-database'].if, `${backendSelected} && ${scopeSucceeded} && ${dbSelected}`,
+    'database requires selected backend with successful scope and explicit database selection');
+}
+
+test('backend shard checkout stays shallow and retries slow HTTP only within the checkout step', () => {
+  const jobs = parse(read('backend-ci.yml')).jobs;
+  const history = parse(old('backend-ci.yml')).jobs.verify.steps;
+  for (const id of ['unit', 'real-database']) {
+    const assertStepOnly = candidate => {
+      for (const key of Object.keys(backendCheckoutEnv)) {
+        assert.equal(candidate[id].env?.[key], undefined, 'slow HTTP settings are scoped to checkout');
+      }
+      backendStepsAtBase(candidate, history);
+    };
+    assertStepOnly(jobs);
+    for (const [change, error] of [
+      [job => { job.steps[0].with['fetch-depth'] = 0; }, /same dependency setup/],
+      [job => { job.steps[0].with['persist-credentials'] = true; }, /same dependency setup/],
+      [job => { job.steps[0].env.GIT_HTTP_LOW_SPEED_TIME = '60'; }, /same dependency setup/],
+      [job => { job.env = job.steps[0].env; }, /scoped to checkout/],
+      [job => { job.steps[1].env = job.steps[0].env; }, /same dependency setup/],
+    ]) {
+      const mutant = structuredClone(jobs);
+      change(mutant[id]);
+      assert.throws(() => assertStepOnly(mutant), error);
+    }
+  }
+});
+
 test('backend full events select every suite and PR-only skips require a valid scope', () => {
   const jobs = parse(read('backend-ci.yml')).jobs;
-  for (const id of ['checks', 'test-scope', 'auth-e2e']) {
+  for (const id of ['checks', 'auth-e2e']) {
     assert.deepEqual(needs(jobs[id]), ['impact']);
     assert.equal(jobs[id]['timeout-minutes'], 15);
     assert.equal(jobs[id]['continue-on-error'], undefined);
@@ -353,18 +556,35 @@ test('backend full events select every suite and PR-only skips require a valid s
   for (const id of ['unit', 'real-database']) assert.equal(jobs[id]['timeout-minutes'], 15);
   assert.deepEqual(jobs.unit.strategy, {
     'fail-fast': false,
-    matrix: {shard: "${{ fromJSON(needs.test-scope.outputs.mode == 'related' && '[0]' || '[1,2,3]') }}"},
+    matrix: {shard: "${{ fromJSON(needs.impact.outputs.scope-mode == 'related' && '[0]' || '[1,2]') }}"},
   });
-  assert.equal(jobs['real-database'].if, "needs.test-scope.outputs.real-database == 'true'");
+  assert.equal(jobs.unit.name, "backend unit tests · ${{ matrix.shard == 0 && 'related' || format('shard {0}/2', matrix.shard) }}");
+  assert.deepEqual(jobs['real-database'].strategy, {
+    'fail-fast': false,
+    matrix: {shard: [1, 2]},
+  });
+  assert.equal(jobs['real-database'].name, 'backend real-database specs · shard ${{ matrix.shard }}/2');
+  assertBackendShardRouting(jobs);
+  for (const [id, condition] of [
+    ['unit', jobs.unit.if.replace(backendSelected + ' && ', '')],
+    ['unit', jobs.unit.if.replace(scopeSucceeded, 'true')],
+    ['unit', `always() && ${jobs.unit.if}`],
+    ['real-database', jobs['real-database'].if.replace(dbSelected, 'true')],
+    ['real-database', jobs['real-database'].if.replace(backendSelected + ' && ', '')],
+    ['real-database', jobs['real-database'].if.replace(scopeSucceeded, 'true')],
+  ]) {
+    assert.throws(() => assertBackendShardRouting({...jobs, [id]: {...jobs[id], if: condition}}),
+      /selected backend with successful scope/);
+  }
   assert.equal(jobs.verify['continue-on-error'], undefined);
 
   const gate = jobs.verify.steps.at(-1);
   assert.deepEqual(gate.env, {
     BACKEND_SELECTED: '${{ needs.impact.outputs.backend }}',
     CHECKS_RESULT: '${{ needs.checks.result }}',
-    SCOPE_RESULT: '${{ needs.test-scope.result }}',
-    SCOPE_MODE: '${{ needs.test-scope.outputs.mode }}',
-    SCOPE_DATABASE: '${{ needs.test-scope.outputs.real-database }}',
+    SCOPE_RESULT: '${{ needs.impact.outputs.scope-result }}',
+    SCOPE_MODE: '${{ needs.impact.outputs.scope-mode }}',
+    SCOPE_DATABASE: '${{ needs.impact.outputs.scope-real-database }}',
     UNIT_RESULT: '${{ needs.unit.result }}',
     DATABASE_RESULT: '${{ needs.real-database.result }}',
   });
@@ -377,24 +597,188 @@ test('backend full events select every suite and PR-only skips require a valid s
     SCOPE_MODE:'full', SCOPE_DATABASE:'true', DATABASE_RESULT:'success'};
   const unselected = {...related, BACKEND_SELECTED:'false', CHECKS_RESULT:'skipped',
     SCOPE_RESULT:'skipped', SCOPE_MODE:'', SCOPE_DATABASE:'', UNIT_RESULT:'skipped'};
-  for (const env of [related, full, unselected, {...related, SCOPE_DATABASE:'true', DATABASE_RESULT:'success'}]) {
+  const fullEvents = ['push', 'merge_group', 'schedule', 'workflow_dispatch'].map(event => ({...full, GITHUB_EVENT_NAME:event}));
+  for (const env of [related, unselected, {...related, SCOPE_DATABASE:'true', DATABASE_RESULT:'success'}, ...fullEvents]) {
     const run = spawnSync('bash', ['-eu', '-c', gate.run], {encoding:'utf8', env:{...process.env,...env}});
     assert.equal(run.status, 0, run.stderr);
   }
   for (const env of [
-    {...full, CHECKS_RESULT:'skipped'}, {...full, SCOPE_RESULT:'skipped'},
+    {...full, CHECKS_RESULT:'failure'}, {...full, CHECKS_RESULT:'skipped'}, {...full, SCOPE_RESULT:'skipped'},
+    {...related, CHECKS_RESULT:'failure'}, {...related, CHECKS_RESULT:'cancelled'}, {...related, CHECKS_RESULT:'skipped'},
+    {...related, SCOPE_RESULT:'failure'}, {...related, SCOPE_RESULT:'cancelled'}, {...related, SCOPE_RESULT:''},
     {...full, UNIT_RESULT:'failure'}, {...full, UNIT_RESULT:'cancelled'}, {...full, UNIT_RESULT:'skipped'},
-    {...full, DATABASE_RESULT:'skipped'}, {...full, SCOPE_DATABASE:'false', DATABASE_RESULT:'skipped'},
+    {...full, DATABASE_RESULT:'failure'}, {...full, DATABASE_RESULT:'cancelled'}, {...full, DATABASE_RESULT:'skipped'},
+    {...full, SCOPE_DATABASE:'false', DATABASE_RESULT:'skipped'},
     {...full, SCOPE_MODE:'related'}, {...related, SCOPE_DATABASE:''},
     {...related, DATABASE_RESULT:'failure'}, {...related, SCOPE_DATABASE:'true'},
-    {...unselected, UNIT_RESULT:'failure'},
+    {...unselected, UNIT_RESULT:'failure'}, {...unselected, SCOPE_RESULT:'success'}, {...unselected, SCOPE_RESULT:''},
   ]) {
     const run = spawnSync('bash', ['-eu', '-c', gate.run], {encoding:'utf8', env:{...process.env,...env}});
     assert.notEqual(run.status, 0, JSON.stringify(env));
   }
 });
+function stubBackendTestCommands(t) {
+  const bin = mkdtempSync(resolve(tmpdir(), 'backend-test-dispatch-'));
+  t.after(() => rmSync(bin, {recursive: true, force: true}));
+  for (const command of ['pnpm', 'psql']) {
+    writeFileSync(resolve(bin, command), `#!/usr/bin/env node
+const args = process.argv.slice(2);
+console.log(JSON.stringify([${JSON.stringify(command)}, ...args]));
+if (args[2] === 'test') process.exitCode = Number(process.env.JEST_STATUS);
+`, {mode: 0o700});
+  }
+  return (step, env) => spawnSync('bash', ['-eu', '-c', step.run], {
+    cwd: root, encoding: 'utf8',
+    env: {PATH: `${bin}:${process.env.PATH}`, JEST_STATUS: '0', ...env},
+  });
+}
+function dispatchedCommands(result, status = 0) {
+  assert.equal(result.status, status, result.stderr);
+  return result.stdout.trim().split('\n').map(line => JSON.parse(line));
+}
+function assertBackendCiTsconfig(config, trackedSpecs) {
+  const {files, ...settings} = config;
+  assert.deepEqual(settings, {
+    extends: './tsconfig.json',
+    include: ['**/*'],
+  }, 'CI type-check preserves the implicit include and inherits compiler options and exclusions');
+  assert.ok(Array.isArray(files), 'CI type-check files must be an array');
+  assert.deepEqual([...files].sort(), [...trackedSpecs].sort(), 'CI type-check explicitly lists every tracked backend script spec');
+}
+test('backend CI type-check extends the original project and covers all tracked script specs', () => {
+  const baseConfig = JSON.parse(readFileSync(resolve(root, 'backend/tsconfig.json'), 'utf8'));
+  assert.equal(baseConfig.files, undefined, 'original project has no explicit file list to carry over');
+  assert.equal(baseConfig.include, undefined, 'original project relies on the implicit include');
+  assert.deepEqual(baseConfig.exclude, ['scripts', 'dist'], 'CI inherits the original project exclusions');
+  const {scripts} = JSON.parse(readFileSync(resolve(root, 'backend/package.json'), 'utf8'));
+  assert.equal(scripts['type-check'], 'prisma generate && tsc --noEmit');
+
+  const config = JSON.parse(readFileSync(resolve(root, 'backend/tsconfig.ci.json'), 'utf8'));
+  const trackedSpecs = execFileSync('git', ['ls-files', '-z', '--', 'backend/scripts'], {cwd: root, encoding: 'utf8'})
+    .split('\0')
+    .filter(path => path.endsWith('.spec.ts'))
+    .map(path => path.slice('backend/'.length));
+  assertBackendCiTsconfig(config, trackedSpecs);
+  assert.throws(() => assertBackendCiTsconfig({...config, compilerOptions: {noCheck: true}}, trackedSpecs),
+    /inherits compiler options and exclusions/);
+
+  const unlistedSpec = 'scripts/tenant/x.spec.ts';
+  const extendedSpecs = new Set([...trackedSpecs, unlistedSpec]);
+  const incompleteConfig = {...config, files: config.files.filter(file => file !== unlistedSpec)};
+  assert.throws(() => assertBackendCiTsconfig(incompleteConfig, extendedSpecs), /explicitly lists every tracked backend script spec/);
+});
+test('backend unit step uses isolated ts-jest in full and related modes and keeps one full-mode filter', t => {
+  const step = parse(read('backend-ci.yml')).jobs.unit.steps.at(-1);
+  assert.deepEqual(step.env, {
+    CI: true,
+    SCOPE_MODE: '${{ needs.impact.outputs.scope-mode }}',
+    SCOPE_FILES: '${{ needs.impact.outputs.scope-files }}',
+    SHARD: '${{ matrix.shard }}',
+  });
+  const execute = stubBackendTestCommands(t);
+  const run = (mode, shard, files = '[]', status = '0') => execute(step, {
+    SCOPE_MODE: mode, SHARD: shard, SCOPE_FILES: files, JEST_STATUS: status,
+  });
+  const unitCommand = [
+    'pnpm', '--filter', './backend', 'test',
+    `--transform=${JSON.stringify({
+      '^.+\\.(t|j)s$': ['ts-jest', {tsconfig: {isolatedModules: true}}],
+    })}`,
+    '--testPathIgnorePatterns=/node_modules/',
+    '--testPathIgnorePatterns=/dist/',
+    '--testPathIgnorePatterns=<rootDir>/test/e2e/',
+    '--testPathIgnorePatterns=<rootDir>/test/auth-e2e/',
+    '--testPathIgnorePatterns=<rootDir>/test/agent-e2e/runtime/',
+    String.raw`--testPathIgnorePatterns=<rootDir>/test/services/receipt-pdf-verifier\.service\.spec\.ts`,
+  ];
+  const full = [[...unitCommand, '--filter=../scripts/ci/backend-unit-shard.cjs']];
+  for (const shard of ['1', '2']) {
+    assert.deepEqual(dispatchedCommands(run('full', shard)), full);
+  }
+  assert.deepEqual(dispatchedCommands(run('full', '2', '[]', '7'), 7), full, 'Jest failure propagates with one invocation');
+  assert.deepEqual(dispatchedCommands(run('related', '0', '["backend/service.ts"]')), [[
+    ...unitCommand, '--passWithNoTests', '--findRelatedTests', resolve(root, 'backend/service.ts'),
+  ]]);
+  const empty = run('related', '0');
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.equal(empty.stdout, 'No changed backend source files for Jest\n');
+  for (const [mode, shard] of [
+    ['full', '0'], ['full', '3'], ['full', '4'], ['full', '5'],
+    ['full', '01'], ['full', '1\n'], ['related', '1'], ['unknown', '1'],
+  ]) {
+    const result = run(mode, shard);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid backend test mode or shard/);
+    assert.equal(result.stdout, '');
+  }
+  for (const files of ['{}', '[1]', '["frontend/page.tsx"]']) {
+    const result = run('related', '0', files);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid backend test scope paths/);
+    assert.equal(result.stdout, '');
+  }
+});
+test('backend real-database step prepares its database and dispatches the exact Jest argv', t => {
+  const step = parse(read('backend-ci.yml')).jobs['real-database'].steps.at(-1);
+  const execute = stubBackendTestCommands(t);
+  const expected = [
+    ['psql', '-h', 'localhost', '-U', 'postgres', '-c', 'CREATE DATABASE throwaway_ci'],
+    ['pnpm', '--filter', './backend', 'exec', 'prisma', 'migrate', 'deploy'],
+    ['pnpm', '--filter', './backend', 'test', '--runInBand', '--filter=../scripts/ci/backend-database-shard.cjs',
+      'test/prisma/', 'test/integrity/'],
+  ];
+  for (const shard of ['1', '2']) {
+    assert.deepEqual(dispatchedCommands(execute(step, {SHARD: shard})), expected);
+  }
+  assert.deepEqual(dispatchedCommands(execute(step, {SHARD: '2', JEST_STATUS: '7'}), 7), expected,
+    'Jest failure propagates with one invocation');
+});
+const scopeCondition = "inputs.component == 'backend' && (github.event_name != 'pull_request' || steps.validated.outputs.backend == 'true')";
+const scopeOutputs = {
+  'scope-result': '${{ steps.scope.outcome }}',
+  'scope-mode': '${{ steps.scope.outputs.mode }}',
+  'scope-files': '${{ steps.scope.outputs.files }}',
+  'scope-real-database': '${{ steps.scope.outputs.real-database }}',
+};
+function assertReusableScope(workflow, previous, previousScope) {
+  const exported = {...previous.on.workflow_call.outputs};
+  for (const name of Object.keys(scopeOutputs)) exported[name] = {value: `\${{ jobs.classify.outputs.${name} }}`};
+  assert.deepEqual(workflow.on.workflow_call.outputs, exported, 'reusable workflow exports only validated routing and scope');
+  assert.deepEqual(workflow.jobs.classify.outputs, {...previous.jobs.classify.outputs, ...scopeOutputs},
+    'classification exports the scope step outcome and data');
+  assert.deepEqual(workflow.jobs.classify.steps, [...previous.jobs.classify.steps, {...previousScope, if: scopeCondition}],
+    'scope follows validation and the artifact handoff on the unchanged full-history credential-free checkout');
+}
+
+test('reusable backend scope shares protected classification history and only exports approved outputs', () => {
+  const checkoutBase = 'f4c37580d88ea95ad376d55436ea9f3c934a7cfd';
+  const atBase = file => parse(execFileSync('git', ['show', `${checkoutBase}:.github/workflows/${file}`], {cwd: root, encoding: 'utf8'}));
+  const previous = atBase('ci-impact.yml');
+  const previousScope = atBase('backend-ci.yml').jobs['test-scope'].steps.find(step => step.id === 'scope');
+  assertReusableScope(reusable, previous, previousScope);
+  for (const [change, error] of [
+    [job => { job.steps[0].with['fetch-depth'] = 1; }, /unchanged full-history/],
+    [job => { job.steps[0].with['persist-credentials'] = true; }, /credential-free checkout/],
+    [job => { job.steps.at(-1).if = job.steps.at(-1).if.replace("github.event_name != 'pull_request' || ", ''); }, /scope follows validation/],
+    [job => { job.steps.at(-1).if = job.steps.at(-1).if.replace("inputs.component == 'backend' && ", ''); }, /scope follows validation/],
+    [job => { job.steps.splice(1, 0, job.steps.pop()); }, /scope follows validation/],
+    [job => { job.outputs['scope-result'] = 'success'; }, /scope step outcome/],
+  ]) {
+    const mutant = structuredClone(reusable);
+    change(mutant.jobs.classify);
+    assert.throws(() => assertReusableScope(mutant, previous, previousScope), error);
+  }
+});
+
 test('backend scope reads the protected helper and bootstraps full coverage when it is absent', t => {
-  const step = parse(read('backend-ci.yml')).jobs['test-scope'].steps.find(step => step.id === 'scope');
+  const step = reusable.jobs.classify.steps.find(step => step.id === 'scope');
+  const enabled = Function('inputs', 'github', 'steps', `"use strict"; return (${step.if});`);
+  const selected = (component, event, backend) => enabled({component}, {event_name:event}, {validated:{outputs:{backend}}});
+  for (const component of ['backend', 'frontend', 'mobile']) {
+    assert.equal(selected(component, 'pull_request', 'false'), false);
+    assert.equal(selected(component, 'pull_request', 'true'), component === 'backend');
+    assert.equal(selected(component, 'merge_group', 'false'), component === 'backend');
+  }
   const cwd = mkdtempSync(resolve(root, 'scripts/ci/.backend-scope-'));
   t.after(() => rmSync(cwd, {recursive:true,force:true}));
   const git = (...args) => execFileSync('git', args, {cwd, encoding:'utf8'}).trim();
@@ -431,15 +815,19 @@ test('backend scope reads the protected helper and bootstraps full coverage when
   const full = {mode:'full',files:'[]','real-database':'true'};
   assert.deepEqual(run('pull_request', beforeHelper, head), full);
   assert.deepEqual(run('pull_request', base, 'f'.repeat(40)), full);
-  assert.deepEqual(run('schedule', '', ''), full);
+  assert.deepEqual(run('merge_group', base, head), full, 'merge groups run full even with a valid PR-style diff');
+  for (const event of ['push', 'schedule', 'workflow_dispatch']) {
+    assert.equal(selected('backend', event, 'false'), true);
+    assert.deepEqual(run(event, '', ''), full);
+  }
   writeFileSync(helper, 'console.log("candidate helper executed"); process.exit(7);\n');
   assert.deepEqual(run('pull_request', base, commit()), full);
 });
 test('backend auth matrix/steps and every operational/deploy block remain byte-identical',()=>{
   const before = old('backend-ci.yml'), current = read('backend-ci.yml');
   const after = backendWorkflowAtBase(current, 'backend-ci.yml');
-  const a = parse(before).jobs, b = parse(after).jobs;
-  assertBackendJobChanges(a,b,'backend-ci.yml',['impact','test-scope','checks','unit','real-database']);
+  const a = parse(before).jobs, b = parse(shallowCheckoutAtBase(after, 'auth-e2e')).jobs;
+  assertBackendJobChanges(a,b,'backend-ci.yml',['impact','checks','unit','real-database']);
   for(const id of Object.keys(a).filter(id=>!['verify','auth-e2e','deploy-lightsail'].includes(id))) {
     assert.equal(jobText(after,id),jobText(before,id),`${id} raw block changed`);assert.deepEqual(b[id],a[id]);
   }
@@ -480,9 +868,29 @@ test('staging patch routing projection rejects duplicate and unrecognized edits'
     assert.throws(() => project(before + after), /old .* text is gone/);
   }
 });
-test('mobile advisory keeps every step/service and full suite; only relevance and direct dependency change',()=>{
+function assertMobileE2ERouting(job) {
+  assert.deepEqual(needs(job), ['impact'], 'mobile E2E waits only for impact');
+  // With no status check function, GitHub applies success() to the sole dependency.
+  assert.doesNotMatch(job.if, /\b(?:always|cancelled|failure|success)\s*\(/i, 'mobile E2E requires implicit success of impact');
+  for (const [event, ref, runsWhenSelected] of [
+    ['pull_request', 'refs/pull/1/merge', true],
+    ['merge_group', 'refs/heads/gh-readonly-queue/dev/pr-1', true],
+    ['workflow_dispatch', 'refs/heads/preview', true],
+    ['push', 'refs/heads/dev', true],
+    ['push', 'refs/heads/main', false],
+    ['push', 'refs/heads/preview', false],
+    ['schedule', 'refs/heads/dev', false],
+  ]) {
+    const jobAtRef = {...job, if: job.if.replaceAll('github.ref', JSON.stringify(ref))};
+    const label = `${event} ${ref}`;
+    assert.equal(enabled(jobAtRef, {mobile:true}, event), runsWhenSelected, `selected mobile on ${label}`);
+    assert.equal(enabled(jobAtRef, {backend:true,frontend:true,mobile:false}, event), false, `unselected mobile on ${label}`);
+    assert.equal(enabled(jobAtRef, {}, event), false, `missing mobile output on ${label}`);
+  }
+}
+test('mobile advisory waits only for impact and keeps every step/service and the full suite',()=>{
   const a=parse(old('mobile-ci.yml')).jobs.e2e,b=parse(read('mobile-ci.yml')).jobs.e2e;
-  assert.deepEqual(needs(b),['verify','impact']);
+  assertMobileE2ERouting(b);
   const {steps:_bSteps,...bRest}=b,{steps:aSteps,...aRest}=a;
   assert.deepEqual({...bRest,needs:a.needs,if:a.if,'runs-on':a['runs-on']},aRest);
   const steps=stepsWithoutBackendBuild(b,'mobile e2e');
@@ -500,6 +908,18 @@ test('mobile advisory keeps every step/service and full suite; only relevance an
   }
   assert.equal(b['runs-on'],'ubuntu-24.04','mobile advisory e2e is pinned to ubuntu-24.04');
   assert.equal(b['continue-on-error'],undefined);assert.ok(b.steps.some(s=>s.run==='pnpm --filter ./mobile run test:e2e'));
+});
+test('mobile advisory routing rejects dependency, status, event and selection regressions', () => {
+  const job = parse(read('mobile-ci.yml')).jobs.e2e;
+  for (const [override, error] of [
+    [{needs:['verify','impact']}, /waits only for impact/],
+    [{if:`always() && (${job.if})`}, /requires implicit success of impact/],
+    [{if:job.if.replace("github.event_name == 'merge_group'", 'false')}, /selected mobile on merge_group/],
+    [{if:job.if.replace(" && github.ref == 'refs/heads/dev'", '')}, /selected mobile on push refs\/heads\/main/],
+    [{if:job.if.replace("needs.impact.outputs.mobile == 'true'", 'true')}, /unselected mobile on pull_request/],
+  ]) {
+    assert.throws(() => assertMobileE2ERouting({...job, ...override}), error);
+  }
 });
 test('reusable classification and completion are self-contained protected-base authority with full bootstrap',()=>{
   assert.deepEqual(reusable.permissions,{contents:'read'});assert.equal(reusable.on.workflow_call.secrets,undefined);
@@ -533,9 +953,9 @@ test('backend installs declared compiler before executing CI impact contracts; o
   assert.ok(install >= 0 && contracts > install, 'compiler consumer contracts require installed declared TypeScript');
   const before = correctionOld('backend-ci.yml');
   const previous = parse(before);
-  assertBackendJobChanges(previous.jobs, workflow.jobs, 'backend-ci.yml', ['test-scope','unit','real-database']);
+  assertBackendJobChanges(previous.jobs, workflow.jobs, 'backend-ci.yml', ['unit','real-database']);
   const previousChecks = stepsWithoutReplayPgGate(backendStepsAtBase(workflow.jobs,previous.jobs.checks.steps),'backend-ci.yml');
-  assert.deepEqual(stepsWithoutStandbyContractTests(stepsWithoutTypeCheckHeap(stepsWithoutAuthorityPgGates(previousChecks,'backend-ci.yml'),'backend-ci.yml'),'backend-ci.yml').filter(s => s.name !== 'CI impact routing contracts'), withStateIntegrityRealDatabaseStep(previous.jobs.checks.steps.filter(s => s.name !== 'CI impact routing contracts')));
+  assert.deepEqual(stepsWithoutStandbyContractTests(backendTypeCheckAtBase(stepsWithoutAuthorityPgGates(previousChecks,'backend-ci.yml'),'backend-ci.yml'),'backend-ci.yml').filter(s => s.name !== 'CI impact routing contracts'), withStateIntegrityRealDatabaseStep(previous.jobs.checks.steps.filter(s => s.name !== 'CI impact routing contracts')));
   const currentVerify = structuredClone(workflow.jobs.verify);
   assert.equal(currentVerify.steps.pop().name, 'Require every selected backend test lane');
   assert.deepEqual({...currentVerify, needs: previous.jobs.verify.needs}, previous.jobs.verify);
@@ -551,7 +971,7 @@ function playwrightEnabled(job, outputs, result = 'success', cancelled = false) 
     {impact:{result,outputs}}, () => cancelled);
 }
 test('Playwright conditions the full service job, preserves the full lane and event surface, and has no cycles', () => {
-  const w = parse(read('playwright.yml')), before = parse(correctionOld('playwright.yml'));
+  const w = parse(shallowCheckoutAtBase(read('playwright.yml'), 'test')), before = parse(correctionOld('playwright.yml'));
   assert.deepEqual(w.on, before.on);
   assert.deepEqual(w.permissions, {contents:'read'});
   assert.deepEqual(Object.keys(w.jobs).sort(), ['impact','test']);

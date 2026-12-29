@@ -37,7 +37,7 @@ export interface SmsTriggerPayloadEnricher {
     deriveStandaloneReceiptHistoryUrl?(request: StandaloneReceiptRequest, issuedTokenHash: string): string | undefined;
     validateStandaloneHandoff?(job: MessageTriggerJobEntity, url: string, tx: Prisma.TransactionClient): Promise<void>;
     /** Validate an already-approved staged payload without mutating its contents. */
-    validateStagedSnapshot?(job: MessageTriggerJobEntity): Promise<void>;
+    validateStagedSnapshot?(job: MessageTriggerJobEntity, tx?: Prisma.TransactionClient): Promise<void>;
 }
 
 export type ReceiptContractCheck =
@@ -47,7 +47,8 @@ export type ReceiptContractCheck =
 export type ReceiptDeliveryCheck = ReceiptContractCheck
     | { kind: "prepared"; job: MessageTriggerJobEntity; admittedDocumentId?: number };
 
-export type ReceiptReadiness = { kind: "ready"; documentId: number } | { kind: "waiting" | "terminal" };
+export type ReceiptReadiness = { kind: "ready"; documentId: number }
+    | { kind: "waiting"; preparedDocumentId?: number } | { kind: "terminal" };
 
 export class SmsTriggerDeliverySkipError extends Error {
     constructor(

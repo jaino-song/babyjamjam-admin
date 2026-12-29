@@ -20,6 +20,7 @@ const mockUseBranchTemplates = jest.fn();
 const mockGetMessageSenderApproval = jest.fn();
 const mockUseBankAccountInfos = jest.fn();
 const mockUseVoucherPriceInfos = jest.fn();
+const mockUseVoucherYears = jest.fn();
 const mockUseMessagesPermissionGuard = jest.fn();
 const mockClipboardWriteText = jest.fn();
 let mockSearchParams = new URLSearchParams();
@@ -110,7 +111,10 @@ jest.mock("@/hooks/useClients", () => ({
 
 jest.mock("@/hooks", () => ({
   useBankAccountInfos: () => mockUseBankAccountInfos(),
+  useVoucherPriceTables: (tables: { type: string; year: number }[]) =>
+    tables.map(({ type, year }) => mockUseVoucherPriceInfos(type, year)),
   useVoucherPriceInfos: (type: string, year?: number) => mockUseVoucherPriceInfos(type, year),
+  useVoucherYears: () => mockUseVoucherYears(),
 }));
 
 jest.mock("@/lib/api/client", () => ({
@@ -277,6 +281,8 @@ describe("NewMessagePage", () => {
       ],
       isLoading: false,
     });
+    mockUseVoucherYears.mockReset();
+    mockUseVoucherYears.mockReturnValue({ data: undefined });
     mockUseVoucherPriceInfos.mockReset();
     mockUseVoucherPriceInfos.mockImplementation((type: string) => ({
       data: type
@@ -1282,7 +1288,7 @@ describe("NewMessagePage", () => {
     expect(screen.getByText("새 메시지")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "즉시 발송" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "전송하기" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "메세지 제작" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "메시지 제작" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "설정" })).toBeEnabled();
     expect(container.querySelector('[data-loading="true"]')).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "전송하기" }));
@@ -2125,6 +2131,2447 @@ describe("NewMessagePage", () => {
       expect(screen.queryByText("메시지 본문을 입력해 주세요.")).not.toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(mockApiPost).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("values of an earlier client", () => {
+    const clientA: Client = {
+      ...mockClients[0]!,
+      id: 7,
+      name: "박서연",
+      phone: "01077778888",
+      address: "인천 연수구 송도대로 1",
+      birthday: "950101",
+      dueDate: "2026-05-01",
+      startDate: "2026-06-10",
+      endDate: "2026-06-24",
+      primaryEmployee: { id: 1, name: "김도우" } as Client["primaryEmployee"],
+    };
+    // Picked after A: a phone number and a name, and nothing else on the record.
+    const clientB: Client = {
+      ...clientA,
+      id: 8,
+      name: "이수빈",
+      phone: "01099998888",
+      address: null,
+      birthday: null,
+      dueDate: null,
+      startDate: null,
+      endDate: null,
+      type: null,
+      duration: null,
+      fullPrice: null,
+      grant: null,
+      actualPrice: null,
+      areaId: null,
+      primaryEmployee: null,
+    };
+    const clientC: Client = { ...clientB, id: 9, name: "최다온", phone: "01033334444", address: "부천시 중동" };
+
+    const A_VALUES = [
+      "박서연", "010-7777-8888", "송도대로", "950101", "2026. 05. 01.", "2026. 06. 10.", "2026. 06. 24.",
+      "2,196,000", "1,734,000", "462,000", "김도우", "A통합", "농협은행", "351-1268-7728-43", "receipt-7",
+    ];
+    const SHEET = [
+      "name", "phone", "address", "birthday", "dueDate", "startDate", "endDate", "type", "duration",
+      "fullPrice", "grant", "actualPrice", "primaryEmployee", "memo",
+    ];
+    const SHEET_CONTENT = SHEET.map((key) => `${key}={{${key}}}`).join("\n");
+    const sheetText = (values: Record<string, string>) =>
+      SHEET.map((key) => `${key}=${values[key] ?? `{{${key}}}`}`).join("\n");
+    const A_SHEET = {
+      name: "박서연",
+      phone: "010-7777-8888",
+      address: "인천 연수구 송도대로 1",
+      birthday: "950101",
+      dueDate: "2026. 05. 01.",
+      startDate: "2026. 06. 10.",
+      endDate: "2026. 06. 24.",
+      type: "A통합-2형",
+      duration: "10",
+      fullPrice: "2,196,000",
+      grant: "1,734,000",
+      actualPrice: "462,000",
+      primaryEmployee: "김도우",
+    };
+    const B_SHEET = { name: "이수빈", phone: "010-9999-8888" };
+
+    // A template whose variables may all stay empty except the name, so a text with gaps can be sent.
+    function mockSheetTemplate() {
+      const base = mockUseSystemTemplate.getMockImplementation()!;
+      mockUseSystemTemplate.mockImplementation((key: string) => key === "SERVICE_INFO"
+        ? {
+          data: {
+            id: "system-service-info", templateKey: "SERVICE_INFO", name: "서비스 안내", description: "",
+            content: SHEET_CONTENT,
+            requiredVariables: SHEET.map((variable) => ({
+              key: variable, label: `변수 ${variable}`, type: "string", required: variable === "name",
+            })),
+            customVariables: [], updatedAt: "2026-06-04T00:00:00.000Z",
+          },
+        }
+        : base(key));
+    }
+
+    beforeEach(() => {
+      mockUseAllClients.mockReturnValue({ data: [clientA, clientB, clientC], isLoading: false });
+    });
+
+    const body = () => screen.getByLabelText("메시지 본문") as HTMLTextAreaElement;
+    const chip = (name: string) => screen.queryByRole("button", { name: `${name} 수신자 제거` });
+    const removeChip = (name: string) => fireEvent.click(chip(name)!);
+    const field = (key: string) => document.querySelector<HTMLInputElement>(
+      `input[data-template-variable-key="${key}"]`,
+    )!;
+
+    async function selectTemplate(name: string) {
+      const trigger = screen.getByRole("combobox", { name: /템플릿 선택/ });
+      fireEvent.keyDown(trigger, { key: "ArrowDown" });
+      fireEvent.click(await screen.findByRole("option", { name }));
+    }
+
+    async function pick(name: string) {
+      const nameInput = screen.getByLabelText(/산모님 성함/);
+      fireEvent.focus(nameInput);
+      fireEvent.change(nameInput, { target: { value: name } });
+      const row = await waitFor(() => {
+        const match = screen
+          .getAllByText(name)
+          .find((element) => !element.closest('[data-component$="recipient_row_chips"]'));
+        expect(match).toBeDefined();
+        return match!;
+      });
+      fireEvent.click(row);
+      fireEvent.blur(nameInput);
+    }
+
+    const sentRequests = () => mockApiPost.mock.calls
+      .filter(([url]) => url === "/message-deliveries/sms")
+      .map(([, payload]) => payload as Record<string, unknown>);
+
+    async function send(count: number) {
+      mockApiPost.mockImplementation((_url: string, payload: { receiver: string; idempotencyKey: string }) =>
+        Promise.resolve(validSmsResponse(payload.receiver)));
+      fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+      await waitFor(() => expect(sentRequests()).toHaveLength(count));
+      await act(async () => {});
+      return sentRequests();
+    }
+
+    function expectNothingOfA(text: string) {
+      for (const value of A_VALUES) expect(text).not.toContain(value);
+    }
+
+    async function openSheetWithA() {
+      mockSheetTemplate();
+      renderPage();
+      await selectTemplate("서비스 안내");
+      fireEvent.change(field("memo"), { target: { value: "직접 입력한 메모" } });
+      await pick("박서연");
+      await waitFor(() => expect(body().value).toBe(sheetText({ ...A_SHEET, memo: "직접 입력한 메모" })));
+    }
+
+    it("leaves a removed client's values out of the next client's text and payload", async () => {
+      await openSheetWithA();
+      removeChip("박서연");
+      expectNothingOfA(body().value);
+
+      await pick("이수빈");
+
+      expect(body().value).toBe(sheetText(B_SHEET));
+      const [request] = await send(1);
+      expect(request).toMatchObject({ receiver: "010-9999-8888", clientId: 8, recipientName: "이수빈" });
+      expectNothingOfA(JSON.stringify(request));
+      expect(request!.message).toBe(sheetText(B_SHEET));
+    });
+
+    it("empties what the next picked client does not have while the earlier chip stays", async () => {
+      await openSheetWithA();
+
+      await pick("이수빈");
+
+      // Her chip starts from her own record: what was typed for the first client stays on that chip.
+      expect(body().value).toBe(sheetText(B_SHEET));
+      expectNothingOfA(body().value);
+      expect(field("address").value).toBe("");
+    });
+
+    it("leaves a removed client's values out of a text for a typed number", async () => {
+      await openSheetWithA();
+      removeChip("박서연");
+      await addManualRecipient("010-1234-5678");
+
+      expect(body().value).toBe(sheetText({}));
+      expect(screen.getByRole("button", { name: "즉시 발송" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+      // The name is still required, so nothing goes out.
+      await act(async () => {});
+      expect(sentRequests()).toHaveLength(0);
+    });
+
+    it("keeps the picked client's values when another chip is removed", async () => {
+      await openSheetWithA();
+      await addManualRecipient("010-1234-5678");
+      removeChip("010-1234-5678");
+      expect(body().value).toBe(sheetText({ ...A_SHEET, memo: "직접 입력한 메모" }));
+
+      await pick("최다온");
+      const cSheet = { name: "최다온", phone: "010-3333-4444", address: "부천시 중동" };
+      expect(body().value).toBe(sheetText(cSheet));
+
+      removeChip("박서연");
+      expect(body().value).toBe(sheetText(cSheet));
+    });
+
+    it("drops what staff typed on a typed number's chip when it is removed", async () => {
+      mockSheetTemplate();
+      renderPage();
+      await selectTemplate("서비스 안내");
+      await addManualRecipient("010-1234-5678");
+      fireEvent.change(field("address"), { target: { value: "직접 입력한 주소" } });
+      removeChip("010-1234-5678");
+
+      expect(field("address").value).toBe("");
+    });
+
+    it("drops a hand edit of the removed client's text", async () => {
+      await openSheetWithA();
+      fireEvent.change(body(), { target: { value: `${body().value}\n덧붙인 말` } });
+
+      removeChip("박서연");
+
+      expect(body().value).toBe(sheetText({}));
+    });
+
+    it("keeps a free-form text staff wrote when a client chip is removed", async () => {
+      await openSheetWithA();
+      await selectTemplate("직접 작성");
+      fireEvent.change(body(), { target: { value: "직접 쓴 안내" } });
+
+      removeChip("박서연");
+
+      expect(body().value).toBe("직접 쓴 안내");
+    });
+
+    it("leaves nothing of the earlier client for a template chosen afterwards", async () => {
+      renderPage();
+      await selectTemplate("금액 및 계좌번호");
+      await pick("박서연");
+      await waitFor(() => expect(body().value).toContain("2,196,000원"));
+      await selectTemplate("서비스 안내");
+
+      await pick("이수빈");
+      await selectTemplate("금액 및 계좌번호");
+
+      expect(body().value).toContain("이수빈");
+      expectNothingOfA(body().value);
+      expect(screen.getByRole("combobox", { name: "지역 *" })).not.toHaveTextContent("서구");
+    });
+
+    it.each(["removed first", "kept as a chip"])(
+      "empties type, duration, amounts and area on the price template when the earlier client is %s",
+      async (mode) => {
+        renderPage();
+        await selectTemplate("금액 및 계좌번호");
+        fireEvent.keyDown(screen.getByRole("combobox", { name: "바우처 연도 *" }), { key: "ArrowDown" });
+        const year = String(new Date().getFullYear() + 1);
+        fireEvent.click(await screen.findByRole("option", { name: `${year}년` }));
+        await pick("박서연");
+        await waitFor(() => expect(body().value).toContain("2,196,000원"));
+        expect(screen.getByRole("combobox", { name: "지역 *" })).toHaveTextContent("서구");
+
+        if (mode === "removed first") {
+          removeChip("박서연");
+          expect(screen.getByRole("combobox", { name: "지역 *" })).not.toHaveTextContent("서구");
+          expectNothingOfA(body().value);
+        }
+        await pick("이수빈");
+
+        expect(body().value).toContain("이수빈");
+        expectNothingOfA(body().value);
+        expect(screen.getByRole("combobox", { name: "바우처 유형 *" })).not.toHaveTextContent("A통합");
+        expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).not.toHaveTextContent("10일");
+        expect(screen.getByRole("combobox", { name: "지역 *" })).not.toHaveTextContent("서구");
+        expect(screen.queryByText("2,196,000")).not.toBeInTheDocument();
+        // The next client has no service dates, so her pick gives this year, not the earlier choice.
+        expect(screen.getByRole("combobox", { name: "바우처 연도 *" }))
+          .toHaveTextContent(`${new Date().getFullYear()}년`);
+      },
+    );
+
+    it("empties the chosen area once the price message has been sent", async () => {
+      const base = mockUseSystemTemplate.getMockImplementation()!;
+      mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"
+        ? {
+          data: {
+            id: "system-price-info", templateKey: "PRICE_INFO", name: "금액 및 계좌번호", description: "",
+            content: "{{name}} {{fullPrice}}원 {{bankName}} {{accNum}}",
+            requiredVariables: [], customVariables: [], updatedAt: "2026-06-04T00:00:00.000Z",
+          },
+        }
+        : base(key));
+      renderPage();
+      await selectTemplate("금액 및 계좌번호");
+      await pick("박서연");
+      await waitFor(() => expect(body().value).toContain("2,196,000원"));
+
+      await send(1);
+
+      await waitFor(() => expect(chip("박서연")).not.toBeInTheDocument());
+      expect(screen.getByRole("combobox", { name: "지역 *" })).not.toHaveTextContent("서구");
+    });
+
+    const nameBox = () => screen.getByLabelText(/산모님 성함/) as HTMLInputElement;
+    const typeName = (value: string) => fireEvent.change(nameBox(), { target: { value } });
+    const mockBranchTemplate = (content: string) =>
+      mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content }]);
+
+    async function openNameOnlyWithA() {
+      mockBranchTemplate("{{name}} 산모님 안내");
+      renderPage();
+      await selectTemplate("지점 안내");
+      await pick("박서연");
+      await waitFor(() => expect(body().value).toBe("박서연 산모님 안내"));
+    }
+
+    it("keeps the name in the box in the text when the picked client is removed", async () => {
+      await openNameOnlyWithA();
+      typeName("홍길순");
+      await addManualRecipient("010-1234-5678");
+
+      removeChip("박서연");
+
+      // The number's chip took the name, which emptied the box.
+      expect(nameBox()).toHaveValue("");
+      expect(body().value).toBe("홍길순 산모님 안내");
+      const [request] = await send(1);
+      expect(request).toMatchObject({ receiver: "010-1234-5678", message: "홍길순 산모님 안내" });
+    });
+
+    it("empties the name when the picked client is removed and the box is empty", async () => {
+      await openNameOnlyWithA();
+
+      removeChip("박서연");
+
+      expect(nameBox()).toHaveValue("");
+      expect(body().value).toBe("{{name}} 산모님 안내");
+    });
+
+    it("drops a removed client's hand edit although the name in the box leaves the same values", async () => {
+      await openNameOnlyWithA();
+      typeName("홍길순");
+      fireEvent.change(body(), { target: { value: "홍길순 산모님 안내\n덧붙인 말" } });
+
+      removeChip("박서연");
+
+      expect(body().value).toBe("홍길순 산모님 안내");
+    });
+
+    it("empties what was typed for a client whose chip is removed after the shown client's", async () => {
+      mockSheetTemplate();
+      renderPage();
+      await selectTemplate("서비스 안내");
+      await pick("박서연");
+      await pick("이수빈");
+      removeChip("이수빈");
+      typeName("박서연");
+      fireEvent.change(field("address"), { target: { value: "인천 연수구 송도대로 1" } });
+
+      removeChip("박서연");
+      await addManualRecipient("010-1234-5678");
+
+      expect(field("address").value).toBe("");
+      // The number's chip took the name typed before it, which emptied the box.
+      expect(nameBox()).toHaveValue("");
+      expect(body().value).toBe(sheetText({ name: "박서연" }));
+    });
+
+    it("gives a value typed after a send to the next chip, also for the same client", async () => {
+      mockSheetTemplate();
+      renderPage();
+      await selectTemplate("서비스 안내");
+      await pick("이수빈");
+      await send(1);
+      await waitFor(() => expect(chip("이수빈")).not.toBeInTheDocument());
+      fireEvent.change(field("address"), { target: { value: "직접 입력한 주소" } });
+
+      await pick("이수빈");
+
+      expect(field("address").value).toBe("직접 입력한 주소");
+    });
+
+    describe("refused pick", () => {
+      const clientD: Client = { ...clientB, id: 10, name: "정하늘", phone: "" };
+      const numbers = (count: number) =>
+        Array.from({ length: count }, (_, index) => `010-0000-${String(index + 1).padStart(4, "0")}`).join(",");
+
+      beforeEach(() => {
+        mockUseAllClients.mockReturnValue({ data: [clientA, clientB, clientC, clientD], isLoading: false });
+      });
+
+      function expectNameBoxAndText(name: string) {
+        expect(nameBox()).toHaveValue("");
+        expect(body().value).toBe(`${name || "{{name}}"} 산모님 안내`);
+      }
+
+      async function expectNothingSent() {
+        fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+        await act(async () => {});
+        expect(sentRequests()).toHaveLength(0);
+      }
+
+      it("keeps the shown client's name when an earlier client is picked again", async () => {
+        await openNameOnlyWithA();
+        await pick("이수빈");
+
+        await pick("박서연");
+
+        expectNameBoxAndText("이수빈");
+        expect(receiverSlot()).toHaveTextContent("이미 추가된 수신자예요");
+        removeChip("박서연");
+        const [request] = await send(1);
+        expect(request).toMatchObject({ receiver: "010-9999-8888", message: "이수빈 산모님 안내" });
+      });
+
+      it("does not leave a removed client's name behind after she was picked twice", async () => {
+        await openNameOnlyWithA();
+        await pick("박서연");
+        expectNameBoxAndText("박서연");
+
+        removeChip("박서연");
+        await addManualRecipient("010-1234-5678");
+
+        expectNameBoxAndText("");
+        await expectNothingSent();
+      });
+
+      it("empties the name when a refused pick replaced one typed for a typed number", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await addManualRecipient("010-9999-8888");
+        typeName("홍길순");
+
+        await pick("이수빈");
+
+        expectNameBoxAndText("");
+        await expectNothingSent();
+      });
+
+      it("keeps the shown client's name when the recipient limit refuses a pick", async () => {
+        await openNameOnlyWithA();
+        await addManualRecipient(numbers(49));
+        await waitFor(() => expect(chip("010-0000-0049")).toBeInTheDocument());
+        // Added numbers are shown; her own chip brings her text back.
+        fireEvent.click(screen.getByRole("button", { name: "박서연" }));
+
+        await pick("이수빈");
+
+        expect(receiverSlot()).toHaveTextContent("수신자는 최대 50명까지예요");
+        expectNameBoxAndText("박서연");
+      });
+
+      it("keeps the shown client's name when a client without a number is refused", async () => {
+        await openNameOnlyWithA();
+
+        await pick("정하늘");
+
+        expect(receiverSlot()).toHaveTextContent("연락처가 없는 고객이에요");
+        expectNameBoxAndText("박서연");
+      });
+
+      it("keeps the name of a client without a number while there is no recipient", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+
+        await pick("정하늘");
+
+        expect(nameBox()).toHaveValue("정하늘");
+        expect(body().value).toBe("정하늘 산모님 안내");
+      });
+
+      it("keeps a typed name when the number field of a template without a name refuses a pick", async () => {
+        mockUseBranchTemplates.mockReturnValue([
+          { id: "t1", name: "지점 안내", content: "{{name}} 산모님 안내" },
+          { id: "t2", name: "지점 공지", content: "{{address}} 안내" },
+        ]);
+        renderPage();
+        await selectTemplate("지점 안내");
+        await addManualRecipient("010-9999-8888");
+        typeName("홍길순");
+        await selectTemplate("지점 공지");
+        const numberField = screen.getByLabelText(/휴대 전화번호/);
+        fireEvent.focus(numberField);
+        fireEvent.change(numberField, { target: { value: "이수빈" } });
+        fireEvent.click(await screen.findByText("이수빈"));
+        await waitFor(() => expect(receiverSlot()).toHaveTextContent("이미 추가된 수신자예요"));
+
+        await selectTemplate("지점 안내");
+
+        expect(nameBox()).toHaveValue("홍길순");
+        expect(body().value).toBe("홍길순 산모님 안내");
+      });
+
+      it("sends only the chip's number after the number field of a template without a name refuses a pick", async () => {
+        mockBranchTemplate("{{address}} 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        const numberField = () => screen.getByLabelText(/휴대 전화번호/) as HTMLInputElement;
+        const pickInNumberField = async (query: string) => {
+          fireEvent.focus(numberField());
+          fireEvent.change(numberField(), { target: { value: query } });
+          const row = await waitFor(() => {
+            const match = screen
+              .getAllByText("박서연")
+              .find((element) => !element.closest('[data-component$="recipient_row_chips"]'));
+            expect(match).toBeDefined();
+            return match!;
+          });
+          fireEvent.click(row);
+          fireEvent.blur(numberField());
+        };
+        await pickInNumberField("박서연");
+
+        await pickInNumberField("서연");
+        const [request] = await send(1);
+        expect(request).toMatchObject({ receiver: "010-7777-8888", message: "인천 연수구 송도대로 1 안내" });
+        expect(sentRequests()).toHaveLength(1);
+      });
+    });
+
+    describe("price year of the service start", () => {
+      // Years are relative to today: the default year of the screen is the calendar year.
+      const NOW = new Date().getFullYear();
+      const NEXT = NOW + 1;
+      const LAST = NOW - 1;
+      const TABLE: Record<number, Record<string, [string, string, string]>> = {
+        [LAST]: { "10": ["2100000", "1600000", "500000"], "15": ["3100000", "2600000", "500000"] },
+        [NOW]: { "10": ["2196000", "1734000", "462000"], "15": ["2848000", "2114000", "734000"] },
+        [NEXT]: { "10": ["2300000", "1800000", "500000"], "15": ["3000000", "2200000", "800000"] },
+      };
+      const AMOUNTS: Record<number, string> = {
+        [LAST]: "2,100,000/1,600,000/500,000",
+        [NOW]: "2,196,000/1,734,000/462,000",
+        [NEXT]: "2,300,000/1,800,000/500,000",
+      };
+      const STORED = "2,000,000/1,500,000/500,000";
+      const NONE = "{{fullPrice}}/{{grant}}/{{actualPrice}}";
+      const CONTENT = "{{name}}|{{fullPrice}}/{{grant}}/{{actualPrice}}";
+      let loadedYears: number[] = [];
+
+      // Dates arrive from the client list as full timestamps.
+      const priced = (over: Partial<Client>): Client => ({
+        ...clientA,
+        startDate: `${NEXT}-03-02T00:00:00.000Z`,
+        endDate: `${NEXT}-03-13T00:00:00.000Z`,
+        fullPrice: null,
+        grant: null,
+        actualPrice: null,
+        ...over,
+      });
+      const noneStored = priced({ id: 21, name: "한봄", phone: "01021210000" });
+      const oneStored = priced({
+        id: 22, name: "정여름", phone: "01022220000", fullPrice: "9,999,000",
+        startDate: `${NOW}-03-02T00:00:00.000Z`, endDate: `${NOW}-03-13T00:00:00.000Z`,
+      });
+      const allStored = priced({
+        id: 23, name: "윤가을", phone: "01023230000",
+        fullPrice: "2,000,000", grant: "1,500,000", actualPrice: "500,000",
+      });
+      const noRow = priced({ id: 24, name: "서겨울", phone: "01024240000", duration: 20, grant: "1,000" });
+      const endOnly = priced({ id: 25, name: "문하늘", phone: "01025250000", startDate: null });
+      const overNewYear = priced({
+        id: 26, name: "강나루", phone: "01026260000",
+        startDate: `${NOW}-12-28T00:00:00.000Z`, endDate: `${NEXT}-01-08T00:00:00.000Z`,
+      });
+
+      beforeEach(() => {
+        loadedYears = [LAST, NOW, NEXT];
+        mockUseAllClients.mockReturnValue({
+          data: [noneStored, oneStored, allStored, noRow, endOnly, overNewYear],
+          isLoading: false,
+        });
+        mockUseVoucherPriceInfos.mockImplementation((type: string, year: number) => ({
+          data: type && loadedYears.includes(year)
+            ? Object.entries(TABLE[year] ?? {}).map(([duration, [fullPrice, grant, actualPrice]]) => (
+              { id: Number(duration), type, duration, fullPrice, grant, actualPrice, year }
+            ))
+            : [],
+          isLoading: false,
+        }));
+        const base = mockUseSystemTemplate.getMockImplementation()!;
+        mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"
+          ? {
+            data: {
+              id: "system-price-info", templateKey: "PRICE_INFO", name: "금액 및 계좌번호", description: "",
+              content: CONTENT,
+              requiredVariables: ["name", "type", "duration", "fullPrice", "grant", "actualPrice"].map((variable) => (
+                { key: variable, label: variable, type: "string", required: true }
+              )),
+              customVariables: [], updatedAt: "2026-06-04T00:00:00.000Z",
+            },
+          }
+          : base(key));
+      });
+
+      const yearSelect = () => screen.getByRole("combobox", { name: "바우처 연도 *" });
+      const expectYear = (year: number) => expect(yearSelect()).toHaveTextContent(`${year}년`);
+      const choose = async (label: RegExp | string, option: string) => {
+        fireEvent.keyDown(screen.getByRole("combobox", { name: label }), { key: "ArrowDown" });
+        fireEvent.click(await screen.findByRole("option", { name: option }));
+      };
+      const chooseYear = (year: number) => choose("바우처 연도 *", `${year}년`);
+      const chooseVoucher = async () => {
+        await choose("바우처 유형 *", "A통합-2형");
+        await choose("서비스 기간 *", "10일");
+      };
+
+      let view: ReturnType<typeof renderPage>;
+      async function openPrice() {
+        view = renderPage();
+        await selectTemplate("금액 및 계좌번호");
+      }
+      const answerArrives = () => view.rerender(
+        <QueryClientProvider client={new QueryClient()}>
+          <NewMessagePage />
+        </QueryClientProvider>,
+      );
+
+      async function expectSent(name: string, amounts: string) {
+        expect(body().value).toBe(`${name}|${amounts}`);
+        const [request] = await send(1);
+        expect(request!.message).toBe(`${name}|${amounts}`);
+      }
+
+      async function expectRefused(text: string) {
+        expect(body().value).toBe(text);
+        fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+        await act(async () => {});
+        expect(sentRequests()).toHaveLength(0);
+      }
+
+      it.each([
+        ["no stored amount", noneStored, NEXT, AMOUNTS[NEXT]!],
+        ["one stored amount", oneStored, NOW, AMOUNTS[NOW]!],
+        ["all stored amounts", allStored, NEXT, STORED],
+        ["an end date only", endOnly, NEXT, AMOUNTS[NEXT]!],
+        ["a service that ends in the following year", overNewYear, NOW, AMOUNTS[NOW]!],
+      ] as const)("prices a client with %s for the year of her service", async (_label, client, year, amounts) => {
+        await openPrice();
+
+        await pick(client.name);
+
+        expectYear(year);
+        await expectSent(client.name, amounts);
+      });
+
+      it("fills all three amounts when the price table arrives after the pick", async () => {
+        loadedYears = [];
+        await openPrice();
+        await pick("정여름");
+        expect(body().value).toBe(`정여름|${NONE}`);
+
+        loadedYears = [NOW];
+        answerArrives();
+
+        await expectSent("정여름", AMOUNTS[NOW]!);
+      });
+
+      it("sends nothing when the table has no row for a client with a missing amount", async () => {
+        await openPrice();
+
+        await pick("서겨울");
+
+        await expectRefused(`서겨울|${NONE}`);
+      });
+
+      it("corrects the year and the amounts when the years arrive after the pick", async () => {
+        await openPrice();
+        await pick("한봄");
+        expect(body().value).toBe(`한봄|${AMOUNTS[NEXT]}`);
+
+        mockUseVoucherYears.mockReturnValue({ data: [LAST, NOW] });
+        answerArrives();
+
+        expectYear(NOW);
+        await expectSent("한봄", AMOUNTS[NOW]!);
+      });
+
+      it("keeps a year staff chose after the pick when the years arrive", async () => {
+        await openPrice();
+        await pick("한봄");
+        await chooseYear(NOW);
+        await chooseYear(LAST);
+        await choose("서비스 기간 *", "10일");
+
+        mockUseVoucherYears.mockReturnValue({ data: [LAST, NOW, NEXT] });
+        answerArrives();
+
+        expectYear(LAST);
+        await expectSent("한봄", AMOUNTS[LAST]!);
+      });
+
+      it("replaces a year staff chose before the pick", async () => {
+        await openPrice();
+        await chooseYear(LAST);
+
+        await pick("한봄");
+
+        expectYear(NEXT);
+        await expectSent("한봄", AMOUNTS[NEXT]!);
+      });
+
+      it("returns her year to this year when she is removed", async () => {
+        await openPrice();
+        await pick("한봄");
+
+        removeChip("한봄");
+
+        expectYear(NOW);
+        await addManualRecipient("010-1234-5678");
+        fireEvent.change(screen.getByLabelText(/산모님 성함/), { target: { value: "홍길순" } });
+        await chooseVoucher();
+        await expectSent("홍길순", AMOUNTS[NOW]!);
+      });
+
+      it("drops a year staff chose for the shown client with her chip", async () => {
+        await openPrice();
+        await pick("한봄");
+        await pick("윤가을");
+        removeChip("윤가을");
+        await chooseYear(NOW);
+        await chooseYear(LAST);
+
+        removeChip("한봄");
+
+        expectYear(NOW);
+      });
+
+      it("returns her year to this year after the message is sent", async () => {
+        await openPrice();
+        await pick("한봄");
+
+        await send(1);
+
+        await waitFor(() => expect(chip("한봄")).not.toBeInTheDocument());
+        expectYear(NOW);
+      });
+
+      it.each(["on opening", "once the list arrives"])("takes the year of the client in the link %s", async (mode) => {
+        mockSearchParams = new URLSearchParams({ clientId: "21", template: "PRICE_INFO" });
+        if (mode === "once the list arrives") {
+          mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+        }
+        view = renderPage();
+        if (mode === "once the list arrives") {
+          mockUseAllClients.mockReturnValue({ data: [noneStored], isLoading: false });
+          answerArrives();
+        }
+        await waitFor(() => expectYear(NEXT));
+        await chooseVoucher();
+        await expectSent("한봄", AMOUNTS[NEXT]!);
+      });
+
+      it("moves amounts chosen for the link client to the year that arrives", async () => {
+        mockSearchParams = new URLSearchParams({ clientId: "21", template: "PRICE_INFO" });
+        view = renderPage();
+        await waitFor(() => expectYear(NEXT));
+        await chooseVoucher();
+        expect(body().value).toBe(`한봄|${AMOUNTS[NEXT]}`);
+
+        mockUseVoucherYears.mockReturnValue({ data: [LAST, NOW] });
+        answerArrives();
+
+        expectYear(NOW);
+        await expectSent("한봄", AMOUNTS[NOW]!);
+      });
+
+      it("drops a hand edit made while the price table was on its way", async () => {
+        loadedYears = [];
+        await openPrice();
+        await pick("한봄");
+        fireEvent.change(body(), { target: { value: `한봄|${NONE} 직접 덧붙임` } });
+
+        loadedYears = [NEXT];
+        answerArrives();
+
+        await expectSent("한봄", AMOUNTS[NEXT]!);
+      });
+
+      it("prices from the table a client who was picked on another template", async () => {
+        mockBranchTemplate("{{name}} {{type}} {{duration}} {{fullPrice}}");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await pick("정여름");
+        await pick("한봄");
+
+        await selectTemplate("금액 및 계좌번호");
+
+        expectYear(NEXT);
+        await waitFor(() => expect(body().value).toBe(`한봄|${AMOUNTS[NEXT]}`));
+      });
+
+      it("keeps the picked client's year when the link client turns up later", async () => {
+        mockSearchParams = new URLSearchParams({ clientId: "21", template: "PRICE_INFO" });
+        mockUseAllClients.mockReturnValue({ data: [oneStored], isLoading: false });
+        view = renderPage();
+        await pick("정여름");
+        expectYear(NOW);
+
+        mockUseAllClients.mockReturnValue({ data: [oneStored, noneStored], isLoading: false });
+        answerArrives();
+        await waitFor(() => expect(chip("한봄")).toBeInTheDocument());
+
+        expectYear(NOW);
+      });
+
+      it("takes the link client's year over one chosen before the client list arrived", async () => {
+        mockSearchParams = new URLSearchParams({ clientId: "21", template: "PRICE_INFO" });
+        mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+        view = renderPage();
+        await chooseYear(LAST);
+
+        mockUseAllClients.mockReturnValue({ data: [noneStored], isLoading: false });
+        answerArrives();
+
+        await waitFor(() => expectYear(NEXT));
+      });
+
+      it("keeps the next client's stored amounts after a client priced from the table", async () => {
+        await openPrice();
+        await pick("한봄");
+
+        await pick("윤가을");
+
+        expect(body().value).toBe(`윤가을|${STORED}`);
+      });
+
+      it.each(["removed", "sent to"])(
+        "keeps amounts staff typed after a table-priced client was %s",
+        async (mode) => {
+          mockBranchTemplate("{{name}}|{{fullPrice}}/{{grant}}/{{actualPrice}}");
+          await openPrice();
+          await pick("한봄");
+          if (mode === "removed") {
+            removeChip("한봄");
+          } else {
+            await send(1);
+            await waitFor(() => expect(chip("한봄")).not.toBeInTheDocument());
+          }
+          await selectTemplate("지점 안내");
+          fireEvent.change(field("fullPrice"), { target: { value: "1" } });
+
+          await selectTemplate("금액 및 계좌번호");
+          await selectTemplate("지점 안내");
+
+          expect(field("fullPrice").value).toBe("1");
+        },
+      );
+
+      it("leaves a stored amount on a template that is not the price message", async () => {
+        mockBranchTemplate("{{name}} {{fullPrice}}");
+        renderPage();
+        await selectTemplate("지점 안내");
+
+        await pick("정여름");
+
+        expect(body().value).toBe("정여름 9,999,000");
+      });
+    });
+
+    describe("refused pick in the number field of a template without a name", () => {
+      const numbers = (count: number) =>
+        Array.from({ length: count }, (_, index) => `010-0000-${String(index + 1).padStart(4, "0")}`).join(",");
+      const numberField = () => screen.getByLabelText(/휴대 전화번호/) as HTMLInputElement;
+
+      async function pickInNumberField(name: string, typed: string) {
+        fireEvent.focus(numberField());
+        fireEvent.change(numberField(), { target: { value: typed } });
+        const row = await waitFor(() => {
+          const match = screen
+            .getAllByText(name)
+            .find((element) => !element.closest('[data-component$="recipient_row_chips"]'));
+          expect(match).toBeDefined();
+          return match!;
+        });
+        fireEvent.click(row);
+        fireEvent.blur(numberField());
+      }
+
+      it.each([
+        ["already added", "박서연", "서연", "이미 추가된 수신자예요"],
+        ["over the limit", "이수빈", "수빈", "수신자는 최대 50명까지예요"],
+        ["without a number", "정하늘", "하늘", "연락처가 없는 고객이에요"],
+        ["without a number and no recipient", "정하늘", "하늘", "연락처가 없는 고객이에요"],
+      ])("says why and holds nothing of a client %s", async (state, name, typed, message) => {
+        mockUseAllClients.mockReturnValue({
+          data: [clientA, clientB, { ...clientB, id: 10, name: "정하늘", phone: "" }],
+          isLoading: false,
+        });
+        mockBranchTemplate("{{address}} 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        if (state !== "without a number and no recipient") await pickInNumberField("박서연", "박서연");
+        if (state === "over the limit") {
+          await addManualRecipient(numbers(49));
+          await waitFor(() => expect(chip("010-0000-0049")).toBeInTheDocument());
+        }
+
+        await pickInNumberField(name, typed);
+
+        expect(receiverSlot()).toHaveTextContent(message);
+        expect(numberField()).toHaveValue("");
+      });
+    });
+
+    describe("bank account", () => {
+      const ACCOUNT = "{{name}} {{bankName}} {{accNum}}";
+
+      async function typeAccount() {
+        await selectTemplate("지점 안내");
+        fireEvent.change(field("bankName"), { target: { value: "국민은행" } });
+        fireEvent.change(field("accNum"), { target: { value: "111-22-333" } });
+      }
+
+      function expectAccount(bankName: string, accNum: string) {
+        expect(field("bankName").value).toBe(bankName);
+        expect(field("accNum").value).toBe(accNum);
+      }
+
+      beforeEach(() => mockBranchTemplate(ACCOUNT));
+
+      it("drops an account typed before a pick together with that client's chip", async () => {
+        renderPage();
+        await typeAccount();
+
+        await pick("박서연");
+        expectAccount("국민은행", "111-22-333");
+        removeChip("박서연");
+
+        expectAccount("", "");
+      });
+
+      it.each(["picked over", "removed"])(
+        "empties an account filled from a client's area once that client is %s",
+        async (mode) => {
+          renderPage();
+          await selectTemplate("금액 및 계좌번호");
+          await pick("박서연");
+          await waitFor(() => expect(body().value).toContain("351-1268-7728-43"));
+          await selectTemplate("지점 안내");
+          expectAccount("농협은행", "351-1268-7728-43");
+
+          if (mode === "removed") removeChip("박서연");
+          else await pick("이수빈");
+
+          expectAccount("", "");
+        },
+      );
+
+      it("keeps an account typed after a price message was sent", async () => {
+        const base = mockUseSystemTemplate.getMockImplementation()!;
+        mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"
+          ? {
+            data: {
+              id: "system-price-info", templateKey: "PRICE_INFO", name: "금액 및 계좌번호", description: "",
+              content: "{{name}} {{fullPrice}}원 {{bankName}} {{accNum}}",
+              requiredVariables: [], customVariables: [], updatedAt: "2026-06-04T00:00:00.000Z",
+            },
+          }
+          : base(key));
+        renderPage();
+        await selectTemplate("금액 및 계좌번호");
+        await pick("박서연");
+        await waitFor(() => expect(body().value).toContain("2,196,000원"));
+        await send(1);
+        await waitFor(() => expect(chip("박서연")).not.toBeInTheDocument());
+        await typeAccount();
+
+        await pick("이수빈");
+
+        expectAccount("국민은행", "111-22-333");
+      });
+    });
+
+    describe("service end notice", () => {
+      const preparations = new Map<number, (value: unknown) => void>();
+      const preparation = (client: Client, receipt: string) => ({
+        data: {
+          clientId: client.id,
+          clientName: client.name,
+          recipientPhone: client.phone,
+          documentId: `doc-${client.id}`,
+          receiptUrl: `https://m.admin.babyjamjam.com/receipt/${receipt}`,
+          expiresAt: "2026-09-24T00:00:00.000Z",
+        },
+      });
+      const textOfA = "박서연 산모님 영수증: https://m.admin.babyjamjam.com/receipt/receipt-7";
+
+      async function openPreparedForA() {
+        preparations.clear();
+        mockApiPost.mockImplementation((_url: string, payload: { clientId: number }) =>
+          new Promise((resolve) => preparations.set(payload.clientId, resolve)));
+        renderPage();
+        await selectTemplate("서비스 종료 안내");
+        await pick("박서연");
+        await waitFor(() => expect(preparations.has(7)).toBe(true));
+        await act(async () => preparations.get(7)!(preparation(clientA, "receipt-7")));
+        await waitFor(() => expect(body().value).toBe(textOfA));
+      }
+
+      it("drops the removed mother's name and receipt link", async () => {
+        await openPreparedForA();
+
+        removeChip("박서연");
+
+        expectNothingOfA(body().value);
+        await selectTemplate("서비스 안내");
+        expectNothingOfA(body().value);
+      });
+
+      it("shows nothing of the replaced mother while the next receipt link is prepared", async () => {
+        await openPreparedForA();
+
+        await pick("이수빈");
+
+        expectNothingOfA(body().value);
+        expect(body().value).toContain("이수빈");
+        await waitFor(() => expect(preparations.has(8)).toBe(true));
+        await act(async () => preparations.get(8)!(preparation(clientB, "receipt-8")));
+        await waitFor(() => expect(body().value).toBe(
+          "이수빈 산모님 영수증: https://m.admin.babyjamjam.com/receipt/receipt-8",
+        ));
+      });
+
+      it("drops the link prepared for the chip that was left after another one was removed", async () => {
+        preparations.clear();
+        renderPage();
+        await selectTemplate("서비스 안내");
+        await pick("박서연");
+        await pick("이수빈");
+        removeChip("이수빈");
+        mockApiPost.mockImplementation((_url: string, payload: { clientId: number }) =>
+          new Promise((resolve) => preparations.set(payload.clientId, resolve)));
+        await selectTemplate("서비스 종료 안내");
+        await waitFor(() => expect(preparations.has(7)).toBe(true));
+        await act(async () => preparations.get(7)!(preparation(clientA, "receipt-7")));
+        await waitFor(() => expect(body().value).toBe(textOfA));
+
+        await pick("박서연");
+        expect(body().value).toBe(textOfA);
+        removeChip("박서연");
+
+        expectNothingOfA(body().value);
+      });
+
+      const prepareCalls = () => mockApiPost.mock.calls.filter(([url]) => url === "/receipt-links/prepare");
+
+      async function expectSendableForA() {
+        await waitFor(() => expect(receiverSlot()).toBeEmptyDOMElement());
+        fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+        await waitFor(() => expect(mockApiPost).toHaveBeenCalledWith("/receipt-links/send", {
+          documentId: "doc-7", clientId: 7, recipientPhone: "01077778888",
+        }));
+      }
+
+      it("keeps the receipt link when the same mother is picked again", async () => {
+        await openPreparedForA();
+
+        await pick("박서연");
+
+        expect(body().value).toBe(textOfA);
+        await waitFor(() => expect(prepareCalls()).toHaveLength(2));
+        await act(async () => preparations.get(7)!(preparation(clientA, "receipt-7")));
+        await expectSendableForA();
+      });
+
+      it("prepares again when the same mother is picked after a failed preparation", async () => {
+        let attempts = 0;
+        mockApiPost.mockImplementation((url: string) => {
+          if (url !== "/receipt-links/prepare") return Promise.resolve({ data: { jobId: "job-7" } });
+          attempts += 1;
+          return attempts === 1
+            ? Promise.reject(new Error("refused"))
+            : Promise.resolve(preparation(clientA, "receipt-7"));
+        });
+        renderPage();
+        await selectTemplate("서비스 종료 안내");
+        await pick("박서연");
+        await waitFor(() => expect(attempts).toBe(1));
+        await act(async () => {});
+
+        await pick("박서연");
+
+        await waitFor(() => expect(body().value).toBe(textOfA));
+        await expectSendableForA();
+      });
+
+      it("shows the name typed after the pick when the mother is removed", async () => {
+        await openPreparedForA();
+        fireEvent.change(screen.getByLabelText(/산모님 성함/), { target: { value: "홍길순" } });
+
+        removeChip("박서연");
+
+        expect(screen.getByLabelText(/산모님 성함/)).toHaveValue("홍길순");
+        expect(body().value).toContain("홍길순 산모님");
+        expectNothingOfA(body().value);
+      });
+
+      it.each(["no recipient yet", "a typed number only", "a removed mother"])(
+        "keeps the name box and the text the same after typing on the notice with %s",
+        async (state) => {
+          mockBranchTemplate("{{name}} 산모님 안내");
+          if (state === "a removed mother") {
+            await openPreparedForA();
+            typeName("홍");
+            removeChip("박서연");
+          } else {
+            renderPage();
+            await selectTemplate("지점 안내");
+            if (state === "a typed number only") await addManualRecipient("010-1234-5678");
+            await selectTemplate("서비스 종료 안내");
+          }
+
+          typeName("홍길순");
+          await selectTemplate("지점 안내");
+
+          expect(nameBox()).toHaveValue("홍길순");
+          expect(body().value).toBe("홍길순 산모님 안내");
+        },
+      );
+
+      it("keeps letters typed beside a picked mother out of the notice and the next text", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        await openPreparedForA();
+
+        typeName("홍");
+
+        expect(body().value).toBe(textOfA);
+        await expectSendableForA();
+        await selectTemplate("지점 안내");
+        expect(nameBox()).toHaveValue("");
+        expect(body().value).toBe("박서연 산모님 안내");
+      });
+
+      it("keeps a typed name in the box across the notice while a client chip stays", async () => {
+        await openNameOnlyWithA();
+        await addManualRecipient("010-1234-5678");
+        await waitFor(() => expect(chip("010-1234-5678")).toBeInTheDocument());
+        typeName("홍길순");
+
+        await selectTemplate("서비스 종료 안내");
+        await selectTemplate("지점 안내");
+
+        expect(nameBox()).toHaveValue("홍길순");
+        expect(body().value).toBe("홍길순 산모님 안내");
+      });
+    });
+
+    describe("client given in the link", () => {
+      async function openFreeForm() {
+        mockSearchParams = new URLSearchParams({ clientId: "7" });
+        renderPage();
+        await selectTemplate("직접 작성");
+        fireEvent.change(body(), { target: { value: "안내드립니다" } });
+      }
+
+      it("does not send a removed link client's id with a typed number", async () => {
+        await openFreeForm();
+        removeChip("박서연");
+        await addManualRecipient("010-1234-5678");
+
+        const [request] = await send(1);
+
+        expect(request).toMatchObject({ receiver: "010-1234-5678" });
+        expect(request).not.toHaveProperty("clientId");
+      });
+
+      it("sends the next picked client's id, not the link client's", async () => {
+        await openFreeForm();
+        removeChip("박서연");
+        fireEvent.change(screen.getByLabelText(/휴대 전화번호/), { target: { value: "이수빈" } });
+        fireEvent.click(await screen.findByText("이수빈"));
+        fireEvent.change(body(), { target: { value: "안내드립니다" } });
+
+        const [request] = await send(1);
+
+        expect(request).toMatchObject({ receiver: "010-9999-8888", clientId: 8, recipientName: "이수빈" });
+      });
+
+      it("does not carry the link client's id into the message after the one sent to them", async () => {
+        await openFreeForm();
+        await send(1);
+        await waitFor(() => expect(chip("박서연")).not.toBeInTheDocument());
+        await addManualRecipient("010-1234-5678");
+        fireEvent.change(body(), { target: { value: "다음 안내" } });
+
+        const [, next] = await send(2);
+
+        expect(next).toMatchObject({ receiver: "010-1234-5678" });
+        expect(next).not.toHaveProperty("clientId");
+      });
+
+      it("keeps the picked client's values when the link client turns up later and is removed", async () => {
+        mockSearchParams = new URLSearchParams({ clientId: "7", template: "SERVICE_INFO" });
+        mockUseAllClients.mockReturnValue({ data: [clientC], isLoading: false });
+        const { rerender } = renderPage();
+        await pick("최다온");
+        await waitFor(() => expect(body().value).toContain("최다온"));
+        mockUseAllClients.mockReturnValue({ data: [clientA, clientC], isLoading: false });
+        rerender(
+          <QueryClientProvider client={new QueryClient()}>
+            <NewMessagePage />
+          </QueryClientProvider>,
+        );
+        await waitFor(() => expect(chip("박서연")).toBeInTheDocument());
+
+        removeChip("박서연");
+
+        expect(body().value).toContain("최다온");
+      });
+
+      it("sends no client id with a number typed for a link client who has no stored phone", async () => {
+        mockUseAllClients.mockReturnValue({ data: [{ ...clientA, phone: "" }], isLoading: false });
+        await openFreeForm();
+        await addManualRecipient("010-1234-5678");
+
+        const [request] = await send(1);
+
+        expect(request).toMatchObject({ receiver: "010-1234-5678" });
+        expect(request).not.toHaveProperty("clientId");
+      });
+
+      it("sends no client id when a typed number joins the link client", async () => {
+        await openFreeForm();
+        await addManualRecipient("010-1234-5678");
+        // The free-form search field adds a typed number a moment after Enter.
+        await waitFor(() => expect(chip("010-1234-5678")).toBeInTheDocument());
+
+        const [request] = await send(1);
+
+        expect(request).toMatchObject({ receiver: "010-7777-8888,010-1234-5678" });
+        expect(request).not.toHaveProperty("clientId");
+      });
+
+      it.each(["loaded", "arriving late"])(
+        "keeps what was typed for the link client, %s, when she is picked again",
+        async (arrival) => {
+          mockSearchParams = new URLSearchParams({ clientId: "7", template: "SERVICE_INFO" });
+          mockSheetTemplate();
+          mockApiPost.mockRejectedValue(new Error("refused"));
+          if (arrival === "arriving late") mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+          const { rerender } = renderPage();
+          mockUseAllClients.mockReturnValue({ data: [clientA], isLoading: false });
+          rerender(
+            <QueryClientProvider client={new QueryClient()}>
+              <NewMessagePage />
+            </QueryClientProvider>,
+          );
+          await waitFor(() => expect(chip("박서연")).toBeInTheDocument());
+          fireEvent.change(field("address"), { target: { value: "직접 고친 주소" } });
+          await selectTemplate("서비스 종료 안내");
+          await waitFor(() => expect(mockApiPost).toHaveBeenCalledWith("/receipt-links/prepare", { clientId: 7 }));
+          await act(async () => {});
+
+          await pick("박서연");
+          await selectTemplate("서비스 안내");
+
+          expect(field("address").value).toBe("직접 고친 주소");
+        },
+      );
+
+      it("drops the name of a link client that resolved late once its chip is removed", async () => {
+        mockSearchParams = new URLSearchParams({ clientId: "7", template: "SERVICE_INFO" });
+        mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+        const { rerender } = renderPage();
+        mockUseAllClients.mockReturnValue({ data: [clientA], isLoading: false });
+        rerender(
+          <QueryClientProvider client={new QueryClient()}>
+            <NewMessagePage />
+          </QueryClientProvider>,
+        );
+        await waitFor(() => expect(body().value).toContain("박서연"));
+
+        removeChip("박서연");
+
+        expectNothingOfA(body().value);
+      });
+    });
+
+    describe("a draft for each recipient", () => {
+      const NOW = new Date().getFullYear();
+      const NEXT = NOW + 1;
+      // [type][year][duration] -> full price, grant, own share.
+      const TABLE: Record<string, Record<number, Record<string, [string, string, string]>>> = {
+        "A통합2형": {
+          [NOW]: { "10": ["2196000", "1734000", "462000"], "15": ["2848000", "2114000", "734000"] },
+          [NEXT]: { "10": ["2300000", "1800000", "500000"], "15": ["3000000", "2200000", "800000"] },
+        },
+        "B가1형": {
+          [NOW]: { "10": ["4100000", "3100000", "1000000"], "15": ["5100000", "4100000", "1000000"] },
+          [NEXT]: { "10": ["4300000", "3200000", "1100000"], "15": ["5300000", "4200000", "1100000"] },
+        },
+      };
+      let loadedYears: number[] = [];
+      let loadingYears: number[] = [];
+
+      const mother = (over: Partial<Client>): Client => ({
+        ...clientA,
+        startDate: `${NOW}-03-02T00:00:00.000Z`,
+        endDate: `${NOW}-03-13T00:00:00.000Z`,
+        fullPrice: null,
+        grant: null,
+        actualPrice: null,
+        ...over,
+      });
+      const han = mother({
+        id: 31, name: "한봄", phone: "01031310000", type: "A통합-2형", duration: 10,
+      });
+      const jung = mother({
+        id: 32, name: "정여름", phone: "01032320000", type: "B가-1형", duration: 15, areaId: "Namdonggu",
+        startDate: `${NEXT}-03-02T00:00:00.000Z`, endDate: `${NEXT}-03-13T00:00:00.000Z`,
+      });
+      const yoon = mother({
+        id: 33, name: "윤가을", phone: "01033330000", type: "A통합-2형", duration: 15,
+        fullPrice: "2,000,000", grant: "1,500,000", actualPrice: "500,000",
+      });
+      const untyped = mother({ id: 34, name: "서겨울", phone: "01034340000", type: null, duration: null });
+
+      const CONTENT = "{{name}}|{{type}}|{{duration}}|{{fullPrice}}/{{grant}}/{{actualPrice}}|{{accNum}}";
+      const SEOGU = "351-1268-7728-43";
+      const NAMDONG = "171777-52-129984";
+      const HAN = `한봄|A통합2형|10|2,196,000/1,734,000/462,000|${SEOGU}`;
+      const JUNG = `정여름|B가1형|15|5,300,000/4,200,000/1,100,000|${NAMDONG}`;
+      const YOON = `윤가을|A통합2형|15|2,000,000/1,500,000/500,000|${SEOGU}`;
+
+      beforeEach(() => {
+        loadedYears = [NOW, NEXT];
+        loadingYears = [];
+        mockUseAllClients.mockReturnValue({ data: [han, jung, yoon, untyped], isLoading: false });
+        mockUseVoucherPriceInfos.mockImplementation((type: string, year: number) => ({
+          data: loadedYears.includes(year)
+            ? Object.entries(TABLE[type]?.[year] ?? {}).map(([duration, [fullPrice, grant, actualPrice]]) => (
+              { id: Number(duration), type, duration, fullPrice, grant, actualPrice, year }
+            ))
+            : [],
+          isLoading: Boolean(type) && loadingYears.includes(year),
+        }));
+        const base = mockUseSystemTemplate.getMockImplementation()!;
+        mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"
+          ? {
+            data: {
+              id: "system-price-info", templateKey: "PRICE_INFO", name: "금액 및 계좌번호", description: "",
+              content: CONTENT,
+              requiredVariables: ["name", "type", "duration", "fullPrice", "grant", "actualPrice", "accNum"]
+                .map((variable) => ({ key: variable, label: variable, type: "string", required: true })),
+              customVariables: [], updatedAt: "2026-06-04T00:00:00.000Z",
+            },
+          }
+          : base(key));
+        mockDuplicateCheck.mockReset();
+        mockDuplicateCheck.mockResolvedValue({ data: {
+          checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [], latestSentAt: null, payloadHash: "hash",
+        } });
+      });
+
+      const chipButton = (name: string) => screen.getByRole("button", {
+        name: new RegExp(`^${name}( ?, 입력 필요)?$`),
+      });
+      const choose = (name: string) => fireEvent.click(chipButton(name));
+      const shown = () => document.querySelectorAll('[data-slot="recipient-chip-select"][aria-pressed="true"]');
+      const expectShown = (name: string) => expect(chipButton(name)).toHaveAttribute("aria-pressed", "true");
+      const incomplete = (name: string) => chipButton(name).getAttribute("aria-pressed") === "false"
+        && chipButton(name).textContent!.includes("입력 필요");
+      const textLabel = () => document.querySelector('label[for="body"]')!.textContent;
+      const option = async (label: string, name: string) => {
+        fireEvent.keyDown(screen.getByRole("combobox", { name: label }), { key: "ArrowDown" });
+        fireEvent.click(await screen.findByRole("option", { name }));
+      };
+      const select = (label: string) => screen.getByRole("combobox", { name: label });
+      const edit = (value: string) => fireEvent.change(body(), { target: { value } });
+      const receiverBox = () => screen.getByLabelText(/휴대 전화번호/) as HTMLInputElement;
+      async function addNumber(number: string, chipName = number) {
+        fireEvent.focus(receiverBox());
+        fireEvent.change(receiverBox(), { target: { value: number } });
+        fireEvent.keyDown(receiverBox(), { key: "Enter" });
+        await waitFor(() => expect(chip(chipName)).toBeInTheDocument());
+      }
+      // Focus and type, as a person does: a box whose name a chip has taken empties on focus.
+      const type = (value: string) => {
+        fireEvent.focus(nameBox());
+        typeName(value);
+      };
+      const duplicateChecks = () => mockDuplicateCheck.mock.calls.map(([, payload]) => payload);
+      const pressSend = async () => {
+        fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+        await act(async () => {});
+      };
+      const summaryOf = (requests: Record<string, unknown>[]) => requests.map((request) => ({
+        receiver: request.receiver,
+        clientId: request.clientId,
+        recipientName: request.recipientName,
+        message: request.message,
+      }));
+      const request = (client: Client, message: string) => ({
+        receiver: client.phone!.replace(/(\d{3})(\d{4})(\d{4})/, "$1-$2-$3"),
+        clientId: client.id,
+        recipientName: client.name,
+        message,
+      });
+
+      let view: ReturnType<typeof renderPage>;
+      async function openPrice() {
+        view = renderPage();
+        await selectTemplate("금액 및 계좌번호");
+      }
+      const answerArrives = () => view.rerender(
+        <QueryClientProvider client={new QueryClient()}>
+          <NewMessagePage />
+        </QueryClientProvider>,
+      );
+
+      it("sends each of two recipients her own text, name and number", async () => {
+        mockBranchTemplate("{{name}} 산모님 {{address}}");
+        mockUseAllClients.mockReturnValue({ data: [clientA, clientC], isLoading: false });
+        renderPage();
+        await selectTemplate("지점 안내");
+        await pick("박서연");
+        await pick("최다온");
+
+        const requests = await send(2);
+
+        expect(summaryOf(requests)).toEqual([
+          request(clientA, "박서연 산모님 인천 연수구 송도대로 1"),
+          request(clientC, "최다온 산모님 부천시 중동"),
+        ]);
+        expect(duplicateChecks()).toEqual(requests);
+      });
+
+      it("prices three recipients by their own type, duration, year and amounts", async () => {
+        await openPrice();
+        await pick("한봄");
+        await pick("정여름");
+        await pick("윤가을");
+
+        const requests = await send(3);
+
+        expect(summaryOf(requests)).toEqual([request(han, HAN), request(jung, JUNG), request(yoon, YOON)]);
+      });
+
+      it("shows the chosen chip's fields, summary, text and copy, and the last added first", async () => {
+        await openPrice();
+        await pick("한봄");
+        await pick("정여름");
+
+        expectShown("정여름");
+        expect(textLabel()).toBe("메시지 본문 · 정여름 님");
+        expect(body().value).toBe(JUNG);
+
+        choose("한봄");
+
+        expectShown("한봄");
+        expect(shown()).toHaveLength(1);
+        expect(textLabel()).toBe("메시지 본문 · 한봄 님");
+        expect(body().value).toBe(HAN);
+        expect(select("바우처 유형 *")).toHaveTextContent("A통합-2형");
+        expect(select("서비스 기간 *")).toHaveTextContent("10일");
+        expect(select("바우처 연도 *")).toHaveTextContent(`${NOW}년`);
+        expect(select("지역 *")).toHaveTextContent("서구");
+        expect(screen.getByText("2,196,000")).toBeInTheDocument();
+        expect(screen.queryByText("5,300,000")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "복사" }));
+        expect(mockClipboardWriteText).toHaveBeenLastCalledWith(HAN);
+
+        choose("정여름");
+
+        expect(body().value).toBe(JUNG);
+        expect(select("바우처 유형 *")).toHaveTextContent("B가-1형");
+        expect(select("서비스 기간 *")).toHaveTextContent("15일");
+        expect(select("바우처 연도 *")).toHaveTextContent(`${NEXT}년`);
+        expect(select("지역 *")).toHaveTextContent("남동구");
+      });
+
+      it("keeps what was changed on one recipient to that recipient", async () => {
+        await openPrice();
+        await pick("한봄");
+        await pick("정여름");
+
+        choose("한봄");
+        await option("서비스 기간 *", "15일");
+        edit("한봄에게만 쓴 글");
+        choose("정여름");
+        expect(body().value).toBe(JUNG);
+        await option("바우처 연도 *", `${NOW}년`);
+        await option("서비스 기간 *", "10일");
+        const jungNow = `정여름|B가1형|10|4,100,000/3,100,000/1,000,000|${NAMDONG}`;
+        expect(body().value).toBe(jungNow);
+        edit(`${jungNow} 끝`);
+        choose("한봄");
+        expect(body().value).toBe("한봄에게만 쓴 글");
+        expect(select("서비스 기간 *")).toHaveTextContent("15일");
+        expect(select("바우처 연도 *")).toHaveTextContent(`${NOW}년`);
+        expect(screen.getByText("2,848,000")).toBeInTheDocument();
+
+        const requests = await send(2);
+
+        expect(summaryOf(requests)).toEqual([request(han, "한봄에게만 쓴 글"), request(jung, `${jungNow} 끝`)]);
+      });
+
+      it("writes nothing when the selects change because another chip was chosen", async () => {
+        await openPrice();
+        await pick("한봄");
+        await pick("정여름");
+        await act(async () => {});
+        edit("정여름 손글");
+        choose("한봄");
+        await act(async () => {});
+        edit("한봄 손글");
+        await option("바우처 연도 *", `${NEXT}년`);
+        await option("서비스 기간 *", "15일");
+        edit("한봄 손글");
+
+        for (const name of ["정여름", "한봄", "정여름", "한봄"]) {
+          choose(name);
+          await act(async () => {});
+          expect(body().value).toBe(`${name} 손글`);
+        }
+        expect(select("서비스 기간 *")).toHaveTextContent("15일");
+        expect(select("바우처 연도 *")).toHaveTextContent(`${NEXT}년`);
+        expect(select("지역 *")).toHaveTextContent("서구");
+        choose("정여름");
+        expect(select("서비스 기간 *")).toHaveTextContent("15일");
+        expect(select("지역 *")).toHaveTextContent("남동구");
+      });
+
+      it("keeps an empty area of one recipient when a chip with an area is chosen and left", async () => {
+        await openPrice();
+        await pick("한봄");
+        await addNumber("010-1234-5678");
+        expect(select("지역 *")).not.toHaveTextContent("서구");
+        edit("번호로 보낼 글");
+
+        choose("한봄");
+        await act(async () => {});
+        choose("010-1234-5678");
+        await act(async () => {});
+
+        expect(select("지역 *")).not.toHaveTextContent("서구");
+        expect(body().value).toBe("번호로 보낼 글");
+        choose("한봄");
+        await act(async () => {});
+        expect(select("지역 *")).toHaveTextContent("서구");
+        expect(body().value).toBe(HAN);
+      });
+
+      it("fills the table amounts of a recipient who is not shown when her table arrives late", async () => {
+        loadedYears = [NOW];
+        await openPrice();
+        await pick("정여름");
+        edit("표가 오기 전에 쓴 글");
+        await pick("한봄");
+
+        loadedYears = [NOW, NEXT];
+        answerArrives();
+        const requests = await send(2);
+
+        expect(summaryOf(requests)).toEqual([request(jung, JUNG), request(han, HAN)]);
+      });
+
+      it("moves a recipient who is not shown to the year that arrives late", async () => {
+        await openPrice();
+        await pick("정여름");
+        await pick("한봄");
+
+        mockUseVoucherYears.mockReturnValue({ data: [NOW - 1, NOW] });
+        answerArrives();
+        const requests = await send(2);
+
+        expect(summaryOf(requests)).toEqual([
+          request(jung, `정여름|B가1형|15|5,100,000/4,100,000/1,000,000|${NAMDONG}`),
+          request(han, HAN),
+        ]);
+      });
+
+      it("neither marks red nor sends a recipient whose table is still loading", async () => {
+        loadedYears = [NOW];
+        loadingYears = [NEXT];
+        await openPrice();
+        await pick("정여름");
+        await pick("한봄");
+        await act(async () => {});
+
+        expect(incomplete("정여름")).toBe(false);
+        await pressSend();
+
+        expect(duplicateChecks()).toHaveLength(0);
+        expect(sentRequests()).toHaveLength(0);
+        expectShown("정여름");
+
+        loadingYears = [];
+        answerArrives();
+        choose("한봄");
+        expect(incomplete("정여름")).toBe(true);
+      });
+
+      it("sends nothing while one of three lacks a value, and shows her", async () => {
+        await openPrice();
+        await pick("한봄");
+        await pick("서겨울");
+        await pick("정여름");
+        await act(async () => {});
+
+        expect(incomplete("서겨울")).toBe(true);
+        expect(incomplete("한봄")).toBe(false);
+        expect(chipButton("정여름")).not.toHaveTextContent("입력 필요");
+
+        await pressSend();
+
+        expect(duplicateChecks()).toHaveLength(0);
+        expect(sentRequests()).toHaveLength(0);
+        expectShown("서겨울");
+        expect(chipButton("서겨울")).not.toHaveTextContent("입력 필요");
+        expect(select("바우처 유형 *")).toHaveFocus();
+        expect(document.getElementById("price-info-type-message")).toHaveTextContent("입력해 주세요");
+
+        choose("한봄");
+        expect(document.getElementById("price-info-type-message")).toBeEmptyDOMElement();
+        choose("서겨울");
+        await option("바우처 유형 *", "A통합-2형");
+        await option("서비스 기간 *", "10일");
+        await option("지역 *", "서구 · 농협은행 351-1268-7728-43");
+        const requests = await send(3);
+
+        expect(summaryOf(requests)).toEqual([
+          request(han, HAN),
+          request(untyped, `서겨울|A통합2형|10|2,196,000/1,734,000/462,000|${SEOGU}`),
+          request(jung, JUNG),
+        ]);
+      });
+
+      it.each([
+        ["an emptied text", "", "본문을 입력해 주세요"],
+        ["a text over the limit", "가".repeat(2001), "최대 2000자"],
+      ])("sends nothing while a recipient who is not shown has %s", async (_label, text, reason) => {
+        await openPrice();
+        await pick("한봄");
+        await pick("정여름");
+        choose("한봄");
+        edit(text);
+        choose("정여름");
+
+        expect(incomplete("한봄")).toBe(true);
+        await pressSend();
+
+        expect(duplicateChecks()).toHaveLength(0);
+        expect(sentRequests()).toHaveLength(0);
+        expectShown("한봄");
+        expect(document.getElementById("body-message")).toHaveTextContent(reason);
+        expect(body()).toHaveFocus();
+      });
+
+      it("titles only the text that is long", async () => {
+        await openPrice();
+        await pick("한봄");
+        await pick("정여름");
+        edit("긴 글 ".repeat(20));
+        choose("한봄");
+        edit("짧은 글");
+
+        const [short, long] = await send(2);
+
+        expect(short).not.toHaveProperty("title");
+        expect(long).toMatchObject({ title: "금액 및 계좌번호", message: "긴 글 ".repeat(20).trim() });
+      });
+
+      it("shows a remaining neighbour when the shown chip is removed, and nothing changes otherwise", async () => {
+        await openPrice();
+        await pick("한봄");
+        await pick("정여름");
+        await pick("윤가을");
+        choose("정여름");
+        edit("정여름 손글");
+
+        removeChip("윤가을");
+        expectShown("정여름");
+        expect(body().value).toBe("정여름 손글");
+
+        await pick("윤가을");
+        choose("정여름");
+        removeChip("정여름");
+
+        expectShown("윤가을");
+        expect(body().value).toBe(YOON);
+        expect(textLabel()).toBe("메시지 본문 · 윤가을 님");
+        removeChip("윤가을");
+        expectShown("한봄");
+        expect(body().value).toBe(HAN);
+
+        await pick("정여름");
+        await pick("윤가을");
+        choose("한봄");
+        removeChip("한봄");
+        expectShown("정여름");
+        await pick("한봄");
+        choose("정여름");
+        removeChip("윤가을");
+        expectShown("정여름");
+      });
+
+      it("starts the same mother afresh after she was removed", async () => {
+        await openPrice();
+        await pick("윤가을");
+        await pick("한봄");
+        await option("바우처 연도 *", `${NEXT}년`);
+        await option("서비스 기간 *", "15일");
+        await option("지역 *", "남동구 · 농협은행 171777-52-129984");
+        edit("손으로 고친 글");
+
+        removeChip("한봄");
+        await pick("한봄");
+
+        expect(body().value).toBe(HAN);
+        expect(select("바우처 연도 *")).toHaveTextContent(`${NOW}년`);
+        const requests = await send(2);
+        expect(summaryOf(requests)).toEqual([request(yoon, YOON), request(han, HAN)]);
+      });
+
+      it("drops the year chosen for a recipient with her chip", async () => {
+        await openPrice();
+        await pick("한봄");
+        await option("바우처 연도 *", `${NEXT}년`);
+
+        removeChip("한봄");
+
+        expect(select("바우처 연도 *")).toHaveTextContent(`${NOW}년`);
+      });
+
+      it.each([
+        ["before", true],
+        ["after", false],
+      ])("gives a name typed %s the number to the number's chip and leaves the client's text", async (_o, nameFirst) => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        mockUseAllClients.mockReturnValue({ data: [clientA], isLoading: false });
+        renderPage();
+        await selectTemplate("지점 안내");
+        await pick("박서연");
+
+        if (nameFirst) {
+          type("홍길순");
+          expect(body().value).toBe("박서연 산모님 안내");
+          await addNumber("010-1234-5678", "홍길순");
+        } else {
+          await addNumber("010-1234-5678");
+          type("홍");
+          type("홍길순");
+        }
+
+        expect(body().value).toBe("홍길순 산모님 안내");
+        expect(textLabel()).toBe("메시지 본문 · 홍길순 님");
+        const requests = await send(2);
+        expect(summaryOf(requests)).toEqual([
+          request(clientA, "박서연 산모님 안내"),
+          {
+            receiver: "010-1234-5678", clientId: undefined, recipientName: "홍길순",
+            message: "홍길순 산모님 안내",
+          },
+        ]);
+      });
+
+      it("labels a number chip without a name by its number, and never renames a named one", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await addNumber("010-1234-5678");
+        expect(textLabel()).toBe("메시지 본문 · 010-1234-5678");
+        type("홍길순");
+        await addNumber("010-9999-0000");
+        expect(nameBox()).toHaveValue("");
+
+        choose("홍길순");
+        type("김하나");
+
+        expect(body().value).toBe("홍길순 산모님 안내");
+        await addNumber("010-9999-0011", "김하나");
+        expect(body().value).toBe("김하나 산모님 안내");
+        choose("010-9999-0000");
+        expect(body().value).toBe("{{name}} 산모님 안내");
+      });
+
+      it("leaves a number chip its name when the box is used again after another field", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await addNumber("010-1234-5678");
+        type("홍길순");
+        fireEvent.focus(body());
+
+        type("김하나");
+
+        expect(body().value).toBe("홍길순 산모님 안내");
+        expect(textLabel()).toBe("메시지 본문 · 홍길순 님");
+        await addNumber("010-9999-0000", "김하나");
+        expect(body().value).toBe("김하나 산모님 안내");
+      });
+
+      it("takes letters typed only to search out of a number chip's name once a client is picked", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        mockUseAllClients.mockReturnValue({ data: [clientB], isLoading: false });
+        renderPage();
+        await selectTemplate("지점 안내");
+        await addNumber("010-1234-5678");
+        edit("번호에게 고친 글");
+
+        await pick("이수빈");
+
+        expect(chip("010-1234-5678")).toBeInTheDocument();
+        expect(nameBox()).toHaveValue("");
+        expect(body().value).toBe("이수빈 산모님 안내");
+        choose("010-1234-5678");
+        expect(body().value).toBe("번호에게 고친 글");
+      });
+
+      it("gives what was typed with no chip to the first chip, under the client's own values", async () => {
+        mockBranchTemplate("{{name}}|{{address}}|{{memo}}");
+        mockUseAllClients.mockReturnValue({ data: [clientA, clientB], isLoading: false });
+        renderPage();
+        await selectTemplate("지점 안내");
+        fireEvent.change(field("address"), { target: { value: "직접 입력한 주소" } });
+        fireEvent.change(field("memo"), { target: { value: "메모" } });
+
+        await pick("박서연");
+        await pick("이수빈");
+
+        expect(body().value).toBe("이수빈|{{address}}|{{memo}}");
+        choose("박서연");
+        expect(body().value).toBe("박서연|인천 연수구 송도대로 1|메모");
+        removeChip("박서연");
+        removeChip("이수빈");
+        fireEvent.change(field("address"), { target: { value: "직접 입력한 주소" } });
+        await pick("이수빈");
+        expect(body().value).toBe("이수빈|직접 입력한 주소|{{memo}}");
+      });
+
+      it("gives a typed number chosen on the price message what was chosen before it", async () => {
+        await openPrice();
+        await option("바우처 연도 *", `${NEXT}년`);
+        await option("바우처 유형 *", "A통합-2형");
+        await option("서비스 기간 *", "10일");
+
+        await addNumber("010-1234-5678");
+
+        expect(select("바우처 연도 *")).toHaveTextContent(`${NEXT}년`);
+        expect(screen.getByText("2,300,000")).toBeInTheDocument();
+      });
+
+      it("empties every hand edit on a template change and keeps everyone's values", async () => {
+        await openPrice();
+        await pick("한봄");
+        await pick("정여름");
+        edit("정여름 손글");
+        choose("한봄");
+        edit("한봄 손글");
+
+        await selectTemplate("인사 메시지");
+        await selectTemplate("금액 및 계좌번호");
+
+        expect(body().value).toBe(HAN);
+        choose("정여름");
+        expect(body().value).toBe(JUNG);
+      });
+
+      async function twoWithEdits() {
+        await openPrice();
+        await pick("한봄");
+        await pick("정여름");
+      }
+
+      it("keeps an open duplicate confirmation while chips are chosen", async () => {
+        mockDuplicateCheck.mockResolvedValue({ data: {
+          checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [91], latestSentAt: null, payloadHash: "hash",
+        } });
+        await twoWithEdits();
+        await pressSend();
+        const dialog = await screen.findByRole("dialog");
+        const checked = duplicateChecks();
+
+        fireEvent.click(document.querySelector<HTMLElement>('[data-slot="recipient-chip-select"]')!);
+        await act(async () => {});
+
+        expect(screen.getByRole("dialog")).toBe(dialog);
+        mockApiPost.mockImplementation((_url: string, payload: { receiver: string }) =>
+          Promise.resolve(validSmsResponse(payload.receiver)));
+        fireEvent.click(within(dialog).getByRole("button", { name: "확인 후 발송" }));
+        await waitFor(() => expect(sentRequests()).toHaveLength(2));
+        expect(sentRequests().map((sent) => sent.idempotencyKey))
+          .toEqual(checked.map((sent) => sent.idempotencyKey));
+        expect(summaryOf(sentRequests())).toEqual([request(han, HAN), request(jung, JUNG)]);
+      });
+
+      it.each([
+        ["MESSAGE_SEND_PARTIAL", "PARTIALLY_APPLIED"],
+        ["MESSAGE_SEND_UNCONFIRMED", "UNKNOWN"],
+      ] as const)("replays the same requests after %s although other chips were chosen", async (code, outcome) => {
+        await twoWithEdits();
+        mockApiPost.mockResolvedValueOnce(validSmsResponse("010-3131-0000"))
+          .mockRejectedValueOnce(smsProblem(code, outcome));
+        await pressSend();
+        await waitFor(() => expect(sentRequests()).toHaveLength(2));
+        const sendButton = screen.getByRole("button", { name: "즉시 발송" });
+        await waitFor(() => expect(sendButton).toBeEnabled());
+        const first = sentRequests();
+
+        choose("한봄");
+        choose("정여름");
+        choose("한봄");
+        await act(async () => {});
+
+        expect(sendButton).toBeEnabled();
+        mockApiPost.mockResolvedValueOnce(validSmsResponse("010-3232-0000"));
+        fireEvent.click(sendButton);
+        await waitFor(() => expect(sentRequests()).toHaveLength(3));
+        expect(sentRequests()[2]).toEqual(first[1]);
+      });
+
+      it("locks a changed text after a partial success, whoever is shown", async () => {
+        await twoWithEdits();
+        mockApiPost.mockResolvedValueOnce(validSmsResponse("010-3131-0000"))
+          .mockRejectedValueOnce(smsProblem("MESSAGE_SEND_PARTIAL", "PARTIALLY_APPLIED"));
+        await pressSend();
+        const sendButton = screen.getByRole("button", { name: "즉시 발송" });
+        await waitFor(() => expect(sendButton).toBeEnabled());
+
+        choose("한봄");
+        edit("나중에 고친 글");
+        choose("정여름");
+
+        expect(sendButton).toBeDisabled();
+      });
+
+      it("keeps one free-form text for all, sent once, with chips that cannot be chosen", async () => {
+        await openPrice();
+        await pick("한봄");
+        await pick("정여름");
+        await selectTemplate("직접 작성");
+
+        expect(document.querySelectorAll('[data-slot="recipient-chip-select"]')).toHaveLength(0);
+        expect(textLabel()).toBe("메시지 본문");
+        edit("모두에게 같은 글");
+        const [only] = await send(1);
+
+        expect(only).toMatchObject({ receiver: "010-3131-0000,010-3232-0000", message: "모두에게 같은 글" });
+        expect(only).not.toHaveProperty("clientId");
+      });
+
+      it("returns from the service end notice with each recipient's own text", async () => {
+        await openPrice();
+        await pick("한봄");
+        await pick("정여름");
+
+        await selectTemplate("서비스 종료 안내");
+        await act(async () => {});
+        expect(screen.queryByText(", 입력 필요")).not.toBeInTheDocument();
+        choose("한봄");
+        await act(async () => {});
+        await selectTemplate("금액 및 계좌번호");
+
+        expect(body().value).toBe(HAN);
+        choose("정여름");
+        expect(body().value).toBe(JUNG);
+      });
+
+      it("gives what was typed before the link client arrived to her chip, under her own name", async () => {
+        mockBranchTemplate("{{name}} 산모님 {{memo}}");
+        mockSearchParams = new URLSearchParams({ clientId: "31" });
+        mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+        view = renderPage();
+        await selectTemplate("지점 안내");
+        type("홍길순");
+        fireEvent.change(field("memo"), { target: { value: "메모" } });
+
+        mockUseAllClients.mockReturnValue({ data: [han], isLoading: false });
+        answerArrives();
+
+        await waitFor(() => expect(chip("한봄")).toBeInTheDocument());
+        expect(body().value).toBe("한봄 산모님 메모");
+      });
+
+      it("empties the name box and the name when the number chip being named is removed", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await addNumber("010-1234-5678");
+        type("홍길순");
+
+        removeChip("홍길순");
+
+        expect(nameBox()).toHaveValue("");
+        expect(body().value).toBe("{{name}} 산모님 안내");
+      });
+
+      it("empties the name box when another chip is chosen", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await pick("한봄");
+        await addNumber("010-1234-5678");
+        type("홍길순");
+
+        choose("한봄");
+
+        expect(nameBox()).toHaveValue("");
+        expect(body().value).toBe("한봄 산모님 안내");
+      });
+
+      it("gives a typed name to the first new number when an earlier one is already a chip", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await pick("한봄");
+        type("홍길순");
+
+        await addNumber("010-3131-0000,010-9999-0000", "홍길순");
+
+        expect(body().value).toBe("홍길순 산모님 안내");
+      });
+
+      it("drops a value typed with no chip when the picked client has her own of it", async () => {
+        mockBranchTemplate("{{name}}|{{address}}");
+        mockUseAllClients.mockReturnValue({ data: [clientA, clientB], isLoading: false });
+        renderPage();
+        await selectTemplate("지점 안내");
+        fireEvent.change(field("address"), { target: { value: "직접 입력한 주소" } });
+        await selectTemplate("서비스 안내");
+
+        await pick("박서연");
+        await selectTemplate("지점 안내");
+
+        expect(body().value).toBe("박서연|{{address}}");
+      });
+
+      it("gives nothing of a removed chip to the next one while other chips stay", async () => {
+        mockBranchTemplate("{{name}}|{{memo}}");
+        mockUseAllClients.mockReturnValue({ data: [clientA, clientC], isLoading: false });
+        renderPage();
+        await selectTemplate("지점 안내");
+        await pick("박서연");
+        fireEvent.change(field("memo"), { target: { value: "메모" } });
+        await pick("최다온");
+
+        removeChip("박서연");
+        await pick("박서연");
+
+        expect(body().value).toBe("박서연|{{memo}}");
+      });
+
+      const clientD: Client = { ...clientB, id: 10, name: "정하늘", phone: "01055556666" };
+
+      it.each(["a typed number", "a client"])(
+        "lets nothing entered on the removed chip of %s reach the next client",
+        async (kind) => {
+          mockSheetTemplate();
+          mockUseAllClients.mockReturnValue({ data: [clientB, clientD], isLoading: false });
+          renderPage();
+          await selectTemplate("서비스 안내");
+          if (kind === "a typed number") {
+            await addNumber("010-1234-5678");
+            type("홍길순");
+          } else {
+            await pick("정하늘");
+          }
+          fireEvent.change(field("address"), { target: { value: "홍길순네 주소" } });
+          fireEvent.change(field("memo"), { target: { value: "홍길순 메모" } });
+
+          removeChip(kind === "a typed number" ? "홍길순" : "정하늘");
+          await pick("이수빈");
+
+          expect(body().value).toBe(sheetText(B_SHEET));
+          const [request] = await send(1);
+          expect(request).toMatchObject({ clientId: 8, message: sheetText(B_SHEET) });
+        },
+      );
+
+      it("lets no type or period chosen on a removed number chip price the next client", async () => {
+        await openPrice();
+        await addNumber("010-1234-5678");
+        await option("바우처 유형 *", "A통합-2형");
+        await option("서비스 기간 *", "15일");
+
+        removeChip("010-1234-5678");
+        await pick("서겨울");
+        await pressSend();
+
+        expect(body().value).not.toContain("2,848,000");
+        expect(duplicateChecks()).toHaveLength(0);
+        expect(sentRequests()).toHaveLength(0);
+        expect(document.getElementById("price-info-type-message")).toHaveTextContent("입력해 주세요");
+      });
+
+      it("keeps a changed period and its amounts when the mother is picked again on the service end notice", async () => {
+        prepareFor(yoon);
+        await openPrice();
+        await pick("윤가을");
+        await option("서비스 기간 *", "10일");
+        const tenDays = `윤가을|A통합2형|10|2,196,000/1,734,000/462,000|${SEOGU}`;
+        expect(body().value).toBe(tenDays);
+
+        await selectTemplate("서비스 종료 안내");
+        await pick("윤가을");
+        await act(async () => {});
+        await selectTemplate("금액 및 계좌번호");
+
+        expect(body().value).toBe(tenDays);
+        const requests = await send(1);
+        expect(summaryOf(requests)).toEqual([request(yoon, tenDays)]);
+      });
+
+      it.each(["a tap", "a refused send", "a removal"])(
+        "empties the name box when %s shows a number chip without a name",
+        async (path) => {
+          mockBranchTemplate("{{name}} 산모님 안내");
+          renderPage();
+          await selectTemplate("지점 안내");
+          await addNumber("010-1234-5678");
+          await pick("한봄");
+          type("홍");
+
+          if (path === "a tap") choose("010-1234-5678");
+          else if (path === "a removal") removeChip("한봄");
+          else await pressSend();
+
+          expectShown("010-1234-5678");
+          expect(nameBox()).toHaveValue("");
+          expect(body().value).toBe("{{name}} 산모님 안내");
+          expect(sentRequests()).toHaveLength(0);
+        },
+      );
+
+      it.each(["a tap", "a removal"])(
+        "keeps letters typed for a next recipient when %s shows a chip that has a name",
+        async (path) => {
+          mockBranchTemplate("{{name}} 산모님 안내");
+          renderPage();
+          await selectTemplate("지점 안내");
+          await addNumber("010-1234-5678");
+          type("김하나");
+          // Another number takes the box, so the first one keeps its name.
+          await addNumber("010-9999-0000");
+          await pick("한봄");
+          await pick("정여름");
+          type("홍");
+
+          if (path === "a tap") choose("김하나");
+          else removeChip("정여름");
+
+          expect(nameBox()).toHaveValue("홍");
+        },
+      );
+
+      it("keeps letters typed for a next recipient when a chip that is not shown is removed", async () => {
+        mockBranchTemplate("{{name}} 산모님 안내");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await pick("한봄");
+        await addNumber("010-1234-5678");
+        await pick("정여름");
+        type("홍");
+
+        removeChip("한봄");
+
+        expectShown("정여름");
+        expect(nameBox()).toHaveValue("홍");
+      });
+
+      // Her record changes while the screen stays open, and she is picked again on the notice.
+      async function repickOnNotice(changed: Client, name = changed.name) {
+        mockUseAllClients.mockReturnValue({ data: [changed], isLoading: false });
+        answerArrives();
+        await selectTemplate("서비스 종료 안내");
+        await pick(name);
+        await act(async () => {});
+        await selectTemplate("금액 및 계좌번호");
+      }
+      const hanNextYear: Client = {
+        ...han, startDate: `${NEXT}-03-02T00:00:00.000Z`, endDate: `${NEXT}-03-13T00:00:00.000Z`,
+      };
+
+      it("follows a new start year of the record when a mother is picked again, keeping what staff chose", async () => {
+        prepareFor(han);
+        await openPrice();
+        await pick("한봄");
+        await option("서비스 기간 *", "15일");
+        await option("지역 *", "남동구 · 농협은행 171777-52-129984");
+
+        await repickOnNotice(hanNextYear);
+
+        const text = `한봄|A통합2형|15|3,000,000/2,200,000/800,000|${NAMDONG}`;
+        expect(select("바우처 연도 *")).toHaveTextContent(`${NEXT}년`);
+        expect(body().value).toBe(text);
+        const requests = await send(1);
+        expect(summaryOf(requests)).toEqual([request(hanNextYear, text)]);
+      });
+
+      it("keeps a year chosen by hand when a mother is picked again", async () => {
+        prepareFor(han);
+        await openPrice();
+        await pick("한봄");
+        await option("바우처 연도 *", `${NEXT}년`);
+        await option("서비스 기간 *", "15일");
+
+        await repickOnNotice(han);
+
+        expect(select("바우처 연도 *")).toHaveTextContent(`${NEXT}년`);
+        expect(body().value).toBe(`한봄|A통합2형|15|3,000,000/2,200,000/800,000|${SEOGU}`);
+      });
+
+      it("takes a new name of the record when a mother is picked again, before her link is prepared", async () => {
+        mockApiPost.mockImplementation(() => new Promise(() => {}));
+        await openPrice();
+        await pick("한봄");
+
+        await repickOnNotice({ ...han, name: "한여울" });
+
+        const text = HAN.replace("한봄", "한여울");
+        expect(body().value).toBe(text);
+        const requests = await send(1);
+        expect(summaryOf(requests)).toEqual([request({ ...han, name: "한여울" }, text)]);
+      });
+
+      const slot = (id: string) => document.getElementById(`${id}-message`);
+      const expectReasonAt = (id: string) => {
+        for (const other of ["price-info-type", "price-info-duration", "price-info-bank-account", "price-info-year"]) {
+          if (other === id) expect(slot(other)).not.toBeEmptyDOMElement();
+          else expect(slot(other)).toBeEmptyDOMElement();
+        }
+      };
+
+      it.each(["has no rows", "failed", "is still loading"])(
+        "puts the reason and the focus on the year when the table of a recipient who is not shown %s",
+        async (state) => {
+          loadedYears = [NOW];
+          if (state === "is still loading") loadingYears = [NEXT];
+          if (state === "failed") {
+            const answer = mockUseVoucherPriceInfos.getMockImplementation()!;
+            mockUseVoucherPriceInfos.mockImplementation((type: string, year: number) => (
+              year === NEXT && !loadedYears.includes(NEXT)
+                ? { data: undefined, isLoading: false }
+                : answer(type, year)
+            ));
+          }
+          await openPrice();
+          await pick("정여름");
+          await pick("한봄");
+
+          await pressSend();
+
+          expect(duplicateChecks()).toHaveLength(0);
+          expect(sentRequests()).toHaveLength(0);
+          expectShown("정여름");
+          expect(select("바우처 연도 *")).toHaveFocus();
+          expect(slot("price-info-year")).toHaveTextContent("연도를 확인해 주세요");
+          expectReasonAt("price-info-year");
+
+          loadedYears = [NOW, NEXT];
+          loadingYears = [];
+          answerArrives();
+          expect(slot("price-info-year")).toBeEmptyDOMElement();
+          const requests = await send(2);
+          expect(summaryOf(requests)).toEqual([request(jung, JUNG), request(han, HAN)]);
+        },
+      );
+
+      it("asks for the account above the year when both are missing", async () => {
+        loadedYears = [NOW];
+        mockUseAllClients.mockReturnValue({ data: [{ ...jung, areaId: null }], isLoading: false });
+        await openPrice();
+        await pick("정여름");
+
+        await pressSend();
+
+        expect(sentRequests()).toHaveLength(0);
+        expect(select("지역 *")).toHaveFocus();
+        expectReasonAt("price-info-bank-account");
+      });
+
+      it("keeps the reason at the period when the table has rows but none for her period", async () => {
+        mockUseAllClients.mockReturnValue({ data: [{ ...jung, duration: 20 }], isLoading: false });
+        await openPrice();
+        await pick("정여름");
+
+        await pressSend();
+
+        expect(sentRequests()).toHaveLength(0);
+        expect(select("서비스 기간 *")).toHaveFocus();
+        expectReasonAt("price-info-duration");
+      });
+
+      it("keeps the reason at the amount field on a template that is not the price message", async () => {
+        mockBranchTemplate("{{name}}|{{type}}|{{duration}}|{{fullPrice}}");
+        renderPage();
+        await selectTemplate("지점 안내");
+        await pick("정여름");
+
+        await pressSend();
+
+        expect(sentRequests()).toHaveLength(0);
+        expect(field("fullPrice")).toHaveFocus();
+        expect(slot("template-variable-fullPrice")).toHaveTextContent("입력해 주세요");
+      });
+
+      it.each([
+        ["duration", "voucher type", { type: null }],
+        ["year", "period", { duration: null }],
+      ])("puts the reason at the %s when there is no table and her %s is empty", async (slotName, _label, over) => {
+        const base = mockUseSystemTemplate.getMockImplementation()!;
+        mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"
+          ? {
+            data: {
+              id: "system-price-info", templateKey: "PRICE_INFO", name: "금액 및 계좌번호", description: "",
+              content: "{{name}}|{{fullPrice}}", requiredVariables: [], customVariables: [],
+              updatedAt: "2026-06-04T00:00:00.000Z",
+            },
+          }
+          : base(key));
+        loadedYears = [];
+        mockUseAllClients.mockReturnValue({ data: [{ ...jung, ...over }], isLoading: false });
+        await openPrice();
+        await pick("정여름");
+
+        await pressSend();
+
+        expect(sentRequests()).toHaveLength(0);
+        expectReasonAt(`price-info-${slotName}`);
+      });
+
+      it("names the year while a year chosen by hand has no table, and the period once it has one", async () => {
+        loadedYears = [NOW];
+        mockUseAllClients.mockReturnValue({
+          data: [{ ...jung, startDate: han.startDate, endDate: han.endDate }], isLoading: false,
+        });
+        await openPrice();
+        await pick("정여름");
+        await option("바우처 연도 *", `${NEXT}년`);
+
+        await pressSend();
+
+        expect(sentRequests()).toHaveLength(0);
+        expect(select("서비스 기간 *")).toBeDisabled();
+        expect(select("바우처 연도 *")).toHaveFocus();
+        expect(slot("price-info-year")).toHaveTextContent("연도를 확인해 주세요");
+        expectReasonAt("price-info-year");
+
+        await option("바우처 연도 *", `${NOW}년`);
+
+        expect(select("서비스 기간 *")).toBeEnabled();
+        expect(slot("price-info-duration")).toHaveTextContent("입력해 주세요");
+        expectReasonAt("price-info-duration");
+        await pressSend();
+        expect(select("서비스 기간 *")).toHaveFocus();
+        expect(sentRequests()).toHaveLength(0);
+      });
+
+      // The server lists the price message's variables in this order.
+      const serverOrderPriceTemplate = (extra: string[] = []) => {
+        const base = mockUseSystemTemplate.getMockImplementation()!;
+        const keys = ["name", "weeks", "duration", "type", "fullPrice", "grant", "actualPrice", "accNum"];
+        const toVariable = (variable: string) => ({ key: variable, label: variable, type: "string", required: true });
+        mockUseSystemTemplate.mockImplementation((key: string) => key === "PRICE_INFO"
+          ? {
+            data: {
+              id: "system-price-info", templateKey: "PRICE_INFO", name: "금액 및 계좌번호", description: "",
+              content: [CONTENT, ...extra.map((variable) => `{{${variable}}}`)].join("|"),
+              requiredVariables: keys.map(toVariable),
+              customVariables: extra.map(toVariable), updatedAt: "2026-06-04T00:00:00.000Z",
+            },
+          }
+          : base(key));
+      };
+
+      it.each([
+        ["the voucher type", [], () => select("바우처 유형 *"), "price-info-type-message"],
+        ["a field above the voucher type", ["memo"], () => field("memo"), "template-variable-memo-message"],
+      ])("puts the reason and the focus on %s when it is the first empty field on screen", async (
+        _label, extra, target, messageId,
+      ) => {
+        serverOrderPriceTemplate(extra);
+        await openPrice();
+        await pick("서겨울");
+
+        await pressSend();
+
+        expect(sentRequests()).toHaveLength(0);
+        expect(target()).toHaveFocus();
+        expect(document.getElementById(messageId)).toHaveTextContent("입력해 주세요");
+        expect(document.getElementById("price-info-duration-message")).toBeEmptyDOMElement();
+      });
+
+      const prepareFor = (client: Client) => mockApiPost.mockImplementation((url: string) => Promise.resolve(
+        url === "/receipt-links/prepare"
+          ? { data: {
+            clientId: client.id, clientName: client.name, recipientPhone: client.phone,
+            documentId: `doc-${client.id}`, receiptUrl: `https://m.admin.babyjamjam.com/receipt/r-${client.id}`,
+            expiresAt: "2026-09-24T00:00:00.000Z",
+          } }
+          : validSmsResponse(),
+      ));
+
+      it.each(["another was removed", "the service end notice was opened for her"])(
+        "prices the recipient who stays by her own service year after %s",
+        async (path) => {
+          await openPrice();
+          await pick("정여름");
+          await pick("한봄");
+          removeChip("한봄");
+          if (path !== "another was removed") {
+            prepareFor(jung);
+            await selectTemplate("서비스 종료 안내");
+            await waitFor(() => expect(body().value).toContain("receipt/r-32"));
+            await selectTemplate("금액 및 계좌번호");
+          }
+
+          expect(select("바우처 연도 *")).toHaveTextContent(`${NEXT}년`);
+          expect(body().value).toBe(JUNG);
+          await option("서비스 기간 *", "10일");
+          const [sent] = await send(1);
+
+          expect(summaryOf([sent!])).toEqual([request(
+            jung, `정여름|B가1형|10|4,300,000/3,200,000/1,100,000|${NAMDONG}`,
+          )]);
+        },
+      );
+
+      it("prices the client of the link by her own service year after another was removed", async () => {
+        mockSearchParams = new URLSearchParams({ clientId: "32", template: "PRICE_INFO" });
+        renderPage();
+        await waitFor(() => expect(chip("정여름")).toBeInTheDocument());
+        await pick("한봄");
+        removeChip("한봄");
+
+        expect(select("바우처 연도 *")).toHaveTextContent(`${NEXT}년`);
+        await option("바우처 유형 *", "B가-1형");
+        await option("서비스 기간 *", "15일");
+        await option("지역 *", "남동구 · 농협은행 171777-52-129984");
+        const [sent] = await send(1);
+
+        expect(summaryOf([sent!])).toEqual([request(jung, JUNG)]);
+      });
+
+      it("takes all three stored amounts of a client, whatever the template uses", async () => {
+        mockUseBranchTemplates.mockReturnValue([
+          { id: "t1", name: "지점 안내", content: "{{name}} {{fullPrice}}" },
+          { id: "t2", name: "지점 정산", content: "{{name}} {{fullPrice}}/{{grant}}/{{actualPrice}}" },
+        ]);
+        renderPage();
+        await selectTemplate("지점 안내");
+        await pick("윤가을");
+
+        await selectTemplate("금액 및 계좌번호");
+        expect(body().value).toContain("|2,000,000/1,500,000/500,000|");
+        await selectTemplate("지점 정산");
+        const requests = await send(1);
+
+        expect(summaryOf(requests)).toEqual([request(yoon, "윤가을 2,000,000/1,500,000/500,000")]);
+      });
     });
   });
 });

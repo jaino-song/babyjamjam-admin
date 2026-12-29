@@ -1,6 +1,10 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
-async function mockPricesApi(page: Page) {
+const years = [2024, 2025, 2026];
+const priceTypes = ["A가1형", "A통합1형", "A라1형", "A가2형", "A통합2형", "A라2형"];
+const listCard = "mobile_prices_page_detail-sheet_stack_list-page_content_list-card";
+
+async function mockPricesApi(page: Page, yearsReady?: Promise<void>, pricesReady?: Promise<void>) {
   await page.route("**/api/auth/me", async (route) => {
     await route.fulfill({
       status: 200,
@@ -9,31 +13,42 @@ async function mockPricesApi(page: Page) {
     });
   });
   await page.route("**/api/voucher-price-infos/years", async (route) => {
+    await yearsReady;
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify([2026]),
+      body: JSON.stringify(years),
     });
   });
   await page.route("**/api/voucher-price-infos/type**", async (route) => {
-    const url = new URL(route.request().url());
-    const type = url.searchParams.get("type") ?? "A통합1형";
+    await pricesReady;
+    const type = new URL(route.request().url()).searchParams.get("type");
+    const matchingPrices = priceTypes.flatMap((priceType, index) => priceType === type ? [{
+      id: index + 1,
+      type: priceType,
+      duration: "5",
+      fullPrice: "1000000",
+      grant: "700000",
+      actualPrice: "300000",
+    }] : []);
 
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify([
-        {
-          id: Math.abs(type.split("").reduce((sum, char) => sum + char.charCodeAt(0), 0)),
-          type,
-          duration: "5",
-          fullPrice: "1000000",
-          grant: "700000",
-          actualPrice: "300000",
-        },
-      ]),
+      body: JSON.stringify(matchingPrices),
     });
   });
+}
+
+async function filterGeometry(page: Page, yearFilter: Locator, typeFilter: Locator) {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await expect(yearFilter).toBeVisible();
+  await expect(typeFilter).toBeVisible();
+  const year = await yearFilter.boundingBox();
+  const type = await typeFilter.boundingBox();
+  expect(year).not.toBeNull();
+  expect(type).not.toBeNull();
+  return { year, type };
 }
 
 test.describe("Mobile prices skeletons", () => {
@@ -49,72 +64,53 @@ test.describe("Mobile prices skeletons", () => {
       releasePrices = resolve;
     });
 
-    await page.route("**/api/auth/me", async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ id: "owner-1", name: "관리자", role: "owner" }),
-      });
-    });
-    await page.route("**/api/voucher-price-infos/years", async (route) => {
-      await yearsReady;
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify([2026]),
-      });
-    });
-    await page.route("**/api/voucher-price-infos/type**", async (route) => {
-      await pricesReady;
-      const url = new URL(route.request().url());
-      const type = url.searchParams.get("type") ?? "A통합1형";
-
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify([
-          {
-            id: Math.abs(type.split("").reduce((sum, char) => sum + char.charCodeAt(0), 0)),
-            type,
-            duration: "5",
-            fullPrice: "1000000",
-            grant: "700000",
-            actualPrice: "300000",
-          },
-        ]),
-      });
-    });
+    await mockPricesApi(page, yearsReady, pricesReady);
 
     await page.goto("/prices");
     await expect(page.locator('[data-slot="prices-page"]')).toBeVisible();
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_header_count-skeleton"]')).toBeVisible();
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_year-filter"] [data-loading="true"]')).toHaveCount(2);
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_filters"] [data-loading="true"]')).toHaveCount(5);
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_rows-skeleton"]')).toBeVisible();
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_rows-skeleton_row"]')).toHaveCount(5);
-    // The skeleton reserves the group headers the loaded list renders, so the
-    // rows below keep their line when the groups appear.
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_rows-skeleton_variant_header"]')).toBeVisible();
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_rows-skeleton_section_header"]')).toBeVisible();
+    await page.waitForFunction(() => document.body.classList.contains("mobile-prices-route"));
 
-    const skeletonFilterGeometry = await page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_filters"]').boundingBox();
+    const yearFilter = page.locator(`[data-component="${listCard}_year-filter"]`);
+    const typeFilter = page.locator(`[data-component="${listCard}_filters"]`);
+    const yearPlaceholders = yearFilter.locator('[data-loading="true"]');
+    const typePlaceholders = typeFilter.locator('[data-loading="true"]');
+    const countPlaceholder = page.locator(`[data-component="${listCard}_header_count-skeleton"]`);
+    const skeletonBase = `${listCard}_body_rows-skeleton`;
+    const rowsSkeleton = page.locator(`[data-component="${skeletonBase}"]`);
+    const variantPlaceholder = page.locator(`[data-component="${skeletonBase}_header"]`);
+    const sectionPlaceholders = page.locator(`[data-component="${skeletonBase}_section_header"]`);
+    const rowPlaceholders = page.locator(`[data-component="${skeletonBase}_section_row"]`);
+
+    await expect(countPlaceholder).toBeVisible();
+    await expect(yearPlaceholders).toHaveCount(3);
+    await expect(typePlaceholders).toHaveCount(5);
+    await expect(rowsSkeleton).toBeVisible();
+    await expect(variantPlaceholder).toBeVisible();
+    await expect(sectionPlaceholders).toHaveCount(2);
+    await expect(rowPlaceholders).toHaveCount(6);
+    const loadingGeometry = await filterGeometry(page, yearFilter, typeFilter);
 
     releaseYears();
+    await expect(yearFilter.getByRole("button")).toHaveText(["2024년", "2025년", "2026년"]);
+    await expect(yearPlaceholders).toHaveCount(0);
+    await expect(countPlaceholder).toBeVisible();
+    await expect(typePlaceholders).toHaveCount(5);
+    await expect(rowPlaceholders).toHaveCount(6);
+    expect(await filterGeometry(page, yearFilter, typeFilter)).toEqual(loadingGeometry);
+
     releasePrices();
 
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_header_count-skeleton"]')).toHaveCount(0);
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_year-filter"] [data-loading="true"]')).toHaveCount(0);
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_filters"] [data-loading="true"]')).toHaveCount(0);
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_rows-skeleton_row"]')).toHaveCount(0);
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_rows-skeleton_variant_header"]')).toHaveCount(0);
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_rows-skeleton_section_header"]')).toHaveCount(0);
-    await expect(page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_body_variant_section_row"]').first()).toBeVisible();
-
-    const loadedFilterGeometry = await page.locator('[data-component="mobile_prices_page_detail-sheet_stack_list-page_content_list-card_filters"]').boundingBox();
-    expect(skeletonFilterGeometry).not.toBeNull();
-    expect(loadedFilterGeometry).not.toBeNull();
-    expect(Math.abs((loadedFilterGeometry?.y ?? 0) - (skeletonFilterGeometry?.y ?? 0))).toBeLessThanOrEqual(1);
-    expect(Math.abs((loadedFilterGeometry?.height ?? 0) - (skeletonFilterGeometry?.height ?? 0))).toBeLessThanOrEqual(1);
+    await expect(countPlaceholder).toHaveCount(0);
+    await expect(yearPlaceholders).toHaveCount(0);
+    await expect(typePlaceholders).toHaveCount(0);
+    await expect(rowPlaceholders).toHaveCount(0);
+    await expect(variantPlaceholder).toHaveCount(0);
+    await expect(sectionPlaceholders).toHaveCount(0);
+    const loadedRows = page.locator(`[data-component="${listCard}_body_variant_section_row"]`);
+    await expect(loadedRows).toHaveCount(6);
+    await expect(loadedRows.first()).toBeVisible();
+    await expect(page.locator(`[data-component="${listCard}_body_variant_section_header"]`)).toHaveText(["1형", "2형"]);
+    expect(await filterGeometry(page, yearFilter, typeFilter)).toEqual(loadingGeometry);
   });
 
   test("uses the shared detail page geometry for price details", async ({ page }) => {

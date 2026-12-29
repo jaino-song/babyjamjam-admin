@@ -1,0 +1,59 @@
+.completionTitle {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    color: hsl(var(--v3-dark));
+    font-size: 1.125rem;
+    font-weight: 700;
+    line-height: 1.4;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.completionMark {
+    display: grid;
+    width: 48px;
+    height: 48px;
+    place-items: center;
+    border-radius: 50%;
+    color: hsl(var(--v3-primary));
+    background: hsl(214 90% 94%);
+}
+
+[role="dialog"]:has(.completionTitle) {
+    gap: 8px;
+    border-radius: 28px;
+}
+
+[role="dialog"]:has(.completionTitle) h2 {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 4px 0 0;
+    overflow: visible;
+    clip: auto;
+    white-space: normal;
+}
+
+[role="dialog"]:has(.completionTitle) p {
+    padding-block: 8px;
+    color: hsl(var(--v3-text-secondary));
+    font-weight: 400;
+}
+
+[role="dialog"]:has(.completionTitle) [data-slot="action-row"] {
+    display: flex;
+    flex-direction: column-reverse;
+}
+
+[role="dialog"]:has(.completionTitle) [data-slot="action-row"] button {
+    min-height: 44px;
+    height: auto;
+    white-space: normal;
+}
+
+[role="dialog"]:has(.completionTitle) [data-slot="action-row"] button:first-child {
+    border-color: transparent;
+    background: transparent;
+}

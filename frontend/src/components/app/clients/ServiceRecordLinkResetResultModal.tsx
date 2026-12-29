@@ -3,6 +3,8 @@
 import { useId } from "react";
 import { serviceRecordHouseholdResetDisplay, type ServiceRecordHouseholdResetResult } from "@babyjamjam/shared/utils";
 
+import type { ServiceRecordHouseholdResetScope } from "@/features/service-records/api/service-record-link-reset-scope";
+import { LoadingState } from "@/components/app/ui/LoadingState";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
@@ -29,6 +31,9 @@ export function ServiceRecordLinkResetResultModal({
     const fieldId = useId();
     const multiBaby = serviceRecordHouseholdResetDisplay(household);
     const singleUrl = serviceRecordUrl ?? household?.links[0]?.url ?? "";
+    const copyValue = multiBaby?.fields.length === 1 && household?.links.some(({ bundleId }) => bundleId)
+        ? singleUrl
+        : multiBaby?.copyText ?? singleUrl;
     return (
         <TwoButtonModal
             open={open}
@@ -43,7 +48,7 @@ export function ServiceRecordLinkResetResultModal({
             size="detail"
             cancelLabel="닫기"
             approvalLabel="링크 복사"
-            onApprove={() => onCopy(multiBaby?.copyText ?? singleUrl)}
+            onApprove={() => onCopy(copyValue)}
         >
             {multiBaby ? (
                 <div className="space-y-4 px-6">
@@ -90,5 +95,35 @@ export function ServiceRecordLinkResetResultModal({
                 </div>
             )}
         </TwoButtonModal>
+    );
+}
+
+export function ServiceRecordLinkResetScope({
+    "data-component": dataComponent, loading, scope,
+}: {
+    "data-component": string;
+    loading: boolean;
+    scope?: ServiceRecordHouseholdResetScope;
+}) {
+    if (loading) return <LoadingState data-component={dataComponent} label="재설정 대상 확인 중" />;
+    if (!scope?.plan.requests.length) {
+        return (
+            <p data-component={dataComponent} className="px-6">
+                {scope ? "현재 배정된 제공기록지가 없어요." : "재설정 대상을 확인하지 못했어요. 다시 열어 주세요."}
+            </p>
+        );
+    }
+    if (scope.plan.babyCount < 2) return null;
+
+    return (
+        <ul data-component={dataComponent} data-source-component="ServiceRecordLinkResetScope" className="space-y-2 px-6">
+            {scope.groups.map(({ scheduleId, request, employeeLabel, babies }) =>
+                "employeeId" in request && babies ? (
+                    <li key={`${scheduleId}:${request.employeeId}`}
+                        data-component={`${dataComponent}_schedule-${scheduleId}-employee-${request.employeeId}`}>
+                        {employeeLabel} · {babies.map(({ label }) => label).join(", ")}
+                    </li>
+                ) : null)}
+        </ul>
     );
 }

@@ -28,7 +28,14 @@ import {
     UpsertEformsignDocByDocumentIdOptions,
     UpsertUnassignedEformsignDocOptions,
 } from "domain/repositories/eformsign-doc.repository.interface";
-import { isProviderReviewWorkflowStep } from "domain/utils/eformsign-status-code";
+import {
+    isProviderReviewWorkflowStep,
+    isReviewerTempSave,
+    resolveReviewStageStatusCode,
+    reviewerTempSaveStorageFilter,
+} from "domain/utils/eformsign-status-code";
+import { clientCalendarDate, type ClientRecordCompletion } from "domain/value-objects/service-status.vo";
+import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 import {
     EFORMSIGN_DOC_DOMAIN_READ_SELECT,
     readWithEformsignDocCompat,
@@ -39,6 +46,8 @@ import {
 } from "infrastructure/database/eformsign-doc-compat";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { EformsignDocMapper } from "infrastructure/database/mapper/eformsign-doc.mapper";
+import { selectCurrentContractDocument } from "application/utils/current-contract-document";
+import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-document-kind";
 import { extractEformsignContractEndDate } from "application/utils/eformsign-contract-client-candidate";
 import { DELETED_DOCUMENT_STATUS_TYPES } from "application/services/client.service";
 import type { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
@@ -140,8 +149,11 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                 branchId,
                 clientId: null,
                 permanentPurgeRequestedAt: null,
-                statusType: { in: [...EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES] },
                 AND: [
+                    { OR: [
+                        { statusType: { in: [...EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES] } },
+                        reviewerTempSaveStorageFilter(),
+                    ] },
                     { OR: [{ documentKind: EFORMSIGN_DOCUMENT_KIND.CONTRACT }, { documentKind: null }] },
                     ...(normalizedPhone === undefined ? [] : [{ OR: [
                         { customerPhone: normalizedPhone },
@@ -151,7 +163,7 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
             },
             orderBy: [{ createdDate: "desc" }, { id: "desc" }],
             select: {
-                documentId: true, documentName: true, statusType: true, statusDetail: true,
+                documentId: true, documentName: true, statusType: true, stepType: true, statusDetail: true,
                 createdDate: true, branchId: true, clientId: true, permanentPurgeRequestedAt: true,
                 documentKind: true, serviceRecordCaseId: true, templateId: true,
                 customerName: true, customerPhone: true, stepRecipientSms: true, detailPayload: true,
@@ -186,6 +198,7 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
         try {
             const doc = await this.prismaService.eformsign_doc.findUnique({
                 where: { documentId },
+                select: { ...EFORMSIGN_DOC_DOMAIN_READ_SELECT, branchId: true },
             });
             return doc ? toUnscopedResult(documentId, doc) : null;
         } catch (error) {
@@ -583,16 +596,61 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
         "doc_request_participant",
     ];
 
-    async findReviewStageContracts(): Promise<ReviewStageContract[]> {
+    /**
+     * Current contract document id per client (고객-05). Reads only the columns the shared rule
+     * needs, and keeps purge-requested and voided rows: a dead newest contract never makes an
+     * older one current.
+     */
+    private async findCurrentContractDocumentIds(clientIds: readonly number[]): Promise<Map<number, string>> {
+        const current = new Map<number, string>();
+        if (clientIds.length === 0) return current;
+        const rows = await this.prismaService.eformsign_doc.findMany({
+            where: {
+                clientId: { in: [...new Set(clientIds)] },
+                serviceRecordCaseId: null,
+                OR: [
+                    { documentKind: EFORMSIGN_DOCUMENT_KIND.CONTRACT },
+                    { documentKind: null },
+                ],
+            },
+            // selectCurrentContractDocument requires this database order.
+            orderBy: [{ createdDate: "desc" }, { id: "desc" }],
+            select: {
+                clientId: true,
+                documentId: true,
+                documentKind: true,
+                serviceRecordCaseId: true,
+                templateId: true,
+            },
+        });
+        const rowsByClient = new Map<number, typeof rows>();
+        for (const row of rows) {
+            if (row.clientId === null) continue;
+            const group = rowsByClient.get(row.clientId);
+            if (group) group.push(row);
+            else rowsByClient.set(row.clientId, [row]);
+        }
+        const serviceRecordTemplateIds = configuredServiceRecordTemplateIds();
+        for (const [clientId, group] of rowsByClient) {
+            const document = selectCurrentContractDocument(group, serviceRecordTemplateIds);
+            if (document) current.set(clientId, document.documentId);
+        }
+        return current;
+    }
+
+    async findReviewStageContracts(documentId?: string): Promise<ReviewStageContract[]> {
         const docs = await this.prismaService.eformsign_doc.findMany({
             where: {
+                ...(documentId ? { documentId } : {}),
                 documentKind: EFORMSIGN_DOCUMENT_KIND.CONTRACT,
-                statusType: {
-                    in: [
+                AND: [{ OR: [
+                    { statusType: { in: [
                         ...SbEformsignDocRepository.REVIEW_STAGE_STATUS_STORAGE_VALUES,
                         ...SbEformsignDocRepository.PROVIDER_CONFIRM_STATUS_STORAGE_VALUES,
-                    ],
-                },
+                    ] } },
+                    // 001 is a review request only after a temp save at the reviewer step.
+                    reviewerTempSaveStorageFilter(),
+                ] }],
                 permanentPurgeRequestedAt: null,
                 voidedAt: null,
                 // A deleted (tombstoned) client's contract must never reach the
@@ -602,8 +660,11 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
             select: {
                 documentId: true,
                 branchId: true,
+                clientId: true,
+                client: { select: { endDate: true } },
                 customerName: true,
                 statusType: true,
+                stepType: true,
                 stepName: true,
                 expired: true,
                 stepRecipientName: true,
@@ -615,7 +676,8 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
         });
 
         const providerStageDocs = docs.filter((doc) => {
-            if (SbEformsignDocRepository.REVIEW_STAGE_STATUS_STORAGE_VALUES.includes(doc.statusType)) {
+            if (SbEformsignDocRepository.REVIEW_STAGE_STATUS_STORAGE_VALUES.includes(doc.statusType)
+                || isReviewerTempSave(doc.statusType, doc.stepType)) {
                 return true;
             }
             if (!SbEformsignDocRepository.PROVIDER_CONFIRM_STATUS_STORAGE_VALUES.includes(doc.statusType)) {
@@ -626,7 +688,32 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
             return isProviderReviewWorkflowStep({ stepType: null, stepName: doc.stepName });
         });
 
+        // The record-completion fact is read per branch, as the client list does,
+        // so a client's open case in another branch can never hold this contract.
+        const clientIdsByBranch = new Map<string, number[]>();
+        for (const doc of providerStageDocs) {
+            if (!doc.branchId || typeof doc.clientId !== "number") continue;
+            const ids = clientIdsByBranch.get(doc.branchId);
+            if (ids) ids.push(doc.clientId);
+            else clientIdsByBranch.set(doc.branchId, [doc.clientId]);
+        }
+        const completionByBranch = new Map<string, Map<number, ClientRecordCompletion>>();
+        for (const [branchId, clientIds] of clientIdsByBranch) {
+            completionByBranch.set(
+                branchId,
+                await loadClientRecordCompletion(this.prismaService, branchId, clientIds),
+            );
+        }
+
+        const currentContractIds = await this.findCurrentContractDocumentIds(
+            providerStageDocs.flatMap((doc) => typeof doc.clientId === "number" ? [doc.clientId] : []),
+        );
+
         return providerStageDocs.map((doc) => {
+            const clientRecordCompletion: ClientRecordCompletion =
+                doc.branchId && typeof doc.clientId === "number"
+                    ? completionByBranch.get(doc.branchId)?.get(doc.clientId) ?? "none"
+                    : "none";
             const endDate =
                 doc.detailPayload && typeof doc.detailPayload === "object"
                     ? extractEformsignContractEndDate(
@@ -646,6 +733,10 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                 autoFinalizeAttempts: doc.autoFinalizeAttempts,
                 autoFinalizeLastAttemptAt: doc.autoFinalizeLastAttemptAt,
                 autoFinalizeLastError: doc.autoFinalizeLastError,
+                clientEndDate: doc.client?.endDate ? clientCalendarDate(doc.client.endDate) : null,
+                clientRecordCompletion,
+                isCurrentContract: typeof doc.clientId === "number"
+                    && currentContractIds.get(doc.clientId) === doc.documentId,
             };
         });
     }
@@ -683,9 +774,10 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
         const clients = clientIds.length > 0
             ? await this.prismaService.client.findMany({
                 where: { branchId: branchid, id: { in: clientIds } },
-                select: { id: true, name: true, phone: true },
+                select: { id: true, name: true, phone: true, endDate: true },
             })
             : [];
+        const currentContractIds = await this.findCurrentContractDocumentIds(clients.map(({ id }) => id));
         const schedules = clientIds.length > 0
             ? await this.prismaService.employee_schedule.findMany({
                 where: {
@@ -723,6 +815,9 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                     providerName: d.clientId == null
                         ? null
                         : providerByClientId.get(d.clientId) ?? null,
+                    clientEndDate: client?.endDate && currentContractIds.get(client.id) === d.documentId
+                        ? clientCalendarDate(client.endDate)
+                        : null,
                 };
             });
     }
@@ -1453,7 +1548,9 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                         notIn: [...UNASSIGNED_TERMINAL_STATUS_CODES],
                     },
                 }]),
-            ...(UNASSIGNED_FORWARD_STATUS_CODES_AFTER_REVIEW_STAGE.has(doc.statusType)
+            ...(UNASSIGNED_FORWARD_STATUS_CODES_AFTER_REVIEW_STAGE.has(
+                resolveReviewStageStatusCode(doc.statusType, doc.stepType),
+            )
                 ? []
                 : [{
                     OR: [
@@ -1489,7 +1586,7 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                                             },
                                         },
                                         ...(UNASSIGNED_FORWARD_STATUS_CODES_AFTER_REVIEW_STAGE
-                                            .has(doc.statusType)
+                                            .has(resolveReviewStageStatusCode(doc.statusType, doc.stepType))
                                             ? UNASSIGNED_REVIEW_STAGE_STATUS_STORAGE_VALUES
                                                 .map((statusType) => ({
                                                     detailPayload: {

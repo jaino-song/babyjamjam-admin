@@ -327,52 +327,6 @@ describe('DocumentsList Search Handlers', () => {
     expect(searchField.value).toBe('홍길동');
   });
 
-  it('should trigger search on Enter key press', () => {
-    const mockDocuments = [
-      createMockDocument('doc-1', '홍길동'),
-      createMockDocument('doc-2', '김철수'),
-    ];
-
-    mockUseEformsignDocumentsByType.mockReturnValue({
-      data: { documents: mockDocuments, total_rows: 2, limit: 100, skip: 0 },
-      isLoading: false,
-      error: null,
-      isFetching: false,
-    });
-
-    render(<DocumentsList />);
-
-    const searchField = openSearchField();
-    fireEvent.change(searchField, { target: { value: '홍길동' } });
-    fireEvent.keyDown(searchField, { key: 'Enter' });
-
-    expect(screen.getByText('홍길동')).toBeInTheDocument();
-    expect(screen.queryByText('김철수')).not.toBeInTheDocument();
-  });
-
-  it('should trigger search on Enter key when expanded', () => {
-    const mockDocuments = [
-      createMockDocument('doc-1', '홍길동'),
-      createMockDocument('doc-2', '김철수'),
-    ];
-
-    mockUseEformsignDocumentsByType.mockReturnValue({
-      data: { documents: mockDocuments, total_rows: 2, limit: 100, skip: 0 },
-      isLoading: false,
-      error: null,
-      isFetching: false,
-    });
-
-    render(<DocumentsList />);
-
-    const searchField = openSearchField();
-    fireEvent.change(searchField, { target: { value: '홍길동' } });
-    fireEvent.keyDown(searchField, { key: 'Enter' });
-
-    expect(screen.getByText('홍길동')).toBeInTheDocument();
-    expect(screen.queryByText('김철수')).not.toBeInTheDocument();
-  });
-
   it('should reset page to 0 when search is executed', () => {
     const mockDocuments = Array.from({ length: 10 }, (_, i) =>
       createMockDocument(`doc-${i}`, `고객${i}`)

@@ -1,6 +1,6 @@
 import { ContractExternalAgentCapabilitiesProvider } from "application/usecases/eformsign-doc/contract-external-agent-capabilities.provider";
 
-async function reconcileAt(statusType: string) {
+async function reconcileAt(statusType: string, stepType?: string) {
     const provider = new ContractExternalAgentCapabilitiesProvider(
         { execute: jest.fn().mockRejectedValue(new Error("Unexpected send")) } as never,
         { execute: jest.fn().mockResolvedValue({}) } as never,
@@ -10,7 +10,7 @@ async function reconcileAt(statusType: string) {
         } as never,
         {
             execute: jest.fn().mockResolvedValue({
-                current_status: { status_type: statusType, status_doc_detail: "detail" },
+                current_status: { status_type: statusType, step_type: stepType, status_doc_detail: "detail" },
             }),
         } as never,
         {} as never,
@@ -37,6 +37,11 @@ describe("contract dispatch reconciliation by provider status", () => {
 
     it.each(["040", "045"])("does not prove dispatch at %s (revoke requested)", async (statusType) => {
         await expect(reconcileAt(statusType)).resolves.toMatchObject({ status: "uncertain" });
+    });
+
+    it("confirms a reviewer-step temp save (001/06) like 070, but no other 001", async () => {
+        await expect(reconcileAt("001", "06")).resolves.toMatchObject({ status: "succeeded" });
+        await expect(reconcileAt("001", "00")).resolves.toMatchObject({ status: "uncertain" });
     });
 
     it("reports a revoked 042 document as failed", async () => {

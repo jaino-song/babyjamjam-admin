@@ -1,3 +1,5 @@
+import { isReviewerTempSave } from "domain/utils/eformsign-status-code";
+
 /**
  * Rule 계약-05: a contract document is linked to a client automatically only when the
  * document is in one of these statuses. Statuses outside the set are either not durable yet
@@ -45,8 +47,11 @@ export const EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES: ReadonlySet<string> = ne
 
 export function isEformsignAutoLinkEligibleStatus(
     statusType: string | null | undefined,
+    stepType: string | null | undefined,
 ): boolean {
     return statusType !== null
         && statusType !== undefined
-        && EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES.has(statusType);
+        && (EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES.has(statusType)
+            // 001 is not durable in general, but a temp save at the reviewer step is the review stage.
+            || isReviewerTempSave(statusType, stepType));
 }

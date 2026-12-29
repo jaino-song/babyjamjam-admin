@@ -405,6 +405,7 @@ export declare const AgentTaskSnapshotEnvelopeSchema: z.ZodObject<{
                     "client-rule": "client-rule";
                     "employee-assignment": "employee-assignment";
                     "service-record-link": "service-record-link";
+                    "service-record-reminder": "service-record-reminder";
                     "caregiver-service": "caregiver-service";
                 }>;
                 recipientType: z.ZodEnum<{

@@ -168,3 +168,62 @@ it("uses exact grid tracks for padded wizard actions", () => {
   expect(rule(".wizardActions")).toContain("grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);");
   expect(rule(".wizardActions > :only-child")).toContain("grid-column: 1 / -1;");
 });
+
+describe("voucher year load error", () => {
+  it("is a slot pinned to the year select's frame instead of adding a block to the row", () => {
+    const block = rule(".voucherYearLoadFailure");
+    expect(block).toContain("position: absolute");
+    expect(block).toContain("inset: 1.5px;");
+  });
+
+  it("never grows past the frame: no min-height, no height, so it can not reach the voucher type row", () => {
+    const strip = rule(".voucherYearLoadFailure");
+    expect(strip).not.toMatch(/(^|[\s;-])(min-|max-)?height:/);
+    expect(strip).not.toContain("calc(100%");
+    expect(strip).not.toContain("bottom: auto");
+  });
+
+  it("keeps the frame itself fixed: it never scrolls, so the saved year can not be scrolled away", () => {
+    const strip = rule(".voucherYearLoadFailure");
+    expect(strip).toContain("overflow: hidden;");
+    expect(strip).not.toContain("overflow-y");
+    expect(strip).toContain("display: flex;");
+    expect(css).not.toContain(".voucherYearLoadFailure > *");
+  });
+
+  it("lets only the notice scroll, inside the frame, with the saved year as a fixed neighbour", () => {
+    const notice = rule(".voucherYearLoadError");
+    expect(notice).toContain("align-self: stretch;");
+    expect(notice).toContain("min-height: 0;");
+    expect(notice).toContain("min-width: 0;");
+    expect(notice).toContain("overflow-y: auto;");
+    expect(notice).toContain("overscroll-behavior: contain;");
+    expect(notice).toContain("align-content: flex-start;");
+    expect(rule(".voucherYearLoadFailureYear")).toContain("align-self: center;");
+  });
+
+  it("caps the retry button to fit the frame at large root font sizes", () => {
+    const retry = rule('.voucherYearLoadError [data-slot="retry"]');
+    expect(retry).toContain("height: 36px;");
+    expect(retry).toContain("max-width: 100%;");
+    expect(retry).toContain("padding-inline:");
+  });
+
+  it("gives the confirmed year its own content-sized slot instead of a fixed gutter", () => {
+    expect(css).not.toContain("5.5rem");
+    const year = rule(".voucherYearLoadFailureYear");
+    expect(year).toContain("flex: none;");
+    expect(year).toContain("white-space: nowrap;");
+    expect(year).toContain("font-size: 14px;");
+  });
+
+  it("lets the failure message and retry wrap in the remaining space", () => {
+    const notice = rule(".voucherYearLoadError");
+    expect(notice).toContain("flex: 1 1 0;");
+    expect(notice).toContain("min-width: 0;");
+    expect(notice).not.toContain("overflow: hidden");
+    expect(rule(".voucherYearLoadError > :first-child")).toContain("flex: 1 1 auto;");
+    expect(rule(".voucherYearLoadError p")).toContain("overflow-wrap: anywhere;");
+    expect(source).not.toMatch(/voucherYearLoadError[^)]*flex-nowrap/);
+  });
+});

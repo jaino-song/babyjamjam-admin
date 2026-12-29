@@ -29,6 +29,7 @@ export interface VoucherPriceInfo {
   fullPrice: string | null;
   grant: string | null;
   actualPrice: string | null;
+  year?: number;
 }
 
 export interface ContractVoucherPriceInfo {
@@ -64,6 +65,32 @@ function requireList<T>(data: unknown, isItem: (item: unknown) => boolean): T[] 
   return data as T[];
 }
 
+// Plain or comma-grouped digits, the only way amounts are stored.
+const VOUCHER_AMOUNT = /^(\d+|\d{1,3}(,\d{3})+)$/;
+
+function isVoucherAmount(value: unknown): boolean {
+  return value === null || (typeof value === "string" && VOUCHER_AMOUNT.test(value));
+}
+
+// `id` plays no part in choosing a price, so a row may come without one (`contract-view` rows do).
+function isVoucherPriceRow(item: unknown): boolean {
+  if (typeof item !== "object" || item === null) return false;
+  const row = item as Record<string, unknown>;
+  return (row.type === null || typeof row.type === "string")
+    && (row.duration === null || (typeof row.duration === "string" && /^\d+$/.test(row.duration)))
+    && [row.fullPrice, row.grant, row.actualPrice].every(isVoucherAmount)
+    && (row.year === undefined || Number.isInteger(row.year))
+    && (row.id === undefined || Number.isFinite(row.id));
+}
+
+// Both by-type hooks cache under one key, so they store the same rows, exactly as sent.
+async function fetchVoucherPriceRows(type: string, year?: number) {
+  const { data } = await api.get("/voucher-price-infos/type", {
+    params: { type, year },
+  });
+  return requireList<VoucherPriceInfo>(data, isVoucherPriceRow);
+}
+
 // Hooks
 export function useBankAccountInfos() {
   return useQuery<BankAccountInfo[]>({
@@ -77,19 +104,24 @@ export function useBankAccountInfos() {
   });
 }
 
-export function useVoucherPriceInfos(type: string, year?: number) {
-  return useQuery<VoucherPriceInfo[]>({
+// One type's table for one year.
+function voucherPriceTableQuery(type: string, year?: number) {
+  return {
     queryKey: voucherQueryKeys.voucherPriceInfos(type, year),
-    queryFn: async () => {
-      const { data } = await api.get("/voucher-price-infos/type", {
-        params: { type, year },
-      });
-      return requireList<VoucherPriceInfo>(data, (row) => typeof row === "object" && row !== null);
-    },
+    queryFn: () => fetchVoucherPriceRows(type, year),
     enabled: !!type,
     staleTime: Infinity,
     gcTime: 1000 * 60 * 60 * 24, // 24 hours
-  });
+  };
+}
+
+export function useVoucherPriceInfos(type: string, year?: number) {
+  return useQuery<VoucherPriceInfo[]>(voucherPriceTableQuery(type, year));
+}
+
+/** Several tables at once, in the order asked, each cached like `useVoucherPriceInfos`. */
+export function useVoucherPriceTables(tables: readonly { type: string; year: number }[]) {
+  return useQueries({ queries: tables.map(({ type, year }) => voucherPriceTableQuery(type, year)) });
 }
 
 export function useAllVoucherPriceInfos(year?: number) {
@@ -99,7 +131,7 @@ export function useAllVoucherPriceInfos(year?: number) {
       const { data } = await api.get("/voucher-price-infos/contract-view", {
         params: { year },
       });
-      return data as ContractVoucherPriceInfo[];
+      return requireList<ContractVoucherPriceInfo>(data, isVoucherPriceRow);
     },
     enabled: year !== undefined,
     staleTime: Infinity,
@@ -135,12 +167,9 @@ export function useAllVoucherPrices(year?: number) {
   const queries = useQueries({
     queries: VOUCHER_TYPES.map((type) => ({
       queryKey: voucherQueryKeys.voucherPriceInfos(type, year),
-      queryFn: async () => {
-        const { data } = await api.get("/voucher-price-infos/type", {
-          params: { type, year },
-        });
-        return (data as VoucherPriceInfo[]).map((row) => ({ ...row, type: row.type ?? type }));
-      },
+      queryFn: () => fetchVoucherPriceRows(type, year),
+      // Applied on read, so the shared cache keeps a null type for useVoucherPriceInfos.
+      select: (rows: VoucherPriceInfo[]) => rows.map((row) => ({ ...row, type: row.type ?? type })),
       enabled: year !== undefined,
       staleTime: Infinity,
       gcTime: 1000 * 60 * 60 * 24,

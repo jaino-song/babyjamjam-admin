@@ -1,6 +1,20 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createPortal } from "react-dom";
+import { useState } from "react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { ToastAction, Toaster } from "@/components/ui/toaster";
+import { useToast } from "@/hooks/use-toast";
 
 import {
   InfoCard,
@@ -9,6 +23,8 @@ import {
   MobileDetailSheet,
   MobileDetailStack,
 } from "../detail-sheet";
+
+jest.mock("@/hooks/use-toast", () => ({ useToast: jest.fn() }));
 
 const DETAIL_PAGE_SELECTOR = '[data-slot="mobile-detail-stack-detail-page"]';
 const SHEET_HANDLE_SELECTOR = '[data-slot="sheet-handle"]';
@@ -130,6 +146,319 @@ function renderOpenDetailSheet() {
 }
 
 describe("MobileDetailSheet", () => {
+  it("moves focus inside, wraps Tab both ways, and restores the opener on close and reopen", async () => {
+    function Screen() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button>배경 액션</button>
+          <MobileDetailSheet
+            data-component="mobile_tests_detail-sheet"
+            name="prices"
+            isOpen={open}
+            onClose={() => setOpen(false)}
+            sheetTitle="요금 상세"
+            list={<button onClick={() => setOpen(true)}>요금 열기</button>}
+            detail={<button>마지막 액션</button>}
+          />
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Screen />);
+    const opener = screen.getByRole("button", { name: "요금 열기" });
+    const background = screen.getByRole("button", { name: "배경 액션" });
+    await user.click(opener);
+    const sheet = screen.getByRole("dialog", { name: "요금 상세" });
+    const close = within(sheet).getByRole("button", { name: "상세 닫기" });
+    const last = within(sheet).getByRole("button", { name: "마지막 액션" });
+    expect(sheet).toHaveAttribute("aria-modal", "true");
+    expect(close).toHaveFocus();
+    expect(opener.closest("[inert]")).not.toBeNull();
+    expect(background.closest("[inert]")).not.toBeNull();
+    await user.tab({ shift: true });
+    expect(last).toHaveFocus();
+    await user.tab();
+    expect(close).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(opener).toHaveFocus();
+    expect(background.closest("[inert]")).toBeNull();
+    fireEvent.click(opener);
+    expect(close).toHaveFocus();
+    fireEvent.click(close);
+    fireEvent.click(opener);
+    await waitFor(() => expect(close).toHaveFocus());
+    fireEvent.click(close);
+    expect(opener).toHaveFocus();
+  });
+
+  it("lets a real portaled dropdown and nested dialog handle Escape before the sheet", async () => {
+    const onSelect = jest.fn();
+    const user = userEvent.setup();
+    const onClose = jest.fn();
+    const { container } = render(
+      <MobileDetailSheet
+        data-component="mobile_tests_detail-sheet"
+        name="employees"
+        sheetTitle="제공인력 상세"
+        isOpen
+        onClose={onClose}
+        list={<button>제공인력 목록</button>}
+        detail={
+          <>
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger>더 보기</DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DropdownMenuItem onSelect={onSelect}>수정</DropdownMenuItem>
+                <DropdownMenuItem>삭제</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Dialog>
+              <DialogTrigger>중첩 열기</DialogTrigger>
+              <DialogContent>
+                <DialogTitle>중첩 상세</DialogTitle>
+                <DialogDescription>중첩 예시</DialogDescription>
+                <button>중첩 액션</button>
+              </DialogContent>
+            </Dialog>
+          </>
+        }
+      />,
+    );
+    const sheet = screen.getByRole("dialog", { name: "제공인력 상세" });
+    const menuTrigger = within(sheet).getByRole("button", { name: "더 보기" });
+    menuTrigger.focus();
+    await user.keyboard("{ArrowDown}");
+    const menu = await screen.findByRole("menu");
+    expect(container).not.toContainElement(menu);
+    expect(menu.closest("[inert]")).toBeNull();
+    await user.keyboard("{Home}");
+    expect(within(menu).getByRole("menuitem", { name: "수정" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(menuTrigger).toHaveFocus());
+    await user.keyboard("{ArrowDown}{Escape}");
+    await waitFor(() => expect(menuTrigger).toHaveFocus());
+    expect(sheet).toBeVisible();
+
+    const nestedTrigger = within(sheet).getByRole("button", { name: "중첩 열기" });
+    await user.click(nestedTrigger);
+    const nested = await screen.findByRole("dialog", { name: "중첩 상세" });
+    expect(nested.closest("[inert]")).toBeNull();
+    expect(nested).toContainElement(document.activeElement as HTMLElement);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(nestedTrigger).toHaveFocus());
+    expect(screen.getByRole("dialog", { name: "제공인력 상세" })).toBe(sheet);
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("tabs through a body-portaled toast in both directions and restores the trigger after a swipe", async () => {
+    const onToastClick = jest.fn();
+    const dismiss = jest.fn();
+    const toast = {
+      id: "sheet-toast",
+      title: "저장했어요",
+      action: <ToastAction onClick={onToastClick}>실행 취소</ToastAction>,
+    };
+    const toastState = { toast: jest.fn(), dismiss };
+    jest.mocked(useToast).mockReturnValue({ ...toastState, toasts: [{ ...toast, open: true }] });
+
+    function Screen() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button>배경 액션</button>
+          <MobileDetailSheet
+            data-component="mobile_tests_detail-sheet"
+            name="prices"
+            isOpen={open}
+            onClose={() => setOpen(false)}
+            list={<button onClick={() => setOpen(true)}>요금 열기</button>}
+            detail={<button>상세 액션</button>}
+          />
+          {open && createPortal(<Toaster />, document.body)}
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    const { container, rerender } = render(<Screen />);
+    const opener = screen.getByRole("button", { name: "요금 열기" });
+    const background = screen.getByRole("button", { name: "배경 액션" });
+    await user.click(opener);
+    const sheet = screen.getByRole("dialog");
+    const sheetClose = within(sheet).getByRole("button", { name: "상세 닫기" });
+    const sheetAction = within(sheet).getByRole("button", { name: "상세 액션" });
+    const toastAction = screen.getByRole("button", { name: "실행 취소" });
+    const toastClose = screen.getByRole("button", { name: "알림 닫기" });
+    expect(container).not.toContainElement(toastClose);
+    expect(background.closest("[inert]")).not.toBeNull();
+    expect(toastAction.closest("[inert]")).toBeNull();
+    expect(sheetClose).toHaveFocus();
+    await user.tab();
+    expect(sheetAction).toHaveFocus();
+    await user.tab();
+    expect(toastAction).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(onToastClick).toHaveBeenCalledTimes(1);
+    await user.tab();
+    expect(toastClose).toHaveFocus();
+    await user.tab();
+    expect(sheetClose).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(toastClose).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(toastAction).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(sheetAction).toHaveFocus();
+
+    await user.tab();
+    await user.tab();
+    await user.keyboard("{Enter}");
+    expect(dismiss).toHaveBeenCalledTimes(2);
+    expect(dismiss).toHaveBeenLastCalledWith(toast.id);
+    jest.mocked(useToast).mockReturnValue({ ...toastState, toasts: [{ ...toast, open: false }] });
+    rerender(<Screen />);
+    await user.tab();
+    expect(sheetClose).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(sheetAction).toHaveFocus();
+
+    const handle = container.querySelector(SHEET_HANDLE_SELECTOR)!;
+    jest.spyOn(sheet, "getBoundingClientRect").mockReturnValue({ height: 600 } as DOMRect);
+    fireEvent.pointerDown(handle, { pointerId: 1, isPrimary: true, clientY: 0 });
+    fireEvent.pointerMove(handle, { pointerId: 1, isPrimary: true, clientY: 200 });
+    fireEvent.pointerUp(handle, { pointerId: 1, isPrimary: true, clientY: 200 });
+    expect(opener).toHaveFocus();
+  });
+
+  it.each(["알림 닫기", "실행 취소"])("restores the last sheet control when the focused toast button is removed (%s)", async (label) => {
+    const toastState = { toast: jest.fn(), dismiss: jest.fn() };
+    const toast = {
+      id: "sheet-toast",
+      title: "저장했어요",
+      action: <ToastAction>실행 취소</ToastAction>,
+    };
+    jest.mocked(useToast).mockReturnValue({ ...toastState, toasts: [{ ...toast, open: true }] });
+
+    const view = (
+      <MobileDetailSheet
+        data-component="mobile_tests_detail-sheet"
+        name="prices"
+        isOpen
+        onClose={jest.fn()}
+        list={null}
+        detail={<button>상세 액션</button>}
+      />
+    );
+    const renderView = () => <>{view}{createPortal(<Toaster />, document.body)}</>;
+    const { container, rerender } = render(renderView());
+    const sheetAction = screen.getByRole("button", { name: "상세 액션" });
+    const toastButton = screen.getByRole("button", { name: label });
+    expect(container).not.toContainElement(toastButton);
+    sheetAction.focus();
+    toastButton.focus();
+    expect(toastButton).toHaveFocus();
+
+    jest.mocked(useToast).mockReturnValue({ ...toastState, toasts: [{ ...toast, open: false }] });
+    rerender(renderView());
+    expect(toastButton).toHaveFocus();
+
+    jest.mocked(useToast).mockReturnValue({ ...toastState, toasts: [] });
+    rerender(renderView());
+    expect(toastButton).not.toBeInTheDocument();
+    await waitFor(() => expect(sheetAction).toHaveFocus());
+  });
+
+  it("returns to the menu trigger when a menu action opens a portaled confirmation", async () => {
+    function Screen() {
+      const [confirming, setConfirming] = useState(false);
+      return (
+        <>
+          <MobileDetailSheet
+            data-component="mobile_tests_detail-sheet"
+            name="employees"
+            isOpen
+            onClose={jest.fn()}
+            list={null}
+            detail={
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger>제공인력 옵션</DropdownMenuTrigger>
+                <DropdownMenuContent>
+                  <DropdownMenuItem onSelect={() => setConfirming(true)}>삭제</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            }
+          />
+          <MobileTwoButtonModal
+            data-component="mobile_tests_detail-sheet_confirm"
+            open={confirming}
+            title="삭제 확인"
+            cancelLabel="취소"
+            confirmLabel="삭제"
+            onOpenChange={setConfirming}
+            onCancel={() => setConfirming(false)}
+            onConfirm={jest.fn()}
+          />
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Screen />);
+    const trigger = screen.getByRole("button", { name: "제공인력 옵션" });
+    trigger.focus();
+    await user.keyboard("{ArrowDown}{Home}{Enter}");
+    const confirmation = await screen.findByRole("dialog", { name: "삭제 확인" });
+    expect(confirmation.closest("[inert]")).toBeNull();
+    expect(confirmation).toContainElement(document.activeElement as HTMLElement);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it("closes only the top sheet and restores each sheet's own trigger", async () => {
+    function Screen() {
+      const [outerOpen, setOuterOpen] = useState(false);
+      const [innerOpen, setInnerOpen] = useState(false);
+      return (
+        <MobileDetailSheet
+          data-component="mobile_tests_detail-sheet"
+          name="employees"
+          sheetTitle="제공인력 상세"
+          isOpen={outerOpen}
+          onClose={() => setOuterOpen(false)}
+          list={<button onClick={() => setOuterOpen(true)}>제공인력 열기</button>}
+          detail={
+            <MobileDetailSheet
+              data-component="mobile_tests_detail-sheet_stack_detail-page_nested"
+              name="employees"
+              sheetTitle="수정 상세"
+              isOpen={innerOpen}
+              onClose={() => setInnerOpen(false)}
+              list={<button onClick={() => setInnerOpen(true)}>수정 열기</button>}
+              detail={<button>수정 완료</button>}
+            />
+          }
+        />
+      );
+    }
+    const user = userEvent.setup();
+    render(<Screen />);
+    const opener = screen.getByRole("button", { name: "제공인력 열기" });
+    await user.click(opener);
+    const parent = screen.getByRole("dialog", { name: "제공인력 상세" });
+    const nestedTrigger = within(parent).getByRole("button", { name: "수정 열기" });
+    await user.click(nestedTrigger);
+    const nested = within(parent).getByRole("dialog", { name: "수정 상세" });
+    expect(within(nested).getByRole("button", { name: "상세 닫기" })).toHaveFocus();
+    expect(nestedTrigger.closest("[inert]")).not.toBeNull();
+    await user.keyboard("{Escape}");
+    expect(nested).toHaveAttribute("inert");
+    expect(nestedTrigger).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(opener).toHaveFocus();
+  });
+
   it("dims disabled detail actions and preserves enabled actions", () => {
     const css = readFileSync(join(__dirname, "../redesign.css"), "utf8");
     const disabledRule = css.match(/\.btn:disabled\s*\{[^}]+\}/)?.[0];

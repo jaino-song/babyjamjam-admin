@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 
 import type { MessageTriggerRule } from "@/features/message-triggers/types";
+import { fetchAllMessageLogs } from "@/lib/messages/logs";
 import { messageRuleGroupsApi } from "@/services/api";
 
 import { MessageTriggerEditor } from "../MessageTriggerEditor";
@@ -10,7 +11,7 @@ import { MessageTriggerList } from "../MessageTriggerList";
 let mockPending = false;
 jest.mock("@/hooks/useGetAuthUser", () => ({ useGetAuthUser: () => ({ data: { branchId: "qa-branch", role: "owner" } }) }));
 jest.mock("@/services/api", () => ({ settingsApi: { getMessageAutomationConfig: jest.fn() }, messageRuleGroupsApi: { list: jest.fn(), update: jest.fn() } }));
-jest.mock("@/lib/messages/logs", () => ({ fetchAllMessageLogs: () => new Promise(() => {}) }));
+jest.mock("@/lib/messages/logs", () => ({ fetchAllMessageLogs: jest.fn() }));
 jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({
   useUpdateMessageTriggerRule: () => ({ isPending: mockPending, mutate: jest.fn(), mutateAsync: jest.fn() }),
   useDeleteMessageTriggerRule: () => ({ isPending: false, mutateAsync: jest.fn() }),
@@ -41,20 +42,58 @@ it("shows only the centered spinner while the trigger editor saves", () => {
   client.clear();
 });
 
-it("renders the trigger count loading state inline while keeping timing information", async () => {
+it("keeps the trigger count slot and timing visible while the count resolves", async () => {
   mockPending = false;
   jest.mocked(messageRuleGroupsApi.list).mockResolvedValue({ groups: [], standaloneRules: [rule] });
+  const now = new Date();
+  const monthLabel = new Intl.DateTimeFormat("ko-KR", { month: "numeric" }).format(now);
+  const log = {
+    id: 1,
+    templateKey: rule.templateKey,
+    status: "sent",
+    createdAt: now.toISOString(),
+    ruleId: rule.id,
+    ruleName: rule.name,
+    eventType: rule.eventType,
+  };
+  let resolveLogs!: (logs: (typeof log)[]) => void;
+  jest.mocked(fetchAllMessageLogs).mockReturnValueOnce(new Promise<typeof log[]>((resolve) => {
+    resolveLogs = resolve;
+  }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(<QueryClientProvider client={client}>
     <MessageTriggerList data-component="mobile_messages_automation_list" canManage onEdit={jest.fn()} />
   </QueryClientProvider>);
-  const status = await screen.findByRole("status", { name: "발송 건수 집계 중" });
-  expect(status.tagName).toBe("SPAN");
-  expect(status).toHaveClass("inline-flex");
-  expect(within(status).getByText("발송 건수 집계 중")).toHaveClass("sr-only");
-  expect(status.querySelector('[data-slot="spinner"]')).toHaveAttribute("aria-hidden", "true");
-  expect(status.parentElement).toHaveTextContent("SMS");
-  expect(status).toHaveAttribute("data-component", "mobile_messages_automation_list_item-qa-rule_copy_subtitle_count-loading");
+  const heading = screen.getByRole("heading", { name: "자동 전송" });
+  expect(heading).toBeVisible();
+
+  const countSlot = await screen.findByRole("status", { name: "발송 건수 집계 중" });
+  const countComponent = "mobile_messages_automation_list_item-qa-rule_copy_subtitle_count";
+  expect(countSlot.tagName).toBe("SPAN");
+  expect(countSlot).toHaveAttribute("data-component", countComponent);
+  expect(countSlot).toHaveClass("flex", "min-h-[calc(0.95rem*var(--glint-ui-scale,1))]");
+  const countSlotClass = countSlot.className;
+  const placeholder = countSlot.querySelector('[data-source-component="ListCountSkeleton"]');
+  expect(placeholder).toBeVisible();
+  expect(placeholder).toHaveAttribute("data-component", `${countComponent}_loading`);
+  expect(countSlot.textContent).toBe("");
+  expect(countSlot.querySelector('[data-slot="spinner"]')).not.toBeInTheDocument();
+
+  const timingLabel = "서비스 시작 1일 전 09:00 (한국 시간) · 고객 · SMS";
+  const timing = screen.getByText(timingLabel);
+  expect(timing).toBeVisible();
+  expect(countSlot.parentElement).toContainElement(timing);
+
+  resolveLogs([log]);
+  expect(await screen.findByText(`${monthLabel} 1건`)).toBe(countSlot);
+  expect(countSlot).toBeVisible();
+  expect(countSlot).toHaveAttribute("class", countSlotClass);
+  expect(countSlot).not.toHaveAttribute("aria-label");
+  expect(screen.queryByRole("status", { name: "발송 건수 집계 중" })).not.toBeInTheDocument();
+  expect(placeholder).not.toBeInTheDocument();
+  expect(screen.getByText(timingLabel)).toBe(timing);
+  expect(timing).toBeVisible();
+  expect(screen.getByRole("heading", { name: "자동 전송" })).toBe(heading);
   view.unmount();
   client.clear();
 });

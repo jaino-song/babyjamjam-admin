@@ -10,9 +10,10 @@ import {
     HttpException,
     Optional,
 } from "@nestjs/common";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { Prisma } from "@prisma/client";
+import { Prisma, type service_record_day } from "@prisma/client";
+import type { ServiceRecordLinkCaseSummary, ServiceRecordLinkCasesResponse } from "@babyjamjam/shared/types/service-record";
 import {
     alignPlannedSessionsToCaregiverDate,
     CaregiverDateAlignmentError,
@@ -28,6 +29,7 @@ import {
     lockServiceRecordAssignmentsForWrite,
     lockServiceRecordCaseForWrite,
     lockServiceRecordDaysForWrite,
+    lockServiceRecordWriteSet,
 } from "application/policies/service-record-write-lock.policy";
 import { validateServiceRecordAnswers } from "application/policies/service-record-answer-validation.policy";
 import { SERVICE_RECORD_TEXT_LIMITS } from "domain/constants/service-record-text-limits";
@@ -46,12 +48,12 @@ import {
 } from "@babyjamjam/shared/utils/service-record-schedule";
 
 import {
-    isServiceRecordAccessTokenUsable,
     ServiceRecordTokenService,
     ServiceRecordTokenContext,
     VerifyPhoneResult,
 } from "./service-record-token.service";
 import {
+    IMMUTABLE_FINALIZATION_STATUSES,
     SERVICE_RECORD_CASE_STATUS,
     ServiceRecordLifecycleService,
 } from "./service-record-lifecycle.service";
@@ -59,9 +61,102 @@ import { HolidayCalendarService } from "application/services/holiday-calendar.se
 import { MessageTriggerService } from "./message-trigger.service";
 import { resolveServiceRecordCaseTarget } from "./service-record-case-target";
 import { PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS, ServiceRecordPeriodMismatchService } from "./service-record-period-mismatch.service";
+import { isCountedServiceRecordDay } from "./service-record-client-completion.service";
 
 function toIso(d: Date): string {
     return d.toISOString().slice(0, 10);
+}
+
+async function readInsertionMarker(
+    db: Pick<Prisma.TransactionClient, "admin_audit_event">,
+    branchId: string,
+    caseId: string,
+): Promise<string | null> {
+    const count = await db.admin_audit_event.count({
+        where: {
+            branchId,
+            targetType: "service_record_case",
+            targetId: caseId,
+            action: "service_record.missing_session_insert",
+            outcome: "success",
+        },
+    });
+    return count === 0 ? null : String(count);
+}
+
+function insertionConflict(): ConflictException {
+    return new ConflictException(problemBody("REQUEST_CONFLICT", {
+        pointer: "/insertionMarker",
+        code: "INVALID_VALUE",
+        detail: "회차 순서가 바뀌었어요. 새로고침한 뒤 회차와 날짜를 다시 확인해 주세요.",
+        location: "custom",
+    }));
+}
+
+async function assertInsertionMarker(
+    tx: Prisma.TransactionClient,
+    branchId: string,
+    caseId: string,
+    marker?: string,
+): Promise<void> {
+    // Insertion appends its audit event in the transaction that holds the same case lock.
+    if (await readInsertionMarker(tx, branchId, caseId) !== (marker ?? null)) {
+        throw insertionConflict();
+    }
+}
+
+function hashSessionVersion(value: unknown): string {
+    const canonical = JSON.stringify(value, (_key, field: unknown) => {
+        if (field === null || typeof field !== "object" || Array.isArray(field)) return field;
+        return Object.fromEntries(Object.entries(field).sort(([left], [right]) =>
+            left < right ? -1 : left > right ? 1 : 0));
+    });
+    return createHash("sha256").update(canonical).digest("hex");
+}
+
+function persistedRowVersion(day: service_record_day): string {
+    // Hash the persisted scalar snapshot, before translating the public session index.
+    return hashSessionVersion(day);
+}
+
+function emptyRowVersion(branchId: string, caseId: string, sessionIndex: number, archiveCount: number): string {
+    return hashSessionVersion(["empty", branchId, caseId, sessionIndex, archiveCount]);
+}
+
+function readArchiveCount(
+    db: Pick<Prisma.TransactionClient, "service_record_day_archive">,
+    branchId: string,
+    caseId: string,
+): Promise<number> {
+    return db.service_record_day_archive.count({ where: { branchId, serviceRecordCaseId: caseId } });
+}
+
+function rowVersionConflict(): ConflictException {
+    return new ConflictException(problemBody("REQUEST_CONFLICT", {
+        pointer: "/rowVersion",
+        code: "INVALID_VALUE",
+        detail: "회차 기록이 바뀌었어요. 새로고침한 뒤 기록을 다시 확인해 주세요.",
+        location: "custom",
+    }));
+}
+
+async function assertRowVersion(
+    tx: Prisma.TransactionClient,
+    branchId: string,
+    caseId: string,
+    sessionIndex: number,
+    day: service_record_day | null,
+    version?: string,
+): Promise<void> {
+    if (version === undefined) return;
+    if (typeof version !== "string" || version.length !== 64 || /[^0-9a-f]/.test(version)) {
+        throw rowVersionConflict();
+    }
+    // Deletion appends to this count before removing the row, under the same case lock.
+    const current = day
+        ? persistedRowVersion(day)
+        : emptyRowVersion(branchId, caseId, sessionIndex, await readArchiveCount(tx, branchId, caseId));
+    if (current !== version) throw rowVersionConflict();
 }
 
 /** The four caregiver-editable fields of a submitted day, plus its service date. */
@@ -218,6 +313,88 @@ function entrySessionCount(record: {
     }
 }
 
+const caseSummarySelect = {
+    id: true,
+    status: true,
+    startDate: true,
+    endDate: true,
+    requiredSessionCount: true,
+    currentRevisionId: true,
+    currentUsableRevisionId: true,
+    currentUsableDocumentVersion: true,
+    plannedSessions: true,
+    momName: true,
+    momBirth: true,
+    babyName: true,
+    babyBirth: true,
+    deliveryType: true,
+    babyWeight: true,
+} satisfies Prisma.service_record_caseSelect;
+
+type CaseSummaryRecord = Prisma.service_record_caseGetPayload<{ select: typeof caseSummarySelect }>;
+type SummaryDay = Pick<service_record_day,
+    "caseSessionIndex" | "sessionIndex" | "serviceDate" | "locked" | "submittedAt" | "momApproval">;
+
+function sameDateContinuations(
+    record: CaseSummaryRecord,
+    days: SummaryDay[],
+    total: number,
+    headerComplete: boolean,
+    calendar: KrBusinessDayCalendar,
+    lastWritableDate?: string,
+): ServiceRecordLinkCaseSummary["sameDateContinuations"] {
+    const written = days.map((day) => ({ ...day, index: day.caseSessionIndex ?? day.sessionIndex }));
+    const latestLocked = Math.max(0, ...written.filter((day) => day.locked).map((day) => day.index));
+    if (!headerComplete && latestLocked > 0) return [];
+
+    // A saved date supersedes the plan for the same index. Keep all occupied
+    // dates in the check so an ambiguous or submitted date never gets a CTA.
+    const candidates = written.map((day) => ({
+        index: day.index, date: toIso(day.serviceDate), unavailable: day.caseSessionIndex === null || day.locked || Boolean(day.submittedAt),
+        persistedDay: true,
+    }));
+    const writtenIndexes = new Set(written.map((day) => day.index));
+    const plan = plannedSessionVector(record.plannedSessions, record.requiredSessionCount, calendar);
+    for (const entry of plan.entries ?? []) {
+        if (!writtenIndexes.has(entry.sessionIndex)) {
+            candidates.push({ index: entry.sessionIndex, date: entry.serviceDate, unavailable: false, persistedDay: false });
+        }
+    }
+    const countByDate = new Map<string, number>();
+    const countByIndex = new Map<number, number>();
+    for (const { index, date } of candidates) {
+        countByDate.set(date, (countByDate.get(date) ?? 0) + 1);
+        countByIndex.set(index, (countByIndex.get(index) ?? 0) + 1);
+    }
+    const fixedDays = written.map((day) => ({ ...day, caseSessionIndex: day.index }));
+
+    const continuations: ServiceRecordLinkCaseSummary["sameDateContinuations"] = [];
+    for (const { index, date, unavailable, persistedDay } of candidates) {
+        if (index < 1 || index > Math.min(total, latestLocked + 1)
+            || unavailable || countByDate.get(date) !== 1 || countByIndex.get(index) !== 1
+            || (lastWritableDate && date > lastWritableDate)) continue;
+        // For a planned session the unchanged-date draft exception does not
+        // apply. Check it against the current period and written neighbors.
+        if (!persistedDay) {
+            if (!isCurrentServiceDay(calendar, date)
+                || !isCountedServiceRecordDay({ caseSessionIndex: index, serviceDate: new Date(date) }, record, total)
+                || fixedDays.some((day) => day.index < index ? toIso(day.serviceDate) >= date : toIso(day.serviceDate) <= date)
+                || !hasRoomForCaregiverDate(fixedDays, index, date, calendar, record.startDate, record.endDate)) continue;
+        }
+        continuations.push({ serviceDate: date, next: headerComplete ? { kind: "session", sessionIndex: index } : { kind: "header" } });
+    }
+    return continuations.sort((left, right) => left.serviceDate.localeCompare(right.serviceDate));
+}
+
+function isCurrentServiceDay(calendar: KrBusinessDayCalendar, date: string): boolean {
+    try {
+        return calendar.isBusinessDay(date);
+    } catch (error) {
+        if (error instanceof UnsupportedKoreanHolidayYearError) return false;
+        throw error;
+    }
+}
+
 export type ServiceRecordLinkStatus =
     | { valid: true }
     | { valid: false; reason: "not_found" | "unavailable" };
@@ -254,10 +431,82 @@ export class ServiceRecordEntryService {
         return this.tokenService.verifyPhoneAndMintAccess(linkToken, phone);
     }
 
+    /** Summary projection for the authorized cases of one link issuance. */
+    async getCases(contexts: ServiceRecordTokenContext[]): Promise<ServiceRecordLinkCasesResponse> {
+        const [access] = contexts;
+        if (!access) throw new UnauthorizedException(codeOnlyProblemBody("AUTH_REQUIRED"));
+        const { branchId, scheduleId, employeeId } = access;
+        const caseIds = contexts.flatMap(({ serviceRecordCaseId }) => serviceRecordCaseId ? [serviceRecordCaseId] : []);
+        const draftScopeId = `record-${access.tokenId}`;
+
+        const schedule = await this.prisma.employee_schedule.findFirst({
+            where: { id: scheduleId, branchId, replaced: false, client: { deletedAt: null } },
+            select: {
+                clientId: true,
+                client: { select: { serviceStatus: true, allowSaturdayService: true, allowSundayService: true, allowHolidayService: true } },
+            },
+        });
+        if (!schedule) throw new UnauthorizedException(codeOnlyProblemBody("AUTH_REQUIRED"));
+        const scope = { branchId, clientId: schedule.clientId };
+        const [records, branchCalendar, termination, legacyAssignment] = await Promise.all([
+            this.prisma.service_record_case.findMany({
+                where: { ...scope, id: { in: caseIds }, finalizedAt: null },
+                select: {
+                    ...caseSummarySelect,
+                    days: {
+                        where: { branchId },
+                        select: { caseSessionIndex: true, sessionIndex: true, serviceDate: true, locked: true, submittedAt: true, momApproval: true },
+                    },
+                },
+            }),
+            this.holidayCalendar.forBranch(branchId, { fresh: true }),
+            schedule.client.serviceStatus === "terminated" ? readLatestTerminationState(this.prisma, scope) : null,
+            !access.bundle && access.babyId ? this.prisma.service_record_baby_assignment.findFirst({
+                where: { ...scope, scheduleId, employeeId, babyId: access.babyId, activeOwner: true, endedAt: null, teamSlot: { active: true } },
+                select: { version: true },
+            }) : null,
+        ]);
+        if (schedule.client.serviceStatus === "terminated" && !isRecordWindowOpen(termination, new Date())) {
+            throw new UnauthorizedException(codeOnlyProblemBody("AUTH_REQUIRED"));
+        }
+        const lastWritableDate = termination ? toIso(getServiceRecordKstDay(termination.requested.terminatedAt).kstDate) : undefined;
+        const calendar = withClientServiceDays(branchCalendar, schedule.client);
+        const recordsById = new Map(records.map((record) => [record.id, record]));
+        const cases = contexts.flatMap((ctx): ServiceRecordLinkCaseSummary[] => {
+            const record = ctx.serviceRecordCaseId && recordsById.get(ctx.serviceRecordCaseId);
+            if (!record) return [];
+            const assignmentVersion = ctx.bundle?.assignmentVersion ?? legacyAssignment?.version;
+            if (ctx.babyId && assignmentVersion === undefined) return [];
+            const totalSessions = entrySessionCount(record, calendar);
+            const submittedIndexes = new Set(record.days.flatMap((day) => {
+                const index = day.caseSessionIndex ?? day.sessionIndex;
+                return day.locked && day.momApproval === "approved" && index > 0
+                    && isCountedServiceRecordDay({ ...day, caseSessionIndex: index }, record, totalSessions) ? [index] : [];
+            }));
+            const submittedSessions = submittedIndexes.size;
+            const headerComplete = this.hasCompleteHeader(record);
+            const completed = record.status === SERVICE_RECORD_CASE_STATUS.COMPLETED
+                || (headerComplete && totalSessions > 0 && submittedSessions === totalSessions);
+            const status = completed ? "completed" : IMMUTABLE_FINALIZATION_STATUSES.has(record.status) ? "read_only" : "writable";
+            return [{
+                caseId: record.id,
+                assignmentVersion: assignmentVersion ?? 0, // Legacy singleton has no versioned baby assignment.
+                rank: ctx.babyRank ?? 1,
+                displayName: record.babyName ?? "",
+                progress: { submittedSessions, totalSessions },
+                status,
+                sameDateContinuations: status === "writable"
+                    ? sameDateContinuations(record, record.days, totalSessions, headerComplete, calendar, lastWritableDate) : [],
+            }];
+        });
+        if (!cases.length) throw new UnauthorizedException(codeOnlyProblemBody("AUTH_REQUIRED"));
+        return { draftScopeId, cases: cases.sort((left, right) => left.rank - right.rank) };
+    }
+
     /** Full wizard context: header + existing sessions + how many sessions are contracted. */
     async getContext(ctx: ServiceRecordTokenContext) {
         const serviceRecordCase = await this.resolveCase(ctx);
-        const [schedule, record] = await Promise.all([
+        const [schedule, { record, insertionMarker, archiveCount }] = await Promise.all([
             this.prisma.employee_schedule.findUnique({
                 where: { id: ctx.scheduleId },
                 include: {
@@ -265,12 +514,7 @@ export class ServiceRecordEntryService {
                     primaryEmployee: true,
                 },
             }),
-            this.prisma.service_record_case.findUnique({
-                where: { id: serviceRecordCase.id },
-                include: {
-                    days: { orderBy: { caseSessionIndex: "asc" } },
-                },
-            }),
+            this.readContextDays(ctx.branchId, serviceRecordCase.id),
         ]);
         if (!schedule) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
         if (!record) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
@@ -284,11 +528,27 @@ export class ServiceRecordEntryService {
         const termination = schedule.client.serviceStatus === "terminated"
             ? await readLatestTerminationState(this.prisma, { branchId: ctx.branchId, clientId: schedule.client.id })
             : null;
+        const totalSessions = entrySessionCount(record, calendar);
+        const sessions = record.days.map((day) => ({
+            ...day,
+            sessionIndex: day.caseSessionIndex ?? day.sessionIndex,
+            rowVersion: persistedRowVersion(day),
+        }));
+        const occupied = new Set(sessions.map((day) => day.sessionIndex));
+        const emptyRowVersions: Record<string, string> = {};
+        for (let index = 1; index <= totalSessions; index++) {
+            if (!occupied.has(index)) {
+                emptyRowVersions[index] = emptyRowVersion(ctx.branchId, record.id, index, archiveCount);
+            }
+        }
         return {
             employee: { id: ctx.employeeId, name: ctx.employeeName ?? schedule.primaryEmployee.name },
             babyId: ctx.babyId ?? null,
             babyRank: ctx.babyRank ?? null,
             babyCount: ctx.babyCount ?? null,
+            insertionMarker,
+            sessionWriteVersion: 1 as const,
+            emptyRowVersions,
             client: { id: schedule.client.id, name: schedule.client.name },
             ...(termination && isRecordWindowOpen(termination, new Date()) ? {
                 termination: {
@@ -301,7 +561,7 @@ export class ServiceRecordEntryService {
                 sunday: schedule.client.allowSundayService ?? false,
                 holiday: schedule.client.allowHolidayService ?? false,
             },
-            totalSessions: entrySessionCount(record, calendar),
+            totalSessions,
             startDate: record.startDate,
             endDate: record.endDate,
             recordStatus: record.status,
@@ -309,11 +569,32 @@ export class ServiceRecordEntryService {
             finalizationDueAt: record.finalizationDueAt,
             finalizedAt: record.finalizedAt,
             header: this.headerFromCase(record),
-            sessions: record.days.map((day) => ({
-                ...day,
-                sessionIndex: day.caseSessionIndex ?? day.sessionIndex,
-            })),
+            sessions,
         };
+    }
+
+    private async readContextDays(branchId: string, caseId: string) {
+        // Both counts are monotonic and bracket the case/day read, including
+        // the Prisma relation read. Retry if an insertion or deletion crosses it.
+        const readVersions = () => Promise.all([
+            readInsertionMarker(this.prisma, branchId, caseId),
+            readArchiveCount(this.prisma, branchId, caseId),
+        ]);
+        let [beforeMarker, beforeArchiveCount] = await readVersions();
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const record = await this.prisma.service_record_case.findUnique({
+                where: { id: caseId, branchId },
+                include: { days: { where: { branchId }, orderBy: { caseSessionIndex: "asc" } } },
+            });
+            const [insertionMarker, archiveCount] = await readVersions();
+            if (insertionMarker === beforeMarker && archiveCount === beforeArchiveCount) {
+                return { record, insertionMarker, archiveCount };
+            }
+            if (attempt === 2 && insertionMarker !== beforeMarker) throw insertionConflict();
+            beforeMarker = insertionMarker;
+            beforeArchiveCount = archiveCount;
+        }
+        throw rowVersionConflict();
     }
 
     /** Upsert the one-time service header. */
@@ -325,12 +606,7 @@ export class ServiceRecordEntryService {
         if (lockedCount > 0) {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         }
-        if ([
-            SERVICE_RECORD_CASE_STATUS.FINALIZING,
-            SERVICE_RECORD_CASE_STATUS.FINALIZATION_FAILED,
-            SERVICE_RECORD_CASE_STATUS.DOCUMENTS_CREATED,
-            SERVICE_RECORD_CASE_STATUS.COMPLETED,
-        ].includes(record.status as never)) {
+        if (IMMUTABLE_FINALIZATION_STATUSES.has(record.status)) {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         }
 
@@ -419,12 +695,7 @@ export class ServiceRecordEntryService {
             if (rereadLockedCount > 0) {
                 throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
             }
-            if ([
-                SERVICE_RECORD_CASE_STATUS.FINALIZING,
-                SERVICE_RECORD_CASE_STATUS.FINALIZATION_FAILED,
-                SERVICE_RECORD_CASE_STATUS.DOCUMENTS_CREATED,
-                SERVICE_RECORD_CASE_STATUS.COMPLETED,
-            ].includes(rereadRecord.status as never)) {
+            if (IMMUTABLE_FINALIZATION_STATUSES.has(rereadRecord.status)) {
                 throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
             }
 
@@ -451,7 +722,14 @@ export class ServiceRecordEntryService {
      * still change its answers, notes, etc. service and payment flag until the case is
      * finalized, and each real change is written to service_record_day_edit_log.
      */
-    async upsertSession(ctx: ServiceRecordTokenContext, sessionIndex: number, dto: UpsertSessionDto, lock: boolean) {
+    async upsertSession(
+        ctx: ServiceRecordTokenContext,
+        sessionIndex: number,
+        dto: UpsertSessionDto,
+        lock: boolean,
+        insertionMarker?: string,
+        rowVersion?: string,
+    ) {
         const aggregate = await this.resolveCase(ctx);
         // The public mobile form historically mirrors its flat draft into the
         // `answers` object, so the two adjacent free-form fields and payment
@@ -472,20 +750,15 @@ export class ServiceRecordEntryService {
         const { saved, fitTarget, realignedPlanEnd } = await this.withCompletionBranchLock(ctx.branchId, async (tx, beforeClientCompletion) => {
             lockedEditOutcome = null;
             const schedule = await this.lockEntrySchedule(tx, ctx, aggregate.id, [sessionIndex, sessionIndex - 1]);
+            const employeeName = await this.assertTokenStillValid(tx, ctx, aggregate.id);
             const record = await tx.service_record_case.findUnique({ where: { id: aggregate.id } });
-            const employeeName = await this.assertTokenStillValid(tx, ctx, aggregate.id)
-                ?? schedule.primaryEmployee.name;
             const clientServiceDays = schedule.client;
             if (!record) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
             if (record.branchId !== ctx.branchId) {
                 throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
             }
-            if ([
-                SERVICE_RECORD_CASE_STATUS.FINALIZING,
-                SERVICE_RECORD_CASE_STATUS.FINALIZATION_FAILED,
-                SERVICE_RECORD_CASE_STATUS.DOCUMENTS_CREATED,
-                SERVICE_RECORD_CASE_STATUS.COMPLETED,
-            ].includes(record.status as never)) {
+            await assertInsertionMarker(tx, ctx.branchId, record.id, insertionMarker);
+            if (IMMUTABLE_FINALIZATION_STATUSES.has(record.status)) {
                 throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
             }
 
@@ -518,6 +791,7 @@ export class ServiceRecordEntryService {
                     },
                 },
             });
+            await assertRowVersion(tx, ctx.branchId, record.id, sessionIndex, existing, rowVersion);
             if (existing?.locked) {
                 // Draft saves and legacy days without a signature stay refused.
                 if (
@@ -560,13 +834,7 @@ export class ServiceRecordEntryService {
                     || (record.endDate && dateIso > offsetDate(record.endDate, 7))) {
                     throw dateFailure("고를 수 있는 기간이 아니에요.", "OUT_OF_RANGE");
                 }
-                let isServiceDay = false;
-                try {
-                    isServiceDay = clientCalendar.isBusinessDay(dateIso);
-                } catch (error) {
-                    if (!(error instanceof UnsupportedKoreanHolidayYearError)) throw error;
-                }
-                if (!isServiceDay) throw dateFailure("서비스를 하지 않는 날이에요.", "NOT_SERVICE_DAY");
+                if (!isCurrentServiceDay(clientCalendar, dateIso)) throw dateFailure("서비스를 하지 않는 날이에요.", "NOT_SERVICE_DAY");
                 const days = await tx.service_record_day.findMany({
                     where: { serviceRecordCaseId: record.id, branchId: ctx.branchId },
                     orderBy: { caseSessionIndex: "asc" },
@@ -794,6 +1062,7 @@ export class ServiceRecordEntryService {
             }
 
             const submittedAt = lock ? new Date() : existing?.submittedAt ?? null;
+            // Every unlocked write releases any stale schedule key left by insertion.
             const data = {
                 branchId: ctx.branchId,
                 scheduleId: ctx.scheduleId,
@@ -837,10 +1106,12 @@ export class ServiceRecordEntryService {
                     data: {
                         clientSignature: dto.clientSignature,
                         clientSignedAt,
+                        // Keep the returned snapshot's version in sync with this second write.
+                        updatedAt: clientSignedAt,
                     },
                 });
                 if (signatureWrite.count === 1) {
-                    row = { ...row, clientSignature: dto.clientSignature, clientSignedAt };
+                    row = { ...row, clientSignature: dto.clientSignature, clientSignedAt, updatedAt: clientSignedAt };
                 }
             }
             await writeAlignedVector();
@@ -861,12 +1132,17 @@ export class ServiceRecordEntryService {
         }
         const { caseId, clientId, endDate } = fitTarget;
         if (lock && lockedEditOutcome !== "unchanged" && typeof clientId === "number" && endDate) {
-            await this.fitLateSession({ branchId: ctx.branchId, caseId, clientId, calendar }, endDate, saved.serviceDate, realignedPlanEnd);
+            await this.fitLateSession(ctx, { branchId: ctx.branchId, caseId, clientId, calendar }, endDate, saved.serviceDate, realignedPlanEnd);
         }
-        return { ...saved, sessionIndex: saved.caseSessionIndex ?? saved.sessionIndex };
+        return {
+            ...saved,
+            sessionIndex: saved.caseSessionIndex ?? saved.sessionIndex,
+            rowVersion: persistedRowVersion(saved),
+        };
     }
 
     private async fitLateSession(
+        ctx: ServiceRecordTokenContext,
         params: { branchId: string; caseId: string; clientId: number; calendar: KrBusinessDayCalendar },
         previousEnd: Date,
         serviceDate: Date,
@@ -879,9 +1155,15 @@ export class ServiceRecordEntryService {
         try {
             const oldEndDate = toIso(previousEnd);
             if (toIso(serviceDate) <= oldEndDate && (realignedPlanEnd === null || realignedPlanEnd === oldEndDate)) return;
-            // The submit is already committed. Fit takes the full write set in a new transaction.
+            // The submit is already committed. The follow-up fit can change
+            // the household period, so fence it before rechecking the session.
             const result = await this.prisma.$transaction(
-                (tx) => periodMismatchService.fitInTransaction(tx, params, { actor: "provider", extendEndOnly: true }),
+                async (tx) => {
+                    await lockMessageAutomationBranch(tx, branchId);
+                    await lockServiceRecordWriteSet(tx, { branchId, clientId, scheduleIds: [ctx.scheduleId], employeeIds: [ctx.employeeId] });
+                    await this.assertTokenStillValid(tx, ctx, caseId);
+                    return periodMismatchService.fitInTransaction(tx, params, { actor: "provider", extendEndOnly: true });
+                },
                 PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS,
             );
             if (result.endDate !== oldEndDate) {
@@ -939,23 +1221,19 @@ export class ServiceRecordEntryService {
     }
 
     /** Archive the complete submitted or draft row before removing it. */
-    async deleteSession(ctx: ServiceRecordTokenContext, sessionIndex: number) {
+    async deleteSession(ctx: ServiceRecordTokenContext, sessionIndex: number, insertionMarker?: string, rowVersion?: string) {
         const aggregate = await this.resolveCase(ctx);
         const calendar = await this.holidayCalendar.forBranch(ctx.branchId, { fresh: true });
         await this.withCompletionBranchLock(ctx.branchId, async (tx, beforeClientCompletion) => {
             const schedule = await this.lockEntrySchedule(tx, ctx, aggregate.id, [sessionIndex]);
-            const record = await tx.service_record_case.findUnique({ where: { id: aggregate.id } });
             await this.assertTokenStillValid(tx, ctx, aggregate.id);
+            const record = await tx.service_record_case.findUnique({ where: { id: aggregate.id } });
             if (!record) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
             if (record.branchId !== ctx.branchId) {
                 throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
             }
-            if ([
-                SERVICE_RECORD_CASE_STATUS.FINALIZING,
-                SERVICE_RECORD_CASE_STATUS.FINALIZATION_FAILED,
-                SERVICE_RECORD_CASE_STATUS.DOCUMENTS_CREATED,
-                SERVICE_RECORD_CASE_STATUS.COMPLETED,
-            ].includes(record.status as never)) {
+            await assertInsertionMarker(tx, ctx.branchId, record.id, insertionMarker);
+            if (IMMUTABLE_FINALIZATION_STATUSES.has(record.status)) {
                 throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
             }
 
@@ -967,6 +1245,7 @@ export class ServiceRecordEntryService {
                     branchId: ctx.branchId,
                 },
             });
+            await assertRowVersion(tx, ctx.branchId, record.id, sessionIndex, row, rowVersion);
             if (!row) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
             await tx.service_record_day_archive.create({
                 data: {
@@ -1001,6 +1280,9 @@ export class ServiceRecordEntryService {
                     branchId: ctx.branchId, clientId: record.clientId, caseId: record.id,
                     scheduleIds: [ctx.scheduleId], employeeIds: [ctx.employeeId],
                 });
+            }
+            await this.assertTokenStillValid(tx, ctx, record.id);
+            if (typeof record.clientId === "number") {
                 const client = await tx.client.findFirst({
                     where: { id: record.clientId, branchId: ctx.branchId },
                     select: { serviceStatus: true },
@@ -1009,7 +1291,6 @@ export class ServiceRecordEntryService {
                     throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "client_terminated" });
                 }
             }
-            await this.assertTokenStillValid(tx, ctx, record.id);
             return this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: false, beforeClientCompletion });
         });
         const documentIds = await this.prisma.eformsign_doc.findMany({
@@ -1144,17 +1425,9 @@ export class ServiceRecordEntryService {
         tx: Prisma.TransactionClient,
         ctx: ServiceRecordTokenContext,
         caseId: string,
-    ): Promise<string | undefined> {
-        if (typeof this.tokenService.currentEmployeeForWrite === "function") {
-            const employee = await this.tokenService.currentEmployeeForWrite(tx, ctx, caseId);
-            if (employee) return employee.name;
-        } else {
-            // Compatibility for narrow unit doubles that expose only token row state.
-            if (typeof this.tokenService.lockAccessTokenForWrite !== "function") return undefined;
-            const token = await this.tokenService.lockAccessTokenForWrite(tx, ctx.tokenId);
-            if (token && isServiceRecordAccessTokenUsable(token)
-                && token.scheduleId === ctx.scheduleId && token.employeeId === ctx.employeeId) return undefined;
-        }
+    ): Promise<string> {
+        const employee = await this.tokenService.currentEmployeeForWrite(tx, ctx, caseId);
+        if (employee) return employee.name;
         this.logger.warn("Service record write refused: access token no longer valid inside transaction");
         throw new UnauthorizedException(codeOnlyProblemBody("AUTH_REQUIRED"));
     }

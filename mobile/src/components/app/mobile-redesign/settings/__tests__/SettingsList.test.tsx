@@ -1,5 +1,5 @@
 import type { ComponentProps } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { Building2, Repeat2, ShieldCheck } from "lucide-react";
 
 import { SettingsList } from "../SettingsList";
@@ -98,14 +98,41 @@ describe("SettingsList", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it("shows four skeleton rows instead of item rows while loading", () => {
-    const { container } = renderList({ isLoading: true });
+  it("shows skeleton rows for unknown policies and retains known settings through loading", () => {
+    const items = [{ ...ITEMS[2], statusPending: true }];
+    const { container, props, rerender } = renderList({ items, isLoading: true, policiesPending: true });
 
     const skeletonRows = container.querySelectorAll(
       '[data-source-component="SettingsRowsSkeleton"]',
     );
-    expect(skeletonRows).toHaveLength(4);
+    expect(skeletonRows).toHaveLength(5);
     expect(screen.queryByText(ITEMS[0].title)).not.toBeInTheDocument();
+    expect(screen.queryByText("1개")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "항상 활성 정책 설정을 불러오는 중" })).toBeInTheDocument();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    const knownRow = screen.getByRole("button", { name: "항상 활성 정책 설정" });
+
+    rerender(<SettingsList {...props} items={ITEMS} isLoading={false} policiesPending={false} />);
+    expect(screen.getByRole("button", { name: "항상 활성 정책 설정" })).toBe(knownRow);
+    expect(screen.getByRole("switch", { name: "항상 활성 정책 활성화" })).toBeChecked();
+    expect(screen.getByText("3개")).toBeVisible();
+  });
+
+  it("uses the same trailing control slot for the placeholder and disabled switch", () => {
+    const item = { ...ITEMS[2], disabled: true };
+    const { props, rerender } = renderList({ items: [{ ...item, statusPending: true }] });
+    const placeholder = screen.getByRole("status", { name: "항상 활성 정책 설정을 불러오는 중" });
+    const control = placeholder.closest('[data-slot="settings-row-trailing-control"]');
+    const controlBase = "mobile_messages_settings_list_item-always-policy_trailing_control";
+    expect(control).toHaveAttribute("data-component", controlBase);
+    expect(placeholder).toHaveAttribute("data-component", `${controlBase}_switch-loading`);
+
+    rerender(<SettingsList {...props} items={[item]} />);
+
+    const toggle = within(control as HTMLElement).getByRole("switch", { name: "항상 활성 정책 활성화" });
+    expect(toggle).toHaveAttribute("data-component", `${controlBase}_switch`);
+    expect(toggle).toBeChecked();
+    expect(toggle).toBeDisabled();
   });
 
   it("shows a policies error and retries on request", () => {

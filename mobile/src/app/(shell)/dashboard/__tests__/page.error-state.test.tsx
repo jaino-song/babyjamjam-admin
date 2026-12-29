@@ -167,7 +167,10 @@ it.each([
   expect(container.querySelectorAll(".mini-stat-skeleton")).toHaveLength(4);
   expect(container.querySelectorAll(".filter-pill-skeleton")).toHaveLength(3);
   expect(container.querySelector('[data-component$="_loading-skeleton"]')).not.toBeNull();
-  expect(screen.queryByRole("button", { name: /전체/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "전체" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "시작 예정" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "종료 예정" })).toBeDisabled();
+  expect(container.querySelectorAll('[data-slot="mini-stat-icon"] svg')).toHaveLength(4);
   expect(screen.queryByText(emptyMessage)).not.toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });

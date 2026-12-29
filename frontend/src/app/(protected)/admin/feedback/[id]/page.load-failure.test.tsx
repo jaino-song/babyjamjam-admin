@@ -94,7 +94,7 @@ describe("FeedbackDetailPage load failure", () => {
       mockDetail.mockResolvedValue(detail);
       const { container } = renderPage();
 
-      expect(container.querySelector('[data-component="desktop_admin-feedback_detail_loading"]')).toBeInTheDocument();
+      expect(container.querySelector('[data-component="desktop_admin-feedback_detail"]')).toHaveAttribute("data-state", "pending");
       expect(screen.queryByText("피드백을 찾을 수 없습니다")).not.toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(mockDetail).not.toHaveBeenCalled();
@@ -107,8 +107,8 @@ describe("FeedbackDetailPage load failure", () => {
     mockDetail.mockResolvedValue(detail);
     renderPage();
 
-    expect(await screen.findByText("피드백 정보")).toBeInTheDocument();
-    expect(screen.getByText("질문입니다")).toBeInTheDocument();
+    expect(await screen.findByText("질문입니다")).toBeInTheDocument();
+    expect(screen.getByText("피드백 정보")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 

@@ -1,16 +1,17 @@
 import { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { AxiosHeaders } from "axios";
 import type { AdminServiceRecordCaseSummary } from "@babyjamjam/shared/types/service-record";
 
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { ServiceRecordLinkResetDialog } from "../ServiceRecordLinkResetDialog";
 
+const mockToast = jest.fn();
 jest.mock("@/features/service-records/api/service-records.api", () => ({
     serviceRecordsApi: { getClientOverview: jest.fn(), resetLink: jest.fn() },
 }));
-jest.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: jest.fn() }) }));
+jest.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mockToast }) }));
 
 const clientId = 20;
 const first = {
@@ -36,7 +37,10 @@ function renderDialog() {
         const [open, setOpen] = useState(true);
         return (
             <ServiceRecordLinkResetDialog
-                target={open ? { clientId, caseId: second.caseId, scheduleId: 11, employeeId: 31, babyLabel: "둘째(이전 이름)" } : null}
+                target={open ? {
+                    clientId, caseId: second.caseId, scheduleId: 11, employeeId: 31,
+                    assignmentVersion: second.linkAssignments[0].assignmentVersion, babyLabel: "둘째(이전 이름)",
+                } : null}
                 onClose={() => setOpen(false)}
                 dataComponent="desktop_clients_detail-panel_reset-service-record-link"
             />
@@ -51,6 +55,35 @@ beforeEach(() => jest.clearAllMocks());
 afterEach(() => {
     if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
     else Reflect.deleteProperty(navigator, "clipboard");
+});
+
+it("refuses to reset when the latest overview has a newer version for the same caregiver", async () => {
+    const invalidate = renderDialog();
+    const confirmation = screen.getByRole("dialog", { name: "둘째(이전 이름) 제공기록지 링크를 재설정하시겠습니까?" });
+    const approve = within(confirmation).getByRole("button", { name: "링크 재설정" });
+    expect(approve).toBeEnabled();
+
+    getOverview.mockResolvedValue({
+        ...response,
+        data: {
+            assignments: [],
+            cases: [first, {
+                ...second,
+                linkAssignments: [{ ...second.linkAssignments[0], assignmentVersion: 9 }],
+            }],
+        },
+    });
+    await act(async () => {
+        fireEvent.click(approve);
+    });
+
+    expect(getOverview.mock.calls).toEqual([[clientId, second.caseId]]);
+    expect(resetLink).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith({
+        description: "배정이 변경되었어요. 제공기록지를 다시 선택해 주세요",
+        variant: "destructive",
+    });
 });
 
 it.each([
