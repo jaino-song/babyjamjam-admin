@@ -1,6 +1,7 @@
 "use client";
 
 import { formatIsoDateInput } from "@babyjamjam/shared/utils/date-input";
+import { withObjectParticle } from "@babyjamjam/shared/utils/field-validation-message";
 import {
     HEADER_DATE_KEYS,
     HEADER_FIELDS,
@@ -41,6 +42,7 @@ import type { HeaderFieldState } from "./fieldInteractionState";
 const SOURCE_COMPONENT = "ServiceInfoStep";
 
 const FIELD_KEYS = ["momName", "momBirth", "babyName", "babyBirth", "deliveryType", "babyWeight"] as const;
+const BABY_FIELD_SUFFIX = { babyName: "성명", babyBirth: "출생일자", babyWeight: "몸무게" } as const;
 
 const READONLY_ROW_CLASS = "flex min-h-11 items-center justify-between gap-3 rounded-[12px] bg-v3-dim-white px-3.5 py-2 text-base text-v3-text";
 
@@ -48,6 +50,7 @@ export type ServiceInfoStepProps = Pick<
     ServiceRecordWizardProps,
     "data-component" | "header" | "busy" | "onBack" | "onHeaderChange" | "onDeliveryTypeChange" | "onSaveHeader"
 > & {
+    babyLabel: string | null;
     /** The step only renders with a loaded context (SRW:749). */
     context: NonNullable<ServiceRecordWizardProps["context"]>;
     /** The header fields' interaction state, owned by the screen root so it outlives this step (SRW:523-525, :534). */
@@ -60,6 +63,7 @@ export type ServiceInfoStepProps = Pick<
  */
 export function ServiceInfoStep({
     "data-component": root,
+    babyLabel,
     context,
     header,
     busy,
@@ -143,7 +147,7 @@ export function ServiceInfoStep({
                     const inputId = headerInputId(key);
                     const slotId = headerSlotId(key);
                     const labelId = headerLabelId(key);
-                    const message = headerFieldMessage(key);
+                    const fieldMessage = headerFieldMessage(key);
                     if (key === "deliveryType") {
                         const deliveryComponent = child("body_delivery-field_options");
                         return (
@@ -153,7 +157,7 @@ export function ServiceInfoStep({
                                     labelId={labelId}
                                     label={DELIVERY_TYPE_LABEL}
                                     messageId={slotId}
-                                    message={message}
+                                    message={fieldMessage}
                                 />
                                 <OptionButtonGroup
                                     optionClassNames={{ option: "text-base", indicator: "text-xs leading-none" }}
@@ -168,13 +172,19 @@ export function ServiceInfoStep({
                                     }}
                                     firstOptionId={inputId}
                                     describedBy={slotId}
-                                    invalid={message?.tone === "error"}
+                                    invalid={fieldMessage?.tone === "error"}
                                 />
                             </div>
                         );
                     }
                     const field = HEADER_FIELDS.find((candidate) => candidate.k === key);
                     if (!field) return null;
+                    const childFieldLabel = babyLabel && (key === "babyName" || key === "babyBirth" || key === "babyWeight")
+                        ? `${babyLabel} ${BABY_FIELD_SUFFIX[key]}` : null;
+                    const label = childFieldLabel ? `${childFieldLabel}${key === "babyWeight" ? " (kg)" : ""}` : field.label;
+                    const message = childFieldLabel && fieldMessage?.tone === "error" && !header[key]
+                        ? { ...fieldMessage, text: `${withObjectParticle(childFieldLabel)} 입력해 주세요` }
+                        : fieldMessage;
                     const inputComponent = key === "babyWeight"
                         ? child("body_field-2_baby-weight-input")
                         : child(`body_field_${HEADER_FIELD_COMPONENT_SUFFIX[key]}-input`);
@@ -183,7 +193,7 @@ export function ServiceInfoStep({
                             <ServiceRecordItemLabel
                                 data-component={`${inputComponent}_label-row`}
                                 labelId={labelId}
-                                label={field.label}
+                                label={label}
                                 htmlFor={inputId}
                                 messageId={slotId}
                                 message={message}

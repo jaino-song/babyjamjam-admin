@@ -435,15 +435,6 @@ describe("desktop client service-record allocation", () => {
     expect(picker(slot)).toHaveTextContent(providers[4].name);
   });
 
-  it.each<Surface>(["panel", "dialog"])("omits the voucher capacity summary in the %s", async (surface) => {
-    await open({ surface });
-    await chooseGrade("B가2형", surface);
-    select("태아 유형", "TWINS");
-    if (surface === "panel") next();
-
-    expect(screen.queryByText("B가2형 · 쌍생아 · 최대 2명 배정")).not.toBeInTheDocument();
-  });
-
   it("keeps a saved read-only provider beyond the current capacity and hides an empty slot", async () => {
     alignAuth(secondBranch);
     await open({ surface: "dialog", client: {
@@ -898,6 +889,25 @@ describe("desktop client service-record allocation", () => {
       providers: [{ slot: 0, employeeId: 11 }],
       babyAssignments: [{ babyId: baby1.babyId, providerSlot: 0 }],
     });
+  });
+
+  it("matches record-owner names by active baby ID using one client overview", async () => {
+    const defaultGet = get.getMockImplementation();
+    get.mockImplementation((url, config) => url === legacyOverviewUrl
+      ? Promise.resolve({ data: { assignments: [], cases: [
+        { caseId: secondCaseId, babyId: baby2.babyId, rank: 2, babyCount: 2, babyName: " 이애기 ", retired: false },
+        { caseId: firstCaseId, babyId: baby1.babyId, rank: 1, babyCount: 2, babyName: "이아기", retired: false },
+        { caseId: "retired-case", babyId: baby2.babyId, rank: 2, babyCount: 2, babyName: "보관이름", retired: true },
+      ] } })
+      : defaultGet!(url, config));
+
+    await open({ client: savedTwins, initialStep: 2 });
+    await screen.findByText("둘째(이애기) 기록지");
+    expect(ownerInput("첫째(이아기) 기록지")).toHaveAttribute("id", expect.stringContaining(baby1.babyId));
+    expect(ownerSelect("둘째(이애기) 기록지")).toHaveAttribute("id", expect.stringContaining(baby2.babyId));
+    expect(screen.queryByText(/보관이름/)).not.toBeInTheDocument();
+    expect(get.mock.calls.filter(([url]) => url === legacyOverviewUrl)).toHaveLength(1);
+    expect(patch).not.toHaveBeenCalled();
   });
 
   it("sends one legacy PATCH containing only the changed address for a confirmed twin client", async () => {

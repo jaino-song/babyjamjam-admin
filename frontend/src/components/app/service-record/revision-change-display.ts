@@ -2,6 +2,7 @@ import {
     SERVICE_RECORD_FORM_LAYOUT,
 } from "@babyjamjam/shared/constants/service-record-form-layout";
 import { HEADER_FIELDS } from "@babyjamjam/shared/utils/service-record-input";
+import { serviceRecordHeaderLabel } from "@/features/service-records/utils/case-selection";
 import type { ServiceRecordRevisionChangeValue } from "@/features/service-records/types";
 
 import {
@@ -59,12 +60,12 @@ const FIXED_LABELS: Record<string, string> = {
 };
 
 /** The question / field name a change path is shown under; unknown keys show the key itself. */
-export function revisionChangeLabel(path: string): string {
+export function revisionChangeLabel(path: string, babyLabel?: string | null): string {
     const fixed = FIXED_LABELS[path];
     if (fixed) return fixed;
     if (path.startsWith("header.")) {
         const key = path.slice("header.".length);
-        return HEADER_LABELS.get(key) ?? key;
+        return serviceRecordHeaderLabel(key, HEADER_LABELS.get(key) ?? key, babyLabel, true);
     }
     if (path.startsWith("session.answers.")) {
         const key = path.slice("session.answers.".length);

@@ -42,6 +42,7 @@ import { CalendarLoadNotice } from "@/components/app/holidays/calendar-load-noti
 import { hasTrimPricingChange, isEndDateOnlyChange, TRIM_PRICING_CHANGE_MESSAGE } from "./end-date-change";
 import { useClientEndDateChange, type EndDateDecision } from "./use-client-end-date-change";
 import { ClientEndDateChangeModal } from "./ClientEndDateChangeModal";
+import { isConfirmedMultipleBirth } from "@/lib/service-records/baby-display";
 import { ClientTerminationConfirmation } from "./ClientTerminationConfirmation";
 import { hasMixedClientTerminationEdits, MIXED_TERMINATION_MESSAGE } from "./client-termination-edits";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
@@ -2009,6 +2010,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             <ClientEndDateChangeModal
                 data-component={`${CLIENT_FORM_DIALOG_BASE}_end-date-change`}
                 pending={open ? pending : null}
+                overviewClientId={isConfirmedMultipleBirth(client) ? client?.id : undefined}
                 loading={isSubmitting}
                 onConfirm={() => {
                     const decision = takeDecision();

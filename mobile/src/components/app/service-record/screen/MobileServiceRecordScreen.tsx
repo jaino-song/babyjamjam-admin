@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import {
     DAY_PAGES,
+    REVIEW_SECTIONS,
     getWizardProgress,
     resolvePlannedDates,
 } from "@babyjamjam/service-record-ui";
@@ -11,7 +12,7 @@ import { ServiceRecordStepHeader } from "@/components/app/v3/ServiceRecordStepHe
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { DEFAULT_PROVIDER_NAME, ProviderInfo } from "@/components/service-record/provider-info";
 import { Skeleton } from "@/components/ui/skeleton";
-import { t } from "@/lib/i18n/translations";
+import { verifiedServiceRecordBabyLabel } from "@/lib/service-records/baby-display";
 
 import { ServiceRecordGuide } from "../guide";
 import type { MobileServiceRecordWizardProps } from "../ServiceRecordWizard";
@@ -138,7 +139,8 @@ export function MobileServiceRecordScreen({
     // and from 사용방법 on the overview. Closing it ends the automatic opening for this mount.
     const [guideDismissed, setGuideDismissed] = useState(false);
     const [guideRequested, setGuideRequested] = useState(false);
-    const guideOpen = guideRequested || (!guideDismissed && screen === "service" && context != null && context.header == null);
+    const guideOpen = context != null && ((screen === "overview" && guideRequested)
+        || (screen === "service" && !guideDismissed && context.header == null));
     const closeGuide = () => {
         setGuideDismissed(true);
         setGuideRequested(false);
@@ -154,17 +156,17 @@ export function MobileServiceRecordScreen({
     const headerState = useHeaderFieldState(header);
     const progress = getWizardProgress(screen === "load-failed" ? "invalid" : screen, pageIdx);
     const verified = screen === "service" || screen === "overview" || screen === "day" || screen === "done";
-    const rank = context?.babyRank;
-    const title = verified && context?.babyId && (context.babyCount ?? 0) > 1 && rank && rank > 0
-        ? t("ko", `service-record.baby-${rank <= 6 ? rank : "n"}`).replace("{rank}", String(rank))
-        : SCREEN_TITLE;
+    const babyLabel = verified ? verifiedServiceRecordBabyLabel(context) : null;
+    const title = babyLabel ? `${babyLabel} 제공기록지` : SCREEN_TITLE;
+    const dayPageTitle = babyLabel && REVIEW_SECTIONS[pageIdx]?.id === "baby"
+        ? `${babyLabel} 기록` : currentDayPage.title;
 
     const crumbs = (
         <>
             {screen === "phone" && <>1단계 · <b>본인 확인</b></>}
             {screen === "service" && <>2단계 · <b>서비스 기본정보</b></>}
             {screen === "overview" && <>3단계 · <b>일자별 기록</b></>}
-            {screen === "day" && <><b>{day}회차</b> · {currentDayPage.title} ({pageIdx + 1}/{DAY_PAGES.length})</>}
+            {screen === "day" && <><b>{day}회차</b> · {dayPageTitle} ({pageIdx + 1}/{DAY_PAGES.length})</>}
             {screen === "done" && <b>최종 제출 완료</b>}
         </>
     );
@@ -228,6 +230,7 @@ export function MobileServiceRecordScreen({
             {screen === "service" && context && (
                 <ServiceInfoStep
                     data-component={root}
+                    babyLabel={babyLabel}
                     context={context}
                     header={header}
                     busy={busy}
@@ -259,6 +262,7 @@ export function MobileServiceRecordScreen({
             {screen === "day" && (currentDayPage.confirmation ? (
                 <ReviewStep
                     data-component={root}
+                    babyLabel={babyLabel}
                     context={context}
                     day={day}
                     pageIdx={pageIdx}
@@ -278,6 +282,7 @@ export function MobileServiceRecordScreen({
             ) : (
                 <DayPageStep
                     data-component={root}
+                    title={dayPageTitle}
                     context={context}
                     day={day}
                     pageIdx={pageIdx}

@@ -42,6 +42,7 @@ export interface RevisionHistoryViewProps {
     "data-component": string;
     clientId: string;
     caseId?: string;
+    babyLabel?: string | null;
     onBack: () => void;
 }
 
@@ -58,7 +59,7 @@ function numericClientId(clientId: string): number | null {
     return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-export function RevisionHistoryView({ "data-component": root, clientId, caseId, onBack }: RevisionHistoryViewProps) {
+export function RevisionHistoryView({ "data-component": root, clientId, caseId, babyLabel, onBack }: RevisionHistoryViewProps) {
     const child = (suffix: string) => `${root}_${suffix}`;
     const labelId = useId();
     const numericId = numericClientId(clientId);
@@ -144,7 +145,7 @@ export function RevisionHistoryView({ "data-component": root, clientId, caseId, 
                         {selected?.kind === "revision" && revisionChanges.data && revisionChanges.data.basicInfo.length > 0 ? (
                             <ReviewSection data-component={child("body_changes_basic")} titleId={`${labelId}-basic`} title="기본정보" tone="mom">
                                 {revisionChanges.data.basicInfo.map((change) => (
-                                    <ChangeRow key={change.path} change={change} root={child("body_changes_basic_rows_row")} />
+                                    <ChangeRow key={change.path} change={change} root={child("body_changes_basic_rows_row")} babyLabel={babyLabel} />
                                 ))}
                             </ReviewSection>
                         ) : null}
@@ -165,7 +166,7 @@ export function RevisionHistoryView({ "data-component": root, clientId, caseId, 
         >
             <ServiceRecordStepHeader
                 data-component={child("top-bar")}
-                title={REVISION_HISTORY_TITLE}
+                title={babyLabel ? `${babyLabel} ${REVISION_HISTORY_TITLE}` : REVISION_HISTORY_TITLE}
                 progress={0}
                 className="[&_[role=progressbar]]:hidden"
             />
@@ -184,9 +185,9 @@ export function RevisionHistoryView({ "data-component": root, clientId, caseId, 
     );
 }
 
-function ChangeRow({ change, root }: { change: ServiceRecordRevisionFieldChange; root: string }) {
+function ChangeRow({ change, root, babyLabel }: { change: ServiceRecordRevisionFieldChange; root: string; babyLabel?: string | null }) {
     const rowId = useId();
-    const label = revisionChangeLabel(change.path);
+    const label = revisionChangeLabel(change.path, babyLabel);
     const before = formatRevisionChangeValue(change.path, change.before);
     const after = formatRevisionChangeValue(change.path, change.after);
     return (

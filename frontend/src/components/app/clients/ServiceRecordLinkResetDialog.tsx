@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { serviceRecordResetTarget, serviceRecordResetUrl } from "@babyjamjam/shared/utils";
+import { serviceRecordResetResultBabyLabel, serviceRecordResetTarget, serviceRecordResetUrl } from "@babyjamjam/shared/utils";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
@@ -13,6 +13,7 @@ export interface ServiceRecordLinkResetSelection {
     caseId: string;
     scheduleId: number;
     employeeId: number;
+    babyLabel?: string | null;
 }
 
 export function ServiceRecordLinkResetDialog({
@@ -24,7 +25,7 @@ export function ServiceRecordLinkResetDialog({
 }) {
     const { toast } = useToast();
     const queryClient = useQueryClient();
-    const [url, setUrl] = useState<string | null>(null);
+    const [resetResult, setResetResult] = useState<{ url: string; babyLabel: string | null } | null>(null);
     const inFlight = useRef(false);
     const [pending, setPending] = useState(false);
 
@@ -45,8 +46,9 @@ export function ServiceRecordLinkResetDialog({
             const { data: result } = await serviceRecordsApi.resetLink(selection.scheduleId, selection.request);
             const resetUrl = serviceRecordResetUrl(result, selection.request);
             if (!resetUrl) throw new Error("Unexpected service record reset target");
+            const selectedCase = data.cases?.find((record) => record.caseId === caseId);
             onClose();
-            setUrl(resetUrl);
+            setResetResult({ url: resetUrl, babyLabel: serviceRecordResetResultBabyLabel(result, selectedCase) });
             void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(clientId) });
         } catch {
             toast({
@@ -77,7 +79,7 @@ export function ServiceRecordLinkResetDialog({
                 open={target !== null}
                 onOpenChange={(open) => { if (!open && !pending) onClose(); }}
                 data-component={dataComponent}
-                title="제공기록지 링크를 재설정하시겠습니까?"
+                title={target?.babyLabel ? `${target.babyLabel} 제공기록지 링크를 재설정하시겠습니까?` : "제공기록지 링크를 재설정하시겠습니까?"}
                 description="기존 링크가 만료돼요. 메시지는 발송되지 않아요."
                 isDescriptionVisuallyHidden={false}
                 approvalLabel="링크 재설정"
@@ -86,9 +88,10 @@ export function ServiceRecordLinkResetDialog({
                 onApprove={() => void reset()}
             />
             <ServiceRecordLinkResetResultModal
-                open={url !== null}
-                serviceRecordUrl={url ?? ""}
-                onClose={() => setUrl(null)}
+                open={resetResult !== null}
+                serviceRecordUrl={resetResult?.url ?? ""}
+                babyLabel={resetResult?.babyLabel}
+                onClose={() => setResetResult(null)}
                 onCopy={(value) => void copy(value)}
             />
         </>
