@@ -1561,6 +1561,12 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   };
   const periodDirtyRef = useRef(isPeriodBufferDirty);
   periodDirtyRef.current = isPeriodBufferDirty;
+  // Whether a period or weeks box is still being typed in, until the screen has been rendered
+  // with what leaving it did: the buffer taken and the draft it went into are one render.
+  const renderedPeriodBufferRef = useRef<PeriodBuffer | null>(null);
+  renderedPeriodBufferRef.current = periodBuffer;
+  const isPeriodOpenRef = useRef<() => boolean>(() => false);
+  isPeriodOpenRef.current = () => periodBufferRef.current !== null || renderedPeriodBufferRef.current !== null;
   const takePeriodBuffer = () => {
     const taken = periodBufferRef.current;
     if (taken) setPeriodBuffer(null);
@@ -2241,10 +2247,25 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     submission.fingerprint === currentDraftRef.current && submission.yearKey === currentYearKeyRef.current;
   // The page is gone: nobody is left to see or confirm what a queued send would say.
   const unmountedRef = useRef(false);
+  // The sends that came up to the network while a period box was still being typed in wait here
+  // for the box to be left (or the page to go), and look at the screen again then.
+  const periodSettleWaitersRef = useRef(new Set<() => void>());
+  const releasePeriodWaiters = () => {
+    const waiters = [...periodSettleWaitersRef.current];
+    periodSettleWaitersRef.current.clear();
+    waiters.forEach((release) => release());
+  };
   useEffect(() => {
     unmountedRef.current = false;
-    return () => { unmountedRef.current = true; };
+    return () => {
+      unmountedRef.current = true;
+      releasePeriodWaiters();
+    };
   }, []);
+  // After a render that has the box left, together with what leaving it did to the draft.
+  useEffect(() => {
+    if (!isPeriodOpenRef.current()) releasePeriodWaiters();
+  });
   // The sends taken back before they reached the network, and the one waiting for the connection.
   const cancelledSubmissionsRef = useRef(new WeakSet<SmsSubmission>());
   const queuedSubmissionRef = useRef<SmsSubmission | null>(null);
@@ -2492,13 +2513,17 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       // The last moment before anything is posted, also when the send waited for the connection:
       // what was captured is compared with the screen as it is now, and a quote that changed, left
       // its price year, or lost its page is not sent.
-      // A period still being typed is not finished: the quote may be about to change, so the send
-      // is taken back and asked to be checked again, never sent from what the draft says before it.
+      // A period still being typed is not finished: the quote may be about to change, so nothing is
+      // sent from what the draft says before the box is left. The send waits for that, then is
+      // compared with the screen the box left behind: the same quote goes on, a changed one is
+      // taken back and asked to be checked again.
+      while (!unmountedRef.current && isPeriodOpenRef.current()) {
+        await new Promise<void>((resolve) => { periodSettleWaitersRef.current.add(resolve); });
+      }
       if (
         unmountedRef.current
         || cancelledSubmissionsRef.current.has(submission)
         || !isSubmissionCurrent(submission)
-        || periodDirtyRef.current()
       ) {
         throw new QuoteChangedSendError();
       }
@@ -2544,6 +2569,9 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
             : smsOutcomeMessage(data),
       );
       if (submission && currentDraftRef.current !== submission.fingerprint) return;
+      // A period still being typed is for the draft that is on the screen: it is not cleared away
+      // by the answer to what was sent before it.
+      if (submission && isPeriodOpenRef.current()) return;
       setReceiver("");
       setRecipientNameInputValue("");
       namingRef.current = null;
@@ -2616,14 +2644,16 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   // the pending state does not outlive it and nothing of it is posted when the connection returns.
   useEffect(() => {
     const queued = queuedSubmissionRef.current;
-    if (!queued || !sendMutation.isPaused || (isSubmissionCurrent(queued) && !periodDirtyRef.current())) return;
+    // A period still being typed does not take it back: only the quote that is left decides, so the
+    // same period typed again keeps the send waiting and another one takes it back when it is left.
+    if (!queued || !sendMutation.isPaused || isSubmissionCurrent(queued)) return;
     cancelledSubmissionsRef.current.add(queued);
     queuedSubmissionRef.current = null;
     inFlightRef.current = false;
     sendMutation.reset();
     setDuplicateConfirmation(null);
     setErrorMessage(QUOTE_CHANGED_MESSAGE);
-  }, [sendPayloadFingerprint, effectiveYearKey, sendMutation.isPaused, periodBuffer]);
+  }, [sendPayloadFingerprint, effectiveYearKey, sendMutation.isPaused]);
 
   const checkDuplicates = async (submission: SmsSubmission, requireConfirmation = false) => {
     setIsDuplicateChecking(true);

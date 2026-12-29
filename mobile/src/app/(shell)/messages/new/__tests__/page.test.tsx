@@ -5056,7 +5056,13 @@ describe("NewMessagePage", () => {
                       expect(body().value).toBe(KEPT);
                     };
 
-                    it("does not send the queued quote when the connection returns before the box is left", async () => {
+                    const retype = async (user: ReturnType<typeof typist>, text: string) => {
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), text);
+                    };
+                    const SENT = "메시지 발송 요청이 접수되었습니다.";
+
+                    it("holds the queued quote when the connection returns before the box is left, and takes it back when another period is left", async () => {
                       const user = typist();
                       await open();
                       await queueSend();
@@ -5064,18 +5070,75 @@ describe("NewMessagePage", () => {
                       await typeFifteen(user);
                       await reconnect();
 
+                      // Not sent and not given up either: the period is not finished.
                       expect(sentRequests()).toHaveLength(0);
-                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
-                      expect(sendButton()).toBeEnabled();
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
                       // What is on the screen is still what the box was left with: nothing moved.
                       expect(field("duration").value).toBe("15");
                       expect(body().value).toBe(KEPT);
                       await user.tab();
+                      await act(async () => {});
                       expect(body().value).toBe("한봄|15|{{fullPrice}}/{{grant}}/{{actualPrice}}");
                       expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
                     });
 
-                    it("sends the original quote on a new attempt once the period is typed back to what it was", async () => {
+                    it("does not revive a send taken back by the period that was left, and sends the original quote on a new attempt", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await typeFifteen(user);
+                      await user.tab();
+                      await act(async () => {});
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                      await retype(user, "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(body().value).toBe(KEPT);
+                      expect(sentRequests()).toHaveLength(0);
+                      mockDuplicateCheck.mockClear();
+
+                      const [request] = await send(1);
+                      expect(request!.message).toBe(KEPT);
+                      expect(request!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                    });
+
+                    it("keeps the queued quote waiting while the same period is typed again offline, and sends it once the connection returns", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await user.clear(field("duration"));
+                      // Nothing is taken back while the box holds something half typed.
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      expect(body().value).toBe(KEPT);
+                      expect(sentRequests()).toHaveLength(0);
+
+                      await reconnect();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(sentRequests()[0]!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("sends the queued quote once, and only when the box is left, if the connection returns before and the same period is typed again", async () => {
                       const user = typist();
                       await open();
                       await queueSend();
@@ -5084,15 +5147,57 @@ describe("NewMessagePage", () => {
                       await typeFifteen(user);
                       await reconnect();
                       expect(sentRequests()).toHaveLength(0);
-                      await user.clear(field("duration"));
-                      await user.type(field("duration"), "10");
+                      await retype(user, "10");
+                      await act(async () => {});
+                      // Typed back to what it was, but the box is not left yet.
+                      expect(sentRequests()).toHaveLength(0);
                       await user.tab();
-                      expect(body().value).toBe(KEPT);
 
-                      const [request] = await send(1);
-                      expect(request!.message).toBe(KEPT);
-                      expect(request!.idempotencyKey).toBe(idempotencyKey);
-                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(2);
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(sentRequests()[0]!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("sends nothing when the page is left while the send waits for the box to be left", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await typeFifteen(user);
+                      await reconnect();
+                      mounted.rerender(<QueryClientProvider client={queryClient}><div /></QueryClientProvider>);
+                      await act(async () => {});
+
+                      expect(sentRequests()).toHaveLength(0);
+                    });
+
+                    it("does not clear what is being typed when the answer to the send before it arrives", async () => {
+                      const user = typist();
+                      await open();
+                      let answer!: () => void;
+                      mockApiPost.mockImplementation((_url: string, payload: { receiver: string }) =>
+                        new Promise((resolve) => { answer = () => resolve(validSmsResponse(payload.receiver)); }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+
+                      await typeFifteen(user);
+                      await act(async () => { answer(); });
+
+                      expect(screen.getByText(SENT)).toBeInTheDocument();
+                      expect(chip("한봄")).toBeInTheDocument();
+                      expect(field("duration").value).toBe("15");
+                      expect(body().value).toBe(KEPT);
+                      await user.tab();
+                      await act(async () => {});
+                      // The period typed is the one of the draft that stayed.
+                      expect(chip("한봄")).toBeInTheDocument();
+                      expect(body().value).toBe("한봄|15|{{fullPrice}}/{{grant}}/{{actualPrice}}");
+                      expect(sentRequests()).toHaveLength(1);
                     });
 
                     it("does not send the quote the duplicate check was for if the period is being typed when it answers", async () => {
