@@ -295,6 +295,24 @@ const buildContract = (
             console.log(`[cleanup] remote cleanup failed: ${error}; ids=${[...remoteDocumentIds].join(",")}`);
         }
         try {
+            if (prisma && branchId) {
+                // Finalize and creation claims leave dispatch-intent rows keyed by provider
+                // document and client. They have no foreign key to either, only to the branch,
+                // so nothing blocks the deletes below, but nothing else removes them either.
+                await prisma.eformsign_dispatch_intent.deleteMany({
+                    where: {
+                        branchId,
+                        OR: [
+                            { providerDocumentId: { in: [...remoteDocumentIds] } },
+                            { clientId: { in: [creationClientId, reviewClientId].filter(Boolean) } },
+                        ],
+                    },
+                });
+            }
+        } catch (error) {
+            console.log(`[cleanup] dispatch intent cleanup failed: ${error}; tag=${TEST_TAG}`);
+        }
+        try {
             if (prisma) {
                 await prisma.client.updateMany({
                     where: { id: { in: [creationClientId, reviewClientId].filter(Boolean) } },
@@ -512,10 +530,22 @@ const buildContract = (
                 completed.current_status.step_name,
             ].join("|");
 
-            await expect(finalizeDocument.execute({
+            // branchId is required: the use case only finalizes a local row it can select
+            // through the authenticated branch, and refuses a call without one.
+            const finalizeResult = await finalizeDocument.execute({
                 documentId: documentId!,
+                branchId,
                 prefillEndDate: REVIEW_END_DATE,
-            }, createEformsignWorkerPrincipal(branchId))).resolves.toMatchObject({ ok: true });
+            }, createEformsignWorkerPrincipal(branchId));
+            if (!finalizeResult.ok) {
+                // The reason is already sanitized by the use case (no tokens or phone numbers);
+                // keep it short and add the registered code so the Jest output explains itself.
+                throw new Error(
+                    `finalize attempt ${providerAttempt} failed: reason=${finalizeResult.reason.slice(0, 300)} `
+                    + `code=${finalizeResult.code} fallbackHint=${finalizeResult.fallbackHint} `
+                    + `failedStep=${finalizeResult.failedStep ?? "none"}`,
+                );
+            }
 
             completed = await waitForRemote(
                 documentId!,
