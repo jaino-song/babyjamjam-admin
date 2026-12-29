@@ -28,8 +28,6 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 
 import { isMutationFailureMessage, MESSAGE_HISTORY_STATUS_LABELS, normalizeApiError, resolveProblemPresentation } from "@babyjamjam/shared";
-import { cn } from "@/lib/utils";
-import { ActionRow } from "@/components/ui/action-row";
 import { useEformsignAuth } from "@/hooks/useEformsignAuth";
 import { useEformsignDocumentEvents } from "@/hooks/useEformsignDocumentEvents";
 import {
@@ -89,14 +87,6 @@ import { HeadlessProgressModal } from "@/components/app/eformsign/HeadlessProgre
 import { ContractLinkConfirmationsNotice } from "@/components/app/contracts/contract-link-confirmations-notice";
 import { ContractPdfViewerPlaceholder } from "@/components/app/contracts/contract-pdf-viewer-placeholder";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
-import {
-  TWO_BUTTON_MODAL_ACTIONS,
-  TWO_BUTTON_MODAL_BUTTON,
-  TWO_BUTTON_MODAL_HIDDEN_TITLE,
-  TWO_BUTTON_MODAL_LEFT_BUTTON,
-  TWO_BUTTON_MODAL_QUESTION,
-  TWO_BUTTON_MODAL_SURFACE,
-} from "@/components/app/ui/two-button-modal-look";
 import { ApprovalTwoButtonModal } from "@/components/app/ui/ApprovalTwoButtonModal";
 import { StatusPill } from "@/components/app/ui/status-badge";
 
@@ -3206,66 +3196,46 @@ export default function ContractsPage() {
         onConfirm={handleFinalizeSubmit}
       />
 
-      {isFinalizeDialogOpen && finalizeDoc ? (
-        <div
-          className="fixed inset-0 z-[150] flex items-center justify-center bg-black/60 p-5"
-          data-component="mobile_contracts_finalize-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="mobile_contracts_finalize-dialog_title"
-          data-state="open"
+      <MobileTwoButtonModal
+        data-component="mobile_contracts_finalize-dialog"
+        open={isFinalizeDialogOpen && finalizeDoc !== null}
+        title="최종 확인"
+        description="계약을 완료 처리하기 전에 서비스 종료일을 확인해주세요."
+        cancelLabel="취소"
+        confirmLabel="완료"
+        confirmVariant="default"
+        actionOrder="cancel-confirm"
+        loading={isFinalizeSubmitting}
+        confirmDisabled={isFinalizeEndDatePending}
+        onOpenChange={(open) => {
+          if (!open && !isFinalizeSubmitting) closeFinalizeDialog();
+        }}
+        onCancel={closeFinalizeDialog}
+        onConfirm={handleFinalizeSubmit}
+      >
+        <label
+          htmlFor={CONTRACT_FINALIZE_END_DATE_INPUT_ID}
+          className="mb-1.5 block text-[0.7rem] font-bold uppercase tracking-wide text-v3-text-muted"
         >
-          <div className={TWO_BUTTON_MODAL_SURFACE}>
-            <h2 id="mobile_contracts_finalize-dialog_title" className={TWO_BUTTON_MODAL_HIDDEN_TITLE}>최종 확인</h2>
-            <p className={TWO_BUTTON_MODAL_QUESTION}>
-              계약을 완료 처리하기 전에 서비스 종료일을 확인해주세요.
-            </p>
-            <label className="mb-1.5 block text-[0.7rem] font-bold uppercase tracking-wide text-v3-text-muted">
-              서비스 종료일
-            </label>
-            <input
-              id={CONTRACT_FINALIZE_END_DATE_INPUT_ID}
-              data-component={CONTRACT_FINALIZE_END_DATE_INPUT_ID}
-              className="box-border w-full rounded-xl border-[1.5px] border-v3-border bg-white px-3.5 py-3 text-[0.9rem] text-v3-dark outline-none focus:border-v3-primary"
-              value={finalizeEndDateInput}
-              onChange={(e) => setFinalizeEndDateEdit(e.target.value.replace(/\D/g, "").slice(0, 6))}
-              inputMode="numeric"
-              maxLength={6}
-              placeholder={isFinalizeEndDatePending ? "종료일 불러오는 중" : "YYMMDD"}
-              autoFocus
-            />
-            {finalizeErrorHint ? (
-              <div className="mt-2 text-[0.72rem] font-semibold text-v3-burgundy">
-                {finalizeErrorHint}
-              </div>
-            ) : null}
-            <ActionRow className={TWO_BUTTON_MODAL_ACTIONS}>
-              <Button
-                type="button"
-                variant="neutral"
-                className={cn(TWO_BUTTON_MODAL_BUTTON, TWO_BUTTON_MODAL_LEFT_BUTTON)}
-                data-component="mobile_contracts_finalize-dialog_cancel"
-                onClick={closeFinalizeDialog}
-                disabled={isFinalizeSubmitting}
-              >
-                취소
-              </Button>
-              <Button
-                type="button"
-                variant="default"
-                className={TWO_BUTTON_MODAL_BUTTON}
-                data-component="mobile_contracts_finalize-dialog_confirm"
-                onClick={() => void handleFinalizeSubmit()}
-                disabled={isFinalizeSubmitting || isFinalizeEndDatePending}
-                loading={isFinalizeSubmitting}
-                loadingLabel="처리 중"
-              >
-                완료
-              </Button>
-            </ActionRow>
+          서비스 종료일
+        </label>
+        <input
+          id={CONTRACT_FINALIZE_END_DATE_INPUT_ID}
+          data-component={CONTRACT_FINALIZE_END_DATE_INPUT_ID}
+          className="box-border w-full rounded-xl border-[1.5px] border-v3-border bg-white px-3.5 py-3 text-[0.9rem] text-v3-dark outline-none focus:border-v3-primary"
+          value={finalizeEndDateInput}
+          onChange={(e) => setFinalizeEndDateEdit(e.target.value.replace(/\D/g, "").slice(0, 6))}
+          inputMode="numeric"
+          maxLength={6}
+          placeholder={isFinalizeEndDatePending ? "종료일 불러오는 중" : "YYMMDD"}
+          autoFocus
+        />
+        {finalizeErrorHint ? (
+          <div className="mt-2 text-[0.72rem] font-semibold text-v3-burgundy">
+            {finalizeErrorHint}
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </MobileTwoButtonModal>
 
       <HeadlessProgressModal
         open={isFinalizeProgressOpen}
