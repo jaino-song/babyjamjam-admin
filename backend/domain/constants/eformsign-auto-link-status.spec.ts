@@ -36,4 +36,11 @@ describe("eformsign auto-link status eligibility (계약-05)", () => {
             expect(EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES.has(code)).toBe(true);
         }
     });
+
+    it("links a reviewer-step temp save like 070, and no other 001", () => {
+        expect(isEformsignAutoLinkEligibleStatus("001", "06")).toBe(true);
+        expect(isEformsignAutoLinkEligibleStatus("001", "00")).toBe(false);
+        expect(isEformsignAutoLinkEligibleStatus("001", "05")).toBe(false);
+        expect(isEformsignAutoLinkEligibleStatus("001")).toBe(false);
+    });
 });

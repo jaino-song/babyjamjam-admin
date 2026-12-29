@@ -35,6 +35,7 @@ import {
 import {
     isProviderReviewWorkflowStep,
     normalizeEformsignStepType,
+    resolveReviewStageStatusCode,
 } from "domain/utils/eformsign-status-code";
 import {
     EformsignOperationAlreadyRunningError,
@@ -148,7 +149,7 @@ function finalizeProblemFields(reason: string): {
 }
 
 function isLiveProviderStep(state: EformsignDocumentWorkflowState | null): boolean {
-    if (state?.statusCode === "070") return true;
+    if (resolveReviewStageStatusCode(state?.statusCode, state?.stepType) === "070") return true;
     if (state?.statusCode !== "060") return false;
 
     // At 060 the type does not establish whose turn it is. The shared helper
@@ -182,8 +183,13 @@ function workflowStateAdvanced(
     ];
     for (const key of comparableKeys) {
         if (requireStepChange && key === "statusCode") continue;
-        const before = initial[key];
-        const after = current[key];
+        // A reviewer-step temp save (001/06) is the same turn as 070, not progress.
+        const before = key === "statusCode" && initial.statusCode
+            ? resolveReviewStageStatusCode(initial.statusCode, initial.stepType)
+            : initial[key];
+        const after = key === "statusCode" && current.statusCode
+            ? resolveReviewStageStatusCode(current.statusCode, current.stepType)
+            : current[key];
         if (!before || !after) continue;
         if (requireStepChange && key === "stepType") {
             if (normalizeEformsignStepType(before) !== normalizeEformsignStepType(after)) return true;

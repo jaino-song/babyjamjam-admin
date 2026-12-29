@@ -17,7 +17,7 @@ const detail = (name = "계약산모", birthday: string | null = "900101") => ({
 });
 
 const doc = (overrides: Partial<EformsignLinkConfirmationCandidate> = {}): EformsignLinkConfirmationCandidate => ({
-    documentId: "doc-1", documentName: "계약서", statusType: "020", statusDetail: "진행",
+    documentId: "doc-1", documentName: "계약서", statusType: "020", stepType: "05", statusDetail: "진행",
     createdDate: new Date("2026-09-01T00:00:00Z"), branchId: "B", clientId: null,
     permanentPurgeRequestedAt: null, documentKind: EFORMSIGN_DOCUMENT_KIND.CONTRACT,
     serviceRecordCaseId: null, templateId: "contract", customerName: "fallback",

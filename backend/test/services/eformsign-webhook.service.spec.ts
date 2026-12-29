@@ -800,6 +800,31 @@ describe("EformsignWebhookService", () => {
         );
     });
 
+    it.each([
+        ["06", true],
+        ["05", false],
+    ])("moves an unassigned 062 document on a temp save at step %s only when it is the reviewer step", async (stepType, applied) => {
+        eformsignDocRepository.findByDocumentIdUnscoped.mockResolvedValue({
+            document: createDocEntity({ clientId: null, statusType: "062" }),
+            branchId: null,
+        });
+        const payload = createDocumentPayload();
+        if (!payload.document) {
+            throw new Error("document payload is required");
+        }
+        payload.event_type = "document_action";
+        payload.document.action = "doc_open_reviewer";
+        payload.document.updated_date = new Date("2026-05-03T00:00:00.000Z").getTime();
+
+        await service.processWebhook(payload, {
+            mirroredDocument: {
+                current_status: { status_type: "001", step_type: stepType, step_index: "3", step_name: "검토자 1" },
+            } as never,
+        });
+
+        expect(eformsignDocRepository.upsertUnassignedByDocumentId).toHaveBeenCalledTimes(applied ? 1 : 0);
+    });
+
     it("advances an unassigned 071 rejection to a later 070 reviewer re-request", async () => {
         // 071 sits in the rejected family, so treating it as terminal froze the mirror
         // there permanently — a re-request could never land, and nothing re-mirrors a

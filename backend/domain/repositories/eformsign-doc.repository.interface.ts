@@ -6,6 +6,7 @@ export interface EformsignLinkConfirmationCandidate {
     documentId: string;
     documentName: string | null;
     statusType: string;
+    stepType: string;
     statusDetail: string;
     createdDate: Date;
     branchId: string | null;

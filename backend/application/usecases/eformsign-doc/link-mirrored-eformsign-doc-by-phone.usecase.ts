@@ -56,12 +56,19 @@ import { observePreBookingRecordLinkAssignment } from "infrastructure/database/r
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
+import { isReviewerTempSave } from "domain/utils/eformsign-status-code";
 
 /**
  * The schedule invariant policy signals a double-booking with a
  * ConflictException whose payload carries EMPLOYEE_SCHEDULE_OVERLAP_CODE.
  * Only that shape is recoverable here; anything else propagates.
  */
+/** A reviewer-step temp save (001/06) registers like the review request (070). */
+function isAutoRegistrationEligible(document: { statusType: string; stepType?: string | null }): boolean {
+    return AUTO_REGISTRATION_ELIGIBLE_STATUS_CODES.has(document.statusType)
+        || isReviewerTempSave(document.statusType, document.stepType);
+}
+
 function isEmployeeScheduleOverlapError(error: unknown): boolean {
     if (!(error instanceof ConflictException)) return false;
     const response = error.getResponse();
@@ -318,7 +325,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
             );
         const creationBranchId = options.linkExistingOnly
             ? null
-            : AUTO_REGISTRATION_ELIGIBLE_STATUS_CODES.has(document.statusType)
+            : isAutoRegistrationEligible(document)
                 && candidate?.phone === phone
                 ? await this.resolveAutoRegistrationBranch(
                     document.branchId,
@@ -608,6 +615,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                                 customerPhone: true,
                                 detailPayload: true,
                                 statusType: true,
+                                stepType: true,
                                 branchId: true,
                                 clientId: true,
                                 createdDate: true,
@@ -713,7 +721,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                             // automatically only in an allowed status. This is the point
                             // both the lock-surface and the plain path pass through; the
                             // lock-surface path re-checks the status re-read under the lock.
-                            if (!isEformsignAutoLinkEligibleStatus(document.statusType)) {
+                            if (!isEformsignAutoLinkEligibleStatus(document.statusType, document.stepType)) {
                                 return { status: "not_completed" };
                             }
                             const matched = matches[0]!;
@@ -756,6 +764,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                                         clientId: true,
                                         createdDate: true,
                                         statusType: true,
+                                        stepType: true,
                                         voidedAt: true,
                                     },
                                 });
@@ -769,7 +778,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                                 }
                                 // The status may have moved to a non-linkable one between
                                 // the unlocked read and the document lock: nothing written.
-                                if (!isEformsignAutoLinkEligibleStatus(current.statusType)) {
+                                if (!isEformsignAutoLinkEligibleStatus(current.statusType, current.stepType)) {
                                     return { status: "not_completed" };
                                 }
                                 const currentPointerClientIds = await this.findOtherPointerClientIds(transaction, {
@@ -832,7 +841,7 @@ export class LinkMirroredEformsignDocByPhoneUsecase {
                         if (!creationBranchId) {
                             return { status: "no_branch" };
                         }
-                        if (!AUTO_REGISTRATION_ELIGIBLE_STATUS_CODES.has(document.statusType)) {
+                        if (!isAutoRegistrationEligible(document)) {
                             return { status: "not_completed" };
                         }
                         if (!candidate || candidate.phone !== params.phone) {

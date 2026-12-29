@@ -611,7 +611,10 @@ describe("SbEformsignDocRepository", () => {
         expect(docs.map((doc) => doc.documentId)).toEqual(["live"]);
         expect(eformsignDocModel.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
             documentKind: "contract",
-            statusType: { in: ["070", "70", "doc_request_reviewer", "060", "60", "doc_request_participant"] },
+            AND: [{ OR: [
+                { statusType: { in: ["070", "70", "doc_request_reviewer", "060", "60", "doc_request_participant"] } },
+                { statusType: { in: ["001", "01", "1", "doc_tempsave"] }, stepType: { in: ["06", "6"] } },
+            ] }],
             permanentPurgeRequestedAt: null,
             voidedAt: null,
             OR: [{ clientId: null }, { client: { is: { deletedAt: null } } }],
@@ -633,6 +636,21 @@ describe("SbEformsignDocRepository", () => {
         const docs = await repository.findReviewStageContracts();
 
         expect(docs.map((doc) => doc.documentId)).toEqual(["A", "B", "E", "F"]);
+    });
+
+    it("keeps a reviewer-step temp save (001/06) in review and drops 001 at any other step", async () => {
+        eformsignDocModel.findMany.mockResolvedValue([
+            { ...legacyRow, documentId: "saved", statusType: "001", stepType: "06", stepName: "검토자 1" },
+            { ...legacyRow, documentId: "draft", statusType: "001", stepType: "00", stepName: "" },
+            { ...legacyRow, documentId: "named", statusType: "001", stepType: "05", stepName: "제공기관 확인" },
+        ]);
+
+        const docs = await repository.findReviewStageContracts();
+
+        expect(docs.map((doc) => doc.documentId)).toEqual(["saved"]);
+        expect(eformsignDocModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            select: expect.objectContaining({ stepType: true }),
+        }));
     });
 
     describe("review-stage contracts carry the client's record completion", () => {

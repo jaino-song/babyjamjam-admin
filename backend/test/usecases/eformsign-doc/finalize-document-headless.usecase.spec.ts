@@ -1144,6 +1144,30 @@ describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
         },
     );
 
+    const REVIEW_TEMP_SAVE = { ...PROVIDER_REVIEW, statusCode: "001" };
+
+    it("dispatches for a reviewer-step temp save (001/06), like 070", async () => {
+        const { usecase, headlessService } = build(jest.fn().mockResolvedValue(REVIEW_TEMP_SAVE));
+
+        await run(usecase);
+
+        expect(headlessService.dispatchFinalize).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["00", "05"])("refuses a temp save at step type %s", async (stepType) => {
+        await expectRefusal(build(jest.fn().mockResolvedValue({ ...REVIEW_TEMP_SAVE, stepType })));
+    });
+
+    it.each([
+        ["070 becoming a temp save", PROVIDER_REVIEW, REVIEW_TEMP_SAVE],
+        ["a temp save becoming 070", REVIEW_TEMP_SAVE, PROVIDER_REVIEW],
+    ])("does not read %s at the same step as progress", async (_label, before, after) => {
+        const { result, dispatchBoundary } = await runAfterSend(before, [after], {});
+
+        expect(result).toMatchObject({ ok: false, code: "DOCUMENT_FINALIZE_UNCONFIRMED" });
+        expect(dispatchBoundary.markAccepted).not.toHaveBeenCalled();
+    });
+
     it("detects a nightly step type change to 6 without a leading zero", async () => {
         const { result } = await runAfterSend(PROVIDER_CONFIRM, [
             { ...PROVIDER_CONFIRM, statusCode: "070", stepType: "6" },

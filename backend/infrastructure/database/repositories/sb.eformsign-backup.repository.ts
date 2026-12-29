@@ -6,6 +6,7 @@ import {
 import { BackupRunInput, IEformsignBackupRepository } from "domain/repositories/eformsign-backup.repository.interface";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { runSystemScope } from "infrastructure/tenant/run-system-scope";
+import { reviewerTempSaveStorageFilter } from "domain/utils/eformsign-status-code";
 
 @Injectable()
 export class SbEformsignBackupRepository implements IEformsignBackupRepository {
@@ -14,12 +15,16 @@ export class SbEformsignBackupRepository implements IEformsignBackupRepository {
     listDocuments(cursor: number | undefined, limit: number) {
         return runSystemScope(() => this.prisma.eformsign_doc.findMany({
             where: {
-                id: { gt: cursor }, statusType: { in: [...EFORMSIGN_COMPLETED_STATUS_STORAGE_VALUES, ...EFORMSIGN_REVIEW_STAGE_STATUS_STORAGE_VALUES] },
+                id: { gt: cursor },
+                OR: [
+                    { statusType: { in: [...EFORMSIGN_COMPLETED_STATUS_STORAGE_VALUES, ...EFORMSIGN_REVIEW_STAGE_STATUS_STORAGE_VALUES] } },
+                    reviewerTempSaveStorageFilter(),
+                ],
                 permanentPurgeRequestedAt: null,
             },
             orderBy: { id: "asc" }, take: limit,
             select: {
-                id: true, documentId: true, documentKind: true, documentName: true, statusType: true, detailPayload: true,
+                id: true, documentId: true, documentKind: true, documentName: true, statusType: true, stepType: true, detailPayload: true,
                 customerName: true, createdDate: true,
                 syncStatus: true, detailSourceUpdatedDate: true,
                 serviceRecordCase: { select: { startDate: true } },
@@ -41,7 +46,7 @@ export class SbEformsignBackupRepository implements IEformsignBackupRepository {
             select: {
                 content: true, sha256: true, sourceUpdatedDate: true,
                 eformsignDoc: { select: {
-                    statusType: true, permanentPurgeRequestedAt: true, syncStatus: true, detailSourceUpdatedDate: true,
+                    statusType: true, stepType: true, permanentPurgeRequestedAt: true, syncStatus: true, detailSourceUpdatedDate: true,
                 } },
             },
         }));
