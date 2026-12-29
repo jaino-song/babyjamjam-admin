@@ -152,18 +152,26 @@ export function ContractReviewEditDialog({
     };
 
     const datesChanged = changes.contractStartDate !== undefined || changes.contractEndDate !== undefined;
+    // Completion rewrites both, so it is said once: at 계약 종료일, or at 서비스 기간 when
+    // only that one changed.
+    const completionNoteKey: ContractReviewEditKey | null = newEndDate
+        ? "contractEndDate"
+        : changes.servicePeriod !== undefined
+            ? "servicePeriod"
+            : null;
     // Non-blocking things to know before saving, said at the field.
     const notesFor = (key: ContractReviewEditKey) => {
         // Nothing derives 서비스 기간 from the contract dates.
         if (key === "servicePeriod" && datesChanged && changes.servicePeriod === undefined) {
             return [{ slot: "check-note", text: CONTRACT_REVIEW_EDIT_COPY.checkServicePeriod }];
         }
-        if (key !== "contractEndDate" || !newEndDate) return [];
         return [
-            ...(endDateLeavesWindow
+            ...(key === "contractEndDate" && endDateLeavesWindow
                 ? [{ slot: "warning", text: CONTRACT_REVIEW_EDIT_COPY.endDateLeavesWindow }]
                 : []),
-            { slot: "completion-note", text: CONTRACT_REVIEW_EDIT_COPY.endDateCompletion },
+            ...(key === completionNoteKey
+                ? [{ slot: "completion-note", text: CONTRACT_REVIEW_EDIT_COPY.endDateCompletion }]
+                : []),
         ];
     };
 

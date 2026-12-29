@@ -315,6 +315,31 @@ describe("an end date that completion writes again", () => {
 
         expect(document.querySelector('[data-component$="_completion-note"]')).toBeNull();
     });
+
+    const allNotes = () => document.querySelectorAll('[data-component$="_completion-note"]');
+    const periodNote = () => byDataComponent(`${BASE}_field-service-period_completion-note`);
+    const WITH_PERIOD = { ...VALUES, servicePeriod: "2026-12-01 ~ 2026-12-14" };
+
+    it("says it at 서비스 기간 when only that is changed", async () => {
+        await openLoaded(WITH_PERIOD);
+
+        type("서비스 기간", "2026-12-01 ~ 2026-12-15");
+
+        expect(allNotes()).toHaveLength(1);
+        expect(periodNote()).toHaveTextContent("고객 정보의 종료일도 같게 바꿔 주세요.");
+        expect(input("서비스 기간").getAttribute("aria-describedby")?.split(" ")).toContain(periodNote()!.id);
+    });
+
+    it("says it once, at 계약 종료일, when both are changed", async () => {
+        await openLoaded(WITH_PERIOD);
+        type("서비스 기간", "2026-12-01 ~ 2026-12-15");
+
+        type("계약 종료일", "2026-12-15");
+
+        expect(allNotes()).toHaveLength(1);
+        expect(note()).not.toBeNull();
+        expect(periodNote()).toBeNull();
+    });
 });
 
 // Nothing derives 서비스 기간 from the contract dates, so a date change asks the user to look at it.
@@ -349,7 +374,9 @@ describe("a contract date changed while 서비스 기간 is not", () => {
 
         type("서비스 기간", "2026-12-02 ~ 2026-12-14");
         expect(hint()).toBeNull();
-        expect(input("서비스 기간").getAttribute("aria-describedby")).toBeNull();
+        expect(input("서비스 기간").getAttribute("aria-describedby")?.split(" ")).toEqual([
+            byDataComponent(`${BASE}_field-service-period_completion-note`)!.id,
+        ]);
     });
 
     it("drops the hint once the dates go back", async () => {
