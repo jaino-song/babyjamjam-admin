@@ -33,6 +33,10 @@ import { ContractRecoveryError } from "domain/repositories/eformsign-contract-re
 import { assertEmptyManualRecoveryBody, parseManualRecoveryEpochBody } from "interface/dto/eformsign-document-job-manual-recovery.dto";
 import { Observable, filter, interval, map, merge } from "rxjs";
 import { EformsignDocService } from "application/services/eformsign-doc.service";
+import {
+    STAFF_COMPLETION_END_BEFORE_START_REASON,
+    staffCompletionEndBeforeStartException,
+} from "application/services/eformsign.service";
 import { EformsignDocsEventBus } from "application/services/eformsign-docs-event-bus.service";
 import { EformsignHeadlessProgressService } from "application/services/eformsign-headless-progress.service";
 import { EformsignDocumentJobService } from "application/services/eformsign-document-job.service";
@@ -456,6 +460,13 @@ export class EformsignDocController {
             this.logger.warn(
                 `[finalize-headless] failed: ${result.reason} (fallback: ${result.fallbackHint})`,
             );
+            if (result.reason === STAFF_COMPLETION_END_BEFORE_START_REASON) {
+                // Nothing was sent or written. The screens do not know this
+                // reason token, and its "iframe" hint would reopen a retired
+                // fallback, so answer with the registered problem whose
+                // Korean copy names the cause.
+                throw staffCompletionEndBeforeStartException();
+            }
             return {
                 ok: false,
                 durationMs: result.durationMs,

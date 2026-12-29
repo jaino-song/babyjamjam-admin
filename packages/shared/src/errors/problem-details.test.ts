@@ -363,6 +363,8 @@ describe("catalog coverage", () => {
         "EFORMSIGN_TERMINAL_FAILURE",
         "DOCUMENT_FINALIZE_UNCONFIRMED",
         "DOCUMENT_FINALIZE_FAILED",
+        // Registered completion end-date guard (review fix, 2026-12-29).
+        "CONTRACT_END_DATE_BEFORE_START",
         // Registered account-state and reset-link codes (EM-CAT-03; shipped auth identifiers). BJJ-319 phase 6d2.
         "PENDING_APPROVAL",
         "ACCOUNT_REJECTED",
@@ -623,6 +625,7 @@ describe("catalog coverage", () => {
         ["EFORMSIGN_TERMINAL_FAILURE", 502, "eformsign-terminal-failure"],
         ["DOCUMENT_FINALIZE_UNCONFIRMED", 502, "document-finalize-unconfirmed"],
         ["DOCUMENT_FINALIZE_FAILED", 502, "document-finalize-failed"],
+        ["CONTRACT_END_DATE_BEFORE_START", 409, "contract-end-date-before-start"],
     ];
 
     it.each(HEADLESS_FINALIZE_STATUS_CODES)("registers %s as status %s with kebab-case type anchor", (code, status, anchor) => {
