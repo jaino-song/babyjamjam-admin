@@ -17,6 +17,7 @@ import {
     EFORMSIGN_DOC_REPOSITORY,
     IEformsignDocRepository,
 } from "domain/repositories/eformsign-doc.repository.interface";
+import { isActionableContractDocument } from "application/policies/contract-action-target.policy";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
 import type { EformsignDocEntity } from "domain/entities/eformsign-doc.entity";
 import type { EformsignDispatchIntentEntity } from "domain/entities/eformsign-dispatch-intent.entity";
@@ -595,25 +596,10 @@ export class FinalizeDocumentHeadlessUsecase {
             // missing or cross-branch row.
             return { ok: false };
         }
-        if (!document
-            || !document.id
-            || !document.documentKind
-            || ![
-                EFORMSIGN_DOCUMENT_KIND.CONTRACT,
-                EFORMSIGN_DOCUMENT_KIND.SERVICE_RECORD_SNAPSHOT,
-            ].includes(document.documentKind)
-            || TERMINAL_STATUS_CODES.has(document.statusType)
-            // 071 (a reviewer rejection) is not terminal either (계약-04), but a rejected document
-            // is not finalized as if the review had not happened: refused here as it always was.
-            || isReviewerRejectedStatus(document.statusType)
-            // 040 is not terminal, but a document whose cancellation was requested is
-            // not finalized as if nothing happened (it was refused here while 040 was terminal).
-            || isRevokeRequestedStatus(document.statusType)
-            || document.expired
-            // A voided (파기) contract is dead: no finalize path, staff or queued, may reach the
-            // vendor/editor for it. Same denial shape as a terminal row.
-            || document.isVoided
-            || document.clientId === null) {
+        if (!isActionableContractDocument(document, [
+            EFORMSIGN_DOCUMENT_KIND.CONTRACT,
+            EFORMSIGN_DOCUMENT_KIND.SERVICE_RECORD_SNAPSHOT,
+        ])) {
             return { ok: false };
         }
 
