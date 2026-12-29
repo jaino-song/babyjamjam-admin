@@ -1,7 +1,10 @@
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { captureBackendError, captureDocumentJobFailure } from "infrastructure/observability/service-record-sentry";
-import { toJobErrorCode } from "domain/value-objects/eformsign-job-error-code";
+import {
+    END_DATE_BEFORE_CONTRACT_START_JOB_CODE,
+    toJobErrorCode,
+} from "domain/value-objects/eformsign-job-error-code";
 
 import {
     INITIAL_FINALIZATION_REQUEST_PREFIX,
@@ -117,9 +120,6 @@ function isLockUnavailableRefusal(
         && "outcome" in result
         && result.outcome === "NOT_APPLIED";
 }
-
-/** `last_error_code` of a finalize job refused because its end date precedes the contract start. */
-export const END_DATE_BEFORE_CONTRACT_START_JOB_CODE = "END_DATE_BEFORE_CONTRACT_START";
 
 /**
  * The finalize use case refused before any send: the end date is earlier than the
@@ -1401,7 +1401,7 @@ export class EformsignDocumentJobWorkerService {
             const copy = endBeforeStart
                 ? {
                     title: `검토완료 처리 실패 · ${clientName}`,
-                    body: "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 다시 처리해 주세요.",
+                    body: "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 다시 처리해 주세요. 서비스 시작일 자체가 바뀌었다면 계약서를 새로 작성해야 해요.",
                 }
                 : recoveryKind === "verify_result"
                 ? {
@@ -1427,11 +1427,7 @@ export class EformsignDocumentJobWorkerService {
                     documentId,
                     jobId: job.id,
                     recoveryKind,
-                    // The fix is a corrected end date on the contract itself, not a
-                    // recovery of this job.
-                    url: endBeforeStart && job.documentId
-                        ? `/contracts?documentId=${encodeURIComponent(job.documentId)}`
-                        : `/contracts?recoverJobId=${encodeURIComponent(job.id)}`,
+                    url: `/contracts?recoverJobId=${encodeURIComponent(job.id)}`,
                 },
                 { dedupe: { type: EFORMSIGN_DOCUMENT_JOB_FAILED_NOTIFICATION_TYPE, documentId } },
             );

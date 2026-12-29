@@ -1,5 +1,5 @@
 import * as React from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 
 import { ContractDocumentJobDetail } from "@/components/app/contracts/ContractDocumentJobDetail";
 import type { ContractDocumentJob } from "@/components/app/contracts/ContractDocumentJobsPopover";
@@ -43,29 +43,38 @@ describe("end date before the contract start", () => {
     recoveryKind: "manual_send", documentKind: "service_contract", displayOperation: "review",
     lastErrorCode: "END_DATE_BEFORE_CONTRACT_START",
   };
+  const CAUSE = "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.";
+  const START_CHANGED = "서비스 시작일 자체가 바뀌었다면 계약서를 새로 작성해야 해요.";
 
-  it("gives the job detail the cause and no recovery action", () => {
+  it("gives the job detail the cause, the start-date point and a recovery action that does not say send", () => {
     expect(describeJobFailureDetail(REFUSED)).toEqual({
-      reason: "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.",
+      reason: `${CAUSE} ${START_CHANGED}`,
+      nextAction: "종료일을 확인한 뒤 계약서에서 다시 처리해 주세요.",
+      actionKind: "manual_send",
+      actionLabel: "확인하고 처리하기",
+    });
+  });
+
+  it("gives the nightly run the cause and no action, since it has no recovery", () => {
+    const detail = describeJobFailureDetail({ ...REFUSED, source: "auto_finalize", recoveryKind: null });
+    expect(detail).toEqual({
+      reason: `${CAUSE} ${START_CHANGED}`,
       nextAction: "종료일을 확인한 뒤 계약서에서 다시 처리해 주세요.",
     });
   });
 
-  it("also covers the nightly run, which has no recovery either way", () => {
-    expect(describeJobFailureDetail({ ...REFUSED, source: "auto_finalize", recoveryKind: null })).toMatchObject({
-      reason: "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.",
-    });
+  it("stays recoverable, so the failure popup opens the recovery dialog instead of leaving it uncleared", () => {
+    expect(isRecoverableJob(REFUSED)).toBe(true);
+    expect(isRecoverableJob({ ...REFUSED, source: "auto_finalize", recoveryKind: null })).toBe(false);
   });
 
-  it("is not a recoverable job, so the popup opens the contract instead of a recovery flow", () => {
-    expect(isRecoverableJob(REFUSED)).toBe(false);
-    expect(isRecoverableJob({ ...REFUSED, lastErrorCode: "PRE_SEND_RETRY_EXHAUSTED" })).toBe(true);
-  });
-
-  it("shows the cause in the job detail row", () => {
-    render(React.createElement(ContractDocumentJobDetail, { job: REFUSED }));
-    expect(screen.getByText("종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.")).toBeTruthy();
+  it("shows the cause and the recovery button in the job detail", () => {
+    const onRecover = jest.fn();
+    render(React.createElement(ContractDocumentJobDetail, { job: REFUSED, onRecover }));
+    expect(screen.getByText(`${CAUSE} ${START_CHANGED}`)).toBeTruthy();
     expect(screen.queryByText("수동 전송")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "확인하고 처리하기" }));
+    expect(onRecover).toHaveBeenCalledWith("refused-job", expect.anything());
   });
 });
 
