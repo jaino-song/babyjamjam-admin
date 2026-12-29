@@ -35,7 +35,8 @@ function receiptServices(config: ConfigService) {
     const storage = { createSignedUrl: unexpected(), download: unexpected(), createPrivateObject: unexpected() };
     const tokenService = new ReceiptLinkTokenService(tokenRepository as never, config);
     const issueService = new ReceiptLinkIssueService({} as never, {} as never, {} as never, {} as never,
-        config, { render: unexpected() } as never, tokenService, storage as never);
+        config, { render: unexpected() } as never, tokenService, storage as never,
+        { load: unexpected() } as never, { render: unexpected() } as never);
     return { tokenService, issueService, storage, forbiddenIO: [...Object.values(tokenRepository), ...Object.values(storage)] };
 }
 

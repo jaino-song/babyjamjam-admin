@@ -29,6 +29,7 @@ function contract(overrides: Partial<ReviewStageContract> = {}): ReviewStageCont
         autoFinalizeLastError: null,
         clientEndDate: null,
         clientRecordCompletion: "none",
+        isCurrentContract: false,
         ...overrides,
     };
 }
@@ -156,6 +157,18 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining("Reused"));
         expect(repository.recordAutoFinalizeFailure).not.toHaveBeenCalled();
         expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
+    });
+
+    it("prefills the client's final end date on the client's current contract only", async () => {
+        const moved = isoDateInKorea(new Date(Date.now() - 2 * 24 * 60 * 60 * 1000));
+        const current = contract({ documentId: "doc-current", clientEndDate: moved, isCurrentContract: true });
+        const older = contract({ documentId: "doc-older", clientEndDate: moved, isCurrentContract: false });
+        repository.findReviewStageContracts.mockResolvedValue([current, older]);
+
+        await service.autoFinalizeDueContracts();
+
+        expect(documentJobService.enqueueFinalizeDocument.mock.calls.map(([input]) => [input.documentId, input.prefillEndDate]))
+            .toEqual([["doc-current", moved], ["doc-older", older.contractEndDate]]);
     });
 
     it("holds a contract whose client record is open: no job, no attempt, no notification, retried next night", async () => {
@@ -346,6 +359,15 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         expect(repository.recordAutoFinalizeFailure).not.toHaveBeenCalled();
         expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(1);
         expect(notificationService.sendToBranchUsers.mock.calls[0][2]).toContain("3회");
+    });
+
+    it("states the cause in the exhaustion notice when the end date is before the contract start", async () => {
+        await service.recordTerminalFailure("doc-1", "END_DATE_BEFORE_CONTRACT_START", 3);
+
+        expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(1);
+        expect(notificationService.sendToBranchUsers.mock.calls[0][2]).toBe(
+            "송가연님의 계약서 자동 검토 완료가 3회 모두 실패했어요. 종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인해 주세요. (END_DATE_BEFORE_CONTRACT_START)",
+        );
     });
 
     it("does not notify below the branch's attempt limit", async () => {

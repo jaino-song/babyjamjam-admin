@@ -77,11 +77,11 @@ const ENDPOINT = "/api/realtime/events";
 const FULL_REFRESH_KEYS = [
   "clients",
   "dashboard",
+  "eformsign-client-names",
   "employees",
   "data-source",
   "eformsign-documents",
   "eformsign-docs",
-  "eformsign-client-names",
   "eformsign-status-counts",
   "eformsign-document-jobs",
   "eformsign-client-candidate",
@@ -249,18 +249,21 @@ describe("useRealtimeInvalidation", () => {
     act(() => source.fireOpen());
 
     emitEntityChanged(source, ["service-record"]);
-    expect(invalidateSpy).toHaveBeenCalledTimes(3);
+    expect(invalidateSpy).toHaveBeenCalledTimes(4);
 
     act(() => {
       jest.advanceTimersByTime(1499);
     });
-    expect(invalidateSpy).toHaveBeenCalledTimes(3);
+    expect(invalidateSpy).toHaveBeenCalledTimes(4);
 
     act(() => {
       jest.advanceTimersByTime(1);
     });
-    expect(invalidateSpy).toHaveBeenCalledTimes(6);
-    expect(invalidatedKeys()).toEqual(["service-records", "employees", "clients", "service-records", "employees", "clients"]);
+    expect(invalidateSpy).toHaveBeenCalledTimes(8);
+    expect(invalidatedKeys()).toEqual([
+      "service-records", "employees", "clients", "eformsign-client-names",
+      "service-records", "employees", "clients", "eformsign-client-names",
+    ]);
   });
 
   test("coalesces events inside the window into one trailing refresh covering the union", () => {
@@ -381,19 +384,19 @@ describe("useRealtimeInvalidation", () => {
         label: "client first",
         kinds: ["client", "service-record", "employee", "client", "future-kind"],
         visibility: "visible" as const,
-        roots: [["clients"], ["dashboard"], ["service-records"], ["employees"], ["data-source"]],
+        roots: [["clients"], ["dashboard"], ["eformsign-client-names"], ["service-records"], ["employees"], ["data-source"]],
       },
       {
         label: "service-record first",
         kinds: ["service-record", "client", "employee", "service-record", "future-kind"],
         visibility: "visible" as const,
-        roots: [["service-records"], ["employees"], ["clients"], ["dashboard"], ["data-source"]],
+        roots: [["service-records"], ["employees"], ["eformsign-client-names"], ["clients"], ["dashboard"], ["data-source"]],
       },
       {
         label: "open hidden tab",
         kinds: mixedKinds,
         visibility: "hidden" as const,
-        roots: [["clients"], ["dashboard"], ["service-records"], ["employees"]],
+        roots: [["clients"], ["dashboard"], ["eformsign-client-names"], ["service-records"], ["employees"]],
       },
     ])("refreshes warm queries once per mixed live batch ($label)", async ({ kinds, visibility, roots }) => {
       const missing = observe(missingKey, cached);
@@ -528,10 +531,13 @@ describe("useRealtimeInvalidation", () => {
         [{ queryKey: ["service-records"] }],
         [{ queryKey: ["employees"] }],
         [{ queryKey: ["clients", "service-record-missing"] }],
+        [{ queryKey: ["eformsign-client-names"] }],
         [{ queryKey: ["clients"] }],
         [{ queryKey: ["dashboard"] }],
+        [{ queryKey: ["eformsign-client-names"] }],
         [{ queryKey: ["service-records"] }],
         [{ queryKey: ["employees"] }],
+        [{ queryKey: ["eformsign-client-names"] }],
         [{ queryKey: ["clients"] }],
         [{ queryKey: ["dashboard"] }],
       ]);

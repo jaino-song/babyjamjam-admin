@@ -139,6 +139,8 @@ describe("getSafeHeadlessFailureMessage", () => {
             .toBe("전자문서의 제공인력과 고객 배정 정보가 일치하지 않아요. 배정을 확인해 주세요.");
         expect(getSafeHeadlessFailureMessage("CLIENT_SERVICE_TERMINATED"))
             .toBe("해지된 고객에게는 전자문서를 발송할 수 없어요.");
+        expect(getSafeHeadlessFailureMessage("end_date_before_contract_start"))
+            .toBe("종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인해 주세요.");
     });
 
     it("keeps the existing fallbacks for unknown reasons", () => {
@@ -166,6 +168,7 @@ describe("getLockedHeadlessFailureHint", () => {
     const statesAFact: [string, string][] = [
         ["DOCUMENT_PROVIDER_MISMATCH", "전자문서의 제공인력과 고객 배정 정보가 일치하지 않아요. 배정을 확인해 주세요."],
         ["CLIENT_SERVICE_TERMINATED", "해지된 고객에게는 전자문서를 발송할 수 없어요."],
+        ["end_date_before_contract_start", "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인해 주세요."],
         ["provider_timeout", "백엔드 자동 처리 시간이 초과됐어요"],
         ["failed to launch chromium executable", "백엔드 브라우저를 실행하지 못했어요"],
         ["missing document_id in success callback", "전자문서 전송 응답에서 문서 ID를 받지 못했어요"],

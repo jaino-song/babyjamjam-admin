@@ -23,6 +23,7 @@ import { SchedulerLeaseService } from "./scheduler-lease.service";
 import {
     CONTRACT_AUTO_FINALIZE_MAX_ATTEMPTS,
     evaluateAutoFinalize,
+    resolveAutoFinalizeEndDate,
     isValidIsoDate,
 } from "./contract-auto-finalize.policy";
 
@@ -212,13 +213,14 @@ export class ContractAutoFinalizeSchedulerService {
             return;
         }
 
+        const endDate = resolveAutoFinalizeEndDate(contract);
         const requestKey = `auto_finalize:${documentId}:${todayKst}`;
         try {
             const result = await this.documentJobService.enqueueFinalizeDocument({
                 branchId,
                 requestKey,
                 documentId,
-                prefillEndDate: contract.contractEndDate ?? undefined,
+                prefillEndDate: endDate ?? undefined,
                 source: "auto_finalize",
                 createdByUserId: null,
             });
@@ -229,7 +231,7 @@ export class ContractAutoFinalizeSchedulerService {
                 return;
             }
             this.logger.log(
-                `[Contract Auto Finalize] Enqueued ${documentId} (end date ${contract.contractEndDate}, request ${requestKey})`,
+                `[Contract Auto Finalize] Enqueued ${documentId} (end date ${endDate}, request ${requestKey})`,
             );
         } catch (error) {
             try {
@@ -286,11 +288,11 @@ export class ContractAutoFinalizeSchedulerService {
             return;
         }
         const customerLabel = contract.customerName ?? "고객 미확인";
-        await this.sendFailureNotification(
-            documentId,
-            branchId,
-            `${customerLabel}님의 계약서 자동 검토 완료가 ${maxAttempts}회 모두 실패했어요. 수동 확인이 필요합니다. (${reason})`,
-        );
+        // A refused end date is the same on every attempt; say what to fix, not only a code.
+        const body = reason === "END_DATE_BEFORE_CONTRACT_START"
+            ? `${customerLabel}님의 계약서 자동 검토 완료가 ${maxAttempts}회 모두 실패했어요. 종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인해 주세요. (${reason})`
+            : `${customerLabel}님의 계약서 자동 검토 완료가 ${maxAttempts}회 모두 실패했어요. 수동 확인이 필요합니다. (${reason})`;
+        await this.sendFailureNotification(documentId, branchId, body);
     }
 
     private async sendFailureNotification(documentId: string, branchId: string, body: string): Promise<void> {

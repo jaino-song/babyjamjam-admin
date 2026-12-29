@@ -27,6 +27,9 @@ import {
 } from "domain/repositories/eformsign-document-mirror.repository.interface";
 import { IReceiptLinkTokenIssuanceRepository } from "domain/repositories/receipt-link-token.repository.interface";
 import { PdfPageRasterizerService } from "infrastructure/pdf/pdf-page-rasterizer.service";
+import { StandaloneReceiptRenderer } from "infrastructure/pdf/standalone-receipt-renderer";
+import { StandaloneReceiptTemplateLoader } from "infrastructure/pdf/standalone-receipt-template.loader";
+import { buildClientReceiptSnapshot } from "application/utils/client-receipt-snapshot";
 import { selectCurrentContractDocument } from "application/utils/current-contract-document";
 import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-document-kind";
 import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
@@ -154,6 +157,8 @@ export class ReceiptLinkIssueService {
         private readonly rasterizer: PdfPageRasterizerService,
         private readonly tokenService: ReceiptLinkTokenService,
         @Inject(FILE_STORAGE_PORT) private readonly storage: FileStoragePort,
+        private readonly templateLoader: StandaloneReceiptTemplateLoader,
+        private readonly receiptRenderer: StandaloneReceiptRenderer,
     ) {}
 
     /** Steps 1-4 of the pipeline: voucher, birthday, contract document, mirrored PDF. No rendering. */
@@ -457,13 +462,7 @@ export class ReceiptLinkIssueService {
         } else {
             await this.assertDocumentSyncReady(doc.documentId);
         }
-        let png: Buffer;
-        try {
-            png = await this.rasterizer.renderPageToPng(pdf, RECEIPT_PAGE_NUMBER, { width: RECEIPT_IMAGE_WIDTH });
-        } catch (error) {
-            this.logger.error(`[ReceiptLink] render failed for document ${doc.documentId}: ${describe(error)}`);
-            throw new ReceiptLinkSkipError("render_failed");
-        }
+        const png = await this.renderClientReceipt(params, doc) ?? await this.renderContractReceipt(pdf, doc);
 
         const contentSha256 = createHash("sha256").update(png).digest("hex");
         // Each issuance owns its immutable image. Cleanup may already have captured
@@ -477,6 +476,40 @@ export class ReceiptLinkIssueService {
         }
 
         return { client, doc, png, storagePath, contentSha256, generation };
+    }
+
+    /**
+     * The receipt for the client's current contract, printed from the client's record so that it
+     * carries the final end date. `null` keeps the contract's own receipt page: for an older
+     * contract, which covers an earlier period, for a terminated service, and whenever this
+     * receipt cannot be printed, since a missing receipt is worse than the contract's.
+     */
+    private async renderClientReceipt(params: IssueReceiptLinkParams, doc: ContractDocumentRef): Promise<Buffer | null> {
+        const client = await this.clientRepository.findById(params.branchId, params.clientId);
+        if (!client || client.serviceStatus === "terminated") return null;
+        if (params.eformsignDocId !== undefined) {
+            const current = selectCurrentContractDocument(
+                await this.eformsignDocRepository.findContractCandidatesByClientId(client.id),
+                configuredServiceRecordTemplateIds(this.configService),
+            );
+            if (current?.id !== doc.id) return null;
+        }
+        try {
+            const receipt = buildClientReceiptSnapshot(client, client.copaymentReceivedDate ?? "", new Date());
+            return await this.receiptRenderer.render(await this.templateLoader.load(params.branchId), receipt);
+        } catch (error) {
+            this.logger.warn(`[ReceiptLink] using the contract's receipt page for document ${doc.documentId}: ${describe(error)}`);
+            return null;
+        }
+    }
+
+    private async renderContractReceipt(pdf: Buffer, doc: ContractDocumentRef): Promise<Buffer> {
+        try {
+            return await this.rasterizer.renderPageToPng(pdf, RECEIPT_PAGE_NUMBER, { width: RECEIPT_IMAGE_WIDTH });
+        } catch (error) {
+            this.logger.error(`[ReceiptLink] render failed for document ${doc.documentId}: ${describe(error)}`);
+            throw new ReceiptLinkSkipError("render_failed");
+        }
     }
 
     private async mint(

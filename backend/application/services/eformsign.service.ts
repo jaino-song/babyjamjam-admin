@@ -1,4 +1,4 @@
-import { BadGatewayException, BadRequestException, Inject, Injectable, Logger, Optional, PayloadTooLargeException, ServiceUnavailableException } from "@nestjs/common";
+import { BadGatewayException, BadRequestException, ConflictException, HttpException, Inject, Injectable, Logger, Optional, PayloadTooLargeException, ServiceUnavailableException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import {
     assertEformsignPhone,
@@ -47,6 +47,148 @@ export interface EformsignDocumentWorkflowState {
 }
 
 const ISO_END_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+// The contract prints the whole service period in one text field. It is stored
+// either as `YYYY-MM-DD ~ YYYY-MM-DD` or as `YYYYMMDD ~ YYYYMMDD`.
+const SERVICE_PERIOD_FIELD_ID = "서비스 기간";
+const DASHED_SERVICE_PERIOD_REGEX = /^(\d{4}-\d{2}-\d{2})\s*~\s*\d{4}-\d{2}-\d{2}$/;
+const COMPACT_SERVICE_PERIOD_REGEX = /^(\d{8})\s*~\s*\d{8}$/;
+
+type StaffCompletionServicePeriodStart =
+    | { kind: "absent" }
+    | { kind: "unrecognized" }
+    | { kind: "found"; start: string; compact: boolean };
+
+/**
+ * Reason token of the finalize protocol and registered problem code for a
+ * completion end date that is before the start date the contract prints. The
+ * pair is 1:1 like every other finalize reason (docs/error-management.md).
+ */
+export const STAFF_COMPLETION_END_BEFORE_START_REASON = "end_date_before_contract_start";
+const STAFF_COMPLETION_END_BEFORE_START_CODE = "CONTRACT_END_DATE_BEFORE_START";
+
+/** Refusal raised before anything is sent: nothing was written to the document. */
+export function staffCompletionEndBeforeStartException(): ConflictException {
+    return new ConflictException(codeOnlyProblemBody(STAFF_COMPLETION_END_BEFORE_START_CODE));
+}
+
+export function isStaffCompletionEndBeforeStartError(error: unknown): boolean {
+    if (!(error instanceof HttpException)) return false;
+    const response = error.getResponse();
+    return typeof response === "object"
+        && response !== null
+        && (response as { code?: unknown }).code === STAFF_COMPLETION_END_BEFORE_START_CODE;
+}
+
+const CONTRACT_START_FIELD_IDS = {
+    year: "계약 시작 년도",
+    month: "계약 시작 월",
+    day: "계약 시작 일",
+} as const;
+
+/** `YYYY-MM-DD` for a real calendar date, else null. */
+function isoDateFromParts(year: number, month: number, day: number): string | null {
+    if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (
+        date.getUTCFullYear() !== year
+        || date.getUTCMonth() !== month - 1
+        || date.getUTCDate() !== day
+    ) {
+        return null;
+    }
+    return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/** A stored period start (`YYYY-MM-DD` or `YYYYMMDD`) as an ISO date, null when it is no real date. */
+function isoDateFromStoredStart(start: string, compact: boolean): string | null {
+    const digits = compact ? start : start.replace(/-/g, "");
+    return isoDateFromParts(
+        Number(digits.slice(0, 4)),
+        Number(digits.slice(4, 6)),
+        Number(digits.slice(6, 8)),
+    );
+}
+
+function parseServicePeriodStart(value: string): { start: string; compact: boolean } | null {
+    const trimmed = value.trim();
+    const dashed = DASHED_SERVICE_PERIOD_REGEX.exec(trimmed);
+    if (dashed) return { start: dashed[1]!, compact: false };
+    const compact = COMPACT_SERVICE_PERIOD_REGEX.exec(trimmed);
+    if (compact) return { start: compact[1]!, compact: true };
+    return null;
+}
+
+function readDocumentFieldEntries(doc: unknown, fieldId: string): Array<{ id: string; value?: unknown }> {
+    const record = doc as { fields?: unknown; document?: { fields?: unknown } } | null | undefined;
+    const fields = record?.fields ?? record?.document?.fields;
+    if (!Array.isArray(fields)) return [];
+    return fields.filter((field): field is { id: string; value?: unknown } =>
+        typeof field === "object"
+        && field !== null
+        && typeof (field as { id?: unknown }).id === "string"
+        && (field as { id: string }).id.trim() === fieldId,
+    );
+}
+
+/**
+ * The start date the document already prints in its `서비스 기간` field. A
+ * template without the field is `absent`; a field whose value is neither stored
+ * format (a duration such as `10일`, or empty) is `unrecognized`.
+ */
+function readStaffCompletionServicePeriodStart(doc: unknown): StaffCompletionServicePeriodStart {
+    const record = doc as { fields?: unknown; document?: { fields?: unknown } } | null | undefined;
+    if (!Array.isArray(record?.fields ?? record?.document?.fields)) return { kind: "absent" };
+
+    const entries = readDocumentFieldEntries(doc, SERVICE_PERIOD_FIELD_ID);
+    if (entries.length === 0) return { kind: "absent" };
+
+    for (const { value } of entries) {
+        if (typeof value !== "string") continue;
+        const parsed = parseServicePeriodStart(value);
+        if (parsed) return { kind: "found", ...parsed };
+    }
+    return { kind: "unrecognized" };
+}
+
+/** The first non-empty text value of a field that matches the pattern, trimmed. */
+function readFieldText(doc: unknown, fieldId: string, pattern: RegExp): string | null {
+    for (const { value } of readDocumentFieldEntries(doc, fieldId)) {
+        if (typeof value !== "string") continue;
+        const trimmed = value.trim();
+        if (pattern.test(trimmed)) return trimmed;
+    }
+    return null;
+}
+
+/** The contract's own 계약 시작 년도/월/일 fields as an ISO date, only when all three are valid. */
+function readContractStartFieldsDate(doc: unknown): string | null {
+    const rawYear = readFieldText(doc, CONTRACT_START_FIELD_IDS.year, /^(?:\d{2}|\d{4})$/);
+    const rawMonth = readFieldText(doc, CONTRACT_START_FIELD_IDS.month, /^\d{1,2}$/);
+    const rawDay = readFieldText(doc, CONTRACT_START_FIELD_IDS.day, /^\d{1,2}$/);
+    if (rawYear === null || rawMonth === null || rawDay === null) return null;
+    // The regional templates print the century prefix outside the year field.
+    const year = rawYear.length === 2 ? 2000 + Number(rawYear) : Number(rawYear);
+    return isoDateFromParts(year, Number(rawMonth), Number(rawDay));
+}
+
+/**
+ * The start date the contract prints, as an ISO date, or null when it cannot be
+ * read. A caller-supplied service period is read on its own, without touching
+ * the document (the fields are not requested for it). Otherwise the document's
+ * `서비스 기간` start wins, then its 계약 시작 년도/월/일 fields.
+ */
+function readContractStartDate(doc: unknown, explicitServicePeriod: string | undefined): string | null {
+    if (explicitServicePeriod) {
+        const parsed = parseServicePeriodStart(explicitServicePeriod);
+        return parsed ? isoDateFromStoredStart(parsed.start, parsed.compact) : null;
+    }
+    const period = readStaffCompletionServicePeriodStart(doc);
+    if (period.kind === "found") {
+        const fromPeriod = isoDateFromStoredStart(period.start, period.compact);
+        if (fromPeriod) return fromPeriod;
+    }
+    return readContractStartFieldsDate(doc);
+}
 export const EFORMSIGN_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 export const EFORMSIGN_DOWNLOAD_TIMEOUT_MS = 30_000;
 export const EFORMSIGN_STATUS_READ_TIMEOUT_MS = 2_000;
@@ -315,9 +457,12 @@ export class EformsignService {
         prefillAmounts?: StaffCompletionPrefillAmounts,
     ) {
         this.assertConfigured();
+        // The end date is also printed inside `서비스 기간`; unless the caller
+        // supplies the whole period, its current start comes from the document.
+        const needsDocumentServicePeriod = prefillEndDate !== undefined && !prefillAmounts?.servicePeriod;
         const doc = this.vendorStubsEnabled
             ? buildEformsignStubDocument(documentId)
-            : await this.fetchStaffCompletionDocument(documentId, accessToken);
+            : await this.fetchStaffCompletionDocument(documentId, accessToken, undefined, needsDocumentServicePeriod);
         const templateId =
             doc?.detail_template_info?.id ??
             doc?.template?.id ??
@@ -326,7 +471,7 @@ export class EformsignService {
             throw new BadGatewayException(codeOnlyProblemBody("UPSTREAM_INVALID_RESPONSE"));
         }
 
-        const prefill = this.buildStaffCompletionPrefill(prefillEndDate, prefillAmounts);
+        const prefill = this.buildStaffCompletionPrefill(documentId, doc, prefillEndDate, prefillAmounts);
 
         return {
             company: {
@@ -358,6 +503,8 @@ export class EformsignService {
     }
 
     private buildStaffCompletionPrefill(
+        documentId: string,
+        doc: unknown,
         prefillEndDate?: string,
         prefillAmounts?: StaffCompletionPrefillAmounts,
     ) {
@@ -376,6 +523,14 @@ export class EformsignService {
                 }));
             }
 
+            // The end date is written into a signed contract, so it must never
+            // precede the start date the same document prints. Refuse before
+            // anything is sent; an unreadable start keeps today's behaviour.
+            const contractStart = readContractStartDate(doc, prefillAmounts?.servicePeriod);
+            if (contractStart !== null && prefillEndDate < contractStart) {
+                throw staffCompletionEndBeforeStartException();
+            }
+
             const [year, month, day] = prefillEndDate.split("-");
             dateFields.push(
                 // The live regional templates print the century prefix (`20`)
@@ -385,6 +540,11 @@ export class EformsignService {
                 { id: EFORMSIGN_END_DATE_FIELD_IDS.month, value: month!, enabled: true, required: false },
                 { id: EFORMSIGN_END_DATE_FIELD_IDS.day, value: day!, enabled: true, required: false },
             );
+
+            if (!prefillAmounts?.servicePeriod) {
+                const servicePeriod = this.buildDocumentServicePeriodField(documentId, doc, prefillEndDate);
+                if (servicePeriod) dateFields.push(servicePeriod);
+            }
         }
 
         // Plain integer strings without separators, matching what
@@ -402,6 +562,27 @@ export class EformsignService {
             : [];
 
         return { fields: [...dateFields, ...amountFields] };
+    }
+
+    /** Moves the end of the document's own `서비스 기간` to the completion end date, keeping its format. */
+    private buildDocumentServicePeriodField(documentId: string, doc: unknown, prefillEndDate: string) {
+        const current = readStaffCompletionServicePeriodStart(doc);
+        if (current.kind === "absent") return undefined;
+        if (current.kind === "unrecognized") {
+            // Never log the value: it can carry customer data.
+            this.logger.warn(
+                `Document ${documentId} has a 서비스 기간 field in neither stored format; prefilling the end date only`,
+            );
+            return undefined;
+        }
+
+        const end = current.compact ? prefillEndDate.replace(/-/g, "") : prefillEndDate;
+        return {
+            id: SERVICE_PERIOD_FIELD_ID,
+            value: `${current.start} ~ ${end}`,
+            enabled: true,
+            required: false,
+        };
     }
 
     /**
@@ -1002,8 +1183,10 @@ export class EformsignService {
         documentId: string,
         accessToken: string,
         signal?: AbortSignal,
+        includeFields = false,
     ): Promise<any> {
         const params = new URLSearchParams({ include_detail_template_info: "true" });
+        if (includeFields) params.set("include_fields", "true");
         const docRes = await fetch(`${this.EFORMSIGN_DOC_API_URL}/v2.0/api/documents/${documentId}?${params}`, {
             headers: { Authorization: `Bearer ${accessToken}` },
             ...(signal ? { signal } : {}),
