@@ -19,8 +19,9 @@ import { RowTracker } from "../helpers/tracker";
  * SI-CONTRACT-05 / SI-CONTRACT-06 — document job lifecycle over the real
  * database: requestKey/activeKey idempotency, the `FOR UPDATE SKIP LOCKED`
  * lease claim, lease-token-guarded terminal writes, activeKey release on
- * terminal, the auto-finalize attempt accounting, and the nightly job that ends
- * because its contract is no longer due. The job repository and
+ * terminal, the auto-finalize attempt accounting, the nightly job that ends
+ * because its contract is no longer due, and a staff request taking over a
+ * nightly job that is only waiting. The job repository and
  * service are the real production classes; only the client repository
  * collaborator (not used by the finalize path) is stubbed. Every job a case
  * creates is driven to a terminal state before the case ends, so the global
@@ -486,6 +487,114 @@ describeReal("eformsign document job lifecycle (real PostgreSQL)", () => {
         expect(held.status).toBe("processing");
         expect(held.activeKey).not.toBeNull();
         expect(await jobRepository.markCompleted(job.id, newLease!, doc.documentId)).not.toBeNull();
+    });
+
+    /** A nightly finalize job for a fresh contract, as the scheduler queues it. */
+    async function enqueueNightly() {
+        const doc = await createContractDoc(handle, tracker, branchId, { clientId: null });
+        const nightly = {
+            branchId,
+            documentId: doc.documentId,
+            requestKey: `auto_finalize:${doc.documentId}:2026-12-29`,
+            source: "auto_finalize" as const,
+            prefillEndDate: "2026-12-10",
+        };
+        const job = (await jobService.enqueueFinalizeDocument(nightly)).job;
+        const staff = {
+            branchId,
+            documentId: doc.documentId,
+            requestKey: `si-staff-${doc.documentId}`,
+            source: "staff" as const,
+            prefillEndDate: "2026-12-20",
+        };
+        return { doc, job, nightly, staff };
+    }
+    const readJob = (id: string) => raw.eformsign_document_job.findUniqueOrThrow({ where: { id } });
+
+    invariant("SI-CONTRACT-05", "a staff finalize request takes over a nightly job waiting for its retry and runs at once", async () => {
+        const { doc, job, nightly, staff } = await enqueueNightly();
+        const lease = await claimOnce(job.id);
+        expect(lease).not.toBeNull();
+        expect(await jobRepository.scheduleRetry(job.id, lease!, new Date(Date.now() + 60 * 60 * 1000), "SI_PRE_SEND")).not.toBeNull();
+
+        const taken = await jobService.enqueueFinalizeDocument(staff);
+
+        expect(taken.existing).toBe(false);
+        expect(taken.job.id).toBe(job.id);
+        const row = await readJob(job.id);
+        expect(row).toEqual(expect.objectContaining({
+            source: "staff", status: "queued", requestKey: staff.requestKey, activeKey: `finalize:${doc.documentId}`,
+            attempts: 0, progressStep: "queued", progressDetail: null, lastErrorCode: null, startedAt: null,
+        }));
+        expect(row.payload).toEqual({ documentId: doc.documentId, prefillEndDate: "2026-12-20" });
+        expect(row.nextAttemptAt.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
+
+        // The same request sent again finds its own job, and tonight's key converges on it
+        // without changing it.
+        expect((await jobService.enqueueFinalizeDocument(staff)).existing).toBe(true);
+        const again = await jobService.enqueueFinalizeDocument(nightly);
+        expect(again.existing).toBe(true);
+        expect(again.job.id).toBe(job.id);
+        expect(await readJob(job.id)).toEqual(row);
+        expect(await raw.eformsign_document_job.count({ where: { documentId: doc.documentId } })).toBe(1);
+        // Runnable now, although the retry it took over was an hour away.
+        const staffLease = await claimOnce(job.id);
+        expect(staffLease).not.toBeNull();
+        await jobRepository.markCompleted(job.id, staffLease!, doc.documentId);
+    });
+
+    invariant("SI-CONTRACT-05", "a staff finalize request leaves a claimed nightly job and one marked sent untouched", async () => {
+        const { doc, job, staff } = await enqueueNightly();
+        const lease = await claimOnce(job.id);
+        expect(lease).not.toBeNull();
+        const claimed = await readJob(job.id);
+
+        expect((await jobService.enqueueFinalizeDocument(staff)).existing).toBe(true);
+        expect(await readJob(job.id)).toEqual(claimed);
+        expect(await jobRepository.markCompleted(job.id, lease!, doc.documentId)).not.toBeNull();
+
+        // No normal path requeues a job that has sent; the row predicate refuses it anyway.
+        const sent = await enqueueNightly();
+        await raw.eformsign_document_job.update({ where: { id: sent.job.id }, data: { progressStep: "sent" } });
+        const queuedSent = await readJob(sent.job.id);
+        expect((await jobService.enqueueFinalizeDocument(sent.staff)).existing).toBe(true);
+        expect(await readJob(sent.job.id)).toEqual(queuedSent);
+        await drainJob(sent.job.id);
+    });
+
+    invariant("SI-CONTRACT-05", "a claim committing while a staff request is being queued wins over the takeover", async () => {
+        const { job, staff } = await enqueueNightly();
+        const holderConnection = new PrismaClient();
+        await holderConnection.$connect();
+        try {
+            let release!: () => void;
+            let locked!: () => void;
+            const lockedPromise = new Promise<void>((resolve) => {
+                locked = resolve;
+            });
+            const leaseToken = "00000000-0000-4000-8000-00000000c1a1";
+            const held = holderConnection.$transaction(async (tx) => {
+                await tx.eformsign_document_job.update({ where: { id: job.id }, data: { status: "processing", leaseToken } });
+                locked();
+                await new Promise<void>((resolve) => {
+                    release = resolve;
+                });
+            });
+            await lockedPromise;
+
+            const pending = jobService.enqueueFinalizeDocument(staff);
+            await sleep(300);
+            release();
+            await held;
+
+            expect((await pending).existing).toBe(true);
+            expect(await readJob(job.id)).toEqual(expect.objectContaining({
+                source: "auto_finalize", status: "processing", leaseToken,
+            }));
+            await jobRepository.markCompleted(job.id, leaseToken);
+        } finally {
+            await holderConnection.$disconnect();
+        }
     });
 
     invariant("SI-CONTRACT-06", "findDueEndDate agrees with the nightly selection for a due and a not-due contract", async () => {

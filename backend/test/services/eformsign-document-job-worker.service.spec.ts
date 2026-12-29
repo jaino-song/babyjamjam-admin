@@ -3042,8 +3042,6 @@ describe("nightly contract auto-finalization", () => {
         expect(autoFinalizeScheduler.recordParked).not.toHaveBeenCalled();
     });
 
-    // A 문서 수정 holds the finalize lock and can change the start date the end date is checked
-    // against, so a job can meet both refusals, in either order.
     // A 문서 수정 can move the end date after the job was queued, and completion cannot be
     // undone, so the queued date is not trusted by a run that has sent nothing yet.
     describe("a nightly job that has not sent anything", () => {
@@ -3150,6 +3148,8 @@ describe("nightly contract auto-finalization", () => {
         });
     });
 
+    // A 문서 수정 holds the finalize lock and can change the start date the end date is checked
+    // against, so a job can meet both refusals, in either order.
     describe("a 문서 수정 and a refused end date on one document", () => {
         const CAUSE_CODE = "END_DATE_BEFORE_CONTRACT_START";
         const HELD_BY_EDIT = {

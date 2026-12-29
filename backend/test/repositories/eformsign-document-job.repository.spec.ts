@@ -144,6 +144,8 @@ describe("SbEformsignDocumentJobRepository", () => {
             const statement = sqlText(query);
             if (!/UPDATE "eformsign_document_job"/.test(statement)) continue;
             if (statement.includes("WITH picked AS") || statement.includes("SET progress_step = CASE")) continue;
+            // A staff request taking over a waiting nightly job starts a fresh attempt too.
+            if (statement.includes("SET source =")) continue;
             expect(statement).not.toContain("progress_detail");
         }
     });
@@ -1050,6 +1052,80 @@ describe("SbEformsignDocumentJobRepository", () => {
         const retried = await repository.scheduleRetry(dispatchJobId, dispatchLeaseToken, new Date(), "PRE_SEND_FAILURE");
         expect(retried?.progressDetail).toBe("info-inserted");
         expect(sqlText(queryRaw.mock.calls[0][0])).not.toContain("progress_detail");
+    });
+
+    describe("a staff finalize request meeting a waiting nightly job", () => {
+        const staffUserId = "33333333-3333-4333-8333-333333333333";
+        const nightly = (overrides: Record<string, unknown> = {}) => row({
+            job_type: "finalize_document", source: "auto_finalize", document_id: "doc-1",
+            request_key: "auto_finalize:doc-1:2026-12-29", active_key: "finalize:doc-1",
+            payload: { documentId: "doc-1", prefillEndDate: "2026-12-10" }, attempts: 1,
+            last_error_code: "HEADLESS_EXECUTION_FAILURE", ...overrides,
+        });
+        const staffPayload = { documentId: "doc-1", prefillEndDate: "2026-12-20" };
+        const staffInput = {
+            branchId: row().branch_id, clientId: 7, documentId: "doc-1", jobType: "finalize_document" as const,
+            source: "staff" as const, requestKey: "staff-request", activeKey: "finalize:doc-1",
+            payload: staffPayload, payloadFingerprint: "c".repeat(64), createdByUserId: staffUserId,
+        };
+
+        it("turns the waiting job into the staff's own job in one guarded update", async () => {
+            const taken = nightly({
+                source: "staff", request_key: "staff-request", payload: staffPayload, attempts: 0, last_error_code: null,
+            });
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([nightly()]).mockResolvedValueOnce([taken]);
+
+            const result = await repository.enqueue(staffInput);
+
+            expect(result.existing).toBe(false);
+            expect(result.job.source).toBe("staff");
+            expect(queryRaw).toHaveBeenCalledTimes(3);
+            const update = queryRaw.mock.calls[2][0] as Prisma.Sql;
+            const statement = sqlText(update).replace(/\s+/g, " ");
+            expect(statement).toContain("SET source =");
+            expect(statement).toContain("attempts = 0, next_attempt_at = now()");
+            expect(statement).toContain("status = 'queued' AND source = 'auto_finalize' AND job_type = 'finalize_document'");
+            expect(statement).toContain("COALESCE(progress_step, '') NOT IN ('creating', 'sent')");
+            expect(statement).toContain("COALESCE(progress_detail, '') NOT IN ('creating', 'sent')");
+            expect(statement).not.toContain("SET active_key");
+            expect(update.values).toEqual(expect.arrayContaining([
+                "staff", "staff-request", JSON.stringify(staffPayload), "c".repeat(64), staffUserId, row().id,
+            ]));
+        });
+
+        it("returns the nightly job as it is when the guarded update finds it claimed or already sent", async () => {
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([nightly()]).mockResolvedValueOnce([]);
+            const result = await repository.enqueue(staffInput);
+            expect(queryRaw).toHaveBeenCalledTimes(3);
+            expect(result.existing).toBe(true);
+            expect(result.job.source).toBe("auto_finalize");
+        });
+
+        it.each(["processing", "reconciling", "failed", "requires_attention"])("does not try to change a %s nightly job", async (status) => {
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([nightly({ status })]);
+            const result = await repository.enqueue(staffInput);
+            expect(result.existing).toBe(true);
+            expect(queryRaw).toHaveBeenCalledTimes(2);
+        });
+
+        it("never lets a nightly request change a staff job", async () => {
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([nightly({ source: "staff", request_key: "staff-request" })]);
+            const result = await repository.enqueue({
+                ...staffInput, source: "auto_finalize", requestKey: "auto_finalize:doc-1:2026-12-30", createdByUserId: null,
+            });
+            expect(result.existing).toBe(true);
+            expect(result.job.source).toBe("staff");
+            expect(queryRaw).toHaveBeenCalledTimes(2);
+        });
+
+        it("replays the staff's own request key without rewriting the job", async () => {
+            queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([nightly({
+                source: "staff", request_key: "staff-request", payload_fingerprint: "c".repeat(64),
+            })]);
+            const result = await repository.enqueue(staffInput);
+            expect(result.existing).toBe(true);
+            expect(queryRaw).toHaveBeenCalledTimes(2);
+        });
     });
 
     describe("claimRecovery", () => {
