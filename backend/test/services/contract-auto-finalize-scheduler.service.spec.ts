@@ -361,6 +361,15 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         expect(notificationService.sendToBranchUsers.mock.calls[0][2]).toContain("3회");
     });
 
+    it("states the cause in the exhaustion notice when the end date is before the contract start", async () => {
+        await service.recordTerminalFailure("doc-1", "END_DATE_BEFORE_CONTRACT_START", 3);
+
+        expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(1);
+        expect(notificationService.sendToBranchUsers.mock.calls[0][2]).toBe(
+            "송가연님의 계약서 자동 검토 완료가 3회 모두 실패했어요. 종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인해 주세요. (END_DATE_BEFORE_CONTRACT_START)",
+        );
+    });
+
     it("does not notify below the branch's attempt limit", async () => {
         await service.recordTerminalFailure("doc-1", "PRE_SEND_RETRY_EXHAUSTED", 2);
 

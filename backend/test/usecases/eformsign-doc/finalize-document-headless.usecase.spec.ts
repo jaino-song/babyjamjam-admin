@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { Logger } from "@nestjs/common";
-import type { EformsignDocumentWorkflowState } from "application/services/eformsign.service";
+import {
+    staffCompletionEndBeforeStartException,
+    type EformsignDocumentWorkflowState,
+} from "application/services/eformsign.service";
 import { FinalizeDocumentHeadlessUsecase } from "application/usecases/eformsign-doc/finalize-document-headless.usecase";
 import {
     EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER,
@@ -1257,5 +1260,104 @@ describe("FinalizeDocumentHeadlessUsecase nightly provider-step check", () => {
         await run(usecase, options);
 
         expect(headlessService.dispatchFinalize).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("FinalizeDocumentHeadlessUsecase end date before the contract start", () => {
+    const INTENT = { id: "intent-1", branchId: "branch-1" };
+    const REASON = "end_date_before_contract_start";
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    function build() {
+        const eformsignService = {
+            generateStaffCompletionOptions: jest.fn().mockRejectedValue(staffCompletionEndBeforeStartException()),
+            fetchDocumentWorkflowState: jest.fn().mockResolvedValue({ statusCode: "070" }),
+        };
+        const headlessService = { dispatchFinalize: jest.fn() };
+        const dispatchBoundary = {
+            claim: jest.fn().mockResolvedValue({ disposition: "claimed", intent: INTENT }),
+            releaseBeforeSend: jest.fn().mockResolvedValue(null),
+            markAccepted: jest.fn().mockResolvedValue(null),
+            markUncertain: jest.fn().mockResolvedValue(null),
+        };
+        const repository = {
+            findByDocumentId: jest.fn().mockResolvedValue({
+                id: 42,
+                documentId: "doc-1",
+                documentKind: EFORMSIGN_DOCUMENT_KIND.CONTRACT,
+                clientId: 7,
+                employeeScheduleId: null,
+                templateId: "template-1",
+                statusType: "070",
+                expired: false,
+                updatedDate: new Date("2026-10-01T00:00:00.000Z"),
+            }),
+        };
+        const progressService = { emit: jest.fn() };
+        const usecase = new FinalizeDocumentHeadlessUsecase(
+            eformsignService as never,
+            headlessService as never,
+            createCredentialBoundary() as never,
+            progressService as never,
+            undefined,
+            undefined,
+            repository as never,
+            { assertAssignedClient: jest.fn().mockResolvedValue({ scheduleId: 1 }) } as never,
+            dispatchBoundary as never,
+        );
+        return { usecase, headlessService, dispatchBoundary, progressService };
+    }
+
+    it.each([
+        ["a staff finalize", {}],
+        ["the nightly job", { requireProviderStep: true }],
+    ])("ends %s in a registered pre-send failure with the dispatch intent released", async (_label, options) => {
+        jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+        jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        const { usecase, headlessService, dispatchBoundary, progressService } = build();
+
+        await expect(usecase.execute({
+            documentId: "doc-1",
+            branchId: "branch-1",
+            prefillEndDate: "2026-12-04",
+            progressId: "progress-1",
+            ...options,
+        }, TEST_PRINCIPAL)).resolves.toEqual({
+            ok: false,
+            reason: REASON,
+            // Nothing was sent: the nightly worker must read this as a pre-send
+            // failure, never as an ambiguous send that needs reconciliation.
+            fallbackHint: "iframe",
+            dispatchIntentId: "intent-1",
+            durationMs: expect.any(Number),
+            code: "CONTRACT_END_DATE_BEFORE_START",
+            outcome: "NOT_APPLIED",
+            recovery: RECOVERY_NONE,
+        });
+
+        expect(headlessService.dispatchFinalize).not.toHaveBeenCalled();
+        expect(dispatchBoundary.releaseBeforeSend).toHaveBeenCalledTimes(1);
+        expect(dispatchBoundary.releaseBeforeSend).toHaveBeenCalledWith(INTENT, REASON);
+        expect(dispatchBoundary.markUncertain).not.toHaveBeenCalled();
+        expect(dispatchBoundary.markAccepted).not.toHaveBeenCalled();
+        expect(progressService.emit).toHaveBeenCalledWith("progress-1", "failed", REASON, undefined);
+    });
+
+    it("still reports any other options failure with its sanitized message", async () => {
+        jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+        const { usecase, dispatchBoundary } = build();
+        (usecase as any).eformsignService.generateStaffCompletionOptions.mockRejectedValue(new Error("vendor exploded"));
+
+        await expect(usecase.execute({
+            documentId: "doc-1", branchId: "branch-1", prefillEndDate: "2026-12-04",
+        }, TEST_PRINCIPAL)).resolves.toMatchObject({
+            ok: false,
+            reason: "vendor exploded",
+            code: "DOCUMENT_FINALIZE_FAILED",
+        });
+        expect(dispatchBoundary.releaseBeforeSend).toHaveBeenCalledWith(INTENT, "vendor exploded");
     });
 });

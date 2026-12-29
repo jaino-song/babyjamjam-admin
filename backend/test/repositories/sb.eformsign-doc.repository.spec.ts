@@ -3180,6 +3180,37 @@ describe("SbEformsignDocRepository", () => {
         });
     });
 
+    it("gives the client's end date only to the client's current contract, not to an older one", async () => {
+        const listed = [
+            { documentId: "contract-new", clientId: 55, stepRecipientName: "", documentKind: "contract", serviceRecordCase: null },
+            { documentId: "contract-old", clientId: 55, stepRecipientName: "", documentKind: "contract", serviceRecordCase: null },
+        ];
+        // The current-contract lookup reads the same table newest first
+        // (createdDate desc), so the newer contract comes back first.
+        const currentLookupRows = [
+            { clientId: 55, documentId: "contract-new", documentKind: "contract", serviceRecordCaseId: null, templateId: "template-1" },
+            { clientId: 55, documentId: "contract-old", documentKind: "contract", serviceRecordCaseId: null, templateId: "template-1" },
+        ];
+        eformsignDocModel.findMany.mockImplementation(async ({ where }: { where: { serviceRecordCaseId?: null } }) =>
+            where.serviceRecordCaseId === null ? currentLookupRows : listed);
+        repository = new SbEformsignDocRepository({
+            eformsign_doc: eformsignDocModel,
+            client: {
+                findMany: jest.fn().mockResolvedValue([
+                    { id: 55, name: "Local client", phone: "01011111111", endDate: new Date("2026-12-21T00:00:00.000Z") },
+                ]),
+            },
+            employee_schedule: { findMany: jest.fn().mockResolvedValue([]) },
+        } as unknown as PrismaService);
+
+        const result = await repository.findClientNamesByBranch("branch-1");
+
+        expect(result.map(({ documentId, clientEndDate }) => [documentId, clientEndDate])).toEqual([
+            ["contract-new", "2026-12-21"],
+            ["contract-old", null],
+        ]);
+    });
+
     it("uses the service record mom name for snapshot document client summaries", async () => {
         const clientFindMany = jest.fn().mockResolvedValue([
             { id: 55, name: "고객 원본명", phone: "01000006621" },

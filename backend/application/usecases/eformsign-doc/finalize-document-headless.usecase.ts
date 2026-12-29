@@ -5,7 +5,9 @@ import type { ProblemCode, ProblemOutcome, ProblemRecovery } from "@babyjamjam/s
 import {
     EformsignDocumentWorkflowState,
     EformsignService,
+    STAFF_COMPLETION_END_BEFORE_START_REASON,
     StaffCompletionPrefillAmounts,
+    isStaffCompletionEndBeforeStartError,
 } from "application/services/eformsign.service";
 import { EformsignHeadlessService } from "infrastructure/automation/eformsign-headless.service";
 import { EformsignHeadlessProgressService } from "application/services/eformsign-headless-progress.service";
@@ -125,6 +127,12 @@ const FINALIZE_REASON_PROBLEMS: Readonly<Record<string, {
     dispatch_already_accepted: { code: "DISPATCH_ALREADY_ACCEPTED", outcome: "UNKNOWN", recovery: RECOVERY_CHECK_STATUS },
     dispatch_uncertain_manual_reconciliation_required: { code: "DISPATCH_UNCERTAIN", outcome: "UNKNOWN", recovery: RECOVERY_CHECK_STATUS },
     eformsign_terminal_failure: { code: "EFORMSIGN_TERMINAL_FAILURE", outcome: "FAILED", recovery: RECOVERY_NONE },
+    // Refused while building the editor options, before any send: nothing was written.
+    [STAFF_COMPLETION_END_BEFORE_START_REASON]: {
+        code: "CONTRACT_END_DATE_BEFORE_START",
+        outcome: "NOT_APPLIED",
+        recovery: RECOVERY_NONE,
+    },
 });
 
 /**
@@ -527,7 +535,10 @@ export class FinalizeDocumentHeadlessUsecase {
                 },
             );
         } catch (error) {
-            const reason = sanitizeEformsignErrorMessage(error || "unknown headless finalize error");
+            const endBeforeStart = isStaffCompletionEndBeforeStartError(error);
+            const reason = endBeforeStart
+                ? STAFF_COMPLETION_END_BEFORE_START_REASON
+                : sanitizeEformsignErrorMessage(error || "unknown headless finalize error");
             if (dispatchIntent) {
                 if (sendWasAttempted) {
                     await this.dispatchBoundary?.markUncertain(dispatchIntent, reason, params.documentId).catch((persistError) => {
@@ -537,7 +548,14 @@ export class FinalizeDocumentHeadlessUsecase {
                     await this.dispatchBoundary?.releaseBeforeSend(dispatchIntent, reason).catch(() => undefined);
                 }
             }
-            this.logger.error(`FinalizeDocumentHeadlessUsecase failed: ${reason}`);
+            if (endBeforeStart) {
+                // A refusal, not a fault: the document was never touched.
+                this.logger.warn(
+                    `Finalize refused for ${params.documentId}: the end date is before the contract start date.`,
+                );
+            } else {
+                this.logger.error(`FinalizeDocumentHeadlessUsecase failed: ${reason}`);
+            }
             this.progressService.emit(params.progressId, "failed", reason, latestProgressStep);
             return {
                 ok: false,
