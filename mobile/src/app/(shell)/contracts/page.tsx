@@ -1108,7 +1108,12 @@ function buildClientPrefillFromContract(
 
 function contractEndDateInputValue(
   doc: EformsignDocument,
+  clientEndDate: string | null | undefined,
 ): string {
+  // 서명 뒤에 종료일이 바뀔 수 있어, 계약서에 적힌 날짜보다 고객의 최종 종료일을 먼저 쓴다.
+  const finalEndDate = normalizeDateToYymmdd(clientEndDate ?? "");
+  if (finalEndDate) return finalEndDate;
+
   const clientPrefill = buildClientPrefillFromContract(doc);
   if (clientPrefill.endDate) return clientPrefill.endDate;
 
@@ -2059,7 +2064,8 @@ export default function ContractsPage() {
   const deleteDocument = useDeleteEformsignDocument();
   const { isLoaded: isEformsignLoaded, openDocument } = useEformsign();
   const [finalizeDoc, setFinalizeDoc] = useState<EformsignDocument | null>(null);
-  const [finalizeEndDateInput, setFinalizeEndDateInput] = useState("");
+  // null이면 직원이 고치지 않은 상태라, 고객 정보가 늦게 와도 기본 날짜가 따라 바뀐다.
+  const [finalizeEndDateEdit, setFinalizeEndDateEdit] = useState<string | null>(null);
   const [isFinalizeDialogOpen, setIsFinalizeDialogOpen] = useState(false);
   const [isServiceRecordFinalizeConfirmOpen, setIsServiceRecordFinalizeConfirmOpen] = useState(false);
   const [isFinalizeSubmitting, setIsFinalizeSubmitting] = useState(false);
@@ -2148,7 +2154,7 @@ export default function ContractsPage() {
             closeStaffIframe();
             setStaffDocumentOption(null);
             setFinalizeDoc(null);
-            setFinalizeEndDateInput("");
+            setFinalizeEndDateEdit(null);
             completeContractMutation("finalize", documentId);
             toast({ variant: "success", description: "계약서를 완료 처리했어요" });
             queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
@@ -2210,18 +2216,13 @@ export default function ContractsPage() {
     setFinalizeProgress(INITIAL_HEADLESS_PROGRESS);
 
     if (isServiceRecordDocument(doc, serviceRecordTemplateIds)) {
-      setFinalizeEndDateInput("");
+      setFinalizeEndDateEdit(null);
       setIsFinalizeDialogOpen(false);
       setIsServiceRecordFinalizeConfirmOpen(true);
       return;
     }
 
-    setFinalizeEndDateInput(resolveFinalizeDateInput(
-      finalizeDoc?.id,
-      doc.id,
-      finalizeEndDateInput,
-      contractEndDateInputValue(doc),
-    ));
+    setFinalizeEndDateEdit(resolveFinalizeDateInput(finalizeDoc?.id, doc.id, finalizeEndDateEdit, null));
     setIsServiceRecordFinalizeConfirmOpen(false);
     setIsFinalizeDialogOpen(true);
   };
@@ -2379,7 +2380,7 @@ export default function ContractsPage() {
             description: `${isServiceRecordFinalize ? "제공기록지" : "계약서"}를 완료 처리했어요`,
           });
           setFinalizeDoc(null);
-          setFinalizeEndDateInput("");
+          setFinalizeEndDateEdit(null);
         }, 800);
         return;
       }
@@ -2637,7 +2638,7 @@ export default function ContractsPage() {
   };
   const isStatusCountsUnavailable = (isStatusCountsError || isTemplateIdLoadFailed) && statusCountsData === undefined;
   const isStatusCountsStale = isStatusCountsError && statusCountsData !== undefined;
-  const { data: documentClientSummaries = [] } = useQuery({
+  const { data: documentClientSummaries = [], isPending: isClientSummariesPending } = useQuery({
     queryKey: ["eformsign-doc-client-names"],
     queryFn: eformsignApi.getDocumentClientNames,
     enabled: isAuthenticated,
@@ -2664,6 +2665,14 @@ export default function ContractsPage() {
     () => new Map(documentClientSummaries.map((summary) => [summary.documentId, summary])),
     [documentClientSummaries],
   );
+  const isFinalizeEndDatePending = finalizeEndDateEdit === null && isClientSummariesPending;
+  let finalizeEndDateInput = finalizeEndDateEdit ?? "";
+  if (finalizeDoc && finalizeEndDateEdit === null && !isClientSummariesPending) {
+    finalizeEndDateInput = contractEndDateInputValue(
+      finalizeDoc,
+      documentClientSummaryById.get(finalizeDoc.id)?.clientEndDate,
+    );
+  }
 
   const missingCustomerNameDocumentIds = useMemo(
     () =>
@@ -2765,12 +2774,7 @@ export default function ContractsPage() {
         : displayDocuments.find((item) => item.id === documentId);
       if (!targetDocument || isServiceRecordDocument(targetDocument, serviceRecordTemplateIds)) return;
       setFinalizeDoc(targetDocument);
-      setFinalizeEndDateInput(resolveFinalizeDateInput(
-        finalizeDoc?.id,
-        documentId,
-        finalizeEndDateInput,
-        contractEndDateInputValue(targetDocument),
-      ));
+      setFinalizeEndDateEdit(resolveFinalizeDateInput(finalizeDoc?.id, documentId, finalizeEndDateEdit, null));
       setFinalizeErrorHint(null);
       setIsServiceRecordFinalizeConfirmOpen(false);
       setIsFinalizeDialogOpen(true);
@@ -2779,7 +2783,7 @@ export default function ContractsPage() {
         if (input instanceof HTMLElement) input.focus();
       }, 0);
     },
-    [displayDocuments, finalizeDoc?.id, finalizeEndDateInput, selectedDetailDoc, serviceRecordTemplateIds],
+    [displayDocuments, finalizeDoc?.id, finalizeEndDateEdit, selectedDetailDoc, serviceRecordTemplateIds],
   );
 
   // 섹션·검색·삭제 필터는 서버가 페이지 slice 이전에 적용한다.
@@ -3232,10 +3236,10 @@ export default function ContractsPage() {
               data-component={CONTRACT_FINALIZE_END_DATE_INPUT_ID}
               className="box-border w-full rounded-xl border-[1.5px] border-v3-border bg-white px-3.5 py-3 text-[0.9rem] text-v3-dark outline-none focus:border-v3-primary"
               value={finalizeEndDateInput}
-              onChange={(e) => setFinalizeEndDateInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              onChange={(e) => setFinalizeEndDateEdit(e.target.value.replace(/\D/g, "").slice(0, 6))}
               inputMode="numeric"
               maxLength={6}
-              placeholder="YYMMDD"
+              placeholder={isFinalizeEndDatePending ? "종료일 불러오는 중" : "YYMMDD"}
               autoFocus
             />
             {finalizeErrorHint ? (
@@ -3260,7 +3264,7 @@ export default function ContractsPage() {
                 className={TWO_BUTTON_MODAL_BUTTON}
                 data-component="mobile_contracts_finalize-dialog_confirm"
                 onClick={() => void handleFinalizeSubmit()}
-                disabled={isFinalizeSubmitting}
+                disabled={isFinalizeSubmitting || isFinalizeEndDatePending}
                 loading={isFinalizeSubmitting}
                 loadingLabel="처리 중"
               >

@@ -41,6 +41,8 @@ import {
 } from "infrastructure/database/eformsign-doc-compat";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { EformsignDocMapper } from "infrastructure/database/mapper/eformsign-doc.mapper";
+import { selectCurrentContractDocument } from "application/utils/current-contract-document";
+import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-document-kind";
 import { extractEformsignContractEndDate } from "application/utils/eformsign-contract-client-candidate";
 import { DELETED_DOCUMENT_STATUS_TYPES } from "application/services/client.service";
 import type { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
@@ -586,6 +588,48 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
         "doc_request_participant",
     ];
 
+    /**
+     * Current contract document id per client (고객-05). Reads only the columns the shared rule
+     * needs, and keeps purge-requested and voided rows: a dead newest contract never makes an
+     * older one current.
+     */
+    private async findCurrentContractDocumentIds(clientIds: readonly number[]): Promise<Map<number, string>> {
+        const current = new Map<number, string>();
+        if (clientIds.length === 0) return current;
+        const rows = await this.prismaService.eformsign_doc.findMany({
+            where: {
+                clientId: { in: [...new Set(clientIds)] },
+                serviceRecordCaseId: null,
+                OR: [
+                    { documentKind: EFORMSIGN_DOCUMENT_KIND.CONTRACT },
+                    { documentKind: null },
+                ],
+            },
+            // selectCurrentContractDocument requires this database order.
+            orderBy: [{ createdDate: "desc" }, { id: "desc" }],
+            select: {
+                clientId: true,
+                documentId: true,
+                documentKind: true,
+                serviceRecordCaseId: true,
+                templateId: true,
+            },
+        });
+        const rowsByClient = new Map<number, typeof rows>();
+        for (const row of rows) {
+            if (row.clientId === null) continue;
+            const group = rowsByClient.get(row.clientId);
+            if (group) group.push(row);
+            else rowsByClient.set(row.clientId, [row]);
+        }
+        const serviceRecordTemplateIds = configuredServiceRecordTemplateIds();
+        for (const [clientId, group] of rowsByClient) {
+            const document = selectCurrentContractDocument(group, serviceRecordTemplateIds);
+            if (document) current.set(clientId, document.documentId);
+        }
+        return current;
+    }
+
     async findReviewStageContracts(): Promise<ReviewStageContract[]> {
         const docs = await this.prismaService.eformsign_doc.findMany({
             where: {
@@ -648,6 +692,10 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
             );
         }
 
+        const currentContractIds = await this.findCurrentContractDocumentIds(
+            providerStageDocs.flatMap((doc) => typeof doc.clientId === "number" ? [doc.clientId] : []),
+        );
+
         return providerStageDocs.map((doc) => {
             const clientRecordCompletion: ClientRecordCompletion =
                 doc.branchId && typeof doc.clientId === "number"
@@ -674,6 +722,8 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                 autoFinalizeLastError: doc.autoFinalizeLastError,
                 clientEndDate: doc.client?.endDate ? clientCalendarDate(doc.client.endDate) : null,
                 clientRecordCompletion,
+                isCurrentContract: typeof doc.clientId === "number"
+                    && currentContractIds.get(doc.clientId) === doc.documentId,
             };
         });
     }
@@ -711,9 +761,10 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
         const clients = clientIds.length > 0
             ? await this.prismaService.client.findMany({
                 where: { branchId: branchid, id: { in: clientIds } },
-                select: { id: true, name: true, phone: true },
+                select: { id: true, name: true, phone: true, endDate: true },
             })
             : [];
+        const currentContractIds = await this.findCurrentContractDocumentIds(clients.map(({ id }) => id));
         const schedules = clientIds.length > 0
             ? await this.prismaService.employee_schedule.findMany({
                 where: {
@@ -751,6 +802,9 @@ export class SbEformsignDocRepository implements IEformsignDocRepository {
                     providerName: d.clientId == null
                         ? null
                         : providerByClientId.get(d.clientId) ?? null,
+                    clientEndDate: client?.endDate && currentContractIds.get(client.id) === d.documentId
+                        ? clientCalendarDate(client.endDate)
+                        : null,
                 };
             });
     }

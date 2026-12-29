@@ -23,6 +23,7 @@ import { SchedulerLeaseService } from "./scheduler-lease.service";
 import {
     CONTRACT_AUTO_FINALIZE_MAX_ATTEMPTS,
     evaluateAutoFinalize,
+    resolveAutoFinalizeEndDate,
     isValidIsoDate,
 } from "./contract-auto-finalize.policy";
 
@@ -212,13 +213,14 @@ export class ContractAutoFinalizeSchedulerService {
             return;
         }
 
+        const endDate = resolveAutoFinalizeEndDate(contract);
         const requestKey = `auto_finalize:${documentId}:${todayKst}`;
         try {
             const result = await this.documentJobService.enqueueFinalizeDocument({
                 branchId,
                 requestKey,
                 documentId,
-                prefillEndDate: contract.contractEndDate ?? undefined,
+                prefillEndDate: endDate ?? undefined,
                 source: "auto_finalize",
                 createdByUserId: null,
             });
@@ -229,7 +231,7 @@ export class ContractAutoFinalizeSchedulerService {
                 return;
             }
             this.logger.log(
-                `[Contract Auto Finalize] Enqueued ${documentId} (end date ${contract.contractEndDate}, request ${requestKey})`,
+                `[Contract Auto Finalize] Enqueued ${documentId} (end date ${endDate}, request ${requestKey})`,
             );
         } catch (error) {
             try {
