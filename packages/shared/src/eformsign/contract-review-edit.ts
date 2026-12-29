@@ -372,6 +372,14 @@ export function contractReviewEditFormState({
     };
 }
 
+/** Which field a refused save sends the user to: the first on screen with an error. */
+export function firstContractReviewErrorKey(
+    fields: readonly ContractReviewEditFieldSpec[],
+    errorFor: (key: ContractReviewEditKey) => string | undefined,
+): ContractReviewEditKey | undefined {
+    return fields.find(({ key }) => errorFor(key))?.key;
+}
+
 /** A server field error is about the value it saw; typing in the field clears it. */
 export function withoutContractReviewFieldError(
     failure: ContractReviewEditFailure | null,

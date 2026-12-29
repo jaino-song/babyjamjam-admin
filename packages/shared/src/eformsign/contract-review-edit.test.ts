@@ -1,6 +1,7 @@
 import { createProblemDetails, type ProblemCode } from "../errors/problem-details";
 import { KR_BUILTIN_CALENDAR } from "../utils/business-days";
 import {
+    firstContractReviewErrorKey,
     CONTRACT_REVIEW_EDIT_COPY,
     CONTRACT_REVIEW_EDIT_FIELD_SPECS,
     CONTRACT_REVIEW_EDIT_MESSAGES,
@@ -122,6 +123,23 @@ describe("contract review edit rules", () => {
         expect(describeContractReviewSaveFailure(problem("DOCUMENT_FINALIZE_IN_PROGRESS")).message)
             .toBe(CONTRACT_REVIEW_EDIT_MESSAGES.busy);
         expect(isContractReviewNotEditable(problem("REQUEST_CONFLICT"))).toBe(true);
+    });
+});
+
+describe("where a refused save sends the user", () => {
+    const fields = CONTRACT_REVIEW_EDIT_FIELD_SPECS;
+
+    it("is the first field with an error in display order, however the errors were found", () => {
+        const errors: Record<string, string> = { provider1Name: "x", contractStartDate: "y" };
+
+        expect(firstContractReviewErrorKey(fields, (key) => errors[key])).toBe("contractStartDate");
+        expect(firstContractReviewErrorKey(fields, () => undefined)).toBeUndefined();
+    });
+
+    it("is never a field the document does not show", () => {
+        const shown = fields.filter(({ key }) => key === "provider1Name");
+
+        expect(firstContractReviewErrorKey(shown, (key) => (key === "serviceCost" ? "x" : undefined))).toBeUndefined();
     });
 });
 

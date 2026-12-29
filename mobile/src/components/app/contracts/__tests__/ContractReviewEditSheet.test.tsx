@@ -560,3 +560,108 @@ describe("on a phone", () => {
         expect(onClose).not.toHaveBeenCalled();
     });
 });
+
+// A save is pressed at the bottom of the scrolled body, and what it says is at the top or far up.
+describe("bringing the result of 저장 into view", () => {
+    const scrollIntoView = jest.fn();
+    const scrolled = () => scrollIntoView.mock.contexts as Element[];
+    const fieldBox = (slug: string) => byDataComponent(`${FORM}_field-${slug}`)!;
+
+    beforeEach(() => {
+        scrollIntoView.mockReset();
+        Element.prototype.scrollIntoView = scrollIntoView;
+    });
+
+    afterEach(() => {
+        delete (Element.prototype as Partial<Element>).scrollIntoView;
+    });
+
+    it("shows the pending text when the save starts", async () => {
+        save.mockReturnValue(new Promise(() => undefined));
+        await openLoaded();
+        type("제공인력 1 성명", "새이름");
+        fireEvent.click(saveButton());
+
+        const pending = await screen.findByText(/최대 1분/);
+        await waitFor(() => expect(scrolled()).toContain(pending));
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+        expect(input("제공인력 1 성명")).toHaveValue("새이름");
+    });
+
+    it("shows a general failure once, as an alert that does not also take focus", async () => {
+        save.mockRejectedValue(new AxiosError("timeout", "ECONNABORTED"));
+        await openLoaded();
+        type("제공인력 1 성명", "새이름");
+        fireEvent.click(saveButton());
+
+        const message = await screen.findByText(CONTRACT_REVIEW_EDIT_MESSAGES.unconfirmed);
+        await waitFor(() => expect(scrolled()).toContain(message));
+        expect(scrolled().filter((element) => element === message)).toHaveLength(1);
+        expect(screen.getAllByRole("alert")).toEqual([message]);
+        expect(document.activeElement).not.toBe(message);
+        expect(input("제공인력 1 성명")).toHaveValue("새이름");
+    });
+
+    it("shows the same failure again when the next save fails too", async () => {
+        save.mockRejectedValue(axiosProblem("DOCUMENT_FINALIZE_IN_PROGRESS"));
+        await openLoaded();
+        type("제공인력 1 성명", "새이름");
+        fireEvent.click(saveButton());
+        await screen.findByText(CONTRACT_REVIEW_EDIT_MESSAGES.busy);
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+        scrollIntoView.mockClear();
+
+        fireEvent.click(saveButton());
+
+        await waitFor(() => expect(scrolled()).toContain(screen.getByText(CONTRACT_REVIEW_EDIT_MESSAGES.busy)));
+    });
+
+    it("focuses the first field with an error on 저장, every time it is pressed", async () => {
+        await openLoaded();
+        type("제공인력 1 성명", "");
+        type("서비스 비용", "1200000");
+
+        fireEvent.click(saveButton());
+
+        await waitFor(() => expect(input("서비스 비용")).toHaveFocus());
+        expect(scrolled()).toContain(fieldBox("service-cost"));
+        expect(scrolled()).not.toContain(fieldBox("provider-1-name"));
+
+        input("제공인력 1 성명").focus();
+        fireEvent.click(saveButton());
+
+        await waitFor(() => expect(input("서비스 비용")).toHaveFocus());
+        expect(save).not.toHaveBeenCalled();
+    });
+
+    it("focuses the field the server refused, once it can take focus again", async () => {
+        save.mockRejectedValue(axiosProblem("VALIDATION_FAILED", [
+            { pointer: "/changes/provider1Contact", code: "INVALID_FORMAT", detail: "x", location: "body" },
+        ]));
+        await openLoaded();
+        type("제공인력 1 연락처", "010-1111-2222");
+        fireEvent.click(saveButton());
+
+        await waitFor(() => expect(input("제공인력 1 연락처")).toHaveFocus());
+        expect(input("제공인력 1 연락처")).toBeEnabled();
+        expect(scrolled()).toContain(fieldBox("provider-1-contact"));
+        expect(scrolled()).not.toContain(screen.getByText(CONTRACT_REVIEW_EDIT_MESSAGES.invalid));
+
+        // Typing clears the field error; it must not move the view again.
+        scrollIntoView.mockClear();
+        type("제공인력 1 연락처", "010-1111-3333");
+        expect(scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it("shows the general message when the server names no field on screen", async () => {
+        save.mockRejectedValue(axiosProblem("VALIDATION_FAILED", [
+            { pointer: "/changes/unknown", code: "INVALID_FORMAT", detail: "x", location: "body" },
+        ]));
+        await openLoaded();
+        type("제공인력 1 성명", "새이름");
+        fireEvent.click(saveButton());
+
+        const message = await screen.findByText(CONTRACT_REVIEW_EDIT_MESSAGES.invalid);
+        await waitFor(() => expect(scrolled()).toContain(message));
+    });
+});

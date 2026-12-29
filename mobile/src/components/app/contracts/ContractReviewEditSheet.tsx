@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   CONTRACT_REVIEW_EDIT_COPY,
   contractReviewEditFieldNotes,
@@ -10,6 +10,7 @@ import {
   contractReviewInputMaxLength,
   contractReviewInputValue,
   describeContractReviewSaveFailure,
+  firstContractReviewErrorKey,
   formatContractReviewAmount,
   isContractReviewDate,
   isContractReviewNotEditable,
@@ -69,6 +70,11 @@ export function ContractReviewEditSheet({
   const [failure, setFailure] = useState<ContractReviewEditFailure | null>(null);
   // Two submits can arrive before a re-render disables the button.
   const savingRef = useRef(false);
+  // What the last 저장 has to show: a field, or (without a key) the general message.
+  const [attention, setAttention] = useState<{ key?: ContractReviewEditKey } | null>(null);
+  const handledAttentionRef = useRef<{ key?: ContractReviewEditKey } | null>(null);
+  const failureRef = useRef<HTMLParagraphElement>(null);
+  const pendingRef = useRef<HTMLParagraphElement>(null);
 
   const snapshot = useQuery({
     queryKey: ["contract-review-edit", documentId],
@@ -94,7 +100,9 @@ export function ContractReviewEditSheet({
       close(onClose);
     },
     onError: (error: unknown) => {
-      setFailure(describeContractReviewSaveFailure(error));
+      const next = describeContractReviewSaveFailure(error);
+      setFailure(next);
+      setAttention({ key: firstContractReviewErrorKey(fields, (key) => next.fieldErrors[key]) });
       onDocumentChanged();
     },
     onSettled: () => {
@@ -121,11 +129,35 @@ export function ContractReviewEditSheet({
     event.preventDefault();
     if (savingRef.current || !snapshot.data || !canSave) return;
     setSubmitted(true);
-    if (hasErrors) return;
+    if (hasErrors) {
+      // errorFor still hides format errors before the first press.
+      const errors = contractReviewEditFormState({ current, edits, failure, submitted: true });
+      setAttention({ key: firstContractReviewErrorKey(fields, errors.errorFor) });
+      return;
+    }
     savingRef.current = true;
     setFailure(null);
     saveMutation.mutate({ revision: snapshot.data.revision, changes });
   };
+
+  useEffect(() => {
+    if (isSaving) pendingRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [isSaving]);
+
+  useEffect(() => {
+    // Inputs stay disabled until the save settles, and a disabled input cannot take focus.
+    if (!attention || isSaving || handledAttentionRef.current === attention) return;
+    handledAttentionRef.current = attention;
+    if (!attention.key) {
+      // role=alert announces it, so it does not take focus as well.
+      failureRef.current?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    const input = document.getElementById(`${formId}-${attention.key}`);
+    input?.focus({ preventScroll: true });
+    // The whole field: its label, input and error.
+    input?.closest('[data-slot="review-edit-field"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [attention, isSaving, formId]);
 
   const reload = async () => {
     const result = await snapshot.refetch();
@@ -148,7 +180,7 @@ export function ContractReviewEditSheet({
     const isAmount = field.kind === "amount";
 
     return (
-      <div key={field.key} data-component={base} className="flex min-w-0 flex-col gap-1">
+      <div key={field.key} data-component={base} data-slot="review-edit-field" className="flex min-w-0 flex-col gap-1">
         <InputField
           data-component={`${base}_row`}
           title={field.label}
@@ -225,7 +257,12 @@ export function ContractReviewEditSheet({
     return (
       <form id={formId} noValidate data-component={form} className="flex flex-col gap-4" onSubmit={handleSubmit}>
         {failure ? (
-          <p role="alert" data-component={`${form}_failure`} className="text-sm font-semibold text-v3-burgundy">
+          <p
+            ref={failureRef}
+            role="alert"
+            data-component={`${form}_failure`}
+            className="text-sm font-semibold text-v3-burgundy"
+          >
             {failure.message}
           </p>
         ) : null}
@@ -248,7 +285,7 @@ export function ContractReviewEditSheet({
           </p>
         ) : null}
         {isSaving ? (
-          <p role="status" data-component={`${form}_pending`} className="text-sm text-v3-text-muted">
+          <p ref={pendingRef} role="status" data-component={`${form}_pending`} className="text-sm text-v3-text-muted">
             {CONTRACT_REVIEW_EDIT_COPY.pending}
           </p>
         ) : null}
