@@ -6,9 +6,9 @@ import {
   isMutationFailureMessage,
   type NormalizedApiError,
 } from "@babyjamjam/shared";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { onlineManager, useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { LoadingState } from "@/components/app/ui/LoadingState";
@@ -2247,21 +2247,34 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     submission.fingerprint === currentDraftRef.current && submission.yearKey === currentYearKeyRef.current;
   // The page is gone: nobody is left to see or confirm what a queued send would say.
   const unmountedRef = useRef(false);
-  // The sends that came up to the network while a period box was still being typed in wait here
-  // for the box to be left (or the page to go), and look at the screen again then.
+  // The sends that came up to the network while a period box was still being typed in, or with the
+  // connection gone again, wait here for the box to be left, the connection to return, the screen
+  // to change, or the page to go, and look at the screen and the connection again then.
   const periodSettleWaitersRef = useRef(new Set<() => void>());
-  const releasePeriodWaiters = () => {
+  const releasePeriodWaiters = useCallback(() => {
     const waiters = [...periodSettleWaitersRef.current];
     periodSettleWaitersRef.current.clear();
     waiters.forEach((release) => release());
-  };
+  }, []);
   useEffect(() => {
     unmountedRef.current = false;
+    const stopWatchingConnection = onlineManager.subscribe((online) => {
+      if (online) releasePeriodWaiters();
+    });
     return () => {
+      stopWatchingConnection();
       unmountedRef.current = true;
       releasePeriodWaiters();
     };
-  }, []);
+  }, [releasePeriodWaiters]);
+  // A box whose input is gone from the screen (the template was refreshed without it) cannot be
+  // left by its user: what it held goes with it, so nothing waits on it.
+  useEffect(() => {
+    const buffer = periodBufferRef.current;
+    if (buffer && !renderedTemplateVariables.some((variable) => variable.key === buffer.key)) {
+      setPeriodBuffer(null);
+    }
+  });
   // After a render that has the box left, together with what leaving it did to the draft.
   useEffect(() => {
     if (!isPeriodOpenRef.current()) releasePeriodWaiters();
@@ -2517,7 +2530,14 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       // sent from what the draft says before the box is left. The send waits for that, then is
       // compared with the screen the box left behind: the same quote goes on, a changed one is
       // taken back and asked to be checked again.
-      while (!unmountedRef.current && isPeriodOpenRef.current()) {
+      // The connection is looked at again when the period is settled: a send that came up while it
+      // was gone is not posted into the offline, but waits for it again, as often as it goes, and is
+      // still taken back at once if the quote on the screen changes meanwhile.
+      for (;;) {
+        if (unmountedRef.current || cancelledSubmissionsRef.current.has(submission)) break;
+        if (!isPeriodOpenRef.current()) {
+          if (!isSubmissionCurrent(submission) || onlineManager.isOnline()) break;
+        }
         await new Promise<void>((resolve) => { periodSettleWaitersRef.current.add(resolve); });
       }
       if (

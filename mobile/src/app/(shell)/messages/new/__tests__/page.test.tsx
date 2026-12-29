@@ -5163,6 +5163,118 @@ describe("NewMessagePage", () => {
                       await waitFor(() => expect(sendButton()).toBeEnabled());
                     });
 
+                    const disconnect = () => act(() => onlineManager.setOnline(false));
+
+                    it("keeps waiting when the connection goes again before the box is left, and sends the unchanged quote once when it returns", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      disconnect();
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+
+                      // Offline again: nothing is posted into it, and the button is not given back.
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+
+                      await reconnect();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(sentRequests()[0]!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("keeps waiting through every disconnect and reconnect, and sends once", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      disconnect();
+                      await reconnect();
+                      disconnect();
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(sendButton()).toBeDisabled();
+
+                      await reconnect();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("takes the send back at once when the quote is changed while it waits offline after the box was left", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      disconnect();
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(sendButton()).toBeDisabled();
+
+                      typeInto("grant", "1,700,000");
+                      await act(async () => {});
+
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                    });
+
+                    it("sends nothing when the page is left while the send waits offline after the box was left", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      disconnect();
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      mounted.rerender(<QueryClientProvider client={queryClient}><div /></QueryClientProvider>);
+                      await reconnect();
+
+                      expect(sentRequests()).toHaveLength(0);
+                    });
+
+                    it("does not keep waiting for a box whose input the refreshed template no longer has", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await typeFifteen(user);
+                      await reconnect();
+                      expect(sendButton()).toBeDisabled();
+                      mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: `{{name}}|${AMOUNTS[NEXT]}` }]);
+                      sameClient();
+                      await act(async () => {});
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                    });
+
                     it("sends nothing when the page is left while the send waits for the box to be left", async () => {
                       const user = typist();
                       await open();
