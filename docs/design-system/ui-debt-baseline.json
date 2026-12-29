@@ -120,7 +120,7 @@
         "401:10-401:22|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "2136:7-2143:8|rawUiElement"
+        "2139:7-2146:8|rawUiElement"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
         "1123:36-1123:208|visualTailwindInPage",
@@ -129,13 +129,13 @@
         "1168:36-1168:208|visualTailwindInPage",
         "1189:36-1189:208|visualTailwindInPage",
         "1201:36-1201:208|visualTailwindInPage",
-        "1992:31-1992:138|visualTailwindInPage",
-        "2003:33-2003:140|visualTailwindInPage",
-        "2015:31-2015:138|visualTailwindInPage",
-        "2046:29-2046:136|visualTailwindInPage",
-        "2139:19-2139:233|visualTailwindInPage",
-        "2161:25-2161:232|visualTailwindInPage",
-        "2213:21-2213:177|visualTailwindInPage",
+        "1995:31-1995:138|visualTailwindInPage",
+        "2006:33-2006:140|visualTailwindInPage",
+        "2018:31-2018:138|visualTailwindInPage",
+        "2049:29-2049:136|visualTailwindInPage",
+        "2142:19-2142:233|visualTailwindInPage",
+        "2164:25-2164:232|visualTailwindInPage",
+        "2216:21-2216:177|visualTailwindInPage",
         "797:72-797:177|visualTailwindInPage",
         "870:27-874:18|visualTailwindInPage",
         "961:37-961:209|visualTailwindInPage"
