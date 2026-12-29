@@ -166,11 +166,11 @@ describe("message automation cron E2E runner", () => {
     });
 });
 
-describe("backend TypeScript roots cover E2E suites", () => {
+describe("backend CI TypeScript roots cover E2E suites", () => {
     let typecheckRoots: Set<string>;
 
     beforeAll(() => {
-        const configFile = join(backendRoot, "tsconfig.json");
+        const configFile = join(backendRoot, "tsconfig.ci.json");
         const { config, error } = ts.readConfigFile(configFile, ts.sys.readFile);
         expect(error).toBeUndefined();
         const parsedConfig = ts.parseJsonConfigFileContent(config, ts.sys, backendRoot, undefined, configFile);
@@ -181,7 +181,7 @@ describe("backend TypeScript roots cover E2E suites", () => {
     it.each([
         ...dedicatedLanes.map(({ name }) => ({ name, paths: [`test/${name}/`] })),
         ...stubLanes,
-    ])("includes every $name spec in the backend type check", ({ paths }) => {
+    ])("includes every $name spec in the CI type check", ({ paths }) => {
         // Discover specs independently of the TypeScript roots, using the Jest path selectors.
         const pathPattern = new RegExp(paths.join("|"));
         const specs = ts.sys.readDirectory(join(backendRoot, "test"), [".ts"], undefined, ["**/*.spec.ts"])
