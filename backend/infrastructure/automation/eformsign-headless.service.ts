@@ -17,6 +17,8 @@ import {
 } from "playwright-core";
 import { runEformsignCreationGates } from "./eformsign-creation-gates";
 import { runEformsignFinalizeGates } from "./eformsign-finalize-gates";
+import { runEformsignTempSaveGates } from "./eformsign-temp-save-gates";
+import type { VendorFieldWrite } from "application/policies/contract-review-edit-fields.policy";
 import type { EformsignHeadlessProgressStep } from "application/services/eformsign-headless-progress.service";
 import {
     EFORMSIGN_SDK_COMPLETION_CODE,
@@ -29,7 +31,7 @@ import {
     readEformsignSdkDiagnosticSummary,
 } from "./eformsign-gate-utils";
 import type { EformsignSdkDiagnosticSummary } from "./eformsign-gate-utils";
-import { areE2EVendorStubsEnabled } from "infrastructure/vendor-stubs/e2e-vendor-stubs";
+import { applyEformsignStubTempSave, areE2EVendorStubsEnabled } from "infrastructure/vendor-stubs/e2e-vendor-stubs";
 import { buildEformsignDraftHtml, runEformsignDraft, type EformsignDraftResult } from "./eformsign-draft-runner";
 
 export interface DispatchDraftParams {
@@ -68,6 +70,15 @@ export interface DispatchFinalizeParams {
     documentId: string;
     onProgress?: (step: EformsignHeadlessProgressStep) => void | Promise<void>;
 }
+
+export interface DispatchReviewTempSaveParams {
+    documentOption: Record<string, unknown>;
+    documentId: string;
+}
+
+export type ReviewTempSaveResult =
+    | { ok: true; saveClicked: boolean; durationMs: number }
+    | { ok: false; saveClicked: boolean; reason: string; durationMs: number };
 
 const MAX_CONCURRENCY = 3;
 const EFORMSIGN_SDK_URL = "https://www.eformsign.com/lib/js/efs_embedded_v2.js";
@@ -231,19 +242,7 @@ export class EformsignHeadlessService implements OnModuleDestroy {
             };
         }
 
-        if (isEformsignRecipientAllowlistEnforced()) {
-            const user = params.documentOption["user"] as { access_token?: unknown } | undefined;
-            const mode = params.documentOption["mode"] as { type?: unknown; document_id?: unknown } | undefined;
-            const token = user?.access_token;
-            if (!this.eformsignService || typeof token !== "string"
-                || mode?.type !== "02" || mode.document_id !== params.documentId) {
-                throw new OutboundRecipientBlockedError("eformsign recipients could not be verified");
-            }
-            const prefill = params.documentOption["prefill"] as { recipients?: unknown } | undefined;
-            if (prefill?.recipients !== undefined) assertEformsignRecipients(prefill.recipients);
-            const document: unknown = await this.eformsignService.getDocumentById(token, params.documentId);
-            assertStoredEformsignRecipients(document);
-        }
+        await this.assertStaffRecipientsAllowed(params);
 
         return this.runWithSlot(async () => {
             const start = Date.now();
@@ -267,6 +266,66 @@ export class EformsignHeadlessService implements OnModuleDestroy {
                 };
             }
         });
+    }
+
+    /**
+     * Open the reviewer step (mode:"02") with the prefilled values and temp-save it.
+     * The gate clicks only ⋮ and 임시 저장, so the document stays at the review step.
+     * `saveClicked: false` means nothing can have been written.
+     */
+    async dispatchReviewTempSave(params: DispatchReviewTempSaveParams): Promise<ReviewTempSaveResult> {
+        if (areE2EVendorStubsEnabled(this.configService)) {
+            const prefill = params.documentOption["prefill"] as { fields?: VendorFieldWrite[] } | undefined;
+            applyEformsignStubTempSave(params.documentId, prefill?.fields ?? []);
+            return { ok: true, saveClicked: true, durationMs: 0 };
+        }
+
+        await this.assertStaffRecipientsAllowed(params);
+
+        return this.runWithSlot(async () => {
+            const start = Date.now();
+            let saveClicked = false;
+            try {
+                const context = await this.newContext();
+                try {
+                    const page = await context.newPage();
+                    const html = this.buildEmbeddedSdkHtml(params.documentOption, "eformsign_iframe");
+                    await this.gotoEmbeddedSdkPage(page, html, "temp-save");
+                    await this.waitForEformsignIframe(page, "eformsign_iframe");
+                    await runEformsignTempSaveGates(page, () => {
+                        saveClicked = true;
+                    });
+                    await this.waitForTerminalSdkCallback(page, 30_000);
+                    return { ok: true, saveClicked, durationMs: Date.now() - start };
+                } finally {
+                    await context.close().catch(() => undefined);
+                }
+            } catch (error) {
+                const reason = safeHeadlessFailureReason(error, "headless review temp save");
+                this.logger.error(`dispatchReviewTempSave failed (saveClicked=${saveClicked}): ${reason}`);
+                return { ok: false, saveClicked, reason, durationMs: Date.now() - start };
+            }
+        });
+    }
+
+    /** A staff step may only be opened when the document's stored recipients are allowed. */
+    private async assertStaffRecipientsAllowed(params: {
+        documentOption: Record<string, unknown>;
+        documentId: string;
+    }): Promise<void> {
+        if (isEformsignRecipientAllowlistEnforced()) {
+            const user = params.documentOption["user"] as { access_token?: unknown } | undefined;
+            const mode = params.documentOption["mode"] as { type?: unknown; document_id?: unknown } | undefined;
+            const token = user?.access_token;
+            if (!this.eformsignService || typeof token !== "string"
+                || mode?.type !== "02" || mode.document_id !== params.documentId) {
+                throw new OutboundRecipientBlockedError("eformsign recipients could not be verified");
+            }
+            const prefill = params.documentOption["prefill"] as { recipients?: unknown } | undefined;
+            if (prefill?.recipients !== undefined) assertEformsignRecipients(prefill.recipients);
+            const document: unknown = await this.eformsignService.getDocumentById(token, params.documentId);
+            assertStoredEformsignRecipients(document);
+        }
     }
 
     private async driveCreation(

@@ -2,6 +2,7 @@ import {
     IsBoolean,
     IsDateString,
     IsIn,
+    IsInt,
     IsNotEmpty,
     IsNumber,
     IsObject,
@@ -9,6 +10,7 @@ import {
     IsString,
     Matches,
     MaxLength,
+    Min,
 } from "class-validator";
 import { ContractDataDto } from "application/dto/contract.dto";
 import type { EformsignHeadlessProgressStep } from "application/services/eformsign-headless-progress.service";
@@ -139,6 +141,17 @@ export class FinalizeHeadlessRequestDto {
     @IsOptional()
     @IsString()
     progressId?: string;
+}
+
+/** DTO for saving a review-step edit. The changed keys are checked by the field allowlist. */
+export class SaveContractReviewEditRequestDto {
+    /** The revision returned by the read; a newer vendor document refuses the save. */
+    @IsInt()
+    @Min(1)
+    revision!: number;
+
+    @IsObject()
+    changes!: Record<string, unknown>;
 }
 
 export interface ReviewNeededContractDto {

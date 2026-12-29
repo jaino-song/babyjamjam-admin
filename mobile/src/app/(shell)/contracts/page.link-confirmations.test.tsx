@@ -4,6 +4,10 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
+import { queryRootsForKinds } from "@/lib/realtime/entity-query-keys";
+
+import { openAuthenticatedEventSource } from "@/lib/api/authenticated-fetch";
+
 import ContractsPage from "./page";
 
 // Rule 계약-05: the contracts list carries an entry point for contracts that need a link confirmation,
@@ -17,6 +21,7 @@ const mockNotice = jest.fn();
 const mockDeleteDocument = jest.fn();
 const mockGetDocument = jest.fn();
 const mockGetDocumentClientNames = jest.fn();
+const mockFinalizeHeadless = jest.fn();
 
 jest.mock("@/components/app/contracts/contract-link-confirmations-notice", () => ({
   ContractLinkConfirmationsNotice: (props: { "data-component": string; branchId: string | null }) => {
@@ -87,6 +92,7 @@ jest.mock("@/services/api", () => {
       getServiceRecordTemplateId: (...args: unknown[]) => mockServiceRecordTemplateId(...args),
       getStatusCounts: (...args: unknown[]) => mockStatusCounts(...args),
       getDocumentClientNames: () => mockGetDocumentClientNames(),
+      finalizeHeadless: (...args: unknown[]) => mockFinalizeHeadless(...args),
       getDocument: (...args: unknown[]) => mockGetDocument(...args),
     },
   };
@@ -306,6 +312,170 @@ describe("review dialog end date", () => {
     resolveSummaries(clientSummary("2026-12-21"));
     await settle();
     expect(endDateInput()).toHaveValue("261220");
+  });
+});
+
+describe("review dialog end date freshness", () => {
+  beforeEach(() => {
+    jest.mocked(openAuthenticatedEventSource).mockResolvedValue({ addEventListener: jest.fn(), close: jest.fn() } as never);
+  });
+
+  const endDateInput = () => window.document.getElementById("mobile_contracts_finalize-dialog_end-date-field_input");
+  const summaries = (clientEndDate: string) => [{
+    documentId: "doc-review", clientId: 1, clientName: "검토대상 고객", clientPhone: null, providerName: null, clientEndDate,
+  }];
+  const deferred = () => {
+    let resolve!: (value: unknown) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise((finish, fail) => { resolve = finish; reject = fail; });
+    return { promise, resolve, reject };
+  };
+
+  async function openReview() {
+    const document = {
+      id: "doc-review",
+      document_number: "DOC-2",
+      document_name: "검토할 계약서",
+      template: { id: "contract-template", name: "산모 계약서" },
+      created_date: Date.UTC(2026, 11, 8),
+      updated_date: Date.UTC(2026, 11, 22),
+      fields: [
+        { id: "이용자 성명", value: "검토대상 고객" },
+        { id: "계약 종료 년도", value: "26" },
+        { id: "계약 종료 월", value: "12" },
+        { id: "계약 종료 일", value: "18" },
+      ],
+      display_status: "review",
+      current_status: { status_type: "070", step_type: "06", step_name: "검토자 1", step_recipients: [] },
+    };
+    mockUseInfiniteContracts.mockReturnValue(listState({
+      documents: [document],
+      data: { pages: [{ documents: [document], total_rows: 1 }] },
+      totalRows: 1,
+    }));
+    mockGetDocument.mockResolvedValue(document);
+    mountPage();
+    await settle();
+    const user = userEvent.setup();
+    await user.click(screen.getByText("검토대상 고객"));
+    await user.click(await screen.findByRole("button", { name: "검토하기" }));
+    await screen.findByText("계약을 완료 처리하기 전에 서비스 종료일을 확인해주세요.");
+    return user;
+  }
+
+  it("reads the client's end date again on opening, holds completion until it arrives, then shows it", async () => {
+    const refetched = deferred();
+    mockGetDocumentClientNames.mockResolvedValueOnce(summaries("2026-12-21")).mockReturnValueOnce(refetched.promise);
+    await openReview();
+
+    expect(mockGetDocumentClientNames).toHaveBeenCalledTimes(2);
+    expect(endDateInput()).toHaveValue("");
+    expect(screen.getByRole("button", { name: "완료" })).toBeDisabled();
+
+    await act(async () => refetched.resolve(summaries("2026-12-24")));
+    await waitFor(() => expect(endDateInput()).toHaveValue("261224"));
+    expect(screen.getByRole("button", { name: "완료" })).toBeEnabled();
+  });
+
+  it("follows a client change that arrives while the dialog is open", async () => {
+    mockGetDocumentClientNames.mockResolvedValue(summaries("2026-12-21"));
+    await openReview();
+    await waitFor(() => expect(endDateInput()).toHaveValue("261221"));
+
+    const changed = deferred();
+    mockGetDocumentClientNames.mockReturnValueOnce(changed.promise);
+    // What the realtime stream does for a `client` event.
+    act(() => {
+      for (const queryKey of queryRootsForKinds(["client"])) void queryClient.invalidateQueries({ queryKey });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "완료" })).toBeDisabled());
+    await act(async () => changed.resolve(summaries("2026-12-26")));
+
+    await waitFor(() => expect(endDateInput()).toHaveValue("261226"));
+    expect(screen.getByRole("button", { name: "완료" })).toBeEnabled();
+  });
+
+  it("keeps a date the staff typed while the refetch settles", async () => {
+    const refetched = deferred();
+    mockGetDocumentClientNames.mockResolvedValueOnce(summaries("2026-12-21")).mockReturnValueOnce(refetched.promise);
+    const user = await openReview();
+    await user.type(endDateInput() as HTMLElement, "261220");
+    expect(screen.getByRole("button", { name: "완료" })).toBeEnabled();
+
+    await act(async () => refetched.resolve(summaries("2026-12-24")));
+    await settle();
+    expect(endDateInput()).toHaveValue("261220");
+  });
+
+  it("keeps the cached client end date when the refetch fails, and completes with it", async () => {
+    const refetched = deferred();
+    mockGetDocumentClientNames.mockResolvedValueOnce(summaries("2026-12-21")).mockReturnValueOnce(refetched.promise);
+    mockFinalizeHeadless.mockResolvedValue({ success: true });
+    await openReview();
+    expect(screen.getByRole("button", { name: "완료" })).toBeDisabled();
+
+    await act(async () => refetched.reject(new Error("summaries unavailable")));
+    await waitFor(() => expect(screen.getByRole("button", { name: "완료" })).toBeEnabled());
+    expect(endDateInput()).toHaveValue("261221");
+
+    fireEvent.click(screen.getByRole("button", { name: "완료" }));
+    await waitFor(() => expect(mockFinalizeHeadless).toHaveBeenCalledWith("doc-review", "2026-12-21", expect.any(String)));
+  });
+
+  it("falls back to the contract's own date when the first load failed and nothing is cached", async () => {
+    mockGetDocumentClientNames.mockRejectedValue(new Error("summaries unavailable"));
+    await openReview();
+
+    await waitFor(() => expect(endDateInput()).toHaveValue("261218"));
+    expect(screen.getByRole("button", { name: "완료" })).toBeEnabled();
+  });
+
+  it("reads the summary again when the field-error link reopens the dialog after a rejected completion", async () => {
+    mockGetDocumentClientNames.mockResolvedValue(summaries("2026-12-21"));
+    mockFinalizeHeadless.mockRejectedValue({
+      response: {
+        status: 400,
+        data: createProblemDetails({
+          code: "VALIDATION_FAILED",
+          requestId: "req-end-date",
+          outcome: "NOT_APPLIED",
+          errors: [{ pointer: "/endDate", code: "INVALID_FORMAT", detail: "입력 형식이 올바르지 않아요." }],
+        }),
+      },
+    });
+    const user = await openReview();
+    await waitFor(() => expect(endDateInput()).toHaveValue("261221"));
+    await user.click(screen.getByRole("button", { name: "완료" }));
+    const link = await screen.findByRole("link", { name: /서비스 종료일: 입력 형식이 올바르지 않아요/ });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "최종 확인" })).not.toBeInTheDocument());
+    mockGetDocumentClientNames.mockClear();
+    mockGetDocumentClientNames.mockResolvedValue(summaries("2026-12-24"));
+
+    await user.click(link);
+
+    await waitFor(() => expect(mockGetDocumentClientNames).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(endDateInput()).toHaveValue("261224"));
+    expect(screen.getByRole("button", { name: "완료" })).toBeEnabled();
+  });
+
+  it("submits nothing when a refetch starts in the same tick as the click", async () => {
+    mockGetDocumentClientNames.mockResolvedValue(summaries("2026-12-21"));
+    await openReview();
+    await waitFor(() => expect(endDateInput()).toHaveValue("261221"));
+    const confirm = screen.getByRole("button", { name: "완료" });
+    expect(confirm).toBeEnabled();
+    const changed = deferred();
+    mockGetDocumentClientNames.mockReturnValueOnce(changed.promise);
+
+    await act(async () => {
+      void queryClient.invalidateQueries({ queryKey: ["eformsign-doc-client-names"] });
+      expect(confirm).toBeEnabled();
+      fireEvent.click(confirm);
+    });
+
+    expect(mockFinalizeHeadless).not.toHaveBeenCalled();
+    await act(async () => changed.resolve(summaries("2026-12-26")));
+    await waitFor(() => expect(endDateInput()).toHaveValue("261226"));
   });
 });
 

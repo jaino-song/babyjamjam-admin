@@ -167,6 +167,11 @@ export interface IEformsignDocumentJobRepository {
     markReconciling(id: string, leaseToken: string, progressStep?: string): Promise<EformsignDocumentJobEntity | null>;
     markCompleted(id: string, leaseToken: string, documentId?: string): Promise<EformsignDocumentJobEntity | null>;
     markFailed(id: string, leaseToken: string, errorCode: string): Promise<EformsignDocumentJobEntity | null>;
+    /**
+     * Ends a claimed nightly job that has nothing left to send: it is left out of lists and
+     * alerts like a cancelled job, counts no attempt and frees its active key.
+     */
+    markNoLongerDue(id: string, leaseToken: string): Promise<EformsignDocumentJobEntity | null>;
     markRequiresAttention(id: string, leaseToken: string, errorCode: string): Promise<EformsignDocumentJobEntity | null>;
     recoverStale(cutoff: Date): Promise<EformsignDocumentJobEntity[]>;
     getSummary(branchId: string): Promise<EformsignDocumentJobSummary>;

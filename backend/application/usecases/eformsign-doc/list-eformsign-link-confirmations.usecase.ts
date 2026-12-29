@@ -48,7 +48,7 @@ export class ListEformsignLinkConfirmationsUsecase {
             if (row.clientId !== null || row.permanentPurgeRequestedAt !== null
                 || row.branchId !== branchId
                 || (row.documentKind !== EFORMSIGN_DOCUMENT_KIND.CONTRACT && row.documentKind !== null)
-                || !isEformsignAutoLinkEligibleStatus(row.statusType)
+                || !isEformsignAutoLinkEligibleStatus(row.statusType, row.stepType)
                 || (row.documentKind === null && isServiceRecordEformsignDocument(row, serviceRecordTemplateIds))) return [];
             const detail = toEformsignDocumentDetail(row.detailPayload);
             if (!detail) return [];

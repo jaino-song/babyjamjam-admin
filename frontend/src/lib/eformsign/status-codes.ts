@@ -258,7 +258,8 @@ export interface ContractStatsBuckets {
  *   - completed (003 등)           → counted nowhere
  *   - expired category, only 080   → expired (반려/취소 등은 제외)
  *   - 071 (반려됨, 계약-04)          → in-progress이며 070과 같은 칸에 센다(기간 만료·계약 완료로는 세지 않는다).
- *   - draft (001)                  → drafting
+ *   - draft (001)                  → drafting. 단, 검토 단계(step 06)에서 임시 저장한 001은
+ *                                     070과 같이 센다
  *   - 그 외 in-progress            → 현재 단계가 제공기관 검토/확인이면
  *                                     검토 창(종료일 영업일 1일 전~) 열림 여부에 따라
  *                                     reviewNeeded 또는 signed, 아니면 sendRequired
@@ -292,7 +293,7 @@ export function foldContractStats(
       if (normalized === "080") buckets.expired++;
       continue;
     }
-    if (normalized === "001") {
+    if (normalized === "001" && doc.step_type?.trim() !== "06") {
       buckets.drafting++;
       continue;
     }

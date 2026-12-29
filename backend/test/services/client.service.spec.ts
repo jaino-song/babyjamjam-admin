@@ -337,6 +337,13 @@ describe("ClientService", () => {
         "050", "060", "062", "063", "064", "070", "072", "092",
         "040", "045", "071",
     ];
+    /** The link write re-checks the status: an eligible code, or a reviewer-step temp save (001/06). */
+    const ELIGIBLE_LINK_STATE = [{
+        OR: [
+            { statusType: { in: ELIGIBLE_LINK_STATUSES } },
+            { statusType: { in: ["001", "01", "1", "doc_tempsave"] }, stepType: { in: ["06", "6"] } },
+        ],
+    }];
 
     /**
      * The client row as the phone-link transaction re-reads it under the client lock
@@ -1590,6 +1597,7 @@ describe("ClientService", () => {
                     createdDate: true,
                     serviceRecordCaseId: true,
                     templateId: true,
+                    stepType: true,
                     stepRecipientSms: true,
                     customerPhone: true,
                     detailPayload: true,
@@ -1603,7 +1611,7 @@ describe("ClientService", () => {
                 where: {
                     id: { in: [11, 10] },
                     permanentPurgeRequestedAt: null,
-                    statusType: { in: ELIGIBLE_LINK_STATUSES },
+                    AND: ELIGIBLE_LINK_STATE,
                     syncStatus: "ready",
                     detailSourceUpdatedDate: { not: null },
                     detailSyncedAt: { not: null },
@@ -2533,7 +2541,7 @@ describe("ClientService", () => {
                     where: {
                         id: { in: [9] },
                         permanentPurgeRequestedAt: null,
-                        statusType: { in: ELIGIBLE_LINK_STATUSES },
+                        AND: ELIGIBLE_LINK_STATE,
                         syncStatus: "ready",
                         detailSourceUpdatedDate: { not: null },
                         detailSyncedAt: { not: null },
@@ -4311,7 +4319,7 @@ describe("ClientService", () => {
                     where: {
                         id: { in: [12] },
                         permanentPurgeRequestedAt: null,
-                        statusType: { in: ELIGIBLE_LINK_STATUSES },
+                        AND: ELIGIBLE_LINK_STATE,
                         syncStatus: "ready",
                         detailSourceUpdatedDate: { not: null },
                         detailSyncedAt: { not: null },
@@ -6590,6 +6598,18 @@ describe("ClientService", () => {
                 seedDocs({ documentId: "doc", statusType: "042" });
                 const [revoked] = await service.findAll(branchId);
                 expect(revoked?.documentStatus).toBe("revoked");
+            });
+
+            it("reads a reviewer-step temp save (001/06) like 070, and other 001 as before", async () => {
+                seedDocs({ documentId: "doc", statusType: "001", stepType: "06", stepName: "검토자 1" });
+                const [review] = await service.findAll(branchId);
+                expect(review?.documentStatus).toBe("requested");
+                expect(review?.hasSigned).toBe(true);
+
+                seedDocs({ documentId: "doc", statusType: "001", stepType: "00", stepName: "" });
+                const [draft] = await service.findAll(branchId);
+                expect(draft?.documentStatus).toBe("created");
+                expect(draft?.hasSigned).toBe(false);
             });
 
             it("control: a voided OLDER document does not affect a live newest one (no skipping either way)", async () => {

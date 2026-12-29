@@ -8,21 +8,21 @@ describe("eformsign auto-link status eligibility (계약-05)", () => {
     it.each([...AUTO_REGISTRATION_ELIGIBLE_STATUS_CODES])(
         "accepts %s from the auto-registration set",
         (code) => {
-            expect(isEformsignAutoLinkEligibleStatus(code)).toBe(true);
+            expect(isEformsignAutoLinkEligibleStatus(code, null)).toBe(true);
         },
     );
 
     it.each(["040", "045", "071"])(
         "accepts the live contract status %s for linking to an existing client",
         (code) => {
-            expect(isEformsignAutoLinkEligibleStatus(code)).toBe(true);
+            expect(isEformsignAutoLinkEligibleStatus(code, null)).toBe(true);
         },
     );
 
     it.each(["001", "011", "042", "080", "099", "047", null, undefined, ""])(
         "refuses %s",
         (code) => {
-            expect(isEformsignAutoLinkEligibleStatus(code as never)).toBe(false);
+            expect(isEformsignAutoLinkEligibleStatus(code as never, null)).toBe(false);
         },
     );
 
@@ -35,5 +35,12 @@ describe("eformsign auto-link status eligibility (계약-05)", () => {
             expect(AUTO_REGISTRATION_ELIGIBLE_STATUS_CODES.has(code)).toBe(false);
             expect(EFORMSIGN_AUTO_LINK_ELIGIBLE_STATUS_CODES.has(code)).toBe(true);
         }
+    });
+
+    it("links a reviewer-step temp save like 070, and no other 001", () => {
+        expect(isEformsignAutoLinkEligibleStatus("001", "06")).toBe(true);
+        expect(isEformsignAutoLinkEligibleStatus("001", "00")).toBe(false);
+        expect(isEformsignAutoLinkEligibleStatus("001", "05")).toBe(false);
+        expect(isEformsignAutoLinkEligibleStatus("001", null)).toBe(false);
     });
 });

@@ -602,6 +602,16 @@ describe("SbEformsignDocRepository", () => {
         });
     });
 
+    it("review query can be narrowed to one document", async () => {
+        eformsignDocModel.findMany.mockResolvedValue([]);
+
+        await repository.findReviewStageContracts("doc-1");
+
+        expect(eformsignDocModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ documentId: "doc-1", documentKind: "contract", voidedAt: null }),
+        }));
+    });
+
     it("review query excludes voided rows while keeping live review contracts", async () => {
         eformsignDocModel.findMany.mockImplementation(async ({ where }) => [
             { documentId: "live", statusType: "070", branchId: "branch-1", detailPayload: null, stepRecipientName: "산모", voidedAt: null },
@@ -611,7 +621,10 @@ describe("SbEformsignDocRepository", () => {
         expect(docs.map((doc) => doc.documentId)).toEqual(["live"]);
         expect(eformsignDocModel.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
             documentKind: "contract",
-            statusType: { in: ["070", "70", "doc_request_reviewer", "060", "60", "doc_request_participant"] },
+            AND: [{ OR: [
+                { statusType: { in: ["070", "70", "doc_request_reviewer", "060", "60", "doc_request_participant"] } },
+                { statusType: { in: ["001", "01", "1", "doc_tempsave"] }, stepType: { in: ["06", "6"] } },
+            ] }],
             permanentPurgeRequestedAt: null,
             voidedAt: null,
             OR: [{ clientId: null }, { client: { is: { deletedAt: null } } }],
@@ -633,6 +646,21 @@ describe("SbEformsignDocRepository", () => {
         const docs = await repository.findReviewStageContracts();
 
         expect(docs.map((doc) => doc.documentId)).toEqual(["A", "B", "E", "F"]);
+    });
+
+    it("keeps a reviewer-step temp save (001/06) in review and drops 001 at any other step", async () => {
+        eformsignDocModel.findMany.mockResolvedValue([
+            { ...legacyRow, documentId: "saved", statusType: "001", stepType: "06", stepName: "검토자 1" },
+            { ...legacyRow, documentId: "draft", statusType: "001", stepType: "00", stepName: "" },
+            { ...legacyRow, documentId: "named", statusType: "001", stepType: "05", stepName: "제공기관 확인" },
+        ]);
+
+        const docs = await repository.findReviewStageContracts();
+
+        expect(docs.map((doc) => doc.documentId)).toEqual(["saved"]);
+        expect(eformsignDocModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            select: expect.objectContaining({ stepType: true }),
+        }));
     });
 
     describe("review-stage contracts carry the client's record completion", () => {
@@ -3160,6 +3188,37 @@ describe("SbEformsignDocRepository", () => {
             where: { branchId: "branch-1", id: { in: [55, 99] } },
             select: { id: true, name: true, phone: true, endDate: true },
         });
+    });
+
+    it("gives the client's end date only to the client's current contract, not to an older one", async () => {
+        const listed = [
+            { documentId: "contract-new", clientId: 55, stepRecipientName: "", documentKind: "contract", serviceRecordCase: null },
+            { documentId: "contract-old", clientId: 55, stepRecipientName: "", documentKind: "contract", serviceRecordCase: null },
+        ];
+        // The current-contract lookup reads the same table newest first
+        // (createdDate desc), so the newer contract comes back first.
+        const currentLookupRows = [
+            { clientId: 55, documentId: "contract-new", documentKind: "contract", serviceRecordCaseId: null, templateId: "template-1" },
+            { clientId: 55, documentId: "contract-old", documentKind: "contract", serviceRecordCaseId: null, templateId: "template-1" },
+        ];
+        eformsignDocModel.findMany.mockImplementation(async ({ where }: { where: { serviceRecordCaseId?: null } }) =>
+            where.serviceRecordCaseId === null ? currentLookupRows : listed);
+        repository = new SbEformsignDocRepository({
+            eformsign_doc: eformsignDocModel,
+            client: {
+                findMany: jest.fn().mockResolvedValue([
+                    { id: 55, name: "Local client", phone: "01011111111", endDate: new Date("2026-12-21T00:00:00.000Z") },
+                ]),
+            },
+            employee_schedule: { findMany: jest.fn().mockResolvedValue([]) },
+        } as unknown as PrismaService);
+
+        const result = await repository.findClientNamesByBranch("branch-1");
+
+        expect(result.map(({ documentId, clientEndDate }) => [documentId, clientEndDate])).toEqual([
+            ["contract-new", "2026-12-21"],
+            ["contract-old", null],
+        ]);
     });
 
     it("uses the service record mom name for snapshot document client summaries", async () => {

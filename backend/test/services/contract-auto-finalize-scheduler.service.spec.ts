@@ -361,6 +361,15 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         expect(notificationService.sendToBranchUsers.mock.calls[0][2]).toContain("3회");
     });
 
+    it("states the cause in the exhaustion notice when the end date is before the contract start", async () => {
+        await service.recordTerminalFailure("doc-1", "END_DATE_BEFORE_CONTRACT_START", 3);
+
+        expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(1);
+        expect(notificationService.sendToBranchUsers.mock.calls[0][2]).toBe(
+            "송가연님의 계약서 자동 검토 완료가 3회 모두 실패했어요. 종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인해 주세요. (END_DATE_BEFORE_CONTRACT_START)",
+        );
+    });
+
     it("does not notify below the branch's attempt limit", async () => {
         await service.recordTerminalFailure("doc-1", "PRE_SEND_RETRY_EXHAUSTED", 2);
 
@@ -618,5 +627,57 @@ describe("ContractAutoFinalizeSchedulerService", () => {
 
         expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(1);
         expect(notificationService.sendToBranchUsers.mock.calls[0][2]).toContain("1회");
+    });
+
+    // A nightly job asks again before it sends.
+    describe("findDueEndDate", () => {
+        const today = isoDateInKorea();
+        const tomorrow = isoDateInKorea(new Date(Date.now() + 24 * 60 * 60 * 1000));
+
+        it("returns the date tonight's run would complete the contract with, without enqueueing", async () => {
+            repository.findReviewStageContracts.mockResolvedValue([
+                contract({ contractEndDate: today }),
+            ]);
+
+            await expect(service.findDueEndDate("doc-1")).resolves.toBe(today);
+
+            expect(repository.findReviewStageContracts).toHaveBeenCalledWith("doc-1");
+            expect(documentJobService.enqueueFinalizeDocument).not.toHaveBeenCalled();
+        });
+
+        it("follows the client record on the client's current contract", async () => {
+            const clientEndDate = isoDateInKorea(new Date(Date.now() - 2 * 24 * 60 * 60 * 1000));
+            repository.findReviewStageContracts.mockResolvedValue([
+                contract({ contractEndDate: today, clientEndDate, isCurrentContract: true }),
+            ]);
+
+            await expect(service.findDueEndDate("doc-1")).resolves.toBe(clientEndDate);
+        });
+
+        it.each([
+            ["is no longer at a provider step", []],
+            ["now ends later", [contract({ contractEndDate: tomorrow })]],
+            ["expired", [contract({ expired: true })]],
+        ])("returns null when the contract %s", async (_label, contracts) => {
+            repository.findReviewStageContracts.mockResolvedValue(contracts);
+
+            await expect(service.findDueEndDate("doc-1")).resolves.toBeNull();
+        });
+
+        it("returns null when the branch has turned auto-finalize off", async () => {
+            systemSettingService.getContractAutoFinalizeConfig.mockResolvedValue({
+                enabled: false, graceDays: 0, maxAttempts: 3,
+            });
+            repository.findReviewStageContracts.mockResolvedValue([contract()]);
+
+            await expect(service.findDueEndDate("doc-1")).resolves.toBeNull();
+        });
+
+        it("returns null without a valid activation date", async () => {
+            configValues["CONTRACT_AUTO_FINALIZE_SINCE"] = undefined;
+            repository.findReviewStageContracts.mockResolvedValue([contract()]);
+
+            await expect(service.findDueEndDate("doc-1")).resolves.toBeNull();
+        });
     });
 });
