@@ -1,66 +1,72 @@
 /**
- * The review-step temp save must only ever click ⋮ and 임시 저장. The fake viewer below also
- * carries 전송 and 반려, and every click on the page is recorded.
+ * The review-step temp save must only ever click 추가 메뉴 and 임시 저장. The fake viewer below
+ * carries the buttons the live viewer showed on 2026-12-29, both 전송 included, and every click
+ * on the page is recorded.
  */
-import {
-    isViewerMenuButton,
-    runEformsignTempSaveGates,
-} from "infrastructure/automation/eformsign-temp-save-gates";
+import { runEformsignTempSaveGates } from "infrastructure/automation/eformsign-temp-save-gates";
 
 const TIMINGS = { loadTimeoutMs: 20, settleMs: 0, menuTimeoutMs: 20 };
 
-interface FakeButton {
+/** `id` is what the click log records; `name` is the accessible name or text. */
+interface FakeElement {
+    id: string;
     name: string;
-    text: string;
-    attributes?: Record<string, string>;
-    width?: number;
+    visible?: boolean;
 }
 
-const MENU: FakeButton = { name: "⋮", text: "" };
-const SEND: FakeButton = { name: "전송", text: "전송" };
-const REJECT: FakeButton = { name: "반려", text: "반려" };
+const MENU: FakeElement = { id: "menu", name: "추가 메뉴" };
+const TOP_SEND: FakeElement = { id: "btn_unstructured_active", name: "전송" };
+const GUIDE_SEND: FakeElement = { id: "guideBtn", name: "전송" };
+const HIDDEN_SAVE: FakeElement = { id: "hidden-save", name: "임시 저장", visible: false };
+const SAVE: FakeElement = { id: "save", name: "임시 저장" };
+const REJECT: FakeElement = { id: "reject", name: "반려" };
 
 function fakeViewer(options: {
-    atMenuPoint: FakeButton | null;
-    menuItems?: string[];
+    buttons?: FakeElement[];
+    menuItems?: FakeElement[];
     frameUrls?: string[];
-}) {
+} = {}) {
     const clicks: string[] = [];
-    const menuItems = options.menuItems ?? ["임시 저장", "반려"];
+    const buttons = options.buttons ?? [TOP_SEND, MENU, GUIDE_SEND];
+    // The hidden match comes first, so "first match" is not good enough.
+    const menuItems = options.menuItems ?? [HIDDEN_SAVE, SAVE, REJECT];
     let menuOpen = false;
-    const element = (button: FakeButton) => ({
-        click: jest.fn(async () => {
-            clicks.push(button.name);
-            menuOpen = true;
-        }),
-        evaluate: jest.fn(async (read: (node: unknown) => unknown) => read({
-            innerText: button.text,
-            getAttribute: (name: string) => button.attributes?.[name] ?? null,
-            getBoundingClientRect: () => ({ width: button.width ?? 32, height: 32 }),
-        })),
-    });
-    const items = (text: string) => {
-        const matches = menuOpen ? menuItems.filter((item) => item === text) : [];
-        return {
-            count: async () => matches.length,
-            nth: (index: number) => ({
-                isVisible: async () => true,
-                click: async () => { clicks.push(matches[index]!); },
-            }),
-        };
+
+    const click = (element: FakeElement) => {
+        clicks.push(element.id);
+        if (element.name === MENU.name) menuOpen = true;
     };
-    const viewerUrl = "https://vendor.invalid/eform/document/view_service.html";
-    const getByText = jest.fn((text: string, config: { exact: boolean }) => {
-        expect(config).toEqual({ exact: true });
-        return items(text);
+    const locatorOf = (matches: () => FakeElement[]) => ({
+        count: async () => matches().length,
+        nth: (index: number) => ({
+            isVisible: async () => matches()[index]?.visible ?? true,
+            click: async () => click(matches()[index]!),
+        }),
     });
+
+    const viewerUrl = "https://vendor.invalid/eform/document/view_service.html";
     const viewer = {
         url: () => viewerUrl,
+        getByRole: jest.fn((role: string, config: { name: string; exact: boolean }) => {
+            expect(role).toBe("button");
+            expect(config.exact).toBe(true);
+            return locatorOf(() => buttons.filter((button) => button.name === config.name));
+        }),
+        getByText: jest.fn((text: string, config: { exact: boolean }) => {
+            expect(config).toEqual({ exact: true });
+            return locatorOf(() => (menuOpen ? menuItems.filter((item) => item.name === text) : []));
+        }),
+        // A lookup by screen position lands on the menu button, as it did live.
         evaluateHandle: jest.fn(async () => ({
-            asElement: () => (options.atMenuPoint ? element(options.atMenuPoint) : null),
+            asElement: () => ({
+                click: async () => click(MENU),
+                evaluate: async (read: (node: unknown) => unknown) => read({
+                    innerText: MENU.name,
+                    getAttribute: (name: string) => (name === "title" ? MENU.name : null),
+                    getBoundingClientRect: () => ({ width: 26, height: 26 }),
+                }),
+            }),
         })),
-        getByText,
-        getByRole: jest.fn(),
         locator: jest.fn(),
     };
     const frames = (options.frameUrls ?? [viewerUrl, "https://vendor.invalid/view_iframe_pc.html"])
@@ -74,64 +80,58 @@ function fakeViewer(options: {
 }
 
 describe("review-step temp save gates", () => {
-    it("clicks ⋮ and then 임시 저장, and nothing else", async () => {
-        const { page, viewer, clicks } = fakeViewer({ atMenuPoint: MENU });
-        const onSaveClick = jest.fn(() => expect(clicks).toEqual(["⋮"]));
+    it("clicks 추가 메뉴 and then the visible 임시 저장, and nothing else", async () => {
+        const { page, viewer, clicks } = fakeViewer();
+        const onSaveClick = jest.fn(() => expect(clicks).toEqual(["menu"]));
 
         await runEformsignTempSaveGates(page, onSaveClick, TIMINGS);
 
-        expect(clicks).toEqual(["⋮", "임시 저장"]);
+        expect(clicks).toEqual(["menu", "save"]);
         expect(onSaveClick).toHaveBeenCalledTimes(1);
-        expect(viewer.getByText.mock.calls.map(([text]) => text)).toEqual(["임시 저장"]);
-        expect(viewer.getByRole).not.toHaveBeenCalled();
+        expect(viewer.getByRole.mock.calls.every(([, config]) => config.name === "추가 메뉴")).toBe(true);
+        expect(viewer.getByText.mock.calls.every(([text]) => text === "임시 저장")).toBe(true);
+        expect(viewer.evaluateHandle).not.toHaveBeenCalled();
         expect(viewer.locator).not.toHaveBeenCalled();
     });
 
     it.each([
-        ["전송", SEND],
-        ["반려", REJECT],
-        ["an icon labelled 전송", { name: "send-icon", text: "", attributes: { "aria-label": "전송" } }],
-        ["an icon titled 반려", { name: "reject-icon", text: "", attributes: { title: "반려" } }],
-        ["a close icon", { name: "close", text: "", attributes: { "aria-label": "Close" } }],
-        ["a whole toolbar", { name: "toolbar", text: "", width: 600 }],
-        ["nothing", null],
-    ])("clicks nothing when the menu position holds %s", async (_label, atMenuPoint) => {
-        const { page, clicks } = fakeViewer({ atMenuPoint });
+        ["is not there", [TOP_SEND, GUIDE_SEND], "was not found"],
+        ["is hidden", [TOP_SEND, { ...MENU, visible: false }, GUIDE_SEND], "was not found"],
+        ["only has a similar name", [TOP_SEND, { id: "other", name: "추가 메뉴 더보기" }], "was not found"],
+        ["is visible more than once", [MENU, TOP_SEND, { ...MENU, id: "second-menu" }], "more than once"],
+    ])("clicks nothing when the menu button %s", async (_label, buttons, reason) => {
+        const { page, clicks } = fakeViewer({ buttons });
         const onSaveClick = jest.fn();
 
-        await expect(runEformsignTempSaveGates(page, onSaveClick, TIMINGS)).rejects.toThrow("menu button");
+        await expect(runEformsignTempSaveGates(page, onSaveClick, TIMINGS))
+            .rejects.toThrow(new RegExp(`menu button.*${reason}`));
 
         expect(clicks).toEqual([]);
         expect(onSaveClick).not.toHaveBeenCalled();
     });
 
-    it("stops after ⋮ when the menu has no 임시 저장", async () => {
-        const { page, clicks } = fakeViewer({ atMenuPoint: MENU, menuItems: ["전송", "반려", "임시 저장 안내"] });
+    it.each([
+        ["has no 임시 저장", [REJECT, { id: "note", name: "임시 저장 안내" }], "was not found"],
+        ["only has a hidden 임시 저장", [HIDDEN_SAVE, REJECT], "was not found"],
+        ["shows 임시 저장 more than once", [SAVE, { ...SAVE, id: "second-save" }], "more than once"],
+    ])("stops after the menu button when the menu %s", async (_label, menuItems, reason) => {
+        const { page, clicks } = fakeViewer({ menuItems });
         const onSaveClick = jest.fn();
 
-        await expect(runEformsignTempSaveGates(page, onSaveClick, TIMINGS)).rejects.toThrow("임시 저장");
+        await expect(runEformsignTempSaveGates(page, onSaveClick, TIMINGS))
+            .rejects.toThrow(new RegExp(`임시 저장.*${reason}`));
 
-        expect(clicks).toEqual(["⋮"]);
+        expect(clicks).toEqual(["menu"]);
         expect(onSaveClick).not.toHaveBeenCalled();
     });
 
     it("clicks nothing while the document has not loaded", async () => {
         const { page, clicks } = fakeViewer({
-            atMenuPoint: MENU,
             frameUrls: ["https://vendor.invalid/eform/document/view_service.html"],
         });
 
         await expect(runEformsignTempSaveGates(page, jest.fn(), TIMINGS)).rejects.toThrow("did not load");
 
         expect(clicks).toEqual([]);
-    });
-
-    it("accepts only a small, unlabelled or menu-labelled button", () => {
-        const button = { text: "", label: "", width: 32, height: 32 };
-
-        expect(isViewerMenuButton(button)).toBe(true);
-        expect(isViewerMenuButton({ ...button, text: "⋮" })).toBe(true);
-        expect(isViewerMenuButton({ ...button, text: "완료" })).toBe(false);
-        expect(isViewerMenuButton({ ...button, width: 0 })).toBe(false);
     });
 });

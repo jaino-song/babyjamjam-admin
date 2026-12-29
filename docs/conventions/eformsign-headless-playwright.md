@@ -67,7 +67,7 @@ Backend:
 - `backend/infrastructure/automation/eformsign-finalize-gates.ts`
   - Clicks staff-finalize gates.
 - `backend/infrastructure/automation/eformsign-temp-save-gates.ts`
-  - Clicks `⋮` -> `임시 저장` for the review-step edit (see below).
+  - Clicks `추가 메뉴` -> `임시 저장` for the review-step edit (see below).
 - `backend/infrastructure/automation/eformsign-gate-utils.ts`
   - Shared visible-locator, success-latch, and diagnostic snapshot helpers.
 - `backend/application/services/eformsign-headless-progress.service.ts`
@@ -188,7 +188,7 @@ client detail contract card "문서 수정"
   -> ContractReviewEditUsecase (operation lock finalize:{documentId})
   -> EformsignService.generateStaffCompletionOptions(...) + prefill.fields, no viewer_toolbar
   -> EformsignHeadlessService.dispatchReviewTempSave(...)
-  -> runEformsignTempSaveGates(...): ⋮ -> 임시 저장
+  -> runEformsignTempSaveGates(...): 추가 메뉴 (⋮) -> 임시 저장
   -> SDK success callback (code "-1")
   -> read the document back, then refresh the mirror
 ```
@@ -200,9 +200,12 @@ Rules:
 - `revision` is the vendor `updated_date`. A moved document answers 409 and nothing is written.
 - The gate clicks only the `⋮` button and the menu item `임시 저장`. The same viewer carries
   `전송` (completes the contract) and `반려` (rejects it); the gate must never click either.
-- The `⋮` button has no known stable selector. The gate takes the element at the top right of
-  the `view_service` frame and clicks it only if it is small, has no other text and no label
-  that names a send, reject, close or delete action. A layout change fails the save.
+- In the `view_service` frame the `⋮` button is a `button` whose accessible name is exactly
+  `추가 메뉴` (`button.header_ic_more`, title `추가 메뉴`, seen live on 2026-12-29). It is found by
+  that role and name, never by screen position: two `전송` buttons are visible in the same viewer.
+- `임시 저장` matches two elements once the menu is open, one of them hidden.
+- Both lookups need exactly one visible match. None, or more than one, ends the run without
+  clicking.
 - Success means every written field reads back and the document is still at the review step.
   Anything else after the save click is reported as not confirmed, never as success.
 

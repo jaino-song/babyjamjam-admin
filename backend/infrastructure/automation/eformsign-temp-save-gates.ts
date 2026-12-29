@@ -1,27 +1,22 @@
 /**
- * The review-step temp save ("문서 수정"): open the viewer's ⋮ menu and click 임시 저장.
+ * The review-step temp save ("문서 수정"): open the viewer's 추가 메뉴 and click 임시 저장.
  * Those two elements are the only things this gate ever clicks. The same viewer carries
- * 전송 (completes the contract) and 반려 (rejects it), so the menu button is checked before
- * it is clicked and the menu item is matched by its exact text. Anything unexpected ends
- * the run without a further click.
+ * 전송 (completes the contract) and 반려 (rejects it), so both elements are found by their
+ * exact accessible name or text and must be the only visible match. Anything else ends the
+ * run without a further click.
  */
-import type { ElementHandle, Frame, Page } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import {
     EFORMSIGN_CLICK_TIMEOUT_MS,
     EFORMSIGN_GATE_POLL_MS,
-    findVisibleLocator,
     throwIfEformsignErrorLatched,
 } from "./eformsign-gate-utils";
 
 export const EFORMSIGN_TEMP_SAVE_ITEM_TEXT = "임시 저장";
+/** The viewer's ⋮ button, as the live viewer named it on 2026-12-29. */
+export const EFORMSIGN_VIEWER_MENU_BUTTON_NAME = "추가 메뉴";
 const VIEWER_FRAME_URL_PART = "view_service";
 const DOCUMENT_FRAME_URL_PART = "view_iframe_pc";
-// The ⋮ button has no known stable selector. It sits at the top right of the viewer frame,
-// where the live run on 2026-12-29 clicked it (1245,22 in a 1280px wide page).
-const MENU_BUTTON_POINT = { fromRight: 35, fromTop: 22 };
-const MENU_BUTTON_MAX_SIZE = 80;
-const MENU_BUTTON_TEXTS: ReadonlySet<string> = new Set(["", "⋮", "︙", "더보기", "메뉴"]);
-const NEVER_CLICK_PATTERN = /전송|반려|거부|거절|완료|승인|삭제|취소|닫기|send|reject|decline|submit|approve|close/i;
 
 export interface EformsignTempSaveGateTimings {
     loadTimeoutMs: number;
@@ -35,20 +30,6 @@ const DEFAULT_TIMINGS: EformsignTempSaveGateTimings = {
     settleMs: 9_000,
     menuTimeoutMs: 10_000,
 };
-
-export interface MenuButtonDescription {
-    text: string;
-    label: string;
-    width: number;
-    height: number;
-}
-
-export function isViewerMenuButton({ text, label, width, height }: MenuButtonDescription): boolean {
-    return width > 0 && width <= MENU_BUTTON_MAX_SIZE
-        && height > 0 && height <= MENU_BUTTON_MAX_SIZE
-        && MENU_BUTTON_TEXTS.has(text)
-        && !NEVER_CLICK_PATTERN.test(label);
-}
 
 async function poll<T>(
     page: Page,
@@ -64,25 +45,30 @@ async function poll<T>(
     }
 }
 
-async function findMenuButton(viewer: Frame): Promise<ElementHandle<Element> | null> {
-    const handle = await viewer.evaluateHandle((point) => {
-        const hit = document.elementFromPoint(window.innerWidth - point.fromRight, point.fromTop);
-        return hit?.closest("button, a, [role=button]") ?? hit;
-    }, MENU_BUTTON_POINT);
-    const element = handle.asElement() as ElementHandle<Element> | null;
-    if (!element) return null;
-    const description = await element.evaluate((node): MenuButtonDescription => {
-        const box = node.getBoundingClientRect();
-        return {
-            text: ((node as HTMLElement).innerText ?? "").trim(),
-            label: ["aria-label", "title", "value", "alt"]
-                .map((name) => node.getAttribute(name) ?? "")
-                .join(" "),
-            width: box.width,
-            height: box.height,
-        };
+async function visibleMatches(locator: Locator): Promise<Locator[]> {
+    const count = await locator.count();
+    const visible: Locator[] = [];
+    for (let index = 0; index < count; index += 1) {
+        const candidate = locator.nth(index);
+        if (await candidate.isVisible().catch(() => false)) visible.push(candidate);
+    }
+    return visible;
+}
+
+/** Waits for a visible match and refuses to choose when there is more than one. */
+async function requireOnlyVisible(
+    page: Page,
+    locator: Locator,
+    timeoutMs: number,
+    what: string,
+): Promise<Locator> {
+    const matches = await poll(page, timeoutMs, async () => {
+        const visible = await visibleMatches(locator);
+        return visible.length > 0 ? visible : null;
     });
-    return isViewerMenuButton(description) ? element : null;
+    if (!matches) throw new Error(`eformsign temp save: ${what} was not found`);
+    if (matches.length > 1) throw new Error(`eformsign temp save: ${what} was visible more than once`);
+    return matches[0]!;
 }
 
 /** `onSaveClick` runs right before 임시 저장 is clicked: from then on a save may have happened. */
@@ -101,13 +87,20 @@ export async function runEformsignTempSaveGates(
     if (!viewer) throw new Error("eformsign temp save: the document viewer did not load");
     await page.waitForTimeout(timings.settleMs);
 
-    const menuButton = await poll(page, timings.menuTimeoutMs, () => findMenuButton(viewer));
-    if (!menuButton) throw new Error("eformsign temp save: the viewer menu button was not found");
+    const menuButton = await requireOnlyVisible(
+        page,
+        viewer.getByRole("button", { name: EFORMSIGN_VIEWER_MENU_BUTTON_NAME, exact: true }),
+        timings.menuTimeoutMs,
+        "the viewer menu button",
+    );
     await menuButton.click({ timeout: EFORMSIGN_CLICK_TIMEOUT_MS });
 
-    const items = viewer.getByText(EFORMSIGN_TEMP_SAVE_ITEM_TEXT, { exact: true });
-    const saveItem = await poll(page, timings.menuTimeoutMs, () => findVisibleLocator(items));
-    if (!saveItem) throw new Error("eformsign temp save: the menu did not offer 임시 저장");
+    const saveItem = await requireOnlyVisible(
+        page,
+        viewer.getByText(EFORMSIGN_TEMP_SAVE_ITEM_TEXT, { exact: true }),
+        timings.menuTimeoutMs,
+        EFORMSIGN_TEMP_SAVE_ITEM_TEXT,
+    );
     onSaveClick();
     await saveItem.click({ timeout: EFORMSIGN_CLICK_TIMEOUT_MS });
 }
