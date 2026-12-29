@@ -2948,12 +2948,10 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
     if (!queued || isSubmissionCurrent(queued)) return;
     // A period still being typed is not a change: what the box holds is not committed, so the same
     // period typed again keeps the send waiting and another one takes it back when it is left. What
-    // is committed is compared at once, though: a quote that changed in the meantime (the template
-    // refreshed, a field set from code) is final also with the box in focus, and putting it back
-    // does not bring the send back. One the connection already let go of (not paused any more) and
-    // with no box open is still short of the network, waiting for the connection again; its own
-    // wait compares the quote. The price year is final at once too.
-    if (!sendMutation.isPaused && !isPeriodOpenRef.current() && queued.yearKey === currentYearKeyRef.current) return;
+    // is committed is final at once, with the connection paused or let go of and the box open or
+    // closed: putting it back does not bring the send back, and its own wait cannot be trusted to
+    // look before the quote is restored. The price year is final at once too. Only a send that has
+    // started its network call (no longer queued) is left alone.
     cancelledSubmissionsRef.current.add(queued);
     queuedSubmissionRef.current = null;
     inFlightRef.current = false;

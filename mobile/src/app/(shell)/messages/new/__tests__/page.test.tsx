@@ -6394,6 +6394,74 @@ describe("NewMessagePage", () => {
                       expect(sentRequests()).toHaveLength(0);
                     });
 
+                    // Offline again after the first reconnect, the box left: the amounts changed and put back are
+                    // each committed on the screen, and the send that never reached the network is not brought
+                    // back by the quote being the same again.
+                    const offlineAgainWithBoxLeft = async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      disconnect();
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(sendButton()).toBeDisabled();
+                    };
+
+                    it("does not send the old attempt when the amounts are changed and put back while it waits offline after the box was left", async () => {
+                      await offlineAgainWithBoxLeft();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      typeInto("grant", "1,700,000");
+                      typeInto("grant", "1,800,000");
+                      await reconnect();
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+
+                      // Asked to be checked again, it goes out once, from a check of its own.
+                      mockDuplicateCheck.mockClear();
+                      const [request] = await send(1);
+                      expect(request!.message).toBe(`한봄|10|${AMOUNTS[NEXT]}`);
+                      expect(request!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("does not send the old attempt when the template text is changed and put back while it waits offline after the box was left", async () => {
+                      await offlineAgainWithBoxLeft();
+
+                      refreshTemplate(CHANGED_BODY);
+                      refreshTemplate(`{{name}}|{{duration}}|${ALL}`);
+                      await reconnect();
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                    });
+
+                    it("leaves a send alone that is already on the network when the amounts are changed and put back", async () => {
+                      await open();
+                      let answer!: () => void;
+                      mockApiPost.mockImplementation((_url: string, payload: { receiver: string }) =>
+                        new Promise((resolve) => { answer = () => resolve(validSmsResponse(payload.receiver)); }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+
+                      typeInto("grant", "1,700,000");
+                      typeInto("grant", "1,800,000");
+                      await act(async () => {});
+
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      expect(sentRequests()).toHaveLength(1);
+                      await act(async () => { answer(); });
+                      expect(sentRequests()).toHaveLength(1);
+                    });
+
                     // The first reconnect frees the send from the connection's pause, but it still waits for the
                     // box: it is not on the network yet, so a year that changes is taken back all the same.
                     it("takes a send waiting for the box back when the price year moves and comes back after the first reconnect", async () => {
