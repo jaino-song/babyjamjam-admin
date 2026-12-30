@@ -29,8 +29,6 @@ const NOTIFICATION_SETTINGS_SCROLL = `${NOTIFICATION_SETTINGS_BASE}_content_card
 const NOTIFICATION_SETTINGS_CHANNEL_SECTION = `${NOTIFICATION_SETTINGS_SCROLL}_channel-section`;
 const NOTIFICATION_SETTINGS_ADMIN_SECTION = `${NOTIFICATION_SETTINGS_SCROLL}_admin-section`;
 
-const NOTIFICATION_ROUTE_BODY_CLASS = "mobile-all-route";
-
 interface BroadcastResult {
   sent: number;
   failed: number;
@@ -195,10 +193,10 @@ export default function NotificationPage() {
   };
 
   useEffect(() => {
-    document.body.classList.add(NOTIFICATION_ROUTE_BODY_CLASS);
+    document.body.classList.add("mobile-all-route");
 
     return () => {
-      document.body.classList.remove(NOTIFICATION_ROUTE_BODY_CLASS);
+      document.body.classList.remove("mobile-all-route");
     };
   }, []);
 

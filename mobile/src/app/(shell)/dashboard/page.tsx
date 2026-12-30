@@ -8,7 +8,6 @@ import { Calendar, File, Send, User } from "lucide-react";
 import { normalizeApiError } from "@babyjamjam/shared";
 
 const ALL_FILTER = "전체";
-const DASHBOARD_ROUTE_BODY_CLASS = "mobile-dashboard-route";
 
 import { formatDashboardDueLabel, type DashboardDueGroup } from "@babyjamjam/shared/utils/dashboard-due-window";
 import { dashboardQueryKeys, useDashboardDue } from "@/hooks/useDashboardDue";
@@ -89,9 +88,9 @@ export default function DashboardPage() {
   const [activeFilter, setActiveFilter] = useState<string>(ALL_FILTER);
 
   useEffect(() => {
-    document.body.classList.add(DASHBOARD_ROUTE_BODY_CLASS);
+    document.body.classList.add("mobile-dashboard-route");
     return () => {
-      document.body.classList.remove(DASHBOARD_ROUTE_BODY_CLASS);
+      document.body.classList.remove("mobile-dashboard-route");
     };
   }, []);
 

@@ -15,14 +15,9 @@ import {
   ListItemRow,
   ListRowsSkeleton,
 } from "@/components/app/mobile-redesign/primitives";
-import {
-  MobileDetailHeader,
-  MobileDetailPage,
-  MobileDetailSheet,
-} from "@/components/app/mobile-redesign/detail-sheet";
+import { MobileDetailSheet } from "@/components/app/mobile-redesign/detail-sheet";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
-import { VoucherPriceUploadForm } from "@/components/app/settings/VoucherPriceUploadForm";
 import {
   useAllVoucherPrices,
   useVoucherYears,
@@ -30,9 +25,10 @@ import {
   VOUCHER_TYPES,
 } from "@/hooks/useVoucherData";
 import { resolveVoucherLookupYear } from "@/lib/voucher-year";
+import { PriceDetailContent, type DisplayRow, type DurationEntry } from "@/components/app/prices/price-detail-content";
+import { UploadSheetContent } from "@/components/app/prices/price-upload-sheet-content";
 import "@/components/app/mobile-redesign/redesign.css";
 
-const PRICES_ROUTE_BODY_CLASS = "mobile-prices-route";
 
 type FilterableVariant = "A형" | "B형" | "C형" | "D형";
 type TypeVariant = FilterableVariant | "기타";
@@ -51,20 +47,6 @@ function subgroupOf(name: string): SubGroup {
   return "기타";
 }
 
-interface DurationEntry {
-  id: number;
-  durationDays: number;
-  totalPrice: number;
-  grantAmount: number;
-  ownAmount: number;
-}
-
-interface DisplayRow {
-  name: string;
-  variant: TypeVariant;
-  durations: DurationEntry[];
-}
-
 function parseWon(value: string | null): number {
   if (!value) return 0;
   const n = parseInt(String(value).replace(/[^\d-]/g, ""), 10);
@@ -77,10 +59,6 @@ function variantOf(type: string | null): TypeVariant {
     return `${first}형` as TypeVariant;
   }
   return "기타";
-}
-
-function formatWon(amount: number): string {
-  return `${amount.toLocaleString("ko-KR")}원`;
 }
 
 export default function PricesPage() {
@@ -106,9 +84,9 @@ export default function PricesPage() {
   const [uploadOpen, setUploadOpen] = useState(false);
 
   useEffect(() => {
-    document.body.classList.add(PRICES_ROUTE_BODY_CLASS);
+    document.body.classList.add("mobile-prices-route");
     return () => {
-      document.body.classList.remove(PRICES_ROUTE_BODY_CLASS);
+      document.body.classList.remove("mobile-prices-route");
     };
   }, []);
 
@@ -403,61 +381,6 @@ export default function PricesPage() {
         }
         detail={detailContent}
       />
-    </div>
-  );
-}
-
-function PriceDetailContent({ row, year }: { row: DisplayRow; year: number }) {
-  return (
-    <MobileDetailPage data-component="mobile_prices_page_detail-sheet_stack_detail-page_body" name="prices">
-      <MobileDetailHeader data-component="mobile_prices_page_detail-sheet_stack_detail-page_body_header"
-        name="prices"
-        avatar={<Calculator size={24} strokeWidth={2.5} aria-hidden="true" />}
-        avatarClassName="price-detail-avatar"
-        title={row.name}
-        badges={[
-          { label: row.variant, tone: "primary" },
-          ...(year > 0 ? [{ label: `${year}년`, tone: "muted" as const }] : []),
-        ]}
-      />
-
-      {row.durations.map((d) => (
-        <div key={d.id} className="price-breakdown pop-up" data-component="mobile_prices_page_detail-sheet_stack_detail-page_body_breakdown">
-          <div className="price-breakdown-row" data-component="mobile_prices_page_detail-sheet_stack_detail-page_body_breakdown_duration">
-            <span className="label">기간</span>
-            <span className="value">{d.durationDays}일</span>
-          </div>
-          <div className="price-breakdown-row" data-component="mobile_prices_page_detail-sheet_stack_detail-page_body_breakdown_total">
-            <span className="label">서비스가격 (총액)</span>
-            <span className="value">{formatWon(d.totalPrice)}</span>
-          </div>
-          <div className="price-breakdown-row grant" data-component="mobile_prices_page_detail-sheet_stack_detail-page_body_breakdown_grant">
-            <span className="label">정부지원금</span>
-            <span className="value">{formatWon(d.grantAmount)}</span>
-          </div>
-          <div className="price-breakdown-row own" data-component="mobile_prices_page_detail-sheet_stack_detail-page_body_breakdown_own">
-            <span className="label">본인부담금</span>
-            <span className="value">{formatWon(d.ownAmount)}</span>
-          </div>
-        </div>
-      ))}
-
-    </MobileDetailPage>
-  );
-}
-
-function UploadSheetContent({
-  year,
-}: {
-  year: number | undefined;
-}) {
-  return (
-    <div
-      className="detail-body"
-      data-component="mobile_prices_page_detail-sheet_stack_detail-page_upload"
-      style={{ display: "flex", flexDirection: "column", gap: 12 }}
-    >
-      <VoucherPriceUploadForm initialYear={year} />
     </div>
   );
 }

@@ -123,7 +123,7 @@ describe("auth API error sanitization", () => {
     ["reset password", resetPassword, "/api/auth/reset-password", "Reset failed"],
     ["resend verification", resendVerification, "/api/auth/resend-verification", "Request failed"],
     ["link password", linkPassword, "/api/auth/link-password", "Request failed"],
-  ])("does not return or log raw upstream details for %s failures", async (_name, handler: Handler, path, _fallback) => {
+  ])("does not return or log raw upstream details for %s failures", async (_name, handler: Handler, path) => {
     mockPost.mockRejectedValue(createAxiosError());
 
     const response = await handler(createRequest(path));
