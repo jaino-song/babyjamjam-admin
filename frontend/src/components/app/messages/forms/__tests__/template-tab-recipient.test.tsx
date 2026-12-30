@@ -8,7 +8,7 @@ import { TextDecoder } from "node:util";
 import { createProblemDetails } from "@babyjamjam/shared";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen as testingScreen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
@@ -29,6 +29,35 @@ import { ServiceRecordLinkMessageForm } from "../ServiceRecordLinkMessageForm";
 import { SurveyMessageForm } from "../SurveyMessageForm";
 import { TemplateSendForm } from "../TemplateSendForm";
 import { ThanksMessageForm } from "../ThanksMessageForm";
+
+// Role queries read the same computed styles while checking accessible names and visibility.
+// Share those reads within one synchronous query so every interaction starts with fresh styles.
+function withCachedComputedStyles<T>(query: () => T): T {
+  const getComputedStyle = window.getComputedStyle;
+  const styles = new WeakMap<Element, CSSStyleDeclaration>();
+  window.getComputedStyle = (element, pseudoElement) => {
+    if (pseudoElement != null) return getComputedStyle.call(window, element, pseudoElement);
+    let style = styles.get(element);
+    if (!style) {
+      style = getComputedStyle.call(window, element);
+      styles.set(element, style);
+    }
+    return style;
+  };
+  try {
+    return query();
+  } finally {
+    window.getComputedStyle = getComputedStyle;
+  }
+}
+
+const screen = {
+  ...testingScreen,
+  getByRole: <T extends HTMLElement = HTMLElement>(...args: Parameters<typeof testingScreen.getByRole>) =>
+    withCachedComputedStyles(() => testingScreen.getByRole<T>(...args)),
+  getAllByRole: (...args: Parameters<typeof testingScreen.getAllByRole>) =>
+    withCachedComputedStyles(() => testingScreen.getAllByRole(...args)),
+};
 
 let mockClients: Client[] = [];
 let mockPriceTableArrived = true;
@@ -309,15 +338,19 @@ async function choose(placeholder: string, option: RegExp | number) {
   const trigger = screen.getAllByRole("combobox").find((element) => element.textContent === placeholder);
   if (!trigger) throw new Error(`no ${placeholder} select`);
   fireEvent.click(trigger);
-  const options = screen.getAllByRole("option");
-  fireEvent.click(typeof option === "number" ? options[option] : screen.getByRole("option", { name: option }));
+  fireEvent.click(typeof option === "number"
+    ? screen.getAllByRole("option")[option]
+    : screen.getByRole("option", { name: option }));
   await settle();
 }
 // Only the blank fields, so a value left over from another person would still show.
 async function fillBlanks() {
   for (const field of PRINTED) {
     const input = screen.getByRole<HTMLInputElement>("textbox", { name: new RegExp(`^${field}`) });
-    if (!input.value) await fill(field, "-");
+    if (!input.value) {
+      fireEvent.change(input, { target: { value: "-" } });
+      await settle();
+    }
   }
 }
 // The price tab needs a voucher, and a custom template its values, before anyone can be listed.
@@ -803,8 +836,9 @@ describe("the amounts of a picked client on the price tab", () => {
   // The price boxes in the order they show: type, period, area, year.
   const change = async (box: number, option: RegExp | number) => {
     fireEvent.click(screen.getAllByRole("combobox")[box]!);
-    const options = screen.getAllByRole("option");
-    fireEvent.click(typeof option === "number" ? options[option]! : screen.getByRole("option", { name: option }));
+    fireEvent.click(typeof option === "number"
+      ? screen.getAllByRole("option")[option]!
+      : screen.getByRole("option", { name: option }));
     await settle();
   };
 
