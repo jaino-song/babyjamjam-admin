@@ -21,6 +21,8 @@ const pr = {
 };
 const expected = ['Backend CI', 'Web CI'];
 const fakeSecret = 'fake-secret-must-never-appear';
+const minute = 60_000;
+const watchStartedAt = Date.UTC(2026, 0, 1);
 
 function run(id, name, fields = {}) {
   return {
@@ -104,18 +106,21 @@ const fs = require('node:fs');
 const timers = require('node:timers/promises');
 const { promisify } = require('node:util');
 const realSleep = timers.setTimeout;
-const now = Date.now;
+const realNow = Date.now;
+const clockTime = process.env.WATCH_CLOCK_TIME;
+const now = clockTime === undefined ? realNow : () => Number(clockTime);
 let advance = 0;
+let sleeps = 0;
 
+if (process.argv[1]?.endsWith('/watch.mjs')) Date.now = () => now() + advance;
 if (process.argv.length === 2 && process.argv[1].endsWith('/watch.mjs')) {
   const directory = process.env.WATCH_FIXTURE;
   const config = JSON.parse(fs.readFileSync(directory + '/config.json', 'utf8'));
-  Date.now = () => now() + advance;
   timers.setTimeout = async (ms) => {
-    if (config.holdAfterFirstPoll && !advance) {
+    if (++sleeps === config.holdAfterPoll) {
       fs.writeFileSync(directory + '/paused', '');
-      const deadline = now() + 8000;
-      while (!fs.existsSync(directory + '/release') && now() < deadline) await realSleep(5);
+      const deadline = realNow() + 8000;
+      while (!fs.existsSync(directory + '/release') && realNow() < deadline) await realSleep(5);
       if (!fs.existsSync(directory + '/release')) throw new Error('Fixture did not release the observer');
     }
     advance += config.clockAdvance ?? ms;
@@ -185,6 +190,7 @@ require('node:fs').writeFileSync(process.env.WATCH_FIXTURE + '/notification', JS
     NODE_OPTIONS: '--require ' + JSON.stringify(preload),
   };
   if (config.localBus) env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/fixture-only';
+  const setClock = (time) => { env.WATCH_CLOCK_TIME = String(time); };
   async function cli(script, ...args) {
     try {
       const result = await exec(process.execPath, [script, ...args], { cwd: directory, env, timeout: 8000 });
@@ -216,7 +222,16 @@ require('node:fs').writeFileSync(process.env.WATCH_FIXTURE + '/notification', JS
     });
   }
   return { checkout, original, state, notification, args, cli, start, started, calls,
-    pausing, release, terminal, requestOptions };
+    pausing, release, terminal, requestOptions, setClock };
+}
+
+function assertStale(result, receiptPath) {
+  assert.equal(result.code, 2);
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.state, 'stale');
+  assert.equal(receipt.receiptPath, receiptPath);
+  assert.equal(receipt.reason,
+    'The observer stopped updating or exceeded its deadline before writing a final receipt.');
 }
 
 test('requires exact merged PR identity and explicit workflow names before launching', async (t) => {
@@ -251,7 +266,7 @@ test('waits for two stable complete paginated polls and survives checkout remova
   const firstPage = [successful[0], ...dozens];
   const late = run(200, 'Late optional workflow');
   const setup = await fixture(t, {
-    holdAfterFirstPoll: true,
+    holdAfterPoll: 1,
     scans: [
       [listing(firstPage, 101), listing([successful[1]], 101)],
       [listing(firstPage, 102), listing([successful[1], late], 102)],
@@ -422,8 +437,29 @@ test('disappearance, an older attempt and a transient API error prevent adjacent
   assert.equal(receipt.runs.at(-1).attempt, 2);
 });
 
+test('consecutive successful older attempts cannot replace a newer in-progress attempt', async (t) => {
+  const current = run(1, expected[0], { run_attempt: 2, status: 'in_progress', conclusion: null });
+  const setup = await fixture(t, { scans: [
+    [listing([current, successful[1]])],
+    [listing(successful)],
+    [listing(successful)],
+  ] });
+  setup.setClock(watchStartedAt);
+  const pending = await setup.started();
+  const receipt = await setup.terminal(pending.receiptPath);
+  assert.equal(receipt.state, 'incomplete');
+  assert.equal(receipt.reason, 'GitHub returned an older attempt for an observed workflow run.');
+  assert.equal(receipt.polls, 4);
+  assert.deepEqual(receipt.missingWorkflows, []);
+  const observed = receipt.runs.find(({ id }) => id === current.id);
+  assert.equal(observed.attempt, 2);
+  assert.equal(observed.status, 'in_progress');
+  assert.equal(observed.conclusion, null);
+  assert.equal((await setup.cli(setup.original, 'status', sha)).code, 2);
+});
+
 test('deduplicates concurrent and live starts and restarts a crashed observer', async (t) => {
-  const setup = await fixture(t, { holdAfterFirstPoll: true });
+  const setup = await fixture(t, { holdAfterPoll: 1 });
   const starts = await Promise.all([setup.started(), setup.started()]);
   assert.equal(starts[0].receiptPath, starts[1].receiptPath);
   const pending = starts[0];
@@ -449,5 +485,84 @@ test('deduplicates concurrent and live starts and restarts a crashed observer', 
   const receipt = await setup.terminal(restarted.receiptPath);
   assert.equal(receipt.state, 'success');
   assert.equal(receipt.polls, 2);
+  assert.equal((await setup.cli(setup.original, 'status', sha)).code, 0);
+});
+
+test('an expired heartbeat makes a live observer stale and permits a restart', async (t) => {
+  const setup = await fixture(t, { holdAfterPoll: 1 });
+  setup.setClock(watchStartedAt);
+  const pending = await setup.started();
+  await setup.pausing();
+  const live = JSON.parse(await readFile(pending.receiptPath, 'utf8'));
+  assert.ok(live.pid > 0);
+  assert.equal(hasExited(live.pid), false);
+
+  setup.setClock(live.updatedAt + 2 * minute);
+  assertStale(await setup.cli(setup.original, 'status', sha), pending.receiptPath);
+  const restarted = await setup.started();
+  assert.equal(restarted.receiptPath, join(setup.state, sha, '2', 'receipt.json'));
+  await setup.release();
+  assert.equal((await setup.terminal(restarted.receiptPath)).state, 'success');
+  assert.equal((await setup.cli(setup.original, 'status', sha)).code, 0);
+});
+
+test('a receipt with no PID becomes stale after startup grace and permits a restart', async (t) => {
+  const setup = await fixture(t);
+  const attempt = join(setup.state, sha, '1');
+  await mkdir(setup.state, { recursive: true, mode: 0o700 });
+  await mkdir(attempt, { recursive: true, mode: 0o700 });
+  const receiptPath = join(attempt, 'receipt.json');
+  await writeFile(receiptPath, JSON.stringify({
+    repo: 'owner/repo', pr: 17, sha, branch, workflows: expected,
+    state: 'pending', startedAt: watchStartedAt, updatedAt: watchStartedAt,
+    deadline: watchStartedAt + 45 * minute,
+    missingWorkflows: expected, runs: [], failedRuns: [], cancelledRuns: [],
+  }), { mode: 0o600 });
+
+  setup.setClock(watchStartedAt + 29_999);
+  const withinGrace = await setup.cli(setup.original, 'status', sha);
+  assert.equal(withinGrace.code, 2);
+  assert.equal(JSON.parse(withinGrace.stdout).state, 'pending');
+  setup.setClock(watchStartedAt + 30_000);
+  assertStale(await setup.cli(setup.original, 'status', sha), receiptPath);
+
+  setup.setClock(watchStartedAt + 2 * minute);
+  assertStale(await setup.cli(setup.original, 'status', sha), receiptPath);
+  const restarted = await setup.started();
+  assert.equal(restarted.receiptPath, join(setup.state, sha, '2', 'receipt.json'));
+  assert.equal((await setup.terminal(restarted.receiptPath)).state, 'success');
+  assert.equal((await setup.cli(setup.original, 'status', sha)).code, 0);
+});
+
+test('the deadline makes a fresh live observer stale but prevents a duplicate until heartbeat expiry', async (t) => {
+  const waiting = [run(1, expected[0], { status: 'in_progress', conclusion: null }), successful[1]];
+  const setup = await fixture(t, {
+    holdAfterPoll: 2,
+    clockAdvance: 44 * minute,
+    scans: [[listing(waiting)], [listing(waiting)], [listing(successful)]],
+  });
+  setup.setClock(watchStartedAt);
+  const pending = await setup.started();
+  await setup.pausing();
+  const live = JSON.parse(await readFile(pending.receiptPath, 'utf8'));
+  assert.ok(live.pid > 0);
+  assert.equal(hasExited(live.pid), false);
+  assert.equal(live.deadline - live.updatedAt, minute);
+  const calls = await setup.calls();
+
+  setup.setClock(live.deadline);
+  assertStale(await setup.cli(setup.original, 'status', sha), pending.receiptPath);
+  assertStale(await setup.start(), pending.receiptPath);
+  assert.deepEqual(await readdir(join(setup.state, sha)), ['1']);
+  assert.deepEqual(JSON.parse(await readFile(pending.receiptPath, 'utf8')), live);
+  assert.deepEqual((await setup.calls()).slice(calls.length).map(({ args }) => args.at(-1)),
+    ['repos/owner/repo/pulls/17']);
+
+  setup.setClock(live.updatedAt + 2 * minute);
+  assert.equal(hasExited(live.pid), false);
+  const restarted = await setup.started();
+  assert.equal(restarted.receiptPath, join(setup.state, sha, '2', 'receipt.json'));
+  await setup.release();
+  assert.equal((await setup.terminal(restarted.receiptPath)).state, 'success');
   assert.equal((await setup.cli(setup.original, 'status', sha)).code, 0);
 });
