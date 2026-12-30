@@ -48,7 +48,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        lane: [jest-1, jest-2, static, build]
+        lane: [jest-1, jest-2, static]
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -81,6 +81,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install dependencies
+        id: install
         run: pnpm install --frozen-lockfile
 
       # Run the cheapest, most deterministic static gate first.
@@ -137,8 +138,12 @@ jobs:
           CI: true
 
       - name: Build
-        if: matrix.lane == 'build'
-        run: pnpm --filter ./frontend run build
+        # Keep the build result visible after a static check fails. Discard
+        # the standalone tsc cache so Next.js starts with a clean type check.
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == 'static' }}
+        run: |
+          rm -f -- frontend/tsconfig.tsbuildinfo
+          pnpm --filter ./frontend run build
 
   verify:
     name: frontend · type-check · lint · test · build
