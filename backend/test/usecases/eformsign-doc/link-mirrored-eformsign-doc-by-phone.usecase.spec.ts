@@ -1224,6 +1224,32 @@ describe("LinkMirroredEformsignDocByPhoneUsecase", () => {
         expect(serviceRecordLifecycle.ensureAllForClient).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ["the review request (070)", { statusType: "070", stepType: "06" }, "created", 1],
+        ["a reviewer-step temp save (001/06)", { statusType: "001", stepType: "06" }, "created", 1],
+        ["CONTROL: an unsent draft (001 at the write step)", { statusType: "001", stepType: "00" }, "not_completed", 0],
+    ])("auto-registers at %s, reading only what it selects", async (_label, state, result, created) => {
+        const document = mirroredDocument({
+            branchId: "branch-1",
+            customerPhone: "01012345678",
+            detailPayload: contractDetail(),
+            ...state,
+        });
+        const { transaction, prisma, usecase } = setup(document);
+        transaction.client.findMany.mockResolvedValue([]);
+        // Like Prisma: a column the query does not select is not on the row.
+        const selectedRow = async (query: { select?: Record<string, boolean> }) => (query.select
+            ? Object.fromEntries(Object.keys(query.select)
+                .map((column) => [column, (document as Record<string, unknown>)[column]]))
+            : document);
+        prisma.eformsign_doc.findUnique.mockImplementation(selectedRow);
+        transaction.eformsign_doc.findUnique.mockImplementation(selectedRow);
+
+        await expect(usecase.execute("doc-1")).resolves.toBe(result);
+
+        expect(transaction.client.create).toHaveBeenCalledTimes(created);
+    });
+
     it("creates a client once from a completed, branch-owned contract", async () => {
         const document = mirroredDocument({
             branchId: "branch-1",

@@ -122,6 +122,16 @@ function isLockUnavailableRefusal(
 }
 
 /**
+ * A 문서 수정 holds the document. It never sends, and the lock refuses before anything of
+ * this attempt runs, so the finalize only has to wait for it.
+ */
+function isReviewEditRefusal(
+    result: DispatchHeadlessResult | FinalizeHeadlessResult,
+): boolean {
+    return "heldByReviewEdit" in result && result.heldByReviewEdit === true;
+}
+
+/**
  * The finalize use case refused before any send: the end date is earlier than the
  * start date the contract prints. Matches the exact reason and its NOT_APPLIED
  * outcome; anything else keeps the ambiguity rules.
@@ -1004,13 +1014,27 @@ export class EformsignDocumentJobWorkerService {
             return;
         }
 
+        let prefillEndDate = payload.prefillEndDate;
+        // A 문서 수정 can move the end date after a nightly job was queued, and completion cannot
+        // be undone, so a run that has sent nothing asks again. One that has sent keeps going:
+        // ending it would drop the reconciliation of that send.
+        if (job.source === "auto_finalize" && !sendEvidence.step) {
+            const dueEndDate = await this.autoFinalizeScheduler.findDueEndDate(documentId);
+            if (dueEndDate === null) {
+                // A later nightly run picks the contract up when it is due again.
+                await this.repository.markNoLongerDue(job.id, leaseToken);
+                return;
+            }
+            prefillEndDate = dueEndDate;
+        }
+
         let latestProgressStep: EformsignHeadlessProgressStep | undefined;
         for (let step = 0; step < MAX_CONSECUTIVE_FINALIZE_STEPS; step += 1) {
             const result = await this.finalizeUsecase.execute(
                 {
                     branchId: job.branchId,
                     documentId,
-                    prefillEndDate: payload.prefillEndDate,
+                    prefillEndDate,
                     prefillAmounts: payload.prefillAmounts,
                     progressId: payload.progressId,
                     ...(job.source === "auto_finalize" ? { requireProviderStep: true } : {}),
@@ -1048,7 +1072,7 @@ export class EformsignDocumentJobWorkerService {
                     !sendEvidence.step
                     && latestProgressStep !== "creating"
                     && latestProgressStep !== "sent"
-                    && isLockUnavailableRefusal(result)
+                    && (isLockUnavailableRefusal(result) || isReviewEditRefusal(result))
                 ) {
                     await this.handlePreSendFailure(job, result.reason);
                     return;
@@ -1401,7 +1425,7 @@ export class EformsignDocumentJobWorkerService {
             const copy = endBeforeStart
                 ? {
                     title: `검토완료 처리 실패 · ${clientName}`,
-                    body: "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 다시 처리해 주세요. 서비스 시작일 자체가 바뀌었다면 계약서를 새로 작성해야 해요.",
+                    body: "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 다시 처리해 주세요. 서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 PC 화면의 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.",
                 }
                 : recoveryKind === "verify_result"
                 ? {

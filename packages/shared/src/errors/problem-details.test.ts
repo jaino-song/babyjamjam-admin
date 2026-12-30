@@ -620,6 +620,14 @@ describe("catalog coverage", () => {
         expect(entry.type).toBe(`https://github.com/jaino-song/babyjamjam-admin/blob/main/docs/error-management.md#${anchor}`);
     });
 
+    it("sends a changed start date to 문서 수정, which only desktop has, before a new contract", () => {
+        const { detail } = PROBLEM_CATALOG.CONTRACT_END_DATE_BEFORE_START;
+        expect(detail["ko-KR"]).toContain(
+            "서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 PC 화면의 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.",
+        );
+        expect(detail["en-US"]).toContain("Edit document on a desktop");
+    });
+
     const HEADLESS_FINALIZE_STATUS_CODES: Array<[ProblemCode, number, string]> = [
         ["DOCUMENT_FINALIZE_IN_PROGRESS", 409, "document-finalize-in-progress"],
         ["EFORMSIGN_TERMINAL_FAILURE", 502, "eformsign-terminal-failure"],

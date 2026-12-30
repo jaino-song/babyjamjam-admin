@@ -100,3 +100,41 @@ export function isProviderReviewWorkflowStep(
     const hasReviewAction = PROVIDER_REVIEW_ACTION_KEYWORDS.some((keyword) => stepName.includes(keyword));
     return hasProviderOwner && hasReviewAction;
 }
+
+const REVIEWER_STEP_TYPE = "06";
+const TEMP_SAVE_STATUS_CODE = "001";
+
+/**
+ * After ⋮ → 임시 저장 at the reviewer step, eformsign reports the document as 001
+ * (doc_tempsave) with step type 06 instead of 070. It is still the provider's review
+ * turn. 001 at any other step is an unsent or unsigned draft and keeps that meaning,
+ * so only an exact step type 06 qualifies (a step name is not enough).
+ */
+export function isReviewerTempSave(
+    statusType: string | number | null | undefined,
+    stepType: string | number | null | undefined,
+): boolean {
+    return normalizeEformsignStatusCode(statusType) === TEMP_SAVE_STATUS_CODE
+        && normalizeEformsignStepType(stepType) === REVIEWER_STEP_TYPE;
+}
+
+/** The status code to use in review-stage rules: a reviewer-step temp save reads as 070. */
+export function resolveReviewStageStatusCode(
+    statusType: string | number | null | undefined,
+    stepType: string | number | null | undefined,
+): string {
+    return isReviewerTempSave(statusType, stepType)
+        ? "070"
+        : normalizeEformsignStatusCode(statusType);
+}
+
+/** Database filter for stored rows in that state, including legacy raw values. */
+export function reviewerTempSaveStorageFilter(): {
+    statusType: { in: string[] };
+    stepType: { in: string[] };
+} {
+    return {
+        statusType: { in: eformsignStatusStorageValues(new Set([TEMP_SAVE_STATUS_CODE])) },
+        stepType: { in: [REVIEWER_STEP_TYPE, "6"] },
+    };
+}

@@ -673,7 +673,44 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
         ) {
             throw new Error("EFORMSIGN_DOCUMENT_JOB_IDEMPOTENCY_MISMATCH");
         }
+        if (
+            input.source === "staff"
+            && input.jobType === "finalize_document"
+            && existing[0].source === "auto_finalize"
+            && existing[0].status === "queued"
+        ) {
+            const taken = await this.takeOverWaitingNightlyFinalize(tx, existing[0].id, input);
+            if (taken) return { job: taken, existing: false };
+        }
         return { job: this.toDomain(existing[0]), existing: true };
+    }
+
+    /**
+     * A staff 검토완료 must not ride on a nightly job that is only waiting: the staff's date
+     * would not be stored, and a run that finds the contract no longer due would drop the
+     * request without a word. The waiting row becomes the staff job, under the staff's own
+     * request key. The row predicate is the guard: a job that was claimed in the meantime,
+     * or that has sent anything, is left alone (`null`).
+     */
+    private async takeOverWaitingNightlyFinalize(
+        tx: Prisma.TransactionClient,
+        jobId: string,
+        input: EnqueueEformsignDocumentJobInput,
+    ) {
+        const rows = await tx.$queryRaw<RawJob[]>(Prisma.sql`
+            UPDATE "eformsign_document_job"
+            SET source = ${input.source}, client_id = ${input.clientId ?? null}, request_key = ${input.requestKey},
+                payload = ${JSON.stringify(input.payload)}::jsonb, payload_fingerprint = ${input.payloadFingerprint},
+                created_by_user_id = ${input.createdByUserId ?? null}::uuid, progress_step = 'queued',
+                progress_detail = NULL, attempts = 0, next_attempt_at = now(), last_error_code = NULL,
+                started_at = NULL, created_at = now(), updated_at = now()
+            WHERE id = ${jobId}::uuid AND branch_id = ${input.branchId}::uuid AND active_key = ${input.activeKey}
+              AND status = 'queued' AND source = 'auto_finalize' AND job_type = 'finalize_document'
+              AND COALESCE(progress_step, '') NOT IN ('creating', 'sent')
+              AND COALESCE(progress_detail, '') NOT IN ('creating', 'sent')
+            RETURNING *
+        `);
+        return rows[0] ? this.toDomain(rows[0]) : null;
     }
 
     /**
@@ -1359,6 +1396,16 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
 
     async markFailed(id: string, leaseToken: string, errorCode: string) {
         return this.terminal(id, leaseToken, "failed", errorCode, true);
+    }
+
+    async markNoLongerDue(id: string, leaseToken: string) {
+        return this.updateOne(Prisma.sql`
+            UPDATE "eformsign_document_job" SET status = 'failed', progress_step = ${CANCELLED_PROGRESS_STEP},
+                last_error_code = 'AUTO_FINALIZE_NO_LONGER_DUE', completed_at = now(), payload = NULL,
+                active_key = NULL, heartbeat_at = NULL, lease_token = NULL, updated_at = now()
+            WHERE id = ${id}::uuid AND lease_token = ${leaseToken}::uuid
+              AND status = 'processing' AND source = 'auto_finalize' RETURNING *
+        `);
     }
 
     async markRequiresAttention(id: string, leaseToken: string, errorCode: string) {
