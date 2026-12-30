@@ -1072,8 +1072,8 @@ const PROBLEM_DEFINITIONS = {
             "en-US": "The end date is before the contract start date",
         },
         detail: {
-            "ko-KR": "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 계약서는 바뀌지 않았어요. 종료일을 확인한 뒤 다시 시도해 주세요. 서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 PC 화면의 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.",
-            "en-US": "The end date is before the start date printed in the contract, so completion was not applied. The contract was not changed. Check the end date and try again. If the service start date itself changed, correct the contract start date and service period with Edit document on a desktop while the contract is awaiting review; otherwise the contract has to be written again.",
+            "ko-KR": "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 계약서는 바뀌지 않았어요. 종료일을 확인한 뒤 다시 시도해 주세요. 서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.",
+            "en-US": "The end date is before the start date printed in the contract, so completion was not applied. The contract was not changed. Check the end date and try again. If the service start date itself changed, correct the contract start date and service period with Edit document while the contract is awaiting review; otherwise the contract has to be written again.",
         },
     },
     PENDING_APPROVAL: {
