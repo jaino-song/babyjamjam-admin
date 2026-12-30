@@ -30,6 +30,19 @@ const classic = (...checks) => ok({ contexts: checks.map(([context]) => context)
 const rules = (...checks) => ok(checks.length ? [{ type: 'required_status_checks',
   parameters: { required_status_checks: checks.map(([context, integration_id]) => ({ context, integration_id })) } }] : []);
 
+function assertReceipt(result, packet) {
+  const receipt = /^captureId=([0-9a-f-]{36})$/m.exec(result.stdout);
+  assert.ok(receipt, 'successful capture must emit a receipt');
+  assert.equal(packet.captureId, receipt[1]);
+}
+
+function assertInvalidated(result, pattern) {
+  assert.equal(result.status, 1, result.stderr || result.error?.message);
+  assert.match(result.stderr, pattern);
+  assert.match(result.stderr, /Capture invalidated/);
+  assert.equal(result.stdout, '', 'failed capture must emit no receipt');
+}
+
 const gh = String.raw`#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -149,12 +162,12 @@ function fixture(t, { protection = 'classic', shared = false } = {}) {
     }
   }
 
-  function invoke({ final = true, writeLedger = true, ledgerArg = ledgerPath, outputArg = output } = {}) {
+  function invoke({ final = true, writeLedger = true, ledgerArg = ledgerPath, outputArg = output, cwd = repo } = {}) {
     if (writeLedger) writeFileSync(ledgerPath, JSON.stringify(ledger), { mode: 0o600 });
     writeFileSync(apiFixture, JSON.stringify(api));
     rmSync(`${apiFixture}.requests`, { force: true });
     return spawnSync(process.execPath, [cli, repository, '7', ledgerArg, outputArg, ...(final ? ['--final'] : [])], {
-      cwd: repo, env: { PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH}`,
+      cwd, env: { PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH}`,
         PACKET_FIXTURE_PATH: apiFixture }, encoding: 'utf8', timeout: 20_000,
     });
   }
@@ -165,9 +178,7 @@ function fixture(t, { protection = 'classic', shared = false } = {}) {
 
   function fail(pattern, options) {
     writeFileSync(output, JSON.stringify({ ready: true }), { mode: 0o600 });
-    const result = invoke(options);
-    assert.equal(result.status, 1, result.stderr || result.error?.message);
-    assert.match(result.stderr, pattern);
+    assertInvalidated(invoke(options), pattern);
     assert.equal(existsSync(output), false, 'a failed refresh must remove stale output');
     assert.equal(existsSync(join(outside, '.output.json.packet-lock')), false);
   }
@@ -188,6 +199,7 @@ for (const protection of ['classic', 'ruleset']) {
     assert.equal(statSync(f.output).mode & 0o777, 0o600);
     assert.equal(f.git('status', '--porcelain'), '');
     const packet = f.readPacket();
+    assertReceipt(result, packet);
     assert.equal(packet.ready, true);
     assert.equal(packet.mode, 'final');
     assert.equal(packet.pr.headSha, f.headSha);
@@ -210,12 +222,16 @@ for (const protection of ['classic', 'ruleset']) {
 
 test('provisional snapshots stay provisional with completed or in-progress CI', (t) => {
   const f = fixture(t);
+  let previousCaptureId;
   for (const state of ['completed', 'in_progress']) {
     f.runs[0].status = state;
     f.runs[0].conclusion = state === 'completed' ? 'success' : null;
     const result = f.invoke({ final: false });
     assert.equal(result.status, 0, result.stderr);
     const packet = f.readPacket();
+    assertReceipt(result, packet);
+    assert.notEqual(packet.captureId, previousCaptureId);
+    previousCaptureId = packet.captureId;
     assert.equal(packet.mode, 'provisional');
     assert.equal(packet.ready, false);
     assert.equal(packet.ci.issues.some((issue) => issue.includes('in_progress')), state === 'in_progress');
@@ -487,18 +503,48 @@ test('repeated transient failures stop after one retry and invalidate old output
   assert.equal(reads.filter((endpoint) => endpoint === classicEndpoint).length, 2);
 });
 
+test('git failure before locking invalidates the capture and preserves the existing packet', (t) => {
+  const f = fixture(t);
+  const success = f.invoke();
+  assert.equal(success.status, 0, success.stderr);
+  assertReceipt(success, f.readPacket());
+  const previous = readFileSync(f.output, 'utf8');
+  assertInvalidated(f.invoke({ cwd: f.outside }), /git worktree failed/);
+  assert.equal(readFileSync(f.output, 'utf8'), previous);
+  assert.equal(existsSync(join(f.outside, '.output.json.packet-lock')), false);
+});
+
+test('an existing lock invalidates the capture and preserves the lock and packet', (t) => {
+  const f = fixture(t);
+  const success = f.invoke();
+  assert.equal(success.status, 0, success.stderr);
+  assertReceipt(success, f.readPacket());
+  const previous = readFileSync(f.output, 'utf8');
+  const lock = join(f.outside, '.output.json.packet-lock');
+  writeFileSync(lock, 'other writer lock');
+  assertInvalidated(f.invoke(), /Output lock already exists/);
+  assert.equal(readFileSync(lock, 'utf8'), 'other writer lock');
+  assert.equal(readFileSync(f.output, 'utf8'), previous);
+});
+
 test('output paths cannot target the repository via a parent symlink or replace the ledger', (t) => {
   const f = fixture(t);
   const alias = join(f.outside, 'alias');
   symlinkSync(f.repo, alias, 'dir');
-  const result = f.invoke({ outputArg: join(alias, 'output.json') });
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /outside the repository/);
-  assert.equal(existsSync(join(f.repo, 'output.json')), false);
-  const collision = f.invoke({ outputArg: f.ledgerPath });
-  assert.equal(collision.status, 1, collision.stderr);
-  assert.match(collision.stderr, /separate files/);
+  const checkoutFile = join(f.repo, 'output.json');
+  assertInvalidated(f.invoke({ outputArg: join(alias, 'output.json') }), /outside the repository/);
+  assert.equal(existsSync(checkoutFile), false);
+  writeFileSync(checkoutFile, 'checkout file');
+  assertInvalidated(f.invoke({ outputArg: join(alias, 'output.json') }), /outside the repository/);
+  assert.equal(readFileSync(checkoutFile, 'utf8'), 'checkout file');
+  assertInvalidated(f.invoke({ outputArg: f.ledgerPath }), /separate files/);
   assert.deepEqual(JSON.parse(readFileSync(f.ledgerPath, 'utf8')), f.ledger);
+  const lock = join(f.outside, '.output.json.packet-lock');
+  writeFileSync(lock, JSON.stringify(f.ledger));
+  writeFileSync(f.output, 'unrelated file');
+  assertInvalidated(f.invoke({ ledgerArg: lock }), /separate files/);
+  assert.deepEqual(JSON.parse(readFileSync(lock, 'utf8')), f.ledger);
+  assert.equal(readFileSync(f.output, 'utf8'), 'unrelated file');
 });
 
 test('a failed refresh invalidates an output symlink without touching its target', (t) => {

@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync,
   readSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync,
@@ -163,8 +164,12 @@ function withOutput(git, requestedPath, ledgerPath, capture) {
   const ledgerEntry = join(canonicalInput(dirname(resolve(ledgerPath))), basename(ledgerPath));
   requireThat(ledger !== path && ledger !== lock && ledgerEntry !== path && ledgerEntry !== lock,
     'Ledger and output must use separate files');
-  const fd = openSync(lock, 'wx', 0o600);
-  closeSync(fd);
+  try {
+    closeSync(openSync(lock, 'wx', 0o600));
+  } catch (error) {
+    if (error.code === 'EEXIST') throw new PacketError('Output lock already exists');
+    throw error;
+  }
   return publish();
 
   async function publish() {
@@ -574,6 +579,7 @@ function evaluate(pr, changes, ledger, branchChecks, { runs, checks, statuses },
 async function main(args) {
   const [repository, number, ledgerPath, output, flag] = args;
   requireThat(output && ledgerPath, 'Usage: node scripts/agent/packet.mjs OWNER/REPO PR LEDGER.json OUTPUT.json [--final]');
+  const captureId = randomUUID();
   const client = commands();
   const { git } = client;
   const ready = await withOutput(git, output, ledgerPath, async () => {
@@ -602,16 +608,18 @@ async function main(args) {
     const currentPr = await pullIdentity(client, repository, Number(number), head);
     requireThat(isDeepStrictEqual(pr, currentPr) && localHead(git) === head, 'PR, live base, or local HEAD changed during capture');
     requireThat(readLedger(ledgerPath) === source, 'Ledger changed during capture');
-    return { version: 1, mode: final ? 'final' : 'provisional', ready: final, capturedAt: new Date().toISOString(),
+    return { version: 1, captureId, mode: final ? 'final' : 'provisional', ready: final, capturedAt: new Date().toISOString(),
       pr, mergeBase: changes.mergeBase, changedPaths: changes.changedPaths, mergeCommits: changes.mergeCommits,
       ledger, ci: { branchChecks, ...inventory, jobs, ...evaluation } };
   });
-  process.stdout.write(ready ? 'Final audit evidence captured\n' : 'Provisional audit evidence captured (ready=false)\n');
+  const summary = ready ? 'Final audit evidence captured' : 'Provisional audit evidence captured (ready=false)';
+  process.stdout.write(`${summary}\ncaptureId=${captureId}\n`);
 }
 
 main(process.argv.slice(2)).catch((error) => {
   // Subprocess output and filesystem exceptions can include secrets or private paths.
   const message = error instanceof PacketError ? error.message : 'Could not read inputs or safely publish the packet';
-  process.stderr.write(`packet: ${message.replace(/[\x00-\x1f\x7f]/g, ' ')}\n`);
+  process.stderr.write(`packet: ${message.replace(/[\x00-\x1f\x7f]/g, ' ')}\n`
+    + 'packet: Capture invalidated. Any existing output is stale for this invocation.\n');
   process.exitCode = 1;
 });

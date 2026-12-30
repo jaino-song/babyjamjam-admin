@@ -170,15 +170,18 @@ stability recheck, with zero wait-for-CI polling.
   Any exceeded bound exits nonzero without a ready packet.
 - Choose an existing, trusted output directory outside the repository and its
   worktrees. A private directory owned by the operator is recommended. The
-  command serializes writes for an output path, unlinks the old packet before
-  refresh, and atomically publishes a new file with mode `0600`. An output
-  symlink is removed as a directory entry. Its target stays untouched. The
-  ledger must be a separate input file.
-- A failed refresh exits nonzero and leaves no packet at its accepted output
-  path. If output access itself fails, resolve the filesystem error and treat
-  the old packet as stale. If an interrupted process leaves a
-  `.<output-name>.packet-lock` file, check that the writer exited before
-  removing the lock and running a fresh capture. Consume a packet only after
-  the invocation succeeds, and refresh it if the PR or protection changes.
+  command validates the paths and acquires an exclusive output lock before
+  unlinking the old packet. It atomically publishes a new file with mode `0600`.
+  An output symlink is removed as a directory entry. Its target stays untouched.
+  The ledger must be a separate input file.
+- Consume the packet only when this invocation exits 0 and its stdout line
+  `captureId=<id>` matches the top-level `captureId` in the file. This applies
+  even when the file says `ready: true`. The command emits the receipt after
+  publishing the file and releasing the lock.
+- On any failure, treat the output as stale. An early failure, such as a Git
+  error or an existing lock, can leave the previous file in place. If an
+  interrupted process leaves a `.<output-name>.packet-lock` file, confirm the
+  writer exited before removing the lock and running a fresh capture. Refresh
+  the packet if the PR or protection changes.
 
 Run the offline tests with `node --test scripts/agent/packet.test.mjs`.
