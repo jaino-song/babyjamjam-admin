@@ -14,6 +14,7 @@ jest.mock("playwright-core", () => ({
 }));
 
 jest.mock("../../infrastructure/automation/eformsign-creation-gates", () => ({
+    ...jest.requireActual("../../infrastructure/automation/eformsign-creation-gates"),
     runEformsignCreationGates: jest.fn().mockResolvedValue("success-latched"),
 }));
 
@@ -27,7 +28,7 @@ jest.mock("../../infrastructure/automation/eformsign-temp-save-gates", () => ({
 
 import { EformsignService } from "application/services/eformsign.service";
 import { EformsignHeadlessService } from "../../infrastructure/automation/eformsign-headless.service";
-import { runEformsignCreationGates } from "../../infrastructure/automation/eformsign-creation-gates";
+import { EformsignIdleCreationGateTimeout, runEformsignCreationGates } from "../../infrastructure/automation/eformsign-creation-gates";
 import { runEformsignFinalizeGates } from "../../infrastructure/automation/eformsign-finalize-gates";
 import { runEformsignTempSaveGates } from "../../infrastructure/automation/eformsign-temp-save-gates";
 import {
@@ -44,6 +45,8 @@ describe("EformsignHeadlessService", () => {
 
     function buildPageMock() {
         return {
+            on: jest.fn(),
+            exposeBinding: jest.fn().mockResolvedValue(undefined),
             setContent: jest.fn().mockResolvedValue(undefined),
             route: jest.fn().mockResolvedValue(undefined),
             goto: jest.fn().mockResolvedValue(undefined),
@@ -69,6 +72,7 @@ describe("EformsignHeadlessService", () => {
 
     function buildContextMock() {
         return {
+            browser: jest.fn(() => browserMock),
             newPage: jest.fn().mockImplementation(() => Promise.resolve(pageMock)),
             close: jest.fn().mockResolvedValue(undefined),
         };
@@ -229,7 +233,7 @@ describe("EformsignHeadlessService", () => {
     }
 
     function extractSuccessCallback(html: string, win: Record<string, unknown>) {
-        return extractNamedFunction<(resp: unknown) => void>(html, "recordSuccess", win);
+        return extractNamedFunction<(resp: unknown) => void>(html, "recordSuccess", win, ["observeCallback"]);
     }
 
     it("latches the SDK success callback only for the completion code", () => {
@@ -294,7 +298,7 @@ describe("EformsignHeadlessService", () => {
             html,
             "classifyAction",
             win,
-            ["classifyActionType", "classifyActionCode"],
+            ["observeCallback", "classifyActionType", "classifyActionCode"],
         );
 
         classifyAction({
@@ -368,7 +372,7 @@ describe("EformsignHeadlessService", () => {
         }
         const onError = new Function(
             "window",
-            `var diagnostics = window.__eformsignDiagnostics; return (${html.slice(start, end)});`,
+            `var diagnostics = window.__eformsignDiagnostics; ${extractFunctionSource(html, "observeCallback")}; return (${html.slice(start, end)});`,
         )(win) as (response?: unknown) => void;
 
         onError(undefined);
@@ -522,6 +526,55 @@ describe("EformsignHeadlessService", () => {
             expect(result.reason).not.toContain("selector miss");
         }
     });
+
+    it.each(["idle", "callback", "late callback", "page error", "crash", "read error", "close error", "creating"] as const)(
+        "returns no-send proof only after client-started, idle timeout, empty callback state and successful close (%s)",
+        async scenario => {
+            const windowState = { __eformsignCallbackObserved: scenario === "callback" };
+            const frame = { remove: jest.fn() };
+            pageMock.evaluate = jest.fn().mockImplementation((fn: () => unknown) => {
+                if (String(fn).includes("__eformsignCallbackObserved")) {
+                    if (scenario === "read error") throw new Error("Execution context lost");
+                    return new Function("window", "document", `return (${fn})();`)(windowState, {
+                        querySelector: () => frame,
+                    });
+                }
+                if (String(fn).includes("__eformsignSuccess")) return { hasSuccess: false, hasError: false };
+                return undefined;
+            });
+            const gate = jest.mocked(runEformsignCreationGates);
+            if (scenario === "creating") {
+                gate.mockImplementationOnce(async (_page, _frame, _logger, onProgress) => {
+                    await onProgress?.("creating");
+                    return "request-send-attempted";
+                });
+                pageMock.waitForFunction.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Timeout"));
+            } else {
+                gate.mockRejectedValueOnce(new EformsignIdleCreationGateTimeout("Timed out before the first click"));
+            }
+            if (scenario === "close error") contextMock.close.mockRejectedValueOnce(new Error("Close failed"));
+            if (scenario === "page error" || scenario === "crash") {
+                pageMock.on.mockImplementation((event, listener) => {
+                    if (event === (scenario === "page error" ? "pageerror" : "crash")) listener();
+                });
+            }
+            if (scenario === "late callback") {
+                contextMock.close.mockImplementationOnce(async () => { pageMock.exposeBinding.mock.calls[0]?.[1](); });
+            }
+            const onProgress = jest.fn();
+            const result = await service.dispatchCreation({ documentOption: { mode: { type: "01" } }, onProgress,
+                beforeGateClick: jest.fn().mockResolvedValue(undefined) });
+            expect(onProgress).toHaveBeenNthCalledWith(1, "client-started");
+            expect(result.ok).toBe(false);
+            if (scenario === "idle") {
+                expect(result).toMatchObject({ noSendProof: "contract_gate_idle_before_click" });
+                expect(contextMock.close).toHaveBeenCalledTimes(1);
+                expect(frame.remove.mock.invocationCallOrder[0]).toBeLessThan(contextMock.close.mock.invocationCallOrder[0]!);
+            } else {
+                expect(result).not.toHaveProperty("noSendProof");
+            }
+        },
+    );
 
     it("recovers a creation when a no-popup template returns a terminal document id", async () => {
         (runEformsignCreationGates as jest.Mock).mockRejectedValueOnce(

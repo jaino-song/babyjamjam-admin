@@ -421,6 +421,24 @@ describe("ContractCreationForm — initialClient mode", () => {
     expectNoDirectSend();
   });
 
+  it.each(["failed", "requires_attention"])("shows a fresh-key %s job as failed and resubmits edited data with a fresh key", async status => {
+    mockEnqueueDocumentCreation.mockResolvedValueOnce({ jobId: "stopped-job", status, existing: true })
+      .mockResolvedValueOnce({ jobId: "replacement-job", status: "queued", existing: false });
+    const { onSuccess } = renderQueueForm();
+    await submitQueue();
+    expect(screen.getByText("전자문서 작업을 완료하지 못했어요. 처리중 목록에서 확인해 주세요.")).toBeVisible();
+    expect(screen.queryByText(/이미 진행 중/)).not.toBeInTheDocument();
+    expect(onSuccess).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("계약 시작일"), { target: { value: "2026-08-06" } });
+    await submitQueue("accepted");
+    const [first, replacement] = mockEnqueueDocumentCreation.mock.calls.map(call => call[0]);
+    expect(replacement.requestKey).not.toBe(first.requestKey);
+    expect(replacement.contractData.startDate).toBe("2026-08-06");
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expectNoDirectSend();
+  });
+
   it("clears the request key after confirmed acceptance", async () => {
     const { onSuccess } = renderQueueForm();
     await submitQueue("accepted");

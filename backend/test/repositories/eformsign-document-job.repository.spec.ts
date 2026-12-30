@@ -22,7 +22,7 @@ const contractFragment = (alias = "") => {
     return `(${column("source")} = 'staff'`
         + ` AND ${column("job_type")} IN ('create_document', 'finalize_document')`
         + ` AND ${column("request_key")} NOT LIKE 'service-record-%'`
-        + ` AND (${column("payload")} IS NULL OR NOT (${column("payload")} ? 'kind')))`;
+        + ` AND NOT COALESCE(jsonb_typeof(${column("payload")}) = 'object' AND ${column("payload")} ? 'kind', false))`;
 };
 const CONTRACT_FRAGMENT = contractFragment();
 const CONTRACT_FRAGMENT_J = contractFragment("j");
@@ -143,7 +143,7 @@ describe("SbEformsignDocumentJobRepository", () => {
         for (const [query] of [...queryRaw.mock.calls, ...executeRaw.mock.calls]) {
             const statement = sqlText(query);
             if (!/UPDATE "eformsign_document_job"/.test(statement)) continue;
-            if (statement.includes("WITH picked AS") || statement.includes("SET progress_step = CASE")) continue;
+            if (statement.includes("FROM picked WHERE job.id = picked.id") || statement.includes("SET progress_step = CASE")) continue;
             // A staff request taking over a waiting nightly job starts a fresh attempt too.
             if (statement.includes("SET source =")) continue;
             expect(statement).not.toContain("progress_detail");
@@ -442,6 +442,8 @@ describe("SbEformsignDocumentJobRepository", () => {
         expect(claimed).toHaveLength(1);
         const claimSql = sqlText(queryRaw.mock.calls[1][0]);
         expect(claimSql).toContain("FOR UPDATE SKIP LOCKED");
+        expect(claimSql).toMatch(/next_contract AS \([\s\S]*active\.status IN \('processing', 'reconciling'\)[\s\S]*ORDER BY c\.next_attempt_at ASC, c\.created_at ASC, c\.id ASC[\s\S]*LIMIT 1/);
+        expect(claimSql).toMatch(/picked AS \([\s\S]*j\.id = \(SELECT id FROM next_contract\)[\s\S]*ORDER BY j\.next_attempt_at ASC, j\.created_at ASC, j\.id ASC[\s\S]*LIMIT/);
         expect(claimSql).toContain("attempts = attempts + 1");
         expect(claimSql).toContain("progress_detail = NULL");
         expect(claimed[0]?.progressDetail).toBeNull();
@@ -975,7 +977,7 @@ describe("SbEformsignDocumentJobRepository", () => {
             const statement = sqlText(queryRaw.mock.calls[0][0]);
             expect(statement).toContain("source = 'staff'");
             expect(statement).toContain("request_key NOT LIKE 'service-record-%'");
-            expect(statement).toContain("(payload IS NULL OR NOT (payload ? 'kind'))");
+            expect(statement).toContain("NOT COALESCE(jsonb_typeof(payload) = 'object' AND payload ? 'kind', false)");
             // No branch other than the exact revision kind may keep a payload that has a kind.
             expect(statement).not.toContain("service_record_revision_operations");
         });
@@ -1475,8 +1477,8 @@ describe("SbEformsignDocumentJobRepository", () => {
             const list = await repository.listForBranch(branchId, new Date(0));
             expect(list.requiresAttention).toEqual([]); expect(list.recent[0]?.status).toBe("failed");
             expect(queryRaw.mock.calls[2][0]).toMatchObject({
-                text: expect.stringContaining("j.progress_step IS DISTINCT FROM $2"),
-                values: [branchId, "superseded", 50],
+                text: expect.stringContaining("j.progress_step IS DISTINCT FROM $3"),
+                values: ["contract_gate_idle_before_click", branchId, "superseded", 50],
             });
             expect(queryRaw.mock.calls[3][0]).toMatchObject({
                 text: expect.stringContaining("OR j.progress_step = $3"),

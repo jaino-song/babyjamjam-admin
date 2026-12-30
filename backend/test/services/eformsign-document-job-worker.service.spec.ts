@@ -288,6 +288,34 @@ describe("EformsignDocumentJobWorkerService", () => {
         );
     });
 
+    it("drains later claims after a persisted idle failure while processing a mixed batch", async () => {
+        const idle = job({ contractGeneration: "00000000-0000-0000-0000-000000000011" });
+        const review = job({ id: "00000000-0000-0000-0000-000000000003", jobType: "finalize_document",
+            documentId: "doc-3", payload: { documentId: "doc-3" } });
+        const next = job({ id: "00000000-0000-0000-0000-000000000012" });
+        const claimDue = jest.fn().mockResolvedValueOnce([idle, review]).mockResolvedValueOnce([next]).mockResolvedValue([]);
+        const contractRecovery = { recoverBeforeCreation: jest.fn() };
+        const { worker, repository, dispatch, finalize } = buildWorker({
+            repository: { claimDue },
+            contractRecovery,
+            dispatch: { execute: jest.fn()
+                .mockResolvedValueOnce({ ok: false, idleCreationReleased: true, reason: "contract_gate_timeout", durationMs: 10 })
+                .mockResolvedValueOnce({ ok: true, documentId: "next-contract", durationMs: 10 }) },
+            finalize: { execute: jest.fn().mockResolvedValue({ ok: true, completed: true, documentId: review.documentId, durationMs: 10 }) },
+        });
+
+        await worker.processDueJobs();
+        await worker.processDueJobs();
+        await worker.processDueJobs();
+
+        expect(claimDue.mock.calls).toEqual([[3], [3], [3]]);
+        expect(dispatch.execute).toHaveBeenCalledTimes(2);
+        expect(finalize.execute).toHaveBeenCalledTimes(1);
+        expect(contractRecovery.recoverBeforeCreation).not.toHaveBeenCalled();
+        expect(repository.scheduleRetry).not.toHaveBeenCalled();
+        expect(repository.markCompleted).toHaveBeenCalledWith(next.id, next.leaseToken, "next-contract");
+    });
+
     it("retries a pre-send provider failure after authorization: the dispatch_authorized marker is not send evidence", async () => {
         const claimed = job();
         const { worker, repository, dispatch } = buildWorker({

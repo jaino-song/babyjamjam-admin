@@ -5,6 +5,8 @@
  */
 export const END_DATE_BEFORE_CONTRACT_START_JOB_CODE = "END_DATE_BEFORE_CONTRACT_START";
 
+export const CONTRACT_CREATION_GATE_TIMEOUT_JOB_CODE = "CONTRACT_CREATION_GATE_TIMEOUT";
+
 const JOB_ERROR_CODE_PATTERN = /^[A-Z0-9][A-Z0-9_:-]{0,79}$/;
 
 export function toJobErrorCode(code: string): string {

@@ -1,6 +1,6 @@
 import type { FrameLocator, Locator, Page } from "playwright-core";
 
-import { runEformsignCreationGates } from "../../infrastructure/automation/eformsign-creation-gates";
+import { EformsignIdleCreationGateTimeout, runEformsignCreationGates } from "../../infrastructure/automation/eformsign-creation-gates";
 
 describe("runEformsignCreationGates", () => {
     function visibleLocator(overrides: Partial<Locator> = {}): Locator {
@@ -19,6 +19,46 @@ describe("runEformsignCreationGates", () => {
             nth: jest.fn((index: number) => items[index]),
         } as unknown as Locator;
     }
+
+    it.each([
+        ["idle", undefined],
+        ["confirm", "확인"],
+        ["next", "다음"],
+        ["start", "입력 시작"],
+        ["ambiguous click", "입력 시작"],
+        ["callback read failure", undefined],
+    ])("uses the idle proof only without any attempted click or callback read error (%s)", async (scenario, label) => {
+        const gate = visibleLocator();
+        if (scenario === "ambiguous click") jest.mocked(gate.click).mockRejectedValueOnce(new Error("Timeout"));
+        const requestSendDialog = visibleLocator({
+            isVisible: jest.fn().mockResolvedValue(false),
+            getByRole: jest.fn().mockReturnValue(locatorList([])),
+        });
+        const frame = {
+            locator: jest.fn(selector => selector === "body"
+                ? { evaluate: jest.fn().mockResolvedValue({}) } : requestSendDialog),
+            getByRole: jest.fn((_role, options) => locatorList(options.name === label ? [gate] : [])),
+            getByText: jest.fn().mockReturnValue(locatorList([])),
+        } as unknown as FrameLocator;
+        const page = {
+            evaluate: jest.fn().mockImplementation(() => scenario === "callback read failure"
+                ? Promise.reject(new Error("Execution context lost"))
+                : Promise.resolve({ hasSuccess: false, hasError: false })),
+            waitForTimeout: jest.fn(async () => { now += 71_000; }),
+        } as unknown as Page;
+        let now = Date.now();
+        const clock = jest.spyOn(Date, "now").mockImplementation(() => now);
+        const beforeGateClick = jest.fn().mockResolvedValue(undefined);
+        try {
+            const run = runEformsignCreationGates(page, frame, { log: jest.fn() } as unknown as Console, undefined, beforeGateClick);
+            if (scenario === "idle") await expect(run).rejects.toBeInstanceOf(EformsignIdleCreationGateTimeout);
+            else await expect(run).rejects.not.toBeInstanceOf(EformsignIdleCreationGateTimeout);
+            expect(gate.click).toHaveBeenCalledTimes(label ? 1 : 0);
+            if (label) expect(beforeGateClick.mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(gate.click).mock.invocationCallOrder[0]!);
+        } finally {
+            clock.mockRestore();
+        }
+    });
 
     it("stops for iframe fallback after two pre-send click timeouts", async () => {
         const startButton = visibleLocator({

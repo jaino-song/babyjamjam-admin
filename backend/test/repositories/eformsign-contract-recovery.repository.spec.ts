@@ -1,3 +1,5 @@
+import { EformsignDocumentJobService } from "application/services/eformsign-document-job.service";
+import type { ContractDataDto } from "application/dto/contract.dto";
 import { ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { classifyRecovery } from "domain/entities/eformsign-document-job.entity";
 import { SbEformsignDocumentJobRepository } from "infrastructure/database/repositories/sb.eformsign-document-job.repository";
@@ -585,4 +587,67 @@ it("PLAN5 zero-ref markAutomaticUncertain under a valid lease leaves every autho
     await f.repository.markAutomaticUncertain(worker);
     expect(f.state.authorities[0]).toEqual(before.authorities[0]); expect(f.state.authorities[0].phase).toBe("reserved");
     expect(f.state).toEqual(before); expect(f.events).not.toContain("authority.cas");
+});
+
+describe("worker idle contract gate timeout", () => {
+    async function started() {
+        const fixture = runtimeFixture();
+        const { intent } = await fixture.repository.claimCreation(intentInput, worker, { contractData: data, workflow: workflowPlan });
+        fixture.state.jobs[0].progressStep = "client-started";
+        return { ...fixture, intent, jobs: new SbEformsignDocumentJobRepository(fixture.prisma) };
+    }
+
+    const actor = { jobId: J, branchId: B, userId: U, now: new Date() };
+
+    it.each(["retry", "form"] as const)("persists the proof and creates a fresh generation through %s", async action => {
+        const f = await started();
+        const original = structuredClone(f.state.jobs[0].payload);
+        await f.repository.releaseIdleCreation(worker, f.intent);
+        expect(f.state.intents[0]).toMatchObject({ status: "prepared", startedAt: null,
+            attemptCount: 1, reconciliationReason: "contract_gate_idle_before_click" });
+        expect(f.state.authorities[0]).toMatchObject({ phase: "creation_uncertain", creationIntentId: f.intent.id });
+        expect(f.state.jobs[0]).toMatchObject({ status: "failed", leaseToken: null, payload: original });
+        expect(f.state.failureEvents).toEqual([expect.objectContaining({ jobId: J, status: "failed" })]);
+        if (action === "retry") {
+            await expect(f.jobs.retry(actor)).resolves.toMatchObject({ kind: "retried", status: "queued" });
+        } else {
+            const jobs = new EformsignDocumentJobService(f.jobs, {} as never, { findById: jest.fn().mockResolvedValue({ id: 2 }) } as never);
+            await expect(jobs.enqueueCreateDocument({ branchId: B, clientId: 2,
+                requestKey: "request", contractData: data as ContractDataDto })).resolves.toMatchObject({ existing: true, job: { id: J, status: "failed" } });
+            const edited = { ...data, customerName: "Edited contract" } as ContractDataDto;
+            await expect(jobs.enqueueCreateDocument({ branchId: B, clientId: 2,
+                requestKey: "fresh", contractData: edited })).resolves.toMatchObject({
+                existing: false, job: { status: "queued", payload: { clientId: 2, contractData: edited } },
+            });
+        }
+        expect(f.state.jobs).toHaveLength(2);
+        expect(f.state.jobs[0]).toMatchObject({ progressStep: "superseded" });
+        expect(f.state.jobs[1].contractGeneration).not.toBe(worker.contractGeneration);
+    });
+
+    it("refuses generic pre_send without the exclusive proof through both retry and form", async () => {
+        const f = await started();
+        Object.assign(f.state.jobs[0], { status: "failed", leaseToken: null, activeKey: null, completedAt: new Date() });
+        Object.assign(f.state.authorities[0], { phase: "creation_uncertain" });
+        Object.assign(f.state.intents[0], { status: "prepared", startedAt: null, reconciliationReason: "pre_send: timeout" });
+        const before = structuredClone(f.state);
+        await expect(f.jobs.retry(actor)).resolves.toEqual({ kind: "not_retryable" });
+        await expect(f.jobs.enqueue({ ...enqueue, requestKey: "fresh" })).rejects.toThrow();
+        expect(f.state).toEqual(before);
+    });
+
+    it.each(["creating", "stale heartbeat", "stale lease", "wrong attempt", "receipt", "job CAS failure"])(
+        "leaves the evidence unchanged when a release encounters %s", async scenario => {
+            const f = await started();
+            if (scenario === "creating") f.state.jobs[0].progressDetail = "creating";
+            if (scenario === "stale heartbeat") f.state.jobs[0].heartbeatAt = new Date(Date.now() - 300_001);
+            if (scenario === "stale lease") f.state.jobs[0].leaseToken = J;
+            if (scenario === "wrong attempt") f.state.intents[0].attemptCount++;
+            if (scenario === "receipt") f.state.intents[0].providerReceipt = { observed: true };
+            if (scenario === "job CAS failure") f.flags.jobZero = true;
+            const before = structuredClone(f.state);
+            await expect(f.repository.releaseIdleCreation(worker, f.intent)).rejects.toBeInstanceOf(ContractRecoveryError);
+            expect(f.state).toEqual(before);
+        },
+    );
 });

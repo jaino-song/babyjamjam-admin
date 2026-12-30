@@ -46,6 +46,7 @@ export interface ContractDocumentJob extends Pick<
   recoveryKind?: "manual_send" | "verify_result" | null;
   cancellable?: boolean;
   retryable?: boolean;
+  nonDeliveryConfirmation?: EformsignDocumentJobResponse["nonDeliveryConfirmation"];
   documentId?: string | null;
   progressStep?: string | null;
   progressDetail?: string | null;
@@ -272,9 +273,16 @@ export function ContractDocumentJobsPopover({
     setRetryRequest({ jobId, branchId, job: findJob(jobId), onRetried });
     setRetryOpen(true);
   };
-  const retryJobOffered = !resolvedJobs || resolvedJobs.requiresAttention.some(job => job.jobId === retryRequest?.jobId && job.retryable === true);
+  const confirmation = retryRequest?.job?.nonDeliveryConfirmation;
+  const retryJobOffered = !resolvedJobs || resolvedJobs.requiresAttention.some(job => {
+    if (job.jobId !== retryRequest?.jobId) return false;
+    return confirmation
+      ? job.nonDeliveryConfirmation?.intentId === confirmation.intentId
+        && job.nonDeliveryConfirmation.attemptCount === confirmation.attemptCount
+      : job.retryable === true;
+  });
   const retryJob = findJob(retryRequest?.jobId) ?? retryRequest?.job;
-  const retryDialog = retryRequest ? <ContractDocumentJobRetryDialog key={retryRequest.jobId} jobId={retryRequest.jobId} documentKind={retryJob?.documentKind} progressStep={retryJob?.progressStep} progressDetail={retryJob?.progressDetail} isJobOffered={retryJobOffered} branchId={retryRequest.branchId} open={retryOpen} data-component={sub("retry")}
+  const retryDialog = retryRequest ? <ContractDocumentJobRetryDialog key={retryRequest.jobId} jobId={retryRequest.jobId} documentKind={retryJob?.documentKind} progressStep={retryJob?.progressStep} progressDetail={retryJob?.progressDetail} confirmation={confirmation} isJobOffered={retryJobOffered} branchId={retryRequest.branchId} open={retryOpen} data-component={sub("retry")}
     onClose={() => setRetryOpen(false)} onRetried={() => {
       retrySucceeded.current = true;
       setRetryOpen(false);

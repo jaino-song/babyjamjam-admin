@@ -108,6 +108,11 @@ export interface EformsignDocumentJobSummary extends InitialDocumentRecoveryProj
 }
 
 /** Fields intentionally exposed by the backend's safe job response DTO. */
+export interface ContractNonDeliveryConfirmation {
+    intentId: string;
+    attemptCount: number;
+}
+
 export interface EformsignDocumentJobResponse {
     /** Optional while older servers do not supply the additive display projection. */
     documentKind?: EformsignDocumentJobDocumentKind;
@@ -135,6 +140,7 @@ export interface EformsignDocumentJobResponse {
     /** Missing on older servers; only explicit true permits cancellation. */
     cancellable?: boolean;
     retryable?: boolean;
+    nonDeliveryConfirmation?: ContractNonDeliveryConfirmation;
     lastErrorCode: string | null;
 }
 
@@ -438,6 +444,11 @@ export const eformsignApi = {
             `/eformsign-docs/jobs/${encodeURIComponent(jobId)}/retry`,
         );
         return data;
+    },
+    confirmContractNonDelivery: async (jobId: string, confirmation: ContractNonDeliveryConfirmation): Promise<void> => {
+        await api.post(`/eformsign-docs/dispatch-intents/${encodeURIComponent(confirmation.intentId)}/reconcile`, {
+            jobId, attemptCount: confirmation.attemptCount,
+        });
     },
     cancelDocumentJob: async (jobId: string): Promise<CancelEformsignDocumentJobResponse> => {
         const { data } = await api.post<CancelEformsignDocumentJobResponse>(
