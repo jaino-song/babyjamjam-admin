@@ -68,7 +68,10 @@ jest.mock("@/hooks/useContractClientRegistration", () => ({
   }),
 }));
 jest.mock("@/lib/messages/logs", () => ({ fetchAllMessageLogs: () => Promise.resolve([]) }));
-jest.mock("@/lib/api/authenticated-fetch", () => ({ openAuthenticatedEventSource: jest.fn() }));
+jest.mock("@/lib/api/authenticated-fetch", () => ({
+  openAuthenticatedEventSource: jest.fn(),
+  authenticatedFetch: (input: string, init: RequestInit) => global.fetch(input, init),
+}));
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: jest.fn(), replace: jest.fn() }) }));
 jest.mock("next/dynamic", () => () => () => null);
 jest.mock("@/stores/client-dialog-store", () => ({
@@ -160,6 +163,55 @@ describe("ContractsPage link-confirmation entry point (계약-05)", () => {
     const card = document.querySelector('[data-component$="_list-page_content_list-card"]') as HTMLElement;
     expect(nav.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(notice.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("adds the real document job notice beside link confirmations only on the maternity list", async () => {
+    const originalFetch = global.fetch;
+    const date = "2026-12-30T05:30:00.000Z";
+    global.fetch = jest.fn(async () => ({
+      status: 200,
+      json: async () => ({
+        requiresAttention: [{
+          jobId: "e9226841-8628-41b2-85c3-d3e716dc7500",
+          documentKind: "service_contract",
+          source: "staff",
+          status: "failed",
+          jobType: "create_document",
+          clientName: "실패 테스트 고객",
+          attempts: 3,
+          createdAt: date,
+          startedAt: date,
+          completedAt: date,
+          updatedAt: date,
+          recoveryKind: "verify_result",
+          recoveryPresentation: "iframe",
+          failureReasonCode: null,
+          claimed: false,
+        }],
+      }),
+    } as Response));
+    document.cookie = "selected_branch_id=branch-1; path=/";
+    const view = mountPage();
+    try {
+      const notice = await screen.findByRole("button", { name: "문서 처리 실패 1건" });
+      const nav = document.querySelector('[data-component$="_list-page_content_section-nav"]')!;
+      const link = screen.getByTestId("link-confirmations-notice");
+      const card = document.querySelector('[data-component$="_list-page_content_list-card"]')!;
+      expect(nav.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(notice.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(link.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(global.fetch).toHaveBeenCalledWith("/api/eformsign-docs/jobs", expect.objectContaining({
+        headers: { "x-expected-branch-id": "branch-1" },
+      }));
+
+      fireEvent.click(screen.getByRole("button", { name: "제공기록지" }));
+      expect(screen.queryByRole("button", { name: /문서 처리 실패/ })).toBeNull();
+      expect(screen.queryByTestId("link-confirmations-notice")).toBeNull();
+    } finally {
+      view.unmount();
+      document.cookie = "selected_branch_id=; Max-Age=0; path=/";
+      global.fetch = originalFetch;
+    }
   });
 
   it("does not render the notice in the service-records section, and renders it again on return", async () => {
