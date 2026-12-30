@@ -1702,7 +1702,10 @@ function withTableAmounts(
   // some amounts edited by hand for its period keeps them, and the table gives only the roles still
   // open in that period's row (and the ones of a year that is gone). An amount staff emptied stays
   // empty, however the draft is quoted (see clearedAmountRoles).
-  const fillsOpen = !draft.amountsFromTable && draft.tableAdopted === true && draft.amountsBasis !== null
+  // A quote given back from another period (amountsFromTable) that still holds such an edit or an
+  // emptied amount is quoted the same way.
+  const hasStaffEdit = (draft.editedAmountRoles?.length ?? 0) > 0 || (draft.clearedAmountRoles?.length ?? 0) > 0;
+  const fillsOpen = (!draft.amountsFromTable || hasStaffEdit) && draft.tableAdopted === true && draft.amountsBasis !== null
     && isCompatibleBasis(draft.amountsBasis, getDraftPriceBasis(draft));
   if (!draft.amountsFromTable && !fillsOpen) return draft;
   const row = rows.find((voucher) => isSamePeriod(voucher.duration, draft.values.duration ?? ""));
@@ -1781,7 +1784,11 @@ function withPartialRecordPriced(draft: RecipientDraft): RecipientDraft {
     ...draft,
     values,
     amountsFromTable: true,
-    amountsBasis: kept.length > 0 ? draft.amountsBasis : null,
+    // The period an emptied amount was emptied for stays with it, also when the table has no row
+    // there yet: it is that period's alone, and another one is quoted from its own row.
+    amountsBasis: kept.length > 0 || (!adopting && (draft.clearedAmountRoles?.length ?? 0) > 0)
+      ? draft.amountsBasis
+      : null,
     amountsYear: null,
     tableAmountRoles: [],
     ownAmountRoles: [],
