@@ -17,7 +17,8 @@ import {
   ListLoadMoreSentinel,
   ListRowsSkeleton,
 } from "@/components/app/mobile-redesign/primitives";
-import { Spinner } from "@/components/ui/spinner";
+import { LoadingState } from "@/components/app/ui/LoadingState";
+import { Skeleton } from "@/components/ui/skeleton";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { useListInfiniteScroll } from "@/hooks/useListInfiniteScroll";
 import { useAuthenticatedFileUrl } from "@/hooks/useAuthenticatedFileUrl";
@@ -126,7 +127,12 @@ function FilePreview({ doc }: { doc: Document }) {
   if (canPreview && preview.loading) {
     return (
       <InfoCard data-component="mobile_files_detail-panel_preview-loading" title="미리보기" padded>
-        <Spinner role="status" aria-label="파일 불러오는 중" data-component="mobile_files_detail-panel_preview-loading_spinner" />
+        <LoadingState label="파일 불러오는 중" className="sr-only" data-component="mobile_files_detail-panel_preview-loading_status" />
+        <Skeleton
+          className={kind === "pdf" ? "h-128 w-full" : "h-64 w-full"}
+          data-component="mobile_files_detail-panel_preview-loading_skeleton"
+          aria-hidden="true"
+        />
       </InfoCard>
     );
   }

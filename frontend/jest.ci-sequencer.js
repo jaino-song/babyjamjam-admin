@@ -35,8 +35,28 @@ function byEstimatedDuration(tests) {
   }).sort((a, b) => b.milliseconds - a.milliseconds || Buffer.compare(a.pathBytes, b.pathBytes));
 }
 
-module.exports = class CiSequencer extends DefaultSequencer {
+class CiSequencer extends DefaultSequencer {
   weightedRun = false;
+
+  static validatePartition(tests, first, second) {
+    const discovered = new Set(tests.map((test) => test.path));
+    if (discovered.size !== tests.length) {
+      throw new Error('Frontend Jest discovered duplicate suite paths');
+    }
+    const assigned = new Set();
+    for (const { path } of [...first, ...second]) {
+      if (assigned.has(path)) {
+        throw new Error(`Frontend Jest shards assigned a duplicate suite: ${path}`);
+      }
+      if (!discovered.has(path)) {
+        throw new Error(`Frontend Jest shards assigned an unexpected suite: ${path}`);
+      }
+      assigned.add(path);
+    }
+    if (assigned.size !== discovered.size) {
+      throw new Error(`Frontend Jest shards are missing ${discovered.size - assigned.size} discovered suite(s)`);
+    }
+  }
 
   shard(tests, options) {
     this.weightedRun = options.shardCount === 2;
@@ -55,6 +75,7 @@ module.exports = class CiSequencer extends DefaultSequencer {
       shard.load += milliseconds;
     }
 
+    CiSequencer.validatePartition(tests, first.tests, second.tests);
     return options.shardIndex === 1 ? first.tests : second.tests;
   }
 
@@ -69,4 +90,6 @@ module.exports = class CiSequencer extends DefaultSequencer {
       return test;
     });
   }
-};
+}
+
+module.exports = CiSequencer;

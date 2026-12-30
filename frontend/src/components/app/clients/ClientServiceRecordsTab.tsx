@@ -1,6 +1,6 @@
 "use client";
 
-import { serviceRecordResetTarget } from "@babyjamjam/shared/utils";
+import { caseServiceRecordLinkAssignment, serviceRecordResetTarget } from "@babyjamjam/shared/utils";
 import type { ServiceRecordLinkResetSelection } from "./ServiceRecordLinkResetDialog";
 
 import { ServiceRecordCasePicker } from "@/components/app/service-record/ServiceRecordCasePicker";
@@ -13,6 +13,8 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import {
     getServiceRecordStatusMeta,
     getSignatureStatusMeta,
+    serviceRecordBabyLabel,
+    serviceRecordCaseLabel,
 } from "@babyjamjam/shared/constants/service-record-display";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { normalizeApiError } from "@babyjamjam/shared";
@@ -209,6 +211,20 @@ function ClientServiceRecordsTabContent({
     const loadingBabyLabel = activeCaseBabyLabel(cases.find((item) => item.caseId === selectedCaseId));
     const credentialTarget = overview && serviceRecordResetTarget(overview, selectedCaseId);
     const groupTarget = credentialTarget && "members" in credentialTarget.request ? credentialTarget.request : undefined;
+    // One message covers every baby this caregiver records on the schedule, so the
+    // send carries a combined link instead of a new link for the selected baby only.
+    const sendCases = groupTarget ? (overview?.cases ?? []).filter((item) => {
+        const link = caseServiceRecordLinkAssignment(item);
+        return link?.scheduleId === credentialTarget?.scheduleId && link?.employeeId === groupTarget.employeeId;
+    }).sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity)) : [];
+    const sendTarget = groupTarget && {
+        employeeId: groupTarget.employeeId,
+        members: sendCases.flatMap((item) => {
+            const link = caseServiceRecordLinkAssignment(item);
+            return link ? [{ caseId: item.caseId, assignmentVersion: link.assignmentVersion }] : [];
+        }),
+    };
+    const sendTargetKey = JSON.stringify(sendTarget?.members);
     const matchesCredential = (assignment: ServiceRecordAssignment) => {
         if (selectedCase?.retired || assignment.replaced) return false;
         if (overview?.legacyLinkAssignment === undefined && !selectedCase?.babyId) return true;
@@ -257,17 +273,16 @@ function ClientServiceRecordsTabContent({
         scheduleId: number;
         employeeId: number;
         caseId?: string;
-        assignmentVersion?: number;
+        sendTargetKey?: string;
     } | null>(null);
-    const selectedAssignmentVersion = groupTarget?.members[0]?.assignmentVersion;
     const pendingResendAssignment = pendingResend
-        && pendingResend.caseId === selectedCaseId && pendingResend.assignmentVersion === selectedAssignmentVersion
+        && pendingResend.caseId === selectedCaseId && pendingResend.sendTargetKey === sendTargetKey
         ? assignments.find((assignment) => assignment.scheduleId === pendingResend.scheduleId
             && assignment.employee.id === pendingResend.employeeId && matchesCredential(assignment)) ?? null
         : null;
     const isPendingResendSending = pendingResendAssignment?.link.status === "sending";
-    const latestSendState = useRef({ assignments, selectedCaseId, selectedAssignmentVersion });
-    latestSendState.current = { assignments, selectedCaseId, selectedAssignmentVersion };
+    const latestSendState = useRef({ assignments, selectedCaseId, sendTargetKey });
+    latestSendState.current = { assignments, selectedCaseId, sendTargetKey };
     const [sendingSchedule, setSendingSchedule] = useState<{
         scheduleId: number;
         isResend: boolean;
@@ -283,7 +298,7 @@ function ClientServiceRecordsTabContent({
         // The caller may hold an assignment captured before the latest refresh, so the
         // send itself checks the newest status instead of trusting the click handler.
         const current = latestSendState.current;
-        if (current.selectedCaseId !== selectedCaseId || current.selectedAssignmentVersion !== selectedAssignmentVersion) return false;
+        if (current.selectedCaseId !== selectedCaseId || current.sendTargetKey !== sendTargetKey) return false;
         const latest = current.assignments.find(
             (candidate) => candidate.scheduleId === assignment.scheduleId && candidate.employee.id === assignment.employee.id,
         );
@@ -293,7 +308,7 @@ function ClientServiceRecordsTabContent({
             const result = await sendLinkMutation.mutateAsync({
                 scheduleId: assignment.scheduleId,
                 clientId: clientId ?? undefined,
-                ...(groupTarget ? { target: groupTarget } : selectedCaseId ? { caseId: selectedCaseId } : {}),
+                ...(sendTarget ? { target: sendTarget } : selectedCaseId ? { caseId: selectedCaseId } : {}),
             });
             // The outcome is decided by the job status alone: `ok` is false for
             // every non-sent job, including one the scheduler is already
@@ -336,7 +351,7 @@ function ClientServiceRecordsTabContent({
                 scheduleId: assignment.scheduleId,
                 employeeId: assignment.employee.id,
                 caseId: selectedCaseId,
-                assignmentVersion: selectedAssignmentVersion,
+                sendTargetKey,
             });
             return;
         }
@@ -579,7 +594,9 @@ function ClientServiceRecordsTabContent({
                     description={isPendingResendSending
                         ? SEND_LINK_BLOCKED_HINT
                         : pendingResendAssignment
-                            ? "기존 링크가 그대로 포함된 메시지를 다시 전송합니다."
+                            ? sendCases.length > 1
+                                ? `${sendCases.map((item) => serviceRecordBabyLabel(item) ?? serviceRecordCaseLabel(item)).join(", ")} 제공기록지를 함께 작성하는 통합 링크를 다시 전송합니다.`
+                                : "제공기록지 작성 링크가 포함된 메시지를 다시 전송합니다."
                             : "배정이 변경되었어요. 제공기록지를 다시 선택해 주세요."}
                     isDescriptionVisuallyHidden={false}
                     approvalLabel="메시지 재전송"
