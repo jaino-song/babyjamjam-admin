@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { Logger } from "@nestjs/common";
 import Redis from "ioredis";
 
+import { EformsignDocsEventBus } from "application/services/eformsign-docs-event-bus.service";
 import {
     DocumentSnapshotEntry,
     DocumentSnapshotKeyParams,
@@ -740,16 +741,33 @@ describe("EformsignDocumentSnapshotService", () => {
         expect(redis.set).not.toHaveBeenCalled();
     });
 
-    it("should quietly return null when bumpVersion fails in Valkey", async () => {
-        const redis = createRedisStub({
-            incr: jest.fn<Promise<number>, [string]>()
-                .mockRejectedValue(new Error("Valkey unavailable")),
-        });
-        useRedisStub(redis);
-        const service = new EformsignDocumentSnapshotService();
+    it.each(["eformsign:doclist-epoch", "eformsign:doclist-version:branch-a"])(
+        "should only publish a Valkey bump after both increments succeed (failure at %s)",
+        async (failedKey) => {
+            const redis = createRedisStub();
+            redis.incr.mockImplementation(async (key) => {
+                if (key === failedKey) throw new Error("Valkey unavailable");
+                return 1;
+            });
+            useRedisStub(redis);
+            const bus = new EformsignDocsEventBus();
+            const service = new EformsignDocumentSnapshotService(undefined, bus);
+            const onInvalidation = jest.fn();
+            const subscription = bus.snapshotInvalidations$.subscribe(onInvalidation);
 
-        await expect(service.bumpVersion("branch-a")).resolves.toBeNull();
-        // 회사 epoch를 먼저 올린다(본사 뷰 무효화) — 이 첫 INCR에서 실패하면 조용히 null.
-        expect(redis.incr).toHaveBeenCalledWith("eformsign:doclist-epoch");
-    });
+            try {
+                await expect(service.bumpVersion("branch-a")).resolves.toBeNull();
+                expect(redis.incr).toHaveBeenNthCalledWith(1, "eformsign:doclist-epoch");
+                expect(redis.incr).toHaveBeenLastCalledWith(failedKey);
+                expect(onInvalidation).not.toHaveBeenCalled();
+
+                redis.incr.mockResolvedValueOnce(2).mockResolvedValueOnce(3);
+                await expect(service.bumpVersion("branch-a")).resolves.toBe(3);
+                expect(onInvalidation).toHaveBeenCalledTimes(1);
+                expect(onInvalidation).toHaveBeenCalledWith({ branchId: "branch-a", generation: 3 });
+            } finally {
+                subscription.unsubscribe();
+            }
+        },
+    );
 });

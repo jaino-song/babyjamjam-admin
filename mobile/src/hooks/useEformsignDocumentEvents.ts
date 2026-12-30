@@ -8,6 +8,7 @@ export interface EformsignDocsChangedEvent {
   branchId?: string;
   documentId?: string;
   reason?: string;
+  snapshotGeneration?: number;
 }
 
 interface UseEformsignDocumentEventsOptions {
@@ -66,10 +67,14 @@ export function useEformsignDocumentEvents({
     let source: EventSource | null = null;
     let reconnectTimer: number | null = null;
     let invalidateTimer: number | null = null;
-    let pendingEvent: EformsignDocsChangedEvent | undefined;
+    let pendingEvent: {
+      payload: EformsignDocsChangedEvent;
+      snapshotGeneration?: number;
+    } | undefined;
     let needsCatchUp = isDocumentHidden() || isOffline();
     let windowBlurred = false;
     let lastDeliveredEventKey: string | null = null;
+    let lastDeliveredSnapshotGeneration: number | undefined;
     let lastDeliveredAt = 0;
     let disposed = false;
     let bootstrapController: AbortController | null = null;
@@ -121,15 +126,19 @@ export function useEformsignDocumentEvents({
         }
 
         const catchUp = needsCatchUp;
-        const payload = pendingEvent;
+        const { payload, snapshotGeneration } = pendingEvent ?? {};
         needsCatchUp = false;
         pendingEvent = undefined;
 
         if (payload) {
           const eventKey = getDocsChangedEventKey(payload);
           const now = Date.now();
-          const duplicate = lastDeliveredEventKey === eventKey &&
+          const sameEvent = lastDeliveredEventKey === eventKey;
+          const duplicate = sameEvent &&
+            (snapshotGeneration === undefined || snapshotGeneration === lastDeliveredSnapshotGeneration) &&
             now - lastDeliveredAt < DUPLICATE_EVENT_SUPPRESSION_MS;
+          lastDeliveredSnapshotGeneration = snapshotGeneration ??
+            (sameEvent ? lastDeliveredSnapshotGeneration : undefined);
           lastDeliveredEventKey = eventKey;
           lastDeliveredAt = now;
           if (!catchUp && duplicate) return;
@@ -159,7 +168,11 @@ export function useEformsignDocumentEvents({
         });
         currentSource.addEventListener("docs-changed", (event) => {
           if (source !== currentSource) return;
-          pendingEvent = parseDocsChangedEvent(event);
+          const payload = parseDocsChangedEvent(event);
+          const pendingGeneration = pendingEvent?.snapshotGeneration;
+          pendingEvent = { payload, snapshotGeneration: payload.snapshotGeneration ?? pendingGeneration };
+          // Keep the deadline and carry the newest snapshot generation through coalescing.
+          if (pendingGeneration !== undefined && invalidateTimer !== null) return;
           scheduleInvalidation(currentSource);
         });
         currentSource.addEventListener("error", () => {
