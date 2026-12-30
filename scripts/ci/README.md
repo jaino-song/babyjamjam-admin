@@ -51,11 +51,13 @@ finish. All four can run independently after success or failure of the harness
 and skip when the workflow is cancelled. Deferring the two matrix entries frees
 two additional early runner slots.
 
-The frontend checks matrix allows three concurrent jobs and lists `jest-1`,
-`jest-2`, `static`, then `build`. This offers the longer lanes first so the
-build can wait for a matrix slot. Together the two changes can free three early
-slots for backend shards in a saturated PR burst. Actual starts depend on the
-GitHub-hosted queue and runner availability.
+The frontend checks matrix runs up to three jobs concurrently with lanes
+`jest-1`, `jest-2`, and `static`. The `static` lane shares checkout, tooling
+setup, and dependency installation between static checks and Build, so Build
+uses the same runner slot. The combined lane has a 30-minute timeout. Build
+runs even after a static check fails, provided dependency installation
+succeeded and the workflow has not been cancelled. Actual starts depend on
+the GitHub-hosted queue and runner availability.
 
 ## Good tests that caught mistakes
 
