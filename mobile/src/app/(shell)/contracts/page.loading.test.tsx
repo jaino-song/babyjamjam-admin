@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import vm from "node:vm";
 import * as React from "react";
 import ts from "typescript";
@@ -11,9 +12,18 @@ import * as modalLook from "@/components/app/ui/two-button-modal-look";
 import { ActionRow } from "@/components/ui/action-row";
 import { Button } from "@/components/ui/button";
 import { MobileDetailActions, type DetailAction } from "@/components/app/mobile-redesign/detail-sheet";
+import { ContractFinalizeEndDateField } from "@/components/app/contracts/contract-finalize-end-date-field";
 import { cn } from "@/lib/utils";
 
-const source = ts.createSourceFile("page.tsx", readFileSync(require.resolve("./page"), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+// The route's authored markup lives in the page and in the contract view components it
+// composes; search all of them so each surface is still executed from its real source.
+const ROUTE_SOURCE_PATHS = [
+  require.resolve("./page"),
+  path.join(process.cwd(), "src/components/app/contracts/contract-detail-content.tsx"),
+  path.join(process.cwd(), "src/components/app/contracts/contract-staff-iframe-modal.tsx"),
+];
+const sources = ROUTE_SOURCE_PATHS.map((file) =>
+  ts.createSourceFile(path.basename(file), readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX));
 
 function findNode(predicate: (node: ts.Node) => boolean): ts.Node {
   let found: ts.Node | undefined;
@@ -21,7 +31,10 @@ function findNode(predicate: (node: ts.Node) => boolean): ts.Node {
     if (predicate(node)) found = node;
     if (!found) ts.forEachChild(node, visit);
   }
-  visit(source);
+  for (const source of sources) {
+    visit(source);
+    if (found) break;
+  }
   if (!found) throw new Error("Route markup not found");
   return found;
 }
@@ -30,16 +43,16 @@ function findNode(predicate: (node: ts.Node) => boolean): ts.Node {
 // normally unmounts on submit; isolate its markup to cover both busy and idle
 // states without changing the route's async flow or adding test-only exports.
 function evaluate<T>(node: ts.Node, scope: Record<string, unknown>): T {
-  const script = ts.transpileModule(`(${node.getText(source)})`, {
+  const script = ts.transpileModule(`(${node.getText()})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.React },
   }).outputText;
-  return vm.runInNewContext(script, { React, Button, ActionRow, ApprovalTwoButtonModal, MobileTwoButtonModal, ...modalLook, MoreVertical, X, ...scope }) as T;
+  return vm.runInNewContext(script, { React, Button, ActionRow, ApprovalTwoButtonModal, MobileTwoButtonModal, ContractFinalizeEndDateField, ...modalLook, MoreVertical, X, ...scope }) as T;
 }
 
 function findSurface(component: string) {
   return findNode((node) => ts.isJsxElement(node)
     && node.openingElement.attributes.properties.some((prop) => ts.isJsxAttribute(prop)
-      && prop.name.getText(source) === "data-component" && prop.initializer?.getText(source) === JSON.stringify(component)));
+      && prop.name.getText() === "data-component" && prop.initializer?.getText() === JSON.stringify(component)));
 }
 
 const finalize = findSurface("mobile_contracts_finalize-dialog");
@@ -99,10 +112,10 @@ it.each([false, true])("shares the finalize modal look and uses only a Spinner w
 
 it.each(["", "QA-산모"])("passes one paragraph to the receipt-send confirmation (%p)", (receiptSendCustomerName) => {
   const node = findNode((item) => ts.isJsxSelfClosingElement(item)
-    && item.tagName.getText(source) === "ApprovalTwoButtonModal"
+    && item.tagName.getText() === "ApprovalTwoButtonModal"
     && item.attributes.properties.some((prop) => ts.isJsxAttribute(prop)
-      && prop.name.getText(source) === "data-component"
-      && prop.initializer?.getText(source).includes("receipt-send-confirm")));
+      && prop.name.getText() === "data-component"
+      && prop.initializer?.getText().includes("receipt-send-confirm")));
   const modal = evaluate<React.ReactElement<React.ComponentProps<typeof ApprovalTwoButtonModal>>>(node, {
     receiptSendCustomerName, isReceiptSendConfirmOpen: true, isSendingReceiptLink: false,
     handleSendReceiptLink: jest.fn(), isReceiptSendDecisionLocked: false,
@@ -113,8 +126,8 @@ it.each(["", "QA-산모"])("passes one paragraph to the receipt-send confirmatio
 
 it.each([false, true])("passes the idle re-request label and accessible busyLabel to detail actions (busy=%s)", (busy) => {
   const action = findNode((node) => ts.isObjectLiteralExpression(node)
-    && node.properties.some((prop) => ts.isPropertyAssignment(prop) && prop.name.getText(source) === "busyLabel"
-      && prop.initializer.getText(source) === '"재알림 보내는 중"'));
+    && node.properties.some((prop) => ts.isPropertyAssignment(prop) && prop.name.getText() === "busyLabel"
+      && prop.initializer.getText() === '"재알림 보내는 중"'));
   const handleDocumentReRequest = jest.fn();
   const props = evaluate<DetailAction>(action, {
     shouldReRequest: true, isReRequesting: busy, handleDocumentReRequest, handleReceiptShare: jest.fn(),
@@ -137,8 +150,8 @@ it.each([false, true])("passes the idle re-request label and accessible busyLabe
 it.each(["계약 옵션", "닫기"])("renders %s as a 32px icon control with a 44px touch area", (label) => {
   const node = findNode((node) => ts.isJsxElement(node)
     && node.openingElement.attributes.properties.some((prop) => ts.isJsxAttribute(prop)
-      && prop.name.getText(source) === "aria-label" && prop.initializer?.getText(source) === JSON.stringify(label)));
-  render(evaluate<React.ReactElement>(node, { closeStaffIframe: jest.fn() }));
+      && prop.name.getText() === "aria-label" && prop.initializer?.getText() === JSON.stringify(label)));
+  render(evaluate<React.ReactElement>(node, { closeStaffIframe: jest.fn(), onClose: jest.fn() }));
   const button = screen.getByRole("button", { name: label });
   expect(button).toHaveClass("relative", "h-8", "w-8", "after:absolute", "after:-inset-1.5", "after:content-['']");
   expect(button).not.toHaveClass("h-[44px]", "w-[44px]");
