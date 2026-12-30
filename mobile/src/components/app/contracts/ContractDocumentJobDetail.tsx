@@ -154,7 +154,8 @@ export function ContractDocumentJobDetail({
       {recovery.nonce ? (
         <Dialog open onOpenChange={next => { if (!next) recovery.close(); }}>
           <DialogContent showCloseButton={false} data-component={recoveryBase}
-            className="inset-0 z-[120] flex h-dvh max-h-none w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none border-0 bg-white p-0"
+            style={{ width: "100%", maxWidth: "none" }}
+            className="inset-0 z-[120] flex h-dvh max-h-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none border-0 bg-white p-0"
             onInteractOutside={event => event.preventDefault()}
             onCloseAutoFocus={event => {
               event.preventDefault();

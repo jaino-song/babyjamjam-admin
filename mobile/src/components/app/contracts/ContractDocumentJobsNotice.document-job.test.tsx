@@ -130,6 +130,19 @@ it("opens an accessible list and detail, displays safe job info and restores foc
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+it("gives the embedded recovery editor the full mobile viewport", async () => {
+  mount();
+  const detail = await selectJob();
+  const { frame } = await openEditor();
+  const editor = screen.getByRole("dialog", { name: "전자문서 수동 전송" });
+
+  expect(editor).toHaveStyle({ width: "100%", maxWidth: "none" });
+  expect(editor).toHaveClass("fixed", "inset-0", "h-dvh", "max-h-none");
+  expect(within(editor).getByTitle("이폼사인 수동 전송")).toBe(frame);
+  expect(detail.style.width).toBe("");
+  expect(detail.style.maxWidth).toBe("");
+});
+
 it("only initializes the bound editor, keeps it through verification failure and refreshes on verified completion", async () => {
   verifyRecovery.mockResolvedValueOnce(response({ code: "RECOVERY_UNAVAILABLE" }, 503));
   const { onContractsChanged } = mount();
