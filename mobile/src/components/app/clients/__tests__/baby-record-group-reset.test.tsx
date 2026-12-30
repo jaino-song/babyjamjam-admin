@@ -317,8 +317,7 @@ it.each(["babyId", "activeRank"] as const)("refuses a v2 send preview with swapp
     renderServiceRecords();
 
     await user.click(await screen.findByRole("button", { name: /둘째 · 테스트 관리사/ }));
-    await user.click(await screen.findByRole("button", { name: "첫째 아기" }));
-    await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
+    await user.click(await screen.findByRole("button", { name: "제공기록지 링크 발송" }));
 
     await waitFor(() => expect(toast).toHaveBeenCalledWith({
         variant: "destructive", description: "제공기록지 배정이 변경되었어요.",
@@ -337,8 +336,11 @@ it.each([false, true])("previews a v2 resend once and refuses it after replaceme
     const query = renderServiceRecords();
     await user.click(await screen.findByRole("button", { name: /둘째 · 테스트 관리사/ }));
     const first = await screen.findByRole("button", { name: "첫째 아기" });
-    expect(first).toHaveAttribute("aria-pressed", "false");
+    // Both babies start selected; one can still be left out and added back.
+    expect(first).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "둘째 아기" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(first);
+    expect(first).toHaveAttribute("aria-pressed", "false");
     await user.click(first);
     await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
     const confirm = await screen.findByRole("dialog", { name: "첫째 아기, 둘째 아기 제공기록지 메시지를 재전송하시겠습니까?" });
