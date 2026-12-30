@@ -1,7 +1,6 @@
 "use client";
 
-/* eslint-disable react-hooks/set-state-in-effect -- draft follows server data while clean */
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarCheck } from "lucide-react";
 import { normalizeApiError } from "@babyjamjam/shared";
@@ -31,27 +30,24 @@ export function ContractAutomationEditor({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient();
   const query = useQuery({ queryKey: QUERY_KEY, queryFn: settingsApi.getContractAutomationPolicies });
   const saved = query.data?.autoFinalize;
+  // Holds unsaved edits only; without one the form shows the server values.
   const [draft, setDraft] = useState<ContractAutoFinalizeConfig | null>(null);
-  const [isDirty, setIsDirty] = useState(false);
+  const isDirty = draft !== null;
+  const current = draft ?? saved;
   const mutation = useMutation({
     mutationFn: settingsApi.updateContractAutoFinalizeConfig,
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: QUERY_KEY });
-      setIsDirty(false);
+      setDraft(null);
     },
   });
 
-  useEffect(() => {
-    if (saved && !isDirty) setDraft(saved);
-  }, [isDirty, saved]);
-
   const updateDraft = (patch: Partial<ContractAutoFinalizeConfig>) => {
-    if (!draft) return;
-    setDraft({ ...draft, ...patch });
-    setIsDirty(true);
+    if (!current) return;
+    setDraft({ ...current, ...patch });
   };
   const save = async () => {
-    if (!draft || !isDirty) return;
+    if (!draft) return;
     try {
       await mutation.mutateAsync(draft);
       onClose();
@@ -59,13 +55,7 @@ export function ContractAutomationEditor({ onClose }: { onClose: () => void }) {
       // mutation state surfaces the server error without closing the editor.
     }
   };
-  const reset = () => {
-    if (saved) {
-      setDraft(saved);
-      setIsDirty(false);
-    }
-  };
-  const current = draft ?? saved;
+  const reset = () => setDraft(null);
 
   return (
     <MobileDetailPage data-component={EDITOR_BASE} name="contract-automation-editor">
