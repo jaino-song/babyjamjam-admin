@@ -8,6 +8,7 @@ describe("documentJobOperationLabel", () => {
   it.each([
     ["service_contract", "generate", "서비스 계약서 생성"],
     ["service_contract", "review", "서비스 계약서 검토"],
+    ["service_contract", "end_date_sync", "서비스 계약서 종료일 반영"],
     ["service_record", "generate", "제공기록지 생성"],
   ] as const)("formats %s/%s from the safe projection", (documentKind, displayOperation, expected) => {
     expect(documentJobOperationLabel({ documentKind, displayOperation })).toBe(expected);
