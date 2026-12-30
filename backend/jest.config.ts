@@ -1,9 +1,6 @@
-import { createRequire } from "node:module";
 import type { Config } from "jest";
 
-const { jestTelemetryConfig }: {
-    jestTelemetryConfig: (env: NodeJS.ProcessEnv) => Pick<Config, "reporters" | "testEnvironment" | "testEnvironmentOptions">;
-} = createRequire(__filename)("../scripts/ci/backend-jest-telemetry.cjs");
+import telemetry from "../scripts/ci/backend-jest-telemetry.cjs";
 
 const config: Config = {
     rootDir: "./",
@@ -48,7 +45,7 @@ const config: Config = {
         "infrastructure/**/!(*.spec).ts",
     ],
     coveragePathIgnorePatterns: ["/dist/", "/node_modules/"],
-    ...jestTelemetryConfig(process.env),
+    ...telemetry.jestTelemetryConfig(process.env),
 };
 
 export default config;

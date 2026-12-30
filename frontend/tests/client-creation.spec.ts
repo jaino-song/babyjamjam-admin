@@ -338,8 +338,37 @@ test.describe('Client Creation Flow', () => {
             ]);
             await status.selectOption('active');
             await expect(status).toHaveValue('active');
+
+            const startDate = panel.getByLabel('시작일', { exact: true });
+            const endDate = panel.getByLabel('종료일', { exact: true });
+            await expect(startDate).toHaveValue('');
+            await expect(endDate).toHaveValue('');
+
+            let createRequests = 0;
+            page.on('request', (request) => {
+                if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/clients') {
+                    createRequests += 1;
+                }
+            });
+
+            await panel.getByRole('button', { name: '생성' }).click();
+            const dateMessage = panel.getByText('시작일과 종료일을 입력해 주세요.', { exact: true });
+            await expect(dateMessage).toBeVisible();
+            const { clientWidth, scrollWidth } = await dateMessage.evaluate((message) => ({
+                clientWidth: message.clientWidth,
+                scrollWidth: message.scrollWidth,
+            }));
+            expect(clientWidth).toBeGreaterThan(0);
+            expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
+            await expect(startDate).toBeFocused();
+            expect(createRequests).toBe(0);
+
+            await startDate.fill('20261207');
+            await endDate.fill('20261218');
             const body = await submitClientForm(page, panel);
             expect(body.serviceStatus).toBe('active');
+            expect(body).toMatchObject({ startDate: '2026-12-07', endDate: '2026-12-18' });
+            expect(createRequests).toBe(1);
         });
 
         test('toggles the optional service flags', async ({ page }) => {
