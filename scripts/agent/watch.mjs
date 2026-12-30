@@ -193,20 +193,23 @@ async function start(args) {
       renameSync(staging, attempt.path);
     } catch (error) {
       if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
-      const concurrent = latestAttempt(target.sha);
-      const existing = receiptAt(concurrent.path);
+      const existing = receiptAt(attempt.path);
       if (!sameTarget(existing, target)) throw new WatchError('A different watch already owns this SHA.');
-      const state = report(concurrent, existing);
+      const state = report(attempt, existing);
       return state === 'pending' ? 0 : statusCode(state);
     }
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
 
+  // Node preloads from the caller can depend on the checkout or its working directory.
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS;
   const child = spawn(process.execPath, [join(attempt.path, 'watch.mjs')], {
     cwd: attempt.path,
     detached: true,
     stdio: 'ignore',
+    env,
   });
   try {
     await new Promise((accept, reject) => {
@@ -372,6 +375,10 @@ async function observe(directory) {
         break;
       }
       previousSuccess = signature;
+    }
+    if (Date.now() >= receipt.deadline) {
+      reason = 'The watch deadline expired.';
+      break;
     }
     receipt.reason = pollError ?? 'Waiting for all expected workflows and two stable complete polls.';
     saveReceipt(directory, receipt);
