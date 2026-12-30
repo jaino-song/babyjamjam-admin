@@ -63,8 +63,8 @@ test.describe("Mobile new-message approval loading", () => {
       await expect(page.locator(LAUNCH_SCREEN)).toHaveCount(0);
 
       const sectionNavigation = page.locator(NAV_ROOT);
-      const expectedLabels = ["메세지 제작", "전송하기", "발송 기록", "템플릿", "자동 전송", "설정"];
-      const makerButton = sectionNavigation.getByRole("button", { name: "메세지 제작", exact: true });
+      const expectedLabels = ["메시지 제작", "전송하기", "발송 기록", "템플릿", "자동 전송", "설정"];
+      const makerButton = sectionNavigation.getByRole("button", { name: "메시지 제작", exact: true });
 
       // Real navigation remains mounted; approval only gates sending sections.
       await expect(page.locator(NAV_SKELETON)).toHaveCount(0);

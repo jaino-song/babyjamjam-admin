@@ -1,4 +1,8 @@
-/** Keep independent statistics requests usable when one provider query fails. */
+/**
+ * Keep independent statistics requests usable when one provider query fails.
+ * `null` means the request ended in failure — callers render it as a final failed metric with a
+ * retry, never as a loading skeleton, a zero or an empty result.
+ */
 export async function loadPostHogStat<T>(request: Promise<T>): Promise<T | null> {
   try {
     return await request;

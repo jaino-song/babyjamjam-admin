@@ -20,6 +20,9 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { ToastAction } from "@/components/ui/toaster";
 import { toast } from "@/hooks/use-toast";
 import { MobileServiceRecordWizard } from "@/components/app/service-record/ServiceRecordWizard";
+import { sessionInsertionHeaders } from "@/lib/service-records/insertion-marker";
+import { MissingSessionSheet } from "./screen/MissingSessionSheet";
+import { holidayLabel, missingSessionCommit, missingSessionPlan, type MissingSessionMode, type MissingSessionPlan } from "./missing-session";
 import { GAP_ROOM, ORDER_AFTER, ORDER_BEFORE, ServiceDateSheet } from "@/components/app/service-record/screen/ServiceDateSheet";
 import { ServiceRecordCalendarBanner } from "@/components/app/service-record/ServiceRecordCalendarBanner";
 import { ServiceRecordTerminationBanner } from "@/components/app/service-record/ServiceRecordTerminationBanner";
@@ -147,6 +150,7 @@ function openSessionIndexes(lockedDays: ReadonlySet<number>, totalSessions: numb
 }
 
 type SessionForm = { day: number; marker: InsertionMarker; editing: boolean; target: SessionTarget; session?: TokenSession };
+type MissingIntent = { plan: MissingSessionPlan; mode: MissingSessionMode; context: TokenServiceRecordContext; origin: SessionEdit | null };
 type DraftReview = { target: SessionTarget; baseline?: Record<string, unknown>; draft: Record<string, unknown> };
 type RecoveryPrompt = { form: SessionForm };
 type SessionEdit = {
@@ -689,6 +693,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const submitIntent = useRef<SubmitIntent | null>(null);
     const [reviewForm, setReviewForm] = useState<SessionForm | null>(null);
     const [errorNotificationMessage, setErrorNotificationMessage] = useState<string | null>(null);
+    const [missingIntent, setMissingIntent] = useState<MissingIntent | null>(null);
+    const changingSessions = useRef(false);
     const [dateSheetOpen, setDateSheetOpen] = useState(false);
     const [deleteConfirmation, setDeleteConfirmation] = useState<SubmitIntent | null>(null);
     const deleteIntent = useRef<SubmitIntent | null>(null);
@@ -776,6 +782,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         setSubmitConfirmation(null);
         setReviewForm(null);
         setDateSheetOpen(false);
+        setMissingIntent(null);
         setDeleteConfirmation(null);
         replaceRecoveryPrompt(null);
         setServiceDateError(null);
@@ -1559,7 +1566,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         const handlePopState = () => {
             const pathToken = /^\/service-record\/([^/]+)\/?$/.exec(window.location.pathname)?.[1];
             if (closed.current || !pathToken || normalizeServiceRecordLinkToken(pathToken) !== token) return;
-            if (bundled && (busyRef.current || pendingWrite.current || pendingSessionCheck.current || pendingSessionWrite.current)) {
+            if (changingSessions.current || (bundled && (busyRef.current || pendingWrite.current || pendingSessionCheck.current || pendingSessionWrite.current))) {
                 writeWizardHistory(screen, "replace", day, pageIdx, activeKey(), activeEdit.current?.form);
                 return;
             }
@@ -2410,7 +2417,102 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const openDayRef = useRef(openDay);
     useLayoutEffect(() => { openDayRef.current = openDay; });
 
-    function handleServiceDateChange(next: string) {
+    async function changeMissingSession(mode: MissingSessionMode, serviceDate: string, intent?: MissingIntent) {
+        if (!ctx?.missingSessionEnabled || ctx !== currentContext.current || !matchesContext(markerOf(ctx))
+            || isRecordFinalized || ctx.termination || pendingSessionWrite.current || pendingSessionCheck.current || pendingWrite.current
+            || (bundled && (selectedRef.current?.status !== "writable" || ctx.selection?.draftKey !== activeKey()))
+            || (mode === "overview" ? screen !== "overview" : !canMutate(form) || edit !== activeEdit.current)
+            || (mode === "undo" ? !removableBlank : mode === "form" && !canInsertFromForm)
+            || (intent && (ctx !== intent.context || edit !== intent.origin))) return;
+        const headers = mode === "undo" && form ? writeHeaders(form.target) : sessionInsertionHeaders(markerOf(ctx));
+        if (!headers || !beginBusy()) return;
+        changingSessions.current = true;
+        setDateSheetOpen(false);
+        const generation = contextGeneration.current;
+        try {
+            const response = await requestWithDeadline(WRITE_DEADLINE_MS, async (signal, timeoutReason) => {
+                const res = await api("/missing-session", {
+                    method: "POST", headers, signal,
+                    body: JSON.stringify({
+                        action: mode === "undo" ? "undo" : "insert", serviceDate, confirm: Boolean(intent),
+                        fingerprint: intent?.plan.fingerprint,
+                        holidayConfirmed: intent?.plan.requiresHolidayConfirmation,
+                    }),
+                }, true, timeoutReason, ctx.selection?.caseId);
+                return { res, body: await res.json().catch(() => null) as unknown };
+            }).catch(() => null);
+            if (!matchesContext(markerOf(ctx), generation) || currentContext.current !== ctx) return;
+            setMissingIntent(null);
+            if (response && await handleAuthLost(response.res.status)) return;
+            if (response?.res.status === 409) {
+                if (intent || requestConflict(409, response.body, "/insertionMarker") || requestConflict(409, response.body, "/rowVersion")) {
+                    await refreshAfterInsertionConflict();
+                } else {
+                    setErrorNotificationMessage(mode === "undo"
+                        ? "이 회차는 삭제할 수 없어요. 관리자에게 문의해 주세요."
+                        : "이 날짜에는 회차를 추가할 수 없어요. 서비스 기간과 담당 일정을 확인해 주세요.");
+                }
+                return;
+            }
+            if (!response?.res.ok) {
+                // An interrupted confirmation may have committed. Never replay it.
+                if (intent && (!response || response.res.status === 408 || response.res.status >= 500)) {
+                    if (await loadContext("replace", { afterWrite: true })) {
+                        setErrorNotificationMessage("처리 결과를 확인할 수 없어 회차 목록을 다시 불러왔어요. 날짜와 회차를 확인해 주세요.");
+                    }
+                } else {
+                    setErrorNotificationMessage(problemMessage(response?.res.status ?? 0, response?.body, "회차를 변경할 수 없어요. 날짜를 확인해 주세요."));
+                }
+                return;
+            }
+            if (!intent) {
+                const preview = missingSessionPlan.safeParse(response.body);
+                if (!preview.success || preview.data.serviceDate !== serviceDate
+                    || (mode === "undo" && preview.data.sessionIndex !== day)) {
+                    setErrorNotificationMessage("회차 변경 내용을 확인할 수 없어요. 다시 시도해 주세요.");
+                    return;
+                }
+                if (edit === activeEdit.current) setMissingIntent({ mode, plan: preview.data, context: ctx, origin: edit });
+                return;
+            }
+            const result = missingSessionCommit.safeParse(response.body);
+            const fresh = (await loadContext("replace", { afterWrite: true }))?.data;
+            if (!fresh || fresh !== currentContext.current) return;
+            const index = intent.plan.sessionIndex;
+            if (!result.success || result.data.insertionMarker !== markerOf(fresh)
+                || result.data.serviceDate !== serviceDate || result.data.sessionIndex !== index
+                || !sameCase(sessionTarget(ctx, day), sessionTarget(fresh, index))) return;
+            setErrorNotificationMessage(null);
+            if (mode === "undo" || (mode === "overview" && intent.plan.moves.length)) return;
+
+            // Only carry in-progress answers into the exact inserted row acknowledged by the server.
+            const row = fresh.sessions.find((item) => item.sessionIndex === index);
+            if (!row?.insertedBlank || row.locked || !row.id || row.id !== result.data.rowId
+                || row.serviceDate.slice(0, 10) !== serviceDate
+                || !showDay(fresh, index, "replace", { continuationDate: serviceDate })) {
+                setErrorNotificationMessage(INSERTION_REFRESH_NOTICE);
+                return;
+            }
+            const next = activeEdit.current;
+            if (mode === "form" && edit && next && !next.review && !next.draftRevision) {
+                // Defaults for a regular session are not edits to the empty inserted row.
+                const changes = changedDraftFields(edit.draft, edit.baseline);
+                replaceEdit({
+                    ...next, draft: { ...next.draft, ...changes, _date: serviceDate },
+                    draftRevision: ++nextRevision.current,
+                });
+            }
+        } finally {
+            changingSessions.current = false;
+            finishBusy();
+        }
+    }
+
+    function handleServiceDateChange(next: string, insert?: boolean) {
+        if (insert) {
+            void changeMissingSession(screen === "overview" ? "overview" : "form", next);
+            return;
+        }
         if (!canEditLocalForm(form)) return;
         setServiceDateError(null);
         setField("_date", next);
@@ -2499,9 +2601,16 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         setReviewForm(null);
     }
 
-    const lockedForm = form !== null && isSessionLocked(form, sessionWrite);
+    const lockedForm = form !== null && (isSessionLocked(form, sessionWrite) || (busy && !!missingIntent));
     const mutationBusy = busy || sessionWrite !== null;
     const isRecordFinalized = isRecordFinalizedStatus(ctx?.recordStatus) || Boolean(selected && selected.status !== "writable");
+    const canInsert = ctx?.missingSessionEnabled && !isRecordFinalized && !ctx.termination
+        && !ctx.sessions.some((row) => row.sessionIndex >= ctx.totalSessions);
+    const canInsertFromForm = canInsert && form && !form.session && !editing && !edit?.review && !edit?.recovering
+        && day === Math.max(0, ...lockedDays) + 1;
+    const removableBlank = ctx?.missingSessionEnabled && form?.session?.insertedBlank && form.session.canRemoveBlank
+        && !editing && !clientSignature && !edit?.review && !edit?.recovering && sameValue(draft, edit?.baseline)
+        ? form.session.serviceDate.slice(0, 10) : null;
     const showCalendarNotice = ctx !== null
         && (screen === "overview" || screen === "day")
         && calendarError !== null;
@@ -2581,7 +2690,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             }}
             onSaveHeader={saveHeader}
             onOpenDay={openDay}
-            onOpenDateSheet={() => { if (canEditLocalForm(form)) setDateSheetOpen(true); }}
+            onAddMissingSession={canInsert ? () => { if (!busyRef.current) setDateSheetOpen(true); } : undefined}
+            onRemoveBlank={removableBlank ? () => void changeMissingSession("undo", removableBlank) : undefined}
+            onOpenDateSheet={() => { if (canEditLocalForm(form) && !form.session?.insertedBlank) setDateSheetOpen(true); }}
             onDeleteSession={() => {
                 if (!canMutate(form)) return;
                 const intent = { form };
@@ -2623,13 +2734,28 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                         onApprove={() => submitDay(submitConfirmation)}
                     />
                 ),
-                serviceDateSheet: dateSheetOpen && ctx ? (
+                serviceDateSheet: missingIntent && ctx === missingIntent.context && edit === missingIntent.origin ? (
+                    <MissingSessionSheet
+                        data-component={`${WIZARD}_missing-session`}
+                        mode={missingIntent.mode}
+                        plan={missingIntent.plan}
+                        day={day}
+                        busy={busy}
+                        holidayLabel={holidayLabel(missingIntent.plan.serviceDate, ctx)}
+                        onCancel={() => {
+                            setMissingIntent(null);
+                            if (missingIntent.mode !== "undo") setDateSheetOpen(true);
+                        }}
+                        onConfirm={() => void changeMissingSession(missingIntent.mode, missingIntent.plan.serviceDate, missingIntent)}
+                    />
+                ) : dateSheetOpen && ctx ? (
                     <ServiceDateSheet
                         data-component="mobile_service-record_wizard_service-date-sheet"
                         babyLabel={babyLabel}
                         context={ctx}
-                        day={day}
-                        value={(draft._date as string) || defaultDate(day)}
+                        insertionMode={screen === "overview" ? "overview" : canInsertFromForm ? "form" : undefined}
+                        day={screen === "overview" ? 0 : day}
+                        value={screen === "overview" ? "" : (draft._date as string) || defaultDate(day)}
                         editing={editing}
                         calendar={serviceCalendar}
                         calendarReady={calendarReady}
@@ -2863,7 +2989,7 @@ function initializeDraft(
     const session = sessions.find((row) => row.sessionIndex === day);
     const serverDraft: Record<string, unknown> = {
         _date: "",
-        ...(!session?.locked ? DEFAULT_DAILY_ANSWERS : {}),
+        ...(!session?.locked && !session?.insertedBlank ? DEFAULT_DAILY_ANSWERS : {}),
         etcService: "",
         notes: "",
         paymentConfirmed: false,

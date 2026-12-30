@@ -132,7 +132,11 @@ describe("NotificationPage", () => {
     expect(screen.getByLabelText("앱 알림 설정")).toBeInTheDocument();
     expect(screen.getByLabelText("이메일 알림 설정")).toBeInTheDocument();
 
-    expect(screen.getByRole("button", { name: "발송" })).toBeInTheDocument();
+    const sendButton = screen.getByRole("button", { name: "발송" });
+    expect(sendButton).toBeInTheDocument();
+    // The authored semantic class is paired with the same-element slot.
+    expect(sendButton).toHaveClass("notification-action-pill");
+    expect(sendButton).toHaveAttribute("data-slot", "notification-action-pill");
   });
 
   it("reflects the authoritative server preference instead of a stale local value", async () => {

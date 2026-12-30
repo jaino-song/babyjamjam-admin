@@ -360,6 +360,7 @@
       "secondary-employee-phone": "Secondary Provider Phone",
       "none": "None",
       "voucher-year": "Voucher Year",
+      "voucher-year-empty": "No eligible years",
       "voucher-type": "Voucher Type",
       "baby-record": {
         "fetal-type": "Fetal type",
@@ -410,6 +411,7 @@
       "grant": "Government Grant",
       "actual-price": "Out-of-Pocket",
       "contract-status": "Contract Status",
+      "error-service-dates-required": "Enter start and end dates.",
       "start-date": "Start Date",
       "end-date": "End Date",
       "copayment-received-date": "Co-payment received date",
@@ -439,6 +441,7 @@
       "error-save-failed": "저장에 실패했어요. 다시 시도해 주세요.",
       "employee-search-placeholder": "Search by name...",
       "no-employee-found": "No matching provider found.",
+      "employee-assigned-missing": "Not in list",
       "add-new-employee": "Add New Provider",
       "add-employee-coming-soon": "Add provider feature coming soon.",
       "type-to-search": "Type to search",

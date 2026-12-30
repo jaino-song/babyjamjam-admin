@@ -127,15 +127,16 @@ describe("StatsPage unknown loads (BJJ-434)", () => {
   });
 
   describe("overview", () => {
-    it("paused with nothing cached shows the skeleton rows, not the list or a failure", async () => {
+    it("paused with nothing cached keeps the entries and skeletons only their figures, not a failure", async () => {
       mockViews(() => OVERVIEW_READY, () => TRAFFIC_READY);
       onlineManager.setOnline(false);
       try {
         renderPage("overview");
 
-        expect(document.body.querySelectorAll('[data-source-component="SettingsRowsSkeleton"]')).toHaveLength(4);
+        expect(document.body.querySelectorAll('[data-source-component="SettingsRowsSkeleton"]')).toHaveLength(0);
+        expect(screen.getByRole("button", { name: "오류 통계 보기" })).toBeVisible();
+        expect(document.body.querySelectorAll('[data-component$="_value"] [data-slot="stats-value-skeleton"]')).toHaveLength(4);
         expect(screen.queryByText(OVERVIEW_FAILED)).not.toBeInTheDocument();
-        expect(screen.queryByRole("button", { name: "오류 통계 보기" })).not.toBeInTheDocument();
         expect(mockGetStatsView).not.toHaveBeenCalled();
       } finally {
         onlineManager.setOnline(true);
@@ -157,7 +158,7 @@ describe("StatsPage unknown loads (BJJ-434)", () => {
       expect(screen.getAllByText(OVERVIEW_FAILED)).toHaveLength(1);
       expect(document.querySelector('[data-slot="stats-overview-error"]')).toHaveClass("bg-transparent", "border", "border-[#818b98]");
       for (const id of ["errors", "inquiries", "funnel", "traffic"]) {
-        expect(document.querySelector(`[data-component$="_item-${id}_value"]`)).toHaveTextContent(/^—$/);
+        expect(document.querySelector(`[data-component$="_item-${id}_trailing_control_value"]`)).toHaveTextContent(/^—$/);
       }
 
       fail = false;
@@ -182,7 +183,7 @@ describe("StatsPage unknown loads (BJJ-434)", () => {
   });
 
   describe("detail", () => {
-    it("paused with nothing cached shows the loading card, no failure text and no header pill", async () => {
+    it("paused with nothing cached shows the pending report, no failure text and no header pill", async () => {
       mockViews(() => OVERVIEW_READY, () => TRAFFIC_READY);
       onlineManager.setOnline(false);
       try {
@@ -197,7 +198,7 @@ describe("StatsPage unknown loads (BJJ-434)", () => {
       }
     });
 
-    it("loading shows the loading card and no header pill", () => {
+    it("loading keeps the report frame with pending figures and no header pill", () => {
       mockGetStatsView.mockImplementation((view: string) =>
         view === "overview" ? Promise.resolve(OVERVIEW_READY) : new Promise(() => undefined),
       );
@@ -205,7 +206,7 @@ describe("StatsPage unknown loads (BJJ-434)", () => {
 
       expect(screen.getByRole("status", { name: DETAIL_LOADING })).toBeInTheDocument();
       expect(headerPill()).toBeEmptyDOMElement();
-      expect(screen.getByRole("status", { name: DETAIL_LOADING })).toHaveAttribute("data-slot", "spinner");
+      expect(screen.getByRole("status", { name: DETAIL_LOADING })).toBeEmptyDOMElement();
       expect(screen.queryByText(/데이터를 불러오는 중|최근 데이터를 확인/)).not.toBeInTheDocument();
     });
 

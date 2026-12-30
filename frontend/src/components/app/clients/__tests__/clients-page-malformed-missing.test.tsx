@@ -55,7 +55,7 @@ jest.mock('@/components/app/v3', () => ({
 
 afterEach(() => { document.cookie = 'selected_branch_id=; max-age=0; path=/'; });
 
-it('keeps the clients page and list visible without the card after a malformed missing-clients body', async () => {
+it('keeps the list and a retryable unknown count after a malformed missing-clients body', async () => {
   document.cookie = 'selected_branch_id=a; path=/';
   jest.mocked(api.get).mockResolvedValue({ data: { data: [], total: 0 } });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -64,6 +64,9 @@ it('keeps the clients page and list visible without the card after a malformed m
   await waitFor(() => expect(queryClient.getQueryState(clientKeys.serviceRecordMissing('a'))?.status).toBe('error'));
   expect(screen.getByRole('heading', { name: '고객 목록' })).toBeInTheDocument();
   expect(screen.getByText('QA 목록 고객')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: '제공기록지 미작성 고객 보기' })).not.toBeInTheDocument();
+  const card = screen.getByRole('button', { name: '제공기록지 미작성 고객 보기' });
+  expect(card).toHaveTextContent('—');
+  expect(card).not.toHaveTextContent('0명');
+  expect(card).toHaveAccessibleDescription(/다시 시도/);
   queryClient.clear();
 });

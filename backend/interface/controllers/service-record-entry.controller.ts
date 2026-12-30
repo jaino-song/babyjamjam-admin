@@ -1,5 +1,6 @@
 import {
     Controller,
+    HttpCode,
     Get,
     Header,
     Post,
@@ -22,6 +23,7 @@ import { ServiceRecordEntryService } from "application/services/service-record-e
 import { ServiceRecordCollectionAccess, ServiceRecordGuard, type ServiceRecordRequest } from "infrastructure/auth/service-record.guard";
 import { RateLimitGuard } from "infrastructure/auth/rate-limit.guard";
 import {
+    CaregiverMissingSessionDto,
     VerifyServiceRecordPhoneDto,
     SaveServiceHeaderDto,
     UpsertSessionDto,
@@ -76,6 +78,19 @@ export class ServiceRecordEntryController {
     @Get("context")
     getContext(@Req() req: ServiceRecordRequest) {
         return this.service.getContext(req.serviceRecordContext);
+    }
+
+    @UseGuards(ServiceRecordGuard)
+    @Post("missing-session")
+    @HttpCode(200)
+    @Header("Cache-Control", "no-store")
+    missingSession(
+        @Req() req: ServiceRecordRequest,
+        @Body() dto: CaregiverMissingSessionDto,
+        @Headers(INSERTION_MARKER_HEADER) insertionMarker?: string,
+        @Headers(ROW_VERSION_HEADER) rowVersion?: string,
+    ) {
+        return this.service.missingSession(req.serviceRecordContext, dto, insertionMarker, rowVersion);
     }
 
     /**

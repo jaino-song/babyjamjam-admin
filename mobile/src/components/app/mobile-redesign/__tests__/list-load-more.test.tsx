@@ -17,6 +17,9 @@ describe("ListLoadMoreButton", () => {
         const button = screen.getByRole("button", { name: "더 많은 항목 불러오기" });
         expect(button).toHaveTextContent("탭하여 더보기");
         expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
+        const idle = button.querySelector('[data-slot="list-load-more-idle"]');
+        expect(idle).not.toHaveClass("invisible");
+        expect(idle).not.toHaveAttribute("aria-hidden");
 
         await userEvent.click(button);
         expect(onLoadMore).toHaveBeenCalledTimes(1);
@@ -35,8 +38,16 @@ describe("ListLoadMoreButton", () => {
         const button = screen.getByRole("button", { name: "더 많은 항목 불러오기" });
         expect(button).toBeDisabled();
         expect(button).toHaveAttribute("aria-busy", "true");
-        expect(button).not.toHaveTextContent("탭하여 더보기");
         expect(button.querySelector('[data-slot="spinner"]')).not.toBeNull();
+
+        // The idle label is kept in the flow but hidden, so the button box is identical in
+        // both states (no height jump at any root font size) and assistive tech skips it.
+        const idle = button.querySelector('[data-slot="list-load-more-idle"]');
+        expect(idle).not.toBeNull();
+        expect(idle).toHaveClass("invisible");
+        expect(idle).toHaveAttribute("aria-hidden", "true");
+        expect(idle).toHaveTextContent("탭하여 더보기");
+        expect(button).toHaveAccessibleName("더 많은 항목 불러오기");
 
         // A disabled button swallows the click, so the page cannot be fetched twice.
         await userEvent.click(button);

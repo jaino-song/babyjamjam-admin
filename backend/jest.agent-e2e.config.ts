@@ -5,8 +5,9 @@ const config: Config = {
     cacheDirectory: "<rootDir>/node_modules/.cache/jest",
     testEnvironment: "node",
     moduleFileExtensions: ["ts", "js", "json"],
+    // The backend tsc check type-checks these specs.
     transform: {
-        "^.+\\.(t|j)s$": ["ts-jest", { tsconfig: "tsconfig.json" }],
+        "^.+\\.(t|j)s$": ["ts-jest", { tsconfig: { isolatedModules: true } }],
     },
     testMatch: ["<rootDir>/test/agent-e2e/**/*.spec.ts"],
     moduleNameMapper: {

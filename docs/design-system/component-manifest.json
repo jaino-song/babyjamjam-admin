@@ -1157,6 +1157,21 @@
         ]
       },
       {
+        "name": "ScrollFocusBox",
+        "layer": "atom",
+        "import": "@/components/app/v3",
+        "file": "frontend/src/components/app/v3/ScrollFocusBox.tsx",
+        "exports": [
+          "ScrollFocusBox"
+        ],
+        "replaces": [
+          "hand-written horizontally scrolling boxes that need keyboard access"
+        ],
+        "requiredFor": [
+          "overflow-x scrolling text that must be reachable by keyboard"
+        ]
+      },
+      {
         "name": "ListEmptyState",
         "layer": "molecule",
         "import": "@/components/app/v3",

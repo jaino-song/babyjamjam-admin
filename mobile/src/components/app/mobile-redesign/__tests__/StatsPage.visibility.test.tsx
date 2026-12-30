@@ -75,13 +75,14 @@ describe("StatsPage visibility", () => {
     mockUser = { role: "owner" };
   });
 
-  it("renders four loading rows for owners", () => {
+  it("renders four entries with pending figures for owners", () => {
     mockGetStatsView.mockReturnValue(new Promise(() => undefined));
 
     const { container } = renderPage("owner");
 
     expect(screen.getByText("4개")).toBeInTheDocument();
-    expect(container.querySelectorAll('[data-source-component="SettingsRowsSkeleton"]')).toHaveLength(4);
+    expect(container.querySelectorAll('[data-source-component="SettingsRowsSkeleton"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-slot="stats-value-skeleton"]')).toHaveLength(4);
   });
 
   it("renders all four entries after the owner overview loads", async () => {

@@ -32,6 +32,37 @@ function DetailTabsHarness() {
 }
 
 describe("DetailTabs", () => {
+  it("keeps caller-owned tabs and their labels while blocking loading interactions", () => {
+    const base = "desktop_v3_tests_detail-tabs";
+    const onTabChange = jest.fn();
+    const renderTabs = (isLoading: boolean) => (
+      <DetailTabs
+        data-component={base}
+        tabs={[{ key: "basic", label: "기본 정보" }, { key: "contracts", label: "계약서 정보" }]}
+        activeTab="basic"
+        onTabChange={onTabChange}
+        isLoading={isLoading}
+      />
+    );
+    const { rerender } = render(renderTabs(true));
+    const tabList = screen.getByRole("tablist");
+    const basic = screen.getByRole("tab", { name: "기본 정보" });
+    const contracts = screen.getByRole("tab", { name: "계약서 정보" });
+
+    expect(tabList).toHaveAttribute("data-component", base);
+    expect(tabList).toHaveAttribute("data-source-component", "DetailTabs");
+    expect(basic).toHaveAttribute("data-component", `${base}_button`);
+    expect(contracts).toHaveAttribute("aria-disabled", "true");
+    fireEvent.keyDown(basic, { key: "ArrowRight" });
+    fireEvent.click(contracts);
+    expect(onTabChange).not.toHaveBeenCalled();
+
+    rerender(renderTabs(false));
+    expect(screen.getByRole("tab", { name: "계약서 정보" })).toBe(contracts);
+    fireEvent.keyDown(basic, { key: "ArrowRight" });
+    expect(onTabChange).toHaveBeenCalledWith("contracts");
+  });
+
   it("connects tabs to panels and supports arrow-key navigation", () => {
     render(<DetailTabsHarness />);
 
@@ -110,7 +141,7 @@ describe("DetailTabs", () => {
     const basicTab = screen.getByRole("tab", { name: "기본 정보" });
     const contractsTab = screen.getByRole("tab", { name: "계약서 정보" });
     const indicator = container.querySelector<HTMLElement>(
-      '[data-component="desktop_v3_detail-tabs_indicator"]',
+      '[data-slot="detail-tabs-indicator"]',
     );
 
     if (!indicator) {
@@ -160,6 +191,48 @@ describe("DetailTabs", () => {
     act(() => {
       frameCallbacks.splice(0).forEach((callback) => callback(16));
     });
+    expect(indicator).toHaveStyle({ transform: "translateX(90px)", width: "80px" });
+
+    requestFrameSpy.mockRestore();
+    cancelFrameSpy.mockRestore();
+  });
+
+  it("adds the caller's tablist classes and keeps the underline under the active tab when the list is scrolled", () => {
+    const frameCallbacks: FrameRequestCallback[] = [];
+    const requestFrameSpy = jest
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((callback) => {
+        frameCallbacks.push(callback);
+        return frameCallbacks.length;
+      });
+    const cancelFrameSpy = jest
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => undefined);
+    const rect = (left: number, width: number) => ({
+      x: left, y: 0, width, height: 32, top: 0, right: left + width, bottom: 32, left, toJSON: () => ({}),
+    });
+    const { container } = render(
+      <DetailTabs
+        className="overflow-x-auto"
+        tabs={[{ key: "basic", label: "기본 정보" }, { key: "contracts", label: "계약서 정보" }]}
+        activeTab="contracts"
+        onTabChange={jest.fn()}
+        ariaLabel="스크롤 테스트"
+      />,
+    );
+    const tabList = screen.getByRole("tablist", { name: "스크롤 테스트" });
+    const indicator = container.querySelector<HTMLElement>('[data-slot="detail-tabs-indicator"]');
+    expect(tabList).toHaveClass("overflow-x-auto", "relative", "flex", "border-b");
+
+    // The list starts at x=10 and is scrolled 60px: the active tab's content offset is 90 (60 + 30),
+    // which is where the absolutely placed underline must sit inside the scrolled content.
+    Object.defineProperty(tabList, "scrollLeft", { configurable: true, value: 60 });
+    tabList.getBoundingClientRect = () => rect(10, 180);
+    screen.getByRole("tab", { name: "계약서 정보" }).getBoundingClientRect = () => rect(40, 80);
+    act(() => {
+      frameCallbacks.splice(0).forEach((callback) => callback(0));
+    });
+
     expect(indicator).toHaveStyle({ transform: "translateX(90px)", width: "80px" });
 
     requestFrameSpy.mockRestore();

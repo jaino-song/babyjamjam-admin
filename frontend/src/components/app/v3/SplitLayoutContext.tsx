@@ -5,6 +5,8 @@ import { createContext, useContext } from "react";
 export interface SplitLayoutContextValue {
   goToList: () => void;
   isMobile: boolean;
+  /** True when the layout also applies its compact geometry from CSS below the breakpoint. */
+  compactBelowBreakpointCss?: boolean;
 }
 
 export const SplitLayoutContext = createContext<SplitLayoutContextValue | null>(null);

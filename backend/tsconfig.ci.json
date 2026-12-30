@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["**/*"],
+  "files": [
+    "scripts/agent/chat-quality-eval.spec.ts",
+    "scripts/agent/check-jev-readiness.spec.ts",
+    "scripts/agent/document-jobs-browser-qa.config.spec.ts",
+    "scripts/agent/document-jobs-browser-qa.spec.ts",
+    "scripts/agent/jev-evaluation.spec.ts",
+    "scripts/agent/run-jev-evaluation.spec.ts",
+    "scripts/agent/seed-chat-quality-fixtures.spec.ts"
+  ]
+}

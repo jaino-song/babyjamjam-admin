@@ -1,0 +1,92 @@
+.newTemplate {
+  background: hsl(var(--background));
+}
+
+.desktopOnly {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  padding: 2.5rem 1.5rem;
+  border: 1px dashed hsl(var(--v3-border));
+  border-radius: 1rem;
+  background: hsl(var(--v3-dim-white));
+  color: hsl(var(--v3-text-muted));
+  font-size: 0.78rem;
+  line-height: 1.625;
+  text-align: center;
+}
+
+.desktopIcon {
+  display: flex;
+  width: 3rem;
+  height: 3rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 1rem;
+  background: hsl(var(--v3-primary) / 0.1);
+  color: hsl(var(--v3-primary));
+}
+
+.desktopTitle {
+  color: hsl(var(--v3-dark));
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.systemTemplate [data-slot="system-desktop-notice"] {
+  border: 1px dashed hsl(var(--v3-border));
+}
+
+.systemTemplate [data-slot="system-desktop-notice"] > svg,
+.systemTemplate [data-slot="system-trigger-guide"] > svg {
+  color: hsl(var(--v3-primary));
+}
+
+.systemTemplate [data-slot="system-desktop-notice"] > p {
+  color: hsl(var(--v3-text-muted));
+  font-size: 0.78rem;
+  line-height: 1.625;
+}
+
+.systemTemplate [data-slot="system-desktop-notice"] strong {
+  color: hsl(var(--v3-dark));
+  font-weight: 600;
+}
+
+.systemTemplate [data-slot="system-trigger-guide-title"] {
+  color: hsl(var(--v3-dark));
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.systemTemplate [data-slot="system-trigger-guide-description"] {
+  color: hsl(var(--v3-text-muted));
+  font-size: 0.72rem;
+}
+
+.systemTemplate [data-slot="system-template-variable"] > code {
+  font-size: 0.7rem;
+}
+
+.systemTemplate :global(.message-detail),
+.systemTemplate :global(.info-card) {
+  animation: none;
+}
+
+.systemTemplate :global(.detail-body) > :global(.message-detail) {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.systemTemplate :global(.message-detail) > * {
+  flex-shrink: 0;
+}
+
+.systemTemplate :global(.message-detail-title) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
