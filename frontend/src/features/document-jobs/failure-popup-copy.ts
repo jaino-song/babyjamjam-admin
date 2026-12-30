@@ -103,7 +103,7 @@ export function recoverJobHref(jobId: string): string {
   return `/contracts?recoverJobId=${encodeURIComponent(jobId)}`;
 }
 
-type FailureDetailJob = Partial<Pick<EformsignDocumentJobResponse, "documentKind" | "source" | "recoveryKind" | "retryable" | "cancellable" | "progressStep" | "progressDetail" | "lastErrorCode">> & {
+type FailureDetailJob = Partial<Pick<EformsignDocumentJobResponse, "documentKind" | "displayOperation" | "source" | "recoveryKind" | "retryable" | "cancellable" | "progressStep" | "progressDetail" | "lastErrorCode">> & {
   status: string;
   failureReasonCode?: string | null;
 };
@@ -264,6 +264,14 @@ export function describeJobFailureDetail(job: FailureDetailJob): JobFailureDetai
     ...job,
     failureReasonCode: initialDocumentStateLabel(job.lastErrorCode) ? job.lastErrorCode : job.failureReasonCode,
   });
+  if (job.displayOperation === "end_date_sync") {
+    return {
+      reason: job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_CODE
+        ? "종료일이 계약서에 적힌 시작일보다 빨라서 계약서에 반영하지 않았어요."
+        : "바뀐 종료일을 계약서에 반영하지 못했어요.",
+      nextAction: "고객 정보와 계약서의 날짜를 확인해 주세요.",
+    };
+  }
   if (job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_CODE) {
     // The cause replaces the generic reason; the recovery dialog (mark handled, open the contract)
     // stays reachable for a staff job, under a label that does not promise a send.

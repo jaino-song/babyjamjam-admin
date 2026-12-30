@@ -1,3 +1,4 @@
+import { enqueueContractEndDateSync } from "infrastructure/database/utils/enqueue-contract-end-date-sync";
 import {
     revokeRecordBundleMembers, setRecordBundleMemberExpiry,
 } from "application/policies/service-record-link-bundle.policy";
@@ -87,7 +88,10 @@ import {
     type ServiceRecordEditTransactionContext,
     type UpdateServiceRecordEditDraftInput,
 } from "domain/repositories/service-record-edit.repository.interface";
-import { DISPATCH_AUTHORIZED_PROGRESS_STEP } from "domain/entities/eformsign-document-job.entity";
+import {
+    CONTRACT_END_DATE_SYNC_REQUEST_PREFIX,
+    DISPATCH_AUTHORIZED_PROGRESS_STEP,
+} from "domain/entities/eformsign-document-job.entity";
 import { noProviderDocumentConfirmable } from "infrastructure/database/utils/service-record-initial-no-provider-document-projection";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { initialFinalizationSupersessionMarkerSql } from "infrastructure/database/utils/service-record-initial-recovery-sql";
@@ -1640,7 +1644,10 @@ function documentJobSupersessionPredicate(
             )
         `;
     }
-    return Prisma.sql`TRUE`;
+    // An end date still waiting to reach the contract is not made stale by a new revision:
+    // it reads the client's date when it runs, and a confirm that keeps the date would not
+    // queue it again.
+    return Prisma.sql`COALESCE(job.request_key, '') NOT LIKE ${`${CONTRACT_END_DATE_SYNC_REQUEST_PREFIX}%`}`;
 }
 
 /**
@@ -4373,6 +4380,9 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         let revision: ServiceRecordRevision | null = null;
         let caseVersion = source.caseVersion;
         const documentStatus = plan.status === "no_changes" || isNewCase(source.caseId) ? "not_required" : plan.documentStatus;
+        const contractEndDateScope = {
+            branchId: input.branchId, clientId: source.client.id, previousEndDate: source.client.endDate,
+        };
         if (plan.clientServiceDays) {
             // The toggles are a client setting, not part of the service record: a
             // toggle-only save has no revision or document, so this write sits
@@ -4415,6 +4425,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                             where: { id: source.client.id, branchId: input.branchId },
                             data: { endDate: materializedEnd },
                         });
+                        await enqueueContractEndDateSync(tx, contractEndDateScope);
                     }
                     // Reset the link expiry only when an end date really moves. A toggle that keeps
                     // the dates must not lower a link that was re-sent later and already expires
@@ -4526,6 +4537,9 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                         },
                     });
                     if (written.count !== 1) throw new ServiceRecordEditConflictError();
+                    if (householdPlan.endDate !== source.client.endDate) {
+                        await enqueueContractEndDateSync(tx, contractEndDateScope);
+                    }
                 }
                 for (const { participant, stored } of participants) {
                     if (stored.caseId === source.caseId) continue;
@@ -4573,6 +4587,9 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                         endDate: dateValue(plan.endDate),
                     },
                 });
+                if (plan.endDate !== source.client.endDate) {
+                    await enqueueContractEndDateSync(tx, contractEndDateScope);
+                }
             }
             await this.applyCasePlanDays(tx, target);
             for (const { target } of siblingWrites) await this.applyCasePlanDays(tx, target);

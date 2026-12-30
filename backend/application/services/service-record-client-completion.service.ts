@@ -1,3 +1,4 @@
+import { enqueueContractEndDateSync } from "infrastructure/database/utils/enqueue-contract-end-date-sync";
 import { setRecordBundleMemberExpiry } from "application/policies/service-record-link-bundle.policy";
 import { randomUUID } from "node:crypto";
 import { ConflictException, Logger } from "@nestjs/common";
@@ -155,6 +156,7 @@ export async function applyClientServiceRecordCompletion(
         data: { endDate, serviceStatus: SERVICE_STATUS.COMPLETED },
     });
     if (updated.count !== 1) throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+    await enqueueContractEndDateSync(tx, { ...scope, previousEndDate: originalEndDate });
 
     const caseOwner = scope;
     const editableCases = { ...caseOwner, status: { notIn: ["FINALIZING", ...REVIEW_SERVICE_RECORD_CASE_STATUSES] } };
