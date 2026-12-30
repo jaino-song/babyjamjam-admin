@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import {
-  access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile,
+  access, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -77,6 +77,7 @@ async function fixture(t, settings = {}) {
   const notification = join(directory, 'notification');
   const state = join(home, '.local', 'state', 'bjj-agent-ci');
   const config = { pr, scans: [[listing(successful)]], ...settings };
+  const relativeMarker = join(directory, 'relative-preload-loaded');
 
   t.after(async () => {
     await writeFile(join(directory, 'release'), '');
@@ -99,23 +100,51 @@ async function fixture(t, settings = {}) {
   });
   await Promise.all([home, bin, checkout].map((path) => mkdir(path)));
   await copyFile(source, original);
+  if (config.relativePreload) {
+    await writeFile(join(checkout, 'relative.cjs'),
+      "require('node:fs').writeFileSync(process.env.WATCH_FIXTURE + '/relative-preload-loaded', process.cwd());\n");
+  }
   await writeFile(join(directory, 'config.json'), JSON.stringify(config));
   await writeFile(preload, String.raw`
 const children = require('node:child_process');
 const fs = require('node:fs');
+const { dirname, join } = require('node:path');
 const timers = require('node:timers/promises');
 const { promisify } = require('node:util');
 const realSleep = timers.setTimeout;
 const realNow = Date.now;
 const clockTime = process.env.WATCH_CLOCK_TIME;
 const now = clockTime === undefined ? realNow : () => Number(clockTime);
+const isWatch = process.argv[1]?.endsWith('/watch.mjs');
+const directory = process.env.WATCH_FIXTURE;
+const config = JSON.parse(fs.readFileSync(directory + '/config.json', 'utf8'));
 let advance = 0;
 let sleeps = 0;
 
-if (process.argv[1]?.endsWith('/watch.mjs')) Date.now = () => now() + advance;
-if (process.argv.length === 2 && process.argv[1].endsWith('/watch.mjs')) {
-  const directory = process.env.WATCH_FIXTURE;
-  const config = JSON.parse(fs.readFileSync(directory + '/config.json', 'utf8'));
+if (isWatch) Date.now = () => now() + advance;
+if (isWatch && process.argv[2] === 'start') {
+  const spawn = children.spawn;
+  // Install the test clock via argv without changing the observer's environment.
+  children.spawn = (file, args, options) =>
+    spawn(file, ['--require', __filename, ...args], options);
+  if (config.competingRename) {
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (from.includes('/.start-') && to.endsWith('/1')) {
+        const receipt = JSON.parse(fs.readFileSync(from + '/receipt.json', 'utf8'));
+        fs.mkdirSync(to, { mode: 0o700 });
+        fs.writeFileSync(to + '/receipt.json',
+          JSON.stringify({ ...receipt, workflows: ['Competing CI'] }), { mode: 0o600 });
+        // A newer attempt can appear before the failed publisher handles the collision.
+        const newer = join(dirname(to), '2');
+        fs.mkdirSync(newer, { mode: 0o700 });
+        fs.writeFileSync(newer + '/receipt.json', JSON.stringify(receipt), { mode: 0o600 });
+      }
+      return rename(from, to);
+    };
+  }
+}
+if (isWatch && process.argv.length === 2) {
   timers.setTimeout = async (ms) => {
     if (++sleeps === config.holdAfterPoll) {
       fs.writeFileSync(directory + '/paused', '');
@@ -141,13 +170,23 @@ if (process.argv.length === 2 && process.argv[1].endsWith('/watch.mjs')) {
         throw Object.assign(new Error('fake-secret-must-never-appear'), { killed: true });
       }
       const page = Number(new URLSearchParams(endpoint.split('?')[1]).get('page'));
-      return { stdout: JSON.stringify(config.scans[0][page - 1]) };
+      const scan = config.scans[Math.min(sleeps, config.scans.length - 1)];
+      if (sleeps + 1 === config.deadlineOnScan && page === scan.length) {
+        advance = 45 * 60_000 + 1;
+      }
+      return { stdout: JSON.stringify(scan[page - 1]) };
     };
   }
-  require('node:module').syncBuiltinESMExports();
 }
+require('node:module').syncBuiltinESMExports();
 `);
-  await writeFile(join(bin, 'gh'), String.raw`#!${process.execPath}
+  const gh = config.relativePreload ? 'gh.cjs' : 'gh';
+  if (config.relativePreload) {
+    // Real gh is native. Keep the JS stand-in independent of the CLI's preloads too.
+    await writeFile(join(bin, 'gh'), '#!/bin/sh\nunset NODE_OPTIONS\nexec "$WATCH_FIXTURE/bin/gh.cjs" "$@"\n',
+      { mode: 0o700 });
+  }
+  await writeFile(join(bin, gh), String.raw`#!${process.execPath}
 const fs = require('node:fs');
 const dir = process.env.WATCH_FIXTURE;
 const cfg = JSON.parse(fs.readFileSync(dir + '/config.json', 'utf8'));
@@ -187,13 +226,18 @@ require('node:fs').writeFileSync(process.env.WATCH_FIXTURE + '/notification', JS
     HOME: home,
     PATH: bin,
     WATCH_FIXTURE: directory,
-    NODE_OPTIONS: '--require ' + JSON.stringify(preload),
   };
   if (config.localBus) env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/fixture-only';
   const setClock = (time) => { env.WATCH_CLOCK_TIME = String(time); };
   async function cli(script, ...args) {
+    const fromCheckout = config.relativePreload && script === original;
+    const options = fromCheckout
+      ? { cwd: checkout, env: { ...env, NODE_OPTIONS: '--require ./relative.cjs' } }
+      : { cwd: directory, env };
     try {
-      const result = await exec(process.execPath, [script, ...args], { cwd: directory, env, timeout: 8000 });
+      const result = await exec(process.execPath, ['--require', preload, script, ...args], {
+        ...options, timeout: 8000,
+      });
       return { ...result, code: 0 };
     } catch (error) {
       if (error.killed || !Number.isInteger(error.code)) throw error;
@@ -222,7 +266,7 @@ require('node:fs').writeFileSync(process.env.WATCH_FIXTURE + '/notification', JS
     });
   }
   return { checkout, original, state, notification, args, cli, start, started, calls,
-    pausing, release, terminal, requestOptions, setClock };
+    pausing, release, terminal, requestOptions, setClock, relativeMarker };
 }
 
 function assertStale(result, receiptPath) {
@@ -261,11 +305,12 @@ test('requires exact merged PR identity and explicit workflow names before launc
   assert.deepEqual(await setup.calls(), []);
 });
 
-test('waits for two stable complete paginated polls and survives checkout removal', async (t) => {
+test('waits for two stable complete paginated polls and survives checkout removal with a relative preload', async (t) => {
   const dozens = Array.from({ length: 99 }, (_, i) => run(i + 10, 'Extra ' + i));
   const firstPage = [successful[0], ...dozens];
   const late = run(200, 'Late optional workflow');
   const setup = await fixture(t, {
+    relativePreload: true,
     holdAfterPoll: 1,
     scans: [
       [listing(firstPage, 101), listing([successful[1]], 101)],
@@ -274,6 +319,7 @@ test('waits for two stable complete paginated polls and survives checkout remova
     ],
   });
   const pending = await setup.started();
+  assert.equal(await readFile(setup.relativeMarker, 'utf8'), await realpath(setup.checkout));
   assert.match(pending.statusCommand, /\.local\/state\/bjj-agent-ci\//);
   await setup.pausing();
   const snapshot = join(setup.state, sha, '1', 'watch.mjs');
@@ -300,7 +346,29 @@ test('waits for two stable complete paginated polls and survives checkout remova
   assert.equal((await setup.cli(snapshot, 'status', sha)).code, 0);
   assert.equal((await setup.cli(snapshot, 'status')).code, 0);
   assert.equal((await setup.cli(snapshot, 'status', otherSha)).code, 2);
+  await until(() => hasExited(receipt.pid));
   await assert.rejects(access(setup.notification), { code: 'ENOENT' });
+});
+
+test('success stays silent while the same mocked bus delivers a failure notification', async (t) => {
+  const failed = run(1, expected[0], { conclusion: 'failure' });
+  const setup = await fixture(t, {
+    localBus: true,
+    scans: [[listing(successful)], [listing(successful)], [listing([failed, successful[1]])]],
+  });
+  const pending = await setup.started();
+  const success = await setup.terminal(pending.receiptPath);
+  assert.equal(success.state, 'success');
+  assert.equal(success.polls, 2);
+  await until(() => hasExited(success.pid));
+  await assert.rejects(access(setup.notification), { code: 'ENOENT' });
+
+  const retry = await setup.started();
+  const failure = await setup.terminal(retry.receiptPath);
+  assert.equal(failure.state, 'failed');
+  assert.deepEqual(JSON.parse(await until(() => readIfPresent(setup.notification))), [
+    'BabyJamJam CI watch', 'Post-merge watch ended as failed. Check its receipt.',
+  ]);
 });
 
 test('reports exact failed links from all pages and distinguishes cancellation', async (t) => {
@@ -437,6 +505,27 @@ test('disappearance, an older attempt and a transient API error prevent adjacent
   assert.equal(receipt.runs.at(-1).attempt, 2);
 });
 
+test('two successful scans cannot confirm success when the final allowed scan crosses the deadline', async (t) => {
+  const setup = await fixture(t, {
+    interceptActions: 'list',
+    deadlineOnScan: 180,
+    scans: [...Array.from({ length: 178 }, () => [listing([])]), [listing(successful)]],
+  });
+  setup.setClock(watchStartedAt);
+  const pending = await setup.started();
+  const receipt = await setup.terminal(pending.receiptPath);
+  assert.equal(receipt.state, 'incomplete');
+  assert.equal(receipt.reason, 'The watch deadline expired.');
+  assert.equal(receipt.updatedAt, receipt.deadline + 1);
+  assert.equal(receipt.polls, 180);
+  assert.deepEqual(receipt.missingWorkflows, []);
+  assert.deepEqual(receipt.runs.map(({ name, conclusion }) => [name, conclusion]),
+    expected.map((name) => [name, 'success']));
+  assert.deepEqual(await setup.requestOptions(), Array.from({ length: 180 },
+    () => ({ timeout: 10_000, killSignal: 'SIGKILL' })));
+  assert.equal((await setup.cli(setup.original, 'status', sha)).code, 2);
+});
+
 test('consecutive successful older attempts cannot replace a newer in-progress attempt', async (t) => {
   const current = run(1, expected[0], { run_attempt: 2, status: 'in_progress', conclusion: null });
   const setup = await fixture(t, { scans: [
@@ -486,6 +575,41 @@ test('deduplicates concurrent and live starts and restarts a crashed observer', 
   assert.equal(receipt.state, 'success');
   assert.equal(receipt.polls, 2);
   assert.equal((await setup.cli(setup.original, 'status', sha)).code, 0);
+});
+
+test('a competing rename checks the exact destination even if a newer watch matches', async (t) => {
+  const setup = await fixture(t, { competingRename: true });
+  const result = await setup.start();
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /different watch/);
+  assert.equal(result.stdout, '');
+  const directory = join(setup.state, sha);
+  assert.deepEqual(await readdir(directory), ['1', '2']);
+  for (const [attempt, workflows] of [['1', ['Competing CI']], ['2', expected]]) {
+    const path = join(directory, attempt);
+    assert.deepEqual(await readdir(path), ['receipt.json']);
+    assert.deepEqual(JSON.parse(await readFile(join(path, 'receipt.json'), 'utf8')).workflows, workflows);
+  }
+  assert.deepEqual((await setup.calls()).map(({ args }) => args.at(-1)), ['repos/owner/repo/pulls/17']);
+});
+
+test('the exclusive observer lock prevents a second invocation from updating the attempt', async (t) => {
+  const setup = await fixture(t, { holdAfterPoll: 1 });
+  const pending = await setup.started();
+  await setup.pausing();
+  const directory = join(setup.state, sha, '1');
+  assert.equal((await stat(join(directory, 'observer'))).mode & 0o777, 0o600);
+  const before = await readFile(pending.receiptPath, 'utf8');
+  const calls = await setup.calls();
+  const duplicate = await setup.cli(join(directory, 'watch.mjs'));
+  assert.deepEqual(duplicate, { code: 0, stdout: '', stderr: '' });
+  assert.equal(await readFile(pending.receiptPath, 'utf8'), before);
+  assert.deepEqual(await setup.calls(), calls);
+  await setup.release();
+  const receipt = await setup.terminal(pending.receiptPath);
+  assert.equal(receipt.state, 'success');
+  assert.equal(receipt.pid, JSON.parse(before).pid);
+  assert.equal(receipt.polls, 2);
 });
 
 test('an expired heartbeat makes a live observer stale and permits a restart', async (t) => {

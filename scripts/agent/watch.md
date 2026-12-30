@@ -1,14 +1,15 @@
 # Post-merge CI watch
 
 Run this on a Unix host with Node.js 20 and an authenticated GitHub CLI. Keep
-both executables available after the worktree is removed. Start only after the
-PR has merged. Supply the full lowercase merge SHA, the exact target branch,
-and the complete list of expected push workflow names. Quote each name that
+both executables available after the worktree is removed. Start after an
+approved PR has merged into `dev` and the required local verification has
+finished. Supply the full lowercase merge SHA, the target branch `dev`, and
+the complete list of expected push workflow names. Quote each name that
 contains spaces. Names are case-sensitive and match the workflow run name
 returned by GitHub.
 
 ```sh
-node scripts/agent/watch.mjs start OWNER/REPO PR MERGE_SHA BRANCH 'First workflow' 'Second workflow'
+node scripts/agent/watch.mjs start OWNER/REPO PR MERGE_SHA dev 'First workflow' 'Second workflow'
 node scripts/agent/watch.mjs status MERGE_SHA
 node scripts/agent/watch.mjs status
 ```
@@ -32,13 +33,15 @@ The detached process runs a private copy of `watch.mjs` outside the checkout,
 with an atomically updated JSON receipt under
 `~/.local/state/bjj-agent-ci/MERGE_SHA/ATTEMPT/`. The state directory is private
 to the current user. Each attempt retains its receipt and script after exit.
+The detached process starts in the attempt directory with `NODE_OPTIONS`
+removed from its environment so it can run independently of checkout preloads.
 An identical live watch for the SHA is reused. A conflicting live watch for
 the same SHA makes `start` exit nonzero. Run the original `start` command again
 to revalidate and retry a stale or terminal watch in a new attempt.
 
 | State | `status` exit | Meaning |
 | --- | --- | --- |
-| `success` | 0 | Two consecutive, complete polls found every expected name and the same set of matching runs and run attempts, all completed with a `success` conclusion. |
+| `success` | 0 | Before the deadline, two consecutive, complete polls found every expected name and the same set of matching runs and run attempts, all completed with a `success` conclusion. |
 | `failed` | 1 | At least one run completed with a non-success conclusion other than cancellation. Inspect `failedRuns` for its conclusion and link. |
 | `cancelled` | 1 | A matching run was cancelled. Inspect `cancelledRuns`. When a poll also finds a failure, the state is `failed` and both lists remain available. |
 | `pending` | 2 | The observer is still running or starting. |
