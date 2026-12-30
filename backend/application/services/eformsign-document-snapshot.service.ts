@@ -8,6 +8,8 @@ import {
     IEformsignDocumentMirrorRepository,
 } from "domain/repositories/eformsign-document-mirror.repository.interface";
 
+import { EformsignDocsEventBus } from "./eformsign-docs-event-bus.service";
+
 /**
  * 계약 목록 읽기 경로별 스냅샷 스코프. 외부 eformsign 목록 엔드포인트가 서로 다른
  * 문서 집합을 돌려주므로(전체 / 진행중 / 완료 / 반려) 캐시 키를 반드시 분리해야 한다.
@@ -166,6 +168,8 @@ export class EformsignDocumentSnapshotService implements OnModuleDestroy {
     constructor(
         @Inject(EFORMSIGN_DOCUMENT_MIRROR_REPOSITORY)
         private readonly snapshotExclusionLookup: SnapshotExclusionLookup = NO_SNAPSHOT_EXCLUSIONS,
+        @Inject(EformsignDocsEventBus)
+        private readonly docsEventBus?: EformsignDocsEventBus,
     ) {
         const valkeyUrl = process.env["VALKEY_URL"]?.trim();
         this.redis = valkeyUrl
@@ -310,24 +314,27 @@ export class EformsignDocumentSnapshotService implements OnModuleDestroy {
      * 캐시를 우회해야 하는 상태면 null을 돌려준다.
      */
     async bumpVersion(branchId: string): Promise<number | null> {
+        let next: number;
         if (!this.redis) {
-            const next = (this.memoryVersions.get(branchId) ?? 0) + 1;
+            next = (this.memoryVersions.get(branchId) ?? 0) + 1;
             this.memoryVersions.set(branchId, next);
             this.memoryCompanyEpoch += 1;
             this.dropMemoryEntriesForBranch(branchId);
-            return next;
+        } else {
+            try {
+                await this.ensureRedisConnected();
+                await this.redis.incr(COMPANY_EPOCH_KEY);
+                next = await this.redis.incr(this.versionKey(branchId));
+            } catch (error) {
+                this.logger.warn(
+                    `Snapshot version bump failed for branch ${branchId}: ${describeError(error)}`,
+                );
+                return null;
+            }
         }
 
-        try {
-            await this.ensureRedisConnected();
-            await this.redis.incr(COMPANY_EPOCH_KEY);
-            return await this.redis.incr(this.versionKey(branchId));
-        } catch (error) {
-            this.logger.warn(
-                `Snapshot version bump failed for branch ${branchId}: ${describeError(error)}`,
-            );
-            return null;
-        }
+        this.docsEventBus?.invalidateSnapshot(branchId, next);
+        return next;
     }
 
     /**
