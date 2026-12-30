@@ -14,6 +14,10 @@ const customJestConfig = {
   testEnvironment: 'jest-environment-jsdom',
   setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],
   maxWorkers: process.env.CI ? '50%' : 1,
+  // The sequencer delegates to Jest unless the CI command requests two shards.
+  ...(process.env.CI && process.env.CI !== 'false'
+    ? { testSequencer: '<rootDir>/jest.ci-sequencer.js' }
+    : {}),
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
   },
