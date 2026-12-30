@@ -310,6 +310,32 @@ test('a case variant of a non-registry name stays local before exact npm reads',
   assert.deepEqual(result.requests, []);
 });
 
+test('a mixed-case workspace importer link blocks reads for a lowercase target', async (t) => {
+  const f = fixture();
+  f.lock.importers['.'].dependencies['Fixture-Workspace'] = {
+    specifier: 'workspace:*', version: 'link:fixtures/workspace',
+  };
+  f.lock.importers['fixtures/workspace'] = {};
+  f.args = ['fixture-workspace@1.0.0'];
+  mockPackage(f.responses, release('fixture-workspace'));
+
+  const result = await preflight(t, f);
+  assert.deepEqual(result.requests, []);
+  assertRefusal(result, 'npm', f.args[0], 'Lockfile also identifies this name as a local or non-registry package.');
+});
+
+test('a lowercase non-registry snapshot blocks reads for a mixed-case target', async (t) => {
+  const f = fixture();
+  f.lock.packages['fixture-local@1.0.0'] = { resolution: { directory: 'fixtures/local', type: 'directory' } };
+  f.lock.snapshots['fixture-local@1.0.0'] = {};
+  f.args = ['Fixture-Local@1.0.0'];
+  mockPackage(f.responses, release('Fixture-Local'));
+
+  const result = await preflight(t, f);
+  assert.deepEqual(result.requests, []);
+  assertRefusal(result, 'npm', f.args[0], 'Lockfile also identifies this name as a local or non-registry package.');
+});
+
 test('a private upstream repository prevents advisory reads', async (t) => {
   const f = fixture();
   f.rootRelease.repository.url = 'https://github.com/example/fixture-root.git';
