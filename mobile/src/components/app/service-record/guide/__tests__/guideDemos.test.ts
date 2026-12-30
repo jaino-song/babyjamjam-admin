@@ -1,6 +1,6 @@
 import { createDemoRun, renderInitialFrame, renderStaticFrame, startDemo, type DemoName } from "../guideDemos";
 
-const NAMES: DemoName[] = ["basics", "grid", "form", "sign", "edit"];
+const NAMES: DemoName[] = ["basics", "grid", "form", "sign", "missing", "pending", "undo", "edit"];
 
 function makeStage() {
     const stage = document.createElement("div");
@@ -185,6 +185,40 @@ describe("guideDemos", () => {
         } finally { stop(); }
     });
 
+    it("confirms a holiday, previews the move, and adds the blank before the submitted day", async () => {
+        const els = makeStage();
+        const stop = startDemo("missing", els);
+        try {
+            expect(element(els.m, "extra")).toHaveTextContent("누락 회차 추가");
+            await until(() => !!element(els.m, "day-25"));
+            expect(element(els.m, "day-25")).toHaveTextContent("성탄절");
+            expect(element(els.m, "calok")).toHaveTextContent("확인");
+            await until(() => element(els.m, "action")?.textContent === "계속하기");
+            await until(() => element(els.m, "action")?.textContent === "8회차로 추가하기");
+            expect(els.m).toHaveTextContent("12.28(월)8회차9회차");
+            await until(() => !!element(els.m, "c8")?.classList.contains("pending"));
+            expect(element(els.m, "c9")).toHaveTextContent("2026.12.28");
+        } finally { stop(); }
+    });
+
+    it.each(["pending", "undo"] as const)("shows the correct final card for %s", async (name) => {
+        const els = makeStage();
+        const stop = startDemo(name, els);
+        try {
+            expect(element(els.m, "c8")).toHaveClass("pending");
+            await until(() => !!element(els.m, "sd"));
+            expect(element(els.m, "extra")).toHaveTextContent("추가된 회차 삭제");
+            if (name === "undo") {
+                await until(() => !!element(els.m, "action"));
+                expect(els.m).toHaveTextContent("12.28(월)9회차8회차");
+            } else {
+                await until(() => !!els.m.textContent?.includes("확인하면 8회차 기록이 제출됩니다"));
+            }
+            await until(() => !!element(els.m, "c8")?.classList.contains("done"));
+            expect(element(els.m, "c8")).toHaveTextContent(name === "undo" ? "2026.12.28" : "2026.12.25");
+        } finally { stop(); }
+    });
+
     describe.each(NAMES)("%s", (name) => {
         it("plays against a layout-less DOM, then leaves no timer or frame after stop()", async () => {
             const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
@@ -194,6 +228,9 @@ describe("guideDemos", () => {
                 grid: '[data-g="c4"].current',
                 form: '[data-g="meal"]',
                 sign: '[data-g="sigpath"]',
+                missing: '[data-g="c9"].current',
+                pending: '[data-g="c8"].pending',
+                undo: '[data-g="c8"].pending',
                 edit: '[data-g="c1"].done',
             };
             let initialFrames = 0;
