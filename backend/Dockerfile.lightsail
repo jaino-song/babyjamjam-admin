@@ -1,5 +1,5 @@
 # Lightsail-only image. Railway must keep using its existing backend builder.
-FROM node:20-bookworm-slim AS build
+FROM node:24-bookworm-slim AS build
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
@@ -24,7 +24,7 @@ COPY backend backend
 
 RUN pnpm --filter ./backend build
 
-FROM node:20-bookworm-slim AS runtime
+FROM node:24-bookworm-slim AS runtime
 
 ENV NODE_ENV="production"
 ENV NODE_PATH="/app/backend/dist"

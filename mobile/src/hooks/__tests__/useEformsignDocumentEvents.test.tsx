@@ -175,6 +175,44 @@ describe("useEformsignDocumentEvents", () => {
     });
   });
 
+  it("refreshes for distinct snapshot generations even with identical explicit event details", async () => {
+    const onDocsChanged = jest.fn();
+    renderHook(() => useEformsignDocumentEvents({ enabled: true, onDocsChanged }));
+    await flushConnection();
+
+    const stream = MockEventSource.instances[0];
+    const explicit = { branchId: "branch-1", documentId: "doc-1", reason: "mirror:changed" };
+    const dispatch = (snapshotGeneration?: number) => {
+      stream.dispatch("docs-changed", JSON.stringify({ ...explicit, snapshotGeneration }));
+    };
+
+    act(() => {
+      dispatch(1);
+      jest.advanceTimersByTime(300);
+      dispatch(1);
+      jest.advanceTimersByTime(300);
+      dispatch();
+      jest.advanceTimersByTime(300);
+    });
+    expect(onDocsChanged).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      dispatch(2);
+      jest.advanceTimersByTime(300);
+    });
+    expect(onDocsChanged).toHaveBeenCalledTimes(2);
+    expect(onDocsChanged).toHaveBeenLastCalledWith({ ...explicit, snapshotGeneration: 2 });
+
+    act(() => {
+      dispatch(3);
+      jest.advanceTimersByTime(200);
+      dispatch();
+      jest.advanceTimersByTime(100);
+    });
+    expect(onDocsChanged).toHaveBeenCalledTimes(3);
+    expect(onDocsChanged).toHaveBeenLastCalledWith(explicit);
+  });
+
   it("closes while hidden and refreshes once the visible stream opens", async () => {
     const onDocsChanged = jest.fn();
     renderHook(() =>

@@ -411,6 +411,7 @@
       "grant": "Government Grant",
       "actual-price": "Out-of-Pocket",
       "contract-status": "Contract Status",
+      "error-service-dates-required": "Enter start and end dates.",
       "start-date": "Start Date",
       "end-date": "End Date",
       "copayment-received-date": "Co-payment received date",

@@ -135,6 +135,54 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         expect(repository.findReviewStageContracts).not.toHaveBeenCalled();
     });
 
+    describe("production activation date", () => {
+        const eligible = () => contract({ contractEndDate: "2026-12-26" });
+        const tooOld = () => contract({ contractEndDate: "2026-12-25" });
+
+        beforeEach(() => {
+            configValues["NODE_ENV"] = "production";
+            jest.useFakeTimers({ now: new Date("2027-01-10T08:00:00.000Z") });
+        });
+
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        it.each([["unset", undefined], ["blank", " "]])(
+            "takes contracts ending from 2026-12-26 when the setting is %s",
+            async (_label, value) => {
+                configValues["CONTRACT_AUTO_FINALIZE_SINCE"] = value;
+
+                repository.findReviewStageContracts.mockResolvedValue([tooOld()]);
+                await service.autoFinalizeDueContracts();
+                expect(documentJobService.enqueueFinalizeDocument).not.toHaveBeenCalled();
+                await expect(service.findDueEndDate("doc-1")).resolves.toBeNull();
+
+                repository.findReviewStageContracts.mockResolvedValue([eligible()]);
+                await service.autoFinalizeDueContracts();
+                expect(documentJobService.enqueueFinalizeDocument).toHaveBeenCalledTimes(1);
+                await expect(service.findDueEndDate("doc-1")).resolves.toBe("2026-12-26");
+            },
+        );
+
+        it("keeps a configured date over the default", async () => {
+            configValues["CONTRACT_AUTO_FINALIZE_SINCE"] = "2026-12-30";
+            repository.findReviewStageContracts.mockResolvedValue([eligible()]);
+
+            await service.autoFinalizeDueContracts();
+
+            expect(documentJobService.enqueueFinalizeDocument).not.toHaveBeenCalled();
+        });
+
+        it("still refuses a malformed date", async () => {
+            configValues["CONTRACT_AUTO_FINALIZE_SINCE"] = "29/12/2026";
+
+            await service.autoFinalizeDueContracts();
+
+            expect(repository.findReviewStageContracts).not.toHaveBeenCalled();
+        });
+    });
+
     it("enqueues a due contract with its stored end date prefilled", async () => {
         const logSpy = jest.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
         const due = contract({ contractEndDate: isoDateInKorea() });
