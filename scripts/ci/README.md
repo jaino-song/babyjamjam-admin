@@ -89,3 +89,13 @@ suites across shards. For backend auth E2E, check both tenant isolation
 modes and the real auth, deterministic runtime and conversation task
 suite counts. Report queue delays separately from execution time and
 sum runner time across jobs to make parallelism costs visible.
+
+### Measuring runner queues
+
+For each full PR attempt, record the creation, start and completion times of
+every selected job. Report the longest creation-to-start delay, total runner
+seconds and the last workflow to finish. A matrix limit can hold a created
+job even when a hosted runner is available. Record the number of jobs and
+compare the same checks, since sharing a runner can remove a queue entry.
+Include dependency delays in end-to-end time and keep them out of job wait
+time. Run attempts sequentially so they do not compete with each other.
