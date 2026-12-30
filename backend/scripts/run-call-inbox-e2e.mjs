@@ -45,6 +45,8 @@ try {
     run("pnpm", [
         "exec",
         "jest",
+        "--config",
+        "jest.full-flow.config.ts",
         "test/e2e/call-inbox",
         "--testPathIgnorePatterns=/node_modules/",
         "--runInBand",

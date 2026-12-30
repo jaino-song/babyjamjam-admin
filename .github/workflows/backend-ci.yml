@@ -48,12 +48,16 @@ jobs:
       component: backend
 
   checks:
-    name: backend application checks
+    name: backend application checks · ${{ matrix.lane }}
     needs: impact
     if: github.event_name != 'pull_request' || needs.impact.outputs.backend == 'true'
     timeout-minutes: 15
     # PG16 server binaries are preinstalled on this runner image.
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [static, integration]
 
     # Prisma's shadow database for the migrations drift guard below (never seeded).
     # trust auth: no password exists at all (ephemeral localhost container).
@@ -101,9 +105,11 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: CI impact routing contracts
+        if: matrix.lane == 'static'
         run: node --test scripts/ci/impact*.test.mjs scripts/ci/backend-test-scope.test.mjs
 
       - name: Eformsign authority PostgreSQL harness self-tests
+        if: matrix.lane == 'integration'
         run: node --test backend/scripts/run-eformsign-contract-authority-pg.test.mjs
 
       # database-patches.yml re-executes its whole migration block on every push, so a
@@ -117,12 +123,15 @@ jobs:
       # `backend full flow e2e`, and neither is a required check on dev, preview or main —
       # so a violation there reports red and merges anyway.
       - name: Migration idempotency gate
+        if: matrix.lane == 'integration'
         run: node --test scripts/ci/migration-idempotency.test.mjs
 
       - name: Service-record patch replay on disposable PostgreSQL
+        if: matrix.lane == 'integration'
         run: PG_BIN=/usr/lib/postgresql/16/bin backend/scripts/replay-service-record-patch.test.sh
 
       - name: Verify vendored shared runtime
+        if: matrix.lane == 'static'
         run: |
           pnpm --filter @babyjamjam/shared run build:backend-runtime
           git diff --exit-code -- backend/vendor/shared-agent
@@ -135,37 +144,43 @@ jobs:
 
       # Fail fast on the cheapest, most deterministic gate first.
       - name: Type check
+        if: matrix.lane == 'static'
         # tsc on the backend peaks near Node's default ~2 GB heap and has OOM'd on CI (run 41173922396).
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: pnpm --filter ./backend run type-check --project tsconfig.ci.json
 
       - name: Build
+        if: matrix.lane == 'static'
         run: pnpm --filter ./backend run build
 
       - name: Verify pdf rasterizer (pdfjs + napi-canvas on the built output)
+        if: matrix.lane == 'static'
         run: pnpm --filter ./backend run verify:pdf-rasterizer
 
       - name: Agent capability manifest and drift gates
+        if: matrix.lane == 'static'
         run: pnpm --filter ./backend run agent:manifest:check
 
       - name: Protect legacy surfaces until D13 cutover evidence is complete
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        if: matrix.lane == 'static' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         run: pnpm --filter ./backend run agent:cutover:guard
         env:
           AGENT_RELEASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           AGENT_CUTOVER_MANIFEST_JSON: ${{ secrets.AGENT_CUTOVER_MANIFEST_JSON }}
 
       - name: Protect legacy surfaces without protected evidence on pull requests or merge queue
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: matrix.lane == 'static' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         run: pnpm --filter ./backend run agent:cutover:guard
         env:
           AGENT_RELEASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Lint
+        if: matrix.lane == 'static'
         run: pnpm --filter ./backend run lint
 
       - name: Verify backend deployment automation contracts
+        if: matrix.lane == 'integration'
         run: |
           backend/deploy/lightsail/ci-automation-contract.test.sh
           backend/deploy/lightsail/lightsail-cli.test.sh
@@ -185,17 +200,26 @@ jobs:
       # command still runs every other configured unit suite and retains all
       # existing e2e/runtime exclusions.
       - name: Receipt PDF verifier unit test
+        if: matrix.lane == 'static'
         run: pnpm --filter ./backend test --runTestsByPath test/services/receipt-pdf-verifier.service.spec.ts --runInBand
         env:
           CI: true
 
+      # The authority harness invokes Jest directly, so it does not run the
+      # backend pretest script. Generate the client on this runner before the gate.
+      - name: Generate Prisma Client for PostgreSQL authority tests
+        if: matrix.lane == 'integration'
+        run: pnpm --filter ./backend exec prisma generate
+
       - name: Eformsign authority and retention PostgreSQL gate
+        if: matrix.lane == 'integration'
         run: node backend/scripts/run-eformsign-contract-authority-pg.mjs
 
       # Fails when schema.prisma changed without a corresponding migration.
       # Replays prisma/migrations into the throwaway shadow DB and diffs the
       # result against the schema — exit 2 on drift.
       - name: Migrations drift guard
+        if: matrix.lane == 'integration'
         run: >-
           pnpm --filter ./backend exec prisma migrate diff
           --from-migrations prisma/migrations
