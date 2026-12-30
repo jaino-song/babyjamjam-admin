@@ -5,6 +5,57 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const WORKSPACE_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
+const AUTH_E2E_JOBS = [
+    "auth e2e · observe · postgres · valkey · mailpit",
+    "auth e2e · enforce · postgres · valkey · mailpit",
+];
+
+test("auth e2e job names match the Backend CI workflow matrix", async () => {
+    const workflow = await readFile(resolve(WORKSPACE_ROOT, ".github/workflows/backend-ci.yml"), "utf8");
+    const authJob = workflow.split("\n  auth-e2e:\n")[1]?.split(/\n  \S/)[0];
+    assert.ok(authJob, "Backend CI must define the auth-e2e job");
+
+    const name = /^    name: (.+)$/m.exec(authJob)?.[1];
+    const matrixModes = /^        tenant_isolation_mode: \[([^\]]+)\]$/m.exec(authJob)?.[1];
+    assert.ok(name?.includes("${{ matrix.tenant_isolation_mode }}"));
+    assert.ok(matrixModes, "auth-e2e must declare the tenant isolation modes");
+    assert.deepEqual(matrixModes.split(",").map((mode) =>
+        name.replace("${{ matrix.tenant_isolation_mode }}", mode.trim()),
+    ).sort(), [...AUTH_E2E_JOBS].sort());
+});
+
+test("aggregate requires both successful auth e2e matrix jobs", async () => {
+    const { evaluateGateRuns, requiredGatesForFiles } = await import("./aggregate-gate.mjs");
+    const backendGate = requiredGatesForFiles(["backend/example.ts"]).find((gate) => gate.workflow === "Backend CI");
+    assert.ok(backendGate, "Backend CI must remain a required aggregate workflow");
+
+    const successfulJob = (name) => ({ name, status: "completed", conclusion: "success" });
+    const verifyJob = successfulJob("backend · type-check · lint · test");
+    const authJobs = AUTH_E2E_JOBS.map(successfulJob);
+    const evaluate = (jobs) => evaluateGateRuns([backendGate], new Map([[
+        "Backend CI", { status: "completed", conclusion: "success", jobs },
+    ]]));
+
+    assert.equal(evaluate([verifyJob, ...authJobs]).ok, true);
+    for (const job of authJobs) {
+        const otherJobs = [verifyJob, ...authJobs.filter((other) => other !== job)];
+        assert.throws(() => evaluate(otherJobs), {
+            message: `Backend CI: ${job.name}: missing job`,
+        });
+        for (const conclusion of ["skipped", "failure"]) {
+            assert.throws(() => evaluate([...otherJobs, { ...job, conclusion }]), {
+                message: `Backend CI: ${job.name}: job conclusion is ${conclusion}`,
+            });
+        }
+    }
+
+    assert.throws(() => evaluate([verifyJob, successfulJob("auth e2e · postgres · valkey · mailpit")]), (error) => {
+        for (const name of AUTH_E2E_JOBS) {
+            assert.ok(error.message.includes(`Backend CI: ${name}: missing job`), error.message);
+        }
+        return true;
+    });
+});
 
 test("aggregate evaluator rejects missing and non-success component jobs", async () => {
     const { evaluateGateRuns } = await import("./aggregate-gate.mjs");
