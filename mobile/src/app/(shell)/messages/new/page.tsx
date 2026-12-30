@@ -129,6 +129,10 @@ interface RecipientDraft {
   // Set once the price message has quoted a client whose record holds only some of the three amounts
   // entirely from the price table (see withPartialRecordPriced). What is edited after that is staff's.
   tableAdopted?: boolean;
+  // Which of the amounts were edited by hand after that: they are staff's, not hers and not the
+  // table's, and stay when her stored amounts or a quote held before the price message are priced
+  // from the table again (see withPartialRecordPriced).
+  editedAmountRoles?: PriceRole[];
   // The amounts taken off when the type or period they were set for changed, one set for each
   // type and period, for the case she comes back to one of them. A client's own record is held
   // here too, for the period it is for, when staff were already at another one.
@@ -179,6 +183,12 @@ interface HeldAmounts {
   // amounts that were not from the table are kept when it is given back, as a record's are, and
   // the table gives only the others.
   own?: boolean;
+  // The roles of this quote edited by hand after the price message took the table for a record
+  // with only some of the amounts (see editedAmountRoles).
+  edited?: PriceRole[];
+  // Held before the price message took the table for that record: not a quote of the price
+  // message, so where the price message gives it back the table gives all three (see ownAmountRoles).
+  prePrice?: boolean;
 }
 
 const EMPTY_DRAFT: RecipientDraft = {
@@ -1277,6 +1287,10 @@ function mergeHeldAmounts(record: HeldAmounts, staff: HeldAmounts): HeldAmounts 
     amounts,
     fromTable: !PRICE_AMOUNT_KEYS.every((role) => roles.has(role)) || tableRoles.length > 0,
     fromRecord: true,
+    edited: [
+      ...(record.edited ?? []).filter((role) => !staffRoles.has(role)),
+      ...(staff.edited ?? []).filter((role) => staffRoles.has(role)),
+    ],
   };
 }
 
@@ -1359,6 +1373,7 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
       amounts,
       fromTable: draft.amountsFromTable,
       ...((draft.ownAmountRoles?.length ?? 0) > 0 ? { fromRecord: true } : {}),
+      ...((draft.editedAmountRoles?.length ?? 0) > 0 ? { edited: draft.editedAmountRoles } : {}),
     }
     : null;
   // What is held for the other types and periods stays, and what leaves now is held for its own.
@@ -1386,6 +1401,7 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
     amountsYear: null,
     tableAmountRoles: [],
     ownAmountRoles: [],
+    editedAmountRoles: [],
     heldAmounts: heldAfter(),
   };
 }
@@ -1418,10 +1434,13 @@ function withHeldReturned(
     amountsBasis: returned.basis.type === "" ? { ...returned.basis, type: getKnownType(currentType) } : returned.basis,
     amountsYear: returned.year,
     tableAmountRoles: returned.tableRoles,
-    ownAmountRoles: returned.fromRecord || returned.own
-      ? PRICE_AMOUNT_KEYS.filter((role) => !returned.tableRoles.includes(role)
+    // What staff edited by hand after the price message took the table is theirs, not hers.
+    ownAmountRoles: returned.fromRecord || returned.own || returned.prePrice
+      ? PRICE_AMOUNT_KEYS.filter((role) => !returned.tableRoles.includes(role) && !(returned.edited ?? []).includes(role)
         && Object.entries(returned.amounts).some(([key, value]) => getPriceRole(key) === role && value.trim()))
       : [],
+    editedAmountRoles: (returned.edited ?? []).filter((role) => !returned.tableRoles.includes(role)
+      && Object.entries(returned.amounts).some(([key, value]) => getPriceRole(key) === role && value.trim())),
     heldAmounts: held,
   };
 }
@@ -1445,6 +1464,7 @@ function withHeldForBound(draft: RecipientDraft, year: number): RecipientDraft {
     amounts: getAmountsOf(draft.values),
     fromTable: draft.amountsFromTable,
     fromRecord: true,
+    ...((draft.editedAmountRoles?.length ?? 0) > 0 ? { edited: draft.editedAmountRoles } : {}),
   };
   const merged = mergeHeldAmounts(hers, staffHeld.entry);
   const sameAmounts = Object.keys(merged.amounts).length === Object.keys(hers.amounts).length
@@ -1516,6 +1536,13 @@ function withVariableChange(
   // the table are of its year, and with none left the year stands for nothing.
   const tableAmountRoles = draft.tableAmountRoles
     .filter((amountRole) => amountRole !== role && hasAmountOfRole(values, amountRole));
+  // After the price message took the table for a record with only some of the amounts, an amount
+  // edited by hand is staff's, also when the quote is held and given back: it is not hers, so the
+  // table does not replace it.
+  const editedAmountRoles = [
+    ...(draft.editedAmountRoles ?? []).filter((amountRole) => amountRole !== role && hasAmountOfRole(values, amountRole)),
+    ...(draft.tableAdopted && value.trim() ? [role] : []),
+  ];
   return {
     ...draft,
     values,
@@ -1524,6 +1551,10 @@ function withVariableChange(
     periodPending: false,
     amountsYear: tableAmountRoles.length > 0 ? draft.amountsYear : null,
     tableAmountRoles,
+    ...(draft.tableAdopted
+      ? { ownAmountRoles: (draft.ownAmountRoles ?? []).filter((amountRole) => amountRole !== role) }
+      : {}),
+    editedAmountRoles,
     text: null,
   };
 }
@@ -1587,6 +1618,7 @@ function withPriceBasis(draft: RecipientDraft): RecipientDraft {
     amountsYear: stale ? null : draft.amountsYear,
     tableAmountRoles: stale ? [] : draft.tableAmountRoles,
     ownAmountRoles: stale ? [] : draft.ownAmountRoles,
+    editedAmountRoles: stale ? [] : draft.editedAmountRoles,
     text: valuesChanged || stale ? null : draft.text,
   };
 }
@@ -1628,7 +1660,8 @@ function withTableAmounts(
   const amounts: Record<string, string> = {};
   const tableAmountRoles: PriceRole[] = [];
   PRICE_AMOUNT_KEYS.forEach((role) => {
-    const own = isHers && (draft.ownAmountRoles ?? []).includes(role) && !draft.tableAmountRoles.includes(role)
+    const own = isHers && [...(draft.ownAmountRoles ?? []), ...(draft.editedAmountRoles ?? [])].includes(role)
+      && !draft.tableAmountRoles.includes(role)
       ? Object.entries(draft.values).find(([key, value]) => getPriceRole(key) === role && value.trim())?.[1] ?? ""
       : "";
     amounts[role] = own || table[role as keyof typeof table];
@@ -1663,22 +1696,36 @@ function hasPartialRecord(draft: RecipientDraft) {
 // theirs. The record itself is not touched, so a template that shows the amount she has still
 // gives it back with her period.
 function withPartialRecordPriced(draft: RecipientDraft): RecipientDraft {
-  if (!hasPartialRecord(draft) || (draft.tableAdopted && (draft.ownAmountRoles?.length ?? 0) === 0)) return draft;
+  if (!hasPartialRecord(draft)) return draft;
+  const adopting = !draft.tableAdopted;
+  if (!adopting && (draft.ownAmountRoles?.length ?? 0) === 0) return draft;
+  // What staff edited by hand after the price message took the table stays; her stored amounts and
+  // what was typed or held before it did are replaced by the table's.
+  const kept = adopting || draft.amountsBasis === null
+    ? []
+    : (draft.editedAmountRoles ?? []).filter((role) => hasAmountOfRole(draft.values, role));
   const values = { ...draft.values };
   Object.keys(values).forEach((key) => {
-    if (isAmountKey(key)) values[key] = "";
+    const role = getPriceRole(key);
+    if (role && PRICE_AMOUNT_KEYS.includes(role) && !kept.includes(role)) values[key] = "";
   });
   const changed = Object.keys(values).some((key) => values[key] !== draft.values[key]);
+  // What was held before the price message took the draft is not a quote of it: where it is given
+  // back there, the table gives all three.
+  const held = adopting
+    ? draft.heldAmounts.map((entry) => entry.fromRecord || entry.prePrice ? entry : { ...entry, prePrice: true })
+    : draft.heldAmounts;
   return {
     ...draft,
     values,
     amountsFromTable: true,
-    amountsBasis: null,
+    amountsBasis: kept.length > 0 ? draft.amountsBasis : null,
     amountsYear: null,
     tableAmountRoles: [],
     ownAmountRoles: [],
+    editedAmountRoles: kept,
     // Her record stays held for her period, to be given back where it is shown.
-    heldAmounts: withClientRecordHeld(draft.heldAmounts, draft.client!, [], getKnownType(getDraftPriceBasis(draft).type)),
+    heldAmounts: withClientRecordHeld(held, draft.client!, [], getKnownType(getDraftPriceBasis(draft).type)),
     tableAdopted: true,
     text: changed ? null : draft.text,
   };
@@ -3372,6 +3419,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         // Amounts held from another year's table are no more the ones of this year.
         amountsYear: null,
         tableAmountRoles: [],
+        editedAmountRoles: [],
         heldAmounts: [],
         values,
         text: null,
