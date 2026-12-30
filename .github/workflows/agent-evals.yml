@@ -33,7 +33,7 @@ jobs:
           run_install: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "24"
       - run: pnpm install --frozen-lockfile
       - name: Evaluate the deployed runtime and model
         run: TS_NODE_COMPILER_OPTIONS='{"module":"commonjs"}' pnpm --filter ./backend exec ts-node ../evals/agent/run-evaluation.ts
@@ -83,7 +83,7 @@ jobs:
           run_install: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "24"
       - run: pnpm install --frozen-lockfile
       - name: Run the offline Jev fixture evaluation (no provider calls)
         run: TS_NODE_COMPILER_OPTIONS='{"module":"commonjs"}' pnpm --filter ./backend exec ts-node scripts/agent/run-jev-evaluation.ts --mode=fixture --input=../evals/agent/jev/fixtures-v1.json --output=../artifacts/jev-fixture-report.json
@@ -114,7 +114,7 @@ jobs:
           run_install: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "24"
       - run: pnpm install --frozen-lockfile
       - name: Run the consented live Jev evaluation against the pinned model
         run: TS_NODE_COMPILER_OPTIONS='{"module":"commonjs"}' pnpm --filter ./backend exec ts-node scripts/agent/run-jev-evaluation.ts --mode=live --consent=live-provider-call --input=../evals/agent/jev/fixtures-v1.json --output=../artifacts/jev-live-report.json
