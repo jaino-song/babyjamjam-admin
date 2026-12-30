@@ -30,8 +30,8 @@ import {
 export const CONTRACT_AUTO_FINALIZE_FAILED_NOTIFICATION_TYPE = "contract-auto-finalize-failed";
 export const CONTRACT_AUTO_FINALIZE_CRON = "0 17 * * *";
 export const CONTRACT_AUTO_FINALIZE_TIME_ZONE = "Asia/Seoul";
-/** Owner decision 2026-12-29: contracts that ended before this date stay manual. */
-export const CONTRACT_AUTO_FINALIZE_PRODUCTION_SINCE = "2026-12-29";
+/** Owner decision 2026-12-30: contracts that ended before this date stay manual. */
+export const CONTRACT_AUTO_FINALIZE_PRODUCTION_SINCE = "2026-12-26";
 
 // Queue production is fast and documents run strictly serially, so the run
 // budget still leaves room for a large same-day backlog without overlapping ticks.
