@@ -27,7 +27,7 @@ const triggerContracts = {
   'mobile-ci.yml': {
     branches: featureBranches,
     pushPaths: ['mobile/**', 'packages/shared/**', 'packages/service-record-ui/**',
-      ...impactPaths, '.github/workflows/mobile-ci.yml'],
+      ...impactPaths, '.github/workflows/mobile-ci.yml', '.github/workflows/mobile-unit-ci.yml'],
   },
   [legacyWorkflow]: {
     branches: ciBranches,
