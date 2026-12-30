@@ -989,6 +989,11 @@ function getClientDraft(
   };
 }
 
+// A record that holds some of the three amounts, but not all of them.
+function isIncompleteStored(storedCount: number) {
+  return storedCount > 0 && storedCount < PRICE_AMOUNT_KEYS.length;
+}
+
 // A client opened from a link is quoted by the same rule as a pick: her record comes first, so
 // the amounts it holds are hers, for her type and period, and the price table gives only what it
 // does not. What staff already did on the draft that waited for her list is kept where it does
@@ -1019,9 +1024,26 @@ function getLinkedClientDraft(
   const record: Client = keepsPeriod
     ? { ...client, duration: null, fullPrice: null, grant: null, actualPrice: null }
     : client;
-  const picked = getClientDraft(base, record, variables, isPriceInfo, bankAccountInfos, availableYears);
-  const handTyped = !base.amountsFromTable && base.amountsBasis !== null
-    && PRICE_AMOUNT_KEYS.every((key) => /\d/.test(picked.values[key] ?? ""));
+  const pickedWithRecord = getClientDraft(base, record, variables, isPriceInfo, bankAccountInfos, availableYears);
+  const isHandTyped = (draft: RecipientDraft) => !base.amountsFromTable && base.amountsBasis !== null
+    && PRICE_AMOUNT_KEYS.every((key) => /\d/.test(draft.values[key] ?? ""));
+  // A record holding only some of the three amounts is not a quote: on the price message the price
+  // table gives all three, as for a pick, and none of hers is mixed into them or into what staff
+  // typed. Staff's own three, typed by hand, stay as theirs, with none of hers beside them.
+  const partial = !keepsPeriod && isIncompleteStored(getStoredAmounts(client).length);
+  const staffOnly = partial
+    ? getClientDraft(
+      base,
+      { ...record, fullPrice: null, grant: null, actualPrice: null },
+      variables,
+      isPriceInfo,
+      bankAccountInfos,
+      availableYears,
+    )
+    : null;
+  const staffTyped = staffOnly !== null && isHandTyped(staffOnly);
+  const picked = staffTyped ? staffOnly! : pickedWithRecord;
+  const handTyped = partial ? staffTyped : isHandTyped(picked);
   return {
     ...picked,
     client,
@@ -1058,7 +1080,9 @@ function withClientRecordHeld(
   typedType = "",
 ): HeldAmounts[] {
   const stored = getStoredAmounts(client);
-  if (stored.length === 0 || client.duration == null) return [...held];
+  // A record with only some of the three amounts holds nothing for her period: the table gives all
+  // three when she is quoted for it.
+  if (stored.length === 0 || isIncompleteStored(stored.length) || client.duration == null) return [...held];
   const recordBasis = getDraftPriceBasis({ ...EMPTY_DRAFT, client });
   const basis = { ...recordBasis, type: recordBasis.type || typedType };
   const amounts: Record<string, string> = {};
@@ -3356,14 +3380,19 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
       return;
     }
 
+    // The same change as typing the period and leaving its box: the amounts set for the period she
+    // leaves are held for it and come back with it, and the table gives the others.
     updateShownDraft((draft) => {
-      const values = { ...draft.values };
-      applyValueUpdates(
-        values,
-        { duration: value, weeks: String(Math.floor(Number(value) / 5)) },
+      const changed = withVariableChange(
+        draft,
+        "duration",
+        value,
         selectedTemplateVariables,
+        getDraftYear(draft, voucherYears ?? []),
+        true,
       );
-      return { ...draft, amountsFromTable: true, values, text: null };
+      // With no amounts of its own for any period, the price table quotes it.
+      return changed.amountsBasis === null ? { ...changed, amountsFromTable: true } : changed;
     });
   };
 
