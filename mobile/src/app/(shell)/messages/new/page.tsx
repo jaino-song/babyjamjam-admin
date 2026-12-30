@@ -1332,14 +1332,15 @@ function mergeHeldAmounts(record: HeldAmounts, staff: HeldAmounts): HeldAmounts 
 
 // A held quote as the price year in effect has it. Only the amounts taken from a price table are
 // of a year: when it is not this one they are left out (the table gives them again) and the
-// amounts that were not from the table, a client's or typed by hand, stay. Nothing left, nothing held.
+// amounts that were not from the table, a client's or typed by hand, stay. Nothing left, nothing
+// held, except a quote that still records an amount staff emptied: that stays theirs at any year.
 function getHeldForYear(entry: HeldAmounts, year: number): HeldAmounts | null {
   if (entry.year === null || entry.year === year || entry.tableRoles.length === 0) return entry;
   const amounts = Object.fromEntries(Object.entries(entry.amounts).filter(([key, value]) => {
     const role = getPriceRole(key);
     return value.trim() && !(role && entry.tableRoles.includes(role));
   }));
-  return Object.keys(amounts).length === 0
+  return Object.keys(amounts).length === 0 && (entry.cleared?.length ?? 0) === 0
     ? null
     : { ...entry, year: null, tableRoles: [], amounts, fromTable: true, own: true };
 }
@@ -1698,8 +1699,9 @@ function withTableAmounts(
   year: number,
 ): RecipientDraft {
   // Once the price message took the table for a record with only some of the amounts, a draft with
-  // some amounts edited by hand for its period keeps them, and the table gives the others of that
-  // period's row, except the ones staff emptied (see clearedAmountRoles).
+  // some amounts edited by hand for its period keeps them, and the table gives only the roles still
+  // open in that period's row (and the ones of a year that is gone). An amount staff emptied stays
+  // empty, however the draft is quoted (see clearedAmountRoles).
   const fillsOpen = !draft.amountsFromTable && draft.tableAdopted === true && draft.amountsBasis !== null
     && isCompatibleBasis(draft.amountsBasis, getDraftPriceBasis(draft));
   if (!draft.amountsFromTable && !fillsOpen) return draft;
@@ -1719,10 +1721,13 @@ function withTableAmounts(
       ? Object.entries(draft.values).find(([key, value]) => getPriceRole(key) === role && value.trim())?.[1] ?? ""
       : "";
     const present = Object.entries(draft.values).find(([key, value]) => getPriceRole(key) === role && value.trim())?.[1] ?? "";
-    // An amount present that the table did not give is staff's; an emptied one stays empty.
-    const kept = fillsOpen && ((present && !draft.tableAmountRoles.includes(role)) || (!present && (draft.clearedAmountRoles ?? []).includes(role)));
+    // Staff's: an emptied amount, and an amount present that the table did not give; one it gave
+    // for this year stays as it is too, so a table fetched again does not rewrite the quote.
+    const fromThisTable = present !== "" && draft.tableAmountRoles.includes(role) && draft.amountsYear === year;
+    const kept = (present === "" && (draft.clearedAmountRoles ?? []).includes(role))
+      || (fillsOpen && present !== "" && (!draft.tableAmountRoles.includes(role) || fromThisTable));
     amounts[role] = kept ? present : own || table[role as keyof typeof table];
-    if (!kept && !own && table[role as keyof typeof table]) tableAmountRoles.push(role);
+    if ((kept && fromThisTable) || (!kept && !own && table[role as keyof typeof table])) tableAmountRoles.push(role);
   });
   const values: Record<string, string> = { ...draft.values, ...amounts };
   Object.keys(draft.values).forEach((key) => {
@@ -1781,7 +1786,8 @@ function withPartialRecordPriced(draft: RecipientDraft): RecipientDraft {
     tableAmountRoles: [],
     ownAmountRoles: [],
     editedAmountRoles: kept,
-    clearedAmountRoles: kept.length > 0 ? draft.clearedAmountRoles : [],
+    // What staff emptied stays emptied whichever other amounts were edited.
+    clearedAmountRoles: draft.clearedAmountRoles,
     // Her record stays held for her period, to be given back where it is shown.
     heldAmounts: withClientRecordHeld(held, draft.client!, [], getKnownType(getDraftPriceBasis(draft).type)),
     tableAdopted: true,
