@@ -36,7 +36,9 @@ export function ContractDocumentJobRetryDialog({ jobId, documentKind, progressSt
   const noLongerOffered = !isJobOffered && !action.isPending && !action.isSuccess;
   const isServiceRecord = documentKind === "service_record";
   const description = confirmation
-    ? "이폼사인에서 이 작업으로 생성되거나 발송된 계약서가 없음을 확인한 경우에만 선택해 주세요. 확인을 기록한 뒤 실패 목록에서 재시도할 수 있어요."
+    ? "이폼사인에서 이 작업으로 생성되거나 발송된 계약서가 없음을 확인한 경우에만 선택해 주세요. " +
+      "확인 후 실패 목록에 재시도 버튼이 보이면 재시도해 주세요. " +
+      "입력값 보관 기간이 지나 재시도할 수 없으면 계약서 작성 화면에서 다시 입력해 제출해 주세요."
     : isServiceRecord ? [SERVICE_RECORD_RECOVERY_COPY.retryDescription, ...(serviceRecordMayExist({ progressStep, progressDetail }) ? [SERVICE_RECORD_RECOVERY_COPY.afterDispatch] : [])].join(" ")
     : "재시도하면 고객에게 계약서 서명 요청이 다시 발송됩니다.";
   const errorCopy = confirmation ? "미발송 확인을 기록하지 못했어요. 작업 상태를 다시 확인해 주세요."
