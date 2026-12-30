@@ -89,7 +89,7 @@ jest.mock("@/lib/api/client", () => ({
 }));
 
 const mockApiGet = api.get as jest.MockedFunction<typeof api.get>;
-const serviceDatesRequiredMessage = "대기·진행·완료로 등록하려면 서비스 시작일과 종료일을 먼저 입력해 주세요.";
+const serviceDatesRequiredMessage = "시작일과 종료일을 입력해 주세요.";
 const serviceStartDate = "2026-11-02";
 const serviceEndDate = "2026-11-13";
 

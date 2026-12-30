@@ -352,9 +352,14 @@ test.describe('Client Creation Flow', () => {
             });
 
             await panel.getByRole('button', { name: '생성' }).click();
-            await expect(panel.getByText('대기·진행·완료로 등록하려면 서비스 시작일과 종료일을 먼저 입력해 주세요.', {
-                exact: true,
-            })).toBeVisible();
+            const dateMessage = panel.getByText('시작일과 종료일을 입력해 주세요.', { exact: true });
+            await expect(dateMessage).toBeVisible();
+            const { clientWidth, scrollWidth } = await dateMessage.evaluate((message) => ({
+                clientWidth: message.clientWidth,
+                scrollWidth: message.scrollWidth,
+            }));
+            expect(clientWidth).toBeGreaterThan(0);
+            expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
             await expect(startDate).toBeFocused();
             expect(createRequests).toBe(0);
 
