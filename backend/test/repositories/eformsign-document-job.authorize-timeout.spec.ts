@@ -17,3 +17,13 @@ describe("authorizeForDispatch transaction timeout", () => {
         expect(queryRaw).toHaveBeenCalledTimes(1);
     });
 });
+
+describe("claimDue transaction timeout", () => {
+    it("allows 20 seconds to return large record payloads", async () => {
+        const tx = { $executeRaw: jest.fn().mockResolvedValue(0), $queryRaw: jest.fn().mockResolvedValue([{ count: 3 }]) };
+        const transaction = jest.fn(async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx));
+        const repository = new SbEformsignDocumentJobRepository({ $transaction: transaction } as unknown as PrismaService);
+        await expect(repository.claimDue()).resolves.toEqual([]);
+        expect(transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 20000 });
+    });
+});

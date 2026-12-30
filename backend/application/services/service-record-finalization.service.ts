@@ -55,6 +55,12 @@ const CASE_BATCH_SIZE = 10;
 const IN_HOUSE_QUIET_PERIOD_MS = 10 * 60 * 1000;
 const IN_HOUSE_RETRY_DELAY_MS = 60 * 60 * 1000;
 const MAX_RETRY_DELAY_MS = 6 * 60 * 60 * 1000;
+const CLAIM_RETRY_BASE_DELAY_MS = 5 * 60 * 1000;
+/**
+ * Freezing an INITIAL generation writes the full record (every day's signature included) twice,
+ * into the document state and the job. A long record does not fit Prisma's default 5 seconds.
+ */
+const GENERATION_TRANSACTION_OPTIONS = { maxWait: 5_000, timeout: 30_000 } as const;
 const FINALIZATION_STALE_MS = 20 * 60 * 1000;
 const COMPLETED_DOCUMENT_STATUS_TYPES = ["003", "012", "022", "032", "050", "062", "072", "092"];
 const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -445,6 +451,8 @@ export function initialFinalizationConflict(code: string): ConflictException {
 @Injectable()
 export class ServiceRecordFinalizationService {
     private readonly logger = new Logger(ServiceRecordFinalizationService.name);
+    /** A failed claim rolls back, so the row keeps no trace of it; without this it reruns every minute. */
+    private readonly claimBackoff = new Map<string, { failures: number; retryAt: number }>();
 
     constructor(
         private readonly prisma: PrismaService,
@@ -510,6 +518,7 @@ export class ServiceRecordFinalizationService {
         while (candidates.length < limit) {
             const page = await readPage(cursor);
             for (const record of page) {
+                if ((this.claimBackoff.get(record.id)?.retryAt ?? 0) > referenceDate.getTime()) continue;
                 if (await this.isCompletionDue(this.prisma, record, referenceDate)) {
                     candidates.push(record);
                     if (candidates.length === limit) break;
@@ -525,7 +534,9 @@ export class ServiceRecordFinalizationService {
                 let claim: Awaited<ReturnType<ServiceRecordFinalizationService["claimFinalizationCase"]>>;
                 try {
                     claim = await this.claimFinalizationCase(candidate.id, candidate.branchId, referenceDate);
+                    this.claimBackoff.delete(candidate.id);
                 } catch (error) {
+                    this.deferClaim(candidate.id, referenceDate);
                     this.logger.error({ message: "Service record finalization claim failed", caseId: candidate.id });
                     captureServiceRecordError(error, { operation: "auto-finalize", handled: true, caseId: candidate.id });
                     continue;
@@ -595,6 +606,12 @@ export class ServiceRecordFinalizationService {
         }
 
         return finalizedCount;
+    }
+
+    private deferClaim(caseId: string, referenceDate: Date): void {
+        const failures = (this.claimBackoff.get(caseId)?.failures ?? 0) + 1;
+        const delayMs = Math.min(CLAIM_RETRY_BASE_DELAY_MS * (2 ** (failures - 1)), MAX_RETRY_DELAY_MS);
+        this.claimBackoff.set(caseId, { failures, retryAt: referenceDate.getTime() + delayMs });
     }
 
     private async isCompletionDue(
@@ -867,7 +884,7 @@ export class ServiceRecordFinalizationService {
                 claimed: claimed.count === 1,
                 attempts: claimed.count === 1 ? current.finalizationAttempts + 1 : 0,
             };
-        });
+        }, GENERATION_TRANSACTION_OPTIONS);
     }
 
     /**
@@ -1031,7 +1048,7 @@ export class ServiceRecordFinalizationService {
             });
             if (changed.count !== 1) throw initialFinalizationConflict("SERVICE_RECORD_INITIAL_REVISION_CHANGED");
             return result;
-        });
+        }, GENERATION_TRANSACTION_OPTIONS);
     }
 
     /**

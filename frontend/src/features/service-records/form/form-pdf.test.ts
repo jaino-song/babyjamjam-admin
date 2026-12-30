@@ -2,9 +2,8 @@
 import { decodePDFRawStream, PDFArray, PDFDocument, PDFRawStream } from "pdf-lib";
 
 import { buildServiceRecordFormPdf } from "./form-pdf";
-import { decodePngToRgb, encodeTestPng, readPdfPageImages } from "./form-pixels.testing";
+import { decodePngToRgb, encodeTestPng, encodeTestPngWithWhiteRows, readPdfPageImages } from "./form-pixels.testing";
 
-const white = [255, 255, 255] as const;
 // Built with Python struct/zlib from two hand-filtered Paeth rows. At the
 // bottom-right red channel, left=25, up=40, upper-left=30 gives distances 10, 5, 5.
 const PAETH_TIE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFUlEQVR4nGORk1fg4uJi+f37N5ACABS7A5OemRCAAAAAAElFTkSuQmCC";
@@ -88,8 +87,7 @@ it.each([0, 2])("rejects a PDF page with %d image objects", async (count) => {
 it("assembles 118 full-size pages above the PNG size floor", async () => {
     const inputs = Array.from({ length: 118 }, (_, index) => {
         let noise = index + 1;
-        return encodeTestPng(1654, 2341, (_x, y) => {
-            if (y >= 80) return white;
+        return encodeTestPngWithWhiteRows(1654, 2341, 80, () => {
             noise = (Math.imul(noise, 1664525) + 1013904223) >>> 0;
             return [noise >>> 24, (noise >>> 16) & 255, (noise >>> 8) & 255];
         });
