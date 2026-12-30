@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import type { DemoName } from "./guideDemos";
 
-/** One guide slide: its caption (final approved copy) and, for the five demos, which script plays. */
+/** One guide slide: its caption (final approved copy) and, for demo slides, which script plays. */
 export interface GuideSlide {
     /** Segment of the slide's `data-component` (`…_slide-<key>`). */
     key: "intro" | DemoName;
@@ -50,6 +50,27 @@ export const GUIDE_SLIDES: readonly GuideSlide[] = [
         title: "최종 확인 후 산모님께 서명을 받아요",
         body: "기록 내용을 확인하고 산모님께 확인 서명을 받아주세요.",
         demo: "sign",
+    },
+    {
+        key: "missing",
+        chip: "누락 회차 추가",
+        title: "빠진 날짜를 선택해요",
+        body: "[누락 회차 추가]에서 실제 근무한 날을 골라요. 휴일에는 뒤 회차가 있으면 [계속하기], 없으면 [이 날짜에 작성하기]를 눌러요.",
+        demo: "missing",
+    },
+    {
+        key: "pending",
+        chip: "추가한 회차 작성",
+        title: "노란 카드는 빈 회차예요",
+        body: "추가 즉시 뒤 회차가 하나씩 밀려요. 노란 카드는 나중에 작성해도 돼요. 제출하면 파란색으로 바뀌어요.",
+        demo: "pending",
+    },
+    {
+        key: "undo",
+        chip: "추가된 회차 삭제",
+        title: "빈 회차를 잘못 추가했다면",
+        body: "빈 카드를 열고 [추가된 회차 삭제]를 누르세요. 표를 확인하고 한 번 더 누르면 뒤 번호가 원래대로 돌아와요.",
+        demo: "undo",
     },
     {
         key: "edit",

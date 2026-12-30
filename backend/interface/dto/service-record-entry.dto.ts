@@ -1,4 +1,6 @@
 import {
+    IsIn,
+    Matches,
     IsBoolean,
     IsDateString,
     MaxLength,
@@ -97,4 +99,24 @@ export class UpsertSessionDto {
 
     @IsOptional() @IsString() @IsValidMomSignature()
     clientSignature?: string;
+}
+
+export class CaregiverMissingSessionDto {
+    @IsIn(["insert", "undo"])
+    action!: "insert" | "undo";
+
+    @Matches(/^\d{4}-\d{2}-\d{2}$/)
+    @IsDateString({ strict: true })
+    serviceDate!: string;
+
+    @IsBoolean()
+    confirm!: boolean;
+
+    @ValidateIf((_request, value) => value !== undefined)
+    @IsBoolean()
+    holidayConfirmed?: boolean;
+
+    @ValidateIf((request: CaregiverMissingSessionDto, value) => request.confirm || value !== undefined)
+    @Matches(/^[a-f0-9]{64}$/)
+    fingerprint?: string;
 }

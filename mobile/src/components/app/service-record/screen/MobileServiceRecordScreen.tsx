@@ -142,6 +142,8 @@ export function MobileServiceRecordScreen({
     onOpenSubmitModal,
     onEditSection,
     slots,
+    onAddMissingSession,
+    onRemoveBlank,
     onOpenDateSheet,
     onDeleteSession,
     serviceDateError,
@@ -277,6 +279,7 @@ export function MobileServiceRecordScreen({
                         openDays={openDays}
                         isRecordFinalized={isRecordFinalized}
                         readOnly={bundle?.readOnly}
+                        onAddMissingSession={onAddMissingSession}
                         onOpenDay={onOpenDay}
                         onOpenGuide={() => setGuideRequested(true)}
                     />
@@ -321,6 +324,7 @@ export function MobileServiceRecordScreen({
                         onFieldChange={onFieldChange}
                         onToggleMulti={onToggleMulti}
                         onNextPage={onNextPage}
+                        onRemoveBlank={onRemoveBlank}
                         dateState={dateState}
                         onOpenDateSheet={onOpenDateSheet}
                         serviceDateError={serviceDateError}

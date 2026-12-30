@@ -8,6 +8,8 @@ export interface ServiceRecordSession {
     sessionIndex: number;
     serviceDate: string;
     locked: boolean;
+    insertedBlank?: boolean;
+    canRemoveBlank?: boolean;
     submittedAt?: string | null;
     updatedAt?: string;
     answers?: Record<string, unknown>;
@@ -23,6 +25,7 @@ export interface ServiceRecordSession {
 }
 
 export interface ServiceRecordContext {
+    missingSessionEnabled?: boolean;
     org?: { name: string };
     employee?: { id: number; name: string };
     client?: { id: number; name: string };
