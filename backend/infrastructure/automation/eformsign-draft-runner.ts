@@ -102,7 +102,7 @@ export function buildEformsignDraftHtml(documentOption: Record<string, unknown>)
         // Latch before SDK invocation so reentrant or replayed callbacks cannot repeat either action.
         var code;
         if (actions.length === 3 && matchesAction(actions[0], "21", "입력 시작") &&
-            matchesAction(actions[1], "999", "뒤로") && matchesAction(actions[2], "99", "func_get_return_fields")) {
+            matchesAction(actions[1], "9999", "뒤로") && matchesAction(actions[2], "99", "func_get_return_fields")) {
             if (inputStarted) return;
             inputStarted = true;
             code = "21";

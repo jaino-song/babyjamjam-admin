@@ -21,7 +21,7 @@ const startInput = {
     ...action(),
     data: [
         { code: "21", name: "입력 시작" },
-        { code: "999", name: "뒤로" },
+        { code: "9999", name: "뒤로" },
         { code: "99", name: "func_get_return_fields" },
     ],
 };
@@ -124,6 +124,7 @@ describe("draft-only generated runtime", () => {
     });
     it("saves advertised new-draft action once and projects only a candidate receipt", () => {
         const r = runtime();
+        r.sendAction.mockImplementationOnce(() => r.emit(action()));
         r.emit(action()); r.emit(action()); r.emit(startInput); r.emit(success({ token: "never-return" }));
         expect(r.sendAction.mock.calls).toEqual([[{ type: "01", code: "01" }]]);
         expect(r.result()).toEqual({ ok: true, draftSaved: true, candidateDocumentId: "draft-1", receipt: { action: "01", code: "-1" } });
@@ -141,6 +142,7 @@ describe("draft-only generated runtime", () => {
         { ...startInput, type: "template" },
         { ...startInput, type: undefined },
         { ...onload, data: [{ code: "999", name: "뒤로" }] },
+        { ...startInput, data: [startInput.data[0], { code: "999", name: "뒤로" }, startInput.data[2]] },
         { ...startInput, data: [{ code: "21", name: "입력 시작" }] },
         { ...startInput, data: [{ code: "21", name: "전송" }, ...startInput.data.slice(1)] },
         { ...startInput, data: [{ code: "21", name: "입력 시작 " }, ...startInput.data.slice(1)] },
