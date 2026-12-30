@@ -15,6 +15,7 @@ const maxRequestMs = 8_000;
 const maxNetworkMs = 120_000;
 const retryDelayMs = 500;
 const npmBytes = 12 * 1024 * 1024;
+const npmByteLimitFailure = 'npm response exceeded the byte limit.';
 const ghBytes = 4 * 1024 * 1024;
 const localCommand = { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' };
 const dependencyGroups = ['dependencies', 'optionalDependencies', 'devDependencies'];
@@ -261,12 +262,14 @@ async function liveRequest(url, timeout) {
         const { value, done } = await reader.read();
         if (done) break;
         size += value.length;
-        if (size > npmBytes) return { failure: 'npm response exceeded the byte limit.' };
+        if (size > npmBytes) return { failure: npmByteLimitFailure };
         chunks.push(Buffer.from(value));
       }
       return { body: JSON.parse(Buffer.concat(chunks).toString('utf8')) };
     } finally {
-      await reader.cancel();
+      await reader.cancel().catch((error) => {
+        if (size <= npmBytes) throw error;
+      });
     }
   }
   const result = spawnSync('gh', [
@@ -489,6 +492,7 @@ async function analyze(targets, lock, lines, semver, readers) {
   const pendingReleases = new Map();
   const releases = new Map();
   const attempted = new Set();
+  const oversizedPackuments = new Set();
   const compared = new Set();
   const knownVersions = new Map();
 
@@ -557,30 +561,40 @@ async function analyze(targets, lock, lines, semver, readers) {
     releases.set(id, metadata);
   }
 
-  async function readRelease(name, version) {
-    const exact = exactMetadataPackages.has(name);
-    const subject = exact ? name + '@' + version : name;
-    if (attempted.has(subject) || readers.stopped || !publicNames.has(name) || isLocalName(name)) return;
-    attempted.add(subject);
+  async function readPackument(name) {
+    if (attempted.has(name)) return;
+    attempted.add(name);
     try {
-      let path = '/' + encodeURIComponent(name);
-      if (exact) {
-        if (!isExactVersion(version, semver)) throw new Error('Expected an exact public npm version.');
-        path += '/' + encodeURIComponent(version);
-      }
-      const url = new URL(path, 'https://' + npmHost);
+      const url = new URL('/' + encodeURIComponent(name), 'https://' + npmHost);
       const { body } = await readers.read(url);
-      if (exact) {
-        if (body?.name !== name || body.version !== version) throw new Error('Invalid exact public npm release metadata.');
-        recordRelease(name, version, body);
-        return;
-      }
       if (body?.name !== name || !isRecord(body.versions)) throw new Error('Invalid public npm package metadata.');
       for (const number of knownVersions.get(name) ?? []) {
         if (Object.hasOwn(body.versions, number)) recordRelease(name, number, body.versions[number]);
       }
     } catch (error) {
-      missing('npm', subject, error.message);
+      if (error.message === npmByteLimitFailure) oversizedPackuments.add(name);
+      else missing('npm', name, error.message);
+    }
+  }
+
+  async function readRelease(name, version) {
+    if (readers.stopped || !publicNames.has(name) || isLocalName(name)) return;
+    if (!exactMetadataPackages.has(name) && !oversizedPackuments.has(name)) {
+      await readPackument(name);
+      if (!oversizedPackuments.has(name)) return;
+    }
+
+    const id = name + '@' + version;
+    if (attempted.has(id)) return;
+    attempted.add(id);
+    try {
+      if (!isExactVersion(version, semver)) throw new Error('Expected an exact public npm version.');
+      const path = '/' + encodeURIComponent(name) + '/' + encodeURIComponent(version);
+      const { body } = await readers.read(new URL(path, 'https://' + npmHost));
+      if (body?.name !== name || body.version !== version) throw new Error('Invalid exact public npm release metadata.');
+      recordRelease(name, version, body);
+    } catch (error) {
+      missing('npm', id, error.message);
     }
   }
 

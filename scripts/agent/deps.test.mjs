@@ -595,6 +595,52 @@ test('reads exact versions for next and typescript without requesting oversized 
   }
 });
 
+test('an oversized Playwright packument falls back for the locked release and an unused exact pin', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agent-deps-fallback-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const target = 'next@16.4.5';
+  const testRunner = '@playwright/test@1.58.2';
+  const locked = 'playwright@1.58.2';
+  const unrelated = 'playwright@1.58.0';
+  const lock = {
+    lockfileVersion: '9.0',
+    overrides: { 'playwright@1.58.1': '1.58.1' },
+    importers: { '.': { dependencies: { next: { specifier: '16.4.5', version: '16.4.5' } } } },
+    packages: Object.fromEntries([target, testRunner, locked, unrelated]
+      .map((id) => [id, { resolution: { integrity: 'fixture' } }])),
+    snapshots: {
+      [target]: { optionalDependencies: { '@playwright/test': '1.58.2' } },
+      [testRunner]: { dependencies: { playwright: '1.58.2' } },
+      [locked]: {},
+      [unrelated]: {},
+    },
+  };
+  writeFileSync(join(cwd, 'pnpm-lock.yaml'), JSON.stringify(lock));
+  const runnerRelease = release('@playwright/test', '1.58.2', { dependencies: { playwright: '1.58.2' } });
+  const npm = new Map([
+    ['/next/16.4.5', { body: release('next', '16.4.5', { peerDependencies: { '@playwright/test': '^1.58.2' } }) }],
+    ['/%40playwright%2Ftest', { body: { name: runnerRelease.name, versions: { '1.58.2': runnerRelease } } }],
+    ['/playwright', { failure: 'npm response exceeded the byte limit.' }],
+    ['/playwright/1.58.2', { body: release('playwright', '1.58.2') }],
+    ['/playwright/1.58.1', { body: release('playwright', '1.58.1') }],
+  ]);
+  const npmPaths = [];
+  const request = async (url) => {
+    if (url.hostname === 'registry.npmjs.org') {
+      npmPaths.push(url.pathname);
+      return npm.get(url.pathname) ?? { status: 404 };
+    }
+    assert.equal(url.hostname, 'api.github.com');
+    if (url.pathname.endsWith('/security-advisories') || url.pathname === '/advisories') return { body: [] };
+    return { body: { private: false } };
+  };
+  const { report, exitCode } = await preflight({ cwd, request }, [target]);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(report.missingEvidence, []);
+  assert.deepEqual(npmPaths, [...npm.keys()]);
+  assert.deepEqual(report.advisoryCoverage.find(({ name }) => name === 'playwright')?.versions, ['1.58.2', '1.58.1']);
+});
+
 test('keeps partial reviewed findings when the page budget is exhausted', async (t) => {
   const f = fixture(t);
   let pages = 0;
