@@ -248,7 +248,7 @@ function assertUnconditionalStep(step, description) {
     assert.doesNotMatch(step.join("\n"), /^\s*(?:-\s+)?if:/m, description);
 }
 
-test("standalone mobile Jest delegates only an exact dev pull request", async (t) => {
+test("standalone mobile Jest delegates only exact dev pull requests and branch pushes", async (t) => {
     const fileName = "mobile-unit-ci.yml";
     const steps = stepBlocks(mobileUnitJob(await readWorkflow(fileName)), "mobile-unit", fileName);
     const route = steps.find((step) => step.includes("        id: jest-owner"));
@@ -260,37 +260,64 @@ test("standalone mobile Jest delegates only an exact dev pull request", async (t
     const scriptStart = route.indexOf("          node --input-type=module <<'NODE'");
     const scriptEnd = route.indexOf("          NODE");
     assert.ok(scriptStart !== -1 && scriptEnd > scriptStart, "ownership must use the installed Node");
+    assert.deepEqual(route.slice(0, scriptStart), [
+        "      - name: Resolve mobile Jest ownership",
+        "        id: jest-owner",
+        "        env:",
+        "          PR_BASE_REF: ${{ github.base_ref }}",
+        "        run: |",
+    ], "run the resolver directly with the PR base supplied through env");
+    assert.deepEqual(route.slice(scriptEnd).filter(Boolean), ["          NODE"], "leave the resolver exit status intact");
     const script = route.slice(scriptStart + 1, scriptEnd).map((line) => line.slice(10)).join("\n");
     assert.doesNotMatch(script, /\$\{\{/, "pass expressions through env, outside the script");
     const directory = await mkdtemp(resolve(tmpdir(), "mobile-jest-owner-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
 
-    for (const [label, event, base, head, owner] of [
-        ["dev PR", "pull_request", "dev", "feature/mobile", "mobile-ci"],
-        ["main PR from a dev head", "pull_request", "main", "dev", "standalone"],
-        ["preview PR", "pull_request", "preview", "feature/mobile", "standalone"],
-        ["feature PR", "pull_request", "feature/mobile", "dev", "standalone"],
-        ["fix PR", "pull_request", "fix/mobile", "dev", "standalone"],
-        ["CI PR", "pull_request", "ci/mobile", "dev", "standalone"],
-        ["case-variant base", "pull_request", "Dev", "dev", "standalone"],
-        ["prefixed dev ref", "pull_request", "refs/heads/dev", "dev", "standalone"],
-        ["empty base", "pull_request", "", "dev", "standalone"],
-        ["missing base", "pull_request", undefined, "dev", "standalone"],
-        ["push", "push", "dev", "dev", "standalone"],
-        ["merge group", "merge_group", "dev", "dev", "standalone"],
-        ["dispatch", "workflow_dispatch", "dev", "dev", "standalone"],
-        ["related PR event", "pull_request_target", "dev", "dev", "standalone"],
-        ["unknown event", "future_event", "dev", "dev", "standalone"],
-        ["missing event", undefined, "dev", "dev", "standalone"],
+    const devRef = "refs/heads/dev";
+    for (const [label, event, base, head, ref, owner] of [
+        ["dev PR", "pull_request", "dev", "feature/mobile", "refs/pull/42/merge", "mobile-ci"],
+        ["main PR from a dev head", "pull_request", "main", "dev", "refs/pull/42/merge", "standalone"],
+        ["preview PR", "pull_request", "preview", "feature/mobile", "refs/pull/42/merge", "standalone"],
+        ["feature PR", "pull_request", "feature/mobile", "dev", "refs/pull/42/merge", "standalone"],
+        ["fix PR", "pull_request", "fix/mobile", "dev", "refs/pull/42/merge", "standalone"],
+        ["CI PR", "pull_request", "ci/mobile", "dev", "refs/pull/42/merge", "standalone"],
+        ["case-variant base", "pull_request", "Dev", "dev", "refs/pull/42/merge", "standalone"],
+        ["prefixed dev base", "pull_request", devRef, "dev", "refs/pull/42/merge", "standalone"],
+        ["empty base", "pull_request", "", "dev", devRef, "standalone"],
+        ["missing base", "pull_request", undefined, "dev", devRef, "standalone"],
+        ["dev push", "push", undefined, "", devRef, "mobile-ci"],
+        ["main push", "push", "dev", "dev", "refs/heads/main", "standalone"],
+        ["preview push", "push", "dev", "dev", "refs/heads/preview", "standalone"],
+        ["case-variant branch", "push", "dev", "dev", "refs/heads/Dev", "standalone"],
+        ["case-variant ref prefix", "push", "dev", "dev", "refs/Heads/dev", "standalone"],
+        ["branch under dev", "push", "dev", "dev", "refs/heads/dev/mobile", "standalone"],
+        ["unqualified dev ref", "push", "dev", "dev", "dev", "standalone"],
+        ["dev tag", "push", "dev", "dev", "refs/tags/dev", "standalone"],
+        ["empty ref", "push", "dev", "dev", "", "standalone"],
+        ["missing ref", "push", "dev", "dev", undefined, "standalone"],
+        ["case-variant push event", "Push", "dev", "dev", devRef, "standalone"],
+        ["case-variant PR event", "Pull_Request", "dev", "dev", devRef, "standalone"],
+        ["merge group", "merge_group", "dev", "dev", devRef, "standalone"],
+        ["dispatch", "workflow_dispatch", "dev", "dev", devRef, "standalone"],
+        ["related PR event", "pull_request_target", "dev", "dev", devRef, "standalone"],
+        ["unknown event", "future_event", "dev", "dev", devRef, "standalone"],
+        ["empty event", "", "dev", "dev", devRef, "standalone"],
+        ["missing event", undefined, "dev", "dev", devRef, "standalone"],
     ]) {
         const output = resolve(directory, "output");
         await writeFile(output, "");
         const env = { GITHUB_OUTPUT: output, GITHUB_HEAD_REF: head };
         if (event !== undefined) env.GITHUB_EVENT_NAME = event;
         if (base !== undefined) env.PR_BASE_REF = base;
+        if (ref !== undefined) env.GITHUB_REF = ref;
         execFileSync(process.execPath, ["--input-type=module", "-e", script], { env });
         assert.equal(await readFile(output, "utf8"), "owner=" + owner + "\n", label);
     }
+
+    assert.throws(() => execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+        env: { GITHUB_EVENT_NAME: "push", GITHUB_REF: devRef },
+        stdio: "pipe",
+    }), { status: 1 }, "the resolver must fail if it cannot publish ownership");
 });
 
 test("standalone mobile contracts run with checkout and Node 20 before pnpm", async () => {
@@ -325,17 +352,18 @@ test("standalone mobile contracts run with checkout and Node 20 before pnpm", as
     ]);
 });
 
-test("standalone mobile fallback keeps frozen install, cache, and mandatory CI Jest", async () => {
+function assertMobileUnitFallback(workflow) {
     const fileName = "mobile-unit-ci.yml";
-    const steps = stepBlocks(mobileUnitJob(await readWorkflow(fileName)), "mobile-unit", fileName);
+    const steps = stepBlocks(mobileUnitJob(checkoutRetriesAtBase(workflow, fileName)), "mobile-unit", fileName);
     const pnpm = steps.find((step) => stepName(step) === "Setup pnpm");
     const cachedNode = steps.find((step) => step.includes("          cache: 'pnpm'"));
     const install = steps.find((step) => stepName(step) === "Install dependencies");
     const jest = steps.find((step) => stepName(step) === "Unit tests");
-    const fallback = "        if: ${{ steps.jest-owner.outputs.owner != 'mobile-ci' }}";
+    // With GitHub's implicit success check, missing ownership runs each fallback and a failed resolver fails the job.
+    const fallback = "        if: ${{ steps.jest-owner.outcome != 'success' || steps.jest-owner.outputs.owner != 'mobile-ci' }}";
     const route = steps.find((step) => step.includes("        id: jest-owner"));
     let previousIndex = steps.indexOf(route);
-    assert.notEqual(previousIndex, -1);
+    assert.notEqual(previousIndex, -1, "ownership resolver must exist");
     for (const [name, step] of [["pnpm", pnpm], ["cache", cachedNode], ["install", install], ["Jest", jest]]) {
         assert.ok(step?.includes(fallback), name + " must run unless Mobile CI owns Jest");
         assert.ok(steps.indexOf(step) > previousIndex, name + " must run in order after ownership resolution");
@@ -349,14 +377,37 @@ test("standalone mobile fallback keeps frozen install, cache, and mandatory CI J
     assert.ok(install.includes("        run: pnpm install --frozen-lockfile"));
     assert.match(jest.join("\n"), /^        run: pnpm --filter \.\/mobile test\n        env:\n          CI: true$/m);
 
-    const report = steps.find((step) => stepName(step) === "Report Jest coverage by required Mobile CI");
-    assert.ok(report?.includes("        if: ${{ steps.jest-owner.outputs.owner == 'mobile-ci' }}"));
-    assert.match(report.join("\n"), /required Mobile CI runs mobile Jest for dev pull requests/);
-    assert.match(report.join("\n"), /GITHUB_STEP_SUMMARY/);
-    assert.doesNotMatch(report.join("\n"), /\b(?:pass(?:ed)?|success(?:ful(?:ly)?)?)\b/i);
+    const report = steps.find((step) => stepName(step) === "Report Mobile CI Jest ownership");
+    assert.deepEqual(report?.filter(Boolean), [
+        "      - name: Report Mobile CI Jest ownership",
+        "        if: ${{ steps.jest-owner.outcome == 'success' && steps.jest-owner.outputs.owner == 'mobile-ci' }}",
+        `        run: echo 'Mobile CI owns both mobile Jest shards for this dev pull request or push.' >> "$GITHUB_STEP_SUMMARY"`,
+    ], "report ownership only after successful delegation");
+}
+
+test("standalone mobile fallback keeps frozen install, cache, and mandatory CI Jest", async () => {
+    assertMobileUnitFallback(await readWorkflow("mobile-unit-ci.yml"));
 });
 
-test("required Mobile CI listens on dev PRs and runs two parallel lanes with both Jest shards", async () => {
+test("standalone mobile contract rejects weakening ownership and fallback checks", async (t) => {
+    const fileName = "mobile-unit-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    const steps = stepBlocks(mobileUnitJob(workflow), "mobile-unit", fileName);
+    const route = steps.find((step) => step.includes("        id: jest-owner")).join("\n");
+    for (const [label, mutated, failure] of [
+        ["ignore resolver failure", workflow.replace("        id: jest-owner", "        id: jest-owner\n        continue-on-error: true"), /only the first checkout may continue on error/],
+        ["drop resolver", workflow.replace(route, ""), /ownership resolver must exist/],
+        ["skip fallback with missing output", workflow.replace("owner != 'mobile-ci'", "owner == 'standalone'"), /pnpm must run unless Mobile CI owns Jest/],
+        ["report ownership with a failed resolver", workflow.replace("steps.jest-owner.outcome == 'success' && ", ""), /report ownership only after successful delegation/],
+    ]) {
+        await t.test(label, () => {
+            assert.notEqual(mutated, workflow);
+            assert.throws(() => assertMobileUnitFallback(mutated), failure);
+        });
+    }
+});
+
+test("Mobile CI runs two parallel lanes with both Jest shards for selected dev PRs and pushes", async () => {
     const fileName = "mobile-ci.yml";
     const workflow = checkoutRetriesAtBase(await readWorkflow(fileName), fileName);
     const prTrigger = triggerBlock(workflow, "pull_request", fileName);
@@ -471,6 +522,46 @@ test("mobile impact selects every standalone unit trigger path family", async ()
         for (const path of paths) {
             assert.equal(classifyPaths([path]).selected.mobile, true, path);
         }
+    }
+});
+
+function mobilePushPaths(workflow, fileName) {
+    const [trigger, branches, paths, ...patterns] = triggerBlock(workflow, "push", fileName)
+        .split("\n").filter((line) => line.trim() && !line.trimStart().startsWith("#"));
+    assert.deepEqual([trigger, branches, paths], ["  push:", "    branches: [ main, dev, preview ]", "    paths:"],
+        `${fileName} must listen on dev pushes with a paths filter`);
+    assert.ok(patterns.length > 0, `${fileName} must define push paths`);
+    return patterns.map((line) => {
+        const match = line.match(/^      - '([^!'][^']*)'$/);
+        assert.ok(match, `${fileName} must use positive push path filters`);
+        return match[1];
+    });
+}
+
+function assertMobilePushCoverage(unitWorkflow, ownerWorkflow) {
+    const standalonePaths = mobilePushPaths(unitWorkflow, "mobile-unit-ci.yml");
+    const ownerPaths = mobilePushPaths(ownerWorkflow, "mobile-ci.yml");
+    for (const pattern of standalonePaths) {
+        // An identical pattern covers the same paths. The owner glob also covers all mobile/ descendants.
+        assert.ok(ownerPaths.includes(pattern) || (pattern.startsWith("mobile/") && ownerPaths.includes("mobile/**")),
+            `Mobile CI must cover standalone push path ${pattern}`);
+    }
+}
+
+test("Mobile CI owns every standalone dev push path, including a unit workflow-only change", async (t) => {
+    const [unitWorkflow, ownerWorkflow] = await Promise.all([readWorkflow("mobile-unit-ci.yml"), readWorkflow("mobile-ci.yml")]);
+    assertMobilePushCoverage(unitWorkflow, ownerWorkflow);
+
+    for (const [label, mutated, failure] of [
+        ["drop the standalone workflow path", ownerWorkflow.replace("      - '.github/workflows/mobile-unit-ci.yml'\n", ""), /must cover standalone push path \.github\/workflows\/mobile-unit-ci\.yml/],
+        ["drop the mobile subtree", ownerWorkflow.replace("      - 'mobile/**'\n", ""), /must cover standalone push path mobile\/src/],
+        ["exclude a covered path", ownerWorkflow.replace("      - 'mobile/**'\n", "      - 'mobile/**'\n      - '!mobile/src/**'\n"), /positive push path filters/],
+        ["drop the dev branch", ownerWorkflow.replace("branches: [ main, dev, preview ]", "branches: [ main, preview ]"), /must listen on dev pushes/],
+    ]) {
+        await t.test(label, () => {
+            assert.notEqual(mutated, ownerWorkflow);
+            assert.throws(() => assertMobilePushCoverage(unitWorkflow, mutated), failure);
+        });
     }
 });
 
