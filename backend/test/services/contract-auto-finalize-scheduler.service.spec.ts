@@ -136,8 +136,8 @@ describe("ContractAutoFinalizeSchedulerService", () => {
     });
 
     describe("production activation date", () => {
-        const eligible = () => contract({ contractEndDate: "2026-12-29" });
-        const tooOld = () => contract({ contractEndDate: "2026-12-28" });
+        const eligible = () => contract({ contractEndDate: "2026-12-26" });
+        const tooOld = () => contract({ contractEndDate: "2026-12-25" });
 
         beforeEach(() => {
             configValues["NODE_ENV"] = "production";
@@ -149,7 +149,7 @@ describe("ContractAutoFinalizeSchedulerService", () => {
         });
 
         it.each([["unset", undefined], ["blank", " "]])(
-            "takes contracts ending from 2026-12-29 when the setting is %s",
+            "takes contracts ending from 2026-12-26 when the setting is %s",
             async (_label, value) => {
                 configValues["CONTRACT_AUTO_FINALIZE_SINCE"] = value;
 
@@ -161,7 +161,7 @@ describe("ContractAutoFinalizeSchedulerService", () => {
                 repository.findReviewStageContracts.mockResolvedValue([eligible()]);
                 await service.autoFinalizeDueContracts();
                 expect(documentJobService.enqueueFinalizeDocument).toHaveBeenCalledTimes(1);
-                await expect(service.findDueEndDate("doc-1")).resolves.toBe("2026-12-29");
+                await expect(service.findDueEndDate("doc-1")).resolves.toBe("2026-12-26");
             },
         );
 
