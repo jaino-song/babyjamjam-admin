@@ -38,7 +38,7 @@ describe("ContractAutomationEditor", () => {
   });
 
   it("keeps a change made as soon as the settings appear", async () => {
-    // Runs right after the commit that shows the form, before React flushes passive effects.
+    // The observer triggers a change when it first detects the form.
     const observer = new MutationObserver(() => {
       const select = screen.queryByLabelText("실행 시점");
       if (!select) return;
