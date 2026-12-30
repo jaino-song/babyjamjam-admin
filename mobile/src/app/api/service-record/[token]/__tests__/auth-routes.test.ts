@@ -17,6 +17,7 @@ import { POST as finalize } from "../finalize/route";
 import { PUT as putHeader } from "../header/route";
 import { GET as getLinkStatus } from "../link/route";
 import { DELETE as deleteSession, PUT as putSession } from "../sessions/[index]/route";
+import { POST as changeMissingSession } from "../missing-session/route";
 import { POST as submitSession } from "../sessions/[index]/submit/route";
 import { POST as verifyPhone } from "../verify/route";
 
@@ -246,6 +247,7 @@ const caseRoutes = [
     { handler: putSession, method: "PUT", path: "/sessions/6", backend: mockPut, body: SAVE_BODY },
     { handler: deleteSession, method: "DELETE", path: "/sessions/6", backend: mockDelete },
     { handler: submitSession, method: "POST", path: "/sessions/6/submit", backend: mockPost, body: SAVE_BODY },
+    { handler: changeMissingSession, method: "POST", path: "/missing-session", backend: mockPost, body: SAVE_BODY },
     { handler: finalize, method: "POST", path: "/finalize", backend: mockPost, body: {} },
 ];
 
@@ -369,6 +371,7 @@ describe("session write preconditions", () => {
 
     it.each([
         ["PUT", putSession, mockPut, "/sessions/7"],
+        ["POST", changeMissingSession, mockPost, "/missing-session"],
         ["POST", submitSession, mockPost, "/sessions/7/submit"],
         ["DELETE", deleteSession, mockDelete, "/sessions/7"],
     ] as const)("forwards both preconditions alongside the selected case on %s", async (method, handler, upstream, path) => {
