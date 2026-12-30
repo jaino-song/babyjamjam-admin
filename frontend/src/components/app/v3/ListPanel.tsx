@@ -20,6 +20,8 @@ interface ListPanelProps {
   "data-component": string;
   title: string;
   subtitle?: string;
+  /** Supply a boolean to reserve the subtitle line before its value arrives. */
+  isSubtitleLoading?: boolean;
   /** Optional avatar element rendered to the left of the title group */
   avatar?: React.ReactNode;
   tabs?: TabItem[];
@@ -50,6 +52,7 @@ export function ListPanel({
   "data-component": dataComponent,
   title,
   subtitle,
+  isSubtitleLoading,
   avatar,
   tabs,
   activeTab,
@@ -81,7 +84,7 @@ export function ListPanel({
   const showControls = showTabs || hasSearch;
   const showContentSkeleton = (isLoading || isContentLoading) && contentSkeleton;
   const resolvedOverlay = overlay ?? (isLoading || isContentLoading ? undefined : emptyState);
-  const headerAlignmentClass = subtitle ? "items-start" : "items-center";
+  const headerAlignmentClass = subtitle || isSubtitleLoading !== undefined ? "items-start" : "items-center";
   const headerClassName =
     headerPadding === "detail"
       ? `flex ${headerAlignmentClass} justify-between gap-[calc(12px*var(--glint-ui-scale,1))] px-[calc(24px*var(--glint-ui-scale,1))] py-[calc(20px*var(--glint-ui-scale,1))] shrink-0`
@@ -241,12 +244,15 @@ export function ListPanel({
               data-component={`${dataComponent}_top-area_header_title-group`}
               title={title}
               subtitle={subtitle}
+              isSubtitleLoading={isSubtitleLoading}
+              className={isSubtitleLoading !== undefined ? "flex-1" : undefined}
               titleClassName="text-[calc(18px*var(--glint-ui-scale,1))]"
             />
           </div>
           {headerActions && (
             <div
               data-component={`${dataComponent}_top-area_header_actions`}
+              data-slot="list-panel-header-actions"
               className={cn("shrink-0", disabled && "pointer-events-none opacity-40")}
             >
               {headerActions}

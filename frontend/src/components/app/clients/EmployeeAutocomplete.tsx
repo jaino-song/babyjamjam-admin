@@ -17,6 +17,8 @@ import {
 } from "@/components/app/ui/field-message";
 import { Label } from "@/components/ui/label";
 import { LoadingState } from "@/components/app/ui/LoadingState";
+import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { V3_INPUT_CONTROL_CLASS_NAME } from "@/components/ui/input";
 import { getGlintUiScaleForWindow } from "@/components/app/v3/useGlintUiScale";
@@ -98,7 +100,7 @@ export function EmployeeAutocomplete({
 }: EmployeeAutocompleteProps) {
     const locale = useLocale();
     const helperIdBase = useId();
-    const { data: employees, isLoading, refetch } = useEmployees({
+    const { data: employees, isLoading, isError, isFetching, refetch } = useEmployees({
         refetchOnMount: refreshOnMount ? "always" : true,
         registrationScope,
     });
@@ -151,7 +153,15 @@ export function EmployeeAutocomplete({
         );
     }, [availableEmployees, commandInputValue, searchMode]);
 
-    const hasDisplayValue = Boolean(selectedEmployee || manualDisplayValue);
+    // An assigned id whose name has not been resolved yet: the list is still on its way
+    // (pending) or the lookup finally failed. The assignment itself is never released here.
+    const isAssignedUnresolved = value !== null && value !== undefined && !selectedEmployee;
+    const isAssignedNamePending = isAssignedUnresolved && !employees && !isError;
+    const isAssignedNameFailed = isAssignedUnresolved && !employees && Boolean(isError);
+    // The list loaded fine but no longer contains the assigned id (removed or out of scope).
+    // The assignment is still real, so it must not read as the unassigned search prompt.
+    const isAssignedMissing = isAssignedUnresolved && Boolean(employees);
+    const hasDisplayValue = Boolean(selectedEmployee || manualDisplayValue || isAssignedMissing);
 
     const handleOpenChange = (open: boolean) => {
         setIsOpen(open);
@@ -304,38 +314,67 @@ export function EmployeeAutocomplete({
                                 error && "border-destructive focus:ring-destructive",
                             )}
                         >
-                            <span className="min-w-0 flex-1 truncate text-left">
-                                {selectedEmployee
-                                    ? selectedEmployeeDisplayValue
-                                    : manualDisplayValue
-                                      ? manualDisplayValue
-                                    : searchPlaceholder}
+                            <span
+                                data-component={`${dataComponent}_input_value`}
+                                aria-busy={isAssignedNamePending || undefined}
+                                className="min-w-0 flex-1 truncate text-left"
+                            >
+                                {selectedEmployee ? (
+                                    selectedEmployeeDisplayValue
+                                ) : isAssignedNamePending ? (
+                                    <>
+                                        <Skeleton
+                                            aria-hidden="true"
+                                            data-component={`${dataComponent}_input_value-skeleton`}
+                                            className="inline-block h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(72px*var(--glint-ui-scale,1))] align-middle"
+                                        />
+                                        <span className="sr-only">제공인력 이름을 불러오는 중</span>
+                                    </>
+                                ) : isAssignedNameFailed ? (
+                                    <span data-component={`${dataComponent}_input_value-failed`}>
+                                        제공인력 이름을 불러오지 못했습니다
+                                    </span>
+                                ) : isAssignedMissing ? (
+                                    <span data-component={`${dataComponent}_input_value_missing`}>
+                                        {t(locale, "clients.form.employee-assigned-missing")}
+                                    </span>
+                                ) : manualDisplayValue ? (
+                                    manualDisplayValue
+                                ) : (
+                                    searchPlaceholder
+                                )}
                             </span>
                             <div className="flex shrink-0 items-center gap-1">
-                                {isLoading && (
-                                    <LoadingState inline size="sm" label="제공인력 목록을 불러오는 중" data-component={`${dataComponent}_input_loading`} />
-                                )}
-                                {hasDisplayValue && !isLoading && (
-                                    <span
-                                        role="button"
-                                        tabIndex={0}
-                                        aria-label="제공인력 선택 해제"
-                                        className="relative flex h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] cursor-pointer items-center justify-center after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-scale,1))] after:w-[calc(44px*var(--glint-ui-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-[''] text-muted-foreground transition-colors hover:text-foreground"
-                                        onPointerDown={(event) => {
-                                            event.preventDefault();
-                                            event.stopPropagation();
-                                        }}
-                                        onClick={handleClear}
-                                        onKeyDown={(event) => {
-                                            if (event.key !== "Enter" && event.key !== " ") return;
-                                            event.preventDefault();
-                                            event.stopPropagation();
-                                            clearSelection();
-                                        }}
-                                    >
-                                        <X className="h-4 w-4" aria-hidden="true" />
-                                    </span>
-                                )}
+                                {/* Fixed-size accessory slot: spinner, clear control, and empty state share one frame so the value slot never changes width. */}
+                                <span
+                                    data-component={`${dataComponent}_input_accessory`}
+                                    className="flex h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center"
+                                >
+                                    {isLoading && !isAssignedNamePending && (
+                                        <LoadingState inline size="sm" label="제공인력 목록을 불러오는 중" data-component={`${dataComponent}_input_accessory_loading`} />
+                                    )}
+                                    {hasDisplayValue && !isLoading && (
+                                        <span
+                                            role="button"
+                                            tabIndex={0}
+                                            aria-label="제공인력 선택 해제"
+                                            className="relative flex size-full cursor-pointer items-center justify-center after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-scale,1))] after:w-[calc(44px*var(--glint-ui-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-[''] text-muted-foreground transition-colors hover:text-foreground"
+                                            onPointerDown={(event) => {
+                                                event.preventDefault();
+                                                event.stopPropagation();
+                                            }}
+                                            onClick={handleClear}
+                                            onKeyDown={(event) => {
+                                                if (event.key !== "Enter" && event.key !== " ") return;
+                                                event.preventDefault();
+                                                event.stopPropagation();
+                                                clearSelection();
+                                            }}
+                                        >
+                                            <X className="h-4 w-4" aria-hidden="true" />
+                                        </span>
+                                    )}
+                                </span>
                                 <ChevronsUpDown className="h-4 w-4 text-muted-foreground" />
                             </div>
                         </Button>
@@ -387,6 +426,15 @@ export function EmployeeAutocomplete({
                         <CommandList>
                             {isLoading ? (
                                 <LoadingState size="sm" label="제공인력 목록을 불러오는 중" data-component={`${dataComponent}_dropdown_loading`} className="py-6" />
+                            ) : isError && !employees ? (
+                                <QueryErrorState
+                                    dataComponent={`${dataComponent}_dropdown_error`}
+                                    size="inline"
+                                    className="px-3"
+                                    title="제공인력 목록을 불러오지 못했습니다"
+                                    onRetry={() => void refetch()}
+                                    isRetrying={Boolean(isFetching)}
+                                />
                             ) : filteredEmployees.length === 0 ? (
                                 <CommandEmpty>
                                     <span className="text-muted-foreground">

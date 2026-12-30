@@ -4,6 +4,11 @@ import { useAllConsultationInquiries, useConsultationInquiries } from "@/hooks/u
 import type { ConsultationInquiryListResponse } from "@/services/api";
 import ConsultationsPage from "./page";
 
+jest.mock("next/navigation", () => ({
+  ...jest.requireActual("next/navigation"),
+  usePathname: () => "/consultations",
+  useRouter: () => ({ replace: jest.fn(), push: jest.fn() }),
+}));
 jest.mock("@/hooks/useConsultationInquiries", () => ({
   useConsultationInquiries: jest.fn(),
   useAllConsultationInquiries: jest.fn(),
@@ -50,5 +55,15 @@ describe("ConsultationsPage narrow viewport layout (below md)", () => {
     expect(splitArea.className).not.toMatch(/(^|\s)contents(\s|$)/);
     expect(split.parentElement).toBe(splitArea);
     expect(split.parentElement).not.toBe(region);
+  });
+
+  it("opts the split layout into compact-below-1280 CSS so 1024px never paints a 306px list first", () => {
+    const { container } = render(<ConsultationsPage />);
+    const split = container.querySelector('[data-slot="split-layout"]') as HTMLElement;
+    const panels = container.querySelectorAll('[data-slot="split-layout-panel"]');
+
+    expect(split).toHaveClass("max-[1280px]:block", "max-[1280px]:w-full", "max-[1280px]:overflow-hidden");
+    expect(panels).toHaveLength(2);
+    for (const panel of panels) expect(panel).toHaveClass("max-[1280px]:w-full", "max-[1280px]:shrink-0");
   });
 });

@@ -168,12 +168,20 @@ jest.mock("@/components/app/clients/ClientDetailPanel", () => ({
     trailing?: ReactNode;
     tabRequest?: { clientId: number; tab: string; nonce: number } | null;
     onBookingConfirmed?: (booking: { id: number; bookingConfirmedAt: string; serviceStatus: "waiting" }) => void;
-  }) => (
-    <div data-testid="client-detail" data-tab={tabRequest?.tab ?? "basic"} data-nonce={tabRequest?.nonce} data-booking-confirmed-at={client.bookingConfirmedAt} data-service-status={client.serviceStatus}>
-      {client.name}{trailing}
-      <button onClick={() => onBookingConfirmed?.({ id: client.id, bookingConfirmedAt: "2026-10-13T00:00:00.000Z", serviceStatus: "waiting" })}>확정 응답 적용</button>
-    </div>
-  ),
+  }) => {
+    const { useState } = jest.requireActual<typeof import("react")>("react");
+    const [chosenTab, setChosenTab] = useState<string | null>(null);
+    return (
+      <div data-testid="client-detail" data-tab={chosenTab ?? tabRequest?.tab ?? "basic"} data-nonce={tabRequest?.nonce} data-booking-confirmed-at={client.bookingConfirmedAt} data-service-status={client.serviceStatus}>
+        <div data-slot="detail-panel-scroll-content">
+          {client.name}
+          <button onClick={() => setChosenTab("service-records")}>제공기록지 탭</button>
+        </div>
+        {trailing}
+        <button onClick={() => onBookingConfirmed?.({ id: client.id, bookingConfirmedAt: "2026-10-13T00:00:00.000Z", serviceStatus: "waiting" })}>확정 응답 적용</button>
+      </div>
+    );
+  },
 }));
 
 jest.mock("@/components/app/clients/client-display", () => ({
@@ -1039,6 +1047,34 @@ describe("ClientsPage create selection behavior", () => {
     expect(screen.queryByTestId("client-form-panel")).not.toBeInTheDocument();
     expect(screen.queryByTestId("client-detail")).not.toBeInTheDocument();
     expect(screen.getByText("고객을 선택하면 상세 정보가 표시됩니다")).toBeInTheDocument();
+  });
+
+  it.each([false, true])("returns to the selected records pane and invoking action on create cancellation (dirty: %s)", (dirty) => {
+    const client = { id: 12, name: "QA-기록 고객" };
+    mockDirectory.mockReturnValue({ clients: [client], data: {}, matchedTotal: 1, isBranchContextReady: true });
+    render(<ClientsPage />);
+    fireEvent.click(screen.getByRole("button", { name: client.name }));
+    fireEvent.click(screen.getByRole("button", { name: "제공기록지 탭" }));
+    const detail = screen.getByTestId("client-detail");
+    expect(detail).toHaveAttribute("data-tab", "service-records");
+    const scroll = detail.querySelector<HTMLElement>('[data-slot="detail-panel-scroll-content"]')!;
+    scroll.scrollTop = 137;
+
+    const add = screen.getByRole("button", { name: "고객 추가" });
+    fireEvent.click(add);
+    expect(screen.getByTestId("client-form-panel")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "제공기록지 탭" })).not.toBeInTheDocument();
+    scroll.scrollTop = 0;
+    if (dirty) fireEvent.click(screen.getByRole("button", { name: "입력 시작" }));
+    fireEvent.click(screen.getByRole("button", { name: "고객 추가 취소" }));
+    if (dirty) fireEvent.click(screen.getByRole("button", { name: "버리기" }));
+
+    expect(screen.queryByTestId("client-form-panel")).not.toBeInTheDocument();
+    expect(screen.getByTestId("client-detail")).toBe(detail);
+    expect(detail).toHaveTextContent(client.name);
+    expect(detail).toHaveAttribute("data-tab", "service-records");
+    expect(scroll.scrollTop).toBe(137);
+    expect(add).toHaveFocus();
   });
 
   it("keeps dirty cancel and discard on the clearing path", () => {

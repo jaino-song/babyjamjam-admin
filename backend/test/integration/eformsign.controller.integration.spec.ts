@@ -78,7 +78,7 @@ describe("EformsignController (Integration)", () => {
     const voidRepository = {
         findVoidCandidate: jest.fn(), markVoided: jest.fn(), findVoidedByNames: jest.fn(),
     };
-    const voidEvents = { emit: jest.fn() };
+    const voidEvents = { emit: jest.fn(), invalidateSnapshot: jest.fn() };
 
     const authGuard = {
         canActivate: (context: ExecutionContext) => {
@@ -135,6 +135,7 @@ describe("EformsignController (Integration)", () => {
         voidRepository.markVoided.mockReset().mockResolvedValue(true);
         voidRepository.findVoidedByNames.mockReset().mockResolvedValue(new Map([["user-1", "담당자"]]));
         voidEvents.emit.mockReset();
+        voidEvents.invalidateSnapshot.mockReset();
         shadowCompareService.compareInBackground.mockClear();
         documentMirrorService.getStoredDetail.mockReset();
         documentMirrorService.getStoredFile.mockReset();
@@ -1733,13 +1734,14 @@ describe("EformsignController (Integration)", () => {
             expect(response.body.code).toBe("REQUEST_CONFLICT");
             expect(eformsignService.cancelDocuments).not.toHaveBeenCalled();
         });
-        it("returns 200 with exactly four public response keys", async () => {
+        it("returns 200 with exactly four public response keys and invalidates the branch snapshot", async () => {
             const response = await request(app.getHttpServer()).post("/api/documents/doc-void/void").expect(200);
             expect(response.body).toEqual({ documentId: "doc-void", voidedAt: expect.any(String), voidedByName: "담당자", displayStatus: "voided" });
             expect(Object.keys(response.body).sort()).toEqual(["displayStatus", "documentId", "voidedAt", "voidedByName"]);
             expect(JSON.stringify(response.body)).not.toContain("user-1");
             expect(voidRepository.markVoided).toHaveBeenCalledWith("branch-1", "doc-void", expect.any(Date), "user-1");
             expect(voidEvents.emit).toHaveBeenCalledWith({ branchId: "branch-1", documentId: "doc-void", reason: "mirror:changed" });
+            expect(voidEvents.invalidateSnapshot).toHaveBeenCalledWith("branch-1", 1);
         });
     });
 

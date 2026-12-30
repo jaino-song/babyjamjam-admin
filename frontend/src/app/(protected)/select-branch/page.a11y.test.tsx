@@ -172,7 +172,8 @@ describe("SelectBranchPage branch action accessibility", () => {
     render(<SelectBranchPage />);
 
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/dashboard"));
-    expect(screen.getByRole("heading", { name: "지점 불러오는 중" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "지점 불러오는 중" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "지점 선택" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /지점 선택$/ })).not.toBeInTheDocument();
     expect(mockedGetUserBranches).toHaveBeenCalledTimes(1);
     expect(mockedSetCurrentBranch).toHaveBeenCalledTimes(1);

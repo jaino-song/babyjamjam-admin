@@ -122,7 +122,7 @@ test("one prepared caregiver message shows two independent links", async ({ page
     await expect(send).toBeDisabled();
     await chooseEmployee(page, employees[0].name);
     await chooseClient(page);
-    const body = page.locator('[data-component="desktop_messages_sections_msg-field"]');
+    const body = page.getByRole("textbox", { name: "메시지 본문" });
     await expect(body).toHaveValue(preview(members));
     await expect(page.getByRole("checkbox", { name: "첫째 아기" })).toBeChecked();
     await expect(page.getByRole("checkbox", { name: "둘째 아기" })).toBeChecked();
@@ -152,7 +152,7 @@ test("switching caregivers discards an in-flight preparation and sends only the 
         await page.getByRole("button", { name: "제공인력 선택 해제" }).click();
         await expect(send).toBeDisabled();
         await chooseEmployee(page, employees[1].name);
-        const body = page.locator('[data-component="desktop_messages_sections_msg-field"]');
+        const body = page.getByRole("textbox", { name: "메시지 본문" });
         await expect(body).toHaveValue(preview([members[1]]));
         const primary = page.waitForResponse((response) => response.url().endsWith("/prepare-link")
             && response.request().postDataJSON().employeeId === 31);
@@ -180,7 +180,7 @@ test("the custom v2 preview uses one URL and a singleton selection returns to v1
     await chooseEmployee(page, employees[0].name);
     await chooseClient(page);
 
-    const body = page.locator('[data-component="desktop_messages_sections_msg-field"]');
+    const body = page.getByRole("textbox", { name: "메시지 본문" });
     const first = page.getByRole("checkbox", { name: "첫째 아기" });
     const second = page.getByRole("checkbox", { name: "둘째 아기" });
     await expect(body).toHaveValue(bundlePreview.content);

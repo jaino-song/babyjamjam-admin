@@ -1,3 +1,4 @@
+import { GUIDE_SLIDES } from "../../guide/guideSlides";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DEFAULT_DAILY_ANSWERS } from "@babyjamjam/service-record-ui";
@@ -194,12 +195,14 @@ describe("MobileServiceRecordScreen", () => {
             expect(q("body_invalid-center_title")).toHaveTextContent("링크를 사용할 수 없습니다");
             expect(screen.getByText("잘못된 링크입니다. 다시 확인해 주세요.")).toBeInTheDocument();
             expect(screen.queryByText("만료되었거나 더 이상 유효하지 않은 링크입니다. 지점에 문의해 주세요.")).not.toBeInTheDocument();
+            expect(screen.getByText("받으신 문자에서 링크를 다시 열어 주세요. 계속 열리지 않으면 문자를 보낸 지점에 문의해 주세요.")).toBeVisible();
         });
 
         it("keeps the expired copy for an unavailable link", () => {
             render(<MobileServiceRecordScreen {...makeProps({ screen: "invalid", context: null, invalidReason: "unavailable" })} />);
             expect(screen.getByText("만료되었거나 더 이상 유효하지 않은 링크입니다. 지점에 문의해 주세요.")).toBeInTheDocument();
             expect(screen.queryByText("잘못된 링크입니다. 다시 확인해 주세요.")).not.toBeInTheDocument();
+            expect(screen.getByText("받으신 문자에서 링크를 다시 열어 주세요. 계속 열리지 않으면 문자를 보낸 지점에 문의해 주세요.")).toBeVisible();
         });
 
         it("shows the completion state with the final crumb and a full progress bar", () => {
@@ -445,7 +448,7 @@ describe("MobileServiceRecordScreen: how-to guide", () => {
     it("opens over the service step when the customer has no saved header", () => {
         render(<MobileServiceRecordScreen {...makeProps({ screen: "service", context: FIRST_TIME })} />);
         expect(guide()).toBeInTheDocument();
-        expect(within(guide() as HTMLElement).getByText("1 / 6")).toBeInTheDocument();
+        expect(within(guide() as HTMLElement).getByText(`1 / ${GUIDE_SLIDES.length}`)).toBeInTheDocument();
         expect(q("guide_sheet")).toBe(guide());
     });
 
@@ -488,7 +491,7 @@ describe("MobileServiceRecordScreen: how-to guide", () => {
         expect(props.onSaveHeader).toHaveBeenCalledTimes(1);
     });
 
-    it("shows 사용방법 in the overview title row, which opens the guide on 1 / 6", async () => {
+    it("shows 사용방법 in the overview title row, which opens the guide on its first slide", async () => {
         const user = userEvent.setup();
         render(<MobileServiceRecordScreen {...makeProps({ screen: "overview", context: SAVED })} />);
         expect(guide()).toBeNull();
@@ -499,7 +502,7 @@ describe("MobileServiceRecordScreen: how-to guide", () => {
         expect(open.parentElement).toBe(title.parentElement);
 
         await user.click(open);
-        expect(within(guide() as HTMLElement).getByText("1 / 6")).toBeInTheDocument();
+        expect(within(guide() as HTMLElement).getByText(`1 / ${GUIDE_SLIDES.length}`)).toBeInTheDocument();
 
         await user.click(within(guide() as HTMLElement).getByRole("button", { name: "다음" }));
         await user.click(within(guide() as HTMLElement).getByRole("button", { name: "건너뛰기" }));
@@ -507,7 +510,7 @@ describe("MobileServiceRecordScreen: how-to guide", () => {
 
         // Opened again, it starts from the first slide.
         await user.click(screen.getByRole("button", { name: "사용방법" }));
-        expect(within(guide() as HTMLElement).getByText("1 / 6")).toBeInTheDocument();
+        expect(within(guide() as HTMLElement).getByText(`1 / ${GUIDE_SLIDES.length}`)).toBeInTheDocument();
     });
 });
 

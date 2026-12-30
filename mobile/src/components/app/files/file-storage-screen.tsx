@@ -17,7 +17,8 @@ import {
   ListLoadMoreSentinel,
   ListRowsSkeleton,
 } from "@/components/app/mobile-redesign/primitives";
-import { Spinner } from "@/components/ui/spinner";
+import { LoadingState } from "@/components/app/ui/LoadingState";
+import { Skeleton } from "@/components/ui/skeleton";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { useListInfiniteScroll } from "@/hooks/useListInfiniteScroll";
 import { useAuthenticatedFileUrl } from "@/hooks/useAuthenticatedFileUrl";
@@ -126,7 +127,12 @@ function FilePreview({ doc }: { doc: Document }) {
   if (canPreview && preview.loading) {
     return (
       <InfoCard data-component="mobile_files_detail-panel_preview-loading" title="미리보기" padded>
-        <Spinner role="status" aria-label="파일 불러오는 중" data-component="mobile_files_detail-panel_preview-loading_spinner" />
+        <LoadingState label="파일 불러오는 중" className="sr-only" data-component="mobile_files_detail-panel_preview-loading_status" />
+        <Skeleton
+          className={kind === "pdf" ? "h-128 w-full" : "h-64 w-full"}
+          data-component="mobile_files_detail-panel_preview-loading_skeleton"
+          aria-hidden="true"
+        />
       </InfoCard>
     );
   }
@@ -461,9 +467,14 @@ export function FileStorageScreen() {
         count: hasDocumentsData ? String(searchFilteredDocs.length) : UNKNOWN_COUNT,
       },
     ];
-    for (const [categoryId, docs] of groupedAll.entries()) {
+    const categoryIds = new Set([...categoryLookup.keys(), ...groupedAll.keys()]);
+    for (const categoryId of categoryIds) {
       const label = categoryLookup.get(categoryId) ?? "기타";
-      items.push({ label, count: String(docs.length) });
+      const count = groupedAll.get(categoryId)?.length ?? 0;
+      items.push({
+        label,
+        count: hasDocumentsData ? String(count) : UNKNOWN_COUNT,
+      });
     }
     return items;
   }, [groupedAll, searchFilteredDocs.length, categoryLookup, hasDocumentsData]);
@@ -550,11 +561,18 @@ export function FileStorageScreen() {
             )}
             {isDocumentsLoading ? (
               <div
+                className="list-rows-loading"
+                data-slot="list-rows-loading"
                 role="status"
                 aria-label="파일 로딩 중"
                 data-component="mobile_files_detail-sheet_stack_list-page_content_list-card_body_loading-status"
               >
-                <ListRowsSkeleton data-component="mobile_files_detail-sheet_stack_list-page_content_list-card_body_loading" />
+                <ListRowsSkeleton
+                  data-component="mobile_files_detail-sheet_stack_list-page_content_list-card_body_loading"
+                  left={<span className="file-icon skeleton-base" data-slot="file-icon" />}
+                  metaClassName="file-meta"
+                  groupHeader
+                />
               </div>
             ) : isDocumentsLoadFailed ? (
               <QueryErrorState
@@ -591,14 +609,13 @@ export function FileStorageScreen() {
                   >
                     {section.title}
                   </div>
-                  {section.docs.map((doc, idx) => {
+                  {section.docs.map((doc) => {
                     const kind = fileKindFromMime(doc.mimeType);
                     const extLabel = fileExtensionLabel(doc.name, doc.mimeType);
                     return (
                       <ListItemRow
                         key={doc.id}
                         data-component="mobile_files_detail-sheet_stack_list-page_content_list-card_body_section_row"
-                        style={{ animationDelay: `${Math.min(idx, 4) * 40}ms` }}
                         left={<FileKindIcon kind={kind} />}
                         name={doc.name}
                         metaClassName="file-meta"

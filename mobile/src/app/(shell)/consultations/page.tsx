@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { CalendarDays, CircleCheck, CircleHelp, MessageCircle } from "lucide-react";
 
 import { LoadingState } from "@/components/app/ui/LoadingState";
-import { ListCard, ListItemRow, ListLoadMoreSentinel } from "@/components/app/mobile-redesign/primitives";
+import { ListCard, ListCountSkeleton, ListItemRow, ListLoadMoreSentinel, ListRowsSkeleton } from "@/components/app/mobile-redesign/primitives";
 import { StatsBar } from "@/components/app/v3";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import {
@@ -275,7 +275,18 @@ function ConsultationDetail({
           <InfoRow label="주소" value={row.address || "-"} />
           <InfoRow label="출산 예정일" value={row.dueDateLabel} />
           <InfoRow label="출산 경험" value={row.birthExperience || "-"} />
-          <InfoRow label="바우처 유형" value={row.voucher} />
+          <InfoRow
+            data-component="mobile_consultations_detail-panel_info-card-2_voucher-row"
+            label="바우처 유형"
+            value={
+              <span
+                data-slot="consult-voucher-value"
+                data-component="mobile_consultations_detail-panel_info-card-2_voucher-row_value_text"
+              >
+                {row.voucher}
+              </span>
+            }
+          />
         </InfoCard>
         <InfoCard data-component="mobile_consultations_detail-panel_info-card-3" title="문의 상태" delay={60}>
           <InfoRow label="출처" value={row.source} />
@@ -313,8 +324,8 @@ export default function ConsultationsPage() {
 
   const { data, isLoading, isError, isPaused, refetch, isFetching } = useConsultationInquiries({ limit: 100 });
   const hasData = data !== undefined;
-  // A load paused offline with nothing cached is still loading, not an empty list. `isLoading`
-  // stays the stats' own flag, so the counts read "—" while paused.
+  // A load paused offline with nothing cached is still loading, not an empty list. The counts
+  // wait in their own slots for the same reason.
   const isListLoading = isLoading || (isPaused && !hasData);
   const markRead = useMarkConsultationInquiryAsRead();
 
@@ -356,10 +367,11 @@ export default function ConsultationsPage() {
     ).includes(query));
   }, [rows, search]);
 
+  // While the first load is pending the pills keep their labels and only the counts wait.
   const filterItems = [
-    { label: ALL_FILTER, count: hasData ? String(rows.length) : "—" },
-    { label: "미확인", count: hasData ? String(unreadRows.length) : "—" },
-    { label: "확인", count: hasData ? String(confirmedRows.length) : "—" },
+    { label: ALL_FILTER, count: hasData ? String(rows.length) : isListLoading ? "" : "—", skeleton: isListLoading },
+    { label: "미확인", count: hasData ? String(unreadRows.length) : isListLoading ? "" : "—", skeleton: isListLoading },
+    { label: "확인", count: hasData ? String(confirmedRows.length) : isListLoading ? "" : "—", skeleton: isListLoading },
   ];
 
   const sectionsFull = useMemo(() => {
@@ -428,7 +440,7 @@ export default function ConsultationsPage() {
           <StatsBar
             data-component="mobile_consultations_detail-sheet_stack_list-page_analytics-grid"
             items={statsItems}
-            isLoading={isLoading}
+            isLoading={isListLoading}
             variant="compact"
           />
           <div
@@ -439,7 +451,13 @@ export default function ConsultationsPage() {
             <ListCard
               data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card"
               title="상담 조회"
-              count={hasData ? `${rows.length}건` : "—"}
+              count={
+                hasData
+                  ? `${rows.length}건`
+                  : isListLoading
+                    ? <ListCountSkeleton data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card_header_count-skeleton" />
+                    : "—"
+              }
               filters={filterItems}
               activeFilter={activeFilter}
               onFilterChange={setActiveFilter}
@@ -466,10 +484,17 @@ export default function ConsultationsPage() {
                 />
               )}
               {isListLoading ? (
-                <LoadingState
-                  label="불러오는 중"
-                  data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_loading"
-                />
+                <>
+                  <LoadingState
+                    label="불러오는 중"
+                    className="sr-only"
+                    data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_loading"
+                  />
+                  <ListRowsSkeleton
+                    data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_rows-skeleton"
+                    metaClassName="consult-snippet"
+                  />
+                </>
               ) : isError && !hasData ? (
                 <QueryErrorState
                   dataComponent="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_error"
@@ -494,11 +519,10 @@ export default function ConsultationsPage() {
                   {visibleSections.map((section) => (
                     <div className="section-block" key={section.title || "all"} data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_section">
                       {section.title && <div className="section-header" data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_section_header">{section.title}</div>}
-                      {section.rows.map((row, idx) => (
+                      {section.rows.map((row) => (
                         <ListItemRow
                           key={row.id}
                           data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_section_row"
-                          style={{ animationDelay: `${Math.min(idx, 4) * 40}ms` }}
                           className={row.status === "unread" ? "unread-row" : undefined}
                           left={
                             <div
@@ -512,12 +536,30 @@ export default function ConsultationsPage() {
                           metaClassName="consult-snippet"
                           meta={
                             <>
-                              <span className={`voucher-tag ${row.voucherKind}`}>{row.voucher}</span>
-                              <span className="snippet-sep">·</span>
-                              {row.due}
+                              <span
+                                className={`voucher-tag ${row.voucherKind}`}
+                                data-slot="consult-voucher"
+                                data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_section_row_summary_voucher"
+                              >
+                                {row.voucher}
+                              </span>
+                              <span
+                                data-slot="consult-due"
+                                data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_section_row_summary_due"
+                              >
+                                {row.due}
+                              </span>
                             </>
                           }
-                          right={<span className="dday-sub">{row.right}</span>}
+                          right={(
+                            <span
+                              className="dday-sub"
+                              data-slot="consult-date"
+                              data-component="mobile_consultations_detail-sheet_stack_list-page_content_list-card_body_section_row_right_date"
+                            >
+                              {row.right}
+                            </span>
+                          )}
                           onClick={() => handleSelectRow(row)}
                         />
                       ))}

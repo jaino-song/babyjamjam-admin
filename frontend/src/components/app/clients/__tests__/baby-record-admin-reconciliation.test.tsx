@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 
 import ClientsPage from "@/app/(protected)/clients/page";
 import type { Client } from "@/features/clients/types";
+import type { DocumentJobsContextValue } from "@/features/document-jobs/DocumentJobsProvider";
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
 import { api } from "@/lib/api/client";
 import { AUTH_USER_QUERY_KEY } from "@/lib/auth/query-keys";
@@ -57,9 +58,28 @@ jest.mock("@/hooks/useVoucherData", () => ({
     useVoucherPriceInfos: () => ({}),
 }));
 jest.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: jest.fn() }) }));
-jest.mock("@/features/document-jobs/DocumentJobsProvider", () => ({
-    useDocumentJobs: () => ({ summary: undefined }),
-}));
+jest.mock("@/features/document-jobs/DocumentJobsProvider", () => {
+    const noop = () => undefined;
+    const value: DocumentJobsContextValue = {
+        summary: undefined,
+        summaryError: null,
+        isSummaryLoading: false,
+        isSummaryFetching: false,
+        refetchSummary: noop,
+        jobs: undefined,
+        jobsError: null,
+        isJobsLoading: false,
+        refetchJobs: noop,
+        total: 0,
+        unresolvedCount: 0,
+        isPopoverOpen: false,
+        setPopoverOpen: noop,
+        openJobsList: noop,
+        registerCard: () => noop,
+        primaryCardId: null,
+    };
+    return { useDocumentJobs: () => value };
+});
 jest.mock("@/features/clients/hooks/use-clients", () => ({
     ...jest.requireActual("@/features/clients/hooks/use-clients"),
     useClientDirectory: () => mockDirectory(),
@@ -287,6 +307,9 @@ it("an alert selection reaches the same case in the detail panel", async () => {
         }] },
     });
     setup(<ClientsPage />);
+    const documentJobs = screen.getByRole("button", { name: "전자문서 처리중 작업 보기" });
+    expect(within(documentJobs).getByText("전자문서 처리중")).toBeVisible();
+    expect(within(documentJobs).getByText("—")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "제공기록지 미작성 고객 보기" }));
     const dialog = screen.getByRole("dialog", { name: "제공기록지 미작성" });
     fireEvent.click(within(dialog).getByRole("button", { name: `${client.name} · 셋째 제공기록지 보기` }));

@@ -43,7 +43,7 @@ const MESSAGE_NAVIGATION_PRESENTATION: Record<MessageSectionId, LucideIcon> = {
 };
 
 export const MESSAGE_NAVIGATION_ITEMS: MessageNavigationItem[] = [
-  { id: "complete", title: "메세지 제작", href: "/messages/compose", icon: CheckCheck },
+  { id: "complete", title: "메시지 제작", href: "/messages/compose", icon: CheckCheck },
   ...MESSAGE_SECTION_DEFINITIONS.map((section) => ({
     id: section.id,
     title: section.label,
@@ -60,6 +60,26 @@ export const MESSAGE_NAVIGATION_ITEMS: MessageNavigationItem[] = [
 const OWNER_ONLY_SECTION_IDS = new Set<MobileMessageSectionId>(["templates"]);
 const BRANCH_MANAGEMENT_SECTION_IDS = new Set<MobileMessageSectionId>(["triggers"]);
 const SENDER_APPROVAL_EXEMPT_SECTION_IDS = new Set<MobileMessageSectionId>(["complete", "settings"]);
+
+export function MessageSectionNavPlaceholder({
+  "data-component": dataComponent,
+  activeId,
+}: {
+  "data-component": string;
+  activeId: MobileMessageSectionId;
+}) {
+  return (
+    <MobileSectionNav
+      data-component={dataComponent}
+      sourceComponent={SOURCE_COMPONENT}
+      ariaLabel="메시지 기능"
+      items={MESSAGE_NAVIGATION_ITEMS.map(({ id, title, icon }) => ({ id, label: title, icon, disabled: true }))}
+      activeId={activeId}
+      preserveDisabledActive
+      onSelect={() => undefined}
+    />
+  );
+}
 
 export function MessageSectionNav({
   "data-component": dataComponent,
@@ -101,7 +121,7 @@ export function MessageSectionNav({
       ariaLabel="메시지 기능"
       items={sectionNavItems}
       activeId={activeId}
-      preserveDisabledActive={needsSenderApproval}
+      preserveDisabledActive={isLoading || needsSenderApproval}
       onSelect={handleSectionSelect}
     />
   );

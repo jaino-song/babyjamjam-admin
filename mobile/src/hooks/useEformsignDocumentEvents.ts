@@ -8,6 +8,7 @@ export interface EformsignDocsChangedEvent {
   branchId?: string;
   documentId?: string;
   reason?: string;
+  snapshotGeneration?: number;
 }
 
 interface UseEformsignDocumentEventsOptions {
@@ -45,6 +46,10 @@ function isDocumentHidden(): boolean {
   return document.visibilityState === "hidden";
 }
 
+function isOffline(): boolean {
+  return !navigator.onLine;
+}
+
 export function useEformsignDocumentEvents({
   enabled,
   onDocsChanged,
@@ -62,11 +67,19 @@ export function useEformsignDocumentEvents({
     let source: EventSource | null = null;
     let reconnectTimer: number | null = null;
     let invalidateTimer: number | null = null;
+    let pendingEvent: {
+      payload: EformsignDocsChangedEvent;
+      snapshotGeneration?: number;
+    } | undefined;
+    let needsCatchUp = isDocumentHidden() || isOffline();
+    let windowBlurred = false;
     let lastDeliveredEventKey: string | null = null;
+    let lastDeliveredSnapshotGeneration: number | undefined;
     let lastDeliveredAt = 0;
     let disposed = false;
-    let connecting = false;
     let bootstrapController: AbortController | null = null;
+
+    const canSync = () => !disposed && !isDocumentHidden() && !isOffline();
 
     const clearReconnectTimer = () => {
       if (!reconnectTimer) return;
@@ -81,92 +94,174 @@ export function useEformsignDocumentEvents({
     };
 
     const closeSource = () => {
-      source?.close();
+      const currentSource = source;
       source = null;
+      clearInvalidateTimer();
+      pendingEvent = undefined;
+      currentSource?.close();
     };
 
     const scheduleReconnect = () => {
-      if (disposed || reconnectTimer || document.visibilityState === "hidden") return;
+      if (!canSync() || reconnectTimer) return;
       reconnectTimer = window.setTimeout(() => {
         reconnectTimer = null;
         void connect();
       }, RECONNECT_DELAY_MS);
     };
 
-    const handleDocsChanged = (event: Event) => {
-      const payload = parseDocsChangedEvent(event);
+    const scheduleInvalidation = (currentSource: EventSource) => {
+      if (!canSync()) {
+        needsCatchUp = true;
+        return;
+      }
+      // Coalesce events that arrive just after open without delaying catch-up indefinitely.
+      if (needsCatchUp && invalidateTimer !== null) return;
       clearInvalidateTimer();
       invalidateTimer = window.setTimeout(() => {
         invalidateTimer = null;
-        const eventKey = getDocsChangedEventKey(payload);
-        const now = Date.now();
-        if (
-          lastDeliveredEventKey === eventKey &&
-          now - lastDeliveredAt < DUPLICATE_EVENT_SUPPRESSION_MS
-        ) {
-          lastDeliveredAt = now;
+        if (source !== currentSource) return;
+        if (!canSync()) {
+          needsCatchUp = true;
           return;
         }
 
-        lastDeliveredEventKey = eventKey;
-        lastDeliveredAt = now;
-        onDocsChangedRef.current(payload);
+        const catchUp = needsCatchUp;
+        const { payload, snapshotGeneration } = pendingEvent ?? {};
+        needsCatchUp = false;
+        pendingEvent = undefined;
+
+        if (payload) {
+          const eventKey = getDocsChangedEventKey(payload);
+          const now = Date.now();
+          const sameEvent = lastDeliveredEventKey === eventKey;
+          const duplicate = sameEvent &&
+            (snapshotGeneration === undefined || snapshotGeneration === lastDeliveredSnapshotGeneration) &&
+            now - lastDeliveredAt < DUPLICATE_EVENT_SUPPRESSION_MS;
+          lastDeliveredSnapshotGeneration = snapshotGeneration ??
+            (sameEvent ? lastDeliveredSnapshotGeneration : undefined);
+          lastDeliveredEventKey = eventKey;
+          lastDeliveredAt = now;
+          if (!catchUp && duplicate) return;
+        }
+
+        onDocsChangedRef.current(payload ?? {});
       }, INVALIDATE_DEBOUNCE_MS);
     };
 
     async function connect() {
-      if (disposed || source || connecting || isDocumentHidden()) return;
+      if (!canSync() || source || bootstrapController) return;
 
-      connecting = true;
       const controller = new AbortController();
       bootstrapController = controller;
 
       try {
-        source = await openAuthenticatedEventSource(EFORM_DOC_EVENTS_URL, {
+        const currentSource = await openAuthenticatedEventSource(EFORM_DOC_EVENTS_URL, {
           signal: controller.signal,
         });
-        if (disposed || controller.signal.aborted || isDocumentHidden()) {
-          closeSource();
+        if (!canSync() || controller.signal.aborted) {
+          currentSource.close();
           return;
         }
-        source.addEventListener("docs-changed", handleDocsChanged);
-        source.addEventListener("error", () => {
+        source = currentSource;
+        currentSource.addEventListener("open", () => {
+          if (source === currentSource && needsCatchUp) scheduleInvalidation(currentSource);
+        });
+        currentSource.addEventListener("docs-changed", (event) => {
+          if (source !== currentSource) return;
+          const payload = parseDocsChangedEvent(event);
+          const pendingGeneration = pendingEvent?.snapshotGeneration;
+          pendingEvent = { payload, snapshotGeneration: payload.snapshotGeneration ?? pendingGeneration };
+          // Keep the deadline and carry the newest snapshot generation through coalescing.
+          if (pendingGeneration !== undefined && invalidateTimer !== null) return;
+          scheduleInvalidation(currentSource);
+        });
+        currentSource.addEventListener("error", () => {
+          if (source !== currentSource) return;
+          needsCatchUp = true;
           closeSource();
           scheduleReconnect();
         });
       } catch {
-        source = null;
         if (!disposed && !controller.signal.aborted) {
+          needsCatchUp = true;
+          closeSource();
           scheduleReconnect();
         }
       } finally {
-        connecting = false;
         if (bootstrapController === controller) {
           bootstrapController = null;
         }
       }
     }
 
-    const handleVisibilityChange = () => {
+    const suspend = () => {
+      needsCatchUp = true;
+      clearReconnectTimer();
+      clearInvalidateTimer();
+      pendingEvent = undefined;
+      bootstrapController?.abort();
+      bootstrapController = null;
+    };
+
+    const resume = () => {
+      if (!canSync()) return;
       clearReconnectTimer();
 
-      if (document.visibilityState === "hidden") {
-        bootstrapController?.abort();
+      // The browser may leave the stream OPEN throughout an offline gap.
+      if (source?.readyState === EventSource.OPEN && needsCatchUp) {
+        scheduleInvalidation(source);
+      }
+      void connect();
+    };
+
+    const catchUpOnReturn = () => {
+      // Visibility and pageshow also account for a subsequent window focus.
+      windowBlurred = false;
+      needsCatchUp = true;
+      if (reconnectTimer === null) resume();
+    };
+
+    const handleVisibilityChange = () => {
+      if (isDocumentHidden()) {
+        suspend();
         closeSource();
         return;
       }
 
-      void connect();
+      // A visible transition can arrive even if the browser never notified us of hiding.
+      if (canSync()) clearReconnectTimer();
+      catchUpOnReturn();
+    };
+
+    const handleWindowBlur = (event: FocusEvent) => {
+      if (event.target === window) windowBlurred = true;
+    };
+
+    const handleWindowFocus = (event: FocusEvent) => {
+      if (event.target === window && windowBlurred && !isDocumentHidden()) catchUpOnReturn();
+    };
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) catchUpOnReturn();
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("blur", handleWindowBlur);
+    window.addEventListener("focus", handleWindowFocus);
+    window.addEventListener("pageshow", handlePageShow);
+    window.addEventListener("offline", suspend);
+    window.addEventListener("online", resume);
     void connect();
 
     return () => {
       disposed = true;
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("blur", handleWindowBlur);
+      window.removeEventListener("focus", handleWindowFocus);
+      window.removeEventListener("pageshow", handlePageShow);
+      window.removeEventListener("offline", suspend);
+      window.removeEventListener("online", resume);
       clearReconnectTimer();
-      clearInvalidateTimer();
       bootstrapController?.abort();
       closeSource();
     };

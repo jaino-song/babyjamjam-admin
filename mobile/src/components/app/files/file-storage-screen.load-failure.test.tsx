@@ -134,12 +134,13 @@ describe("FileStorageScreen documents load states", () => {
     expect(container.querySelector('[data-slot="files-content"]')).toHaveClass("shell-content");
   });
 
-  it("shows the shared spinner while the authenticated file preview loads", () => {
+  it("shows a skeleton without a visible spinner while the authenticated file preview loads", () => {
     jest.mocked(useAuthenticatedFileUrl).mockReturnValue({ url: null, loading: true, error: false });
     mockDocuments(success([makeDocument("1")]));
     const { container } = render(<FileStorageScreen />);
     const pane = openDetailPane(container, "계약서 1.pdf");
-    expect(within(pane).getByRole("status", { name: "파일 불러오는 중" })).toHaveAttribute("data-slot", "spinner");
+    expect(within(pane).getByRole("status", { name: "파일 불러오는 중" })).toHaveClass("sr-only");
+    expect(pane.querySelector('[data-component="mobile_files_detail-panel_preview-loading_skeleton"]')).toBeInTheDocument();
     expect(within(pane).queryByText("파일을 불러오는 중입니다.")).not.toBeInTheDocument();
   });
 
@@ -152,8 +153,27 @@ describe("FileStorageScreen documents load states", () => {
     expect(screen.queryByText(NO_MATCH_TEXT)).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByText("0개")).not.toBeInTheDocument();
-    expect(screen.getAllByText("—")).toHaveLength(2);
-    expect(screen.getByRole("button", { name: /전체/ })).toHaveTextContent("—");
+    expect(screen.getAllByText("—")).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "전체 —" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "계약서 —" })).toBeInTheDocument();
+  });
+
+  it("keeps the card, scroller and known category mounted as documents arrive", () => {
+    mockDocuments(LOADING);
+    const { container, rerender } = render(<FileStorageScreen />);
+    const card = container.querySelector('[data-slot="list-card"]');
+    const body = container.querySelector('[data-slot="list-card-scroll"]');
+    const filter = screen.getByRole("button", { name: "계약서 —" });
+    expect(body?.querySelector('[data-slot="section-header"]')).toBeInTheDocument();
+    expect(body?.querySelector('[data-slot="file-icon"]')).toBeInTheDocument();
+
+    mockDocuments(success([makeDocument("1")]));
+    rerender(<FileStorageScreen />);
+
+    expect(container.querySelector('[data-slot="list-card"]')).toBe(card);
+    expect(container.querySelector('[data-slot="list-card-scroll"]')).toBe(body);
+    expect(screen.getByRole("button", { name: "계약서 1" })).toBe(filter);
+    expect(screen.getByText("계약서 1.pdf")).toBeInTheDocument();
   });
 
   it("treats a paused first load (offline) exactly like loading", () => {
@@ -165,8 +185,9 @@ describe("FileStorageScreen documents load states", () => {
     expect(screen.queryByText(NO_MATCH_TEXT)).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByText("0개")).not.toBeInTheDocument();
-    expect(screen.getAllByText("—")).toHaveLength(2);
-    expect(screen.getByRole("button", { name: /전체/ })).toHaveTextContent("—");
+    expect(screen.getAllByText("—")).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "전체 —" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "계약서 —" })).toBeInTheDocument();
   });
 
   it("shows a titled failure with retry, not the empty text or a zero count, when the load failed", () => {
@@ -178,8 +199,9 @@ describe("FileStorageScreen documents load states", () => {
     expect(screen.queryByText(NO_MATCH_TEXT)).not.toBeInTheDocument();
     expect(screen.queryByRole("status", { name: "파일 로딩 중" })).not.toBeInTheDocument();
     expect(screen.queryByText("0개")).not.toBeInTheDocument();
-    expect(screen.getAllByText("—")).toHaveLength(2);
-    expect(screen.getByRole("button", { name: /전체/ })).toHaveTextContent("—");
+    expect(screen.getAllByText("—")).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "전체 —" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "계약서 —" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
     expect(refetch).toHaveBeenCalledTimes(1);

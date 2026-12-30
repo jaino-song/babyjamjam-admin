@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { createProblemDetails } from "@babyjamjam/shared";
 
 import NewMessagePage from "../page";
@@ -135,6 +136,15 @@ jest.mock("@/services/api", () => ({
 jest.mock("@/app/(shell)/messages/MessagesPermissionGuard", () => ({
   useMessagesPermissionGuard: () => mockUseMessagesPermissionGuard(),
 }));
+
+// A typist presses real keys. Setting one up also swaps in its own clipboard, which the copy
+// tests do not expect, so the one of this suite is put back.
+function typist() {
+  const clipboard = navigator.clipboard;
+  const user = userEvent.setup();
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
+  return user;
+}
 
 function renderPage() {
   const queryClient = new QueryClient({
@@ -1089,7 +1099,8 @@ describe("NewMessagePage", () => {
     expect(await screen.findByRole("button", { name: "박서연 수신자 제거" })).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByLabelText("메시지 본문")).toHaveValue(
-        "박서연 산모님~♡\n서비스 시작일: {{serviceDate}}\n산후관리서비스 관련 안내사항을 보내드립니다 :)",
+        // The link client is filled from her record as a pick is, the service date included.
+        "박서연 산모님~♡\n서비스 시작일: 2026. 06. 10.\n산후관리서비스 관련 안내사항을 보내드립니다 :)",
       );
     });
   });
@@ -1288,7 +1299,7 @@ describe("NewMessagePage", () => {
     expect(screen.getByText("새 메시지")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "즉시 발송" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "전송하기" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "메세지 제작" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "메시지 제작" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "설정" })).toBeEnabled();
     expect(container.querySelector('[data-loading="true"]')).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "전송하기" }));
@@ -2977,6 +2988,4548 @@ describe("NewMessagePage", () => {
         await pick("정여름");
 
         expect(body().value).toBe("정여름 9,999,000");
+      });
+
+      describe("amounts follow the period and type in effect", () => {
+        const T10 = "2,300,000/1,800,000/500,000";
+        const T15 = "3,000,000/2,200,000/800,000";
+        const ALL = "{{fullPrice}}/{{grant}}/{{actualPrice}}";
+        // Stored amounts that no table row holds, so a stale copy cannot pass for a table price.
+        const stored10 = priced({
+          id: 31, name: "오하늘", phone: "01031310000", duration: 10,
+          fullPrice: "2,000,000", grant: "1,500,000", actualPrice: "500,000",
+        });
+        const open15 = priced({ id: 32, name: "조아라", phone: "01032320000", duration: 15 });
+        const second10 = priced({
+          id: 33, name: "배보라", phone: "01033330000", duration: 10,
+          fullPrice: "2,000,000", grant: "1,500,000", actualPrice: "500,000",
+        });
+
+        beforeEach(() => {
+          mockUseAllClients.mockReturnValue({ data: [stored10, open15, second10], isLoading: false });
+          const base = mockUseSystemTemplate.getMockImplementation()!;
+          mockUseSystemTemplate.mockImplementation((key: string) => {
+            const template = base(key);
+            return key === "PRICE_INFO"
+              ? {
+                data: {
+                  ...template.data,
+                  content: `{{name}}|{{weeks}}주|{{duration}}|${ALL}`,
+                  requiredVariables: ["name", "type", "duration", "weeks", "fullPrice", "grant", "actualPrice"]
+                    .map((variable) => ({ key: variable, label: variable, type: "string", required: true })),
+                },
+              }
+              : template;
+          });
+        });
+
+        const typeInto = (key: string, value: string) => fireEvent.change(field(key), { target: { value } });
+
+        it("prices a 10-day client from her stored amounts on the price message", async () => {
+          await openPrice();
+
+          await pick("오하늘");
+
+          await expectSent("오하늘", "2주|10|2,000,000/1,500,000/500,000");
+        });
+
+        it.each([
+          ["the period", "duration", "15"],
+          ["the weeks", "weeks", "3"],
+        ] as const)("prices the new period from the table when %s was edited on a template and she comes back", async (_label, key, value) => {
+          mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|{{weeks}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+          expect(field("fullPrice").value).toBe("2,000,000");
+
+          typeInto(key, value);
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+          const [request] = await send(1);
+          expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+          expect(JSON.stringify(request)).not.toContain("2,000,000/1,500,000");
+        });
+
+        it("derives the weeks from the period when the template has no weeks field", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+
+          typeInto("duration", "15");
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+        });
+
+        it.each([
+          ["the period", "duration", "15"],
+          ["the weeks", "weeks", "3"],
+        ] as const)("keeps %s typed in a focused box when the link client's list arrives, and prices by it once the box is left", async (_label, key, typed) => {
+          const user = typist();
+          mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|{{weeks}}|${ALL}`);
+          mockSearchParams = new URLSearchParams({ clientId: "31" });
+          mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+          view = renderPage();
+          await selectTemplate("지점 안내");
+          await user.type(field(key), typed);
+          expect(field(key)).toHaveFocus();
+
+          mockUseAllClients.mockReturnValue({ data: [stored10, open15, second10], isLoading: false });
+          answerArrives();
+          await waitFor(() => expect(chip("오하늘")).toBeInTheDocument());
+
+          // The box still holds what was typed, and the 10-day record has not replaced it.
+          expect(field(key)).toHaveValue(typed);
+          expect(field(key)).toHaveFocus();
+          await user.tab();
+          expect(field("duration")).toHaveValue("15");
+          expect(field("fullPrice")).toHaveValue("");
+
+          await selectTemplate("금액 및 계좌번호");
+          await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+          const [request] = await send(1);
+          expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+          expect(JSON.stringify(request)).not.toContain("2,000,000/1,500,000");
+        });
+
+        it("derives the period from the weeks when the template has no period field", async () => {
+          mockBranchTemplate(`{{name}}|{{weeks}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+
+          typeInto("weeks", "3");
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+          expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).toHaveTextContent("15일");
+        });
+
+        it("sends nothing for the new period while its table row is pending", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+          loadedYears = [];
+          answerArrives();
+
+          typeInto("duration", "15");
+          await selectTemplate("금액 및 계좌번호");
+
+          await expectRefused(`오하늘|3주|15|${NONE}`);
+          expect(body().value).not.toContain("2,000,000");
+        });
+
+        it("prices another voucher type from the table instead of the stored amounts", async () => {
+          mockBranchTemplate(`{{name}}|{{type}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+
+          typeInto("type", "A가-2형");
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+          expect(screen.getByRole("combobox", { name: "바우처 유형 *" })).toHaveTextContent("A가-2형");
+        });
+
+        it("sends nothing for a period the table has no row for", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+
+          typeInto("duration", "20");
+          typeInto("fullPrice", "");
+          await selectTemplate("금액 및 계좌번호");
+
+          await expectRefused(`오하늘|4주|20|${NONE}`);
+        });
+
+        it("keeps stored amounts whose period was not changed through a round trip", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+          await selectTemplate("금액 및 계좌번호");
+
+          await expectSent("오하늘", `2주|10|2,000,000/1,500,000/500,000`);
+        });
+
+        it("keeps amounts staff typed for the period they chose", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+          typeInto("duration", "15");
+          typeInto("fullPrice", "3,100,000");
+          typeInto("grant", "2,300,000");
+          typeInto("actualPrice", "800,000");
+
+          await selectTemplate("금액 및 계좌번호");
+
+          await expectSent("오하늘", `3주|15|3,100,000/2,300,000/800,000`);
+        });
+
+        describe("a link client whose list answers late", () => {
+          const link = (id: number) => { mockSearchParams = new URLSearchParams({ clientId: String(id) }); };
+          const listPending = () => mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+          const typeAmounts = () => {
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+          };
+          async function listArrives() {
+            mockUseAllClients.mockReturnValue({ data: [stored10, open15, second10], isLoading: false });
+            view.rerender(
+              <QueryClientProvider client={new QueryClient()}>
+                <NewMessagePage />
+              </QueryClientProvider>,
+            );
+            await waitFor(() => expect(chip("조아라") ?? chip("오하늘")).toBeInTheDocument());
+          }
+
+          it("keeps all three amounts staff typed for the same type and period", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(32);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("type", "A통합-2형");
+            typeInto("duration", "15");
+            typeAmounts();
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("조아라|3주|15|3,100,000/2,300,000/800,000"));
+            const [request] = await send(1);
+            expect(request!.message).toBe("조아라|3주|15|3,100,000/2,300,000/800,000");
+            expect(JSON.stringify(request)).not.toContain("3,000,000");
+          });
+
+          it("keeps amounts staff typed for a period typed with leading zeros that is the client's own", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(32);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("type", "A통합-2형");
+            typeInto("duration", "015");
+            typeAmounts();
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("조아라|3주|15|3,100,000/2,300,000/800,000"));
+            const [request] = await send(1);
+            expect(request!.message).toBe("조아라|3주|15|3,100,000/2,300,000/800,000");
+          });
+
+          it("keeps amounts typed for a period with leading zeros over the link client's own period", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(31);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("type", "A통합-2형");
+            typeInto("duration", "015");
+            typeAmounts();
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("오하늘|3주|15|3,100,000/2,300,000/800,000"));
+          });
+
+          it("takes her stored amounts over what staff typed for no type or period, as a pick does", async () => {
+            mockBranchTemplate(`{{name}}|${ALL}`);
+            link(31);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeAmounts();
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|2주|10|${STORED}`);
+            expect(JSON.stringify(request)).not.toContain("3,100,000");
+            expect(JSON.stringify(request)).not.toContain("2,300,000");
+          });
+
+          it("takes the table amounts when staff typed only some of the three", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(32);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("type", "A통합-2형");
+            typeInto("duration", "15");
+            typeInto("fullPrice", "3,100,000");
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
+          });
+
+          it("takes her stored amounts for a link client when nothing was typed, the same ones a pick gives", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(31);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|2주|10|${STORED}`);
+            expect(JSON.stringify(request)).not.toContain("2,300,000");
+          });
+
+          it("takes her stored amounts for a link client that loaded with the page", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(31);
+            view = renderPage();
+            await selectTemplate("지점 안내");
+
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|2주|10|${STORED}`);
+            expect(JSON.stringify(request)).not.toContain("2,300,000");
+          });
+
+          it("takes her stored amounts on the price message itself when she loaded with the page", async () => {
+            link(31);
+            await openPrice();
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+          });
+
+          it("keeps the period staff typed, with the table's amounts for it, and none of her stored ones", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(31);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("duration", "15");
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+            expect(JSON.stringify(request)).not.toContain("2,000,000");
+          });
+
+          it("keeps the amounts staff typed for a period that is not hers, and none of her stored ones", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(31);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("type", "A통합-2형");
+            typeInto("duration", "15");
+            typeAmounts();
+
+            await listArrives();
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("오하늘|3주|15|3,100,000/2,300,000/800,000"));
+            const [request] = await send(1);
+            expect(request!.message).toBe("오하늘|3주|15|3,100,000/2,300,000/800,000");
+            expect(JSON.stringify(request)).not.toContain("2,000,000");
+          });
+
+          it("keeps what staff typed for an amount her record has none of, beside the ones it has, on a template that is not the price message", async () => {
+            const onlyTotal = priced({
+              id: 34, name: "도하나", phone: "01034340000", duration: 10, fullPrice: "2,000,000",
+            });
+            mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+            link(34);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeAmounts();
+
+            mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+            answerArrives();
+            await waitFor(() => expect(chip("도하나")).toBeInTheDocument());
+
+            expect(body().value).toBe("도하나|10|2,000,000/2,300,000/800,000");
+            // The price message is quoted entirely from the table, with none of hers or of what staff typed.
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`도하나|2주|10|${T10}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`도하나|2주|10|${T10}`);
+            expect(JSON.stringify(request)).not.toContain("2,000,000");
+            expect(JSON.stringify(request)).not.toContain("3,100,000");
+          });
+
+          it("prices a record with only some of the amounts entirely from the table, never mixed with what staff typed for the others", async () => {
+            const onlyTotal = priced({
+              id: 34, name: "도하나", phone: "01034340000", duration: 10, fullPrice: "2,000,000",
+            });
+            mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+            link(34);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+
+            mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+            answerArrives();
+            await waitFor(() => expect(chip("도하나")).toBeInTheDocument());
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`도하나|2주|10|${T10}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`도하나|2주|10|${T10}`);
+            expect(JSON.stringify(request)).not.toContain("2,000,000");
+          });
+
+          // A record with only some of the amounts is not a quote: the price message first takes her
+          // entirely from the table, whichever way she came and whatever staff typed before. What
+          // staff edit on the price message after that is theirs.
+          describe("a record with only a total, on the price message", () => {
+            const onlyTotal = priced({
+              id: 34, name: "도하나", phone: "01034340000", duration: 10, fullPrice: "2,000,000",
+            });
+            const BRANCH_ALL = `{{name}}|{{duration}}|${ALL}`;
+            const expectOnlyTable = async () => {
+              await waitFor(() => expect(body().value).toBe(`도하나|2주|10|${T10}`));
+              const [request] = await send(1);
+              expect(request!.message).toBe(`도하나|2주|10|${T10}`);
+              expect(JSON.stringify(request)).not.toContain("2,000,000");
+              expect(JSON.stringify(request)).not.toContain("2,300,000/800,000");
+            };
+
+            it("quotes a client found by a search entirely from the table, not her total with the amounts staff typed", async () => {
+              mockBranchTemplate(BRANCH_ALL);
+              mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+              view = renderPage();
+              await selectTemplate("지점 안내");
+              await pick("도하나");
+              typeInto("grant", "2,300,000");
+              typeInto("actualPrice", "800,000");
+              expect(body().value).toBe("도하나|10|2,000,000/2,300,000/800,000");
+
+              await selectTemplate("금액 및 계좌번호");
+
+              await expectOnlyTable();
+            });
+
+            it("quotes a client of a link that loaded with the page entirely from the table", async () => {
+              mockBranchTemplate(BRANCH_ALL);
+              mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+              link(34);
+              view = renderPage();
+              await selectTemplate("지점 안내");
+              typeInto("grant", "2,300,000");
+              typeInto("actualPrice", "800,000");
+
+              await selectTemplate("금액 및 계좌번호");
+
+              await expectOnlyTable();
+            });
+
+            it("quotes her entirely from the table when staff typed all three before her link answered", async () => {
+              mockBranchTemplate(BRANCH_ALL);
+              link(34);
+              listPending();
+              view = renderPage();
+              await selectTemplate("지점 안내");
+              typeAmounts();
+              mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+              answerArrives();
+              await waitFor(() => expect(chip("도하나")).toBeInTheDocument());
+
+              await selectTemplate("금액 및 계좌번호");
+
+              await expectOnlyTable();
+            });
+
+            it("keeps what staff edit on a template after the price message quoted her", async () => {
+              mockBranchTemplate(BRANCH_ALL);
+              mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+              view = renderPage();
+              await selectTemplate("지점 안내");
+              await pick("도하나");
+              await selectTemplate("금액 및 계좌번호");
+              await waitFor(() => expect(body().value).toBe(`도하나|2주|10|${T10}`));
+
+              await selectTemplate("지점 안내");
+              typeInto("grant", "1,700,000");
+              await selectTemplate("금액 및 계좌번호");
+
+              await waitFor(() => expect(body().value).toBe("도하나|2주|10|2,300,000/1,700,000/500,000"));
+              const [request] = await send(1);
+              expect(request!.message).toBe("도하나|2주|10|2,300,000/1,700,000/500,000");
+              expect(JSON.stringify(request)).not.toContain("2,000,000");
+            });
+          });
+
+          // The same record on a template that shows only the total: her total comes back with her
+          // period, as a late link's whole record does.
+          it("gives her total back on a template that shows only it when the period typed before she arrived goes back to hers", async () => {
+            const onlyTotal = priced({
+              id: 34, name: "도하나", phone: "01034340000", duration: 10, fullPrice: "2,000,000",
+            });
+            mockBranchTemplate("{{name}}|{{duration}}|{{fullPrice}}");
+            link(34);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("duration", "15");
+            mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+            answerArrives();
+            await waitFor(() => expect(chip("도하나")).toBeInTheDocument());
+            expect(field("fullPrice").value).toBe("");
+
+            typeInto("duration", "10");
+
+            expect(field("fullPrice").value).toBe("2,000,000");
+            expect(body().value).toBe("도하나|10|2,000,000");
+            const [request] = await send(1);
+            expect(request!.message).toBe("도하나|10|2,000,000");
+          });
+
+          it("keeps an amount edited after she arrived over her stored one", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(31);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+
+            await listArrives();
+            expect(field("fullPrice").value).toBe("2,000,000");
+            typeInto("fullPrice", "2,100,000");
+            typeInto("grant", "1,600,000");
+            typeInto("actualPrice", "500,000");
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,100,000/1,600,000/500,000"));
+            const [request] = await send(1);
+            expect(request!.message).toBe("오하늘|2주|10|2,100,000/1,600,000/500,000");
+          });
+
+          it("keeps the table amounts of a link client that loaded with the page", async () => {
+            mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            link(32);
+            view = renderPage();
+            await selectTemplate("지점 안내");
+
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
+          });
+
+          // Her record comes first for her own period, also when staff were at another one before
+          // she arrived: the way back to it gives her stored amounts, as a pick does.
+          describe("her stored amounts when the period goes back to hers", () => {
+            const BRANCH = `{{name}}|{{type}}|{{duration}}|${ALL}`;
+            const openLate = async (content = BRANCH) => {
+              mockBranchTemplate(content);
+              link(31);
+              listPending();
+              view = renderPage();
+              await selectTemplate("지점 안내");
+            };
+            const expectHers = () => {
+              expect(field("fullPrice").value).toBe("2,000,000");
+              expect(field("grant").value).toBe("1,500,000");
+              expect(field("actualPrice").value).toBe("500,000");
+            };
+            const expectSentAsHers = async () => {
+              await selectTemplate("금액 및 계좌번호");
+              await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+              const [request] = await send(1);
+              expect(request!.message).toBe(`오하늘|2주|10|${STORED}`);
+              expect(JSON.stringify(request)).not.toContain("2,300,000");
+              expect(JSON.stringify(request)).not.toContain("3,100,000");
+            };
+
+            describe("a record whose voucher type is not one a table knows", () => {
+              const arriveWith = async (client: Client) => {
+                mockUseAllClients.mockReturnValue({ data: [client, open15, second10], isLoading: false });
+                view.rerender(
+                  <QueryClientProvider client={new QueryClient()}>
+                    <NewMessagePage />
+                  </QueryClientProvider>,
+                );
+                await waitFor(() => expect(chip("오하늘")).toBeInTheDocument());
+              };
+              const WITH_WEEKS = `{{name}}|{{type}}|{{duration}}|{{weeks}}|${ALL}`;
+
+              describe.each([["no type", null], ["an unknown type", "기타 유형"]] as const)("with %s", (_label, type) => {
+                const noType = { ...stored10, type } as Client;
+
+                it("holds them for the type staff typed before she arrived, and gives them back with her period", async () => {
+                  await openLate();
+                  typeInto("type", "A통합-2형");
+                  typeInto("duration", "15");
+
+                  await arriveWith(noType);
+                  expect(field("fullPrice").value).toBe("");
+                  typeInto("duration", "10");
+
+                  // A record's own type, when a table knows none, stands in the field as a pick leaves it.
+                  expect(field("type").value).toBe(type ?? "A통합-2형");
+                  expectHers();
+                  await expectSentAsHers();
+                });
+
+                it("keeps what staff typed for another period, and gives each back with its own", async () => {
+                  await openLate();
+                  if (type === null) typeInto("type", "A통합-2형");
+                  typeInto("duration", "15");
+                  typeAmounts();
+
+                  await arriveWith(noType);
+                  expect(field("fullPrice").value).toBe("3,100,000");
+                  typeInto("duration", "10");
+                  expectHers();
+                  typeInto("duration", "15");
+
+                  expect(field("fullPrice").value).toBe("3,100,000");
+                  expect(field("grant").value).toBe("2,300,000");
+                  expect(field("actualPrice").value).toBe("800,000");
+                  typeInto("duration", "10");
+                  await expectSentAsHers();
+                });
+
+              });
+
+              describe("with no type, one typed after she arrived", () => {
+                const noType = { ...stored10, type: null } as Client;
+
+                it("binds them to the type staff type after she arrived, whichever box ends the edit", async () => {
+                  await openLate();
+                  typeInto("duration", "15");
+
+                  await arriveWith(noType);
+                  typeInto("type", "A통합-2형");
+                  typeInto("duration", "10");
+
+                  expectHers();
+                  await expectSentAsHers();
+                });
+
+                it("gives them back when her period is reached through the weeks", async () => {
+                  await openLate(WITH_WEEKS);
+                  typeInto("weeks", "3");
+
+                  await arriveWith(noType);
+                  typeInto("type", "A통합-2형");
+                  typeInto("weeks", "2");
+
+                  expect(field("duration").value).toBe("10");
+                  expectHers();
+                  await expectSentAsHers();
+                });
+
+                it("gives them back when the type is typed before her period is reached, in a box that keeps the focus", async () => {
+                  const user = typist();
+                  await openLate();
+                  await user.type(field("duration"), "15");
+                  await user.tab();
+
+                  await arriveWith(noType);
+                  await user.type(field("type"), "A통합-2형");
+                  await user.clear(field("duration"));
+                  await user.type(field("duration"), "10");
+                  await user.tab();
+
+                  expectHers();
+                  await expectSentAsHers();
+                });
+
+                it("does not mix them into another type, and gives them back with the one they were bound to", async () => {
+                  await openLate();
+                  typeInto("duration", "15");
+
+                  await arriveWith(noType);
+                  typeInto("type", "A통합-2형");
+                  typeInto("duration", "10");
+                  expectHers();
+                  typeInto("type", "A가-2형");
+
+                  expect(field("fullPrice").value).toBe("");
+                  expect(field("grant").value).toBe("");
+                  expect(field("actualPrice").value).toBe("");
+                  typeInto("type", "A통합-2형");
+
+                  expectHers();
+                  await expectSentAsHers();
+                });
+              });
+
+              it("does not hand the record without a type to a period she is not on record for", async () => {
+                await openLate();
+                typeInto("duration", "15");
+
+                await arriveWith({ ...stored10, type: null });
+                typeInto("type", "A통합-2형");
+                typeInto("duration", "20");
+
+                expect(field("fullPrice").value).toBe("");
+                expect(field("grant").value).toBe("");
+                expect(field("actualPrice").value).toBe("");
+              });
+
+              // A record with no voucher type, restored and typed the way a keyboard does it: one
+              // letter at a time, in either order of the period and the type.
+              describe("with no type, as a keyboard types it", () => {
+                const noType = { ...stored10, type: null } as Client;
+                const onlyTotal = { ...stored10, type: null, grant: null, actualPrice: null } as Client;
+                const TYPE = "A통합-2형";
+                const retypePeriod = async (user: ReturnType<typeof typist>, days: string) => {
+                  await user.clear(field("duration"));
+                  await user.type(field("duration"), days);
+                  await user.tab();
+                };
+                const expectAmounts = (total: string, grant: string, actual: string) => {
+                  expect(field("fullPrice").value).toBe(total);
+                  expect(field("grant").value).toBe(grant);
+                  expect(field("actualPrice").value).toBe(actual);
+                };
+                const expectOnlyHersSent = async () => {
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`오하늘|2주|10|${STORED}`);
+                  expect(JSON.stringify(request)).not.toContain("2,300,000");
+                  expect(JSON.stringify(request)).not.toContain("3,100,000");
+                };
+
+                it("keeps her amounts through every letter of the type typed after her period was restored", async () => {
+                  const user = typist();
+                  await openLate();
+                  await retypePeriod(user, "15");
+
+                  await arriveWith(noType);
+                  await retypePeriod(user, "10");
+                  expectHers();
+                  await user.click(field("type"));
+                  for (const [index, letter] of [...TYPE].entries()) {
+                    await user.keyboard(letter);
+                    expect(field("type").value).toBe(TYPE.slice(0, index + 1));
+                    // Not a type yet, and none of the letters is what her amounts are for.
+                    if (index < TYPE.length - 1) expectHers();
+                  }
+                  await user.tab();
+
+                  expectHers();
+                  await selectTemplate("금액 및 계좌번호");
+                  await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+                  await expectOnlyHersSent();
+                });
+
+                it("keeps them when the type is typed on top of what staff put there, before the period is restored", async () => {
+                  const user = typist();
+                  await openLate();
+                  await retypePeriod(user, "15");
+
+                  await arriveWith(noType);
+                  await user.click(field("type"));
+                  await user.keyboard(TYPE);
+                  await retypePeriod(user, "10");
+
+                  expectHers();
+                  await selectTemplate("금액 및 계좌번호");
+                  await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+                  await expectOnlyHersSent();
+                });
+
+                it("keeps an amount staff typed by hand after she arrived, through the letters of the type", async () => {
+                  const user = typist();
+                  await openLate();
+                  await retypePeriod(user, "15");
+
+                  await arriveWith(noType);
+                  await retypePeriod(user, "10");
+                  typeInto("grant", "1,700,000");
+                  await user.click(field("type"));
+                  await user.keyboard(TYPE);
+                  await user.tab();
+
+                  expectAmounts("2,000,000", "1,700,000", "500,000");
+                  await selectTemplate("금액 및 계좌번호");
+                  await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,000,000/1,700,000/500,000"));
+                  const [request] = await send(1);
+                  expect(request!.message).toBe("오하늘|2주|10|2,000,000/1,700,000/500,000");
+                });
+
+                it("does not bind them to a type staff typed only in part before she arrived", async () => {
+                  const user = typist();
+                  await openLate();
+                  await retypePeriod(user, "15");
+                  await user.click(field("type"));
+                  await user.keyboard("A");
+
+                  await arriveWith(noType);
+                  await retypePeriod(user, "10");
+                  await user.click(field("type"));
+                  await user.keyboard("통합-2형");
+                  await user.tab();
+
+                  expect(field("type").value).toBe(TYPE);
+                  expectHers();
+                  await selectTemplate("금액 및 계좌번호");
+                  await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+                  await expectOnlyHersSent();
+                });
+
+                it("keeps her amounts and one edited by hand while the type is only started, once the type is typed in full", async () => {
+                  const user = typist();
+                  await openLate();
+                  await retypePeriod(user, "15");
+
+                  await arriveWith(noType);
+                  await retypePeriod(user, "10");
+                  await user.click(field("type"));
+                  await user.keyboard("A");
+                  // The edit is not what binds her amounts to "A": the type does that, in full.
+                  typeInto("grant", "1,700,000");
+                  expectAmounts("2,000,000", "1,700,000", "500,000");
+                  await user.keyboard("통합-2형");
+                  await user.tab();
+
+                  expect(field("type").value).toBe(TYPE);
+                  expectAmounts("2,000,000", "1,700,000", "500,000");
+                  await selectTemplate("금액 및 계좌번호");
+                  await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,000,000/1,700,000/500,000"));
+                  const [request] = await send(1);
+                  expect(request!.message).toBe("오하늘|2주|10|2,000,000/1,700,000/500,000");
+                  expect(JSON.stringify(request)).not.toContain("2,300,000");
+                });
+
+                it("does not lose an amount edited by hand while the type is only started when another one is edited too", async () => {
+                  const user = typist();
+                  await openLate();
+                  await retypePeriod(user, "15");
+
+                  await arriveWith(noType);
+                  await retypePeriod(user, "10");
+                  await user.click(field("type"));
+                  await user.keyboard("A");
+                  typeInto("grant", "1,700,000");
+                  typeInto("actualPrice", "450,000");
+                  await user.keyboard("통합-2형");
+                  await user.tab();
+
+                  expectAmounts("2,000,000", "1,700,000", "450,000");
+                });
+
+                describe("with a quote staff held for the same type and period before she arrived", () => {
+                  const holdStaffQuote = async (user: ReturnType<typeof typist>) => {
+                    await openLate();
+                    typeInto("type", TYPE);
+                    typeInto("duration", "10");
+                    typeAmounts();
+                    typeInto("duration", "15");
+                    typeInto("type", "");
+                    await user.tab();
+                  };
+
+                  it("gives her record's amounts first, whichever of the type and the period comes back first", async () => {
+                    const user = typist();
+                    await holdStaffQuote(user);
+
+                    await arriveWith(noType);
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await retypePeriod(user, "10");
+
+                    expectHers();
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+                    await expectOnlyHersSent();
+                  });
+
+                  it("gives her record's amounts first when the period comes back before the type", async () => {
+                    const user = typist();
+                    await holdStaffQuote(user);
+
+                    await arriveWith(noType);
+                    await retypePeriod(user, "10");
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await user.tab();
+
+                    expectHers();
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+                    await expectOnlyHersSent();
+                  });
+
+                  it("keeps what staff held only for the roles her record has nothing for, and quotes the price message entirely from the table", async () => {
+                    const user = typist();
+                    await holdStaffQuote(user);
+
+                    await arriveWith(onlyTotal);
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await retypePeriod(user, "10");
+
+                    expectAmounts("2,000,000", "2,300,000", "800,000");
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                    const [request] = await send(1);
+                    expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+                    expect(JSON.stringify(request)).not.toContain("2,000,000");
+                    expect(JSON.stringify(request)).not.toContain("3,100,000");
+                  });
+
+                  // Her record has only the total, whichever of the period and the type was restored first.
+                  it("keeps what staff held for the roles her record has nothing for when the period comes back before the type, and quotes the price message entirely from the table", async () => {
+                    const user = typist();
+                    await holdStaffQuote(user);
+
+                    await arriveWith(onlyTotal);
+                    await retypePeriod(user, "10");
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await user.tab();
+
+                    expectAmounts("2,000,000", "2,300,000", "800,000");
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                    const [request] = await send(1);
+                    expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+                    expect(JSON.stringify(request)).not.toContain("2,000,000");
+                    expect(JSON.stringify(request)).not.toContain("3,100,000");
+                  });
+
+                  it("keeps an amount edited by hand over what staff held when the type is finished", async () => {
+                    const user = typist();
+                    await holdStaffQuote(user);
+
+                    await arriveWith(onlyTotal);
+                    await retypePeriod(user, "10");
+                    await user.click(field("type"));
+                    await user.keyboard("A");
+                    typeInto("grant", "1,700,000");
+                    await user.keyboard("통합-2형");
+                    await user.tab();
+
+                    expectAmounts("2,000,000", "1,700,000", "800,000");
+                  });
+
+                  it("keeps an amount edited by hand over what staff held when it is edited after the type is finished", async () => {
+                    const user = typist();
+                    await holdStaffQuote(user);
+
+                    await arriveWith(onlyTotal);
+                    await retypePeriod(user, "10");
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await user.tab();
+                    typeInto("grant", "1,700,000");
+
+                    expectAmounts("2,000,000", "1,700,000", "800,000");
+                  });
+
+                  it("keeps what staff held for the roles her record has nothing for when the type was typed before she arrived, and quotes the price message entirely from the table", async () => {
+                    const user = typist();
+                    await openLate();
+                    typeInto("type", TYPE);
+                    typeInto("duration", "10");
+                    typeAmounts();
+                    typeInto("duration", "15");
+                    await user.tab();
+
+                    await arriveWith(onlyTotal);
+                    expect(field("type").value).toBe(TYPE);
+                    await retypePeriod(user, "10");
+
+                    expectAmounts("2,000,000", "2,300,000", "800,000");
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                    const [request] = await send(1);
+                    expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+                    expect(JSON.stringify(request)).not.toContain("2,000,000");
+                    expect(JSON.stringify(request)).not.toContain("3,100,000");
+                  });
+
+                  it("still lets her record speak first for the roles it has when the type was typed before she arrived", async () => {
+                    const user = typist();
+                    await openLate();
+                    typeInto("type", TYPE);
+                    typeInto("duration", "10");
+                    typeAmounts();
+                    typeInto("duration", "15");
+                    await user.tab();
+
+                    await arriveWith(noType);
+                    await retypePeriod(user, "10");
+
+                    expectHers();
+                  });
+
+                  it("does not give the held quote to another period or type", async () => {
+                    const user = typist();
+                    await holdStaffQuote(user);
+
+                    await arriveWith(noType);
+                    await user.click(field("type"));
+                    await user.keyboard("A가-2형");
+                    await retypePeriod(user, "10");
+
+                    expect(field("fullPrice").value).not.toBe("3,100,000");
+                    expect(field("grant").value).not.toBe("2,300,000");
+                  });
+                });
+
+                // The price year is the table's, not the amounts a client or staff gave: when it moves the
+                // table amounts that were held are given up and the others stay.
+                describe("when the price year moves while a quote is held for another period", () => {
+                  const noAmounts = { ...stored10, type: null, fullPrice: null, grant: null, actualPrice: null } as Client;
+                  const moveYear = () => {
+                    mockUseVoucherYears.mockReturnValue({ data: [LAST, NOW] });
+                    view.rerender(
+                      <QueryClientProvider client={new QueryClient()}>
+                        <NewMessagePage />
+                      </QueryClientProvider>,
+                    );
+                  };
+                  const NOW10 = "1,734,000/462,000";
+
+                  it("prices a record with only a total entirely from the table, and from the new year's when the year moves", async () => {
+                    const user = typist();
+                    await openLate();
+                    await retypePeriod(user, "15");
+                    await arriveWith(onlyTotal);
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await retypePeriod(user, "10");
+                    // The table gives all three, none of them her total, and is of the year in effect.
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                    await selectTemplate("지점 안내");
+                    await retypePeriod(user, "15");
+
+                    moveYear();
+                    await retypePeriod(user, "10");
+
+                    expect(field("fullPrice").value).toBe("2,000,000");
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|2,196,000/${NOW10}`));
+                    const [request] = await send(1);
+                    expect(request!.message).toBe(`오하늘|2주|10|2,196,000/${NOW10}`);
+                    expect(JSON.stringify(request)).not.toContain("2,000,000");
+                    expect(JSON.stringify(request)).not.toContain("1,800,000");
+                  });
+
+                  it("keeps an amount staff typed by hand for the held quote, and gives the table's for the others", async () => {
+                    const user = typist();
+                    await openLate();
+                    await arriveWith(noAmounts);
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await user.tab();
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                    await selectTemplate("지점 안내");
+                    typeInto("grant", "1,700,000");
+                    await retypePeriod(user, "15");
+
+                    moveYear();
+                    await retypePeriod(user, "10");
+
+                    expect(field("grant").value).toBe("1,700,000");
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,196,000/1,700,000/462,000"));
+                    const [request] = await send(1);
+                    expect(request!.message).toBe("오하늘|2주|10|2,196,000/1,700,000/462,000");
+                  });
+
+                  it("keeps an amount edited after the price message for the held quote of a record with only a total, and gives the new year's table for the others", async () => {
+                    const user = typist();
+                    await openLate();
+                    await retypePeriod(user, "15");
+                    await arriveWith(onlyTotal);
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await retypePeriod(user, "10");
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                    await selectTemplate("지점 안내");
+                    typeInto("grant", "1,700,000");
+                    await retypePeriod(user, "15");
+
+                    moveYear();
+                    await retypePeriod(user, "10");
+
+                    expect(field("grant").value).toBe("1,700,000");
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,196,000/1,700,000/462,000"));
+                    const [request] = await send(1);
+                    expect(request!.message).toBe("오하늘|2주|10|2,196,000/1,700,000/462,000");
+                    expect(JSON.stringify(request)).not.toContain("2,000,000");
+                  });
+
+                  it("gives nothing back of a held quote that was only the old table's", async () => {
+                    const user = typist();
+                    await openLate();
+                    await arriveWith(noAmounts);
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await user.tab();
+                    await selectTemplate("금액 및 계좌번호");
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                    await selectTemplate("지점 안내");
+                    await retypePeriod(user, "15");
+
+                    moveYear();
+                    await retypePeriod(user, "10");
+                    await selectTemplate("금액 및 계좌번호");
+
+                    await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,196,000/1,734,000/462,000"));
+                    expect(body().value).not.toContain("2,300,000");
+                  });
+                });
+
+                describe("with only some of the amounts on her record, on the price message", () => {
+                  const restoreOnlyTotal = async (user: ReturnType<typeof typist>) => {
+                    await openLate();
+                    await retypePeriod(user, "15");
+                    await arriveWith(onlyTotal);
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await retypePeriod(user, "10");
+                    // Her partial record is hers for her period on a template that shows it.
+                    expect(field("fullPrice").value).toBe("2,000,000");
+                  };
+
+                  it("quotes the whole table row, never her total beside the table's other amounts", async () => {
+                    const user = typist();
+                    await restoreOnlyTotal(user);
+
+                    await selectTemplate("금액 및 계좌번호");
+
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                    const [request] = await send(1);
+                    expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+                    expect(JSON.stringify(request)).not.toContain("2,000,000");
+                  });
+
+                  it("keeps it under the names of a template with other names for the amounts", async () => {
+                    const user = typist();
+                    mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}`);
+                    link(31);
+                    listPending();
+                    view = renderPage();
+                    await selectTemplate("지점 안내");
+                    await retypePeriod(user, "15");
+                    await arriveWith(onlyTotal);
+                    await user.click(field("type"));
+                    await user.keyboard(TYPE);
+                    await retypePeriod(user, "10");
+                    expect(field("totalPrice").value).toBe("2,000,000");
+
+                    await selectTemplate("금액 및 계좌번호");
+
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                    const [request] = await send(1);
+                    expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+                  });
+
+                  it("quotes another period from the table too", async () => {
+                    const user = typist();
+                    await restoreOnlyTotal(user);
+
+                    await retypePeriod(user, "15");
+                    await selectTemplate("금액 및 계좌번호");
+
+                    await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+                    expect(body().value).not.toContain("2,000,000");
+                  });
+                });
+              });
+            });
+
+            it("gives them back when the period typed before she arrived is changed to hers", async () => {
+              await openLate();
+              typeInto("duration", "15");
+
+              await listArrives();
+              expect(field("duration").value).toBe("15");
+              expect(field("fullPrice").value).toBe("");
+              typeInto("duration", "10");
+
+              expectHers();
+              await expectSentAsHers();
+            });
+
+            it("gives them back when the period is changed to hers in a box that has the focus, once the box is left", async () => {
+              const user = typist();
+              await openLate();
+              await user.type(field("duration"), "15");
+              await user.tab();
+
+              await listArrives();
+              await user.clear(field("duration"));
+              await user.type(field("duration"), "10");
+              expect(field("duration")).toHaveFocus();
+              await user.tab();
+
+              expectHers();
+              await expectSentAsHers();
+            });
+
+            it("gives hers, not what staff typed and held for the same period, when she arrived after they went to another one", async () => {
+              await openLate();
+              typeInto("type", "A통합-2형");
+              typeInto("duration", "10");
+              typeAmounts();
+              typeInto("duration", "15");
+              expect(field("fullPrice").value).toBe("");
+
+              await listArrives();
+              typeInto("duration", "10");
+
+              expectHers();
+              await expectSentAsHers();
+            });
+
+            it("gives them back to every name the template has for them", async () => {
+              await openLate("{{name}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}");
+              typeInto("serviceDuration", "15");
+
+              await listArrives();
+              typeInto("serviceDuration", "10");
+
+              expect(field("totalPrice").value).toBe("2,000,000");
+              expect(field("governmentGrant").value).toBe("1,500,000");
+              expect(field("ownPrice").value).toBe("500,000");
+              const [request] = await send(1);
+              expect(request!.message).toBe(`오하늘|10|${STORED}`);
+            });
+
+            it("keeps hers through other periods and amounts staff typed on the way, and gives each of theirs back", async () => {
+              await openLate();
+              typeInto("duration", "15");
+              await listArrives();
+              typeAmounts();
+              typeInto("duration", "20");
+              typeInto("fullPrice", "4,100,000");
+              typeInto("grant", "3,000,000");
+              typeInto("actualPrice", "1,100,000");
+              typeInto("duration", "12");
+              expect(field("fullPrice").value).toBe("");
+
+              typeInto("duration", "20");
+              expect(field("fullPrice").value).toBe("4,100,000");
+              typeInto("duration", "15");
+              expect(field("fullPrice").value).toBe("3,100,000");
+              expect(field("actualPrice").value).toBe("800,000");
+              typeInto("duration", "10");
+
+              expectHers();
+              await expectSentAsHers();
+            });
+
+            it("gives back what was adjusted by hand on her period, not her record, on a repeated switch", async () => {
+              await openLate();
+              typeInto("duration", "15");
+              await listArrives();
+              typeInto("duration", "10");
+              expectHers();
+              typeInto("fullPrice", "2,100,000");
+
+              typeInto("duration", "15");
+              expect(field("fullPrice").value).toBe("");
+              typeInto("duration", "10");
+
+              expect(field("fullPrice").value).toBe("2,100,000");
+              expect(field("grant").value).toBe("1,500,000");
+              expect(field("actualPrice").value).toBe("500,000");
+            });
+
+            it("keeps what staff typed and held for another period when hers is held beside it", async () => {
+              await openLate();
+              typeInto("type", "A통합-2형");
+              typeInto("duration", "20");
+              typeAmounts();
+              typeInto("duration", "15");
+
+              await listArrives();
+              typeInto("duration", "20");
+              expect(field("fullPrice").value).toBe("3,100,000");
+              typeInto("duration", "10");
+
+              expectHers();
+              await expectSentAsHers();
+            });
+          });
+        });
+
+        it("fills all three amounts from the table for a client without stored amounts picked on a template with price fields", async () => {
+          mockBranchTemplate(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+          renderPage();
+          await selectTemplate("지점 안내");
+          await pick("조아라");
+
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
+          const [request] = await send(1);
+          expect(request!.message).toBe(`조아라|3주|15|${T15}`);
+        });
+
+        it("fills all three amounts from the table for a client picked on a template without price fields", async () => {
+          mockBranchTemplate("{{name}} 산모님 안내");
+          renderPage();
+          await selectTemplate("지점 안내");
+          await pick("조아라");
+
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
+          expect(screen.getByRole("combobox", { name: "바우처 유형 *" })).toHaveTextContent("A통합-2형");
+          expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).toHaveTextContent("15일");
+          const [request] = await send(1);
+          expect(request!.message).toBe(`조아라|3주|15|${T15}`);
+        });
+
+        it("fills the amounts again when she goes to another period on the price message and back", async () => {
+          mockBranchTemplate("{{name}} 산모님 안내");
+          renderPage();
+          await selectTemplate("지점 안내");
+          await pick("조아라");
+          await selectTemplate("금액 및 계좌번호");
+          await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
+
+          await choose("서비스 기간 *", "10일");
+          expect(body().value).toBe(`조아라|2주|10|${T10}`);
+          await choose("서비스 기간 *", "15일");
+
+          expect(body().value).toBe(`조아라|3주|15|${T15}`);
+        });
+
+        it("prices a stored-amount client picked on a template without price fields from her stored amounts", async () => {
+          mockBranchTemplate("{{name}} 산모님 안내");
+          renderPage();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+
+          await selectTemplate("금액 및 계좌번호");
+
+          await waitFor(() => expect(body().value).toBe("오하늘|2주|10|2,000,000/1,500,000/500,000"));
+        });
+
+        it("prices a client picked again after she was removed on the price message", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+          typeInto("duration", "15");
+          removeChip("오하늘");
+          await pick("오하늘");
+
+          await selectTemplate("금액 및 계좌번호");
+
+          await expectSent("오하늘", `2주|10|2,000,000/1,500,000/500,000`);
+        });
+
+        it("keeps each recipient's own period and amounts", async () => {
+          mockBranchTemplate(`{{name}}|{{duration}}|${ALL}`);
+          await openPrice();
+          await selectTemplate("지점 안내");
+          await pick("오하늘");
+          typeInto("duration", "15");
+          await pick("배보라");
+          await pick("조아라");
+
+          await selectTemplate("금액 및 계좌번호");
+
+          const sent = await send(3);
+          expect(sent.map((request) => request.message)).toEqual([
+            `오하늘|3주|15|${T15}`,
+            `배보라|2주|10|2,000,000/1,500,000/500,000`,
+            `조아라|3주|15|${T15}`,
+          ]);
+        });
+
+        // The period chosen on the price message itself. A complete stored quote is hers for her own
+        // period and comes back with it; a record with only some of the amounts is not a quote, so
+        // the table gives all three at every period, however she was brought to the screen.
+        describe("on the price message's period selector", () => {
+          const TYPE = "A통합-2형";
+          const BRANCH = `{{name}}|{{type}}|{{duration}}|${ALL}`;
+          const link = (id: number) => { mockSearchParams = new URLSearchParams({ clientId: String(id) }); };
+          const withList = (...clients: Client[]) => mockUseAllClients.mockReturnValue({ data: clients, isLoading: false });
+          const onlyTotal = priced({
+            id: 35, name: "유다솜", phone: "01035350000", duration: 10, fullPrice: "2,000,000",
+          });
+          const noTypeTotal = { ...onlyTotal, type: null } as Client;
+          const noTypeAll = { ...stored10, type: null } as Client;
+          const retypePeriod = async (user: ReturnType<typeof typist>, days: string) => {
+            await user.clear(field("duration"));
+            await user.type(field("duration"), days);
+            await user.tab();
+          };
+          const expectQuote = (name: string, days: number, amounts: string) =>
+            waitFor(() => expect(body().value).toBe(`${name}|${days / 5}주|${days}|${amounts}`));
+          const choosePeriod = (days: number) => choose("서비스 기간 *", `${days}일`);
+          const sentOnce = async () => (await send(1))[0]!.message;
+          type Arrival = "a pick" | "a link that loaded with the page" | "a link whose list answered late";
+          // The price message is open when she arrives.
+          const arrive = async (how: Arrival, client: Client) => {
+            if (how === "a pick") {
+              withList(client, open15, second10);
+              view = renderPage();
+              await selectTemplate("금액 및 계좌번호");
+              await pick(client.name);
+              return;
+            }
+            link(client.id);
+            if (how === "a link that loaded with the page") {
+              withList(client, open15, second10);
+              view = renderPage();
+            } else {
+              mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+              view = renderPage();
+            }
+            await selectTemplate("금액 및 계좌번호");
+            if (how === "a link whose list answered late") {
+              withList(client, open15, second10);
+              answerArrives();
+            }
+            await waitFor(() => expect(chip(client.name)).toBeInTheDocument());
+          };
+          const arrivals: Arrival[] = ["a pick", "a link that loaded with the page", "a link whose list answered late"];
+
+          describe.each(arrivals)("with %s", (how) => {
+            it("gives her complete stored quote back when the period goes 10, 15, 10", async () => {
+              await arrive(how, stored10);
+              await expectQuote("오하늘", 10, STORED);
+
+              await choosePeriod(15);
+              await expectQuote("오하늘", 15, T15);
+              await choosePeriod(10);
+
+              await expectQuote("오하늘", 10, STORED);
+              const message = await sentOnce();
+              expect(message).toBe(`오하늘|2주|10|${STORED}`);
+              expect(message).not.toContain("2,300,000");
+              expect(message).not.toContain("3,000,000");
+            });
+
+            it("keeps an amount edited by hand after she returns to her period", async () => {
+              mockBranchTemplate(BRANCH);
+              await arrive(how, stored10);
+              await choosePeriod(15);
+              await choosePeriod(10);
+              await expectQuote("오하늘", 10, STORED);
+
+              await selectTemplate("지점 안내");
+              typeInto("grant", "1,700,000");
+              await selectTemplate("금액 및 계좌번호");
+
+              await expectQuote("오하늘", 10, "2,000,000/1,700,000/500,000");
+              expect(await sentOnce()).toBe("오하늘|2주|10|2,000,000/1,700,000/500,000");
+            });
+
+            it("quotes a record with only a total entirely from the table at every period", async () => {
+              await arrive(how, onlyTotal);
+              await expectQuote("유다솜", 10, T10);
+
+              await choosePeriod(15);
+              await expectQuote("유다솜", 15, T15);
+              await choosePeriod(10);
+
+              await expectQuote("유다솜", 10, T10);
+              const message = await sentOnce();
+              expect(message).toBe(`유다솜|2주|10|${T10}`);
+              expect(message).not.toContain("2,000,000");
+            });
+          });
+
+          it("gives an amount staff typed for a period back with it, and the table's at the others", async () => {
+            mockBranchTemplate(BRANCH);
+            withList(stored10, open15, second10);
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            await pick("조아라");
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+            await selectTemplate("금액 및 계좌번호");
+
+            await choosePeriod(10);
+            await expectQuote("조아라", 10, T10);
+            await choosePeriod(15);
+
+            await expectQuote("조아라", 15, "3,100,000/2,300,000/800,000");
+            expect(await sentOnce()).toBe("조아라|3주|15|3,100,000/2,300,000/800,000");
+          });
+
+          // What was held before the price message took a record with only some of the amounts is
+          // not a quote of it, whatever period it was held for; what staff edit after that is theirs,
+          // and is given back with its period.
+          describe("a record with only a total, and quotes held on a template", () => {
+            const typeQuote = (full: string, grant: string, actual: string) => {
+              typeInto("fullPrice", full);
+              typeInto("grant", grant);
+              typeInto("actualPrice", actual);
+            };
+            const openOnBranch = async (how: "a pick" | "a link that loaded with the page") => {
+              mockBranchTemplate(BRANCH);
+              if (how === "a pick") {
+                withList(onlyTotal, open15, second10);
+                view = renderPage();
+                await selectTemplate("지점 안내");
+                await pick(onlyTotal.name);
+              } else {
+                link(onlyTotal.id);
+                withList(onlyTotal, open15, second10);
+                view = renderPage();
+                await selectTemplate("지점 안내");
+                await waitFor(() => expect(chip(onlyTotal.name)).toBeInTheDocument());
+              }
+            };
+
+            describe.each(["a pick", "a link that loaded with the page"] as const)("with %s", (how) => {
+              it("quotes the whole table row at the period of a staff quote held before the price message", async () => {
+                await openOnBranch(how);
+                const user = typist();
+                await retypePeriod(user, "15");
+                typeQuote("3,100,000", "2,300,000", "800,000");
+                await retypePeriod(user, "10");
+
+                await selectTemplate("금액 및 계좌번호");
+                await expectQuote("유다솜", 10, T10);
+                await choosePeriod(15);
+
+                await expectQuote("유다솜", 15, T15);
+                const message = await sentOnce();
+                expect(message).toBe(`유다솜|3주|15|${T15}`);
+                expect(message).not.toContain("3,100,000");
+                expect(message).not.toContain("2,000,000");
+              });
+
+              it("gives a staff quote held after the price message back with its period", async () => {
+                await openOnBranch(how);
+                await selectTemplate("금액 및 계좌번호");
+                await expectQuote("유다솜", 10, T10);
+                await selectTemplate("지점 안내");
+                const user = typist();
+                await retypePeriod(user, "15");
+                typeQuote("3,100,000", "2,300,000", "800,000");
+                await retypePeriod(user, "10");
+
+                await selectTemplate("금액 및 계좌번호");
+                await expectQuote("유다솜", 10, T10);
+                await choosePeriod(15);
+
+                await expectQuote("유다솜", 15, "3,100,000/2,300,000/800,000");
+                expect(await sentOnce()).toBe("유다솜|3주|15|3,100,000/2,300,000/800,000");
+              });
+
+              it("keeps an amount edited after the price message through a branch template's period 10, 15, 10, and quotes the others from the table", async () => {
+                await openOnBranch(how);
+                await selectTemplate("금액 및 계좌번호");
+                await expectQuote("유다솜", 10, T10);
+                await selectTemplate("지점 안내");
+                const user = typist();
+                await retypePeriod(user, "15");
+                await retypePeriod(user, "10");
+                typeInto("grant", "1,700,000");
+
+                await selectTemplate("금액 및 계좌번호");
+
+                await expectQuote("유다솜", 10, "2,300,000/1,700,000/500,000");
+                expect(await sentOnce()).toBe("유다솜|2주|10|2,300,000/1,700,000/500,000");
+              });
+
+              it("keeps an amount edited after the price message when its quote was held for another period and comes back", async () => {
+                await openOnBranch(how);
+                await selectTemplate("금액 및 계좌번호");
+                await expectQuote("유다솜", 10, T10);
+                await selectTemplate("지점 안내");
+                typeInto("grant", "1,700,000");
+                const user = typist();
+                await retypePeriod(user, "15");
+                await retypePeriod(user, "10");
+
+                await selectTemplate("금액 및 계좌번호");
+
+                await expectQuote("유다솜", 10, "2,300,000/1,700,000/500,000");
+                expect(await sentOnce()).toBe("유다솜|2주|10|2,300,000/1,700,000/500,000");
+              });
+            });
+          });
+
+          // A late link whose record has no voucher type: staff typed a period before she arrived,
+          // and the type and the restored period are typed after, in either order.
+          describe.each([
+            ["the type, then her period", async (user: ReturnType<typeof typist>) => {
+              typeInto("type", TYPE);
+              await retypePeriod(user, "10");
+            }],
+            ["her period, then the type", async (user: ReturnType<typeof typist>) => {
+              await retypePeriod(user, "10");
+              typeInto("type", TYPE);
+            }],
+          ] as const)("a late link with no voucher type, %s", (_order, restore) => {
+            const open = async (client: Client) => {
+              mockBranchTemplate(BRANCH);
+              link(client.id);
+              mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+              view = renderPage();
+              await selectTemplate("지점 안내");
+              const user = typist();
+              await retypePeriod(user, "15");
+              withList(client, open15, second10);
+              answerArrives();
+              await waitFor(() => expect(chip(client.name)).toBeInTheDocument());
+              await restore(user);
+              return user;
+            };
+
+            it("quotes a record with only a total entirely from the table, also after the selector", async () => {
+              await open(noTypeTotal);
+              await selectTemplate("금액 및 계좌번호");
+              await expectQuote("유다솜", 10, T10);
+
+              await choosePeriod(15);
+              await expectQuote("유다솜", 15, T15);
+              await choosePeriod(10);
+
+              await expectQuote("유다솜", 10, T10);
+              const message = await sentOnce();
+              expect(message).toBe(`유다솜|2주|10|${T10}`);
+              expect(message).not.toContain("2,000,000");
+              expect(message).not.toContain("2,196,000");
+            });
+
+            it("gives a complete record back as hers after the selector", async () => {
+              await open(noTypeAll);
+              await selectTemplate("금액 및 계좌번호");
+              await expectQuote("오하늘", 10, STORED);
+
+              await choosePeriod(15);
+              await expectQuote("오하늘", 15, T15);
+              await choosePeriod(10);
+
+              await expectQuote("오하늘", 10, STORED);
+              expect(await sentOnce()).toBe(`오하늘|2주|10|${STORED}`);
+            });
+          });
+        });
+
+        // The way a keyboard types it on a late link with no voucher type: a period staff typed before
+        // she arrived, then the period she is on record for and her type, one letter at a time, in
+        // either order. Her complete record is hers on the price message and when the selector comes back.
+        describe("a late link with no voucher type, typed one letter at a time", () => {
+          const KEYBOARD_TYPE = "A가-1형";
+          const BRANCH_TYPED = `{{name}}|{{type}}|{{duration}}|${ALL}`;
+          const typeless = (client: Client) => ({ ...client, type: null }) as Client;
+          const restorePeriod = async (user: ReturnType<typeof typist>) => {
+            await user.clear(field("duration"));
+            await user.type(field("duration"), "10");
+            await user.tab();
+          };
+          const restoreType = async (user: ReturnType<typeof typist>) => {
+            await user.click(field("type"));
+            await user.keyboard(KEYBOARD_TYPE);
+            await user.tab();
+          };
+          const orders = [
+            ["the period, then the type", async (user: ReturnType<typeof typist>) => {
+              await restorePeriod(user);
+              await restoreType(user);
+            }],
+            ["the type, then the period", async (user: ReturnType<typeof typist>) => {
+              await restoreType(user);
+              await restorePeriod(user);
+            }],
+          ] as const;
+          const openAt15 = async (client: Client) => {
+            mockBranchTemplate(BRANCH_TYPED);
+            mockSearchParams = new URLSearchParams({ clientId: String(client.id) });
+            mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            const user = typist();
+            await user.type(field("duration"), "15");
+            await user.tab();
+            mockUseAllClients.mockReturnValue({ data: [client, open15, second10], isLoading: false });
+            answerArrives();
+            await waitFor(() => expect(chip(client.name)).toBeInTheDocument());
+            return user;
+          };
+
+          describe.each(orders)("restoring %s", (_order, restore) => {
+            it("gives her complete stored quote back when the price message's period goes 10, 15, 10", async () => {
+              const user = await openAt15(typeless(stored10));
+              await restore(user);
+              expect(field("fullPrice").value).toBe("2,000,000");
+
+              await selectTemplate("금액 및 계좌번호");
+              await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+              await choose("서비스 기간 *", "15일");
+              await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+              await choose("서비스 기간 *", "10일");
+
+              await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+              const [request] = await send(1);
+              expect(request!.message).toBe(`오하늘|2주|10|${STORED}`);
+              expect(JSON.stringify(request)).not.toContain("2,300,000");
+              expect(JSON.stringify(request)).not.toContain("2,196,000");
+            });
+
+            it("quotes a record with only some of the amounts entirely from the table at every period", async () => {
+              const user = await openAt15({ ...typeless(stored10), grant: null, actualPrice: null } as Client);
+              await restore(user);
+
+              await selectTemplate("금액 및 계좌번호");
+              await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+              await choose("서비스 기간 *", "15일");
+              await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+              await choose("서비스 기간 *", "10일");
+
+              await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+              const [request] = await send(1);
+              expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+              expect(JSON.stringify(request)).not.toContain("2,000,000");
+            });
+          });
+
+          it("keeps an amount edited by hand while the type is only started, over a quote staff held for the type", async () => {
+            mockBranchTemplate(BRANCH_TYPED);
+            mockSearchParams = new URLSearchParams({ clientId: String(stored10.id) });
+            mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            const user = typist();
+            typeInto("type", KEYBOARD_TYPE);
+            typeInto("duration", "10");
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+            typeInto("duration", "15");
+            typeInto("type", "");
+            await user.tab();
+            mockUseAllClients.mockReturnValue({ data: [typeless(stored10), open15, second10], isLoading: false });
+            answerArrives();
+            await waitFor(() => expect(chip("오하늘")).toBeInTheDocument());
+
+            await restorePeriod(user);
+            await user.click(field("type"));
+            await user.keyboard("A");
+            typeInto("grant", "1,700,000");
+            await user.keyboard("가-1형");
+            await user.tab();
+
+            expect(field("type").value).toBe(KEYBOARD_TYPE);
+            expect(field("fullPrice").value).toBe("2,000,000");
+            expect(field("grant").value).toBe("1,700,000");
+            expect(field("actualPrice").value).toBe("500,000");
+          });
+        });
+
+        describe("on the template the period is edited on", () => {
+          const DIRECT = `{{name}}|{{duration}}|${ALL}`;
+          const STORED_AMOUNTS = "2,000,000/1,500,000/500,000";
+          const openDirect = async (content = DIRECT) => {
+            mockBranchTemplate(content);
+            await openPrice();
+            await selectTemplate("지점 안내");
+            await pick("오하늘");
+          };
+          const sendRefused = async () => {
+            fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+            await act(async () => {});
+            expect(sentRequests()).toHaveLength(0);
+          };
+
+          it("takes the stale amounts off at once and refuses to send without them", async () => {
+            await openDirect();
+            expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+
+            typeInto("duration", "15");
+
+            expect(body().value).toBe(`오하늘|15|${NONE}`);
+            expect(field("fullPrice").value).toBe("");
+            await sendRefused();
+            expect(screen.getAllByText("입력해 주세요").length).toBeGreaterThan(0);
+          });
+
+          it("fills the table amounts when she then goes to the price message", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            await sendRefused();
+
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+          });
+
+          it("keeps the table amounts on the template after the price message gave them", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            await selectTemplate("금액 및 계좌번호");
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+
+            await selectTemplate("지점 안내");
+
+            await expectSent("오하늘", `15|${T15}`);
+          });
+
+          it("sends amounts staff typed for the new period", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+
+            await expectSent("오하늘", "15|3,100,000/2,300,000/800,000");
+          });
+
+          it("refuses amounts typed only in part", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            typeInto("fullPrice", "3,100,000");
+
+            expect(body().value).toBe("오하늘|15|3,100,000/{{grant}}/{{actualPrice}}");
+            await sendRefused();
+
+            typeInto("grant", "2,300,000");
+            await sendRefused();
+            typeInto("actualPrice", "800,000");
+            const [request] = await send(1);
+            expect(request!.message).toBe("오하늘|15|3,100,000/2,300,000/800,000");
+          });
+
+          it("gives her amounts back when the period is cleared and typed again as it was", async () => {
+            await openDirect();
+
+            typeInto("duration", "");
+            typeInto("duration", "1");
+            expect(body().value).toBe(`오하늘|1|${NONE}`);
+            typeInto("duration", "10");
+
+            await expectSent("오하늘", `10|${STORED_AMOUNTS}`);
+          });
+
+          it("holds an unfinished period's amounts for sending but does not lose them", async () => {
+            await openDirect();
+
+            typeInto("duration", "");
+            expect(body().value).toBe(`오하늘|{{duration}}|${STORED_AMOUNTS}`);
+            await sendRefused();
+            typeInto("duration", "1a");
+            await sendRefused();
+            expect(screen.getAllByText("금액을 확인해 주세요").length).toBeGreaterThan(0);
+            typeInto("duration", "010");
+
+            await expectSent("오하늘", `010|${STORED_AMOUNTS}`);
+          });
+
+          it("takes another period's amounts off too when she goes back and forth", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+
+            typeInto("duration", "10");
+            expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+            typeInto("duration", "15");
+
+            expect(body().value).toBe("오하늘|15|3,100,000/2,300,000/800,000");
+          });
+
+          it("keeps amounts when the type is typed by another spelling of the same type", async () => {
+            await openDirect(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            const type = field("type").value;
+
+            typeInto("type", type.replace(/-/g, " "));
+
+            expect(body().value).toContain(STORED_AMOUNTS);
+            typeInto("type", "A가-2형");
+            expect(body().value).toBe(`오하늘|A가-2형|10|${NONE}`);
+            await sendRefused();
+          });
+
+          it("follows the weeks and the aliases of the price fields", async () => {
+            await openDirect("{{name}}|{{serviceWeeks}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}");
+            expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+
+            typeInto("serviceWeeks", "3");
+
+            expect(body().value).toBe("오하늘|3|15|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}");
+            await sendRefused();
+            await selectTemplate("금액 및 계좌번호");
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+          });
+
+          it("matches a period typed with leading zeros to its table row when she goes to the price message", async () => {
+            await openDirect();
+
+            typeInto("duration", "015");
+
+            expect(body().value).toBe(`오하늘|015|${NONE}`);
+            expect(field("duration").value).toBe("015");
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).toHaveTextContent("15일");
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+          });
+
+          it("keeps what was typed on the template until the price message takes the row", async () => {
+            await openDirect();
+
+            typeInto("duration", "0");
+            typeInto("duration", "01");
+            typeInto("duration", "015");
+            expect(field("duration").value).toBe("015");
+
+            await selectTemplate("금액 및 계좌번호");
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            await selectTemplate("지점 안내");
+
+            expect(field("duration").value).toBe("15");
+            await expectSent("오하늘", `15|${T15}`);
+          });
+
+          it.each([
+            ["the weeks", "serviceWeeks", "3"],
+            ["the period", "serviceDuration", "015"],
+          ] as const)("prices %s edited by its alias from the table on the price message", async (_label, key, value) => {
+            await openDirect("{{name}}|{{serviceWeeks}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}");
+
+            typeInto(key, value);
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            const [request] = await send(1);
+            expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+          });
+
+          it("gives her stored quote back, under every alias, when she returns from a period chosen on the price message", async () => {
+            await openDirect("{{name}}|{{serviceWeeks}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}");
+            typeInto("serviceWeeks", "3");
+            await selectTemplate("금액 및 계좌번호");
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+
+            await choose("서비스 기간 *", "10일");
+            await selectTemplate("지점 안내");
+
+            expect(field("serviceWeeks").value).toBe("2");
+            expect(field("serviceDuration").value).toBe("10");
+            expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+            await expectSent("오하늘", `2|10|${STORED_AMOUNTS}`);
+          });
+
+          it("keeps amounts typed on an alias template when the period is typed with leading zeros as it was", async () => {
+            await openDirect("{{name}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}");
+
+            typeInto("serviceDuration", "010");
+
+            await expectSent("오하늘", `010|${STORED_AMOUNTS}`);
+          });
+
+          it("keeps amounts typed for a period with leading zeros and shows the table's period", async () => {
+            await openDirect();
+            typeInto("duration", "015");
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+
+            await selectTemplate("금액 및 계좌번호");
+
+            await waitFor(() => expect(body().value).toBe("오하늘|3주|15|3,100,000/2,300,000/800,000"));
+          });
+
+          it("restores only the amounts held for the period she returns to, never the other period's", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            typeInto("fullPrice", "3,100,000");
+            typeInto("duration", "10");
+            expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+
+            typeInto("duration", "15");
+
+            expect(body().value).toBe("오하늘|15|3,100,000/{{grant}}/{{actualPrice}}");
+            await sendRefused();
+          });
+
+          it("does not bring back another year's table amounts once the year was chosen again", async () => {
+            await openDirect();
+            await selectTemplate("금액 및 계좌번호");
+            await chooseYear(NOW);
+            await choose("서비스 기간 *", "10일");
+            await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${AMOUNTS[NOW]}`));
+            await selectTemplate("지점 안내");
+            typeInto("duration", "15");
+            await selectTemplate("금액 및 계좌번호");
+            await chooseYear(NEXT);
+            await choose("서비스 기간 *", "15일");
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            await selectTemplate("지점 안내");
+
+            typeInto("duration", "10");
+
+            expect(body().value).toBe(`오하늘|10|${NONE}`);
+            await sendRefused();
+          });
+
+          it("keeps amounts a record gave for its period from another period typed with the missing type", async () => {
+            mockUseAllClients.mockReturnValue({ data: [{ ...stored10, type: null }], isLoading: false });
+            await openDirect(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+            expect(body().value).toBe(`오하늘|{{type}}|10|${STORED_AMOUNTS}`);
+
+            typeInto("duration", "15");
+            typeInto("type", "A가-2형");
+
+            expect(body().value).toBe(`오하늘|A가-2형|15|${NONE}`);
+            await sendRefused();
+          });
+
+          it("keeps amounts typed before the type for the type and period that come", async () => {
+            mockUseAllClients.mockReturnValue({ data: [{ ...stored10, type: null }], isLoading: false });
+            await openDirect(`{{name}}|{{type}}|{{duration}}|${ALL}`);
+
+            typeInto("type", "A가-2형");
+
+            await expectSent("오하늘", `A가-2형|10|${STORED_AMOUNTS}`);
+          });
+
+          it("refuses an unfinished period beside amounts the price message loaded for another one", async () => {
+            await openDirect();
+            typeInto("duration", "15");
+            await selectTemplate("금액 및 계좌번호");
+            await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+            await selectTemplate("지점 안내");
+
+            typeInto("duration", "1a");
+
+            expect(body().value).toBe(`오하늘|1a|${T15}`);
+            await sendRefused();
+          });
+
+          describe("a weeks entry that is not whole weeks", () => {
+            const WEEKS = "{{name}}|{{serviceWeeks}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}";
+
+            it("leaves the period open instead of keeping the earlier one", async () => {
+              await openDirect(WEEKS);
+
+              typeInto("serviceWeeks", "3a");
+
+              expect(field("serviceDuration").value).toBe("");
+              await sendRefused();
+              await selectTemplate("금액 및 계좌번호");
+              await act(async () => {});
+              expect(screen.getByRole("combobox", { name: "서비스 기간 *" })).not.toHaveTextContent("10일");
+              fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+              await act(async () => {});
+              expect(sentRequests()).toHaveLength(0);
+            });
+
+            it("can be fixed on the template", async () => {
+              await openDirect(WEEKS);
+              typeInto("serviceWeeks", "3a");
+              await selectTemplate("금액 및 계좌번호");
+
+              await selectTemplate("지점 안내");
+              typeInto("serviceWeeks", "3");
+              await selectTemplate("금액 및 계좌번호");
+
+              await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+              const [request] = await send(1);
+              expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+            });
+
+            it("can be fixed with the period chosen on the price message", async () => {
+              await openDirect(WEEKS);
+              typeInto("serviceWeeks", "3a");
+              await selectTemplate("금액 및 계좌번호");
+
+              await choose("서비스 기간 *", "15일");
+
+              await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+              const [request] = await send(1);
+              expect(request!.message).toBe(`오하늘|3주|15|${T15}`);
+            });
+          });
+
+          it("leaves other recipients and templates without price fields alone", async () => {
+            await openDirect();
+            await pick("배보라");
+
+            typeInto("duration", "15");
+            await sendRefused();
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+
+            const sent = await send(2);
+            expect(sent.map((request) => request.message)).toEqual([
+              `오하늘|10|${STORED_AMOUNTS}`,
+              "배보라|15|3,100,000/2,300,000/800,000",
+            ]);
+          });
+
+          it("asks the price table nothing while the period is edited on a template", async () => {
+            await openDirect();
+            mockUseVoucherPriceInfos.mockClear();
+
+            typeInto("duration", "15");
+
+            expect(mockUseVoucherPriceInfos.mock.calls.every(([type]) => type === "")).toBe(true);
+          });
+
+          it("does not hold up a template that has no price field", async () => {
+            await openDirect("{{name}}|{{duration}}");
+
+            typeInto("duration", "15");
+
+            const [request] = await send(1);
+            expect(request!.message).toBe("오하늘|15");
+          });
+
+          describe("a period or type that is known while the other is not", () => {
+            it("takes stored amounts off a changed period when the client has no type, and gives them back", async () => {
+              mockUseAllClients.mockReturnValue({ data: [{ ...stored10, type: null }], isLoading: false });
+              await openDirect();
+              expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+
+              typeInto("duration", "15");
+
+              expect(body().value).toBe(`오하늘|15|${NONE}`);
+              await sendRefused();
+
+              typeInto("duration", "10");
+              await expectSent("오하늘", `10|${STORED_AMOUNTS}`);
+            });
+
+            it("keeps the stored amounts of a client with no type while the period is left as it was", async () => {
+              mockUseAllClients.mockReturnValue({ data: [{ ...stored10, type: null }], isLoading: false });
+              await openDirect();
+
+              typeInto("duration", "010");
+
+              await expectSent("오하늘", `010|${STORED_AMOUNTS}`);
+            });
+
+            it("sends amounts typed for the new period of a client with no type", async () => {
+              mockUseAllClients.mockReturnValue({ data: [{ ...stored10, type: null }], isLoading: false });
+              await openDirect();
+              typeInto("duration", "15");
+              typeInto("fullPrice", "3,100,000");
+              typeInto("grant", "2,300,000");
+              typeInto("actualPrice", "800,000");
+
+              await expectSent("오하늘", "15|3,100,000/2,300,000/800,000");
+            });
+
+            it("takes stored amounts off a changed type when the client has no period", async () => {
+              mockUseAllClients.mockReturnValue({ data: [{ ...stored10, duration: null }], isLoading: false });
+              await openDirect(`{{name}}|{{type}}|${ALL}`);
+              const storedType = field("type").value;
+              expect(storedType).not.toBe("");
+
+              typeInto("type", "A가-2형");
+
+              expect(body().value).toBe(`오하늘|A가-2형|${NONE}`);
+              await sendRefused();
+            });
+          });
+
+          describe("aliases across templates", () => {
+            const OLD_ALIASES = "{{name}}|{{serviceDuration}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}";
+            const NEW_ALIASES = "{{name}}|{{duration}}|{{fullPrice}}/{{grant}}/{{actualPrice}}";
+            const openTwo = async () => {
+              mockUseBranchTemplates.mockReturnValue([
+                { id: "t1", name: "지점 안내", content: OLD_ALIASES },
+                { id: "t2", name: "지점 별칭", content: NEW_ALIASES },
+              ]);
+              await openPrice();
+              await selectTemplate("지점 안내");
+              await pick("오하늘");
+            };
+
+            it("sends the period typed on another template's alias with the amounts typed beside it", async () => {
+              await openTwo();
+              expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+
+              await selectTemplate("지점 별칭");
+              expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+              typeInto("duration", "15");
+              typeInto("fullPrice", "3,100,000");
+              typeInto("grant", "2,300,000");
+              typeInto("actualPrice", "800,000");
+              await selectTemplate("지점 안내");
+
+              await expectSent("오하늘", "15|3,100,000/2,300,000/800,000");
+            });
+
+            it("shows a period typed on one alias on the other even before amounts are typed", async () => {
+              await openTwo();
+              await selectTemplate("지점 별칭");
+
+              typeInto("duration", "15");
+              await selectTemplate("지점 안내");
+
+              expect(field("serviceDuration").value).toBe("15");
+              expect(body().value).toBe(`오하늘|15|${NONE.replace("fullPrice", "totalPrice").replace("grant", "governmentGrant").replace("actualPrice", "ownPrice")}`);
+              await sendRefused();
+            });
+
+            it("fills the price fields a template switched to has from what the draft says under their aliases", async () => {
+              mockUseBranchTemplates.mockReturnValue([
+                { id: "t1", name: "지점 안내", content: "{{name}} 산모님" },
+                {
+                  id: "t2",
+                  name: "지점 별칭",
+                  content: "{{voucherType}}|{{serviceDuration}}|{{serviceWeeks}}|{{address}}|{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}",
+                },
+              ]);
+              await openPrice();
+              await selectTemplate("지점 안내");
+              await pick("오하늘");
+              await selectTemplate("금액 및 계좌번호");
+              await waitFor(() => expect(body().value).toContain("오하늘|2주|10|"));
+
+              await selectTemplate("지점 별칭");
+
+              const filled = body().value;
+              expect(filled).not.toMatch(/\{\{(voucherType|serviceDuration|serviceWeeks|totalPrice)\}\}/);
+              expect(filled).toContain("|10|2|");
+              expect(filled).toContain(STORED_AMOUNTS);
+            });
+
+            describe("amounts the draft no longer holds", () => {
+              const PERIOD_ONLY = "{{name}}|{{duration}}";
+              const withAmounts = (client: Client) => {
+                mockUseAllClients.mockReturnValue({ data: [client], isLoading: false });
+                mockUseBranchTemplates.mockReturnValue([
+                  { id: "t1", name: "지점 안내", content: PERIOD_ONLY },
+                  { id: "t2", name: "지점 별칭", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                ]);
+              };
+              const ALIAS_AMOUNTS = "{{totalPrice}}/{{governmentGrant}}/{{ownPrice}}";
+
+              it("does not bring the record's amounts back for a link client whose period was changed", async () => {
+                withAmounts(stored10);
+                mockSearchParams = new URLSearchParams({ clientId: "31" });
+                renderPage();
+                await selectTemplate("지점 안내");
+                await waitFor(() => expect(chip("오하늘")).toBeInTheDocument());
+                typeInto("duration", "15");
+
+                await selectTemplate("지점 별칭");
+
+                expect(body().value).not.toContain("2,000,000");
+                expect(body().value).not.toContain("1,500,000");
+                await sendRefused();
+                expect(JSON.stringify(sentRequests())).not.toContain("2,000,000");
+              });
+
+              it("does not bring the record's total back for a client with only a total when the period was changed", async () => {
+                withAmounts({ ...stored10, grant: null, actualPrice: null } as Client);
+                await openPrice();
+                await selectTemplate("지점 안내");
+                await pick("오하늘");
+                typeInto("duration", "15");
+
+                await selectTemplate("지점 별칭");
+
+                expect(body().value).not.toContain("2,000,000");
+                await sendRefused();
+                expect(JSON.stringify(sentRequests())).not.toContain("2,000,000");
+              });
+
+              // The test above starts on a template with no price field, so the record's total never
+              // came into the draft and there was nothing to go stale. The total reaches the draft
+              // only when the first template has a field for it.
+              describe("a client with only a total, on a template that has the total field", () => {
+                const WITH_TOTAL = "{{name}}|{{duration}}|{{fullPrice}}";
+                const ONLY_TOTAL = { ...stored10, grant: null, actualPrice: null } as Client;
+                const openWithTotal = async () => {
+                  withAmounts(ONLY_TOTAL);
+                  mockUseBranchTemplates.mockReturnValue([
+                    { id: "t1", name: "지점 안내", content: WITH_TOTAL },
+                    { id: "t2", name: "지점 별칭", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                    { id: "t3", name: "지점 전체", content: `{{name}}|{{duration}}|${ALL}` },
+                  ]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  await pick("오하늘");
+                  expect(body().value).toBe("오하늘|10|2,000,000");
+                };
+
+                it("takes the total off a changed period and refuses to send it beside the new one", async () => {
+                  await openWithTotal();
+
+                  typeInto("duration", "15");
+
+                  expect(body().value).toBe("오하늘|15|{{fullPrice}}");
+                  expect(field("fullPrice").value).toBe("");
+                  await sendRefused();
+                });
+
+                it("does not send the old total when the other two are filled on the template it started on", async () => {
+                  await openWithTotal();
+                  await selectTemplate("지점 전체");
+                  typeInto("duration", "15");
+                  typeInto("grant", "2,300,000");
+                  typeInto("actualPrice", "800,000");
+
+                  expect(body().value).toBe("오하늘|15|{{fullPrice}}/2,300,000/800,000");
+                  await sendRefused();
+                  expect(JSON.stringify(sentRequests())).not.toContain("2,000,000");
+                });
+
+                it("does not send the old total after switching to a template with the total's alias", async () => {
+                  await openWithTotal();
+                  typeInto("duration", "15");
+
+                  await selectTemplate("지점 별칭");
+
+                  expect(body().value).not.toContain("2,000,000");
+                  await sendRefused();
+                  expect(JSON.stringify(sentRequests())).not.toContain("2,000,000");
+                });
+
+                it("does not send the old total when the other two are filled after switching to the alias template", async () => {
+                  await openWithTotal();
+                  typeInto("duration", "15");
+                  await selectTemplate("지점 별칭");
+                  typeInto("governmentGrant", "2,300,000");
+                  typeInto("ownPrice", "800,000");
+
+                  expect(body().value).not.toContain("2,000,000");
+                  await sendRefused();
+                  expect(JSON.stringify(sentRequests())).not.toContain("2,000,000");
+                });
+
+                it("sends the total again once the period is back to the one it was stored for", async () => {
+                  await openWithTotal();
+                  typeInto("duration", "15");
+                  typeInto("duration", "10");
+
+                  expect(body().value).toBe("오하늘|10|2,000,000");
+                  await selectTemplate("지점 별칭");
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{governmentGrant}}/{{ownPrice}}");
+                });
+              });
+
+              // The client's record comes first: amounts typed before she was picked, for another type
+              // or period than hers, go, whatever they are called, and none comes back with her own.
+              describe("a client picked over amounts typed before for another period", () => {
+                const WITH_ALL = `{{name}}|{{duration}}|${ALL}`;
+                const ONLY_TOTAL = { ...stored10, grant: null, actualPrice: null } as Client;
+                const typeBefore = async (client: Client, content = WITH_ALL, period = "15") => {
+                  withAmounts(client);
+                  mockUseBranchTemplates.mockReturnValue([
+                    { id: "t1", name: "지점 안내", content },
+                    { id: "t2", name: "지점 별칭", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                  ]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  typeInto("duration", period);
+                  if (period === "15") {
+                    typeInto("grant", "2,300,000");
+                    typeInto("actualPrice", "800,000");
+                  } else {
+                    typeInto("grant", "1,500,000");
+                    typeInto("actualPrice", "500,000");
+                  }
+                  await pick(client.name);
+                };
+                const sentText = () => JSON.stringify(sentRequests());
+
+                it("drops the other period's amounts and keeps her period and total, and does not send them", async () => {
+                  await typeBefore(ONLY_TOTAL);
+
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{grant}}/{{actualPrice}}");
+                  expect(field("grant").value).toBe("");
+                  expect(field("actualPrice").value).toBe("");
+                  await sendRefused();
+                  expect(sentText()).not.toContain("2,300,000");
+                  expect(sentText()).not.toContain("800,000");
+                });
+
+                it("drops them under every name the template gave them", async () => {
+                  withAmounts(ONLY_TOTAL);
+                  mockUseBranchTemplates.mockReturnValue([
+                    { id: "t1", name: "지점 안내", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                    { id: "t2", name: "지점 전체", content: WITH_ALL },
+                  ]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  typeInto("serviceDuration", "15");
+                  typeInto("totalPrice", "3,100,000");
+                  typeInto("governmentGrant", "2,300,000");
+                  typeInto("ownPrice", "800,000");
+                  await pick("오하늘");
+
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{governmentGrant}}/{{ownPrice}}");
+                  await selectTemplate("지점 전체");
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{grant}}/{{actualPrice}}");
+                  await sendRefused();
+                  expect(sentText()).not.toContain("3,100,000");
+                });
+
+                it("does not mix the periods after the price message and a return to her period", async () => {
+                  await typeBefore(ONLY_TOTAL);
+                  typeInto("duration", "15");
+
+                  await selectTemplate("금액 및 계좌번호");
+                  await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+                  await selectTemplate("지점 안내");
+                  typeInto("duration", "10");
+
+                  expect(body().value).not.toContain("2,300,000");
+                  expect(body().value).not.toContain("800,000");
+                  await sendRefused();
+                  expect(sentText()).not.toContain("2,300,000");
+
+                  await selectTemplate("금액 및 계좌번호");
+                  await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+                });
+
+                it("prices her from the table of her own period on the price message", async () => {
+                  await typeBefore(ONLY_TOTAL);
+
+                  await selectTemplate("금액 및 계좌번호");
+
+                  await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+                });
+
+                it("takes the other period's amounts off a client with none stored, and the table gives hers", async () => {
+                  await typeBefore(open15, WITH_ALL, "10");
+                  expect(body().value).toBe("조아라|15|{{fullPrice}}/{{grant}}/{{actualPrice}}");
+                  await sendRefused();
+
+                  await selectTemplate("금액 및 계좌번호");
+
+                  await waitFor(() => expect(body().value).toBe(`조아라|3주|15|${T15}`));
+                });
+
+                it("keeps what does not conflict: amounts for her own period and other fields", async () => {
+                  await typeBefore(ONLY_TOTAL, WITH_ALL, "10");
+
+                  await expectSent("오하늘", `10|${STORED_AMOUNTS}`);
+                });
+
+                it("keeps amounts typed before for a period she has not, when she has none to conflict", async () => {
+                  withAmounts({ ...stored10, duration: null, grant: null, actualPrice: null } as Client);
+                  mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: WITH_ALL }]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  typeInto("duration", "15");
+                  typeInto("grant", "2,300,000");
+                  typeInto("actualPrice", "800,000");
+                  await pick("오하늘");
+
+                  expect(field("duration").value).toBe("15");
+                  expect(field("grant").value).toBe("2,300,000");
+                });
+
+                it("leaves the next recipient with her own record only", async () => {
+                  mockUseAllClients.mockReturnValue({ data: [ONLY_TOTAL, second10], isLoading: false });
+                  mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: WITH_ALL }]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  typeInto("duration", "15");
+                  typeInto("grant", "2,300,000");
+                  typeInto("actualPrice", "800,000");
+                  await pick("오하늘");
+                  await pick("배보라");
+
+                  expect(body().value).toBe(`배보라|10|${STORED_AMOUNTS}`);
+                  const select = (name: string) => fireEvent.click(
+                    screen.getByRole("button", { name: new RegExp(`^${name}( ?, 입력 필요)?$`) }),
+                  );
+                  select("오하늘");
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{grant}}/{{actualPrice}}");
+                  select("배보라");
+                  expect(body().value).toBe(`배보라|10|${STORED_AMOUNTS}`);
+                });
+              });
+
+              // The same, with the amounts typed before the period: nothing depends on the order.
+              describe("a client picked over amounts typed before the period they are for", () => {
+                const WITH_ALL = `{{name}}|{{duration}}|${ALL}`;
+                const ONLY_TOTAL = { ...stored10, grant: null, actualPrice: null } as Client;
+                const sentText = () => JSON.stringify(sentRequests());
+                const amountsFirst = async (client: Client, period: string, amounts: [string, string]) => {
+                  withAmounts(client);
+                  mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: WITH_ALL }]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  typeInto("grant", amounts[0]);
+                  typeInto("actualPrice", amounts[1]);
+                  typeInto("duration", period);
+                  await pick(client.name);
+                };
+
+                it("drops amounts typed before another period and does not send them beside her total", async () => {
+                  await amountsFirst(ONLY_TOTAL, "15", ["2,300,000", "800,000"]);
+
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{grant}}/{{actualPrice}}");
+                  expect(field("grant").value).toBe("");
+                  expect(field("actualPrice").value).toBe("");
+                  await sendRefused();
+                  expect(sentText()).not.toContain("2,300,000");
+                  expect(sentText()).not.toContain("800,000");
+                });
+
+                it("does not bring them back for her period after the price message", async () => {
+                  await amountsFirst(ONLY_TOTAL, "15", ["2,300,000", "800,000"]);
+
+                  typeInto("duration", "15");
+                  await selectTemplate("금액 및 계좌번호");
+                  await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+                  await selectTemplate("지점 안내");
+                  typeInto("duration", "10");
+
+                  expect(body().value).not.toContain("2,300,000");
+                  expect(body().value).not.toContain("800,000");
+                  await sendRefused();
+                  expect(sentText()).not.toContain("2,300,000");
+                });
+
+                it("keeps amounts typed before her own period and sends them with her total", async () => {
+                  await amountsFirst(ONLY_TOTAL, "10", ["1,500,000", "500,000"]);
+
+                  await expectSent("오하늘", `10|${STORED_AMOUNTS}`);
+                });
+
+                it("takes them off again when the period is then changed away from hers", async () => {
+                  await amountsFirst(ONLY_TOTAL, "10", ["1,500,000", "500,000"]);
+                  typeInto("duration", "15");
+
+                  expect(body().value).toBe(`오하늘|15|${NONE}`);
+                  await sendRefused();
+                });
+
+                it("follows a period that is typed before the amounts the same way", async () => {
+                  withAmounts(ONLY_TOTAL);
+                  mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: WITH_ALL }]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  typeInto("duration", "15");
+                  typeInto("grant", "2,300,000");
+                  typeInto("actualPrice", "800,000");
+                  await pick("오하늘");
+
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{grant}}/{{actualPrice}}");
+                  await sendRefused();
+                  expect(sentText()).not.toContain("2,300,000");
+                });
+              });
+
+              // The period is typed one key at a time, as on the phone: "1" is on the way to "10"
+              // and is not the period the amounts typed before it are for.
+              describe("a period typed one key at a time beside amounts typed before it", () => {
+                const WITH_ALL = `{{name}}|{{duration}}|${ALL}`;
+                const ONLY_TOTAL = { ...stored10, grant: null, actualPrice: null } as Client;
+                const sentText = () => JSON.stringify(sentRequests());
+                const open = async (client: Client) => {
+                  withAmounts(client);
+                  mockUseBranchTemplates.mockReturnValue([
+                    { id: "t1", name: "지점 안내", content: WITH_ALL },
+                    { id: "t2", name: "지점 별칭", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                  ]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                };
+                const typeAmounts = async (user: ReturnType<typeof typist>) => {
+                  await user.type(field("grant"), "1,500,000");
+                  await user.type(field("actualPrice"), "500,000");
+                };
+
+                it("keeps the amounts of the period she is picked for when it is typed as 1 and then 0", async () => {
+                  const user = typist();
+                  await open(ONLY_TOTAL);
+                  await typeAmounts(user);
+
+                  await user.type(field("duration"), "10");
+                  expect(field("grant").value).toBe("1,500,000");
+                  await pick("오하늘");
+
+                  expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                });
+
+                it("keeps them when the period is finished by leaving its field before she is picked", async () => {
+                  const user = typist();
+                  await open(ONLY_TOTAL);
+                  await typeAmounts(user);
+
+                  await user.type(field("duration"), "10");
+                  await user.tab();
+                  await pick("오하늘");
+
+                  expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                });
+
+                it("keeps a grant typed alone, bound to no period, for the period typed after it", async () => {
+                  const user = typist();
+                  await open(ONLY_TOTAL);
+                  await user.type(field("grant"), "1,500,000");
+
+                  await user.type(field("duration"), "10");
+                  await user.type(field("actualPrice"), "500,000");
+                  expect(field("grant").value).toBe("1,500,000");
+                  await pick("오하늘");
+
+                  expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                });
+
+                it("keeps them when the period is typed as weeks, one key at a time", async () => {
+                  const user = typist();
+                  withAmounts(ONLY_TOTAL);
+                  mockUseBranchTemplates.mockReturnValue([
+                    { id: "t1", name: "지점 안내", content: `{{name}}|{{weeks}}|{{duration}}|${ALL}` },
+                  ]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  await typeAmounts(user);
+
+                  await user.type(field("weeks"), "2");
+                  await pick("오하늘");
+
+                  expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+                });
+
+                it("does not take them off while a period they were typed before is retyped over", async () => {
+                  const user = typist();
+                  await open(ONLY_TOTAL);
+                  await typeAmounts(user);
+                  await user.type(field("duration"), "10");
+                  await user.tab();
+
+                  await user.clear(field("duration"));
+                  await user.type(field("duration"), "10");
+                  await user.tab();
+                  await pick("오하늘");
+
+                  expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                });
+
+                it("gives the same period's amounts back after a key that is not a period and a key deleted", async () => {
+                  const user = typist();
+                  await open(stored10);
+                  await pick("오하늘");
+                  expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+
+                  await user.type(field("duration"), "x");
+                  await user.type(field("duration"), "{Backspace}");
+                  await user.type(field("duration"), "{Backspace}");
+                  await user.type(field("duration"), "0");
+                  await user.tab();
+
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                });
+
+                it("takes them off a period finished as another one than hers and does not send them", async () => {
+                  const user = typist();
+                  await open(ONLY_TOTAL);
+                  await typeAmounts(user);
+
+                  await user.type(field("duration"), "15");
+                  await pick("오하늘");
+
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{grant}}/{{actualPrice}}");
+                  await sendRefused();
+                  expect(sentText()).not.toContain("1,500,000");
+                });
+
+                it("binds them to the period when another template is chosen before her pick", async () => {
+                  const user = typist();
+                  await open(ONLY_TOTAL);
+                  await typeAmounts(user);
+                  await user.type(field("duration"), "10");
+
+                  await selectTemplate("지점 별칭");
+                  await pick("오하늘");
+                  expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                  await selectTemplate("지점 안내");
+                  await user.clear(field("duration"));
+                  await user.type(field("duration"), "15");
+                  await user.tab();
+
+                  expect(body().value).toBe(`오하늘|15|${NONE}`);
+                  await sendRefused();
+                });
+
+                it("sends them when the send is pressed with the period still in its field", async () => {
+                  const user = typist();
+                  await open(ONLY_TOTAL);
+                  await user.type(field("fullPrice"), "2,000,000");
+                  await typeAmounts(user);
+                  await pick("오하늘");
+                  await user.clear(field("duration"));
+                  await user.type(field("duration"), "10");
+
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                });
+
+                // The box that has the focus keeps what is typed in it to itself: nothing of the
+                // draft, the preview or the other fields moves until the box is left.
+                describe("a period typed in the box that has the focus", () => {
+                  const WITH_WEEKS = `{{name}}|{{weeks}}|{{duration}}|${ALL}`;
+                  const openRecord = async () => {
+                    await open(stored10);
+                    await pick("오하늘");
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                  };
+                  const sendAndSettle = async () => {
+                    mockApiPost.mockImplementation((_url: string, payload: { receiver: string; idempotencyKey: string }) =>
+                      Promise.resolve(validSmsResponse(payload.receiver)));
+                    await act(async () => {});
+                  };
+
+                  it("keeps every amount and the text while her 10 days are cleared and typed again as 1 and 0", async () => {
+                    const user = typist();
+                    await openRecord();
+
+                    await user.clear(field("duration"));
+                    expect(field("duration").value).toBe("");
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                    await user.type(field("duration"), "1");
+                    expect(field("duration").value).toBe("1");
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                    expect(field("grant").value).toBe("1,500,000");
+                    await user.type(field("duration"), "0");
+                    expect(field("duration").value).toBe("10");
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                    await user.tab();
+
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                    expect(field("fullPrice").value).toBe("2,000,000");
+                    const [request] = await send(1);
+                    expect(request!.message).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                  });
+
+                  it("leaves the weeks and the text alone while the period is typed, and follows it when it is left", async () => {
+                    const user = typist();
+                    withAmounts(stored10);
+                    mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: WITH_WEEKS }]);
+                    await openPrice();
+                    await selectTemplate("지점 안내");
+                    await pick("오하늘");
+                    expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+
+                    await user.clear(field("duration"));
+                    await user.type(field("duration"), "1");
+                    expect(field("weeks").value).toBe("2");
+                    expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+                    await user.type(field("duration"), "5");
+                    expect(field("weeks").value).toBe("2");
+                    expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+                    await user.tab();
+
+                    expect(field("duration").value).toBe("15");
+                    expect(field("weeks").value).toBe("3");
+                    expect(body().value).toBe(`오하늘|3|15|${NONE}`);
+                    await sendRefused();
+                  });
+
+                  it("does the same for the weeks box, whose period follows when it is left", async () => {
+                    const user = typist();
+                    withAmounts(stored10);
+                    mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: WITH_WEEKS }]);
+                    await openPrice();
+                    await selectTemplate("지점 안내");
+                    await pick("오하늘");
+
+                    await user.clear(field("weeks"));
+                    expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+                    expect(field("duration").value).toBe("10");
+                    await user.type(field("weeks"), "3");
+                    expect(field("duration").value).toBe("10");
+                    expect(body().value).toBe(`오하늘|2|10|${STORED_AMOUNTS}`);
+                    await user.tab();
+
+                    expect(field("duration").value).toBe("15");
+                    expect(body().value).toBe(`오하늘|3|15|${NONE}`);
+                    await sendRefused();
+                  });
+
+                  it("keeps a hand edit of the text when the box is left where it started", async () => {
+                    const user = typist();
+                    await openRecord();
+                    fireEvent.change(body(), { target: { value: "직접 쓴 안내" } });
+
+                    await user.click(field("duration"));
+                    await user.keyboard("{End}{Backspace}{Backspace}1");
+                    await user.keyboard("0");
+                    await user.tab();
+
+                    expect(body().value).toBe("직접 쓴 안내");
+                  });
+
+                  it("takes the amounts off when another period is left, and gives them back when hers is typed again", async () => {
+                    const user = typist();
+                    await openRecord();
+
+                    await user.clear(field("duration"));
+                    await user.type(field("duration"), "15");
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                    await user.tab();
+                    expect(body().value).toBe(`오하늘|15|${NONE}`);
+                    expect(field("grant").value).toBe("");
+
+                    await user.clear(field("duration"));
+                    expect(body().value).toBe(`오하늘|15|${NONE}`);
+                    await user.type(field("duration"), "10");
+                    await user.tab();
+
+                    expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                  });
+
+                  it("finishes the period when another template is chosen from the box", async () => {
+                    const user = typist();
+                    await openRecord();
+
+                    await user.clear(field("duration"));
+                    await user.type(field("duration"), "15");
+                    await selectTemplate("지점 별칭");
+                    await selectTemplate("지점 안내");
+
+                    expect(body().value).toBe(`오하늘|15|${NONE}`);
+                    await sendRefused();
+                  });
+
+                  it("sends what the period left by Enter makes of the amounts, never the ones before it", async () => {
+                    const user = typist();
+                    await openRecord();
+                    await sendAndSettle();
+
+                    await user.clear(field("duration"));
+                    await user.type(field("duration"), "15{Enter}");
+                    await act(async () => {});
+
+                    expect(sentRequests()).toHaveLength(0);
+                    expect(body().value).toBe(`오하늘|15|${NONE}`);
+                    expect(JSON.stringify(sentRequests())).not.toContain("1,500,000");
+                  });
+
+                  it("sends once, with her amounts, when Enter leaves the period where it was", async () => {
+                    const user = typist();
+                    await openRecord();
+                    await sendAndSettle();
+
+                    await user.clear(field("duration"));
+                    await user.type(field("duration"), "10{Enter}");
+                    await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                    await act(async () => {});
+
+                    expect(sentRequests()).toHaveLength(1);
+                    expect(sentRequests()[0]!.message).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                  });
+
+                  it("still takes a change made with no focus on the box at once", async () => {
+                    await openRecord();
+
+                    fireEvent.change(field("duration"), { target: { value: "15" } });
+
+                    expect(body().value).toBe(`오하늘|15|${NONE}`);
+                    expect(field("duration").value).toBe("15");
+                  });
+                });
+              });
+
+              describe("amounts held for a period she returns to", () => {
+                const WITH_ALL = `{{name}}|{{duration}}|${ALL}`;
+                const openAll = async () => {
+                  withAmounts(stored10);
+                  mockUseBranchTemplates.mockReturnValue([
+                    { id: "t1", name: "지점 안내", content: WITH_ALL },
+                    { id: "t2", name: "지점 별칭", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                  ]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  await pick("오하늘");
+                  expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS_ALL}`);
+                };
+                const STORED_AMOUNTS_ALL = "2,000,000/1,500,000/500,000";
+
+                it("gives back to an alias typed later too, so it is not blank and is sent", async () => {
+                  await openAll();
+                  typeInto("duration", "15");
+                  await selectTemplate("지점 별칭");
+                  typeInto("totalPrice", "3,100,000");
+                  typeInto("governmentGrant", "2,300,000");
+                  typeInto("ownPrice", "800,000");
+
+                  typeInto("serviceDuration", "10");
+
+                  expect(field("totalPrice").value).toBe("2,000,000");
+                  expect(field("governmentGrant").value).toBe("1,500,000");
+                  expect(field("ownPrice").value).toBe("500,000");
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`오하늘|10|${STORED_AMOUNTS_ALL}`);
+                  expect(JSON.stringify(request)).not.toContain("3,100,000");
+                });
+
+                it("gives back to an alias that was emptied, and to the template it was held on", async () => {
+                  await openAll();
+                  typeInto("duration", "15");
+                  await selectTemplate("지점 별칭");
+                  typeInto("totalPrice", "3,100,000");
+                  typeInto("totalPrice", "");
+                  typeInto("serviceDuration", "10");
+
+                  expect(field("totalPrice").value).toBe("2,000,000");
+                  await selectTemplate("지점 안내");
+                  expect(body().value).toBe(`오하늘|10|${STORED_AMOUNTS_ALL}`);
+                  expect(field("fullPrice").value).toBe("2,000,000");
+                });
+
+                it("does not give back what another period typed on an alias that was not held", async () => {
+                  await openAll();
+                  typeInto("duration", "15");
+                  await selectTemplate("지점 별칭");
+                  typeInto("totalPrice", "3,100,000");
+                  typeInto("governmentGrant", "2,300,000");
+                  typeInto("ownPrice", "800,000");
+
+                  typeInto("serviceDuration", "10");
+                  await selectTemplate("지점 안내");
+
+                  expect(body().value).not.toContain("3,100,000");
+                  expect(body().value).not.toContain("2,300,000");
+                });
+              });
+
+              // A pick keeps what does not conflict with her record, and what it keeps stays tied to
+              // the type and period it was typed for, also when her record has no amounts to give.
+              describe("amounts typed before a client who has none stored", () => {
+                const WITH_ALL = `{{name}}|{{duration}}|${ALL}`;
+                const TYPED_15 = "3,100,000/2,300,000/800,000";
+                const sentText = () => JSON.stringify(sentRequests());
+                const typeFor15 = async () => {
+                  withAmounts(open15);
+                  mockUseBranchTemplates.mockReturnValue([
+                    { id: "t1", name: "지점 안내", content: WITH_ALL },
+                    { id: "t2", name: "지점 별칭", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                  ]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  typeInto("duration", "15");
+                  typeInto("fullPrice", "3,100,000");
+                  typeInto("grant", "2,300,000");
+                  typeInto("actualPrice", "800,000");
+                  await pick("조아라");
+                  expect(body().value).toBe(`조아라|15|${TYPED_15}`);
+                };
+                const sendRefusedHere = async () => {
+                  fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+                  await act(async () => {});
+                  expect(sentRequests()).toHaveLength(0);
+                };
+
+                it("takes them off a changed period and does not send them for the new one", async () => {
+                  await typeFor15();
+
+                  typeInto("duration", "10");
+
+                  expect(body().value).toBe(`조아라|10|${ALL}`);
+                  await sendRefusedHere();
+                  expect(sentText()).not.toContain("3,100,000");
+                });
+
+                it("takes them off a changed period under another template's names too", async () => {
+                  await typeFor15();
+                  typeInto("duration", "10");
+
+                  await selectTemplate("지점 별칭");
+
+                  expect(body().value).not.toContain("3,100,000");
+                  expect(body().value).not.toContain("2,300,000");
+                  await sendRefusedHere();
+                  expect(sentText()).not.toContain("3,100,000");
+                });
+
+                it("gives them back, and sends them, when the period returns to the one they were typed for", async () => {
+                  await typeFor15();
+                  typeInto("duration", "10");
+
+                  typeInto("duration", "15");
+
+                  expect(body().value).toBe(`조아라|15|${TYPED_15}`);
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`조아라|15|${TYPED_15}`);
+                });
+              });
+
+              // Whatever of a client's record is stored comes with her when she is picked, also an
+              // amount alone and one the template she is picked on has no field for.
+              describe("a stored amount the template she is picked on does not show", () => {
+                const WITH_ALL = `{{name}}|{{duration}}|${ALL}`;
+                const sentText = () => JSON.stringify(sentRequests());
+                const openOn = async (client: Client) => {
+                  mockUseAllClients.mockReturnValue({ data: [client], isLoading: false });
+                  mockUseBranchTemplates.mockReturnValue([
+                    { id: "t1", name: "지점 안내", content: "{{name}}|{{duration}}" },
+                    { id: "t2", name: "지점 별칭", content: `{{name}}|{{serviceDuration}}|${ALIAS_AMOUNTS}` },
+                    { id: "t3", name: "지점 전체", content: WITH_ALL },
+                  ]);
+                  await openPrice();
+                  await selectTemplate("지점 안내");
+                  await pick(client.name);
+                  expect(body().value).toBe("오하늘|10");
+                };
+
+                it.each([
+                  ["total", { fullPrice: "2,000,000" }, "2,000,000/{{grant}}/{{actualPrice}}"],
+                  ["grant", { grant: "1,500,000" }, "{{fullPrice}}/1,500,000/{{actualPrice}}"],
+                  ["own price", { actualPrice: "500,000" }, "{{fullPrice}}/{{grant}}/500,000"],
+                ] as const)("keeps her %s for the template that has its field", async (_label, stored, slots) => {
+                  await openOn({ ...stored10, fullPrice: null, grant: null, actualPrice: null, ...stored } as Client);
+
+                  await selectTemplate("지점 전체");
+
+                  expect(body().value).toBe(`오하늘|10|${slots}`);
+                });
+
+                it("keeps it under the names of a template with other names for the price fields", async () => {
+                  await openOn({ ...stored10, grant: null, actualPrice: null } as Client);
+
+                  await selectTemplate("지점 별칭");
+
+                  expect(body().value).toBe("오하늘|10|2,000,000/{{governmentGrant}}/{{ownPrice}}");
+                });
+
+                it("sends it with the other two typed on that template", async () => {
+                  await openOn({ ...stored10, grant: null, actualPrice: null } as Client);
+                  await selectTemplate("지점 전체");
+
+                  typeInto("grant", "1,500,000");
+                  typeInto("actualPrice", "500,000");
+
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`오하늘|10|${STORED_AMOUNTS}`);
+                });
+
+                it("takes it off a changed period and does not send it for the new one", async () => {
+                  await openOn({ ...stored10, grant: null, actualPrice: null } as Client);
+
+                  typeInto("duration", "15");
+                  await selectTemplate("지점 전체");
+
+                  expect(body().value).toBe(`오하늘|15|${ALL}`);
+                  fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+                  await act(async () => {});
+                  expect(sentRequests()).toHaveLength(0);
+                  expect(sentText()).not.toContain("2,000,000");
+                });
+              });
+
+              // Amounts the price table gave belong to its year. The year follows the service dates
+              // and the years the price list holds, which can answer after the amounts were taken.
+              describe("table amounts of another year", () => {
+                const WITH_ALL = `{{name}}|{{duration}}|${ALL}`;
+                const sentText = () => JSON.stringify(sentRequests());
+                const totalNext = priced({
+                  id: 41, name: "오여름", phone: "01041410000", duration: 10, fullPrice: "2,000,000",
+                });
+                const withBranch = () => {
+                  mockUseAllClients.mockReturnValue({ data: [totalNext, noneStored, endOnly], isLoading: false });
+                  mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: WITH_ALL }]);
+                };
+                const refuseSend = async () => {
+                  fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+                  await act(async () => {});
+                  expect(sentRequests()).toHaveLength(0);
+                };
+                const yearsMoveTo = (years: number[]) => {
+                  mockUseVoucherYears.mockReturnValue({ data: years });
+                  answerArrives();
+                };
+
+                it("are not sent beside the total of a client of another year picked on the quote", async () => {
+                  withBranch();
+                  await openPrice();
+                  await chooseYear(NOW);
+                  await chooseVoucher();
+                  await waitFor(() => expect(body().value).toContain(AMOUNTS[NOW]));
+                  await selectTemplate("지점 안내");
+
+                  await pick("오여름");
+
+                  expect(body().value).toBe("오여름|10|2,000,000/{{grant}}/{{actualPrice}}");
+                  await refuseSend();
+                  expect(sentText()).not.toContain("1,734,000");
+                  expect(sentText()).not.toContain("462,000");
+                });
+
+                it("stay for a client of the same year", async () => {
+                  withBranch();
+                  await openPrice();
+                  await chooseYear(NEXT);
+                  await chooseVoucher();
+                  await waitFor(() => expect(body().value).toContain(AMOUNTS[NEXT]));
+                  await selectTemplate("지점 안내");
+
+                  await pick("오여름");
+
+                  expect(body().value).toBe(`오여름|10|2,000,000/${AMOUNTS[NEXT]!.split("/").slice(1).join("/")}`);
+                });
+
+                it("are not brought back for the period she returns to once the years answered with another year", async () => {
+                  withBranch();
+                  await openPrice();
+                  await pick("한봄");
+                  expect(body().value).toBe(`한봄|2주|10|${AMOUNTS[NEXT]}`);
+                  await selectTemplate("지점 안내");
+                  typeInto("duration", "15");
+                  await selectTemplate("금액 및 계좌번호");
+                  await waitFor(() => expect(body().value).toBe("한봄|3주|15|3,000,000/2,200,000/800,000"));
+                  yearsMoveTo([LAST, NOW]);
+                  await waitFor(() => expect(body().value).toBe("한봄|3주|15|2,848,000/2,114,000/734,000"));
+                  await selectTemplate("지점 안내");
+
+                  typeInto("duration", "10");
+
+                  expect(body().value).toBe(`한봄|10|${ALL}`);
+                  await refuseSend();
+                  expect(sentText()).not.toContain("2,300,000");
+                });
+
+                it("are not sent on a template the table does not refill once the years moved the year", async () => {
+                  withBranch();
+                  await openPrice();
+                  await pick("한봄");
+                  await selectTemplate("지점 안내");
+                  expect(body().value).toBe(`한봄|10|${AMOUNTS[NEXT]}`);
+
+                  yearsMoveTo([LAST, NOW]);
+
+                  await refuseSend();
+                  expect(sentText()).not.toContain("2,300,000");
+                });
+
+                it("are not sent for a recipient who is not shown once the years moved her year", async () => {
+                  withBranch();
+                  await openPrice();
+                  await pick("한봄");
+                  await pick("문하늘");
+                  await chooseYear(NOW);
+                  await chooseVoucher();
+                  await selectTemplate("지점 안내");
+
+                  yearsMoveTo([LAST, NOW]);
+
+                  await refuseSend();
+                  expect(sentText()).not.toContain("2,300,000");
+                });
+
+                it("are still not sent after one of them was edited by hand", async () => {
+                  withBranch();
+                  await openPrice();
+                  await pick("한봄");
+                  await selectTemplate("지점 안내");
+                  typeInto("grant", "1,000,000");
+
+                  yearsMoveTo([LAST, NOW]);
+
+                  await refuseSend();
+                  expect(sentText()).not.toContain("1,000,000");
+                });
+
+                it("are sent once every one of them was replaced by hand for the year now", async () => {
+                  withBranch();
+                  await openPrice();
+                  await pick("한봄");
+                  await selectTemplate("지점 안내");
+                  yearsMoveTo([LAST, NOW]);
+
+                  typeInto("fullPrice", "2,250,000");
+                  typeInto("grant", "1,750,000");
+                  await refuseSend();
+                  typeInto("actualPrice", "450,000");
+
+                  const [request] = await send(1);
+                  expect(request!.message).toBe("한봄|10|2,250,000/1,750,000/450,000");
+                });
+
+                it("know by themselves which one is the table's, also after a period away and back", async () => {
+                  withBranch();
+                  await openPrice();
+                  await pick("한봄");
+                  await selectTemplate("지점 안내");
+                  typeInto("grant", "1,000,000");
+                  typeInto("duration", "15");
+                  typeInto("duration", "10");
+                  yearsMoveTo([LAST, NOW]);
+
+                  await refuseSend();
+                  typeInto("fullPrice", "2,250,000");
+                  await refuseSend();
+                  typeInto("actualPrice", "450,000");
+
+                  const [request] = await send(1);
+                  expect(request!.message).toBe("한봄|10|2,250,000/1,000,000/450,000");
+                });
+
+                it("leave a stored total out of the table's year when she is picked over them", async () => {
+                  withBranch();
+                  await openPrice();
+                  await chooseYear(NEXT);
+                  await chooseVoucher();
+                  await waitFor(() => expect(body().value).toContain(AMOUNTS[NEXT]));
+                  await selectTemplate("지점 안내");
+                  await pick("오여름");
+                  yearsMoveTo([LAST, NOW]);
+
+                  await refuseSend();
+                  typeInto("grant", "1,750,000");
+                  typeInto("actualPrice", "450,000");
+
+                  const [request] = await send(1);
+                  expect(request!.message).toBe("오여름|10|2,000,000/1,750,000/450,000");
+                });
+
+                describe("while the duplicate check is made", () => {
+                  const startSend = async (checks = 1) => {
+                    const resolvers: ((value: unknown) => void)[] = [];
+                    for (let index = 0; index < checks; index += 1) {
+                      mockDuplicateCheck.mockImplementationOnce(() => new Promise((resolve) => { resolvers.push(resolve); }));
+                    }
+                    fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
+                    await waitFor(() => expect(resolvers).toHaveLength(checks));
+                    return (matchIds: number[]) => act(async () => {
+                      resolvers.forEach((resolve) => resolve({ data: {
+                        checkedAt: "2026-11-06T00:00:00.000Z", matchIds, latestSentAt: null, payloadHash: "hash-current",
+                      } }));
+                    });
+                  };
+
+                  it("does not send the old year's amounts when the year moves before the check is back", async () => {
+                    withBranch();
+                    await openPrice();
+                    await pick("한봄");
+                    await selectTemplate("지점 안내");
+                    const answer = await startSend();
+
+                    yearsMoveTo([LAST, NOW]);
+                    await answer([]);
+
+                    expect(sentRequests()).toHaveLength(0);
+                    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                    expect(sentText()).not.toContain("2,300,000");
+                    expect(screen.getByRole("button", { name: "즉시 발송" })).toBeEnabled();
+                  });
+
+                  it("does not send them for a recipient who is not shown either", async () => {
+                    withBranch();
+                    await openPrice();
+                    await pick("한봄");
+                    await pick("문하늘");
+                    await chooseYear(NOW);
+                    await chooseVoucher();
+                    await selectTemplate("지점 안내");
+                    const answer = await startSend(2);
+
+                    yearsMoveTo([LAST, NOW]);
+                    await answer([]);
+
+                    expect(sentRequests()).toHaveLength(0);
+                    expect(sentText()).not.toContain("2,300,000");
+                  });
+
+                  it("closes the confirmation and sends nothing when the year moves while it is open", async () => {
+                    withBranch();
+                    await openPrice();
+                    await pick("한봄");
+                    await selectTemplate("지점 안내");
+                    const answer = await startSend();
+                    await answer([91]);
+                    expect(await screen.findByRole("dialog")).toHaveTextContent("중복 발송을 확인해 주세요");
+
+                    yearsMoveTo([LAST, NOW]);
+
+                    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+                    expect(sentRequests()).toHaveLength(0);
+                    expect(sentText()).not.toContain("2,300,000");
+                  });
+
+                  it("sends after the check when the year did not move", async () => {
+                    withBranch();
+                    await openPrice();
+                    await pick("한봄");
+                    await selectTemplate("지점 안내");
+                    mockApiPost.mockImplementation((_url: string, payload: { receiver: string }) =>
+                      Promise.resolve(validSmsResponse(payload.receiver)));
+                    const answer = await startSend();
+
+                    await answer([]);
+
+                    await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                    expect(sentRequests()[0]!.message).toBe(`한봄|10|${AMOUNTS[NEXT]}`);
+                  });
+                });
+
+                describe("while the send waits for the connection", () => {
+                  const RECHECK = "견적이 바뀌어 대기 중이던 발송을 취소했어요. 금액과 내용을 다시 확인한 뒤 다시 발송해 주세요.";
+                  const queryClient = new QueryClient({
+                    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+                  });
+                  let mounted: ReturnType<typeof render>;
+                  const sameClient = () => mounted.rerender(
+                    <QueryClientProvider client={queryClient}>
+                      <NewMessagePage />
+                    </QueryClientProvider>,
+                  );
+                  const yearsMove = (years: number[]) => {
+                    mockUseVoucherYears.mockReturnValue({ data: years });
+                    sameClient();
+                  };
+                  const sendButton = () => screen.getByRole("button", { name: "즉시 발송" });
+                  const open = async () => {
+                    withBranch();
+                    mounted = render(
+                      <QueryClientProvider client={queryClient}>
+                        <NewMessagePage />
+                      </QueryClientProvider>,
+                    );
+                    await selectTemplate("금액 및 계좌번호");
+                    await pick("한봄");
+                    await selectTemplate("지점 안내");
+                    mockApiPost.mockImplementation((_url: string, payload: { receiver: string }) =>
+                      Promise.resolve(validSmsResponse(payload.receiver)));
+                  };
+                  // The duplicate check is answered, then the connection goes: the send waits for it.
+                  const queueSend = async () => {
+                    act(() => onlineManager.setOnline(false));
+                    fireEvent.click(sendButton());
+                    await waitFor(() => expect(sendButton()).toBeDisabled());
+                    await act(async () => {});
+                    expect(sentRequests()).toHaveLength(0);
+                  };
+                  const reconnect = async () => {
+                    await act(async () => { onlineManager.setOnline(true); });
+                    await act(async () => {});
+                  };
+                  const correctAmounts = () => {
+                    typeInto("fullPrice", "2,250,000");
+                    typeInto("grant", "1,750,000");
+                    typeInto("actualPrice", "450,000");
+                  };
+                  // The branch template as the server has it now: its settled text, not what is typed.
+                  const refreshTemplate = (content: string) => {
+                    mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content }]);
+                    sameClient();
+                  };
+                  const CHANGED_BODY = `{{name}} 님|{{duration}}|${ALL}`;
+
+                  afterEach(() => {
+                    act(() => onlineManager.setOnline(true));
+                    queryClient.clear();
+                  });
+
+                  it("sends the quote that was captured when nothing changed", async () => {
+                    await open();
+                    await queueSend();
+
+                    await reconnect();
+
+                    await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                    expect(sentRequests()[0]!.message).toBe(`한봄|10|${AMOUNTS[NEXT]}`);
+                  });
+
+                  it("does not send the old year's amounts after all three were corrected by hand", async () => {
+                    await open();
+                    await queueSend();
+
+                    yearsMove([LAST, NOW]);
+                    correctAmounts();
+                    await reconnect();
+
+                    expect(sentRequests()).toHaveLength(0);
+                    expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                    expect(sendButton()).toBeEnabled();
+                    expect(body().value).toBe("한봄|10|2,250,000/1,750,000/450,000");
+                    expect(sentText()).not.toContain("2,300,000");
+
+                    const [request] = await send(1);
+                    expect(request!.message).toBe("한봄|10|2,250,000/1,750,000/450,000");
+                    expect(sentRequests()).toHaveLength(1);
+                  });
+
+                  it("does not send it when only the price year moved and the text was retyped as it was", async () => {
+                    await open();
+                    await queueSend();
+
+                    yearsMove([LAST, NOW]);
+                    typeInto("fullPrice", "2,300,000");
+                    typeInto("grant", "1,800,000");
+                    typeInto("actualPrice", "500,000");
+                    await reconnect();
+
+                    expect(sentRequests()).toHaveLength(0);
+                    expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                    expect(sendButton()).toBeEnabled();
+                  });
+
+                  it("does not send it after one amount was edited while the connection was away", async () => {
+                    await open();
+                    await queueSend();
+
+                    typeInto("grant", "1,700,000");
+                    await reconnect();
+
+                    expect(sentRequests()).toHaveLength(0);
+                    expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                    expect(body().value).toBe(`한봄|10|2,300,000/1,700,000/500,000`);
+                  });
+
+                  it("does not send it to a recipient added while the connection was away", async () => {
+                    await open();
+                    await queueSend();
+
+                    await pick("문하늘");
+                    await reconnect();
+
+                    expect(sentRequests()).toHaveLength(0);
+                    expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                  });
+
+                  it("does not send after a confirmed duplicate when the year moves while it waits", async () => {
+                    await open();
+                    mockDuplicateCheck.mockResolvedValueOnce({ data: {
+                      checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [91], latestSentAt: null, payloadHash: "hash-current",
+                    } });
+                    fireEvent.click(sendButton());
+                    expect(await screen.findByRole("dialog")).toHaveTextContent("중복 발송을 확인해 주세요");
+                    act(() => onlineManager.setOnline(false));
+                    fireEvent.click(screen.getByRole("button", { name: "확인 후 발송" }));
+                    await waitFor(() => expect(sendButton()).toBeDisabled());
+
+                    yearsMove([LAST, NOW]);
+                    correctAmounts();
+                    await reconnect();
+
+                    expect(sentRequests()).toHaveLength(0);
+                    expect(sentText()).not.toContain("2,300,000");
+                    expect(sendButton()).toBeEnabled();
+                  });
+
+                  describe("a duplicate check that is out", () => {
+                    const NO_MATCH = { data: { checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [], latestSentAt: null, payloadHash: "hash-current" } };
+                    const FOUND = { data: { checkedAt: "2026-11-06T00:01:00.000Z", matchIds: [91], latestSentAt: null, payloadHash: "hash-fresh" } };
+                    const CONFLICT = { response: { status: 409, data: { code: "REQUEST_CONFLICT", ...FOUND.data } } };
+                    const disconnect = () => act(() => onlineManager.setOnline(false));
+                    const pendingCheck = () => {
+                      const answer: { resolve: (value: unknown) => void; reject: (error: unknown) => void } = {
+                        resolve: () => {}, reject: () => {},
+                      };
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise((resolve, reject) => {
+                        answer.resolve = resolve; answer.reject = reject;
+                      }));
+                      return answer;
+                    };
+                    const duplicateChecks = () => mockDuplicateCheck.mock.calls.length;
+                    const successOf = () => screen.queryByText("메시지 발송 요청이 접수되었습니다.");
+
+                    // The year in effect changes and comes back, with the text as it was: nothing the
+                    // duplicate check says afterwards belongs to the quote that was asked about.
+                    it.each(["success", "failure"] as const)(
+                      "does not send from the answer (%s) of a check when the price year moved away and came back before it",
+                      async (kind) => {
+                        await open();
+                        correctAmounts();
+                        const original = body().value;
+                        const check = pendingCheck();
+                        fireEvent.click(sendButton());
+                        await waitFor(() => expect(duplicateChecks()).toBe(1));
+
+                        disconnect();
+                        yearsMove([LAST, NOW]);
+                        yearsMove([LAST, NOW, NEXT]);
+                        expect(body().value).toBe(original);
+                        await reconnect();
+
+                        expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                        expect(sendButton()).toBeEnabled();
+                        await act(async () => {
+                          if (kind === "success") check.resolve(NO_MATCH);
+                          else check.reject(new Error("network down"));
+                        });
+
+                        expect(sentRequests()).toHaveLength(0);
+                        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                        expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                        expect(sendButton()).toBeEnabled();
+                        expect(duplicateChecks()).toBe(1);
+                      },
+                    );
+
+                    it("sends the same quote on a new attempt after the year came back, and the old check cannot hold or free it", async () => {
+                      await open();
+                      correctAmounts();
+                      const original = body().value;
+                      const old = pendingCheck();
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(duplicateChecks()).toBe(1));
+                      yearsMove([LAST, NOW]);
+                      yearsMove([LAST, NOW, NEXT]);
+                      expect(sendButton()).toBeEnabled();
+
+                      const fresh = pendingCheck();
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(duplicateChecks()).toBe(2));
+                      expect(sendButton()).toBeDisabled();
+                      await act(async () => { old.resolve(NO_MATCH); });
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(sendButton()).toBeDisabled();
+                      await act(async () => { fresh.resolve(NO_MATCH); });
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(sentRequests()[0]!.message).toBe(original);
+                    });
+
+                    it("does not take a check back for a year that did not change", async () => {
+                      await open();
+                      const check = pendingCheck();
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(duplicateChecks()).toBe(1));
+
+                      yearsMove([LAST, NOW, NEXT]);
+                      await act(async () => { check.resolve(NO_MATCH); });
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                    });
+
+                    // The price year is not a period: a change of it is finished the moment it happens, also
+                    // while a period box has the focus, and putting it back later does not bring the check back.
+                    it.each(["success", "failure"] as const)(
+                      "gives a check up for good when the price year moves and comes back while a period box has the focus (%s)",
+                      async (kind) => {
+                        const user = typist();
+                        await open();
+                        correctAmounts();
+                        const original = body().value;
+                        const check = pendingCheck();
+                        fireEvent.click(sendButton());
+                        await waitFor(() => expect(duplicateChecks()).toBe(1));
+
+                        disconnect();
+                        await user.clear(field("duration"));
+                        await user.type(field("duration"), "10");
+                        yearsMove([LAST, NOW]);
+                        // At once, with the box still holding the focus and nothing of it committed.
+                        await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                        expect(sendButton()).toBeEnabled();
+                        expect(field("duration")).toHaveFocus();
+                        yearsMove([LAST, NOW, NEXT]);
+                        await user.tab();
+                        await act(async () => {});
+                        expect(body().value).toBe(original);
+                        await reconnect();
+                        await act(async () => {
+                          if (kind === "success") check.resolve(NO_MATCH);
+                          else check.reject(new Error("network down"));
+                        });
+
+                        expect(sentRequests()).toHaveLength(0);
+                        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                        expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                        expect(sendButton()).toBeEnabled();
+                        expect(duplicateChecks()).toBe(1);
+                      },
+                    );
+
+                    // The settled template text is part of the quote that was asked about: it changing is
+                    // finished the moment it happens, also with a period box in focus, and putting it back
+                    // does not bring the check back. Only what is typed in the box is not committed.
+                    it.each(["success", "failure"] as const)(
+                      "gives a check up for good when the template text changes and comes back while a period box has the focus (%s)",
+                      async (kind) => {
+                        const user = typist();
+                        await open();
+                        const original = body().value;
+                        const check = pendingCheck();
+                        fireEvent.click(sendButton());
+                        await waitFor(() => expect(duplicateChecks()).toBe(1));
+
+                        disconnect();
+                        await user.clear(field("duration"));
+                        await user.type(field("duration"), "10");
+                        refreshTemplate(CHANGED_BODY);
+                        await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                        expect(body().value).not.toBe(original);
+                        expect(field("duration")).toHaveFocus();
+                        refreshTemplate(WITH_ALL);
+                        await user.tab();
+                        await act(async () => {});
+                        expect(body().value).toBe(original);
+                        await reconnect();
+                        await act(async () => {
+                          if (kind === "success") check.resolve(NO_MATCH);
+                          else check.reject(new Error("network down"));
+                        });
+
+                        expect(sentRequests()).toHaveLength(0);
+                        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                        expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                        expect(sendButton()).toBeEnabled();
+                        expect(duplicateChecks()).toBe(1);
+                      },
+                    );
+
+                    it("keeps a check that is out when the template is refreshed with the same text while a period box has the focus", async () => {
+                      const user = typist();
+                      await open();
+                      const original = body().value;
+                      const check = pendingCheck();
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(duplicateChecks()).toBe(1));
+
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), "10");
+                      refreshTemplate(WITH_ALL);
+                      await user.tab();
+                      await act(async () => { check.resolve(NO_MATCH); });
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(sentRequests()[0]!.message).toBe(original);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                    });
+
+                    it("gives the recheck after a 409 up for good when the template text changes and comes back while a period box has the focus", async () => {
+                      const recheck = await startRecheck();
+                      const user = typist();
+                      const original = body().value;
+
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), "10");
+                      refreshTemplate(CHANGED_BODY);
+                      await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                      refreshTemplate(WITH_ALL);
+                      await user.tab();
+                      await act(async () => {});
+                      expect(body().value).toBe(original);
+                      await act(async () => { recheck.resolve(FOUND); });
+
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sendButton()).toBeEnabled();
+                    });
+
+                    it("keeps a check that is out while a period box has the focus and the year did not move", async () => {
+                      const user = typist();
+                      await open();
+                      const original = body().value;
+                      const check = pendingCheck();
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(duplicateChecks()).toBe(1));
+
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => { check.resolve(NO_MATCH); });
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(sentRequests()[0]!.message).toBe(original);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                    });
+
+                    // The send that got a 409 starts the check again by itself.
+                    const startRecheck = async () => {
+                      await open();
+                      mockDuplicateCheck.mockResolvedValueOnce(NO_MATCH);
+                      mockApiPost.mockRejectedValueOnce(CONFLICT);
+                      const recheck = pendingCheck();
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(duplicateChecks()).toBe(2));
+                      expect(sentRequests()).toHaveLength(1);
+                      return recheck;
+                    };
+
+                    it("keeps the send locked while the automatic recheck after a 409 is out, and asks for confirmation when it answers", async () => {
+                      const recheck = await startRecheck();
+
+                      expect(sendButton()).toBeDisabled();
+                      fireEvent.click(sendButton());
+                      await act(async () => {});
+                      expect(duplicateChecks()).toBe(2);
+                      expect(sentRequests()).toHaveLength(1);
+
+                      await act(async () => { recheck.resolve(FOUND); });
+
+                      expect(await screen.findByRole("dialog")).toHaveTextContent("중복 발송을 확인해 주세요");
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(duplicateChecks()).toBe(2);
+                    });
+
+                    it("keeps the lock when the recheck after a 409 fails, and frees it for a retry", async () => {
+                      const recheck = await startRecheck();
+
+                      await act(async () => { recheck.reject(new Error("network down")); });
+
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sendButton()).toBeEnabled();
+                    });
+
+                    it.each(["success", "failure"] as const)(
+                      "frees the retry at once when the recheck after a 409 is taken back, and ignores its late %s",
+                      async (kind) => {
+                        const recheck = await startRecheck();
+                        const original = body().value;
+
+                        disconnect();
+                        typeInto("grant", "1,700,000");
+                        // Nothing waits for the abandoned request: the screen asks to be checked again.
+                        await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                        expect(sendButton()).toBeEnabled();
+                        typeInto("grant", "1,800,000");
+                        expect(body().value).toBe(original);
+                        await reconnect();
+                        expect(sendButton()).toBeEnabled();
+
+                        const retry = pendingCheck();
+                        fireEvent.click(sendButton());
+                        await waitFor(() => expect(duplicateChecks()).toBe(3));
+                        expect(sendButton()).toBeDisabled();
+                        await act(async () => {
+                          if (kind === "success") recheck.resolve(FOUND);
+                          else recheck.reject(new Error("network down"));
+                        });
+
+                        // The old recheck neither opens its dialog, nor sends, nor frees the retry.
+                        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                        expect(sentRequests()).toHaveLength(1);
+                        expect(sendButton()).toBeDisabled();
+                        expect(successOf()).not.toBeInTheDocument();
+
+                        await act(async () => { retry.resolve(NO_MATCH); });
+                        await waitFor(() => expect(sentRequests()).toHaveLength(2));
+                        expect(sentRequests()[1]!.message).toBe(original);
+                        expect(sentRequests()[1]!.idempotencyKey).toBe(sentRequests()[0]!.idempotencyKey);
+                        await act(async () => {});
+                        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                        expect(sentRequests()).toHaveLength(2);
+                      },
+                    );
+
+                    it("lets a retry go on after the recheck was taken back for another year, before the old request answers", async () => {
+                      const recheck = await startRecheck();
+
+                      yearsMove([LAST, NOW]);
+                      yearsMove([LAST, NOW, NEXT]);
+
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                      mockDuplicateCheck.mockResolvedValueOnce(NO_MATCH);
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(sentRequests()).toHaveLength(2));
+                      await act(async () => { recheck.resolve(FOUND); });
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sentRequests()).toHaveLength(2);
+                    });
+                  });
+
+                  describe("a period typed in the box that has the focus", () => {
+                    const KEPT = `한봄|10|${AMOUNTS[NEXT]}`;
+                    const typeFifteen = async (user: ReturnType<typeof typist>) => {
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), "15");
+                      expect(field("duration").value).toBe("15");
+                      expect(body().value).toBe(KEPT);
+                    };
+
+                    const retype = async (user: ReturnType<typeof typist>, text: string) => {
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), text);
+                    };
+                    const SENT = "메시지 발송 요청이 접수되었습니다.";
+
+                    it("holds the queued quote when the connection returns before the box is left, and takes it back when another period is left", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await typeFifteen(user);
+                      await reconnect();
+
+                      // Not sent and not given up either: the period is not finished.
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      // What is on the screen is still what the box was left with: nothing moved.
+                      expect(field("duration").value).toBe("15");
+                      expect(body().value).toBe(KEPT);
+                      await user.tab();
+                      await act(async () => {});
+                      expect(body().value).toBe("한봄|15|{{fullPrice}}/{{grant}}/{{actualPrice}}");
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                    });
+
+                    it("does not revive a send taken back by the period that was left, and sends the original quote on a new attempt", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await typeFifteen(user);
+                      await user.tab();
+                      await act(async () => {});
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                      await retype(user, "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(body().value).toBe(KEPT);
+                      expect(sentRequests()).toHaveLength(0);
+                      mockDuplicateCheck.mockClear();
+
+                      const [request] = await send(1);
+                      expect(request!.message).toBe(KEPT);
+                      expect(request!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                    });
+
+                    it("keeps the queued quote waiting while the same period is typed again offline, and sends it once the connection returns", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await user.clear(field("duration"));
+                      // Nothing is taken back while the box holds something half typed.
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      expect(body().value).toBe(KEPT);
+                      expect(sentRequests()).toHaveLength(0);
+
+                      await reconnect();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(sentRequests()[0]!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("sends the queued quote once, and only when the box is left, if the connection returns before and the same period is typed again", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await typeFifteen(user);
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                      await retype(user, "10");
+                      await act(async () => {});
+                      // Typed back to what it was, but the box is not left yet.
+                      expect(sentRequests()).toHaveLength(0);
+                      await user.tab();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(sentRequests()[0]!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    const disconnect = () => act(() => onlineManager.setOnline(false));
+
+                    it("keeps waiting when the connection goes again before the box is left, and sends the unchanged quote once when it returns", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      disconnect();
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+
+                      // Offline again: nothing is posted into it, and the button is not given back.
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+
+                      await reconnect();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(sentRequests()[0]!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("keeps waiting through every disconnect and reconnect, and sends once", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      disconnect();
+                      await reconnect();
+                      disconnect();
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(sendButton()).toBeDisabled();
+
+                      await reconnect();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("takes the send back at once when the quote is changed while it waits offline after the box was left", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      disconnect();
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(sendButton()).toBeDisabled();
+
+                      typeInto("grant", "1,700,000");
+                      await act(async () => {});
+
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                    });
+
+                    // Offline again after the first reconnect, the box left: the amounts changed and put back are
+                    // each committed on the screen, and the send that never reached the network is not brought
+                    // back by the quote being the same again.
+                    const offlineAgainWithBoxLeft = async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      disconnect();
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(sendButton()).toBeDisabled();
+                    };
+
+                    it("does not send the old attempt when the amounts are changed and put back while it waits offline after the box was left", async () => {
+                      await offlineAgainWithBoxLeft();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      typeInto("grant", "1,700,000");
+                      typeInto("grant", "1,800,000");
+                      await reconnect();
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+
+                      // Asked to be checked again, it goes out once, from a check of its own.
+                      mockDuplicateCheck.mockClear();
+                      const [request] = await send(1);
+                      expect(request!.message).toBe(`한봄|10|${AMOUNTS[NEXT]}`);
+                      expect(request!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("does not send the old attempt when the template text is changed and put back while it waits offline after the box was left", async () => {
+                      await offlineAgainWithBoxLeft();
+
+                      refreshTemplate(CHANGED_BODY);
+                      refreshTemplate(`{{name}}|{{duration}}|${ALL}`);
+                      await reconnect();
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                    });
+
+                    it("leaves a send alone that is already on the network when the amounts are changed and put back", async () => {
+                      await open();
+                      let answer!: () => void;
+                      mockApiPost.mockImplementation((_url: string, payload: { receiver: string }) =>
+                        new Promise((resolve) => { answer = () => resolve(validSmsResponse(payload.receiver)); }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+
+                      typeInto("grant", "1,700,000");
+                      typeInto("grant", "1,800,000");
+                      await act(async () => {});
+
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      expect(sentRequests()).toHaveLength(1);
+                      await act(async () => { answer(); });
+                      expect(sentRequests()).toHaveLength(1);
+                    });
+
+                    // The first reconnect frees the send from the connection's pause, but it still waits for the
+                    // box: it is not on the network yet, so a year that changes is taken back all the same.
+                    it("takes a send waiting for the box back when the price year moves and comes back after the first reconnect", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                      disconnect();
+                      yearsMove([LAST, NOW]);
+                      // At once, with the box still holding the focus.
+                      await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                      expect(sendButton()).toBeEnabled();
+                      expect(field("duration")).toHaveFocus();
+                      yearsMove([LAST, NOW, NEXT]);
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(body().value).toBe(KEPT);
+                      await reconnect();
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(sendButton()).toBeEnabled();
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                    });
+
+                    it("lets a new attempt through after one waiting for the box was taken back for its year, and the old one cannot clobber it", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      yearsMove([LAST, NOW]);
+                      await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                      yearsMove([LAST, NOW, NEXT]);
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(sendButton()).toBeEnabled();
+
+                      const [request] = await send(1);
+                      expect(request!.message).toBe(KEPT);
+                      expect(request!.idempotencyKey).toBe(idempotencyKey);
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                    });
+
+                    // The first reconnect frees the send from the connection's pause, but it still waits for the
+                    // box: what is committed of the quote (here its template text) is compared at once, so a
+                    // change that comes back before the box is left does not bring the send back.
+                    it("takes a send waiting for the box back when the template text changes and comes back after the first reconnect", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                      refreshTemplate(CHANGED_BODY);
+                      // At once, with the box still holding the focus and nothing of it committed.
+                      await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                      expect(sendButton()).toBeEnabled();
+                      expect(field("duration")).toHaveFocus();
+                      refreshTemplate(WITH_ALL);
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(body().value).toBe(KEPT);
+                      disconnect();
+                      await reconnect();
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(sendButton()).toBeEnabled();
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                    });
+
+                    it("takes a send waiting offline back when the template text changes and comes back while the box has the focus", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await user.clear(field("duration"));
+                      refreshTemplate(CHANGED_BODY);
+                      await waitFor(() => expect(screen.getByText(RECHECK)).toBeInTheDocument());
+                      refreshTemplate(WITH_ALL);
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await reconnect();
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(sendButton()).toBeEnabled();
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                    });
+
+                    it("keeps a send waiting for the box when the template is refreshed with the same text and the same period is typed", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      refreshTemplate(WITH_ALL);
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(sentRequests()[0]!.idempotencyKey).toBe(idempotencyKey);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                    });
+
+                    it("sends nothing when the page is left while the send waits offline after the box was left", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await user.clear(field("duration"));
+                      await reconnect();
+                      disconnect();
+                      await user.type(field("duration"), "10");
+                      await user.tab();
+                      await act(async () => {});
+                      mounted.rerender(<QueryClientProvider client={queryClient}><div /></QueryClientProvider>);
+                      await reconnect();
+
+                      expect(sentRequests()).toHaveLength(0);
+                    });
+
+                    it("does not keep waiting for a box whose input the refreshed template no longer has", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await typeFifteen(user);
+                      await reconnect();
+                      expect(sendButton()).toBeDisabled();
+                      mockUseBranchTemplates.mockReturnValue([{ id: "t1", name: "지점 안내", content: `{{name}}|${AMOUNTS[NEXT]}` }]);
+                      sameClient();
+                      await act(async () => {});
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                    });
+
+                    it("sends nothing when the page is left while the send waits for the box to be left", async () => {
+                      const user = typist();
+                      await open();
+                      await queueSend();
+
+                      await typeFifteen(user);
+                      await reconnect();
+                      mounted.rerender(<QueryClientProvider client={queryClient}><div /></QueryClientProvider>);
+                      await act(async () => {});
+
+                      expect(sentRequests()).toHaveLength(0);
+                    });
+
+                    it("does not clear what is being typed when the answer to the send before it arrives", async () => {
+                      const user = typist();
+                      await open();
+                      let answer!: () => void;
+                      mockApiPost.mockImplementation((_url: string, payload: { receiver: string }) =>
+                        new Promise((resolve) => { answer = () => resolve(validSmsResponse(payload.receiver)); }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+
+                      await typeFifteen(user);
+                      await act(async () => { answer(); });
+
+                      expect(screen.getByText(SENT)).toBeInTheDocument();
+                      expect(chip("한봄")).toBeInTheDocument();
+                      expect(field("duration").value).toBe("15");
+                      expect(body().value).toBe(KEPT);
+                      await user.tab();
+                      await act(async () => {});
+                      // The period typed is the one of the draft that stayed.
+                      expect(chip("한봄")).toBeInTheDocument();
+                      expect(body().value).toBe("한봄|15|{{fullPrice}}/{{grant}}/{{actualPrice}}");
+                      expect(sentRequests()).toHaveLength(1);
+                    });
+
+                    const CHECKED = { data: { checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [], latestSentAt: null, payloadHash: "hash-current" } };
+                    const startCheck = async () => {
+                      let answer!: (value: unknown) => void;
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(1));
+                      return () => act(async () => { answer(CHECKED); });
+                    };
+
+                    it("waits for the box to be left when the duplicate check answers, and takes the changed quote back with a message", async () => {
+                      const user = typist();
+                      await open();
+                      const answer = await startCheck();
+
+                      await typeFifteen(user);
+                      await answer();
+
+                      // The period is not finished: nothing is judged or sent from what is typed.
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      await user.tab();
+                      await act(async () => {});
+
+                      expect(body().value).toBe("한봄|15|{{fullPrice}}/{{grant}}/{{actualPrice}}");
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                    });
+
+                    it("sends the unchanged quote once, after the box is left, when the period typed is the one it had", async () => {
+                      const user = typist();
+                      await open();
+                      const answer = await startCheck();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), "1");
+                      await answer();
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      await user.type(field("duration"), "0");
+                      expect(sentRequests()).toHaveLength(0);
+                      await user.tab();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(sentRequests()[0]!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("keeps waiting for the box through every disconnect and reconnect, then sends the unchanged quote once", async () => {
+                      const user = typist();
+                      await open();
+                      const answer = await startCheck();
+
+                      await user.clear(field("duration"));
+                      act(() => onlineManager.setOnline(false));
+                      await answer();
+                      await reconnect();
+                      act(() => onlineManager.setOnline(false));
+                      await reconnect();
+                      await user.type(field("duration"), "10");
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      await user.tab();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                    });
+
+                    it("takes the send back with a message when the quote changed before the duplicate check answered", async () => {
+                      await open();
+                      const answer = await startCheck();
+
+                      typeInto("grant", "1,700,000");
+                      await answer();
+
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                    });
+
+                    it("shows the duplicate dialog for the unchanged quote after the box is left, and sends once on its approval", async () => {
+                      const user = typist();
+                      await open();
+                      let answer!: (value: unknown) => void;
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(1));
+
+                      await user.clear(field("duration"));
+                      await user.type(field("duration"), "10");
+                      await act(async () => {
+                        answer({ data: { checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [91], latestSentAt: null, payloadHash: "hash-current" } });
+                      });
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      await user.tab();
+
+                      expect(await screen.findByRole("dialog")).toHaveTextContent("중복 발송을 확인해 주세요");
+                      expect(sentRequests()).toHaveLength(0);
+                      fireEvent.click(screen.getByRole("button", { name: "확인 후 발송" }));
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                    });
+
+                    // A change of the quote that was finished takes the check back for good: the same
+                    // quote put back afterwards is not the one that was asked about.
+                    it("does not send from the answer when another period was left offline and the original one put back before it", async () => {
+                      const user = typist();
+                      await open();
+                      const answer = await startCheck();
+                      disconnect();
+
+                      await typeFifteen(user);
+                      await user.tab();
+                      await act(async () => {});
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                      await retype(user, "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(body().value).toBe(KEPT);
+                      await reconnect();
+                      await answer();
+
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      expect(sendButton()).toBeEnabled();
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                    });
+
+                    it("does not open the duplicate dialog of the original quote after it was changed and put back", async () => {
+                      const user = typist();
+                      await open();
+                      let answer!: (value: unknown) => void;
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(1));
+
+                      await typeFifteen(user);
+                      await user.tab();
+                      await retype(user, "10");
+                      await user.tab();
+                      await act(async () => {
+                        answer({ data: { checkedAt: "2026-11-06T00:00:00.000Z", matchIds: [91], latestSentAt: null, payloadHash: "hash-current" } });
+                      });
+
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                    });
+
+                    it("lets a new attempt made after the change go on, whatever the old check answers later", async () => {
+                      const user = typist();
+                      await open();
+                      const answerOld = await startCheck();
+                      await typeFifteen(user);
+                      await user.tab();
+                      await act(async () => {});
+                      await retype(user, "10");
+                      await user.tab();
+                      await act(async () => {});
+                      expect(sendButton()).toBeEnabled();
+
+                      let answerNew!: (value: unknown) => void;
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise((resolve) => { answerNew = resolve; }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(2));
+                      expect(sendButton()).toBeDisabled();
+                      await answerOld();
+
+                      // The late answer of the old check neither sends nor frees the new attempt.
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+                      expect(sendButton()).toBeDisabled();
+                      mockApiPost.mockImplementation((_url: string, payload: { receiver: string }) =>
+                        Promise.resolve(validSmsResponse(payload.receiver)));
+                      await act(async () => { answerNew(CHECKED); });
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      await act(async () => {});
+                      expect(sentRequests()).toHaveLength(1);
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(2);
+                    });
+
+                    it("does not hold a failed old check against the new attempt either", async () => {
+                      const user = typist();
+                      await open();
+                      let failOld!: (error: unknown) => void;
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise((_resolve, reject) => { failOld = reject; }));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(1));
+                      await typeFifteen(user);
+                      await user.tab();
+                      await act(async () => {});
+                      expect(sendButton()).toBeEnabled();
+                      await retype(user, "10");
+                      await user.tab();
+                      await act(async () => {});
+                      mockDuplicateCheck.mockReturnValueOnce(new Promise(() => {}));
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(2));
+
+                      await act(async () => { failOld(new Error("network down")); });
+
+                      expect(sendButton()).toBeDisabled();
+                      expect(sentRequests()).toHaveLength(0);
+                    });
+
+                    it("keeps the check when the period typed away is typed back before the box is left", async () => {
+                      const user = typist();
+                      await open();
+                      const answer = await startCheck();
+                      await typeFifteen(user);
+                      await retype(user, "10");
+
+                      await answer();
+                      expect(sentRequests()).toHaveLength(0);
+                      await user.tab();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(sentRequests()[0]!.message).toBe(KEPT);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      expect(screen.queryByText(RECHECK)).not.toBeInTheDocument();
+                    });
+                  });
+
+                  describe("after a queued send was taken back", () => {
+                    it("sends the original quote again when the amounts are put back, and checks it again", async () => {
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      typeInto("grant", "1,700,000");
+                      expect(screen.getByText(RECHECK)).toBeInTheDocument();
+                      typeInto("grant", "1,800,000");
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                      mockDuplicateCheck.mockClear();
+
+                      const [request] = await send(1);
+                      expect(request!.message).toBe(`한봄|10|${AMOUNTS[NEXT]}`);
+                      expect(request!.idempotencyKey).toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+
+                    it("sends a changed quote on a new attempt of its own after one was taken back", async () => {
+                      await open();
+                      await queueSend();
+                      const [{ idempotencyKey }] = mockDuplicateCheck.mock.calls.map(([, payload]) => payload) as [{ idempotencyKey: string }];
+
+                      typeInto("grant", "1,700,000");
+                      await reconnect();
+                      expect(sentRequests()).toHaveLength(0);
+                      expect(sendButton()).toBeEnabled();
+                      mockDuplicateCheck.mockClear();
+
+                      const [request] = await send(1);
+                      expect(request!.message).toBe("한봄|10|2,300,000/1,700,000/500,000");
+                      expect(request!.idempotencyKey).not.toBe(idempotencyKey);
+                      expect(mockDuplicateCheck).toHaveBeenCalledTimes(1);
+                    });
+
+                    it("sends it when the connection returns after the quote is put back and sent again while offline", async () => {
+                      await open();
+                      await queueSend();
+
+                      typeInto("grant", "1,700,000");
+                      typeInto("grant", "1,800,000");
+                      fireEvent.click(sendButton());
+                      await waitFor(() => expect(mockDuplicateCheck).toHaveBeenCalledTimes(2));
+                      await act(async () => {});
+                      await reconnect();
+
+                      await waitFor(() => expect(sentRequests()).toHaveLength(1));
+                      expect(sentRequests()[0]!.message).toBe(`한봄|10|${AMOUNTS[NEXT]}`);
+                      await waitFor(() => expect(sendButton()).toBeEnabled());
+                    });
+                  });
+
+                  it("sends nothing when the page is left while the send waits", async () => {
+                    await open();
+                    await queueSend();
+
+                    // The page goes while the app, and so the queued request, stays.
+                    mounted.rerender(<QueryClientProvider client={queryClient}><div /></QueryClientProvider>);
+                    await reconnect();
+
+                    expect(sentRequests()).toHaveLength(0);
+                  });
+                });
+
+                it("are sent when the years did not move the year", async () => {
+                  withBranch();
+                  await openPrice();
+                  await pick("한봄");
+                  await selectTemplate("지점 안내");
+
+                  yearsMoveTo([LAST, NOW, NEXT]);
+
+                  const [request] = await send(1);
+                  expect(request!.message).toBe(`한봄|10|${AMOUNTS[NEXT]}`);
+                });
+              });
+            });
+
+          });
+        });
       });
     });
 

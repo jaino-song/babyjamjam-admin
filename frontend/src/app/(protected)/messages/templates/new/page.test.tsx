@@ -8,16 +8,16 @@ const mockPush = jest.fn();
 let mockHistoryLoading = false;
 let mockTemplates = [{ id: "one" }, { id: "two" }, { id: "three" }];
 
-jest.mock("next/navigation", () => ({ useRouter: () => ({ push: mockPush }) }));
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mockPush }),
+  usePathname: () => "/messages/templates/new",
+}));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
 jest.mock("@/hooks/useGetAuthUser", () => ({
   useGetAuthUser: () => ({ data: { role: "owner" } }),
 }));
 jest.mock("@/components/app/messages/MessageApprovalGate", () => ({
   useMessageSenderApproval: () => ({ data: { isApproved: true } }),
-}));
-jest.mock("@/features/document-jobs/DocumentJobsProvider", () => ({
-  useDocumentJobs: () => ({ total: 0 }),
 }));
 jest.mock("@/components/app/messages/useMessageHistoryListState", () => ({
   useMessageHistoryListState: () => ({
@@ -77,10 +77,10 @@ it("removes the back link and selects template creation immediately above settin
 it("shows the shared history counts and refreshes the branch template count after the editor mutation", async () => {
   const { container } = renderPage();
   const stat = getTemplateStat(container);
-  await waitFor(() => expect(within(stat).getByText("지점 템플릿")).toBeInTheDocument());
-  expect(stat.querySelector('[data-slot="stat-mini-value"]')).toHaveTextContent("3");
+  expect(within(stat).getByText("지점 템플릿")).toBeInTheDocument();
+  await waitFor(() => expect(stat.querySelector('[data-slot="stat-mini-value"]')).toHaveTextContent("3"));
   expect(messageTemplatesApi.list).toHaveBeenCalledWith(1, 100);
-  const values = Array.from(container.querySelectorAll('[data-slot="stat-mini-value"]')).map((node) => node.textContent);
+  const values = Array.from(container.querySelectorAll('[data-slot="stat-mini"] [data-slot="stat-mini-value"]')).map((node) => node.textContent);
   expect(values).toEqual(["12", "4", "5", "2", "1", "3"]);
   fireEvent.click(screen.getByRole("button", { name: "저장 테스트" }));
   await waitFor(() => expect(stat.querySelector('[data-slot="stat-mini-value"]')).toHaveTextContent("4"));
@@ -91,7 +91,7 @@ it("uses the StatsBar skeleton while the template count loads", () => {
   jest.mocked(messageTemplatesApi.list).mockReturnValue(new Promise(() => {}));
   const { container } = renderPage();
   const stat = getTemplateStat(container);
-  expect(within(stat).queryByText("지점 템플릿")).not.toBeInTheDocument();
+  expect(within(stat).getByText("지점 템플릿")).toBeVisible();
   expect(stat.querySelector('[data-slot="stat-mini-value"]')).toBeEmptyDOMElement();
   expect(stat.querySelector('[data-slot="stat-mini-value"]')).toHaveClass("skeleton-base");
 });
@@ -99,13 +99,13 @@ it("uses the StatsBar skeleton while the template count loads", () => {
 it("keeps a loaded template count visible while history is loading", async () => {
   mockHistoryLoading = true;
   const { container } = renderPage();
-  await waitFor(() => expect(within(getTemplateStat(container)).getByText("지점 템플릿")).toBeInTheDocument());
-  expect(getTemplateStat(container).querySelector('[data-slot="stat-mini-value"]')).toHaveTextContent("3");
+  expect(within(getTemplateStat(container)).getByText("지점 템플릿")).toBeInTheDocument();
+  await waitFor(() => expect(getTemplateStat(container).querySelector('[data-slot="stat-mini-value"]')).toHaveTextContent("3"));
 });
 
 it("shows an unknown count after a failed template load", async () => {
   jest.mocked(messageTemplatesApi.list).mockRejectedValue(new Error("unavailable"));
   const { container } = renderPage();
-  await waitFor(() => expect(within(getTemplateStat(container)).getByText("지점 템플릿")).toBeInTheDocument());
-  expect(getTemplateStat(container).querySelector('[data-slot="stat-mini-value"]')).toHaveTextContent("—");
+  expect(within(getTemplateStat(container)).getByText("지점 템플릿")).toBeInTheDocument();
+  await waitFor(() => expect(getTemplateStat(container).querySelector('[data-slot="stat-mini-value"]')).toHaveTextContent("—"));
 });
