@@ -47,7 +47,7 @@ export function sameAssignment(first: BundleSelection | undefined, second: Bundl
 }
 
 export function isCaseRequest(path: string): boolean {
-    return /^\/(?:context|header|finalize|sessions\/\d+(?:\/submit)?)$/.test(path);
+    return /^\/(?:context|header|finalize|missing-session|sessions\/\d+(?:\/submit)?)$/.test(path);
 }
 
 export function caregiverHeaders(path: string, caseId: string | undefined, json: boolean): HeadersInit {

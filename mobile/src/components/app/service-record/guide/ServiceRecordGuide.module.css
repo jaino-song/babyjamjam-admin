@@ -1300,3 +1300,59 @@
     display: none;
   }
 }
+
+.m-btn.session-outline {
+  border: 2px solid hsl(var(--v3-primary));
+  background: white;
+  color: hsl(var(--v3-primary));
+}
+
+.card.pending {
+  border: 2px solid #e9bb19;
+  background: #fff9d9;
+}
+
+.cal-sheet.movement-sheet {
+  height: auto;
+  gap: 14px;
+  padding: 24px 20px;
+}
+
+.movement-sheet .m-btn {
+  flex: none;
+}
+
+.movement-sheet p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.55;
+  color: hsl(var(--v3-text-muted));
+}
+
+.movement-table {
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid hsl(var(--v3-border));
+}
+
+.movement-table > div {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 12px 0;
+  text-align: center;
+}
+
+.movement-table > div:first-child {
+  background: hsl(var(--v3-dim-white));
+}
+
+.movement-table > div:nth-child(2) {
+  font-weight: 700;
+  color: hsl(var(--v3-primary));
+  background: hsl(var(--v3-primary-light));
+}
+
+.movement-table.undo > div:nth-child(2) {
+  color: hsl(var(--v3-burgundy));
+  background: #fff1f2;
+}

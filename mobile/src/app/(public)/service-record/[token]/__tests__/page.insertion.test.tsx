@@ -9,7 +9,7 @@ let mockToken = "test-token";
 jest.mock("next/navigation", () => ({ useParams: () => ({ token: mockToken }) }));
 jest.mock("@/hooks/useTokenBusinessDayCalendar", () => ({
     useTokenBusinessDayCalendar: () => ({
-        calendar: { withServiceDays: () => ({}), isBusinessDay: () => true },
+        calendar: { withServiceDays: () => ({}), isBusinessDay: (date: string) => !["2026-12-13", "2026-12-27"].includes(date) },
         ready: true,
         error: null,
         retry: jest.fn(),
@@ -43,6 +43,7 @@ jest.mock("@/components/app/service-record/ServiceRecordWizard", () => ({
                         <button onClick={props.onDeleteSession}>confirm delete</button>
                     </>
                 ) : null}
+                {props.slots?.serviceDateSheet}
                 {props.slots?.submitModal}
                 {props.slots?.deleteModal}
                 {props.slots?.errorNotification}
@@ -687,3 +688,107 @@ it.each([["submit", "확인"], ["delete", "삭제"]])(
         expect(window.sessionStorage.getItem(draftKey("2"))).toBeNull();
     },
 );
+
+describe("caregiver missing sessions", () => {
+    beforeEach(() => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date("2026-12-30T01:00:00Z"));
+    });
+    afterEach(() => jest.useRealTimers());
+
+    function installChange(serviceDate: string, index: number, holiday: boolean) {
+        const { setContext, mutate } = installFetch(null);
+        const original = { ...serviceContext(null), missingSessionEnabled: true };
+        const moves = original.sessions.filter((row) => row.sessionIndex >= index)
+            .map((row) => ({ serviceDate: row.serviceDate, from: row.sessionIndex, to: row.sessionIndex + 1 }));
+        const blank = { ...INSERTED_DAY, serviceDate, sessionIndex: index, insertedBlank: true, canRemoveBlank: true };
+        const inserted = {
+            ...original, insertionMarker: "1",
+            sessions: [...original.sessions.map((row) => row.sessionIndex < index ? row : { ...row, sessionIndex: row.sessionIndex + 1 }), blank],
+        };
+        setContext(original);
+        mutate.mockImplementation((url, request) => {
+            expect(url).toBe("/api/service-record/test-token/missing-session");
+            const { confirm, action } = JSON.parse(String(request?.body));
+            const undo = action === "undo";
+            if (confirm) setContext(undo ? { ...original, insertionMarker: "2" } : inserted);
+            return json({
+                serviceDate, sessionIndex: index, rowId: blank.id, insertionMarker: undo ? "2" : "1",
+                fingerprint: "plan", requiresHolidayConfirmation: holiday && !undo,
+                moves: undo ? moves.map(({ from, to, serviceDate }) => ({ from: to, to: from, serviceDate })) : moves,
+            });
+        });
+        return mutate;
+    }
+
+    async function selectDate(name: string) {
+        fireEvent.click(screen.getByRole("button", { name }));
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "확인" })); });
+    }
+
+    it("adds a yellow blank on confirm, then reverses only that blank through the previewed undo", async () => {
+        const mutate = installChange("2026-12-15", 7, false);
+        await openPage();
+        fireEvent.click(screen.getByRole("button", { name: "누락 회차 추가" }));
+        await selectDate("2026.12.15(화) 추가");
+        expect(screen.getByText("빠진 기록을 추가할까요?")).toBeVisible();
+        expect(mutate).toHaveBeenCalledTimes(1);
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "7회차로 추가하기" })); });
+        const blank = dayCard(7, "입력 가능");
+        expect(blank).toHaveAttribute("data-state", "inserted");
+        expect(dayCard(8, "제출완료")).toHaveTextContent("2026.12.16");
+        fireEvent.click(blank);
+        await act(async () => { mockWizardProps.onRemoveBlank!(); });
+        expect(screen.getByText("추가한 회차를 삭제할까요?")).toBeVisible();
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "추가된 회차 삭제" })); });
+        expect(JSON.parse(String(mutate.mock.calls[3][1]?.body))).toMatchObject({ action: "undo", confirm: true, fingerprint: "plan" });
+        expect(dayCard(7, "제출완료")).toHaveTextContent("2026.12.16");
+    });
+
+    it("lets the caregiver reselect instead of committing a holiday, then opens the confirmed next date", async () => {
+        const mutate = installChange("2026-12-27", 13, true);
+        await openPage();
+        fireEvent.click(screen.getByRole("button", { name: "누락 회차 추가" }));
+        await selectDate("2026.12.27(일) 주말");
+        fireEvent.click(screen.getByRole("button", { name: "날짜 다시 선택" }));
+        expect(mutate).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String(mutate.mock.calls[0][1]?.body))).toMatchObject({ confirm: false });
+        await selectDate("2026.12.27(일) 주말");
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "이 날짜에 작성하기" })); });
+        expect(mockWizardProps.day).toBe(13);
+        expect(mockWizardProps.draft._date).toBe("2026-12-27");
+        expect(mockWizardProps.onRemoveBlank).toBeDefined();
+    });
+
+    it("keeps an untouched row removable when the date was chosen in the next session form", async () => {
+        installChange("2026-12-27", 13, true);
+        await openPage();
+        fireEvent.click(dayCard(13, "입력 가능"));
+        act(() => mockWizardProps.onOpenDateSheet!());
+        await selectDate("2026.12.27(일) 주말");
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "이 날짜에 작성하기" })); });
+        expect(mockWizardProps.onRemoveBlank).toBeDefined();
+        backToOverview();
+        fireEvent.click(dayCard(13, "입력 가능"));
+        expect(mockWizardProps.onRemoveBlank).toBeDefined();
+    });
+
+    it("requires holiday and order confirmation before carrying the active form to the new row", async () => {
+        const mutate = installChange("2026-12-13", 6, true);
+        await openPage();
+        fireEvent.click(dayCard(13, "입력 가능"));
+        fireEvent.change(screen.getByLabelText("notes"), { target: { value: "in progress" } });
+        act(() => mockWizardProps.onOpenDateSheet!());
+        await selectDate("2026.12.13(일) 주말");
+        expect(screen.getByText("일요일은 기본 서비스 제공일이 아니에요. 정말 6회차 제공기록을 이 날짜에 기록할까요?")).toBeVisible();
+        expect(screen.queryByRole("checkbox")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "계속하기" }));
+        expect(screen.getByText("회차 순서가 바뀌어요")).toBeVisible();
+        expect(mutate).toHaveBeenCalledTimes(1);
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "6회차로 입력하기" })); });
+        expect(JSON.parse(String(mutate.mock.calls[1][1]?.body))).toMatchObject({ action: "insert", confirm: true, holidayConfirmed: true, fingerprint: "plan" });
+        expect(mockWizardProps.day).toBe(6);
+        expect(mockWizardProps.draft).toMatchObject({ _date: "2026-12-13", notes: "in progress" });
+        expect(mockWizardProps.onRemoveBlank).toBeUndefined();
+    });
+});

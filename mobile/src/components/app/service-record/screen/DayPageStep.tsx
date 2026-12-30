@@ -104,6 +104,7 @@ export type DayPageStepProps = Pick<
     title?: string;
     /** The service-date field's state, owned by the screen root so it outlives this step (SRW:529-536). */
     dateState: ServiceDateFieldState;
+    onRemoveBlank?: () => void;
     onOpenDateSheet?: () => void;
     serviceDateError?: string | null;
     sessionLocked?: boolean;
@@ -131,6 +132,7 @@ export function DayPageStep({
     onToggleMulti,
     onNextPage,
     dateState,
+    onRemoveBlank,
     onOpenDateSheet,
     serviceDateError,
     sessionLocked = false,
@@ -139,7 +141,7 @@ export function DayPageStep({
     const { submittedPageKey, setSubmittedPageKey } = dateState;
 
     const currentDayPage = DAY_PAGES[pageIdx] ?? DAY_PAGES[0];
-    const { currentServiceDate } = resolvePlannedDates({
+    const { currentServiceDate, currentSession } = resolvePlannedDates({
         context, day, adminMode: false, draft, defaultDate,
     });
     const numericErrors = getServiceRecordNumericErrors(draft);
@@ -190,7 +192,7 @@ export function DayPageStep({
                 readOnly
                 aria-haspopup="dialog"
                 placeholder={SERVICE_DATE_PLACEHOLDER}
-                disabled={isRecordFinalized || sessionLocked}
+                disabled={isRecordFinalized || sessionLocked || currentSession?.insertedBlank}
                 value={currentServiceDate}
                 onClick={onOpenDateSheet}
                 onKeyDown={(event) => {
@@ -240,6 +242,11 @@ export function DayPageStep({
                 </fieldset>
             </div>
             <StickyActionBar data-component={child("body_nav")}>
+                {pageIdx === 0 && onRemoveBlank && (
+                    <Button data-component={child("body_nav_remove-blank")} type="button" variant="v3-outline" size="md"
+                        className="min-h-[46px] h-auto px-1 text-base whitespace-normal break-keep border-v3-burgundy text-v3-burgundy"
+                        disabled={sessionLocked} onClick={onRemoveBlank}>추가된 회차 삭제</Button>
+                )}
                 <Button className="h-[46px] text-base" type="button" variant="v3" size="md" onClick={handleNextPage} disabled={sessionLocked}>
                     {editing ? SAVE_SECTION_LABEL : NEXT_LABEL}
                 </Button>
