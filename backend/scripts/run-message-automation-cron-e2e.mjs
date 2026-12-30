@@ -1,4 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { buildArgv } from "jest";
+
+// Parse before creating a database: Jest can exit during CLI validation or help.
+const jestArgs = process.argv.slice(2);
+const configArgs = Object.hasOwn(await buildArgv(jestArgs), "config")
+    ? []
+    : ["--config", "jest.full-flow.config.ts"];
 
 const databaseName = "bjj_message_cron_e2e";
 const databaseUrl = `postgresql://postgres@localhost:5432/${databaseName}`;
@@ -38,11 +45,12 @@ try {
     run("pnpm", [
         "exec",
         "jest",
+        ...configArgs,
         "test/e2e/message-automation-cron",
         "--testPathIgnorePatterns=/node_modules/",
         "--runInBand",
         "--passWithNoTests",
-        ...process.argv.slice(2),
+        ...jestArgs,
     ]);
 } finally {
     dropDatabase();

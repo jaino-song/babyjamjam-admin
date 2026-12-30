@@ -8,26 +8,78 @@ import { z } from "zod";
 import type { MissingSessionAuditRow } from "infrastructure/database/repositories/admin-service-record-missing-session.repository";
 import type { MissingSessionMove } from "interface/dto/admin-service-record-missing-session.dto";
 
+const plannedSlot = z.object({
+    sessionIndex: z.number().int().positive(),
+    serviceDate: z.iso.date(),
+    originalDate: z.iso.date(),
+    scheduleId: z.number().int().positive(),
+    employeeId: z.number().int().positive(),
+    assignmentId: z.string().min(1),
+    provenanceVersion: z.string().min(1),
+});
+
+const savedTail = plannedSlot.extend({
+    displaced: z.array(plannedSlot.extend({ shiftedDate: z.iso.date() })).optional(),
+});
+type SavedTail = z.infer<typeof savedTail>;
+
 const auditDetails = z.object({
+    action: z.enum(["insert", "undo"]).optional(),
     serviceDate: z.iso.date(),
     sessionIndex: z.number().int().positive(),
     moves: z.array(z.object({
         serviceDate: z.iso.date(),
         from: z.number().int().positive(),
         to: z.number().int().positive(),
-    })).min(1),
+    })),
 });
 
 const auditOrdering = z.object({ revisionNumber: z.number().int().nonnegative() });
 
-export function readInsertionDetails(row: MissingSessionAuditRow) {
+function readMovement(row: MissingSessionAuditRow) {
     const parsed = auditDetails.safeParse(row.afterPayload);
     if (!parsed.success) return null;
     const detail = parsed.data;
-    if (detail.moves.some((move, offset) => move.from !== detail.sessionIndex + offset
-        || move.to !== move.from + 1
+    const undo = detail.action === "undo";
+    if (detail.moves.some((move, offset) => move.from !== detail.sessionIndex + offset + Number(undo)
+        || move.to !== move.from + (undo ? -1 : 1)
         || move.serviceDate <= (detail.moves[offset - 1]?.serviceDate ?? detail.serviceDate))) return null;
     return detail;
+}
+
+export function readInsertionDetails(row: MissingSessionAuditRow) {
+    const detail = readMovement(row);
+    if (!detail || detail.action === "undo" || !detail.moves.length) return null;
+    const { serviceDate, sessionIndex, moves } = detail;
+    return { serviceDate, sessionIndex, moves };
+}
+
+/** Each insert consumes the last planned slot, irrespective of where it was added.
+ * Undo restores the last consumed slot even when removing an older blank first. */
+export function readRemovalTail(newestFirst: readonly MissingSessionAuditRow[]): SavedTail | null {
+    let removed = 0;
+    const deferred: NonNullable<SavedTail["displaced"]> = [];
+    for (const row of newestFirst) {
+        const detail = readMovement(row);
+        if (!detail) return null;
+        if (detail.action === "undo") {
+            // An out-of-order undo can restore a tail before a later holiday
+            // blank is removed. Keep dates still displaced by that blank.
+            const undo = z.object({ restoreTail: savedTail.nullish() }).safeParse(row.afterPayload);
+            if (!undo.success) return null;
+            deferred.push(...(undo.data.restoreTail?.displaced ?? []));
+            removed++;
+        } else if (removed > 0) {
+            removed--;
+        } else {
+            const result = z.object({ restoreTail: savedTail }).safeParse(row.afterPayload);
+            if (!result.success) return null;
+            const tail = result.data.restoreTail;
+            if (deferred.length) tail.displaced = [...deferred, ...(tail.displaced ?? [])];
+            return tail;
+        }
+    }
+    return null;
 }
 
 export function currentSessionIndexAfterInsertions(
@@ -42,7 +94,7 @@ export function currentSessionIndexAfterInsertions(
         const later = ordering.success ? revision.revisionNumber <= ordering.data.revisionNumber
             : revision.confirmedAt < row.createdAt;
         if (!later) continue;
-        const move = readInsertionDetails(row)?.moves.find(({ from }) => from === sessionIndex);
+        const move = readMovement(row)?.moves.find(({ from }) => from === sessionIndex);
         if (move) sessionIndex = move.to;
     }
     return sessionIndex;
@@ -93,6 +145,7 @@ export interface MissingSessionPlan {
     assignment: MissingSessionAssignment;
     moves: MissingSessionMove[];
     updates: SessionUpdate[];
+    restoreTail?: SavedTail | null;
     planned: ServiceRecordPlannedSession[] | null;
 }
 
@@ -113,11 +166,11 @@ function coveringAssignments(assignments: MissingSessionAssignment[], date: stri
 type SessionKeys = Pick<MissingSessionDay, "caseSessionIndex" | "scheduleId" | "sessionIndex">;
 
 /** Model the two immediate PostgreSQL unique constraints in actual statement order. */
-function keysAllowInsertion(
+function keysAllowChanges(
     days: MissingSessionDay[],
     updates: SessionUpdate[],
     scheduleId: number,
-    index: number,
+    index: number | null,
     nextOpenIndex: number,
     totalSessions: number,
 ): boolean {
@@ -140,7 +193,7 @@ function keysAllowInsertion(
         if (day.scheduleId !== null) scheduleKeys.delete(scheduleKey(day.scheduleId, day.sessionIndex));
         if (!reserve({ caseSessionIndex, scheduleId: day.scheduleId, sessionIndex }, day.locked)) return false;
     }
-    if (!reserve({ caseSessionIndex: index, scheduleId, sessionIndex: index }, false)) return false;
+    if (index !== null && !reserve({ caseSessionIndex: index, scheduleId, sessionIndex: index }, false)) return false;
 
     // Drafts and gaps write aligned keys. A later slot can only open once
     // every slot from nextOpenIndex up to that slot has been submitted, so
@@ -162,6 +215,8 @@ function insertIntoPlannedVector(
     index: number,
     assignment: MissingSessionAssignment,
     calendar: KrBusinessDayCalendar,
+    restoreTail: SavedTail | null,
+    append: boolean,
 ): ServiceRecordPlannedSession[] | null {
     if (!source.planned) return null;
     const inserted = {
@@ -175,6 +230,15 @@ function insertIntoPlannedVector(
     };
     const plan = [...source.planned.slice(0, index - 1), inserted, ...source.planned.slice(index - 1, -1)]
         .map((entry, offset) => ({ ...entry, sessionIndex: offset + 1 }));
+    // A late next-session exception can overtake several unrecorded plan
+    // dates. Only move overlapping future slots, retaining irregular gaps.
+    if (append) {
+        for (let i = index; i < plan.length; i++) {
+            const slot = plan[i]!;
+            if (slot.serviceDate > plan[i - 1]!.serviceDate) break;
+            slot.serviceDate = calendar.nextBusinessDay(plan[i - 1]!.serviceDate);
+        }
+    }
     // Index N has already been proved unused. Preserve actual day dates and
     // their ownership, even if an older plan still has a draft's prior date.
     for (const day of source.days) {
@@ -183,6 +247,13 @@ function insertIntoPlannedVector(
         if (entry.scheduleId !== day.scheduleId || entry.employeeId !== day.employeeId) return null;
         if (oldIndex >= index) entry.serviceDate = missingSessionDate(day.serviceDate);
         else if (entry.serviceDate !== missingSessionDate(day.serviceDate)) return null;
+    }
+    if (restoreTail) {
+        const displaced = plan.slice(index).flatMap((entry, offset) => {
+            const previous = source.planned![index - 1 + offset]!;
+            return entry.serviceDate === previous.serviceDate ? [] : [{ ...previous, shiftedDate: entry.serviceDate }];
+        });
+        if (displaced.length) restoreTail.displaced = displaced;
     }
     try {
         return validateServiceRecordScheduleVector(plan, source.totalSessions, calendar, { persisted: true });
@@ -195,14 +266,18 @@ function planForDate(
     source: MissingSessionSource,
     date: string,
     calendar: KrBusinessDayCalendar,
+    allowNext = false,
 ): MissingSessionPlan | null {
     const owners = coveringAssignments(source.activeAssignments, date);
     const [assignment] = owners;
     if (owners.length !== 1 || assignment?.scheduleId !== source.activeScheduleId) return null;
     const firstLater = source.days.findIndex((day) => missingSessionDate(day.serviceDate) > date);
-    if (firstLater < 1) return null;
-    const suffix = source.days.slice(firstLater);
-    const index = suffix[0]!.caseSessionIndex!;
+    const append = firstLater === -1 && allowNext;
+    if (!append && firstLater < 1) return null;
+    const suffix = append ? [] : source.days.slice(firstLater);
+    const previous = source.days.at(-1);
+    if (append && previous && !previous.locked) return null;
+    const index = append ? (previous?.caseSessionIndex ?? 0) + 1 : suffix[0]!.caseSessionIndex!;
     if (suffix.some((day, offset) => day.caseSessionIndex !== index + offset
         || day.scheduleId === null || day.employeeId === null
         || day.sessionIndex >= 2_147_483_647)) return null;
@@ -220,12 +295,13 @@ function planForDate(
     const updates = suffix.map((day, offset) => ({
         day, caseSessionIndex: index + offset + 1, sessionIndex: day.sessionIndex + 1,
     })).reverse();
-    const planned = insertIntoPlannedVector(source, date, index, assignment, calendar);
+    const restoreTail = source.planned ? { ...source.planned.at(-1)! } : null;
+    const planned = insertIntoPlannedVector(source, date, index, assignment, calendar, restoreTail, append);
     if (source.planned && !planned) return null;
     const lastSubmitted = updates.find(({ day }) => day.locked);
-    if (!lastSubmitted) return null;
-    const nextOpenIndex = lastSubmitted.caseSessionIndex + 1;
-    if (nextOpenIndex <= source.totalSessions) {
+    if (!lastSubmitted && !append) return null;
+    const nextOpenIndex = lastSubmitted ? lastSubmitted.caseSessionIndex + 1 : index;
+    if (lastSubmitted && nextOpenIndex <= source.totalSessions) {
         const existing = updates.find(({ caseSessionIndex }) => caseSessionIndex === nextOpenIndex);
         const lastDate = missingSessionDate(lastSubmitted.day.serviceDate);
         const current = source.activeAssignments.find(({ scheduleId }) => scheduleId === source.activeScheduleId);
@@ -237,12 +313,13 @@ function planForDate(
         if (nextDate > source.endDate || nextOwners.length !== 1
             || nextOwners[0]?.scheduleId !== source.activeScheduleId) return null;
     }
-    if (!keysAllowInsertion(source.days, updates, assignment.scheduleId, index, nextOpenIndex, source.totalSessions)) return null;
+    if (!keysAllowChanges(source.days, updates, assignment.scheduleId, index, nextOpenIndex, source.totalSessions)) return null;
     return {
         serviceDate: date,
         sessionIndex: index,
         assignment,
         updates,
+        restoreTail,
         planned,
         moves: suffix.map((day) => ({
             serviceDate: missingSessionDate(day.serviceDate),
@@ -252,24 +329,41 @@ function planForDate(
     };
 }
 
+function validRows(source: MissingSessionSource, maxIndex: number): boolean {
+    const { days } = source;
+    return !days.some((day, offset) => day.branchId !== source.branchId
+        || day.caseSessionIndex === null || day.caseSessionIndex < 1 || day.caseSessionIndex > maxIndex
+        || day.sessionIndex < 1
+        || (offset > 0 && (days[offset - 1]!.caseSessionIndex! >= day.caseSessionIndex
+            || days[offset - 1]!.serviceDate >= day.serviceDate)));
+}
+
 export function eligibleMissingSessionPlans(
     source: MissingSessionSource,
     calendar: KrBusinessDayCalendar,
     today: string,
+    options: { confirmedDate?: string; includeNext?: boolean } = {},
 ): MissingSessionPlan[] {
     const { days, totalSessions } = source;
+    if (totalSessions < 1 || !validRows(source, totalSessions - 1)) return [];
     const submitted = days.filter((day) => day.locked && day.submittedAt !== null);
-    if (submitted.length < 2 || days.some((day, offset) => day.branchId !== source.branchId
-        || day.caseSessionIndex === null || day.caseSessionIndex < 1 || day.caseSessionIndex >= totalSessions
-        || day.sessionIndex < 1
-        || (offset > 0 && (days[offset - 1]!.caseSessionIndex! >= day.caseSessionIndex
-            || days[offset - 1]!.serviceDate >= day.serviceDate)))) return [];
-
     const occupied = new Set(days.map(({ serviceDate }) => missingSessionDate(serviceDate)));
-    const start = offsetDate(missingSessionDate(submitted[0]!.serviceDate), 1);
-    const end = missingSessionDate(submitted.at(-1)!.serviceDate);
     const plans: MissingSessionPlan[] = [];
     try {
+        const date = options.confirmedDate;
+        if (date !== undefined) {
+            if (!z.iso.date().safeParse(date).success || occupied.has(date) || date > today
+                || date < source.startDate || date > source.endDate) return [];
+            const allowNext = !calendar.isBusinessDay(date) && options.includeNext === true;
+            const between = submitted.length >= 2 && date > missingSessionDate(submitted[0]!.serviceDate)
+                && date < missingSessionDate(submitted.at(-1)!.serviceDate);
+            if (!between && !(allowNext && (!days.length || date > missingSessionDate(days.at(-1)!.serviceDate)))) return [];
+            const plan = planForDate(source, date, calendar, allowNext);
+            return plan ? [plan] : [];
+        }
+        if (submitted.length < 2) return [];
+        const start = offsetDate(missingSessionDate(submitted[0]!.serviceDate), 1);
+        const end = missingSessionDate(submitted.at(-1)!.serviceDate);
         for (let date = start > source.startDate ? start : source.startDate;
             date < end && date <= source.endDate && date <= today; date = offsetDate(date, 1)) {
             if (occupied.has(date) || !calendar.isBusinessDay(date)) continue;
@@ -281,4 +375,90 @@ export function eligibleMissingSessionPlans(
         return [];
     }
     return plans;
+}
+
+function restorePlannedVector(
+    source: MissingSessionSource,
+    calendar: KrBusinessDayCalendar,
+    index: number,
+    tail: SavedTail,
+    deferred: NonNullable<SavedTail["displaced"]>,
+): ServiceRecordPlannedSession[] | null {
+    if (!source.planned || tail.sessionIndex !== source.totalSessions) return null;
+    const { displaced, ...last } = tail;
+    const plan = [...source.planned.slice(0, index - 1), ...source.planned.slice(index), last]
+        .map((slot, offset) => ({ ...slot, sessionIndex: offset + 1 }));
+    const occupied = new Set<number>();
+    for (const day of source.days) {
+        const old = day.caseSessionIndex!;
+        if (old === index) continue;
+        const entry = plan[(old < index ? old : old - 1) - 1]!;
+        if (entry.scheduleId !== day.scheduleId || entry.employeeId !== day.employeeId
+            || entry.serviceDate !== missingSessionDate(day.serviceDate)) return null;
+        occupied.add(entry.sessionIndex);
+    }
+    try {
+        for (let i = index - 1; i < plan.length; i++) {
+            const slot = plan[i]!;
+            if (occupied.has(slot.sessionIndex)) continue;
+            const prior = displaced?.find((entry) => entry.shiftedDate === slot.serviceDate
+                && entry.originalDate === slot.originalDate && entry.assignmentId === slot.assignmentId);
+            if (prior) slot.serviceDate = prior.serviceDate;
+            // A newer submission may now occupy the historical tail's date.
+            const previous = plan[i - 1];
+            if (previous && previous.serviceDate >= slot.serviceDate) {
+                const shiftedDate = calendar.nextBusinessDay(previous.serviceDate);
+                deferred.push({ ...slot, shiftedDate });
+                slot.serviceDate = shiftedDate;
+            }
+        }
+        return validateServiceRecordScheduleVector(plan, source.totalSessions, calendar, { persisted: true });
+    } catch {
+        return null;
+    }
+}
+
+/** The caller verifies creation history and emptiness under the case lock.
+ * Delete the blank first, then apply these updates in ascending order. */
+export function planMissingSessionRemoval(
+    source: MissingSessionSource,
+    calendar: KrBusinessDayCalendar,
+    dayId: string,
+    restoreTail: SavedTail | null,
+): MissingSessionPlan | null {
+    if (!validRows(source, source.totalSessions)) return null;
+    const position = source.days.findIndex(({ id }) => id === dayId);
+    const target = source.days[position];
+    if (!target || target.locked || target.submittedAt !== null) return null;
+    const index = target.caseSessionIndex!;
+    const date = missingSessionDate(target.serviceDate);
+    const owners = coveringAssignments(source.activeAssignments, date);
+    const [assignment] = owners;
+    if (owners.length !== 1 || !assignment || assignment.scheduleId !== source.activeScheduleId
+        || assignment.employeeId !== target.employeeId || assignment.scheduleId !== target.scheduleId
+        || index !== target.sessionIndex) return null;
+    const suffix = source.days.slice(position + 1);
+    if (suffix.some((day, offset) => day.caseSessionIndex !== index + offset + 1
+        || day.scheduleId === null || day.employeeId === null || day.sessionIndex <= 1)) return null;
+    const updates = suffix.map((day, offset) => ({
+        day, caseSessionIndex: index + offset, sessionIndex: day.sessionIndex - 1,
+    }));
+    const retained = source.days.filter((day) => day !== target);
+    const lastSubmitted = retained.filter(({ locked }) => locked).at(-1)?.caseSessionIndex ?? 0;
+    const next = lastSubmitted < index ? lastSubmitted + 1 : lastSubmitted;
+    if (!keysAllowChanges(retained, updates, assignment.scheduleId, null, next, source.totalSessions)) return null;
+    const deferred: NonNullable<SavedTail["displaced"]> = [];
+    const planned = restoreTail ? restorePlannedVector(source, calendar, index, restoreTail, deferred) : null;
+    if (!!source.planned !== !!restoreTail || (source.planned && !planned)) return null;
+    return {
+        serviceDate: date,
+        sessionIndex: index,
+        assignment,
+        updates,
+        planned,
+        restoreTail: restoreTail && deferred.length ? { ...restoreTail, displaced: deferred } : null,
+        moves: updates.map(({ day, caseSessionIndex }) => ({
+            serviceDate: missingSessionDate(day.serviceDate), from: day.caseSessionIndex!, to: caseSessionIndex,
+        })),
+    };
 }

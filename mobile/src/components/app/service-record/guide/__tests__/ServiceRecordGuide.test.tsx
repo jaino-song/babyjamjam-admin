@@ -20,12 +20,15 @@ const TITLES = [
     '"입력 가능" 회차를 눌러 기록을 시작하세요',
     "서비스 제공 기록을 작성해 주세요",
     "최종 확인 후 산모님께 서명을 받아요",
+    "빠진 날짜를 선택해요",
+    "노란 카드는 빈 회차예요",
+    "빈 회차를 잘못 추가했다면",
     "제출한 기록도 고치거나 지울 수 있어요",
 ];
-const SLIDE_KEYS = ["intro", "basics", "grid", "form", "sign", "edit"] as const;
+const SLIDE_KEYS = ["intro", "basics", "grid", "form", "sign", "missing", "pending", "undo", "edit"] as const;
 
 const dialog = () => screen.getByRole("dialog", { name: "제공기록지 작성 가이드" });
-const counter = () => within(dialog()).getByText(/^\d \/ 6$/).textContent;
+const counter = () => within(dialog()).getByText(/^\d \/ 9$/).textContent;
 const nextButton = () => within(dialog()).getByRole("button", { name: /^(다음|기본정보 입력 시작)$/ });
 const prevButton = () => within(dialog()).getByRole("button", { name: "이전" });
 
@@ -63,19 +66,19 @@ describe("ServiceRecordGuide", () => {
         expect(skip).not.toHaveClass("rounded-full");
     });
 
-    it("opens as a modal dialog on slide 1 / 6 with 다음 focused and 이전 disabled", () => {
+    it("opens as a modal dialog on slide 1 / 9 with 다음 focused and 이전 disabled", () => {
         renderGuide();
         expect(dialog()).toHaveAttribute("aria-modal", "true");
-        expect(counter()).toBe("1 / 6");
+        expect(counter()).toBe("1 / 9");
         expect(prevButton()).toBeDisabled();
         expect(nextButton()).toHaveFocus();
         expect(q("sheet")).toBe(dialog());
     });
 
-    it("shows the final copy of all six slides, one active at a time", async () => {
+    it("shows the final copy of all nine slides, one active at a time", async () => {
         renderGuide();
         for (const [index, title] of TITLES.entries()) {
-            expect(counter()).toBe(`${index + 1} / 6`);
+            expect(counter()).toBe(`${index + 1} / 9`);
             const active = document.querySelector('[data-active="true"]');
             expect(active).toHaveTextContent(title);
             expect(active).toBe(q(`sheet_slide-${SLIDE_KEYS[index]}`));
@@ -89,13 +92,13 @@ describe("ServiceRecordGuide", () => {
     it("moves with 다음 / 이전 and ends on 기본정보 입력 시작, which closes the guide", async () => {
         renderGuide();
         await user.click(nextButton());
-        expect(counter()).toBe("2 / 6");
+        expect(counter()).toBe("2 / 9");
         expect(prevButton()).toBeEnabled();
         await user.click(prevButton());
-        expect(counter()).toBe("1 / 6");
+        expect(counter()).toBe("1 / 9");
 
-        for (let i = 0; i < 5; i += 1) await user.click(nextButton());
-        expect(counter()).toBe("6 / 6");
+        for (let i = 0; i < SLIDE_KEYS.length - 1; i += 1) await user.click(nextButton());
+        expect(counter()).toBe("9 / 9");
         expect(nextButton()).toHaveTextContent("기본정보 입력 시작");
         expect(onClose).not.toHaveBeenCalled();
         await user.click(nextButton());
@@ -113,13 +116,13 @@ describe("ServiceRecordGuide", () => {
     it("pages with ArrowRight / ArrowLeft and stops at both ends", async () => {
         renderGuide();
         await user.keyboard("{ArrowLeft}");
-        expect(counter()).toBe("1 / 6");
+        expect(counter()).toBe("1 / 9");
         await user.keyboard("{ArrowRight}{ArrowRight}");
-        expect(counter()).toBe("3 / 6");
+        expect(counter()).toBe("3 / 9");
         await user.keyboard("{ArrowLeft}");
-        expect(counter()).toBe("2 / 6");
+        expect(counter()).toBe("2 / 9");
         await user.keyboard("{ArrowRight>8/}");
-        expect(counter()).toBe("6 / 6");
+        expect(counter()).toBe("9 / 9");
     });
 
     describe("focus stays inside the dialog", () => {
@@ -127,7 +130,7 @@ describe("ServiceRecordGuide", () => {
             renderGuide();
             await user.click(nextButton());
             await user.click(prevButton());
-            expect(counter()).toBe("1 / 6");
+            expect(counter()).toBe("1 / 9");
             expect(prevButton()).toBeDisabled();
             expect(nextButton()).toHaveFocus();
         });
@@ -138,7 +141,7 @@ describe("ServiceRecordGuide", () => {
             prevButton().focus();
             expect(prevButton()).toHaveFocus();
             await user.keyboard("{ArrowLeft}");
-            expect(counter()).toBe("1 / 6");
+            expect(counter()).toBe("1 / 9");
             expect(nextButton()).toHaveFocus();
         });
 
@@ -147,7 +150,7 @@ describe("ServiceRecordGuide", () => {
             const skip = within(dialog()).getByRole("button", { name: "건너뛰기" });
             skip.focus();
             await user.keyboard("{ArrowRight}");
-            expect(counter()).toBe("2 / 6");
+            expect(counter()).toBe("2 / 9");
             expect(skip).toHaveFocus();
         });
     });
@@ -190,7 +193,7 @@ describe("ServiceRecordGuide", () => {
         rerender(<ServiceRecordGuide data-component={BASE} open={false} onClose={onClose} />);
         expect(screen.queryByRole("dialog")).toBeNull();
         rerender(<ServiceRecordGuide data-component={BASE} open onClose={onClose} />);
-        expect(counter()).toBe("1 / 6");
+        expect(counter()).toBe("1 / 9");
     });
 
     it("shows five intro steps, the service-date caption and the edit/delete caption", () => {
@@ -201,7 +204,7 @@ describe("ServiceRecordGuide", () => {
         expect(intro).toHaveTextContent("회차 카드 선택제공기록표에서 입력 가능 회차");
         expect(q("sheet_slide-grid_caption")).toHaveTextContent("기록할 서비스 제공일을 선택해 주세요.");
         expect(q("sheet_slide-edit_caption")).toHaveTextContent("서비스 제공일과 내용을 고쳐 다시 제출할 수 있어요. 필요한 경우엔 기록을 삭제할 수도 있어요.");
-        expect(q("sheet_progress")?.children).toHaveLength(6);
+        expect(q("sheet_progress")?.children).toHaveLength(SLIDE_KEYS.length);
     });
 
     describe("focus restoration", () => {
@@ -231,7 +234,7 @@ describe("ServiceRecordGuide", () => {
             render(<Harness />);
             const opener = screen.getByRole("button", { name: "사용방법" });
             await user.click(opener);
-            for (let i = 0; i < 5; i += 1) await user.click(nextButton());
+            for (let i = 0; i < SLIDE_KEYS.length - 1; i += 1) await user.click(nextButton());
             await user.click(nextButton());
             settle();
             expect(screen.queryByRole("dialog")).toBeNull();
