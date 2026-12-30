@@ -883,6 +883,26 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
             expect(await s.jobRepository.claimDue(3)).toHaveLength(1);
         });
 
+        it("refuses to start an existing intent prepared by a generic pre-send release", async () => {
+            const s = await runtime();
+            const intent = await db.eformsign_dispatch_intent.create({ data: {
+                ...s.input, status: "started", attemptCount: 1, startedAt: new Date(),
+            } });
+            const intents = new SbEformsignDispatchIntentRepository(db as unknown as PrismaService);
+            await expect(intents.releaseBeforeSend(intent.id, s.input.branchId, 1, "timeout")).resolves.toMatchObject({
+                status: "prepared", startedAt: null, uncertainReason: "pre_send:timeout",
+            });
+            const before = await snapshot();
+
+            await expect(s.recovery.claimCreation(s.input, s.worker, s.effect)).resolves.toMatchObject({
+                disposition: "uncertain", intent: { id: intent.id, status: "prepared", attemptCount: 1 },
+            });
+            const after = await snapshot();
+            expect(after.intents).toEqual(before.intents);
+            expect(after.clients).toEqual(before.clients);
+            expect(after.authorities[0]).toMatchObject({ creationIntentId: intent.id, phase: "creation_uncertain" });
+        });
+
         it("refuses to retire a generic prepared pre_send reason through retry or fresh form submission", async () => {
             const { s, claimed } = await uncertainRuntime();
             await db.eformsign_document_job.update({ where: { id: s.worker.jobId }, data: { status: "failed", activeKey: null } });

@@ -175,16 +175,18 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             || (workerCreation && row.status === "prepared" && !provenNoEffect(row, true))) {
             return { intent: intentEntity(row), disposition: "uncertain" as const };
         }
+        // The idle proof applies only to the previous attempt.
+        const clearIdleProof = row.reconciliationReason === CONTRACT_GATE_IDLE_BEFORE_CLICK ? { reconciliationReason: null } : {};
         const updated = await tx.eformsign_dispatch_intent.updateMany({
             where: { id: row.id, status: row.status, attemptCount: row.attemptCount, ...(takesNewFingerprint ? { fingerprint: row.fingerprint } : {}) },
             data: { status: "started", attemptCount: { increment: 1 }, startedAt: new Date(), uncertainAt: null, uncertainReason: null,
-                ...(takesNewFingerprint ? { fingerprint: input.fingerprint } : {}) } });
+                ...clearIdleProof, ...(takesNewFingerprint ? { fingerprint: input.fingerprint } : {}) } });
         if (updated.count !== 1) fail();
         if (takesNewFingerprint) row = { ...row, fingerprint: input.fingerprint };
         if (!existing && copaymentReceivedDate && input.clientId != null) {
             await saveContractCopaymentDate(tx, input.branchId, input.clientId, copaymentReceivedDate);
         }
-        return { intent: intentEntity({ ...row, status: "started", attemptCount: row.attemptCount + 1, startedAt: new Date() }), disposition: "claimed" as const };
+        return { intent: intentEntity({ ...row, ...clearIdleProof, status: "started", attemptCount: row.attemptCount + 1, startedAt: new Date() }), disposition: "claimed" as const };
     }
     async claimCreation(input: PrepareEformsignDispatchIntentInput, worker: ContractWorkerContext, effect: { contractData: unknown; force?: boolean; workflow?: unknown }) {
         return this.prisma.$transaction(async tx => {
