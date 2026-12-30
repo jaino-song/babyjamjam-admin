@@ -67,6 +67,8 @@ function fixture(t, mutate = () => {}, yaml = lockfile) {
       }),
     },
     'brace-expansion': {
+      '1.1.21': release('brace-expansion', '1.1.21'),
+      '2.1.7': release('brace-expansion', '2.1.7'),
       '5.0.12': release('brace-expansion', '5.0.12', {
         dependencies: { '@fixture/balanced': '^1.0.0' },
       }),
@@ -142,6 +144,163 @@ test('reports the #1252 range mismatch, upstream-only advisory and unused overri
   assert.ok(report.impactedPackages.some(({ name }) => name === '@fixture/peer'));
   assert.ok(f.requests.some((url) => url.endsWith('/%40fixture%2Fbalanced')));
   assert.ok(!f.requests.some((url) => url.includes('fixture%2Fconsumer')));
+});
+
+const disjointRange = '< 1.1.22, >= 2.0.0 < 2.1.8, >= 3.0.0 < 3.0.10, >= 4.0.0 < 5.0.13';
+const disjointPatches = '5.0.13, 3.0.10, 2.1.8, 1.1.22';
+
+function withUpstream(f, name, range, patches) {
+  const id = 'GHSA-6jwq-xf8q-xcwh';
+  return {
+    ...f,
+    id,
+    request: async (url) => {
+      if (url.pathname !== '/repos/example/' + name + '/security-advisories') return f.request(url);
+      f.requests.push(url.href);
+      return { body: [{
+        ghsa_id: id,
+        vulnerabilities: [{
+          package: { ecosystem: 'npm', name },
+          vulnerable_version_range: range,
+          patched_versions: patches,
+        }],
+      }] };
+    },
+  };
+}
+
+test('matches disjoint upstream ranges against installed and unused pins even with no global findings', async (t) => {
+  const yaml = lockfile
+    .replace('  brace-expansion@5: 5.0.12', `  brace-expansion@5: 5.0.12
+  brace-expansion@1.1.22: 1.1.22
+  brace-expansion@2.1.8: 2.1.8`)
+    .replace("      '@fixture/alias':", `      brace-expansion:
+        specifier: 1.1.21
+        version: 1.1.21
+      '@fixture/alias':`)
+    .replace("  'brace-expansion@5.0.12': { resolution:", `  'brace-expansion@1.1.21': { resolution: { integrity: fixture } }
+  'brace-expansion@5.0.12': { resolution:`)
+    .replace("  'brace-expansion@5.0.12':\n", "  'brace-expansion@1.1.21': {}\n  'brace-expansion@5.0.12':\n");
+  const f = withUpstream(fixture(t, (metadata) => {
+    for (const version of ['1.1.22', '2.1.8', '5.1.6']) {
+      metadata['brace-expansion'][version] = release('brace-expansion', version);
+    }
+  }, yaml), 'brace-expansion', disjointRange, disjointPatches);
+  const { report, exitCode } = await preflight(f, ['minimatch@11.0.25', 'brace-expansion@5.1.6']);
+  assert.equal(exitCode, 0);
+  assert.equal(report.status, 'complete');
+  assert.deepEqual(report.reviewedAdvisories, []);
+  const reviewedRequest = f.requests.findIndex((url) => new URL(url).searchParams.get('affects') === 'brace-expansion');
+  const upstreamRequest = f.requests.findIndex((url) => new URL(url).pathname === '/repos/example/brace-expansion/security-advisories');
+  assert.ok(reviewedRequest !== -1 && upstreamRequest > reviewedRequest);
+
+  assert.equal(report.upstreamAdvisories.length, 1);
+  const [advisory] = report.upstreamAdvisories;
+  assert.equal(advisory.id, f.id);
+  assert.equal(advisory.vulnerableRange, disjointRange);
+  assert.equal(advisory.firstPatchedVersion, null);
+  assert.deepEqual(advisory.patchedVersions, ['5.0.13', '3.0.10', '2.1.8', '1.1.22']);
+  assert.deepEqual([...advisory.affectedVersions].sort(), ['1.1.21', '2.1.7', '5.0.12']);
+  assert.deepEqual(advisory.affectedRanges, [
+    { range: '< 1.1.22', affectedVersions: ['1.1.21'], firstPatchedVersion: '1.1.22' },
+    { range: '>= 2.0.0 < 2.1.8', affectedVersions: ['2.1.7'], firstPatchedVersion: '2.1.8' },
+    { range: '>= 4.0.0 < 5.0.13', affectedVersions: ['5.0.12'], firstPatchedVersion: '5.0.13' },
+  ]);
+  const coverage = report.advisoryCoverage.find(({ name }) => name === 'brace-expansion');
+  assert.ok(['1.1.22', '2.1.8', '5.1.6'].every((version) => coverage.versions.includes(version)));
+  const installed = report.targets.find(({ name }) => name === 'brace-expansion').installedVersions;
+  assert.deepEqual([...installed].sort(), ['1.1.21', '5.0.12']);
+  assert.deepEqual(report.unusedPins.find(({ pin }) => pin === '2.1.7'), {
+    selector: 'brace-expansion@2', pin: '2.1.7', line: 5, observedPins: 0,
+  });
+  assert.ok(!report.impactedPackages.find(({ name }) => name === 'brace-expansion').versions.includes('2.1.7'));
+
+  const { report: transitive, exitCode: transitiveExit } = await preflight(f);
+  assert.equal(transitiveExit, 0);
+  assert.deepEqual([...transitive.upstreamAdvisories[0].affectedVersions].sort(), ['1.1.21', '2.1.7', '5.0.12']);
+  assert.equal(transitive.overrides.find(({ pin }) => pin === '1.1.21').observedPins, 1);
+});
+
+test('keeps comma conjunctions inclusive at both boundaries', async (t) => {
+  const versions = ['10.9.99', '11.0.0', '11.0.30', '11.0.31'];
+  const yaml = lockfile.replace('overrides:\n', 'overrides:\n' + versions
+    .map((version) => `  minimatch@${version}: ${version}\n`).join(''));
+  const f = withUpstream(fixture(t, (metadata) => {
+    for (const version of versions) metadata.minimatch[version] = release('minimatch', version);
+  }, yaml), 'minimatch', '>= 11.0.0, <= 11.0.30', '11.0.31');
+  const { report, exitCode } = await preflight(f);
+  assert.equal(exitCode, 0);
+  const advisory = report.upstreamAdvisories.find(({ id }) => id === f.id);
+  assert.deepEqual([...advisory.affectedVersions].sort(), ['11.0.0', '11.0.10', '11.0.25', '11.0.30']);
+  assert.equal(advisory.firstPatchedVersion, '11.0.31');
+});
+
+test('marks contradictory and malformed upstream ranges incomplete', async (t) => {
+  for (const range of [
+    '< 1.1.22, >= 4.0.0',
+    '>= 5.0.0, , < 5.0.13',
+    '>= 5.0.0, < invalid',
+    '>= 5.0.0 < 5.0.13 ||',
+  ]) {
+    await t.test(range, async (t) => {
+      const f = withUpstream(fixture(t), 'brace-expansion', range, '5.0.13');
+      const { report, exitCode } = await preflight(f);
+      assert.equal(exitCode, 1);
+      assert.equal(report.status, 'incomplete');
+      assert.ok(report.missingEvidence.some(({ subject, reason }) => (
+        subject === 'brace-expansion' && reason.includes('version range')
+      )));
+    });
+  }
+});
+
+test('keeps affected pins visible when upstream patch data is malformed or unmappable', async (t) => {
+  for (const [label, range, patches, affected] of [
+    ['invalid version', disjointRange, '5.0.13, invalid, 2.1.8, 1.1.22', true],
+    ['wrong interval boundary', disjointRange, '5.0.13, 3.0.10, 2.1.9, 1.1.22', true],
+    ['missing interval patches', disjointRange, '5.0.13', true],
+    ['vulnerable patch', '>= 5.0.0, < 5.0.13', '5.0.12', true],
+    ['wrong patch type', '>= 5.0.0, < 5.0.13', { identifier: '5.0.13' }, true],
+    ['malformed patch outside checked versions', '>= 7.0.0, < 7.0.13', 'invalid', false],
+  ]) {
+    await t.test(label, async (t) => {
+      const f = withUpstream(fixture(t), 'brace-expansion', range, patches);
+      const { report, exitCode } = await preflight(f);
+      assert.equal(exitCode, 1);
+      assert.equal(report.status, 'incomplete');
+      assert.ok(report.missingEvidence.some(({ subject, reason }) => (
+        subject === 'brace-expansion' && reason.includes('patched version')
+      )));
+      const advisory = report.upstreamAdvisories.find(({ id }) => id === f.id);
+      if (affected) {
+        assert.ok(advisory.affectedVersions.includes('5.0.12'));
+        assert.deepEqual(advisory.patchedVersions, []);
+      } else {
+        assert.equal(advisory, undefined);
+      }
+    });
+  }
+});
+
+test('keeps explicit semver alternatives and advisories with an unpublished patch', async (t) => {
+  const range = '< 1.1.22 || >= 5.0.0, < 5.0.13';
+  const f = withUpstream(fixture(t), 'brace-expansion', range, null);
+  const { report, exitCode } = await preflight(f);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(report.upstreamAdvisories[0].affectedRanges, [
+    { range: '< 1.1.22', affectedVersions: ['1.1.21'], firstPatchedVersion: null },
+    { range: '>= 5.0.0, < 5.0.13', affectedVersions: ['5.0.12'], firstPatchedVersion: null },
+  ]);
+});
+
+test('reports missing advisory metadata for an unused exact override', async (t) => {
+  const f = fixture(t, (metadata) => { delete metadata['brace-expansion']['2.1.7']; });
+  const { report, exitCode } = await preflight(f);
+  assert.equal(exitCode, 1);
+  assert.equal(report.status, 'incomplete');
+  assert.ok(report.missingEvidence.some(({ source, subject }) => source === 'npm' && subject === 'brace-expansion@2.1.7'));
+  assert.ok(report.unusedPins.some(({ pin }) => pin === '2.1.7'));
+  assert.deepEqual(report.upstreamAdvisories[0].affectedVersions, ['5.0.12']);
 });
 
 test('reports missing exact metadata and exits nonzero', async (t) => {

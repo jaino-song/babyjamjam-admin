@@ -17,6 +17,7 @@ const npmBytes = 12 * 1024 * 1024;
 const ghBytes = 4 * 1024 * 1024;
 const localCommand = { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' };
 const dependencyGroups = ['dependencies', 'optionalDependencies', 'devDependencies'];
+const advisoryRangeOptions = { includePrerelease: true };
 
 const yamlParser = `
 import json
@@ -335,6 +336,69 @@ function createReaders(request) {
   return { read, pages, get stopped() { return stopped; } };
 }
 
+function advisoryInterval(text, semver) {
+  const range = new semver.Range(text.replaceAll(',', ' '), advisoryRangeOptions);
+  const [comparators] = range.set;
+  // minVersion can miss the next patch's prereleases after an exclusive stable lower bound.
+  if (!semver.minVersion(range, advisoryRangeOptions) && !comparators.some(({ operator, semver: version }) => (
+    operator === '>' && !version.prerelease.length && range.test(semver.inc(version, 'prepatch'))
+  ))) return null;
+
+  let upper = null;
+  for (const { operator, semver: version } of comparators) {
+    if (!version.version || operator === '>' || operator === '>=') continue;
+    const order = upper ? semver.compare(version, upper.version) : -1;
+    if (order < 0 || (order === 0 && operator === '<')) upper = { operator, version };
+  }
+  return { text, range, upper };
+}
+
+function advisoryIntervals(value, semver) {
+  if (typeof value !== 'string') return null;
+  const intervals = [];
+  try {
+    for (const alternative of value.split('||')) {
+      const parts = alternative.split(',').map((part) => part.trim());
+      if (parts.some((part) => !part)) return null;
+      const conjunction = advisoryInterval(alternative.trim(), semver);
+      if (conjunction) {
+        intervals.push(conjunction);
+        continue;
+      }
+      // A comma can also separate complete, disjoint intervals in repository advisories.
+      const separate = parts.map((part) => advisoryInterval(part, semver));
+      if (!separate.every((interval) => interval?.upper?.operator === '<')) return null;
+      const ordered = [...separate].sort((a, b) => semver.compare(a.upper.version, b.upper.version));
+      if (ordered.some(({ range }, index) => index > 0
+        && range.intersects(ordered[index - 1].range, advisoryRangeOptions))) return null;
+      intervals.push(...separate);
+    }
+  } catch {
+    return null;
+  }
+  return intervals;
+}
+
+function advisoryPatches(row, intervals, semver) {
+  const patch = Object.hasOwn(row, 'patched_versions') ? row.patched_versions
+    : isRecord(row.first_patched_version) ? row.first_patched_version.identifier : row.first_patched_version;
+  if (patch === null) return { patchedVersions: [], byInterval: [] };
+  if (typeof patch !== 'string') return null;
+  const fixes = patch.split(',').map((part) => part.trim());
+  const normalized = fixes.map((fix) => semver.valid(fix));
+  if (normalized.includes(null) || new Set(normalized).size !== fixes.length || fixes.length !== intervals.length) return null;
+  if (fixes.some((fix) => intervals.some(({ range }) => range.test(fix)))) return null;
+
+  const byInterval = intervals.map(({ upper }) => {
+    if (!upper) return null;
+    const { operator, version } = upper;
+    if (intervals.length > 1) return operator === '<' ? fixes.find((fix) => semver.eq(fix, version)) : null;
+    return fixes.find((fix) => semver.gt(fix, version) || (operator === '<' && semver.eq(fix, version)));
+  });
+  if (byInterval.some((fix) => !fix) || new Set(byInterval).size !== fixes.length) return null;
+  return { patchedVersions: fixes, byInterval };
+}
+
 function inspectAdvisories(items, subject, versions, output, missing, semver) {
   for (const item of items) {
     if (!Array.isArray(item?.vulnerabilities) || item.vulnerabilities.length === 0) {
@@ -347,24 +411,25 @@ function inspectAdvisories(items, subject, versions, output, missing, semver) {
         continue;
       }
       if (row.package.ecosystem !== 'npm' || row.package.name !== subject) continue;
-      const range = typeof row.vulnerable_version_range === 'string'
-        ? row.vulnerable_version_range.replaceAll(',', ' ')
-        : null;
-      if (!/^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/i.test(item.ghsa_id ?? '') || !range?.trim() || !semver.validRange(range)) {
-        missing('advisory', subject, 'Applicable advisory has an invalid ID or version range.');
+      const intervals = advisoryIntervals(row.vulnerable_version_range, semver);
+      if (typeof item.ghsa_id !== 'string' || !/^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/i.test(item.ghsa_id) || !intervals) {
+        missing('advisory', subject, 'Applicable advisory has an invalid ID or unsupported version range.');
         continue;
       }
-      const affectedVersions = versions.filter((version) => semver.satisfies(version, range, { includePrerelease: true }));
-      if (!affectedVersions.length) continue;
-      const patch = Object.hasOwn(row, 'patched_versions') ? row.patched_versions : row.first_patched_version;
-      const fixes = typeof patch === 'string' ? patch.split(',').map((part) => part.trim()) : [patch?.identifier];
-      const patchedVersions = fixes.filter((fix) => semver.valid(fix));
-      if (patch !== null && patchedVersions.length !== fixes.length) {
-        missing('advisory', subject, 'Applicable advisory lacks usable patched version data.');
-      }
+      const patches = advisoryPatches(row, intervals, semver);
+      if (!patches) missing('advisory', subject, item.ghsa_id + ' lacks usable patched version data.');
+      const affectedRanges = intervals.map(({ text, range }, index) => ({
+        range: text,
+        affectedVersions: versions.filter((version) => range.test(version)),
+        firstPatchedVersion: patches?.byInterval[index] ?? null,
+      })).filter(({ affectedVersions }) => affectedVersions.length);
+      if (!affectedRanges.length) continue;
+      const affected = new Set(affectedRanges.flatMap(({ affectedVersions }) => affectedVersions));
+      const affectedVersions = versions.filter((version) => affected.has(version));
       output.push({
         id: item.ghsa_id, name: subject, affectedVersions, vulnerableRange: row.vulnerable_version_range,
-        firstPatchedVersion: patchedVersions[0] ?? null, patchedVersions,
+        firstPatchedVersion: affectedRanges.length === 1 ? affectedRanges[0].firstPatchedVersion : null,
+        patchedVersions: patches?.patchedVersions ?? [], affectedRanges,
       });
     }
   }
@@ -571,9 +636,38 @@ async function analyze(targets, lock, lines, semver, readers) {
     else if (!publicNames.has(name)) missing('npm', id, 'Package name lacks public npm provenance for external reads.');
   }
 
+  const advisoryOnlyPins = new Set();
+  for (const override of overrides) {
+    const { child, selector, pin, line } = override;
+    if (!relevantNames.has(child.name)) continue;
+    const observedPins = graph.edges.filter(({ to, from }) => (
+      to?.name === child.name && to.version === pin && parentMatches(override, from, semver)
+    )).length;
+    const row = {
+      selector, pin: semver.validRange(pin) === null ? null : pin,
+      line, observedPins,
+    };
+    report.overrides.push(row);
+    const exactPin = semver.valid(pin);
+    if (!exactPin || (child.version && !semver.validRange(child.version))
+      || (override.parent?.version && !semver.validRange(override.parent.version))) {
+      missing('override', selector, 'Override requires manual resolution of its selector or value.');
+    }
+    if (!exactPin) continue;
+    if (!observedPins) report.unusedPins.push(row);
+    if (!publicNames.has(child.name) || localNames.has(child.name)) continue;
+    const id = child.name + '@' + pin;
+    if (!attempted.has(child.name) && !readers.stopped) {
+      attempted.add(child.name);
+      await readPackage(child.name);
+    }
+    if (releases.has(id)) advisoryOnlyPins.add(id);
+    else missing('npm', id, 'Exact public release metadata is unavailable.');
+  }
+
   const byPublicName = new Map();
   for (const [id, release] of releases) {
-    if (!pendingReleases.has(id)) continue;
+    if (!pendingReleases.has(id) && !advisoryOnlyPins.has(id)) continue;
     const { name, version } = release;
     if (!byPublicName.has(name)) byPublicName.set(name, []);
     byPublicName.get(name).push(version);
@@ -621,24 +715,6 @@ async function analyze(targets, lock, lines, semver, readers) {
       inspectAdvisories(items, name, repoVersions, report.upstreamAdvisories, missing, semver);
       if (error) missing('upstreamAdvisories', name + ' (' + repo + ')', error);
       else upstream.status = 'read';
-    }
-  }
-
-  for (const override of overrides) {
-    const { child, selector, pin, line } = override;
-    if (!relevantNames.has(child.name)) continue;
-    const observedPins = graph.edges.filter(({ to, from }) => (
-      to?.name === child.name && to.version === pin && parentMatches(override, from, semver)
-    )).length;
-    const row = {
-      selector, pin: semver.validRange(pin) === null ? null : pin,
-      line, observedPins,
-    };
-    report.overrides.push(row);
-    if (!observedPins && semver.valid(pin)) report.unusedPins.push(row);
-    if (!semver.valid(pin) || (child.version && !semver.validRange(child.version))
-      || (override.parent?.version && !semver.validRange(override.parent.version))) {
-      missing('override', selector, 'Override requires manual resolution of its selector or value.');
     }
   }
 
