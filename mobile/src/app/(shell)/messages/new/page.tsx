@@ -133,6 +133,9 @@ interface RecipientDraft {
   // table's, and stay when her stored amounts or a quote held before the price message are priced
   // from the table again (see withPartialRecordPriced).
   editedAmountRoles?: PriceRole[];
+  // Which of the amounts were emptied by hand after that: an amount missing for any other reason
+  // (never edited at this period) is still open for the table, an emptied one is not.
+  clearedAmountRoles?: PriceRole[];
   // The amounts taken off when the type or period they were set for changed, one set for each
   // type and period, for the case she comes back to one of them. A client's own record is held
   // here too, for the period it is for, when staff were already at another one.
@@ -186,6 +189,8 @@ interface HeldAmounts {
   // The roles of this quote edited by hand after the price message took the table for a record
   // with only some of the amounts (see editedAmountRoles).
   edited?: PriceRole[];
+  // The roles of this quote emptied by hand after that (see clearedAmountRoles).
+  cleared?: PriceRole[];
   // Held before the price message took the table for that record: not a quote of the price
   // message, so where the price message gives it back the table gives all three (see ownAmountRoles).
   prePrice?: boolean;
@@ -1088,9 +1093,38 @@ function withClientRecordHeld(
   };
   // Her roles are hers; what staff held for that period stays only for the roles her record has
   // nothing for. An earlier copy of her own record is replaced.
-  const hers = held.filter((entry) => forHerPeriod(entry) && !entry.fromRecord)
-    .reduce((merged, entry) => mergeHeldAmounts(merged, entry), record);
+  // What staff edited or emptied by hand after the price message took the table is theirs for the
+  // roles it names, over her stored amount, also in an earlier copy of her record that carries it.
+  const hers = held.filter(forHerPeriod)
+    .map((entry) => entry.fromRecord ? keepOnlyStaffsOwn(entry) : entry)
+    .filter((entry): entry is HeldAmounts => entry !== null)
+    .reduce((merged, entry) => mergeHeldAmounts(withoutRolesOf(merged, entry), entry), record);
   return [...held.filter((entry) => !forHerPeriod(entry)), hers];
+}
+
+// What staff edited by hand, and what they emptied, in a held quote: nothing else of it is theirs.
+function keepOnlyStaffsOwn(entry: HeldAmounts): HeldAmounts | null {
+  const edited = (entry.edited ?? []).filter((role) => hasAmountOfRole(entry.amounts, role));
+  const cleared = entry.cleared ?? [];
+  if (edited.length === 0 && cleared.length === 0) return null;
+  return {
+    ...entry,
+    year: null,
+    tableRoles: [],
+    amounts: Object.fromEntries(Object.entries(entry.amounts).filter(([key]) => edited.includes(getPriceRole(key)!))),
+    edited,
+    cleared,
+  };
+}
+
+// A record without the roles a held quote edited or emptied by hand: they are not hers any more.
+function withoutRolesOf(record: HeldAmounts, staff: HeldAmounts): HeldAmounts {
+  const roles = [...(staff.edited ?? []), ...(staff.cleared ?? [])];
+  if (roles.length === 0) return record;
+  return {
+    ...record,
+    amounts: Object.fromEntries(Object.entries(record.amounts).filter(([key]) => !roles.includes(getPriceRole(key)!))),
+  };
 }
 
 // Nothing entered for a chip outlives it. With no chip the name box is the name field again, so
@@ -1291,19 +1325,22 @@ function mergeHeldAmounts(record: HeldAmounts, staff: HeldAmounts): HeldAmounts 
       ...(record.edited ?? []).filter((role) => !staffRoles.has(role)),
       ...(staff.edited ?? []).filter((role) => staffRoles.has(role)),
     ],
+    cleared: [...new Set([...(record.cleared ?? []), ...(staff.cleared ?? [])])]
+      .filter((role) => !roles.has(role)),
   };
 }
 
 // A held quote as the price year in effect has it. Only the amounts taken from a price table are
 // of a year: when it is not this one they are left out (the table gives them again) and the
-// amounts that were not from the table, a client's or typed by hand, stay. Nothing left, nothing held.
+// amounts that were not from the table, a client's or typed by hand, stay. Nothing left, nothing
+// held, except a quote that still records an amount staff emptied: that stays theirs at any year.
 function getHeldForYear(entry: HeldAmounts, year: number): HeldAmounts | null {
   if (entry.year === null || entry.year === year || entry.tableRoles.length === 0) return entry;
   const amounts = Object.fromEntries(Object.entries(entry.amounts).filter(([key, value]) => {
     const role = getPriceRole(key);
     return value.trim() && !(role && entry.tableRoles.includes(role));
   }));
-  return Object.keys(amounts).length === 0
+  return Object.keys(amounts).length === 0 && (entry.cleared?.length ?? 0) === 0
     ? null
     : { ...entry, year: null, tableRoles: [], amounts, fromTable: true, own: true };
 }
@@ -1365,7 +1402,8 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
   const conflicts = recorded !== null && isConflictingBasis(recorded, current);
   if (!complete && !conflicts && !returns) return draft;
   const amounts = getAmountsOf(draft.values);
-  const leaving: HeldAmounts | null = recorded !== null && Object.keys(amounts).length > 0
+  const leaving: HeldAmounts | null = recorded !== null
+    && (Object.keys(amounts).length > 0 || (draft.clearedAmountRoles?.length ?? 0) > 0)
     ? {
       basis: recorded,
       year: draft.amountsYear,
@@ -1374,6 +1412,7 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
       fromTable: draft.amountsFromTable,
       ...((draft.ownAmountRoles?.length ?? 0) > 0 ? { fromRecord: true } : {}),
       ...((draft.editedAmountRoles?.length ?? 0) > 0 ? { edited: draft.editedAmountRoles } : {}),
+      ...((draft.clearedAmountRoles?.length ?? 0) > 0 ? { cleared: draft.clearedAmountRoles } : {}),
     }
     : null;
   // What is held for the other types and periods stays, and what leaves now is held for its own.
@@ -1402,6 +1441,7 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
     tableAmountRoles: [],
     ownAmountRoles: [],
     editedAmountRoles: [],
+    clearedAmountRoles: [],
     heldAmounts: heldAfter(),
   };
 }
@@ -1441,6 +1481,7 @@ function withHeldReturned(
       : [],
     editedAmountRoles: (returned.edited ?? []).filter((role) => !returned.tableRoles.includes(role)
       && Object.entries(returned.amounts).some(([key, value]) => getPriceRole(key) === role && value.trim())),
+    clearedAmountRoles: (returned.cleared ?? []).filter((role) => !heldByRole.has(role)),
     heldAmounts: held,
   };
 }
@@ -1465,6 +1506,7 @@ function withHeldForBound(draft: RecipientDraft, year: number): RecipientDraft {
     fromTable: draft.amountsFromTable,
     fromRecord: true,
     ...((draft.editedAmountRoles?.length ?? 0) > 0 ? { edited: draft.editedAmountRoles } : {}),
+    ...((draft.clearedAmountRoles?.length ?? 0) > 0 ? { cleared: draft.clearedAmountRoles } : {}),
   };
   const merged = mergeHeldAmounts(hers, staffHeld.entry);
   const sameAmounts = Object.keys(merged.amounts).length === Object.keys(hers.amounts).length
@@ -1520,7 +1562,8 @@ function withVariableChange(
   // Amounts typed for no type or period yet are for the one that is there now, not another.
   const typedBefore = draft.amountsBasis !== null && !isCompleteBasis(draft.amountsBasis)
     && isCompatibleBasis(draft.amountsBasis, basis);
-  if (draft.amountsBasis && !isSameBasis(draft.amountsBasis, basis) && !typedBefore) {
+  const staleBasis = draft.amountsBasis !== null && !isSameBasis(draft.amountsBasis, basis) && !typedBefore;
+  if (draft.amountsBasis && staleBasis) {
     PRICE_AMOUNT_KEYS.filter((amountRole) => amountRole !== role)
       .forEach((amountRole) => setPriceRole(values, amountRole, "", variables));
   }
@@ -1543,6 +1586,11 @@ function withVariableChange(
     ...(draft.editedAmountRoles ?? []).filter((amountRole) => amountRole !== role && hasAmountOfRole(values, amountRole)),
     ...(draft.tableAdopted && value.trim() ? [role] : []),
   ];
+  // An amount emptied by hand stays empty, which is not the same as one never edited at this period.
+  const clearedAmountRoles = [
+    ...(staleBasis ? [] : draft.clearedAmountRoles ?? []).filter((amountRole) => amountRole !== role && !hasAmountOfRole(values, amountRole)),
+    ...(draft.tableAdopted && !value.trim() ? [role] : []),
+  ];
   return {
     ...draft,
     values,
@@ -1555,6 +1603,7 @@ function withVariableChange(
       ? { ownAmountRoles: (draft.ownAmountRoles ?? []).filter((amountRole) => amountRole !== role) }
       : {}),
     editedAmountRoles,
+    clearedAmountRoles,
     text: null,
   };
 }
@@ -1619,6 +1668,7 @@ function withPriceBasis(draft: RecipientDraft): RecipientDraft {
     tableAmountRoles: stale ? [] : draft.tableAmountRoles,
     ownAmountRoles: stale ? [] : draft.ownAmountRoles,
     editedAmountRoles: stale ? [] : draft.editedAmountRoles,
+    clearedAmountRoles: stale ? [] : draft.clearedAmountRoles,
     text: valuesChanged || stale ? null : draft.text,
   };
 }
@@ -1648,7 +1698,16 @@ function withTableAmounts(
   rows: readonly { duration: string; fullPrice: string | null; grant: string | null; actualPrice: string | null }[],
   year: number,
 ): RecipientDraft {
-  if (!draft.amountsFromTable) return draft;
+  // Once the price message took the table for a record with only some of the amounts, a draft with
+  // some amounts edited by hand for its period keeps them, and the table gives only the roles still
+  // open in that period's row (and the ones of a year that is gone). An amount staff emptied stays
+  // empty, however the draft is quoted (see clearedAmountRoles).
+  // A quote given back from another period (amountsFromTable) that still holds such an edit or an
+  // emptied amount is quoted the same way.
+  const hasStaffEdit = (draft.editedAmountRoles?.length ?? 0) > 0 || (draft.clearedAmountRoles?.length ?? 0) > 0;
+  const fillsOpen = (!draft.amountsFromTable || hasStaffEdit) && draft.tableAdopted === true && draft.amountsBasis !== null
+    && isCompatibleBasis(draft.amountsBasis, getDraftPriceBasis(draft));
+  if (!draft.amountsFromTable && !fillsOpen) return draft;
   const row = rows.find((voucher) => isSamePeriod(voucher.duration, draft.values.duration ?? ""));
   const table = {
     fullPrice: formatCurrencyVariable(row?.fullPrice),
@@ -1664,8 +1723,14 @@ function withTableAmounts(
       && !draft.tableAmountRoles.includes(role)
       ? Object.entries(draft.values).find(([key, value]) => getPriceRole(key) === role && value.trim())?.[1] ?? ""
       : "";
-    amounts[role] = own || table[role as keyof typeof table];
-    if (!own && table[role as keyof typeof table]) tableAmountRoles.push(role);
+    const present = Object.entries(draft.values).find(([key, value]) => getPriceRole(key) === role && value.trim())?.[1] ?? "";
+    // Staff's: an emptied amount, and an amount present that the table did not give; one it gave
+    // for this year stays as it is too, so a table fetched again does not rewrite the quote.
+    const fromThisTable = present !== "" && draft.tableAmountRoles.includes(role) && draft.amountsYear === year;
+    const kept = (present === "" && (draft.clearedAmountRoles ?? []).includes(role))
+      || (fillsOpen && present !== "" && (!draft.tableAmountRoles.includes(role) || fromThisTable));
+    amounts[role] = kept ? present : own || table[role as keyof typeof table];
+    if ((kept && fromThisTable) || (!kept && !own && table[role as keyof typeof table])) tableAmountRoles.push(role);
   });
   const values: Record<string, string> = { ...draft.values, ...amounts };
   Object.keys(draft.values).forEach((key) => {
@@ -1680,7 +1745,7 @@ function withTableAmounts(
       : { ...draft, amountsYear, tableAmountRoles };
   }
   // A hand edit of the text was made beside the earlier amounts.
-  return { ...draft, values, amountsBasis: basis, amountsYear, tableAmountRoles, text: null };
+  return { ...draft, values, amountsBasis: fillsOpen ? draft.amountsBasis : basis, amountsYear, tableAmountRoles, text: null };
 }
 
 // Whether the client's record holds only some of the three amounts: not a quote, so on the price
@@ -1719,11 +1784,17 @@ function withPartialRecordPriced(draft: RecipientDraft): RecipientDraft {
     ...draft,
     values,
     amountsFromTable: true,
-    amountsBasis: kept.length > 0 ? draft.amountsBasis : null,
+    // The period an emptied amount was emptied for stays with it, also when the table has no row
+    // there yet: it is that period's alone, and another one is quoted from its own row.
+    amountsBasis: kept.length > 0 || (!adopting && (draft.clearedAmountRoles?.length ?? 0) > 0)
+      ? draft.amountsBasis
+      : null,
     amountsYear: null,
     tableAmountRoles: [],
     ownAmountRoles: [],
     editedAmountRoles: kept,
+    // What staff emptied stays emptied whichever other amounts were edited.
+    clearedAmountRoles: draft.clearedAmountRoles,
     // Her record stays held for her period, to be given back where it is shown.
     heldAmounts: withClientRecordHeld(held, draft.client!, [], getKnownType(getDraftPriceBasis(draft).type)),
     tableAdopted: true,
@@ -3420,6 +3491,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
         amountsYear: null,
         tableAmountRoles: [],
         editedAmountRoles: [],
+        clearedAmountRoles: [],
         heldAmounts: [],
         values,
         text: null,
