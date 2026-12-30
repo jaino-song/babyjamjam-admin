@@ -218,12 +218,20 @@ function prospectivePin(overrides, dependency, parent, semver) {
 function repositoryFor(value) {
   if (isRecord(value)) value = value.url;
   if (typeof value !== 'string') return null;
-  const github = value.match(/^(?:(?:git\+)?(?:https?|git):\/\/github\.com\/|(?:git\+)?ssh:\/\/git@github\.com\/|git@github\.com:|github:)?([a-z\d][a-z\d-]*)\/([a-z\d_.-]+?)(?:\.git)?\/?$/i);
-  if (github && github[2] !== '.' && github[2] !== '..') return github[1] + '/' + github[2];
+  const githubPrefix = /^(?:(?:git\+)?(?:https?|git):\/\/|(?:git\+)?ssh:\/\/git@)(?:www\.)?github\.com\/|^git@(?:www\.)?github\.com:|^github:/i;
+  const path = value.replace(githubPrefix, '');
+  const github = path.match(/^([a-z\d][a-z\d-]*)\/([a-z\d_.-]+)\/?$/i);
+  if (github) {
+    const repo = github[2].replace(/\.git$/i, '');
+    if (!repo || repo === '.' || repo === '..') return null;
+    return github[1] + '/' + repo;
+  }
   try {
-    const url = new URL(value.replace(/^git\+/, ''));
-    if (['https:', 'http:', 'git:', 'ssh:'].includes(url.protocol) && url.hostname
-      && url.hostname.toLowerCase() !== 'github.com') return false;
+    const url = new URL(value.replace(/^git\+/i, ''));
+    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    // Git and SSH URLs can retain percent-encoded hostname characters.
+    if (host === 'github.com' || host.endsWith('.github.com') || host.includes('%')) return null;
+    if (['https:', 'http:', 'git:', 'ssh:'].includes(url.protocol) && host) return false;
   } catch {
     // Invalid upstream identity is missing evidence.
   }
@@ -545,6 +553,27 @@ async function analyze(targets, lock, lines, semver, readers) {
     }
   }
 
+  function targetContexts(id, { name, version }) {
+    const installed = graph.byName.get(name) ?? [];
+    const exact = installed.filter((node) => node.version === version);
+    if (exact.length) return exact;
+
+    const major = semver.major(version);
+    const sameMajor = installed.filter((node) => node.registry && semver.major(node.version) === major);
+    const matching = sameMajor.filter((node) => (graph.incoming.get(node) ?? []).some((edge) => {
+      const { name: declaredName, range } = declaredPackage(edge.name, edge.declared, semver);
+      return declaredName === name && range !== null && semver.satisfies(version, range);
+    }));
+    const candidates = matching.length ? matching : sameMajor;
+    if (candidates.length === 1) return candidates;
+
+    const reason = candidates.length
+      ? 'Current same-major snapshot context is ambiguous.'
+      : 'No same-major snapshot context for the requested release.';
+    missing('resolution', id, reason);
+    return [null];
+  }
+
   function compare(id, release, contexts) {
     const declarations = [
       ...dependencyEntries(release, ['dependencies', 'optionalDependencies']),
@@ -624,9 +653,7 @@ async function analyze(targets, lock, lines, semver, readers) {
       if (dependency.range !== null && packageName.test(dependency.name)) publicNames.add(dependency.name);
     }
     if (targets.some((target) => target.name === name && target.version === version)) {
-      const installed = graph.byName.get(name) ?? [];
-      const exact = installed.filter((node) => node.version === version);
-      compare(id, release, exact.length ? exact : installed.length ? installed : [null]);
+      compare(id, release, targetContexts(id, release));
     } else if (pinned.get(id)?.size === 0) {
       compare(id, release, [null]);
     }

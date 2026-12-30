@@ -146,6 +146,136 @@ test('reports the #1252 range mismatch, upstream-only advisory and unused overri
   assert.ok(!f.requests.some((url) => url.includes('fixture%2Fconsumer')));
 });
 
+const twoMajorLockfile = lockfile
+  .replace("      '@fixture/alias':", `      old-minimatch:
+        specifier: npm:minimatch@*
+        version: minimatch@3.1.5
+      '@fixture/alias':`)
+  .replace('packages:\n', `packages:
+  'minimatch@3.1.5': { resolution: { integrity: fixture } }
+  'brace-expansion@1.1.21': { resolution: { integrity: fixture } }
+`)
+  .replace('snapshots:\n', `snapshots:
+  'minimatch@3.1.5':
+    dependencies:
+      brace-expansion: 1.1.21
+  'brace-expansion@1.1.21': {}
+`);
+
+function withMinimatchMajors(metadata) {
+  metadata.minimatch['3.1.5'] = release('minimatch', '3.1.5', { dependencies: { 'brace-expansion': '^1.1.21' } });
+  metadata.minimatch['11.0.26'] = release('minimatch', '11.0.26', {
+    dependencies: { 'brace-expansion': '^5.0.12', '@fixture/peer': '^1.0.0' },
+  });
+  metadata.minimatch['12.0.0'] = release('minimatch', '12.0.0');
+}
+
+test('compares a nonexact target only in its own major even when another major has a matching incoming range', async (t) => {
+  const f = fixture(t, withMinimatchMajors, twoMajorLockfile);
+  const { report, exitCode } = await preflight(f, ['minimatch@11.0.26']);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(report.targets[0].installedVersions.sort(), ['11.0.10', '3.1.5']);
+  assert.deepEqual(report.rangeChecks.map(({ context, name, pinnedVersion }) => ({ context, name, pinnedVersion })), [
+    { context: 'minimatch@11.0.10', name: 'brace-expansion', pinnedVersion: '5.0.12' },
+    { context: 'minimatch@11.0.10', name: '@fixture/peer', pinnedVersion: '1.0.0' },
+  ]);
+  assert.deepEqual(report.unmetRange, []);
+});
+
+test('marks a target with no same-major context incomplete even when it declares no dependencies', async (t) => {
+  const f = fixture(t, withMinimatchMajors, twoMajorLockfile);
+  const { report, exitCode } = await preflight(f, ['minimatch@12.0.0']);
+  assert.equal(exitCode, 1);
+  assert.equal(report.status, 'incomplete');
+  assert.deepEqual(report.rangeChecks, []);
+  assert.ok(report.missingEvidence.some(({ source, subject, reason }) => (
+    source === 'resolution' && subject === 'minimatch@12.0.0' && /no same-major snapshot/i.test(reason)
+  )));
+});
+
+test('uses matching incoming ranges to distinguish same-major contexts and reports ties as incomplete', async (t) => {
+  const multiple = twoMajorLockfile
+    .replace("      '@fixture/alias':", `      next-minimatch:
+        specifier: npm:minimatch@^11.0.20
+        version: minimatch@11.0.20
+      '@fixture/alias':`)
+    .replace('packages:\n', "packages:\n  'minimatch@11.0.20': { resolution: { integrity: fixture } }\n")
+    .replace('snapshots:\n', `snapshots:
+  'minimatch@11.0.20':
+    dependencies:
+      brace-expansion: 5.0.12
+      '@fixture/peer': 1.0.0
+`);
+  const metadataWithMultipleContexts = (metadata) => {
+    withMinimatchMajors(metadata);
+    metadata.minimatch['11.0.20'] = release('minimatch', '11.0.20', {
+      dependencies: metadata.minimatch['11.0.26'].dependencies,
+    });
+  };
+  const args = ['minimatch@11.0.26'];
+  const selected = await preflight(fixture(t, metadataWithMultipleContexts, multiple), args);
+  assert.equal(selected.exitCode, 0);
+  assert.deepEqual(selected.report.rangeChecks.map(({ context }) => context), ['minimatch@11.0.20', 'minimatch@11.0.20']);
+
+  const tied = multiple.replace('specifier: npm:minimatch@11.0.10', 'specifier: npm:minimatch@^11.0.0');
+  const noMatch = multiple.replace('specifier: npm:minimatch@^11.0.20', 'specifier: npm:minimatch@11.0.20');
+  for (const yaml of [tied, noMatch]) {
+    const { report, exitCode } = await preflight(fixture(t, metadataWithMultipleContexts, yaml), args);
+    assert.equal(exitCode, 1);
+    assert.equal(report.status, 'incomplete');
+    assert.ok(report.rangeChecks.every(({ context }) => context === null));
+    assert.ok(report.missingEvidence.some(({ source, subject, reason }) => (
+      source === 'resolution' && subject === args[0] && /ambiguous/i.test(reason)
+    )));
+  }
+});
+
+test('reads upstream advisories for www.github.com and GitHub shorthand', async (t) => {
+  const f = fixture(t, (metadata) => {
+    metadata['brace-expansion']['5.0.12'].repository = { url: 'git+https://www.github.com/example/brace-expansion.git' };
+    metadata['brace-expansion']['1.1.21'].repository = 'github:example/brace-expansion';
+  });
+  const { report, exitCode } = await preflight(f);
+  assert.equal(exitCode, 0);
+  const coverage = report.advisoryCoverage.find(({ name }) => name === 'brace-expansion');
+  assert.deepEqual(coverage.upstream, [{
+    repository: 'example/brace-expansion', versions: ['5.0.12', '1.1.21', '2.1.7'], status: 'read',
+  }]);
+  assert.deepEqual(report.upstreamAdvisories.map(({ affectedVersions }) => affectedVersions), [['5.0.12']]);
+});
+
+test('reports ambiguous GitHub repository URLs as incomplete without querying a guessed repository', async (t) => {
+  const urls = [
+    'git+https://www.github.com/example',
+    'https://api.github.com/repos/example/minimatch',
+    'https://gist.github.com/example/minimatch',
+    'https://github.com./example/minimatch',
+    'git+ssh://git@github%2ecom/example/minimatch',
+    'github:example/minimatch/tree/main',
+  ];
+  for (const url of urls) {
+    await t.test(url, async (t) => {
+      const f = fixture(t, (metadata) => {
+        metadata.minimatch['11.0.25'].repository = { url };
+        metadata.minimatch['11.0.10'].repository = 'https://gitlab.com/example/minimatch.git';
+      });
+      const { report, exitCode } = await preflight(f);
+      assert.equal(exitCode, 1);
+      assert.equal(report.status, 'incomplete');
+      const coverage = report.advisoryCoverage.find(({ name }) => name === 'minimatch');
+      assert.deepEqual(coverage.upstream, [
+        { repository: null, versions: ['11.0.10'], status: 'non-GitHub' },
+        { repository: null, versions: ['11.0.25'], status: 'incomplete' },
+      ]);
+      assert.ok(report.missingEvidence.some(({ source, subject, reason }) => (
+        source === 'upstreamAdvisories' && subject === 'minimatch' && /usable upstream repository/.test(reason)
+      )));
+      const upstreamPaths = f.requests.map((request) => new URL(request).pathname).filter((path) => path.startsWith('/repos/'));
+      assert.ok(upstreamPaths.every((path) => /^\/repos\/example\/(brace-expansion|peer|balanced)(\/|$)/.test(path)));
+    });
+  }
+});
+
 const disjointRange = '< 1.1.22, >= 2.0.0 < 2.1.8, >= 3.0.0 < 3.0.10, >= 4.0.0 < 5.0.13';
 const disjointPatches = '5.0.13, 3.0.10, 2.1.8, 1.1.22';
 
