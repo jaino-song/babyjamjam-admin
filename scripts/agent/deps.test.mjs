@@ -365,6 +365,20 @@ test('keeps comma conjunctions inclusive at both boundaries', async (t) => {
   assert.equal(advisory.firstPatchedVersion, '11.0.31');
 });
 
+test('marks overlapping multi-comparator comma ranges incomplete', async (t) => {
+  for (const range of ['< 5.0.13, >= 5.0.0 < 5.0.5', '>= 5.0.0 < 5.0.5, < 5.0.13']) {
+    await t.test(range, async (t) => {
+      const f = withUpstream(fixture(t), 'brace-expansion', range, null);
+      const { report, exitCode } = await preflight(f);
+      assert.equal(exitCode, 1);
+      assert.equal(report.status, 'incomplete');
+      assert.ok(report.missingEvidence.some(({ subject, reason }) => (
+        subject === 'brace-expansion' && reason.includes('version range')
+      )));
+    });
+  }
+});
+
 test('marks contradictory and malformed upstream ranges incomplete', async (t) => {
   for (const range of [
     '< 1.1.22, >= 4.0.0',

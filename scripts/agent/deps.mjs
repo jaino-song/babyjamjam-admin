@@ -370,6 +370,9 @@ function advisoryIntervals(value, semver) {
       if (parts.some((part) => !part)) return null;
       const conjunction = advisoryInterval(alternative.trim(), semver);
       if (conjunction) {
+        // Each comma part must be a single comparator to read the list as AND.
+        // Comparator throws on compound ranges, which the outer catch rejects.
+        if (parts.length > 1 && parts.some((part) => new semver.Comparator(part).value === '')) return null;
         intervals.push(conjunction);
         continue;
       }
