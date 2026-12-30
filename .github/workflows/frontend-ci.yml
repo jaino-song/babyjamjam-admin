@@ -48,7 +48,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        lane: [jest-1, jest-2, static, build]
+        lane: [jest-1, jest-2, static]
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -81,6 +81,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install dependencies
+        id: install
         run: pnpm install --frozen-lockfile
 
       # Run the cheapest, most deterministic static gate first.
@@ -136,8 +137,9 @@ jobs:
         env:
           CI: true
 
+      # Collect the build result even when a static check fails after setup.
       - name: Build
-        if: matrix.lane == 'build'
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == 'static' }}
         run: pnpm --filter ./frontend run build
 
   verify:

@@ -445,15 +445,27 @@ function frontendStepsAtBase(checks, previousSteps) {
   assert.deepEqual(strategy, {
     'fail-fast': false,
     'max-parallel': 3,
-    matrix: {lane: ['jest-1', 'jest-2', 'static', 'build']},
-  }, 'frontend checks require the exact four-lane matrix');
+    matrix: {lane: ['jest-1', 'jest-2', 'static']},
+  }, 'frontend checks require the exact three-lane matrix');
   assert.deepEqual(job, {
     name: 'frontend application checks (${{ matrix.lane }})',
     needs: 'impact',
     if: "needs.impact.outputs.frontend == 'true'",
     'timeout-minutes': 30,
     'runs-on': 'ubuntu-latest',
-  }, 'frontend checks preserve the job condition, dependency, runner, and failure behavior');
+  }, 'frontend checks preserve the job condition, dependency, runner, timeout, and failure behavior');
+
+  const install = previousSteps.find(step => step.name === 'Install dependencies');
+  assert.deepEqual(steps.filter(step => step.name === install.name), [{...install, id: 'install'}],
+    'frontend checks require one unconditional frozen install step with id install');
+
+  const build = previousSteps.find(step => step.name === 'Build');
+  const finalStep = steps.at(-1);
+  assert.equal(finalStep?.name, build.name, 'frontend checks require Build as the final step');
+  assert.deepEqual(finalStep, {
+    ...build,
+    if: "${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == 'static' }}",
+  }, 'frontend Build requires the exact command and a successful install in the static lane without cancellation');
 
   const laneCondition = lane => `matrix.lane == '${lane}'`;
   const unitTests = previousSteps.find(step => step.name === 'Unit tests');
@@ -469,12 +481,13 @@ function frontendStepsAtBase(checks, previousSteps) {
   }
 
   const staticSteps = ['Type check', 'Lint', 'data-component re-entry guard', 'UI architecture gate', 'e2e copy drift gate'];
-  // Project only the validated lane predicates and Jest split out of the pinned comparison.
+  // Restore only validated fields and the Jest split for the immutable comparison.
   return [...steps.slice(0, firstShard), unitTests, ...steps.slice(firstShard + 2)].map(step => {
-    const lane = step.name === 'Build' ? 'build' : staticSteps.includes(step.name) ? 'static' : undefined;
-    if (lane === undefined) return step;
+    if (step.name === install.name) return install;
+    if (step === finalStep) return build;
+    if (!staticSteps.includes(step.name)) return step;
     const {if: condition, ...historicalStep} = step;
-    assert.equal(condition, laneCondition(lane), `frontend ${step.name} must run in the ${lane} lane`);
+    assert.equal(condition, laneCondition('static'), `frontend ${step.name} must run in the static lane`);
     return historicalStep;
   });
 }
@@ -518,33 +531,59 @@ for(const app of apps) test(`${app}: parsed executable graph and stable gate`,()
   }
   if(app==='backend') {assert.equal(enabled(j.impact,{backend:true},'workflow_dispatch','lightnode-status'),false);assert.equal(enabled(j.verify,{backend:true},'workflow_dispatch','lightnode-status'),false);}
 });
-test('frontend checks reject matrix, shard, setup and gate regressions', async t => {
+test('frontend checks reject matrix, shard, setup, static gate and build regressions', async t => {
   const file = 'frontend-ci.yml';
   const checks = parse(read(file)).jobs.checks;
   const previousSteps = parse(old(file)).jobs.verify.steps;
   const assertFrontendChecks = job => assert.deepEqual(frontendStepsAtBase(job, previousSteps), previousSteps,
     'preserve all existing frontend application checks');
   assertFrontendChecks(checks);
+  const matrixError = /exact three-lane matrix/;
+  const installError = /one unconditional frozen install step with id install/;
+  const buildError = /frontend Build requires the exact command and a successful install/;
   const cases = [
-    ['missing matrix lane', job => job.strategy.matrix.lane.pop(), /exact four-lane matrix/],
-    ['excluded matrix lane', job => { job.strategy.matrix.exclude = [{lane: 'jest-2'}]; }, /exact four-lane matrix/],
-    ['fail-fast enabled', job => { job.strategy['fail-fast'] = true; }, /exact four-lane matrix/],
-    ['missing parallel limit', job => { delete job.strategy['max-parallel']; }, /exact four-lane matrix/],
-    ['four simultaneous lanes', job => { job.strategy['max-parallel'] = 4; }, /exact four-lane matrix/],
-    ['build offered before Jest', job => { job.strategy.matrix.lane = ['build', 'jest-1', 'jest-2', 'static']; }, /exact four-lane matrix/],
+    ['missing matrix lane', job => job.strategy.matrix.lane.pop(), matrixError],
+    ['excluded matrix lane', job => { job.strategy.matrix.exclude = [{lane: 'jest-2'}]; }, matrixError],
+    ['fail-fast enabled', job => { job.strategy['fail-fast'] = true; }, matrixError],
+    ['missing parallel limit', job => { delete job.strategy['max-parallel']; }, matrixError],
+    ['four simultaneous lanes', job => { job.strategy['max-parallel'] = 4; }, matrixError],
+    ['separate build lane restored', job => job.strategy.matrix.lane.push('build'), matrixError],
+    ['reduced timeout', job => { job['timeout-minutes'] = 15; }, /preserve the job condition, dependency, runner, timeout/],
     ['job continue-on-error', job => { job['continue-on-error'] = true; }, /failure behavior/],
     ['missing first Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (1/2)'); }, /first Jest shard/],
     ['missing second Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (2/2)'); }, /require Jest shard 2\/2/],
     ['duplicate shard command', (_, step) => { step('Unit tests (2/2)').run = step('Unit tests (1/2)').run; }, /require Jest shard 2\/2/],
     ['misrouted Jest shard', (_, step) => { step('Unit tests (2/2)').if = step('Unit tests (1/2)').if; }, /require Jest shard 2\/2/],
     ['shard continue-on-error', (_, step) => { step('Unit tests (1/2)')['continue-on-error'] = true; }, /require Jest shard 1\/2/],
-    ['conditional install', (_, step) => { step('Install dependencies').if = "matrix.lane == 'static'"; }, /preserve all existing frontend application checks/],
+    ['conditional install', (_, step) => { step('Install dependencies').if = "matrix.lane == 'static'"; }, installError],
+    ['missing install id', (_, step) => { delete step('Install dependencies').id; }, installError],
+    ['wrong install id', (_, step) => { step('Install dependencies').id = 'setup'; }, installError],
+    ['install continue-on-error', (_, step) => { step('Install dependencies')['continue-on-error'] = true; }, installError],
     ['shallow checkout', job => { job.steps[0].with['fetch-depth'] = 1; }, /preserve all existing frontend application checks/],
     ['missing DOM guard', job => { job.steps = job.steps.filter(step => step.name !== 'data-component re-entry guard'); }, /preserve all existing frontend application checks/],
     ['changed copy drift gate', (_, step) => { step('e2e copy drift gate').run += ' || true'; }, /preserve all existing frontend application checks/],
     ['skipped UI architecture gate', (_, step) => { step('UI architecture gate').if = false; }, /must run in the static lane/],
-    ['wrong build lane', (_, step) => { step('Build').if = "matrix.lane == 'static'"; }, /must run in the build lane/],
     ['step continue-on-error', (_, step) => { step('Lint')['continue-on-error'] = true; }, /preserve all existing frontend application checks/],
+    ['missing Build', job => { job.steps.pop(); }, /require Build as the final step/],
+    ['Build moved before static checks', job => {
+      const build = job.steps.pop();
+      const typeCheck = job.steps.findIndex(step => step.name === 'Type check');
+      job.steps.splice(typeCheck, 0, build);
+    }, /require Build as the final step/],
+    ['removed cancellation guard restores implicit success after static failure', (_, step) => {
+      step('Build').if = step('Build').if.replace('!cancelled() && ', '');
+    }, buildError],
+    ['wrong install id in Build predicate', (_, step) => {
+      step('Build').if = step('Build').if.replace('steps.install.', 'steps.setup.');
+    }, buildError],
+    ['Build ignores install failure', (_, step) => {
+      step('Build').if = step('Build').if.replace("steps.install.outcome == 'success' && ", '');
+    }, buildError],
+    ['Build uses always() on cancellation', (_, step) => {
+      step('Build').if = step('Build').if.replace('!cancelled()', 'always()');
+    }, buildError],
+    ['wrong Build lane', (_, step) => { step('Build').if = step('Build').if.replace("'static'", "'jest-1'"); }, buildError],
+    ['Build continue-on-error', (_, step) => { step('Build')['continue-on-error'] = true; }, buildError],
   ];
   for (const [label, mutate, error] of cases) {
     await t.test(label, () => {
