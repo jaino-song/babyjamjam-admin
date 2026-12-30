@@ -60,6 +60,7 @@ function createService(clients: ClientEntity[], cases: ReturnType<typeof record>
         },
         client: {
             findUnique: jest.fn().mockResolvedValue(client ? { ...client, deletedAt: null } : null),
+            findFirst: jest.fn().mockResolvedValue(client ? { endDate: client.endDate, eDocId: null } : null),
             updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         },
     };

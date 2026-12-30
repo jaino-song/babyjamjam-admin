@@ -192,7 +192,7 @@ export class FinalizeEformsignDocumentJobDto {
 export interface EformsignDocumentJobResponseDto extends EformsignDocumentJobDisplayProjection {
     /** Display enum: service_contract | service_record | unknown; never recovery authority. */
     documentKind: EformsignDocumentJobDisplayProjection["documentKind"];
-    /** Display enum: generate | review | unknown; service_record review is reserved, with no producer. */
+    /** Display enum: generate | review | end_date_sync | unknown; service_record review is reserved, with no producer. */
     displayOperation: EformsignDocumentJobDisplayProjection["displayOperation"];
     /** Six allowlisted stable codes or null; null outside failed/requires_attention. See docs/api/document-jobs-display-projection.openapi.json. */
     failureReasonCode: EformsignDocumentJobDisplayProjection["failureReasonCode"];

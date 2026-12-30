@@ -204,7 +204,7 @@ describe("ClientServiceRecords", () => {
         mockUseClientServiceRecords.mockReset();
     });
 
-    it("sends the selected second case link on a schedule shared by siblings", async () => {
+    it("sends only the second case link after its sibling is left out", async () => {
         const assignment = createAssignment(1, "none");
         const secondCaseId = "case-second";
         const cases: NonNullable<ServiceRecordOverview["cases"]> = [
@@ -246,6 +246,7 @@ describe("ClientServiceRecords", () => {
         fireEvent.click(screen.getByRole("button", { name: /^둘째\(이애기\) ·/ }));
         expect(screen.queryByText("첫째(이아기) 성명")).not.toBeInTheDocument();
         expect(screen.getByText("둘째(이애기) 성명")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "첫째(이아기)" }));
         await act(async () => {
             fireEvent.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
         });
@@ -525,7 +526,7 @@ describe("ClientServiceRecords", () => {
         await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
 
         expect(screen.getByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" })).toBeInTheDocument();
-        const description = "기존 링크가 그대로 포함된 메시지를 다시 전송합니다. 제공기록지 메시지를 재전송하시겠습니까?";
+        const description = "제공기록지 작성 링크가 포함된 메시지를 다시 전송합니다. 제공기록지 메시지를 재전송하시겠습니까?";
         expect(screen.getByText(description)).toHaveClass("text-balance");
         expect(mockResendModalRenders.at(-1)).toMatchObject({ description, isDescriptionVisuallyHidden: false });
         expect(mockMutateAsync).not.toHaveBeenCalled();
@@ -578,12 +579,20 @@ describe("ClientServiceRecords", () => {
         });
         renderComponent({ cases, record: null, assignments: [], legacyLinkAssignment: null });
 
-        for (const label of ["첫째(이아기)", "둘째(이애기)"]) {
+        const labels = ["첫째(이아기)", "둘째(이애기)"];
+        await user.click(screen.getByRole("button", { name: `${labels[0]} · ${assignment.employee.name} · 0/1회차` }));
+        await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
+        const combined = screen.getByRole("dialog", { name: `${labels.join(", ")} 제공기록지 메시지를 재전송하시겠습니까?` });
+        expect(within(combined).getByText(/제공기록지를 함께 작성하는 통합 링크를 다시 전송합니다/)).toBeVisible();
+        await user.click(within(combined).getByRole("button", { name: "취소" }));
+
+        for (const [index, label] of labels.entries()) {
             await user.click(screen.getByRole("button", { name: `${label} · ${assignment.employee.name} · 0/1회차` }));
+            await user.click(screen.getByRole("button", { name: labels[1 - index] }));
             await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
 
             const question = `${label} 제공기록지 메시지를 재전송하시겠습니까?`;
-            const description = `기존 링크가 그대로 포함된 메시지를 다시 전송합니다. ${question}`;
+            const description = `제공기록지 작성 링크가 포함된 메시지를 다시 전송합니다. ${question}`;
             const dialog = screen.getByRole("dialog", { name: question });
             expect(dialog).toHaveAccessibleDescription(description);
             const body = within(dialog).getByText(description);

@@ -29,6 +29,9 @@ const customJestConfig = {
 // resolution, so we override it on the config next/jest already produced.
 module.exports = async () => {
   const config = await createJestConfig(customJestConfig)();
+  if (process.env.CI === 'true') {
+    config.testSequencer = '<rootDir>/jest.ci-sequencer.js';
+  }
   config.transformIgnorePatterns = [
     "/node_modules/\\.pnpm/(?!(react-markdown|remark-|mdast-|micromark|unist-|hast-|vfile|unified|bail|is-plain-obj|trough|devlop|decode-named|character-|property-information|space-separated|comma-separated|html-url-attributes|estree-util|ccount|escape-string-regexp|markdown-table|longest-streak|zwitch|trim-lines|stringify-entities|@ungap))",
   ];
