@@ -31,13 +31,13 @@ import type { Response } from "express";
 import { EformsignDocumentJobManualRecoveryService } from "application/services/eformsign-document-job-manual-recovery.service";
 import { ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { assertEmptyManualRecoveryBody, parseManualRecoveryEpochBody } from "interface/dto/eformsign-document-job-manual-recovery.dto";
-import { Observable, filter, interval, map, merge } from "rxjs";
+import { Observable, defer, filter, ignoreElements, interval, map, merge, mergeMap, tap } from "rxjs";
 import { EformsignDocService } from "application/services/eformsign-doc.service";
 import {
     STAFF_COMPLETION_END_BEFORE_START_REASON,
     staffCompletionEndBeforeStartException,
 } from "application/services/eformsign.service";
-import { EformsignDocsEventBus } from "application/services/eformsign-docs-event-bus.service";
+import { EformsignDocsEventBus, type EformsignDocsChangedEvent } from "application/services/eformsign-docs-event-bus.service";
 import { EformsignHeadlessProgressService } from "application/services/eformsign-headless-progress.service";
 import { EformsignDocumentJobService } from "application/services/eformsign-document-job.service";
 import { ListClientNamesByBranchUsecase } from "application/usecases/eformsign-doc/list-client-names-by-branch.usecase";
@@ -193,23 +193,45 @@ export class EformsignDocController {
     /**
      * GET /eformsign-docs/events
      * Server-Sent Events stream of doc-list mutations for the current branch.
-     * Emits a `docs-changed` event after each webhook completes; sends a `ping`
-     * every 30s to keep proxies + clients honest.
+     * A pending local snapshot invalidation rides on the next explicit change
+     * for this branch, or on the next 30s heartbeat if it is still pending.
      */
     @Sse("events")
     events(@CurrentTenant() tenant: { branchId?: string }): Observable<MessageEvent> {
         const branchId = tenant.branchId ?? "";
 
-        const docs = this.eventBus.events$.pipe(
-            filter((e) => e.branchId === branchId),
-            map((e) => ({ data: e, type: "docs-changed" } as MessageEvent)),
-        );
+        return defer(() => {
+            let pendingSnapshotGeneration: number | undefined;
+            const docsChanged = (event: EformsignDocsChangedEvent): MessageEvent => {
+                const snapshotGeneration = pendingSnapshotGeneration;
+                pendingSnapshotGeneration = undefined;
+                return {
+                    data: snapshotGeneration === undefined ? event : { ...event, snapshotGeneration },
+                    type: "docs-changed",
+                };
+            };
 
-        const heartbeat = interval(30000).pipe(
-            map(() => ({ data: { at: Date.now() }, type: "ping" } as MessageEvent)),
-        );
+            const invalidations = this.eventBus.snapshotInvalidations$.pipe(
+                filter((event) => event.branchId === branchId),
+                tap(({ generation }) => { pendingSnapshotGeneration = generation; }),
+                ignoreElements(),
+            );
+            const docs = this.eventBus.events$.pipe(
+                filter((event) => event.branchId === branchId),
+                map(docsChanged),
+            );
+            const heartbeat = interval(30000).pipe(
+                mergeMap(() => {
+                    const messages: MessageEvent[] = [{ data: { at: Date.now() }, type: "ping" }];
+                    if (pendingSnapshotGeneration !== undefined) {
+                        messages.push(docsChanged({ branchId, reason: "snapshot:invalidated" }));
+                    }
+                    return messages;
+                }),
+            );
 
-        return merge(docs, heartbeat);
+            return merge(invalidations, docs, heartbeat);
+        });
     }
 
     @Sse("dispatch-headless/progress")

@@ -372,6 +372,37 @@ describe("ServiceRecordFinalizationService", () => {
             expect(log).toHaveBeenCalledWith({ message: "Service record finalization claim failed", caseId: "case-1" });
         } finally { log.mockRestore(); }
     });
+    it("waits before claiming a case again after its claim transaction failed, and gives that transaction 30 seconds", async () => {
+        const { service, prisma, candidate, snapshot } = setup();
+        const update = prisma.service_record_case.updateMany.getMockImplementation()!;
+        let timedOut = true;
+        prisma.service_record_case.updateMany.mockImplementation(args => {
+            if (timedOut && args.where.id === candidate.id && args.where.OR) return Promise.reject(new Error("Transaction already closed"));
+            return update(args);
+        });
+        const run = (at: string) => {
+            prisma.service_record_case.findMany.mockReset().mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([candidate]);
+            return service.processDueCases(new Date(at));
+        };
+        const claims = () => prisma.service_record_case.updateMany.mock.calls.filter(([args]) => args.where.id === candidate.id && args.where.OR).length;
+        const log = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+        try {
+            await expect(run("2026-12-30T00:00:00+09:00")).resolves.toBe(0);
+            expect(prisma.$transaction).toHaveBeenLastCalledWith(expect.any(Function), { maxWait: 5_000, timeout: 30_000 });
+            await expect(run("2026-12-30T00:04:00+09:00")).resolves.toBe(0);
+            expect(claims()).toBe(1);
+
+            await expect(run("2026-12-30T00:05:00+09:00")).resolves.toBe(0);
+            expect(claims()).toBe(2);
+            // The second failure doubles the wait.
+            await expect(run("2026-12-30T00:14:00+09:00")).resolves.toBe(0);
+            expect(claims()).toBe(2);
+
+            timedOut = false;
+            await expect(run("2026-12-30T00:15:00+09:00")).resolves.toBe(1);
+            expect(snapshot.executeCase).toHaveBeenCalledTimes(1);
+        } finally { log.mockRestore(); }
+    });
     it.each(["tombstone lookup", "claim release", "failure recording"])("continues after %s throws without changing the first case outcome", async stage => {
         const { service, prisma, snapshot } = setup();
         const candidates = ["case-1", "case-2"].map(id => ({ id, branchId: "branch-1", finalizationAttempts: 0,

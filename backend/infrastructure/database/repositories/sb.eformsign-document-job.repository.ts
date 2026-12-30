@@ -1352,7 +1352,10 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
                 RETURNING job.*
             `);
             return rows.map((row) => this.toDomain(row));
-        }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+        }, {
+            timeout: 20000,
+            isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        });
     }
 
     async updateProgress(id: string, leaseToken: string, progressStep: string, heartbeatAt = new Date(), progressDetail?: string) {

@@ -434,6 +434,8 @@ describe("INITIAL documents-created boundary", () => {
         const f = transactionHarness(initialRows());
         const repo = new ServiceRecordEditRepository(f.prisma as never);
         await expect(repo.recordInitialFinalizationDocumentsCreated(promotionInput())).resolves.toBe(true);
+        expect(f.prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(f.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { maxWait: 5_000, timeout: 20_000 });
         const writes = f.executeRaw.mock.calls.map(([sql]) => sqlText(sql));
         expect(writes).toHaveLength(3);
         expect(writes[0]).toContain("status = 'processing', step = 'documents_created'");
