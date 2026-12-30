@@ -7,13 +7,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const npmHost = 'registry.npmjs.org';
 const githubHost = 'api.github.com';
-const packageName = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+const packageName = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;
+const exactMetadataPackages = new Set(['next', 'typescript']);
 const maxRequests = 160;
 const maxPages = 5;
 const maxRequestMs = 8_000;
 const maxNetworkMs = 120_000;
 const retryDelayMs = 500;
 const npmBytes = 12 * 1024 * 1024;
+const npmByteLimitFailure = 'npm response exceeded the byte limit.';
 const ghBytes = 4 * 1024 * 1024;
 const localCommand = { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' };
 const dependencyGroups = ['dependencies', 'optionalDependencies', 'devDependencies'];
@@ -59,7 +61,7 @@ except (OSError, yaml.YAMLError, ValueError, TypeError, AttributeError):
 `;
 
 function readLock(cwd) {
-  const parsed = spawnSync('python3', ['-c', yamlParser, resolve(cwd, 'pnpm-lock.yaml')], {
+  const parsed = spawnSync('python3', ['-I', '-c', yamlParser, resolve(cwd, 'pnpm-lock.yaml')], {
     ...localCommand,
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -101,6 +103,10 @@ function splitPackage(id) {
   const separator = id.indexOf('@', id.startsWith('@') ? 1 : 0);
   if (separator < 1) return { name: id, version: null };
   return { name: id.slice(0, separator), version: id.slice(separator + 1) };
+}
+
+function isExactVersion(version, semver) {
+  return typeof version === 'string' && /^\d/.test(version) && !/\s/.test(version) && semver.valid(version) !== null;
 }
 
 function dependencyEntries(data, groups) {
@@ -240,9 +246,12 @@ function repositoryFor(value) {
 
 async function liveRequest(url, timeout) {
   if (url.hostname === npmHost) {
-    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(timeout) });
+    const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(timeout) });
     if (!response.ok) {
       await response.body?.cancel();
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        return { failure: 'npm redirect refused (HTTP ' + response.status + ').' };
+      }
       return { status: response.status };
     }
     const reader = response.body.getReader();
@@ -253,12 +262,14 @@ async function liveRequest(url, timeout) {
         const { value, done } = await reader.read();
         if (done) break;
         size += value.length;
-        if (size > npmBytes) return { failure: 'npm response exceeded the byte limit.' };
+        if (size > npmBytes) return { failure: npmByteLimitFailure };
         chunks.push(Buffer.from(value));
       }
       return { body: JSON.parse(Buffer.concat(chunks).toString('utf8')) };
     } finally {
-      await reader.cancel();
+      await reader.cancel().catch((error) => {
+        if (size <= npmBytes) throw error;
+      });
     }
   }
   const result = spawnSync('gh', [
@@ -412,6 +423,7 @@ function advisoryPatches(row, intervals, semver) {
 
 function inspectAdvisories(items, subject, versions, output, missing, semver) {
   for (const item of items) {
+    if (item?.state === 'withdrawn' || (typeof item?.withdrawn_at === 'string' && item.withdrawn_at)) continue;
     if (!Array.isArray(item?.vulnerabilities) || item.vulnerabilities.length === 0) {
       missing('advisory', subject, 'Advisory record lacks vulnerability data.');
       continue;
@@ -473,12 +485,14 @@ async function analyze(targets, lock, lines, semver, readers) {
 
   const relevantNames = new Set(targets.map(({ name }) => name));
   const publicNames = new Set(relevantNames);
-  const localNames = new Set(graph.edges.filter(({ to }) => to?.kind === 'importer').map(({ name }) => name));
+  const localNames = new Set(graph.edges.filter(({ to }) => to?.kind === 'importer').map(({ name }) => name.toLowerCase()));
+  const isLocalName = (name) => localNames.has(name.toLowerCase());
   const pinned = new Map();
   const traversed = new Set();
   const pendingReleases = new Map();
   const releases = new Map();
   const attempted = new Set();
+  const oversizedPackuments = new Set();
   const compared = new Set();
   const knownVersions = new Map();
 
@@ -488,7 +502,7 @@ async function analyze(targets, lock, lines, semver, readers) {
   }
   for (const { name, version, registry } of graph.snapshots.values()) {
     if (registry) rememberVersion(name, version);
-    else localNames.add(name);
+    else localNames.add(name.toLowerCase());
   }
   for (const { child, pin } of overrides) {
     if (semver.valid(pin)) rememberVersion(child.name, pin);
@@ -535,24 +549,52 @@ async function analyze(targets, lock, lines, semver, readers) {
     walk(current);
   }
 
-  async function readPackage(name) {
+  function recordRelease(name, version, metadata) {
+    if (metadata?.name !== name || metadata.version !== version) return;
+    const id = name + '@' + version;
+    if (['dependencies', 'optionalDependencies', 'peerDependencies'].some((group) => (
+      Object.hasOwn(metadata, group) && !isRecord(metadata[group])
+    ))) {
+      missing('npm', id, 'Exact release has an invalid dependency declaration map.');
+      return;
+    }
+    releases.set(id, metadata);
+  }
+
+  async function readPackument(name) {
+    if (attempted.has(name)) return;
+    attempted.add(name);
     try {
       const url = new URL('/' + encodeURIComponent(name), 'https://' + npmHost);
       const { body } = await readers.read(url);
       if (body?.name !== name || !isRecord(body.versions)) throw new Error('Invalid public npm package metadata.');
       for (const number of knownVersions.get(name) ?? []) {
-        const metadata = Object.hasOwn(body.versions, number) ? body.versions[number] : null;
-        if (metadata?.name !== name || metadata.version !== number) continue;
-        if (['dependencies', 'optionalDependencies', 'peerDependencies'].some((group) => (
-          Object.hasOwn(metadata, group) && !isRecord(metadata[group])
-        ))) {
-          missing('npm', name + '@' + number, 'Exact release has an invalid dependency declaration map.');
-          continue;
-        }
-        releases.set(name + '@' + number, metadata);
+        if (Object.hasOwn(body.versions, number)) recordRelease(name, number, body.versions[number]);
       }
     } catch (error) {
-      missing('npm', name, error.message);
+      if (error.message === npmByteLimitFailure) oversizedPackuments.add(name);
+      else missing('npm', name, error.message);
+    }
+  }
+
+  async function readRelease(name, version) {
+    if (readers.stopped || !publicNames.has(name) || isLocalName(name)) return;
+    if (!exactMetadataPackages.has(name) && !oversizedPackuments.has(name)) {
+      await readPackument(name);
+      if (!oversizedPackuments.has(name)) return;
+    }
+
+    const id = name + '@' + version;
+    if (attempted.has(id)) return;
+    attempted.add(id);
+    try {
+      if (!isExactVersion(version, semver)) throw new Error('Expected an exact public npm version.');
+      const path = '/' + encodeURIComponent(name) + '/' + encodeURIComponent(version);
+      const { body } = await readers.read(new URL(path, 'https://' + npmHost));
+      if (body?.name !== name || body.version !== version) throw new Error('Invalid exact public npm release metadata.');
+      recordRelease(name, version, body);
+    } catch (error) {
+      missing('npm', id, error.message);
     }
   }
 
@@ -631,15 +673,12 @@ async function analyze(targets, lock, lines, semver, readers) {
 
   for (;;) {
     const next = [...pendingReleases].find(([id, entry]) => (
-      publicNames.has(entry.name) && !localNames.has(entry.name) && !compared.has(id)
+      publicNames.has(entry.name) && !isLocalName(entry.name) && !compared.has(id)
     ));
     if (!next) break;
     const [id, { name, version }] = next;
     compared.add(id);
-    if (!attempted.has(name)) {
-      attempted.add(name);
-      if (!readers.stopped) await readPackage(name);
-    }
+    await readRelease(name, version);
     const release = releases.get(id);
     if (!release) {
       missing('npm', id, 'Exact public release metadata is unavailable.');
@@ -662,7 +701,7 @@ async function analyze(targets, lock, lines, semver, readers) {
     }
   }
   for (const [id, { name }] of pendingReleases) {
-    if (localNames.has(name)) missing('npm', id, 'Lockfile also identifies this name as a local or non-registry package.');
+    if (isLocalName(name)) missing('npm', id, 'Lockfile also identifies this name as a local or non-registry package.');
     else if (!publicNames.has(name)) missing('npm', id, 'Package name lacks public npm provenance for external reads.');
   }
 
@@ -685,12 +724,9 @@ async function analyze(targets, lock, lines, semver, readers) {
     }
     if (!exactPin) continue;
     if (!observedPins) report.unusedPins.push(row);
-    if (!publicNames.has(child.name) || localNames.has(child.name)) continue;
+    if (!publicNames.has(child.name) || isLocalName(child.name)) continue;
     const id = child.name + '@' + pin;
-    if (!attempted.has(child.name) && !readers.stopped) {
-      attempted.add(child.name);
-      await readPackage(child.name);
-    }
+    await readRelease(child.name, pin);
     if (releases.has(id)) advisoryOnlyPins.add(id);
     else missing('npm', id, 'Exact public release metadata is unavailable.');
   }
@@ -779,7 +815,7 @@ export async function run(args, { cwd = process.cwd(), request = liveRequest, wr
     const semver = loadSemver();
     const targets = args.map(splitPackage);
     if (!targets.length || targets.some(({ name, version }) => !packageName.test(name)
-      || !version || !/^\d/.test(version) || /\s/.test(version) || !semver.valid(version))
+      || !isExactVersion(version, semver))
       || new Set(targets.map(({ name }) => name)).size !== targets.length) {
       throw new Error('Use node scripts/agent/deps.mjs PACKAGE@EXACT_VERSION [more...] with one exact version per package.');
     }

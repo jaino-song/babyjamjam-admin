@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { run } from './deps.mjs';
 
 const root = 'fixture-root';
@@ -13,8 +15,8 @@ const integrity = 'fixture-integrity';
 const github = 'https://api.github.com';
 const repoUrl = github + '/repos/example/fixture-root';
 
-const registryUrl = (name) => 'https://registry.npmjs.org/' + name;
-const reviewedUrl = (name) => github + '/advisories?ecosystem=npm&type=reviewed&affects=' + name + '&per_page=50';
+const registryUrl = (name) => 'https://registry.npmjs.org/' + encodeURIComponent(name);
+const reviewedUrl = (name) => github + '/advisories?ecosystem=npm&type=reviewed&affects=' + encodeURIComponent(name) + '&per_page=50';
 
 function release(name, version = '1.0.0') {
   return {
@@ -54,17 +56,22 @@ function fixture() {
   return { lock, rootRelease, responses, args: [rootId] };
 }
 
-async function preflight(t, { lock, responses, args }) {
+function writeFixture(t, lock) {
   const cwd = mkdtempSync(join(tmpdir(), 'agent-deps-refusals-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   // JSON is a YAML subset and lets each case change just the fixture data it needs.
   writeFileSync(join(cwd, 'pnpm-lock.yaml'), JSON.stringify(lock, null, 2));
+  return cwd;
+}
+
+async function preflight(t, { lock, responses, args }) {
+  const cwd = writeFixture(t, lock);
   const requests = [];
   const unexpected = [];
   const output = [];
   const exitCode = await run(args, {
     cwd,
-    request: async (url) => {
+    request: responses && (async (url) => {
       requests.push(url.href);
       const response = responses.get(url.href);
       if (response === undefined) {
@@ -72,7 +79,7 @@ async function preflight(t, { lock, responses, args }) {
         return { failure: 'Unexpected mock request.' };
       }
       return typeof response === 'function' ? response() : response;
-    },
+    }),
     write: (value) => output.push(value),
   });
   assert.deepEqual(unexpected, []);
@@ -96,6 +103,141 @@ test('the refusal fixture completes with consistent lock, metadata and advisorie
   assert.deepEqual(report.missingEvidence, []);
 });
 
+test('Python imports PyYAML in isolation from the checkout and PYTHONPATH', async (t) => {
+  const cli = fileURLToPath(new URL('./deps.mjs', import.meta.url));
+  const cwd = writeFixture(t, { lockfileVersion: 'fixture-version' });
+  const pythonPath = writeFixture(t, {});
+  for (const dir of [cwd, pythonPath]) {
+    writeFileSync(join(dir, 'yaml.py'), 'raise ImportError("fixture module shadowed PyYAML")\n');
+  }
+  for (const [label, path] of [['checkout', ''], ['PYTHONPATH', pythonPath]]) {
+    await t.test(label, () => {
+      const child = spawnSync(process.execPath, [cli, rootId], {
+        cwd,
+        encoding: 'utf8',
+        env: { ...process.env, PYTHONPATH: path },
+      });
+      assert.equal(child.stderr, '');
+      assertRefusal({ exitCode: child.status, report: JSON.parse(child.stdout) },
+        'preflight', undefined, 'Expected pnpm v9 lockfile with importers, packages, and snapshots.');
+    });
+  }
+});
+
+test('npm redirects are refused once without reading the destination', async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url: url.href, redirect: options.redirect });
+    return new Response(null, {
+      status: 302,
+      headers: { location: 'https://untrusted.invalid/fixture-location' },
+    });
+  });
+  const result = await preflight(t, { ...fixture(), responses: undefined });
+  assertRefusal(result, 'npm', root, 'npm redirect refused (HTTP 302).');
+  assert.deepEqual(calls, [{ url: registryUrl(root), redirect: 'manual' }]);
+  assert.doesNotMatch(JSON.stringify(result.report), /untrusted\.invalid|fixture-location/);
+});
+
+test('exact npm metadata still refuses a streamed response beyond 12 MiB', async (t) => {
+  const lock = { lockfileVersion: '9.0', importers: {}, packages: {}, snapshots: {} };
+  let cancelled = false;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    calls.push(url.href);
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array(12 * 1024 * 1024 + 1)); },
+      cancel() { cancelled = true; },
+    });
+    return new Response(body);
+  });
+  const result = await preflight(t, { lock, args: ['next@1.0.0'] });
+  assertRefusal(result, 'npm', 'next@1.0.0', 'npm response exceeded the byte limit.');
+  assert.deepEqual(calls, [registryUrl('next') + '/1.0.0']);
+  assert.equal(cancelled, true);
+});
+
+test('an oversized exact fallback never retries, even when stream cancellation fails', async (t) => {
+  const lock = { lockfileVersion: '9.0', importers: {}, packages: {}, snapshots: {} };
+  const calls = [];
+  const cancelled = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url: url.href, redirect: options.redirect });
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array(12 * 1024 * 1024 + 1)); },
+      cancel() {
+        cancelled.push(url.href);
+        if (url.pathname.endsWith('/1.0.0')) throw new Error('Fixture cancellation failed.');
+      },
+    });
+    return new Response(body);
+  });
+  const result = await preflight(t, { lock, args: [rootId] });
+  assertRefusal(result, 'npm', rootId, 'npm response exceeded the byte limit.');
+  assertRefusal(result, 'npm', rootId, 'Exact public release metadata is unavailable.');
+  const expected = [registryUrl(root), registryUrl(root) + '/1.0.0'];
+  assert.deepEqual(calls, expected.map((url) => ({ url, redirect: 'manual' })));
+  assert.deepEqual(cancelled, expected);
+  assert.deepEqual(result.report.advisoryCoverage, []);
+});
+
+test('failed exact fallbacks leave other evidence intact and validate identity and integrity', async (t) => {
+  const cases = [
+    ['absent release', { status: 404 }, 'HTTP 404.'],
+    ['wrong name', { body: release('unexpected-package') }, 'Invalid exact public npm release metadata.'],
+    ['wrong version', { body: release(child, '1.0.1') }, 'Invalid exact public npm release metadata.'],
+    ['wrong integrity', { body: { ...release(child), dist: { integrity: 'wrong-integrity' } } },
+      'Lockfile integrity does not match public npm metadata.'],
+  ];
+  for (const [label, response, reason] of cases) {
+    await t.test(label, async (t) => {
+      const f = fixture();
+      f.responses.set(registryUrl(child), { failure: 'npm response exceeded the byte limit.' });
+      f.responses.set(registryUrl(child) + '/1.0.0', response);
+      const result = await preflight(t, f);
+      assertRefusal(result, 'npm', childId, reason);
+      assert.ok(result.report.advisoryCoverage.some(({ name }) => name === root));
+      assert.deepEqual(result.requests.filter((url) => url.startsWith(registryUrl(child))), [
+        registryUrl(child), registryUrl(child) + '/1.0.0',
+      ]);
+    });
+  }
+});
+
+test('fallback only reads eligible exact versions of public nonlocal names', async (t) => {
+  const f = fixture();
+  const local = 'fixture-local';
+  const lockOnly = 'fixture-lock-only';
+  for (const name of [local, lockOnly]) {
+    const id = name + '@1.0.0';
+    f.lock.packages[id] = { resolution: { integrity } };
+    f.lock.snapshots[id] = {};
+    f.lock.snapshots[rootId].dependencies[name] = '1.0.0';
+  }
+  f.rootRelease.dependencies[local] = '^1.0.0';
+  f.lock.packages['Fixture-Local@2.0.0'] = { resolution: { type: 'directory', directory: 'fixtures/local' } };
+  f.lock.snapshots['Fixture-Local@2.0.0'] = {};
+  f.lock.overrides = { [child + '@1.0.1']: 'v1.0.1' };
+  f.responses.set(registryUrl(child), { failure: 'npm response exceeded the byte limit.' });
+  f.responses.set(registryUrl(child) + '/1.0.0', { body: release(child) });
+
+  const result = await preflight(t, f);
+  assertRefusal(result, 'npm', local + '@1.0.0', 'Lockfile also identifies this name as a local or non-registry package.');
+  assertRefusal(result, 'npm', lockOnly + '@1.0.0', 'Package name lacks public npm provenance for external reads.');
+  assertRefusal(result, 'npm', child + '@v1.0.1', 'Expected an exact public npm version.');
+  assert.deepEqual(result.requests, [
+    registryUrl(root), registryUrl(child), registryUrl(child) + '/1.0.0', reviewedUrl(root), reviewedUrl(child),
+  ]);
+});
+
+test('a non-size packument failure does not trigger an exact lookup', async (t) => {
+  const f = fixture();
+  f.responses.set(registryUrl(child), { status: 404 });
+  const result = await preflight(t, f);
+  assertRefusal(result, 'npm', child, 'HTTP 404.');
+  assert.deepEqual(result.requests, [registryUrl(root), registryUrl(child), reviewedUrl(root)]);
+});
+
 test('the 160-request cap refuses further reads and reports incomplete evidence', async (t) => {
   const lock = { lockfileVersion: '9.0', importers: {}, packages: {}, snapshots: {} };
   const names = Array.from({ length: 81 }, (_, index) => 'fixture-budget-' + (index + 1));
@@ -107,6 +249,20 @@ test('the 160-request cap refuses further reads and reports incomplete evidence'
   assert.equal(result.requests.length, 160);
   assert.equal(result.requests.at(-1), reviewedUrl(names[78]));
   assertRefusal(result, 'reviewedAdvisories', names[79], 'External read deadline or request limit reached.');
+});
+
+test('a packument that exhausts the request budget leaves no attempt for its exact fallback', async (t) => {
+  const lock = { lockfileVersion: '9.0', importers: {}, packages: {}, snapshots: {} };
+  const names = Array.from({ length: 159 }, (_, index) => 'fixture-budget-' + (index + 1));
+  const responses = new Map();
+  for (const name of names) mockPackage(responses, release(name));
+  responses.set(registryUrl(root), { failure: 'npm response exceeded the byte limit.' });
+  t.mock.method(performance, 'now', () => 0);
+
+  const result = await preflight(t, { lock, responses, args: [...names.map((name) => name + '@1.0.0'), rootId] });
+  assert.equal(result.requests.length, 160);
+  assert.equal(result.requests.at(-1), registryUrl(root));
+  assertRefusal(result, 'npm', rootId, 'External read deadline or request limit reached.');
 });
 
 test('transient reads retry once and report the final HTTP failure', async (t) => {
@@ -142,6 +298,42 @@ test('a locally resolved target name stays local and reports missing public evid
   const result = await preflight(t, f);
   assertRefusal(result, 'npm', rootId, 'Lockfile also identifies this name as a local or non-registry package.');
   assert.deepEqual(result.requests, []);
+});
+
+test('a case variant of a non-registry name stays local before exact npm reads', async (t) => {
+  const f = fixture();
+  f.lock.packages['TypeScript@1.0.0'] = { resolution: { directory: 'fixtures/local', type: 'directory' } };
+  f.lock.snapshots['TypeScript@1.0.0'] = {};
+  f.args = ['typescript@1.0.0'];
+  const result = await preflight(t, f);
+  assertRefusal(result, 'npm', 'typescript@1.0.0', 'Lockfile also identifies this name as a local or non-registry package.');
+  assert.deepEqual(result.requests, []);
+});
+
+test('a mixed-case workspace importer link blocks reads for a lowercase target', async (t) => {
+  const f = fixture();
+  f.lock.importers['.'].dependencies['Fixture-Workspace'] = {
+    specifier: 'workspace:*', version: 'link:fixtures/workspace',
+  };
+  f.lock.importers['fixtures/workspace'] = {};
+  f.args = ['fixture-workspace@1.0.0'];
+  mockPackage(f.responses, release('fixture-workspace'));
+
+  const result = await preflight(t, f);
+  assert.deepEqual(result.requests, []);
+  assertRefusal(result, 'npm', f.args[0], 'Lockfile also identifies this name as a local or non-registry package.');
+});
+
+test('a lowercase non-registry snapshot blocks reads for a mixed-case target', async (t) => {
+  const f = fixture();
+  f.lock.packages['fixture-local@1.0.0'] = { resolution: { directory: 'fixtures/local', type: 'directory' } };
+  f.lock.snapshots['fixture-local@1.0.0'] = {};
+  f.args = ['Fixture-Local@1.0.0'];
+  mockPackage(f.responses, release('Fixture-Local'));
+
+  const result = await preflight(t, f);
+  assert.deepEqual(result.requests, []);
+  assertRefusal(result, 'npm', f.args[0], 'Lockfile also identifies this name as a local or non-registry package.');
 });
 
 test('a private upstream repository prevents advisory reads', async (t) => {

@@ -404,6 +404,9 @@ test('keeps affected pins visible when upstream patch data is malformed or unmap
     ['wrong interval boundary', disjointRange, '5.0.13, 3.0.10, 2.1.9, 1.1.22', true],
     ['missing interval patches', disjointRange, '5.0.13', true],
     ['vulnerable patch', '>= 5.0.0, < 5.0.13', '5.0.12', true],
+    ['patch for one interval is vulnerable in another', '>= 5.0.0 < 5.0.13 || >= 5.0.12 < 5.0.14', '5.0.13, 5.0.14', true],
+    ['patch is outside the range but below its upper bound', '>= 5.0.10, < 5.0.13', '5.0.9', true],
+    ['patch for an interval without an upper bound', '>= 5.0.10', '5.0.9', true],
     ['wrong patch type', '>= 5.0.0, < 5.0.13', { identifier: '5.0.13' }, true],
     ['malformed patch outside checked versions', '>= 7.0.0, < 7.0.13', 'invalid', false],
   ]) {
@@ -424,6 +427,36 @@ test('keeps affected pins visible when upstream patch data is malformed or unmap
       }
     });
   }
+});
+
+test('ignores withdrawn reviewed and upstream advisories before validating their records', async (t) => {
+  const f = fixture(t);
+  const active = {
+    ghsa_id: 'GHSA-aaaa-2222-bbbb',
+    vulnerabilities: [{
+      package: { ecosystem: 'npm', name: 'minimatch' },
+      vulnerable_version_range: '< 11.0.25',
+      first_patched_version: '11.0.25',
+    }],
+  };
+  const request = async (url) => {
+    if (url.pathname === '/advisories' && url.searchParams.get('affects') === 'minimatch') {
+      return { body: [
+        { withdrawn_at: '2026-11-01T00:00:00Z' },
+        { ...active, ghsa_id: 'GHSA-cccc-3333-dddd', withdrawn_at: '2026-11-01T00:00:00Z' },
+        { ...active, withdrawn_at: null },
+      ] };
+    }
+    if (url.pathname === '/repos/example/minimatch/security-advisories') {
+      return { body: [{ state: 'withdrawn' }, { ...active, state: 'published' }] };
+    }
+    return f.request(url);
+  };
+  const { report, exitCode } = await preflight({ ...f, request });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(report.missingEvidence, []);
+  assert.deepEqual(report.reviewedAdvisories.map(({ id }) => id), [active.ghsa_id]);
+  assert.deepEqual(report.upstreamAdvisories.filter(({ name }) => name === 'minimatch').map(({ id }) => id), [active.ghsa_id]);
 });
 
 test('keeps explicit semver alternatives and advisories with an unpublished patch', async (t) => {
@@ -463,6 +496,149 @@ test('keeps a scoped requested package intact and groups both requests', async (
   assert.equal(exitCode, 0);
   assert.deepEqual(report.targets.map(({ name }) => name), ['minimatch', '@fixture/peer']);
   assert.deepEqual(report.proposedScope.requests, ['minimatch@11.0.25', '@fixture/peer@1.0.1']);
+});
+
+test('preserves legacy package casing in public aliases, registry reads and the advisory report', async (t) => {
+  const legacy = '@Fixture/LegacyName';
+  const legacyId = legacy + '@1.0.0';
+  const yaml = lockfile
+    .replace("  '@fixture/peer@1.0.0': {}", "  '" + legacyId + "': {}")
+    .replace("  '@fixture/peer@1.0.0': { resolution:", "  '" + legacyId + "': { resolution:")
+    .replace("      '@fixture/peer': 1.0.0", "      '@fixture/peer': '" + legacyId + "'");
+  const f = fixture(t, (metadata) => {
+    delete metadata['@fixture/peer'];
+    for (const version of ['11.0.10', '11.0.25']) {
+      const entry = metadata.minimatch[version];
+      const dependencies = version === '11.0.10' ? entry.dependencies : entry.optionalDependencies;
+      dependencies['@fixture/peer'] = 'npm:' + legacy + '@^1.0.0';
+    }
+    metadata[legacy] = { '1.0.0': release(legacy, '1.0.0') };
+  }, yaml);
+  const request = async (url) => {
+    if (url.pathname !== '/advisories' || url.searchParams.get('affects') !== legacy) return f.request(url);
+    f.requests.push(url.href);
+    return { body: [{
+      ghsa_id: 'GHSA-aaaa-2222-bbbb',
+      vulnerabilities: [{
+        package: { ecosystem: 'npm', name: legacy },
+        vulnerable_version_range: '< 1.0.1',
+        first_patched_version: '1.0.1',
+      }],
+    }] };
+  };
+  const { report, exitCode } = await preflight({ ...f, request });
+  assert.deepEqual(report.missingEvidence, []);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(report.impactedPackages.find(({ name }) => name === legacy).snapshots, [legacyId]);
+  assert.ok(report.rangeChecks.some(({ name, met }) => name === legacy && met));
+  assert.ok(f.requests.some((url) => url.endsWith('/%40Fixture%2FLegacyName')));
+  assert.deepEqual(report.reviewedAdvisories.map(({ name, affectedVersions }) => ({ name, affectedVersions })),
+    [{ name: legacy, affectedVersions: ['1.0.0'] }]);
+
+  const requested = await preflight({ ...f, request }, [legacyId]);
+  assert.equal(requested.exitCode, 0);
+  assert.deepEqual(requested.report.targets[0].snapshots, [legacyId]);
+});
+
+test('reads exact versions for next and typescript without requesting oversized packuments', async (t) => {
+  const pin = 'next@1.0.2';
+  const target = 'next@1.0.1';
+  const installed = 'next@1.0.0';
+  const dependency = 'typescript@1.0.0';
+  const cwd = mkdtempSync(join(tmpdir(), 'agent-deps-large-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const lock = {
+    lockfileVersion: '9.0',
+    overrides: { [pin]: '1.0.2' },
+    importers: { '.': { dependencies: { next: { specifier: '^1.0.0', version: '1.0.0' } } } },
+    packages: Object.fromEntries([installed, dependency].map((id) => [id, { resolution: { integrity: 'fixture' } }])),
+    snapshots: { [installed]: { dependencies: { typescript: '1.0.0' } }, [dependency]: {} },
+  };
+  writeFileSync(join(cwd, 'pnpm-lock.yaml'), JSON.stringify(lock));
+  const versions = new Map([
+    ['/next/1.0.0', release('next', '1.0.0', { dependencies: { typescript: '^1.0.0' } })],
+    ['/next/1.0.1', release('next', '1.0.1', { dependencies: { typescript: '^1.0.0' } })],
+    ['/next/1.0.2', release('next', '1.0.2')],
+    ['/typescript/1.0.0', release('typescript', '1.0.0')],
+  ]);
+  const npmPaths = [];
+  const request = async (url) => {
+    if (url.hostname === 'registry.npmjs.org') {
+      npmPaths.push(url.pathname);
+      if (['/next', '/typescript'].includes(url.pathname)) return { failure: 'npm response exceeded the byte limit.' };
+      return versions.has(url.pathname) ? { body: versions.get(url.pathname) } : { status: 404 };
+    }
+    assert.equal(url.hostname, 'api.github.com');
+    if (url.pathname.endsWith('/security-advisories') || url.pathname === '/advisories') return { body: [] };
+    return { body: { private: false } };
+  };
+  const { report, exitCode } = await preflight({ cwd, request }, [target]);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(report.missingEvidence, []);
+  assert.deepEqual(npmPaths.sort(), [...versions.keys()].sort());
+  assert.equal(report.unusedPins[0].pin, '1.0.2');
+  assert.deepEqual(report.advisoryCoverage.map(({ name, versions }) => ({ name, versions })), [
+    { name: 'next', versions: ['1.0.1', '1.0.0', '1.0.2'] },
+    { name: 'typescript', versions: ['1.0.0'] },
+  ]);
+
+  for (const mismatched of [release('typescript', '9.9.9'), release('unrelated', '1.0.0')]) {
+    versions.set('/typescript/1.0.0', mismatched);
+    const before = npmPaths.length;
+    const incomplete = await preflight({ cwd, request }, [target]);
+    assert.equal(incomplete.exitCode, 1);
+    assert.ok(incomplete.report.missingEvidence.some(({ subject, reason }) => (
+      subject === dependency && reason === 'Invalid exact public npm release metadata.'
+    )));
+    assert.deepEqual(npmPaths.slice(before).sort(), [...versions.keys()].sort());
+    assert.deepEqual(incomplete.report.advisoryCoverage.map(({ name }) => name), ['next']);
+  }
+});
+
+test('an oversized Playwright packument falls back for the locked release and an unused exact pin', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agent-deps-fallback-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const target = 'next@16.4.5';
+  const testRunner = '@playwright/test@1.58.2';
+  const locked = 'playwright@1.58.2';
+  const unrelated = 'playwright@1.58.0';
+  const lock = {
+    lockfileVersion: '9.0',
+    overrides: { 'playwright@1.58.1': '1.58.1' },
+    importers: { '.': { dependencies: { next: { specifier: '16.4.5', version: '16.4.5' } } } },
+    packages: Object.fromEntries([target, testRunner, locked, unrelated]
+      .map((id) => [id, { resolution: { integrity: 'fixture' } }])),
+    snapshots: {
+      [target]: { optionalDependencies: { '@playwright/test': '1.58.2' } },
+      [testRunner]: { dependencies: { playwright: '1.58.2' } },
+      [locked]: {},
+      [unrelated]: {},
+    },
+  };
+  writeFileSync(join(cwd, 'pnpm-lock.yaml'), JSON.stringify(lock));
+  const runnerRelease = release('@playwright/test', '1.58.2', { dependencies: { playwright: '1.58.2' } });
+  const npm = new Map([
+    ['/next/16.4.5', { body: release('next', '16.4.5', { peerDependencies: { '@playwright/test': '^1.58.2' } }) }],
+    ['/%40playwright%2Ftest', { body: { name: runnerRelease.name, versions: { '1.58.2': runnerRelease } } }],
+    ['/playwright', { failure: 'npm response exceeded the byte limit.' }],
+    ['/playwright/1.58.2', { body: release('playwright', '1.58.2') }],
+    ['/playwright/1.58.1', { body: release('playwright', '1.58.1') }],
+  ]);
+  const npmPaths = [];
+  const request = async (url) => {
+    if (url.hostname === 'registry.npmjs.org') {
+      npmPaths.push(url.pathname);
+      return npm.get(url.pathname) ?? { status: 404 };
+    }
+    assert.equal(url.hostname, 'api.github.com');
+    if (url.pathname.endsWith('/security-advisories') || url.pathname === '/advisories') return { body: [] };
+    return { body: { private: false } };
+  };
+  const { report, exitCode } = await preflight({ cwd, request }, [target]);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(report.missingEvidence, []);
+  assert.deepEqual(npmPaths, [...npm.keys()]);
+  assert.deepEqual(report.advisoryCoverage.find(({ name }) => name === 'playwright')?.versions, ['1.58.2', '1.58.1']);
 });
 
 test('keeps partial reviewed findings when the page budget is exhausted', async (t) => {
