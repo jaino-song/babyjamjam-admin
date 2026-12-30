@@ -134,6 +134,7 @@ function buildWorker(overrides: {
     notification?: Record<string, jest.Mock>;
     client?: Record<string, jest.Mock>;
     contractRecovery?: { recoverBeforeCreation: jest.Mock };
+    contractReviewEdit?: { syncEndDate: jest.Mock };
 } = {}) {
     const repository = {
         recoverStale: jest.fn().mockResolvedValue([]),
@@ -212,6 +213,8 @@ function buildWorker(overrides: {
         overrides.revisionOperationCoordinator as never,
         undefined,
         overrides.contractRecovery as never,
+        undefined,
+        overrides.contractReviewEdit as never,
     );
     return {
         worker,
@@ -3619,5 +3622,79 @@ describe("document-job worker Sentry coverage", () => {
         expect(capture).toHaveBeenCalledWith(error, { handled: true, operation: "document-job-tick" });
         await worker.processDueJobs();
         expect(repository.claimDue).toHaveBeenCalledTimes(1);
+    });
+
+    describe("contract end date sync", () => {
+        const syncJob = (attempts = 1) => job({
+            jobType: "finalize_document",
+            documentId: "contract-1",
+            clientName: "김고객",
+            requestKey: "service-record-contract-end-date:contract-1:4b7e",
+            activeKey: "service-record-contract-end-date:contract-1:2026-12-26",
+            payload: { kind: "contract_end_date_sync", documentId: null },
+            attempts,
+        });
+        const run = async (syncEndDate: jest.Mock, claimed = syncJob()) => {
+            const built = buildWorker({
+                repository: {
+                    claimDue: jest.fn().mockResolvedValue([claimed]),
+                    scheduleRetry: jest.fn().mockResolvedValue(claimed),
+                    markFailed: jest.fn().mockResolvedValue(claimed),
+                },
+                contractReviewEdit: { syncEndDate },
+            });
+            await built.worker.processDueJobs();
+            // Whatever happens, this job must never complete the contract or look like a send.
+            expect(built.finalize.execute).not.toHaveBeenCalled();
+            expect(built.repository.authorizeForDispatch).not.toHaveBeenCalled();
+            return { ...built, claimed };
+        };
+        const problem = (code: string) => new ConflictException({ code });
+
+        it.each(["applied", "unchanged", "not_applicable"])("completes when the outcome is %s", async (outcome) => {
+            const syncEndDate = jest.fn().mockResolvedValue(outcome);
+            const { repository, claimed, notificationService } = await run(syncEndDate);
+            expect(syncEndDate).toHaveBeenCalledWith({ branchId, documentId: "contract-1" }, workerPrincipal);
+            expect(repository.markCompleted).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "contract-1");
+            expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
+        });
+
+        it.each([[1, 60_000], [2, 300_000], [3, 900_000], [4, 900_000], [500, 900_000]])(
+            "keeps waiting for eformsign: attempt %i retries after %i ms",
+            async (attempts, delayMs) => {
+                jest.useFakeTimers({ now: new Date("2026-12-30T10:00:00Z") });
+                const { repository, claimed, notificationService } = await run(
+                    jest.fn().mockRejectedValue(problem("DEPENDENCY_UNAVAILABLE")), syncJob(attempts),
+                );
+                expect(repository.scheduleRetry).toHaveBeenCalledWith(
+                    claimed.id, claimed.leaseToken, new Date(Date.now() + delayMs), "DEPENDENCY_UNAVAILABLE",
+                );
+                expect(repository.markFailed).not.toHaveBeenCalled();
+                expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(attempts === 4 ? 1 : 0);
+            },
+        );
+
+        it("retries an unexpected error too", async () => {
+            const { repository } = await run(jest.fn().mockRejectedValue(new Error("boom")));
+            expect(repository.scheduleRetry).toHaveBeenCalledWith(
+                expect.anything(), expect.anything(), expect.any(Date), "CONTRACT_END_DATE_SYNC_FAILED",
+            );
+        });
+
+        it.each([
+            ["CONTRACT_END_DATE_BEFORE_START", "END_DATE_BEFORE_CONTRACT_START", "시작일보다 빨라서"],
+            ["VALIDATION_FAILED", "VALIDATION_FAILED", "넣을 수 없었어요"],
+        ])("fails at once and tells the branch when the date is refused (%s)", async (code, jobCode, body) => {
+            const { repository, claimed, notificationService } = await run(jest.fn().mockRejectedValue(problem(code)));
+            expect(repository.markFailed).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, jobCode);
+            expect(repository.scheduleRetry).not.toHaveBeenCalled();
+            expect(notificationService.sendToBranchUsers).toHaveBeenCalledWith(
+                branchId,
+                "계약서 종료일 반영 실패 · 김고객",
+                expect.stringContaining(body),
+                expect.objectContaining({ type: "contract-end-date-sync", url: "/contracts?documentId=contract-1" }),
+                expect.objectContaining({ dedupe: expect.objectContaining({ type: "contract-end-date-sync" }) }),
+            );
+        });
     });
 });

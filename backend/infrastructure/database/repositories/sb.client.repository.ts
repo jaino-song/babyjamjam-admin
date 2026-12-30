@@ -1,3 +1,4 @@
+import { enqueueContractEndDateSync } from "infrastructure/database/utils/enqueue-contract-end-date-sync";
 import { Injectable, Logger, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { ClientEntity } from "domain/entities/client.entity";
@@ -761,6 +762,9 @@ export class SbClientRepository implements IClientRepository {
         if (!transaction) return this.prismaService.$transaction(tx => this.update(branchid, client, tx));
         const db = transaction ?? this.prismaService;
         if (!await this.guardPointerChange(db, branchid, client.id, client.eDocId)) throw new Error("Client not found for branch");
+        const before = await db.client.findFirst({
+            where: { id: client.id, branchId: branchid, deletedAt: null }, select: { endDate: true },
+        });
         const select = await this.getClientSelect(db);
         const data = await this.getClientUpdateData(client, db);
         const result = await db.client.updateMany({
@@ -770,6 +774,9 @@ export class SbClientRepository implements IClientRepository {
         if (result.count === 0) {
             throw new Error("Client not found for branch");
         }
+        await enqueueContractEndDateSync(db, {
+            branchId: branchid, clientId: client.id, previousEndDate: before?.endDate,
+        });
         const updated = await db.client.findFirst({
             where: { id: client.id, branchId: branchid },
             select,
@@ -843,6 +850,7 @@ export class SbClientRepository implements IClientRepository {
                 return null;
             }
 
+            const previousEndDate = current.endDate;
             current.update(updates, calendar);
             const data = await this.getClientUpdateData(current, tx);
             const updated = await tx.client.updateMany({
@@ -850,6 +858,9 @@ export class SbClientRepository implements IClientRepository {
                 data,
             });
             if (updated.count !== 1) return null;
+            if (current.endDate?.getTime() !== previousEndDate?.getTime()) {
+                await enqueueContractEndDateSync(tx, { branchId: branchid, clientId: id, previousEndDate });
+            }
 
             const select = await this.getClientSelect(tx);
             const row = await tx.client.findFirst({

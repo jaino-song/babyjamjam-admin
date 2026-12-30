@@ -149,6 +149,19 @@ export function isContractJob(job: ContractJobShape): boolean {
         && (job.payload === null || !Object.prototype.hasOwnProperty.call(job.payload, "kind"));
 }
 
+/**
+ * A job that writes the client's changed end date into its signed contract at the review
+ * step. It shares the table with contract jobs but is not one: the `service-record-` prefix
+ * is what the SQL contract-job fragment and `isContractJob` exclude. The row carries no
+ * date; the worker reads the client's end date when it runs.
+ */
+export const CONTRACT_END_DATE_SYNC_JOB_KIND = "contract_end_date_sync";
+export const CONTRACT_END_DATE_SYNC_REQUEST_PREFIX = "service-record-contract-end-date:";
+
+export function isContractEndDateSyncJob(job: Pick<EformsignDocumentJobProps, "requestKey">): boolean {
+    return job.requestKey.startsWith(CONTRACT_END_DATE_SYNC_REQUEST_PREFIX);
+}
+
 export type RecoveryClassification = "manual_send" | "verify_result";
 
 /**
@@ -168,7 +181,7 @@ export function classifyRecovery(
 }
 
 export type EformsignDocumentJobDocumentKind = "service_contract" | "service_record" | "unknown";
-export type EformsignDocumentJobDisplayOperation = "generate" | "review" | "unknown";
+export type EformsignDocumentJobDisplayOperation = "generate" | "review" | "end_date_sync" | "unknown";
 export const EFORMSIGN_DOCUMENT_JOB_FAILURE_REASON_CODES = [
     "PROVIDER_STATE_UNAVAILABLE",
     "PRE_SEND_RETRY_EXHAUSTED",
@@ -203,6 +216,7 @@ function hasSchedulerFinalizeEvidence(job: DisplayJobShape): boolean {
 function classifyDisplayDocument(job: DisplayJobShape): Pick<EformsignDocumentJobDisplayProjection, "documentKind" | "displayOperation"> {
     const unknown = { documentKind: "unknown", displayOperation: "unknown" } as const;
     const { payload } = job;
+    if (isContractEndDateSyncJob(job)) return { documentKind: "service_contract", displayOperation: "end_date_sync" };
     if (payload === null) {
         if (isContractJob(job)) {
             return { documentKind: "service_contract", displayOperation: job.jobType === "create_document" ? "generate" : "review" };

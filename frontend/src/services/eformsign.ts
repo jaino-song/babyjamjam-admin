@@ -75,7 +75,7 @@ export type EformsignDocumentJobStatus =
 
 export type EformsignDocumentJobRecoveryKind = "manual_send" | "verify_result";
 export type EformsignDocumentJobDocumentKind = "service_contract" | "service_record" | "unknown";
-export type EformsignDocumentJobDisplayOperation = "generate" | "review" | "unknown";
+export type EformsignDocumentJobDisplayOperation = "generate" | "review" | "end_date_sync" | "unknown";
 export const EFORMSIGN_DOCUMENT_JOB_FAILURE_REASON_CODES = [
     "PROVIDER_STATE_UNAVAILABLE",
     "PRE_SEND_RETRY_EXHAUSTED",

@@ -293,15 +293,16 @@ function warningText(warning: { code: string; message: string; sessionIndex?: nu
 }
 
 /**
- * Whether confirming this change leaves the eformsign contract dates to be fixed by hand.
+ * Whether confirming this change can leave eformsign contract dates to be checked by hand.
  *
  * Traced: the confirm plan (`buildConfirmPlan`) writes a `contract_period` operation whenever the
  * period changes and a contract is linked (or its scope is unverified); the operation is only
  * "pending" when provider facts are captured and otherwise "manual_review". Either way the work
  * is carried by `ServiceRecordContractRevisionService`, whose provider and dispatch ports are
  * bound to the Unverified* adapters in EformsignDocModule, and the confirm response's
- * documentStatus is always "capability_unverified". So the contract is never edited by the
- * confirm itself; the manager must fix it in eformsign. No linked contract means nothing to fix.
+ * documentStatus is always "capability_unverified". Only a changed end date reaches the contract,
+ * through the separate end-date sync job, and only at the review step; a changed start date never
+ * does. No linked contract means nothing to check.
  */
 function contractNeedsManualDates(preview: Preview, periodChanged: boolean): boolean {
     if (!periodChanged) return false;
@@ -545,7 +546,7 @@ function buildApprovalCard(
             "계약서 날짜",
             null,
             null,
-            "계약서 날짜는 eformsign에서 수동으로 수정해야 해요. 확정해도 계약서는 자동으로 바뀌지 않아요.",
+            "검토 단계 계약서에는 바뀐 종료일이 자동으로 반영돼요. 시작일이 바뀌었거나 아직 검토 단계가 아닌 계약서는 자동으로 바뀌지 않으니 직접 확인해 주세요.",
         ));
     }
     sections.push(...chunkSections("확인할 사항", noteRows));
