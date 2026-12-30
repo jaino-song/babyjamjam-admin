@@ -19,6 +19,10 @@ const classicEndpoint = `${branchEndpoint}/protection/required_status_checks`;
 const rulesEndpoint = `${root}/rules/branches/dev`;
 const appId = 15368;
 const proof = 'fixture receipt';
+const authMatrixJobNames = [
+  'auth e2e · observe · postgres · valkey · mailpit',
+  'auth e2e · enforce · postgres · valkey · mailpit',
+];
 const url = (path) => `https://github.com/${repository}/${path}`;
 const page = (endpoint, number = 1) => `${endpoint}${endpoint.includes('?') ? '&' : '?'}per_page=100&page=${number}`;
 const jobsEndpoint = (runId, attempt = 1) => page(`${root}/actions/runs/${runId}/attempts/${attempt}/jobs`);
@@ -147,8 +151,12 @@ throw new Error('candidate helper executed');
   const makeJob = (run, name, id, checkId, conclusion = 'success') => ({ id, name, run_id: run.id,
     run_attempt: run.run_attempt, head_sha: headSha, check_run_url: `https://api.github.com/${root}/check-runs/${checkId}`,
     status: 'completed', conclusion, html_url: url(`actions/runs/${run.id}/job/${id}`) });
-  const makeGateJobs = (run, gate, firstId) => gate.jobs.map((name, index) =>
-    makeJob(run, name, firstId + index, firstId + index + 300));
+  const makeGateJobs = (run, gate, firstId) => {
+    const names = gate.workflow === 'Backend CI'
+      ? ['backend · type-check · lint · test', ...authMatrixJobNames]
+      : gate.jobs;
+    return names.map((name, index) => makeJob(run, name, firstId + index, firstId + index + 300));
+  };
   const makeCheck = (run, job, id, app = { id: appId, slug: 'github-actions' }) => ({ id, name: job.name,
     head_sha: headSha, status: job.status, conclusion: job.conclusion, app,
     check_suite: { id: run.check_suite_id }, html_url: job.html_url });
@@ -238,6 +246,10 @@ for (const protection of ['classic', 'ruleset']) {
     assert.equal(packet.ci.selectedChecks.find((check) => check.appId === null).statusId, 601);
     assert.equal(packet.ci.statuses[0].link, 'https://example.test/status/7');
     assert.ok(packet.ci.jobs.some((job) => job.conclusion === 'skipped'));
+    for (const name of authMatrixJobNames) {
+      assert.ok(packet.ci.jobs.some((job) => job.name === name && job.runId === f.runs[0].id &&
+        job.status === 'completed' && job.conclusion === 'success'), name);
+    }
     assert.deepEqual(packet.ci.issues, []);
   });
 }
@@ -527,31 +539,43 @@ test('the trusted helper can audit a candidate without loading its scripts', (t)
   assert.equal(existsSync(join(f.repo, 'candidate-helper-executed')), false);
 });
 
-const authJobName = 'auth e2e · postgres · valkey · mailpit';
-
-for (const [name, expected, replace] of [
-  ['missing', /Missing required job/, () => []],
-  ['differently named', /Missing required job/, (job) => [{ ...job, name: job.name.toUpperCase() }]],
-  ['skipped', /Required job .* is skipped/, (job) => [{ ...job, conclusion: 'skipped' }]],
-  ['failed', /Required job .* is failure/, (job) => [{ ...job, conclusion: 'failure' }]],
-  ['ambiguous', /Ambiguous required job/, (job, f) => [job, f.makeJob(f.runs[0], job.name, 801, 901)]],
-]) {
-  test(`${name} repository gate job fails final`, (t) => {
-    const f = fixture(t);
-    const endpoint = jobsEndpoint(f.runs[0].id);
-    const jobs = f.api[endpoint].data.jobs;
-    const authJob = jobs.find((job) => job.name === authJobName);
-    assert.ok(authJob);
-    f.api[endpoint] = ok(list('jobs', [...jobs.filter((job) => job !== authJob), ...replace(authJob, f)]));
-    f.fail(expected);
-  });
+for (const authJobName of authMatrixJobNames) {
+  const missing = `Missing required job for workflow Backend CI: ${authJobName}`;
+  for (const [name, expected, replace] of [
+    ['missing', missing, () => []],
+    ['differently named', missing, (job) => [{ ...job, name: job.name.toUpperCase() }]],
+    ['skipped', `Required job ${authJobName} for workflow Backend CI is skipped`, (job) => [{ ...job, conclusion: 'skipped' }]],
+    ['failed', `Required job ${authJobName} for workflow Backend CI is failure`, (job) => [{ ...job, conclusion: 'failure' }]],
+    ['ambiguous', `Ambiguous required job for workflow Backend CI: ${authJobName}`,
+      (job, f) => [job, f.makeJob(f.runs[0], job.name, 801, 901)]],
+  ]) {
+    test(`${name} repository gate job fails final: ${authJobName}`, (t) => {
+      const f = fixture(t);
+      const endpoint = jobsEndpoint(f.runs[0].id);
+      const jobs = f.api[endpoint].data.jobs;
+      const authJob = jobs.find((job) => job.name === authJobName);
+      assert.ok(authJob);
+      f.api[endpoint] = ok(list('jobs', [...jobs.filter((job) => job !== authJob), ...replace(authJob, f)]));
+      f.fail(new RegExp(expected));
+    });
+  }
 }
+
+test('the old singular auth e2e job cannot satisfy the packet gate', (t) => {
+  const f = fixture(t);
+  const [backend] = f.runs;
+  const endpoint = jobsEndpoint(backend.id);
+  const otherJobs = f.api[endpoint].data.jobs.filter((job) => !authMatrixJobNames.includes(job.name));
+  const oldJob = f.makeJob(backend, 'auth e2e · postgres · valkey · mailpit', 801, 901);
+  f.api[endpoint] = ok(list('jobs', [...otherJobs, oldJob]));
+  f.fail(/Missing required job for workflow Backend CI: auth e2e · observe · postgres · valkey · mailpit/);
+});
 
 test('repository gate job from an earlier attempt fails final', (t) => {
   const f = fixture(t);
   f.rerun();
   const endpoint = jobsEndpoint(f.runs[0].id, 2);
-  f.api[endpoint] = ok(list('jobs', f.api[endpoint].data.jobs.filter((job) => job.name !== authJobName)));
+  f.api[endpoint] = ok(list('jobs', f.api[endpoint].data.jobs.filter((job) => job.name !== authMatrixJobNames[0])));
   f.fail(/Missing required job .*Backend CI.*auth e2e/);
 });
 
