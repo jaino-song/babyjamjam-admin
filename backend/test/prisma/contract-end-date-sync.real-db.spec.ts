@@ -61,10 +61,11 @@ describeReal("contract end date sync queue (real PostgreSQL)", () => {
     });
     const jobs = () => prisma.eformsign_document_job.findMany({ where: { branchId }, orderBy: { createdAt: "asc" } });
 
-    it("queues one claimable job per date, apart from contract jobs", async () => {
+    it("queues one claimable job, apart from contract jobs", async () => {
         await moveEndDate("2026-12-28", "2026-12-26");
         await moveEndDate("2026-12-28", "2026-12-26");
         expect(await jobs()).toHaveLength(1);
+        expect((await jobs())[0]).toMatchObject({ activeKey: null });
 
         const repository = new SbEformsignDocumentJobRepository(prisma as unknown as PrismaService);
         const [claimed] = await repository.claimDue(1);
@@ -75,10 +76,39 @@ describeReal("contract end date sync queue (real PostgreSQL)", () => {
         });
         expect(isContractEndDateSyncJob(claimed!)).toBe(true);
         expect(isContractJob(claimed!)).toBe(false);
+    });
 
-        // The date moves again while the first job runs or waits: the new date gets its own job.
+    it("never loses a change that moves the date back while a job runs", async () => {
+        const repository = new SbEformsignDocumentJobRepository(prisma as unknown as PrismaService);
+        await moveEndDate("2026-12-28", "2026-12-26");
+        await repository.claimDue(1);
         await moveEndDate("2026-12-26", "2026-12-31");
+        await moveEndDate("2026-12-31", "2026-12-26");
+        // The running job may hold any earlier date; the waiting one reads the last.
         expect((await jobs()).map(({ status }) => status)).toEqual(["processing", "queued"]);
+    });
+
+    it("makes a job that waits for its next retry due now", async () => {
+        await moveEndDate("2026-12-28", "2026-12-26");
+        await prisma.eformsign_document_job.updateMany({
+            where: { branchId }, data: { attempts: 5, nextAttemptAt: new Date(Date.now() + 900_000) },
+        });
+        await moveEndDate("2026-12-26", "2026-12-31");
+        const [waiting, ...others] = await jobs();
+        expect(others).toEqual([]);
+        expect(waiting!.attempts).toBe(5);
+        expect(waiting!.nextAttemptAt.getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
+    });
+
+    it("keeps the worker from claiming a reused job before the new date commits", async () => {
+        const repository = new SbEformsignDocumentJobRepository(prisma as unknown as PrismaService);
+        await moveEndDate("2026-12-28", "2026-12-26");
+        await prisma.$transaction(async (tx) => {
+            await tx.client.update({ where: { id: clientId }, data: { endDate: day("2026-12-31") } });
+            await enqueueContractEndDateSync(tx, { branchId, clientId, previousEndDate: day("2026-12-26") });
+            expect(await repository.claimDue(1)).toEqual([]);
+        });
+        expect(await repository.claimDue(1)).toHaveLength(1);
     });
 
     it.each([
