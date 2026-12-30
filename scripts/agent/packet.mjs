@@ -464,7 +464,8 @@ function success(run) {
 function evaluate(pr, changes, ledger, branchChecks, { runs, checks, statuses }, jobs) {
   const issues = [];
   const workflowNames = new Set(ledger.expectedWorkflows);
-  for (const { workflow } of requiredGatesForFiles(changes.changedPaths)) {
+  const requiredJobs = new Map(requiredGatesForFiles(changes.changedPaths).map((gate) => [gate.workflow, gate.jobs]));
+  for (const workflow of requiredJobs.keys()) {
     if (!workflowNames.has(workflow)) issues.push(`Ledger omits a repository-required workflow: ${workflow}`);
   }
   const latest = new Map();
@@ -491,6 +492,18 @@ function evaluate(pr, changes, ledger, branchChecks, { runs, checks, statuses },
     if (!success(run)) issues.push(`Workflow ${name} is ${run.conclusion ?? run.status}`);
     if (!currentJobs.some(success) || currentJobs.some((job) => job.status !== 'completed' || job.conclusion === null)) {
       issues.push(`Incomplete jobs for workflow: ${name}`);
+    }
+    for (const jobName of requiredJobs.get(name) ?? []) {
+      const matches = currentJobs.filter((job) => job.name === jobName);
+      if (matches.length === 0) {
+        issues.push(`Missing required job for workflow ${name}: ${jobName}`);
+      } else if (matches.length > 1) {
+        issues.push(`Ambiguous required job for workflow ${name}: ${jobName}`);
+      } else if (!success(matches[0])) {
+        const [job] = matches;
+        const result = job.status === 'completed' ? job.conclusion ?? 'missing a conclusion' : job.status;
+        issues.push(`Required job ${jobName} for workflow ${name} is ${result}`);
+      }
     }
   }
 

@@ -109,9 +109,9 @@ workflows expected under the operator's contract.
   operator-supplied text. Keep credentials and other secrets out of the
   ledger. Give the reviewer access to the underlying receipts separately.
 - List all expected workflows and required check contexts explicitly. The
-  packet compares workflow names with `requiredGatesForFiles` from the existing
-  aggregate evaluator. It checks repository gate coverage by workflow name
-  and gets the live required check contexts from GitHub. The operator list
+  packet uses `requiredGatesForFiles` from the existing aggregate evaluator
+  to identify required workflows and their jobs. It gets the live required
+  check contexts from GitHub. The operator list
   must cover the union of classic contexts and active ruleset status checks.
   Each list must be non-empty, and the live union must have at least one check.
 - For a GitHub check run, use its numeric GitHub App ID. Use `null` for a
@@ -133,8 +133,10 @@ The packet keeps IDs, links, states and conclusions for exact-SHA workflows,
 Actions jobs, check runs and external commit statuses. Skipped jobs remain
 visible. Expected workflows need completed-success PR runs bound to the same
 PR, head and base, with a complete current job list and at least one successful
-job. An explicitly required check needs completed success. Optional skipped
-jobs are allowed. The packet keeps advisory results for reviewer inspection.
+job. Each repository-required job name must have exactly one completed,
+successful match in the selected workflow run's current attempt. An explicitly
+required check needs completed success. Optional skipped jobs are allowed.
+The packet keeps advisory results for reviewer inspection.
 
 For each expected workflow, the highest run number for that workflow identity
 is the candidate run. Conflicting workflow IDs, duplicate run numbers and

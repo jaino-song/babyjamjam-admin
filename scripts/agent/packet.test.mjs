@@ -88,7 +88,8 @@ function fixture(t, { protection = 'classic', shared = false } = {}) {
   mkdirSync(bin);
   writeFileSync(join(bin, 'gh'), gh, { mode: 0o700 });
 
-  const expectedWorkflows = requiredGatesForFiles([changed]).map((gate) => gate.workflow);
+  const gates = requiredGatesForFiles([changed]);
+  const expectedWorkflows = gates.map((gate) => gate.workflow);
   const requiredContext = 'backend required check';
   const externalContext = 'external deployment attestation';
   const fact = { summary: 'recorded by fixture operator', evidence: proof };
@@ -112,6 +113,8 @@ function fixture(t, { protection = 'classic', shared = false } = {}) {
   const makeJob = (run, name, id, checkId, conclusion = 'success') => ({ id, name, run_id: run.id,
     run_attempt: run.run_attempt, head_sha: headSha, check_run_url: `https://api.github.com/${root}/check-runs/${checkId}`,
     status: 'completed', conclusion, html_url: url(`actions/runs/${run.id}/job/${id}`) });
+  const makeGateJobs = (run, gate, firstId) => gate.jobs.map((name, index) =>
+    makeJob(run, name, firstId + index, firstId + index + 300));
   const makeCheck = (run, job, id, app = { id: appId, slug: 'github-actions' }) => ({ id, name: job.name,
     head_sha: headSha, status: job.status, conclusion: job.conclusion, app,
     check_suite: { id: run.check_suite_id }, html_url: job.html_url });
@@ -130,8 +133,8 @@ function fixture(t, { protection = 'classic', shared = false } = {}) {
     [statuses]: ok([makeStatus(601, 'success', '2026-12-01T00:00:01Z')]),
   };
   for (const [index, run] of runs.entries()) {
-    const job = index === 0 ? requiredJob : makeJob(run, `job ${index}`, 201 + index, 501 + index);
-    const entries = index === 0 ? [job, makeJob(run, 'path-filtered job', 299, 599, 'skipped')] : [job];
+    const entries = makeGateJobs(run, gates[index], 1000 + index * 10);
+    if (run === backend) entries.unshift(requiredJob, makeJob(run, 'path-filtered job', 299, 599, 'skipped'));
     api[jobsEndpoint(run.id)] = ok(list('jobs', entries));
   }
 
@@ -139,7 +142,7 @@ function fixture(t, { protection = 'classic', shared = false } = {}) {
     backend.run_attempt = 2;
     backend.conclusion = conclusion;
     const job = makeJob(backend, requiredContext, 301, 701, conclusion);
-    api[jobsEndpoint(backend.id, 2)] = ok(list('jobs', [job]));
+    api[jobsEndpoint(backend.id, 2)] = ok(list('jobs', [job, ...makeGateJobs(backend, gates[0], 2000)]));
     if (addCurrentCheck) {
       const records = api[checks].data.check_runs;
       api[checks] = ok(list('check_runs', [...records, makeCheck(backend, job, 701)]));
@@ -274,7 +277,8 @@ test('paginates live requirements, workflows, checks, statuses and jobs through 
   const oldStatus = f.makeStatus(600, 'failure', '2026-12-01T00:00:00Z');
   partition(f.statuses, [oldStatus, ...f.api[f.statuses].data], (entries) => entries, 1);
   const jobs = jobsEndpoint(f.runs[0].id);
-  partition(jobs, f.api[jobs].data.jobs, (entries) => ({ total_count: 2, jobs: entries }), 1);
+  const backendJobs = f.api[jobs].data.jobs;
+  partition(jobs, backendJobs, (entries) => ({ total_count: backendJobs.length, jobs: entries }), 1);
   const result = f.invoke();
   assert.equal(result.status, 0, result.stderr);
   const { ci } = f.readPacket();
@@ -319,6 +323,14 @@ const negativeCases = [
   ['missing explicit Deferred', /unit deferred/, (f) => { delete f.ledger.units[0].deferred; }],
   ['missing explicit Unproven', /unit unproven/, (f) => { delete f.ledger.units[0].unproven; }],
   ['missing review provenance', /explicit verdict and review evidence/, (f) => { delete f.ledger.units[0].reviewEvidence; }],
+  ['failed unit review', /Unit backend-unit review is FAIL/, (f) => { f.ledger.units[0].verdict = 'FAIL'; }],
+  ['pending unit review', /Unit backend-unit review is PENDING/, (f) => { f.ledger.units[0].verdict = 'PENDING'; }],
+  ['failed verification', /Ledger verification has unfinished or failed entries/, (f) => {
+    f.ledger.verification[0].result = 'failed';
+  }],
+  ['verification from another head', /Verification entry lacks evidence or matches a different SHA/, (f) => {
+    f.ledger.verification[0].headSha = f.baseSha;
+  }],
   ['classic absence with rules error', /HTTP 403/, (f) => {
     f.api[classicEndpoint] = denied(404);
     f.api[page(rulesEndpoint)] = denied(403);
@@ -328,6 +340,9 @@ const negativeCases = [
     f.api[page(rulesEndpoint)] = rules(...f.protectedEntries);
   }],
   ['both sources return no requirements', /No required checks/, (f) => { f.api[classicEndpoint] = denied(404); }],
+  ['required workflows ruleset', /Required workflow ruleset needs independent evidence/, (f) => {
+    f.api[page(rulesEndpoint)] = ok([{ type: 'workflows' }]);
+  }],
   ['missing ruleset check even with complete classic list', /Ledger omits branch-required check: rules only/, (f) => {
     f.api[page(rulesEndpoint)] = rules(['rules only', 22]);
   }],
@@ -344,6 +359,10 @@ const negativeCases = [
   ['pending workflow', /Workflow Backend CI is queued/, (f) => { Object.assign(f.runs[0], { status: 'queued', conclusion: null }); }],
   ['cancelled workflow', /Workflow Backend CI is cancelled/, (f) => { f.runs[0].conclusion = 'cancelled'; }],
   ['failed workflow', /Workflow Backend CI is failure/, (f) => { f.runs[0].conclusion = 'failure'; }],
+  ['incomplete jobs in successful workflow', /Incomplete jobs for workflow: Backend CI/, (f) => {
+    const optional = f.api[jobsEndpoint(f.runs[0].id)].data.jobs.find((job) => job.name === 'path-filtered job');
+    Object.assign(optional, { status: 'in_progress', conclusion: null });
+  }],
   ['different PR or push workflow', /Missing workflow/, (f) => { f.runs[0].event = 'push'; }],
   ['unattributed PR workflow', /Stale or unproven PR identity/, (f) => { f.runs[0].pull_requests = []; }],
   ['same-head workflow belongs to an older base', /Stale or unproven PR identity/, (f) => {
@@ -356,6 +375,12 @@ const negativeCases = [
   }],
   ['wrong check app', /Missing or ambiguous current check run/, (f) => { f.api[f.checks].data.check_runs[0].app.id = 999; }],
   ['wrong check app in ledger', /Ledger omits branch-required check/, (f) => { f.ledger.requiredChecks[0].appId = 999; }],
+  ['undeclared app for any-source required context', /Undeclared provider for branch-required check: backend required check/, (f) => {
+    f.api[classicEndpoint] = classic([f.requiredContext, null], [f.externalContext, null]);
+    const [required] = f.api[f.checks].data.check_runs;
+    const other = { ...required, id: 800, app: { id: 42, slug: 'fixture-app' } };
+    f.api[f.checks] = ok(list('check_runs', [required, other]));
+  }],
   ['same-name external status must not stand in for app-bound checks', /Missing or ambiguous current check run/, (f) => {
     f.api[f.checks] = ok(list('check_runs', []));
     f.api[f.statuses].data.push({ ...f.makeStatus(602, 'success', '2026-12-01T00:00:02Z'), context: f.requiredContext });
@@ -404,6 +429,46 @@ for (const [name, expected, change, options] of negativeCases) {
     f.fail(expected, options);
   });
 }
+
+const authJobName = 'auth e2e · postgres · valkey · mailpit';
+
+for (const [name, expected, replace] of [
+  ['missing', /Missing required job/, () => []],
+  ['differently named', /Missing required job/, (job) => [{ ...job, name: job.name.toUpperCase() }]],
+  ['skipped', /Required job .* is skipped/, (job) => [{ ...job, conclusion: 'skipped' }]],
+  ['failed', /Required job .* is failure/, (job) => [{ ...job, conclusion: 'failure' }]],
+  ['ambiguous', /Ambiguous required job/, (job, f) => [job, f.makeJob(f.runs[0], job.name, 801, 901)]],
+]) {
+  test(`${name} repository gate job fails final`, (t) => {
+    const f = fixture(t);
+    const endpoint = jobsEndpoint(f.runs[0].id);
+    const jobs = f.api[endpoint].data.jobs;
+    const authJob = jobs.find((job) => job.name === authJobName);
+    assert.ok(authJob);
+    f.api[endpoint] = ok(list('jobs', [...jobs.filter((job) => job !== authJob), ...replace(authJob, f)]));
+    f.fail(expected);
+  });
+}
+
+test('repository gate job from an earlier attempt fails final', (t) => {
+  const f = fixture(t);
+  f.rerun();
+  const endpoint = jobsEndpoint(f.runs[0].id, 2);
+  f.api[endpoint] = ok(list('jobs', f.api[endpoint].data.jobs.filter((job) => job.name !== authJobName)));
+  f.fail(/Missing required job .*Backend CI.*auth e2e/);
+});
+
+test('repository gate job from another workflow fails final', (t) => {
+  const f = fixture(t);
+  const fullFlow = f.runs.find((run) => run.name === 'Backend Full Flow CI');
+  const fullFlowEndpoint = jobsEndpoint(fullFlow.id);
+  const [job] = f.api[fullFlowEndpoint].data.jobs;
+  const [backend] = f.runs;
+  const backendEndpoint = jobsEndpoint(backend.id);
+  f.api[fullFlowEndpoint] = ok(list('jobs', [f.makeJob(fullFlow, 'advisory job', 801, 901)]));
+  f.api[backendEndpoint] = ok(list('jobs', [...f.api[backendEndpoint].data.jobs, { ...job, run_id: backend.id }]));
+  f.fail(/Missing required job .*Backend Full Flow CI.*backend full flow e2e/);
+});
 
 test('an API transient read failure gets one retry', (t) => {
   const f = fixture(t);
