@@ -469,18 +469,31 @@ it.each(["before", "after"])("a refetch caused by preparing the link (%s the res
   expect(api.prepareLink).toHaveBeenCalledTimes(1);
 });
 
-it("a refused link is replaced by a freshly prepared one", async () => {
+it.each([false, true])("a refused link is replaced by a freshly prepared one (refetch in progress: %s)", async (refetching) => {
   const old = prepared(31, [0, 1]);
   const fresh = prepared(31, [0, 1], 7);
   fresh.members[1].preparedLinkToken = `efl_${"C".repeat(43)}`;
   fresh.members[1].serviceRecordUrl = `https://example.test/service-record/${fresh.members[1].preparedLinkToken}`;
   fresh.previewContent = fresh.previewContent.replace(old.members[1].serviceRecordUrl, fresh.members[1].serviceRecordUrl);
   api.prepareLink.mockResolvedValueOnce({ data: old } as never).mockResolvedValue({ data: fresh } as never);
-  api.sendLink.mockRejectedValueOnce(Object.assign(new Error("refused"), { response: { status: 400, data: {} } }));
-  renderComposer();
+  let refuse!: (error: Error) => void;
+  api.sendLink.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }) as never);
+  const client = renderComposer();
   select();
   await waitFor(() => expect(send()).toBeEnabled());
-  await act(async () => { fireEvent.click(send()); });
+  fireEvent.click(send());
+  let finishRefetch: (() => void) | undefined;
+  if (refetching) {
+    api.getClientOverview.mockReturnValueOnce(new Promise((resolve) => {
+      finishRefetch = () => resolve({ data: overview() } as never);
+    }) as never);
+    await act(async () => {
+      void client.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(20) });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+  }
+  await act(async () => refuse(Object.assign(new Error("refused"), { response: { status: 400, data: {} } })));
+  await act(async () => finishRefetch?.());
 
   await waitFor(() => expect(preview()).toBe(fresh.previewContent));
   expect(send()).toBeEnabled();

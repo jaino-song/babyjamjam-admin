@@ -1212,9 +1212,9 @@ export function TemplateSendForm({
       }
       // A definite refusal may mean the prepared link was reset or expired; prepare a fresh one.
       // Without a definite answer, keep it so a retry repeats the same request.
+      // Not fenced on the visible preparation: a concurrent refetch hides it for a moment.
       const status = (error as { response?: { status?: number } } | null)?.response?.status;
-      if (status !== undefined && status >= 400 && status < 500
-        && currentServiceRecordPreparation.current === preparation) onServiceRecordLinkRejected?.();
+      if (status !== undefined && status >= 400 && status < 500) onServiceRecordLinkRejected?.();
       const errorMessage = getServiceRecordLinkErrorMessage(error, failureStage);
       setFeedback({ tone: "error", message: errorMessage });
       toast({ variant: "destructive", description: errorMessage });
