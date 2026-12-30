@@ -30,6 +30,8 @@ import {
 export const CONTRACT_AUTO_FINALIZE_FAILED_NOTIFICATION_TYPE = "contract-auto-finalize-failed";
 export const CONTRACT_AUTO_FINALIZE_CRON = "0 17 * * *";
 export const CONTRACT_AUTO_FINALIZE_TIME_ZONE = "Asia/Seoul";
+/** Owner decision 2026-12-29: contracts that ended before this date stay manual. */
+export const CONTRACT_AUTO_FINALIZE_PRODUCTION_SINCE = "2026-12-29";
 
 // Queue production is fast and documents run strictly serially, so the run
 // budget still leaves room for a large same-day backlog without overlapping ticks.
@@ -86,7 +88,7 @@ export class ContractAutoFinalizeSchedulerService {
         ) {
             return;
         }
-        const sinceDate = this.configService.get<string>("CONTRACT_AUTO_FINALIZE_SINCE");
+        const sinceDate = this.readSinceDate();
         if (!isValidIsoDate(sinceDate)) {
             // The activation date is the backlog fence. Running without it would
             // finalize every contract that ended before the feature existed.
@@ -131,12 +133,25 @@ export class ContractAutoFinalizeSchedulerService {
     }
 
     /**
+     * CONTRACT_AUTO_FINALIZE_SINCE, or the owner's date when it is unset or blank under
+     * NODE_ENV=production. A deploy does not ship the LightNode host's env file, so the
+     * image carries the default. A malformed value is returned as is and still refuses.
+     */
+    private readSinceDate(): string | undefined {
+        const configured = this.configService.get<string>("CONTRACT_AUTO_FINALIZE_SINCE");
+        if (configured?.trim()) return configured;
+        return this.configService.get<string>("NODE_ENV") === "production"
+            ? CONTRACT_AUTO_FINALIZE_PRODUCTION_SINCE
+            : configured;
+    }
+
+    /**
      * The end date tonight's run would complete this contract with, or null when it would
      * not take the contract. A nightly job asks before its first send, because the date it
      * was queued with can be out of date.
      */
     async findDueEndDate(documentId: string): Promise<string | null> {
-        const sinceDate = this.configService.get<string>("CONTRACT_AUTO_FINALIZE_SINCE");
+        const sinceDate = this.readSinceDate();
         if (!isValidIsoDate(sinceDate)) return null;
         const [contract] = await this.eformsignDocRepository.findReviewStageContracts(documentId);
         if (!contract) return null;
