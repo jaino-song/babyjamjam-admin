@@ -3630,7 +3630,7 @@ describe("document-job worker Sentry coverage", () => {
             documentId: "contract-1",
             clientName: "김고객",
             requestKey: "service-record-contract-end-date:contract-1:4b7e",
-            activeKey: "service-record-contract-end-date:contract-1:2026-12-26",
+            activeKey: null,
             payload: { kind: "contract_end_date_sync", documentId: null },
             attempts,
         });

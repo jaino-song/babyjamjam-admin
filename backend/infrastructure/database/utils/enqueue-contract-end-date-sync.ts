@@ -17,8 +17,8 @@ const isoDate = (value: Date | string | null | undefined): string | null =>
  * with the change. Nothing is queued when the date did not move or the client's current
  * contract is not at the review step; a completion writes the end date by itself.
  *
- * The active key holds the date, so repeats of one date share a waiting job while a newer
- * date always gets a job that starts after it is stored.
+ * A job reads the date when it runs, so a job that still waits is reused and made due now. One
+ * that already runs may have read the old date, so the change gets its own job behind it.
  */
 export async function enqueueContractEndDateSync(
     tx: Prisma.TransactionClient,
@@ -48,16 +48,23 @@ export async function enqueueContractEndDateSync(
     // `finalize_document` row for a completion, which cannot be undone; it refuses a payload
     // whose documentId is present but not a string. This matters on a rollback.
     const payload = JSON.stringify({ kind: CONTRACT_END_DATE_SYNC_JOB_KIND, documentId: null });
-    const target = `${CONTRACT_END_DATE_SYNC_REQUEST_PREFIX}${client.eDocId}`;
+    const requestPrefix = `${CONTRACT_END_DATE_SYNC_REQUEST_PREFIX}${client.eDocId}:`;
+    // The update locks the waiting row, so the worker cannot claim it before this commit.
+    const reused = await tx.$executeRaw(Prisma.sql`
+        UPDATE "eformsign_document_job"
+        SET next_attempt_at = LEAST(next_attempt_at, now()), updated_at = now()
+        WHERE branch_id = ${branchId}::uuid AND document_id = ${client.eDocId}
+          AND starts_with(request_key, ${requestPrefix}) AND status = 'queued'
+    `);
+    if (reused > 0) return;
     await tx.$executeRaw(Prisma.sql`
         INSERT INTO "eformsign_document_job" (
             branch_id, client_id, document_id, job_type, source, request_key,
-            active_key, payload, payload_fingerprint, progress_step
+            payload, payload_fingerprint, progress_step
         ) VALUES (
             ${branchId}::uuid, ${clientId}, ${client.eDocId}, 'finalize_document', 'staff',
-            ${`${target}:${randomUUID()}`}, ${`${target}:${endDate}`}, ${payload}::jsonb,
+            ${`${requestPrefix}${randomUUID()}`}, ${payload}::jsonb,
             ${createHash("sha256").update(payload).digest("hex")}, 'queued'
         )
-        ON CONFLICT DO NOTHING
     `);
 }
