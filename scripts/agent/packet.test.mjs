@@ -59,12 +59,17 @@ const sequence = table[endpoint];
 const response = Array.isArray(sequence) ? sequence[Math.min(reads, sequence.length - 1)] : sequence;
 if (!response) throw new Error('missing fixture for ' + endpoint);
 if (response.changeFile) fs.writeFileSync(response.changeFile, 'changed during capture');
+if (response.blockLockRemoval) {
+  fs.unlinkSync(response.blockLockRemoval);
+  fs.mkdirSync(response.blockLockRemoval);
+}
+if (response.hang) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 process.stdout.write(['HTTP/2.0 ' + response.status, 'Content-Type: application/json', ...(response.headers || []), '',
   JSON.stringify(response.data)].join('\r\n'));
 process.exitCode = response.status === 200 ? 0 : 1;
 `;
 
-function fixture(t, { protection = 'classic', shared = false } = {}) {
+function fixture(t, { protection = 'classic', shared = false, candidateCommits = 1, untrustedHelpers = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'audit-packet-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = join(dir, 'checkout');
@@ -80,11 +85,26 @@ function fixture(t, { protection = 'classic', shared = false } = {}) {
   const baseSha = git('rev-parse', 'HEAD');
   git('switch', '-q', '-c', 'candidate');
   const changed = 'backend/example.ts';
+  const changedPaths = [changed];
   mkdirSync(join(repo, 'backend'));
   writeFileSync(join(repo, changed), 'export const fixture = true;\n');
   git('add', changed);
+  if (untrustedHelpers) {
+    for (const file of ['scripts/agent/packet.mjs', 'scripts/ci/aggregate-gate.mjs']) {
+      mkdirSync(dirname(join(repo, file)), { recursive: true });
+      writeFileSync(join(repo, file), `import { writeFileSync } from 'node:fs';
+writeFileSync('candidate-helper-executed', 'unexpected execution');
+throw new Error('candidate helper executed');
+`);
+      git('add', file);
+      changedPaths.push(file);
+    }
+  }
   git('commit', '-qm', 'first unit');
   const firstUnit = git('rev-parse', 'HEAD');
+  for (let count = 1; count < candidateCommits; count += 1) {
+    git('commit', '--allow-empty', '-qm', `unit commit ${count + 1}`);
+  }
   if (shared) {
     writeFileSync(join(repo, changed), 'export const fixture = false;\n');
     git('add', changed);
@@ -101,14 +121,15 @@ function fixture(t, { protection = 'classic', shared = false } = {}) {
   mkdirSync(bin);
   writeFileSync(join(bin, 'gh'), gh, { mode: 0o700 });
 
-  const gates = requiredGatesForFiles([changed]);
+  const gates = requiredGatesForFiles(changedPaths);
   const expectedWorkflows = gates.map((gate) => gate.workflow);
   const requiredContext = 'backend required check';
   const externalContext = 'external deployment attestation';
   const fact = { summary: 'recorded by fixture operator', evidence: proof };
+  const unitCommits = candidateCommits === 1 ? [firstUnit] : git('rev-list', `${baseSha}..${headSha}`).split('\n');
   const ledger = { version: 1, repository, pr: 7, headSha, baseRef: 'dev', baseSha, mergeBase: baseSha,
     approval: fact, contract: fact, rollout: fact, rollback: fact, sharedPaths: [],
-    units: [{ id: 'backend-unit', commits: [firstUnit], round: 2, verdict: 'PASS', reviewEvidence: proof,
+    units: [{ id: 'backend-unit', commits: unitCommits, round: 2, verdict: 'PASS', reviewEvidence: proof,
       deferred: ['explicit deferred item'], unproven: ['explicit unproven item'] }],
     verification: [{ headSha, command: 'node --test', result: 'passed', evidence: proof }],
     expectedWorkflows, requiredChecks: [{ context: requiredContext, appId }, { context: externalContext, appId: null }] };
@@ -162,13 +183,14 @@ function fixture(t, { protection = 'classic', shared = false } = {}) {
     }
   }
 
-  function invoke({ final = true, writeLedger = true, ledgerArg = ledgerPath, outputArg = output, cwd = repo } = {}) {
+  function invoke({ final = true, writeLedger = true, ledgerArg = ledgerPath, outputArg = output,
+    cwd = repo, timeout = 20_000 } = {}) {
     if (writeLedger) writeFileSync(ledgerPath, JSON.stringify(ledger), { mode: 0o600 });
     writeFileSync(apiFixture, JSON.stringify(api));
     rmSync(`${apiFixture}.requests`, { force: true });
     return spawnSync(process.execPath, [cli, repository, '7', ledgerArg, outputArg, ...(final ? ['--final'] : [])], {
       cwd, env: { PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH}`,
-        PACKET_FIXTURE_PATH: apiFixture }, encoding: 'utf8', timeout: 20_000,
+        PACKET_FIXTURE_PATH: apiFixture }, encoding: 'utf8', timeout,
     });
   }
 
@@ -446,6 +468,65 @@ for (const [name, expected, change, options] of negativeCases) {
   });
 }
 
+for (const type of ['code_scanning', 'merge_queue']) {
+  test(`active ${type} rule requires independent evidence in both modes`, (t) => {
+    const f = fixture(t);
+    f.api[page(rulesEndpoint)] = ok(rules(...f.protectedEntries).data,
+      ['Link: <https://github.com/ignored>; rel="next"']);
+    f.api[page(rulesEndpoint, 2)] = ok([{ type }]);
+    for (const final of [false, true]) {
+      f.fail(new RegExp(`Branch rule ${type} needs independent evidence`), { final });
+      const lastRead = readFileSync(`${f.apiFixture}.requests`, 'utf8').trimEnd().split('\n').at(-1);
+      assert.equal(lastRead, page(rulesEndpoint, 2));
+    }
+  });
+}
+
+for (const event of ['pull_request_target', 'merge_group', 'workflow_dispatch']) {
+  test(`${event} cannot satisfy a required workflow or Actions check`, (t) => {
+    const f = fixture(t);
+    f.runs[0].event = event;
+    const result = f.invoke({ final: false });
+    assert.equal(result.status, 0, result.stderr);
+    const packet = f.readPacket();
+    assertReceipt(result, packet);
+    assert.equal(packet.ready, false);
+    assert.ok(packet.ci.issues.includes(`Unsupported required workflow event for Backend CI: ${event}`));
+    assert.ok(packet.ci.issues.includes(`Unsupported required Actions check event for ${f.requiredContext}: ${event}`));
+    assert.ok(!packet.ci.selectedWorkflows.some((workflow) => workflow.name === 'Backend CI'));
+    assert.ok(!packet.ci.selectedChecks.some((check) => check.context === f.requiredContext));
+    f.fail(new RegExp(`Unsupported required workflow event for Backend CI: ${event}`));
+  });
+}
+
+test('a valid PR run does not hide an unsupported event for the same required workflow', (t) => {
+  const f = fixture(t);
+  const unsupported = { ...f.runs[0], id: 901, run_number: 10, check_suite_id: 991, event: 'merge_group', pull_requests: [] };
+  f.api[f.workflows] = ok(list('workflow_runs', [...f.runs, unsupported]));
+  f.api[jobsEndpoint(unsupported.id)] = ok(list('jobs', []));
+  f.fail(/Unsupported required workflow event for Backend CI: merge_group/);
+  f.api[f.workflows].data.workflow_runs.at(-1).name = 'Advisory workflow';
+  const result = f.invoke();
+  assert.equal(result.status, 0, result.stderr);
+  const packet = f.readPacket();
+  assertReceipt(result, packet);
+  assert.equal(packet.ready, true);
+  assert.ok(packet.ci.runs.some((run) => run.id === unsupported.id && run.event === 'merge_group'));
+  assert.ok(!packet.ci.selectedWorkflows.some((run) => run.id === unsupported.id));
+});
+
+test('the trusted helper can audit a candidate without loading its scripts', (t) => {
+  const f = fixture(t, { untrustedHelpers: true });
+  const result = f.invoke();
+  assert.equal(result.status, 0, result.stderr);
+  const packet = f.readPacket();
+  assertReceipt(result, packet);
+  assert.equal(packet.ready, true);
+  assert.ok(packet.changedPaths.includes('scripts/agent/packet.mjs'));
+  assert.ok(packet.changedPaths.includes('scripts/ci/aggregate-gate.mjs'));
+  assert.equal(existsSync(join(f.repo, 'candidate-helper-executed')), false);
+});
+
 const authJobName = 'auth e2e · postgres · valkey · mailpit';
 
 for (const [name, expected, replace] of [
@@ -501,6 +582,79 @@ test('repeated transient failures stop after one retry and invalidate old output
   f.fail(/HTTP 503/);
   const reads = readFileSync(`${f.apiFixture}.requests`, 'utf8').split('\n');
   assert.equal(reads.filter((endpoint) => endpoint === classicEndpoint).length, 2);
+});
+
+test('final capture succeeds with 200 requests and stops before a 201st, counting retries', (t) => {
+  const f = fixture(t);
+  // Two PR/base reads, two protection/inventory reads, and one read per workflow attempt.
+  let remaining = 200 - (2 * 2 + 2 * 5 + f.runs.length);
+  for (let id = 1001; remaining > 0; id += 1) {
+    const attempts = Math.min(remaining, 5);
+    f.runs.push({ ...f.runs[0], id, workflow_id: id, name: `Advisory ${id}`, check_suite_id: id, run_attempt: attempts });
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      f.api[jobsEndpoint(id, attempt)] = ok(list('jobs', []));
+    }
+    remaining -= attempts;
+  }
+  f.api[f.workflows].data.total_count = f.runs.length;
+  const requests = () => readFileSync(`${f.apiFixture}.requests`, 'utf8').trimEnd().split('\n');
+  const options = { timeout: 130_000 }; // Let the production capture deadline govern this test.
+  const result = f.invoke(options);
+  assert.equal(result.status, 0, result.stderr);
+  const packet = f.readPacket();
+  assertReceipt(result, packet);
+  assert.equal(packet.ready, true);
+  assert.equal(requests().length, 200);
+  assert.equal(requests().at(-1), branchEndpoint);
+
+  f.api[classicEndpoint] = [denied(503), f.api[classicEndpoint]];
+  f.fail(/GitHub request limit exceeded/, options);
+  assert.equal(requests().length, 200);
+  assert.equal(requests().at(-1), prEndpoint);
+});
+
+test('a command timeout stops capture without retrying or emitting a receipt', (t) => {
+  const f = fixture(t);
+  f.api[classicEndpoint].hang = true;
+  f.fail(/GitHub read could not finish within command limits/);
+  assert.deepEqual(readFileSync(`${f.apiFixture}.requests`, 'utf8').trimEnd().split('\n'),
+    [prEndpoint, branchEndpoint, classicEndpoint]);
+});
+
+test('500 local candidate commits are auditable; 501 fail before CI reads', (t) => {
+  const f = fixture(t, { candidateCommits: 500 });
+  const result = f.invoke();
+  assert.equal(result.status, 0, result.stderr);
+  const packet = f.readPacket();
+  assertReceipt(result, packet);
+  assert.equal(packet.ready, true);
+  assert.equal(packet.ledger.units[0].commits.length, 500);
+
+  f.git('commit', '--allow-empty', '-qm', 'over-limit commit');
+  f.api[prEndpoint].data.head.sha = f.git('rev-parse', 'HEAD');
+  f.fail(/Candidate commit limit exceeded/);
+  assert.deepEqual(readFileSync(`${f.apiFixture}.requests`, 'utf8').trimEnd().split('\n'), [prEndpoint, branchEndpoint]);
+});
+
+test('cleanup failure preserves the primary error and emits no receipt', (t) => {
+  const f = fixture(t);
+  const lock = join(f.outside, '.output.json.packet-lock');
+  f.api[branchEndpoint] = { ...f.api[branchEndpoint], blockLockRemoval: lock };
+  f.api[branchEndpoint].data.commit.sha = f.headSha;
+  writeFileSync(f.output, '{"ready":true}');
+  assertInvalidated(f.invoke(), /PR base SHA does not match the live base branch/);
+  assert.equal(existsSync(f.output), false);
+  assert.ok(statSync(lock).isDirectory());
+});
+
+test('failed lock cleanup invalidates a published packet', (t) => {
+  const f = fixture(t);
+  const lock = join(f.outside, '.output.json.packet-lock');
+  const initial = f.api[branchEndpoint];
+  f.api[branchEndpoint] = [initial, { ...initial, blockLockRemoval: lock }];
+  assertInvalidated(f.invoke(), /Could not read inputs or safely publish the packet/);
+  assert.equal(existsSync(f.output), false);
+  assert.ok(statSync(lock).isDirectory());
 });
 
 test('git failure before locking invalidates the capture and preserves the existing packet', (t) => {

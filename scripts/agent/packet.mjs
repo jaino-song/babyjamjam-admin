@@ -175,6 +175,17 @@ function withOutput(git, requestedPath, ledgerPath, capture) {
   async function publish() {
     let temporary;
     let published = false;
+    let ready;
+    let failure;
+
+    function cleanup(action) {
+      try {
+        action();
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+
     try {
       const existing = optionalStat(path);
       requireThat(!existing || existing.isFile() || existing.isSymbolicLink(), 'Existing output must be a regular file or symbolic link');
@@ -187,16 +198,23 @@ function withOutput(git, requestedPath, ledgerPath, capture) {
       chmodSync(staged, 0o600);
       renameSync(staged, path);
       published = true;
-      return packet.ready;
-    } finally {
-      try {
-        if (temporary) rmSync(temporary, { recursive: true, force: true });
-        unlinkSync(lock);
-      } catch (error) {
-        if (published) unlinkSync(path);
-        throw error;
-      }
+      ready = packet.ready;
+    } catch (error) {
+      failure = error;
     }
+
+    if (temporary) cleanup(() => rmSync(temporary, { recursive: true, force: true }));
+    if (failure && published) {
+      // Invalidate before releasing the lock so another writer cannot publish first.
+      cleanup(() => unlinkSync(path));
+      published = false;
+    }
+    cleanup(() => unlinkSync(lock));
+    if (failure) {
+      if (published) cleanup(() => unlinkSync(path));
+      throw failure;
+    }
+    return ready;
   }
 }
 
@@ -373,6 +391,9 @@ async function protection(client, repo, base) {
     if (rule.type === 'workflows' || rule.type === 'required_workflows') {
       throw new PacketError('Required workflow ruleset needs independent evidence');
     }
+    if (rule.type === 'code_scanning' || rule.type === 'merge_queue') {
+      throw new PacketError(`Branch rule ${rule.type} needs independent evidence`);
+    }
     if (rule.type !== 'required_status_checks') continue;
     const checks = rule.parameters?.required_status_checks;
     requireThat(Array.isArray(checks) && checks.length > 0, 'Invalid required-status-check ruleset');
@@ -475,8 +496,12 @@ function evaluate(pr, changes, ledger, branchChecks, { runs, checks, statuses },
   }
   const latest = new Map();
   for (const name of workflowNames) {
-    const candidates = runs.filter((run) => run.name === name && run.event === 'pull_request'
+    const relatedRuns = runs.filter((run) => run.name === name
       && (run.pullRequests.length === 0 || run.pullRequests.some((pull) => pull.number === pr.pr)));
+    const unsupportedEvents = new Set(relatedRuns.map((run) => run.event));
+    unsupportedEvents.delete('pull_request');
+    for (const event of unsupportedEvents) issues.push(`Unsupported required workflow event for ${name}: ${event}`);
+    const candidates = relatedRuns.filter((run) => run.event === 'pull_request');
     if (!candidates.length) {
       issues.push(`Missing workflow: ${name}`);
       continue;
@@ -551,6 +576,10 @@ function evaluate(pr, changes, ledger, branchChecks, { runs, checks, statuses },
       if (record.app !== 'github-actions') return true;
       const job = jobsByCheck.get(record.id);
       const run = runsById.get(job?.runId);
+      if (run && run.event !== 'pull_request') {
+        issues.push(`Unsupported required Actions check event for ${context}: ${run.event}`);
+        return false;
+      }
       const active = latest.get(run?.name);
       if (!job || !run || !active || run.checkSuiteId !== record.checkSuiteId || job.name !== context) {
         issues.push(`Unattributed Actions check: ${context}`);
