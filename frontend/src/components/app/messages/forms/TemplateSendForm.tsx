@@ -118,6 +118,7 @@ interface TemplateSendFormProps {
   formId?: string;
   showSubmitButton?: boolean;
   serviceRecordLinkPreparation?: ServiceRecordLinkPreparation | null;
+  onServiceRecordLinkRejected?: () => void;
   receiptLinkPreparation?: ReceiptLinkPreparation | null;
   onSubmitStateChange?: (state: TemplateSendFormSubmitState | null) => void;
   /** Branch identity captured by the page for draft partitioning and send fencing. */
@@ -313,6 +314,7 @@ export function TemplateSendForm({
   formId,
   showSubmitButton = true,
   serviceRecordLinkPreparation,
+  onServiceRecordLinkRejected,
   receiptLinkPreparation,
   onSubmitStateChange,
   branchId,
@@ -1208,6 +1210,11 @@ export function TemplateSendForm({
         setRejectedServiceRecordPreparation(preparation);
         void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(clientId) });
       }
+      // A definite refusal may mean the prepared link was reset or expired; prepare a fresh one.
+      // Without a definite answer, keep it so a retry repeats the same request.
+      const status = (error as { response?: { status?: number } } | null)?.response?.status;
+      if (status !== undefined && status >= 400 && status < 500
+        && currentServiceRecordPreparation.current === preparation) onServiceRecordLinkRejected?.();
       const errorMessage = getServiceRecordLinkErrorMessage(error, failureStage);
       setFeedback({ tone: "error", message: errorMessage });
       toast({ variant: "destructive", description: errorMessage });

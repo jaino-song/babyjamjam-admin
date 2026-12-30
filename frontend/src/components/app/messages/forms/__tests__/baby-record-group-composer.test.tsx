@@ -444,3 +444,45 @@ it("changing selected cases discards the old links before the next preparation f
   expect(preview()).toBe(onlyFirst.previewContent);
   expect(send()).toBeEnabled();
 });
+
+it.each(["before", "after"])("a refetch caused by preparing the link (%s the response) does not prepare it again", async (timing) => {
+  const response = prepared(31, [0]);
+  let respond!: (value: { data: typeof response }) => void;
+  api.prepareLink.mockReturnValue(new Promise((resolve) => { respond = resolve as typeof respond; }) as never);
+  api.getClientOverview.mockImplementation(async () => ({ data: overview(32) }) as never);
+  const client = renderComposer();
+  select();
+  await waitFor(() => expect(api.prepareLink).toHaveBeenCalledTimes(1));
+  // The realtime stream announces the token write and refetches the unchanged overview.
+  const refetch = () => act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await client.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(20) });
+  });
+
+  if (timing === "before") await refetch();
+  await act(async () => respond({ data: response }));
+  if (timing === "after") await refetch();
+
+  await waitFor(() => expect(send()).toBeEnabled());
+  expect(api.getClientOverview).toHaveBeenCalledTimes(2);
+  expect(preview()).toBe(response.previewContent);
+  expect(api.prepareLink).toHaveBeenCalledTimes(1);
+});
+
+it("a refused link is replaced by a freshly prepared one", async () => {
+  const old = prepared(31, [0, 1]);
+  const fresh = prepared(31, [0, 1], 7);
+  fresh.members[1].preparedLinkToken = `efl_${"C".repeat(43)}`;
+  fresh.members[1].serviceRecordUrl = `https://example.test/service-record/${fresh.members[1].preparedLinkToken}`;
+  fresh.previewContent = fresh.previewContent.replace(old.members[1].serviceRecordUrl, fresh.members[1].serviceRecordUrl);
+  api.prepareLink.mockResolvedValueOnce({ data: old } as never).mockResolvedValue({ data: fresh } as never);
+  api.sendLink.mockRejectedValueOnce(Object.assign(new Error("refused"), { response: { status: 400, data: {} } }));
+  renderComposer();
+  select();
+  await waitFor(() => expect(send()).toBeEnabled());
+  await act(async () => { fireEvent.click(send()); });
+
+  await waitFor(() => expect(preview()).toBe(fresh.previewContent));
+  expect(send()).toBeEnabled();
+  expect(api.prepareLink).toHaveBeenCalledTimes(2);
+});
