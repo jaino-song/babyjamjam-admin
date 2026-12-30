@@ -126,17 +126,21 @@ The GitHub reads are GETs to `github.com` through `gh api`. The authenticated
 account needs read access to the PR, branch protection, rules, Actions, check
 runs, and commit statuses. Classic protection HTTP 404 counts as absence only
 after the branch rules read succeeds. Failed, malformed or incomplete reads
-stop capture. An active GitHub ruleset requiring workflows through the
-separate `workflows` rule type needs independent evidence and stops capture.
+stop capture. Active `workflows` (including `required_workflows`),
+`code_scanning`, and `merge_queue` rules stop capture in either mode. These
+rules require independent evidence of their own requirements.
 
 The packet keeps IDs, links, states and conclusions for exact-SHA workflows,
 Actions jobs, check runs and external commit statuses. Skipped jobs remain
-visible. Expected workflows need completed-success PR runs bound to the same
-PR, head and base, with a complete current job list and at least one successful
-job. Each repository-required job name must have exactly one completed,
-successful match in the selected workflow run's current attempt. An explicitly
-required check needs completed success. Optional skipped jobs are allowed.
-The packet keeps advisory results for reviewer inspection.
+visible. Expected workflows need completed-success `pull_request` runs bound
+to the same PR, head and base, with a complete current job list and at least
+one successful job. An unsupported event on an expected workflow for this PR
+or on an Actions run linked to a required check blocks final capture. This
+includes `pull_request_target`, `merge_group`, `push`, and manual runs. Runs
+with other events can appear as advisory evidence when they match neither
+requirement. Each repository-required job name must have exactly one completed,
+successful match in the selected run's current attempt. An explicitly required
+check needs completed success. Optional skipped jobs are allowed.
 
 For each expected workflow, the highest run number for that workflow identity
 is the candidate run. Conflicting workflow IDs, duplicate run numbers and
@@ -168,6 +172,13 @@ stability recheck, with zero wait-for-CI polling.
 - HTTP 500, 502, 503 and 504 get one retry after 250 ms. Other errors,
   including permission errors, rate limits and timeouts, stop immediately.
   Any exceeded bound exits nonzero without a ready packet.
+- Large PRs can exhaust these bounds even when every check is green. The
+  500-commit limit includes merge commits and empty commits, and job pages
+  for all returned workflows and attempts count toward the same 200-request
+  budget as the final refresh. If a candidate exceeds a bound, collect and
+  verify the exact-candidate evidence from the original sources under the
+  existing audit process. Any smaller replacement PR needs its own ledger,
+  verification and reviews.
 - Choose an existing, trusted output directory outside the repository and its
   worktrees. A private directory owned by the operator is recommended. The
   command validates the paths and acquires an exclusive output lock before
@@ -179,7 +190,8 @@ stability recheck, with zero wait-for-CI polling.
   even when the file says `ready: true`. The command emits the receipt after
   publishing the file and releasing the lock.
 - On any failure, treat the output as stale. An early failure, such as a Git
-  error or an existing lock, can leave the previous file in place. If an
+  error or an existing lock, can leave the previous file in place. A cleanup
+  error invalidates the capture and preserves any earlier error. If an
   interrupted process leaves a `.<output-name>.packet-lock` file, confirm the
   writer exited before removing the lock and running a fresh capture. Refresh
   the packet if the PR or protection changes.
