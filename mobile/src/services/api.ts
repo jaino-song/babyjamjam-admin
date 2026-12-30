@@ -34,7 +34,13 @@ import type {
     MessageSenderApprovalResponse,
     MessageSenderApprovalStatus,
 } from "@babyjamjam/shared/types/message";
-import { ACCOUNT_LINK_VERSION, ACCOUNT_LINK_VERSION_HEADER, type RegisterRequest } from "@babyjamjam/shared";
+import {
+    ACCOUNT_LINK_VERSION,
+    ACCOUNT_LINK_VERSION_HEADER,
+    type ContractReviewEditSavePayload,
+    type ContractReviewEditSnapshot,
+    type RegisterRequest,
+} from "@babyjamjam/shared";
 import { isAxiosError } from "axios";
 
 export interface EformsignLinkConfirmation {
@@ -495,6 +501,22 @@ export const eformsignApi = {
         const { data } = await api.get('/eformsign/documents/status-counts', {
             params: buildDocumentListParams(params),
         });
+        return data;
+    },
+    /** Values of a document at the review step, read from the document itself. */
+    getContractReviewEdit: async (documentId: string) => {
+        const { data } = await api.get<ContractReviewEditSnapshot>(
+            `/eformsign-docs/${encodeURIComponent(documentId)}/review-edit`,
+        );
+        return data;
+    },
+    /** Writes only the changed values; the server temp-saves and reads the document back. */
+    saveContractReviewEdit: async (documentId: string, payload: ContractReviewEditSavePayload) => {
+        const { data } = await api.post<{ ok: true }>(
+            `/eformsign-docs/${encodeURIComponent(documentId)}/review-edit`,
+            payload,
+            { timeout: HEADLESS_FINALIZE_TIMEOUT_MS },
+        );
         return data;
     },
     getDocument: async (documentId: string): Promise<EformsignDocumentsResponse["documents"][number]> => {

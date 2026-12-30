@@ -15,7 +15,8 @@ export const COMPONENT_GATES = Object.freeze([
         workflow: "Backend CI",
         jobs: [
             "backend · type-check · lint · test",
-            "auth e2e · postgres · valkey · mailpit",
+            "auth e2e · observe · postgres · valkey · mailpit",
+            "auth e2e · enforce · postgres · valkey · mailpit",
         ],
         always: true,
     },
