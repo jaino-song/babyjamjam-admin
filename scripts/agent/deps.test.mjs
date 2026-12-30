@@ -1,0 +1,260 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { run } from './deps.mjs';
+
+const lockfile = `
+lockfileVersion: '9.0'
+overrides:
+  brace-expansion@1: 1.1.21
+  brace-expansion@2: 2.1.7
+  brace-expansion@5: 5.0.12
+  minimatch@>=7.0.0 <11.0.10: 11.0.10
+importers:
+  backend:
+    devDependencies:
+      '@fixture/consumer':
+        specifier: 1.0.0
+        version: 1.0.0
+      '@fixture/alias':
+        specifier: npm:minimatch@11.0.10
+        version: minimatch@11.0.10
+packages:
+  '@fixture/consumer@1.0.0': { resolution: { integrity: fixture } }
+  '@fixture/peer@1.0.0': { resolution: { integrity: fixture } }
+  'minimatch@11.0.10': { resolution: { integrity: fixture } }
+  'brace-expansion@5.0.12': { resolution: { integrity: fixture } }
+  '@fixture/balanced@1.0.0': { resolution: { integrity: fixture } }
+snapshots:
+  '@fixture/consumer@1.0.0':
+    dependencies:
+      minimatch: 11.0.10
+  '@fixture/peer@1.0.0': {}
+  'minimatch@11.0.10':
+    dependencies:
+      brace-expansion: 5.0.12
+      '@fixture/peer': 1.0.0
+  'brace-expansion@5.0.12':
+    dependencies:
+      '@fixture/balanced': 1.0.0
+  '@fixture/balanced@1.0.0': {}
+`;
+
+function release(name, version, fields = {}) {
+  return {
+    name,
+    version,
+    dist: { integrity: 'fixture' },
+    repository: { url: 'git+https://github.com/example/' + name.split('/').at(-1) + '.git' },
+    ...fields,
+  };
+}
+
+function fixture(t, mutate = () => {}, yaml = lockfile) {
+  const cwd = mkdtempSync(join(tmpdir(), 'agent-deps-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, 'pnpm-lock.yaml'), yaml);
+  const metadata = {
+    minimatch: {
+      '11.0.10': release('minimatch', '11.0.10', {
+        dependencies: { 'brace-expansion': '^5.0.12', '@fixture/peer': '^1.0.0' },
+      }),
+      '11.0.25': release('minimatch', '11.0.25', {
+        dependencies: { 'brace-expansion': '^5.1.6' },
+        optionalDependencies: { '@fixture/peer': '^1.0.0' },
+      }),
+    },
+    'brace-expansion': {
+      '5.0.12': release('brace-expansion', '5.0.12', {
+        dependencies: { '@fixture/balanced': '^1.0.0' },
+      }),
+    },
+    '@fixture/peer': { '1.0.0': release('@fixture/peer', '1.0.0') },
+    '@fixture/balanced': { '1.0.0': release('@fixture/balanced', '1.0.0') },
+  };
+  mutate(metadata);
+  const requests = [];
+  const id = 'GHSA-abcd-2345-wxyz';
+  const request = async (url) => {
+    requests.push(url.href);
+    if (url.hostname === 'registry.npmjs.org') {
+      const name = decodeURIComponent(url.pathname.slice(1));
+      return Object.hasOwn(metadata, name)
+        ? { body: { name, versions: metadata[name] } }
+        : { status: 404 };
+    }
+    assert.equal(url.hostname, 'api.github.com');
+    if (url.pathname === '/advisories') return { body: [] };
+    if (url.pathname === '/repos/example/brace-expansion/security-advisories') {
+      if (!url.searchParams.has('after')) {
+        return {
+          body: [],
+          link: '<https://api.github.com/repos/example/brace-expansion/security-advisories?after=cursor_2>; rel="next"',
+        };
+      }
+      assert.equal(url.searchParams.get('after'), 'cursor_2');
+      assert.equal(url.searchParams.get('state'), 'published');
+      return {
+        body: [{
+          ghsa_id: id,
+          vulnerabilities: [{
+            package: { ecosystem: 'npm', name: 'brace-expansion' },
+            vulnerable_version_range: '>= 5.0.0, < 5.1.6',
+            patched_versions: '5.1.6',
+          }],
+        }],
+      };
+    }
+    if (url.pathname.endsWith('/security-advisories')) return { body: [] };
+    return { body: { private: false } };
+  };
+  return { cwd, id, request, requests };
+}
+
+async function preflight(options, args = ['minimatch@11.0.25']) {
+  let stdout = '';
+  const exitCode = await run(args, {
+    ...options,
+    write: (output) => { stdout += output; },
+  });
+  return { exitCode, report: JSON.parse(stdout) };
+}
+
+test('reports the #1252 range mismatch, upstream-only advisory and unused override', async (t) => {
+  const f = fixture(t);
+  const { report, exitCode } = await preflight(f);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(report.missingEvidence, []);
+  assert.deepEqual(report.unmetRange.map(({ name, range, pinnedVersion }) => (
+    { name, range, pinnedVersion }
+  )), [{ name: 'brace-expansion', range: '^5.1.6', pinnedVersion: '5.0.12' }]);
+  assert.deepEqual(report.reviewedAdvisories, []);
+  assert.deepEqual(report.upstreamAdvisories.map(({ id, affectedVersions, firstPatchedVersion }) => (
+    { id, affectedVersions, firstPatchedVersion }
+  )), [{ id: f.id, affectedVersions: ['5.0.12'], firstPatchedVersion: '5.1.6' }]);
+  assert.ok(report.unusedPins.some(({ selector }) => selector === 'brace-expansion@2'));
+  assert.equal(report.overrides.find(({ selector }) => selector === 'brace-expansion@2').line, 5);
+  assert.ok(report.targets[0].incomingConsumers.some(({ from }) => from === '@fixture/consumer@1.0.0'));
+  assert.ok(report.targets[0].incomingConsumers.some(({ name }) => name === '@fixture/alias'));
+  assert.ok(report.impactedPackages.some(({ name }) => name === '@fixture/balanced'));
+  assert.ok(report.impactedPackages.some(({ name }) => name === '@fixture/peer'));
+  assert.ok(f.requests.some((url) => url.endsWith('/%40fixture%2Fbalanced')));
+  assert.ok(!f.requests.some((url) => url.includes('fixture%2Fconsumer')));
+});
+
+test('reports missing exact metadata and exits nonzero', async (t) => {
+  const f = fixture(t, (metadata) => { delete metadata['@fixture/balanced']; });
+  const { report, exitCode } = await preflight(f);
+  assert.notEqual(exitCode, 0);
+  assert.ok(report.missingEvidence.some(({ subject }) => subject === '@fixture/balanced@1.0.0'));
+  assert.ok(report.upstreamAdvisories.some(({ id }) => id === f.id));
+});
+
+test('keeps a scoped requested package intact and groups both requests', async (t) => {
+  const f = fixture(t, (metadata) => {
+    metadata['@fixture/peer']['1.0.1'] = release('@fixture/peer', '1.0.1');
+  });
+  const { report, exitCode } = await preflight(f, ['minimatch@11.0.25', '@fixture/peer@1.0.1']);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(report.targets.map(({ name }) => name), ['minimatch', '@fixture/peer']);
+  assert.deepEqual(report.proposedScope.requests, ['minimatch@11.0.25', '@fixture/peer@1.0.1']);
+});
+
+test('keeps partial reviewed findings when the page budget is exhausted', async (t) => {
+  const f = fixture(t);
+  let pages = 0;
+  const request = async (url) => {
+    if (url.pathname !== '/advisories' || url.searchParams.get('affects') !== 'minimatch') return f.request(url);
+    pages++;
+    const body = pages === 1 ? [{
+      ghsa_id: 'GHSA-zzzz-2345-wxyz',
+      vulnerabilities: [{
+        package: { ecosystem: 'npm', name: 'minimatch' },
+        vulnerable_version_range: '< 11.0.25',
+        first_patched_version: '11.0.25',
+      }],
+    }] : [];
+    return { body, link: '<https://api.github.com/advisories?page=' + (pages + 1) + '>; rel="next"' };
+  };
+  const { report, exitCode } = await preflight({ ...f, request });
+  assert.equal(exitCode, 1);
+  assert.equal(pages, 5);
+  assert.deepEqual(report.reviewedAdvisories[0].affectedVersions, ['11.0.10']);
+  assert.deepEqual(report.reviewedAdvisories[0].patchedVersions, ['11.0.25']);
+  assert.ok(report.missingEvidence.some(({ reason }) => reason.includes('page limit')));
+});
+
+test('rejects advisory pagination to another host', async (t) => {
+  const f = fixture(t);
+  const request = async (url) => {
+    assert.ok(['registry.npmjs.org', 'api.github.com'].includes(url.hostname));
+    if (url.pathname !== '/advisories') return f.request(url);
+    return { body: [], link: '<https://untrusted.invalid/advisories?page=2>; rel="next"' };
+  };
+  const { report, exitCode } = await preflight({ ...f, request });
+  assert.equal(exitCode, 1);
+  assert.ok(report.missingEvidence.some(({ reason }) => reason.includes('Unexpected advisory pagination')));
+});
+
+test('uses an exact parent-scoped pin and reports an ambiguous competing pin', async (t) => {
+  const configured = lockfile.replace('overrides:\n', "overrides:\n  'minimatch@11.0.25>@fixture/new@1': 1.1.0\n");
+  const releases = (metadata) => {
+    metadata.minimatch['11.0.25'].dependencies['@fixture/new'] = '^1.0.0';
+    metadata['@fixture/new'] = { '1.1.0': release('@fixture/new', '1.1.0') };
+  };
+  const complete = await preflight(fixture(t, releases, configured));
+  assert.equal(complete.exitCode, 0);
+  assert.ok(complete.report.rangeChecks.some(({ name, pinnedVersion, evidence }) => (
+    name === '@fixture/new' && pinnedVersion === '1.1.0' && evidence === 'applicable exact override'
+  )));
+
+  const conflicting = configured.replace('overrides:\n', "overrides:\n  'minimatch@^11.0.0>@fixture/new@^1.0.0': 1.2.0\n");
+  const incomplete = await preflight(fixture(t, releases, conflicting));
+  assert.equal(incomplete.exitCode, 1);
+  assert.ok(incomplete.report.missingEvidence.some(({ subject, reason }) => (
+    subject.endsWith('@fixture/new') && reason.includes('ambiguous')
+  )));
+});
+
+test('follows exact peer snapshots and keeps lock-only names and non-registry packages local', async (t) => {
+  const privateName = '@internal/never-send';
+  const yaml = lockfile
+    .replace("  '@fixture/peer@1.0.0': {}", `  '@fixture/peer@1.0.0': {}
+  '@fixture/peer@1.0.0(other@1.0.0)':
+    dependencies:
+      '${privateName}': 1.0.0
+      '@internal/local': file:vendor/local
+  '${privateName}@1.0.0': {}
+  '@internal/local@file:vendor/local': {}`)
+    .replace("      '@fixture/peer': 1.0.0", "      '@fixture/peer': 1.0.0(other@1.0.0)")
+    .replace("  'minimatch@11.0.10': { resolution:", `  '${privateName}@1.0.0': { resolution: { integrity: fixture } }
+  '@internal/local@file:vendor/local': { resolution: { directory: vendor/local, type: directory } }
+  'minimatch@11.0.10': { resolution:`);
+  const f = fixture(t, () => {}, yaml);
+  const { report, exitCode } = await preflight(f);
+  assert.equal(exitCode, 1);
+  const peer = report.impactedPackages.find(({ name }) => name === '@fixture/peer');
+  assert.deepEqual(peer.snapshots, ['@fixture/peer@1.0.0(other@1.0.0)']);
+  assert.ok(report.missingEvidence.some(({ subject }) => subject === privateName + '@1.0.0'));
+  assert.ok(f.requests.every((url) => !decodeURIComponent(url).includes('@internal')));
+
+  const localTarget = await preflight(f, ['@internal/local@1.0.0']);
+  assert.equal(localTarget.exitCode, 1);
+  assert.ok(f.requests.every((url) => !decodeURIComponent(url).includes('@internal')));
+});
+
+test('rejects input ranges and duplicate lock resolutions before making requests', async (t) => {
+  const f = fixture(t, () => {}, lockfile.replace('      brace-expansion: 5.0.12', (
+    '      brace-expansion: 5.0.12\n      brace-expansion: 5.1.6'
+  )));
+  const invalid = await preflight(f, ['minimatch@^11.0.25']);
+  assert.equal(invalid.exitCode, 1);
+  assert.match(invalid.report.missingEvidence[0].reason, /EXACT_VERSION/);
+
+  const duplicate = await preflight(f);
+  assert.equal(duplicate.exitCode, 1);
+  assert.match(duplicate.report.missingEvidence[0].reason, /pnpm-lock.yaml is unreadable, invalid/);
+  assert.deepEqual(f.requests, []);
+});
