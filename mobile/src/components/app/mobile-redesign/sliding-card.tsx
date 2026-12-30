@@ -58,8 +58,6 @@ export type SlidingCardProps = SlidingCardChromeProps & {
   listBottomPadding?: "default" | "none";
   /** Where focus goes on closing, instead of the list element it was opened from. */
   returnFocus?: () => HTMLElement | null;
-  /** Names the detail pane when the detail has no title of its own. */
-  detailLabel?: string;
 };
 
 export function SlidingCard({
@@ -74,7 +72,6 @@ export function SlidingCard({
   listBottomPadding = "default",
   chrome = "card",
   returnFocus,
-  detailLabel = "상세 정보",
 }: SlidingCardProps): ReactElement {
   const isPlain = chrome === "plain";
   const detailBodyRef = useRef<HTMLDivElement>(null);
@@ -437,7 +434,7 @@ export function SlidingCard({
           ref={detailPaneRef}
           tabIndex={-1}
           role="region"
-          aria-label={detailLabel}
+          aria-label="상세 정보"
           data-component={`${dataComponent}_stage_detail-pane`}
           data-slot="detail-pane"
           aria-hidden={!open}

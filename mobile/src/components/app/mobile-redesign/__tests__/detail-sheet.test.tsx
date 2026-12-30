@@ -1032,7 +1032,7 @@ describe("MobileDetailSheet with a back control in its header", () => {
         closeDisabled={closeDisabled}
         onClose={onClose}
         headerBack={level
-          ? { title: "문서 수정", label: "돌아가기", ariaLabel: "계약 상세로 돌아가기", onClick: onBack }
+          ? { label: "돌아가기", ariaLabel: "계약 상세로 돌아가기", onClick: onBack }
           : undefined}
         list={<div />}
         detail={<><h2>김가나</h2><button type="button">안쪽</button></>}
@@ -1041,7 +1041,6 @@ describe("MobileDetailSheet with a back control in its header", () => {
   }
   const header = () => document.querySelector<HTMLElement>(SHEET_HEADER_SELECTOR)!;
   const backButton = () => document.querySelector<HTMLButtonElement>(`[data-component="${HEADER}_back"]`);
-  const title = () => document.querySelector<HTMLElement>(`[data-component="${HEADER}_title"]`);
   const close = () => document.querySelector<HTMLElement>(`[data-component="${HEADER}_close"]`)!;
   const dialog = () => screen.getByRole("dialog");
   const pastTheFade = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
@@ -1071,20 +1070,18 @@ describe("MobileDetailSheet with a back control in its header", () => {
     expect(Array.from(header().children).map((child) => child.className)).toEqual(["sheet-title", "sheet-close"]);
   });
 
-  it("puts it before X with a centred heading, focuses it and names the sheet after it", async () => {
+  it("puts only the back control before X, focuses it and leaves the sheet's name alone", () => {
     const onBack = jest.fn();
     const { rerender } = render(<Sheet level={false} onBack={onBack} />);
-    expect(dialog()).toHaveAccessibleName("김가나");
 
     rerender(<Sheet level onBack={onBack} />);
 
-    expect(header()).toContainElement(backButton());
+    expect(within(header()).getAllByRole("button")).toEqual([backButton(), close()]);
+    expect(header().querySelector("h1, h2, h3, [role='heading']")).toBeNull();
+    expect(header()).toHaveTextContent(/^돌아가기$/);
     expect(backButton()).toHaveAccessibleName("계약 상세로 돌아가기");
-    expect(backButton()).toHaveTextContent("돌아가기");
     expect(backButton()).toHaveFocus();
-    expect(backButton()!.compareDocumentPosition(close()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(title()!.tagName).toBe("H2");
-    await waitFor(() => expect(dialog()).toHaveAccessibleName("문서 수정"));
+    expect(dialog()).toHaveAccessibleName("김가나");
 
     fireEvent.click(backButton()!);
     expect(onBack).toHaveBeenCalledTimes(1);
@@ -1110,7 +1107,7 @@ describe("MobileDetailSheet with a back control in its header", () => {
     expect(header().outerHTML).toBe(plain);
   });
 
-  it("drops it as soon as the fade animation ends, and comes back when asked during the fade", async () => {
+  it("drops it as soon as the fade animation ends, and comes back when asked during the fade", () => {
     const { rerender } = render(<Sheet level />);
     rerender(<Sheet level={false} />);
 
@@ -1118,12 +1115,10 @@ describe("MobileDetailSheet with a back control in its header", () => {
     const level = backButton()!.closest('[data-slot="sheet-level"]')!;
     expect(level).not.toHaveAttribute("inert");
     expect(level).not.toHaveClass("is-leaving");
-    await waitFor(() => expect(dialog()).toHaveAccessibleName("문서 수정"));
 
     rerender(<Sheet level={false} />);
     fireEvent.animationEnd(backButton()!.closest('[data-slot="sheet-level"]')!);
     expect(backButton()).toBeNull();
-    expect(title()).toBeNull();
   });
 
   it("goes down with the sheet instead of fading first, and a reopened sheet starts plain", async () => {
@@ -1148,7 +1143,7 @@ describe("MobileDetailSheet with a back control in its header", () => {
     expect(onBack).not.toHaveBeenCalled();
   });
 
-  it("drags the sheet closed from the title, never from the back control", () => {
+  it("drags the sheet closed from the header beside the back control, never from the control", () => {
     const onClose = jest.fn();
     render(<Sheet level onClose={onClose} />);
     const page = document.querySelector<HTMLElement>(DETAIL_PAGE_SELECTOR)!;
@@ -1157,11 +1152,11 @@ describe("MobileDetailSheet with a back control in its header", () => {
     drag(backButton()!);
     expect(onClose).not.toHaveBeenCalled();
 
-    drag(title()!);
+    drag(header());
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("styles a 44px back control, a centred title and a still header without motion", () => {
+  it("styles a 44px back control over the header row, still without motion", () => {
     const css = readFileSync(join(__dirname, "../redesign.css"), "utf8");
     const rule = (selector: string) =>
       css.match(new RegExp(`\\n${selector.replace(/[.]/g, "\\.")}\\s*\\{[^}]+\\}`))?.[0];
@@ -1170,6 +1165,43 @@ describe("MobileDetailSheet with a back control in its header", () => {
     expect(rule(".sheet-level")).toContain("pointer-events: none");
     expect(rule(".sheet-level-back")).toContain("height: 44px");
     expect(rule(".sheet-level-back")).toContain("pointer-events: auto");
+    expect(css).not.toContain("sheet-level-title");
     expect(css).toMatch(/prefers-reduced-motion: reduce\)\s*\{\s*\.sheet-level,\s*\.sheet-level\.is-leaving\s*\{\s*animation-duration: 0\.01ms/);
+  });
+});
+
+describe("the name of a MobileDetailSheet with inert content", () => {
+  const sheet = (inert: "first" | "second" | "both") => (
+    <MobileDetailSheet
+      data-component="mobile_tests_named_detail-sheet"
+      name="tests"
+      isOpen
+      onClose={() => undefined}
+      list={<div />}
+      detail={
+        <>
+          <div inert={inert !== "second" || undefined}><h2>첫 화면</h2></div>
+          <div inert={inert !== "first" || undefined}><h2>둘째 화면</h2></div>
+        </>
+      }
+    />
+  );
+
+  it("comes from the heading that is not inert, following changes of inert alone", async () => {
+    const { rerender } = render(sheet("second"));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAccessibleName("첫 화면");
+
+    rerender(sheet("first"));
+    await waitFor(() => expect(dialog).toHaveAccessibleName("둘째 화면"));
+
+    rerender(sheet("second"));
+    await waitFor(() => expect(dialog).toHaveAccessibleName("첫 화면"));
+  });
+
+  it("stays with the first heading when every heading is inert", () => {
+    render(sheet("both"));
+
+    expect(screen.getByRole("dialog", { hidden: true })).toHaveAccessibleName("첫 화면");
   });
 });

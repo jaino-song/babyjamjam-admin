@@ -319,6 +319,9 @@ export function ContractReviewEditPane({
         data-component={`${dataComponent}_body`}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain scroll-py-4 p-4"
       >
+        <h2 data-component={`${dataComponent}_body_title`} className="mb-3 text-xl font-black leading-[1.2] text-v3-dark">
+          {CONTRACT_REVIEW_EDIT_COPY.title}
+        </h2>
         <p
           data-component={`${dataComponent}_body_notice`}
           className="mb-4 rounded-[14px] bg-v3-primary/6 px-3.5 py-3 text-xs font-medium leading-[1.55] text-v3-text-muted"

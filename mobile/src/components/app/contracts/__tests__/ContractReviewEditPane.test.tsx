@@ -533,11 +533,10 @@ describe("on a phone", () => {
         expect(byDataComponent(`${BASE}_footer`)!.contains(saveButton())).toBe(true);
     });
 
-    it("leaves the back control and title to the sheet header: nothing sits above the fields", async () => {
+    it("leaves the back control to the sheet header: nothing sits above the scroll area", async () => {
         await openLoaded();
 
         expect(screen.queryByRole("dialog")).toBeNull();
-        expect(screen.queryByRole("heading")).toBeNull();
         expect(screen.queryByRole("button", { name: "계약 상세로 돌아가기" })).toBeNull();
         expect(byDataComponent(BASE)!.firstElementChild).toBe(byDataComponent(`${BASE}_body`));
     });
@@ -552,42 +551,44 @@ describe("on a phone", () => {
     });
 });
 
-describe("the notice", () => {
-    const expectNoticeFirstInScrollArea = () => {
+describe("the title and the notice", () => {
+    const expectTitleAndNoticeAtTopOfScrollArea = () => {
+        const title = screen.getByRole("heading", { level: 2, name: "문서 수정" });
         const notice = byDataComponent(`${BASE}_body_notice`)!;
-        expect(byDataComponent(`${BASE}_body`)!.firstElementChild).toBe(notice);
+        expect(title).toHaveAttribute("data-component", `${BASE}_body_title`);
+        expect(Array.from(byDataComponent(`${BASE}_body`)!.children).slice(0, 2)).toEqual([title, notice]);
         expect(notice.tagName).toBe("P");
         expect(notice).toHaveTextContent(CONTRACT_REVIEW_EDIT_COPY.notice);
     };
 
-    it("scrolls with the fields, at the top", async () => {
+    it("scroll with the fields, at the top", async () => {
         await openLoaded();
 
-        expectNoticeFirstInScrollArea();
+        expectTitleAndNoticeAtTopOfScrollArea();
         expect(byDataComponent(FORM)).not.toBeNull();
     });
 
-    it("is there while the document loads", () => {
+    it("are there while the document loads", () => {
         read.mockReturnValue(new Promise(() => undefined));
         renderSheet();
 
-        expectNoticeFirstInScrollArea();
+        expectTitleAndNoticeAtTopOfScrollArea();
     });
 
-    it("is there when the read fails", async () => {
+    it("are there when the read fails", async () => {
         read.mockRejectedValue(new AxiosError("offline", "ERR_NETWORK"));
         renderSheet();
         await screen.findByText("문서 값을 불러오지 못했습니다");
 
-        expectNoticeFirstInScrollArea();
+        expectTitleAndNoticeAtTopOfScrollArea();
     });
 
-    it("is there when the document has no editable field", async () => {
+    it("are there when the document has no editable field", async () => {
         read.mockResolvedValue({ revision: 11, values: {} });
         renderSheet();
         await screen.findByText(CONTRACT_REVIEW_EDIT_COPY.noFields);
 
-        expectNoticeFirstInScrollArea();
+        expectTitleAndNoticeAtTopOfScrollArea();
     });
 });
 

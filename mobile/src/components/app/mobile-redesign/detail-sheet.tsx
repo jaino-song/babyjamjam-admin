@@ -69,8 +69,6 @@ const SHEET_LEVEL_FADE_FALLBACK_MS = 450;
 
 /** A level of the sheet's content with its own way back, shown in the sheet header. */
 export type MobileDetailHeaderBack = {
-  /** The level's heading, centred in the header. It names the sheet while shown. */
-  title: string;
   label: string;
   ariaLabel: string;
   onClick: () => void;
@@ -269,7 +267,7 @@ export function MobileDetailStack({
   closeDisabled?: boolean;
   /** Takes Escape instead of closing, for content with a level of its own to go back from. */
   onEscape?: () => void;
-  /** Puts a back control and a heading in the header. `closeDisabled` holds the control too. */
+  /** Puts a back control in the header. `closeDisabled` holds it too. */
   headerBack?: MobileDetailHeaderBack;
 }) {
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -277,21 +275,21 @@ export function MobileDetailStack({
   const triggerRef = useRef<HTMLElement | null>(null);
   const pendingRestoreRef = useRef<{ opener: HTMLElement | null } | null>(null);
   const sheetTitleId = useId();
+  const titleIdCountRef = useRef(0);
   const isModal = detailRole === "dialog" && detailAriaModal === true;
   const closeFromKeyboard = useEffectEvent(() => {
     if (!closeDisabled) (onEscape ?? onClose)();
   });
   const headerDataComponent =
     sheetHeaderDataComponent ?? `${detailDataComponent ?? `${dataComponent}_stack_detail-page`}_header`;
-  const levelTitleId = `${sheetTitleId}-level`;
   const backRef = useRef<HTMLButtonElement>(null);
-  // It outlives the prop, so the control and heading can fade out.
+  // It outlives the prop, so the control can fade out.
   const [level, setLevel] = useState<SheetHeaderLevel | null>(null);
   const isLevelLeaving = level?.exit === "fade";
   if (headerBack) {
-    const { title, label, ariaLabel } = headerBack;
-    if (!level || level.exit || level.title !== title || level.label !== label || level.ariaLabel !== ariaLabel) {
-      setLevel({ title, label, ariaLabel, exit: null });
+    const { label, ariaLabel } = headerBack;
+    if (!level || level.exit || level.label !== label || level.ariaLabel !== ariaLabel) {
+      setLevel({ label, ariaLabel, exit: null });
     }
   } else if (level && !level.exit) {
     setLevel({ ...level, exit: isOpen ? "fade" : "sheet" });
@@ -316,20 +314,28 @@ export function MobileDetailStack({
     if (!sheet || !isModal || !isOpen || detailAriaLabelledBy) return;
 
     const updateLabel = () => {
-      const title = Array.from(sheet.querySelectorAll<HTMLElement>("[data-slot='sheet-title'], .client-detail-name, h1, h2, h3"))
-        .find((element) => !element.closest(".sheet-level.is-leaving"));
+      const titles = Array.from(sheet.querySelectorAll<HTMLElement>("[data-slot='sheet-title'], .client-detail-name, h1, h2, h3"));
+      // Skips a heading in content that is inert, such as the pane a slide left behind.
+      const title = titles.find((element) => {
+        const inert = element.closest("[inert]");
+        return !inert || inert === sheet || !sheet.contains(inert);
+      }) ?? titles[0];
       if (!title) {
         sheet.removeAttribute("aria-labelledby");
         return;
       }
-      if (!title.id) title.id = sheetTitleId;
+      // The name can move between headings, so each one needs an id of its own.
+      if (!title.id) {
+        const count = titleIdCountRef.current++;
+        title.id = count === 0 ? sheetTitleId : `${sheetTitleId}-${count}`;
+      }
       sheet.setAttribute("aria-labelledby", title.id);
     };
     updateLabel();
     const observer = new MutationObserver(updateLabel);
-    observer.observe(sheet, { childList: true, subtree: true });
+    observer.observe(sheet, { childList: true, subtree: true, attributeFilter: ["inert"] });
     return () => observer.disconnect();
-  }, [detailAriaLabelledBy, isLevelLeaving, isModal, isOpen, sheetTitleId]);
+  }, [detailAriaLabelledBy, isModal, isOpen, sheetTitleId]);
 
   useLayoutEffect(() => {
     const sheet = sheetRef.current;
@@ -701,14 +707,6 @@ export function MobileDetailStack({
                   <ChevronLeft aria-hidden="true" size={20} />
                   <span>{level.label}</span>
                 </button>
-                <h2
-                  id={levelTitleId}
-                  data-component={`${headerDataComponent}_title`}
-                  data-slot="sheet-title"
-                  className="sheet-level-title"
-                >
-                  {level.title}
-                </h2>
               </div>
             ) : null}
             {sheetTitle ? (

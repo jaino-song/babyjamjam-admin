@@ -2982,7 +2982,6 @@ export default function ContractsPage() {
       closeDisabled={isValuesSaving}
       onEscape={valuesEdit ? () => setValuesEdit(null) : undefined}
       headerBack={valuesEdit ? {
-        title: CONTRACT_REVIEW_EDIT_COPY.title,
         label: "돌아가기",
         ariaLabel: "계약 상세로 돌아가기",
         onClick: () => setValuesEdit(null),
@@ -3228,7 +3227,6 @@ export default function ContractsPage() {
             open={valuesEdit !== null}
             detailKey={valuesEdit ? String(valuesEdit.opening) : null}
             returnFocus={findValuesEditReturnTarget}
-            detailLabel={CONTRACT_REVIEW_EDIT_COPY.title}
             list={
               <ContractDetailContent
                 doc={selectedDetailDoc}

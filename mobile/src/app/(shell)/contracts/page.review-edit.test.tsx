@@ -524,20 +524,22 @@ describe("the edit view inside the detail sheet", () => {
     expect(sheetClose()).toBeEnabled();
   });
 
-  it("puts the back control and title in the sheet header and focuses the back control", async () => {
+  it("puts only the back control beside X, focuses it, and puts the title atop the scrolling body", async () => {
     await openDetail();
     await openEditView();
 
     const header = byDataComponent(HEADER)!;
     expect(header).toContainElement(headerBack());
-    expect(header).toContainElement(byDataComponent(`${HEADER}_title`));
+    expect(header.querySelector("h1, h2, h3, [role='heading']")).toBeNull();
+    expect(header).not.toHaveTextContent("문서 수정");
     expect(headerBack()).toHaveAccessibleName("계약 상세로 돌아가기");
     expect(headerBack()).toHaveTextContent("돌아가기");
-    expect(screen.getByRole("heading", { name: "문서 수정" })).toBe(byDataComponent(`${HEADER}_title`));
+    const title = screen.getByRole("heading", { level: 2, name: "문서 수정" });
+    expect(byDataComponent(`${PANE}_body`)!.firstElementChild).toBe(title);
+    expect(title).toHaveAttribute("data-component", `${PANE}_body_title`);
     expect(screen.getByRole("dialog")).toHaveAccessibleName("문서 수정");
     expect(headerBack()).toHaveFocus();
     expect(sheetTabOrder().slice(0, 3)).toEqual([headerBack(), sheetClose(), providerInput()]);
-    expect(byDataComponent(PANE)!.querySelector("h2")).toBeNull();
   });
 
   it.each([
@@ -562,7 +564,6 @@ describe("the edit view inside the detail sheet", () => {
     await finishSlide();
     expect(byDataComponent(PANE)).toBeNull();
     expect(byDataComponent(`${HEADER}_back`)).toBeNull();
-    expect(byDataComponent(`${HEADER}_title`)).toBeNull();
 
     await openEditView();
     expect(providerInput()).toHaveValue("이전이름");
@@ -614,7 +615,6 @@ describe("the edit view inside the detail sheet", () => {
     expectEditView(false);
     expect(byDataComponent(PANE)).toBeNull();
     expect(byDataComponent(`${HEADER}_back`)).toBeNull();
-    expect(byDataComponent(`${HEADER}_title`)).toBeNull();
   });
 
   it("cannot be left while saving", async () => {
