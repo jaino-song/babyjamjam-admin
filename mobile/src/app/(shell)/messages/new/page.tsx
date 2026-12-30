@@ -126,6 +126,9 @@ interface RecipientDraft {
   // held beside it) for the type and period they are for. The price table does not replace them: it
   // gives only the amounts still open (see withTableAmounts). A pick has none of its own to keep.
   ownAmountRoles?: PriceRole[];
+  // Set once the price message has quoted a client whose record holds only some of the three amounts
+  // entirely from the price table (see withPartialRecordPriced). What is edited after that is staff's.
+  tableAdopted?: boolean;
   // The amounts taken off when the type or period they were set for changed, one set for each
   // type and period, for the case she comes back to one of them. A client's own record is held
   // here too, for the period it is for, when staff were already at another one.
@@ -1024,26 +1027,9 @@ function getLinkedClientDraft(
   const record: Client = keepsPeriod
     ? { ...client, duration: null, fullPrice: null, grant: null, actualPrice: null }
     : client;
-  const pickedWithRecord = getClientDraft(base, record, variables, isPriceInfo, bankAccountInfos, availableYears);
-  const isHandTyped = (draft: RecipientDraft) => !base.amountsFromTable && base.amountsBasis !== null
-    && PRICE_AMOUNT_KEYS.every((key) => /\d/.test(draft.values[key] ?? ""));
-  // A record holding only some of the three amounts is not a quote: on the price message the price
-  // table gives all three, as for a pick, and none of hers is mixed into them or into what staff
-  // typed. Staff's own three, typed by hand, stay as theirs, with none of hers beside them.
-  const partial = !keepsPeriod && isIncompleteStored(getStoredAmounts(client).length);
-  const staffOnly = partial
-    ? getClientDraft(
-      base,
-      { ...record, fullPrice: null, grant: null, actualPrice: null },
-      variables,
-      isPriceInfo,
-      bankAccountInfos,
-      availableYears,
-    )
-    : null;
-  const staffTyped = staffOnly !== null && isHandTyped(staffOnly);
-  const picked = staffTyped ? staffOnly! : pickedWithRecord;
-  const handTyped = partial ? staffTyped : isHandTyped(picked);
+  const picked = getClientDraft(base, record, variables, isPriceInfo, bankAccountInfos, availableYears);
+  const handTyped = !base.amountsFromTable && base.amountsBasis !== null
+    && PRICE_AMOUNT_KEYS.every((key) => /\d/.test(picked.values[key] ?? ""));
   return {
     ...picked,
     client,
@@ -1080,9 +1066,7 @@ function withClientRecordHeld(
   typedType = "",
 ): HeldAmounts[] {
   const stored = getStoredAmounts(client);
-  // A record with only some of the three amounts holds nothing for her period: the table gives all
-  // three when she is quoted for it.
-  if (stored.length === 0 || isIncompleteStored(stored.length) || client.duration == null) return [...held];
+  if (stored.length === 0 || client.duration == null) return [...held];
   const recordBasis = getDraftPriceBasis({ ...EMPTY_DRAFT, client });
   const basis = { ...recordBasis, type: recordBasis.type || typedType };
   const amounts: Record<string, string> = {};
@@ -1378,10 +1362,19 @@ function withPeriodEdit(source: RecipientDraft, year: number, typing = false): R
     }
     : null;
   // What is held for the other types and periods stays, and what leaves now is held for its own.
-  const heldAfter = (): HeldAmounts[] => [
-    ...draft.heldAmounts.filter((entry) => !consumed.includes(entry) && !(leaving && isSameBasis(entry.basis, leaving.basis))),
-    ...(leaving ? [leaving] : []),
-  ];
+  // Amounts that are all the price table's are not held over her partial record held for the same
+  // type and period: the table gives them again, and her record is what a template that shows the
+  // amount she has gives back with her period.
+  const recordHeld = leaving !== null && hasPartialRecord(draft)
+    && PRICE_AMOUNT_KEYS.every((role) => leaving.tableRoles.includes(role))
+    ? draft.heldAmounts.find((entry) => !consumed.includes(entry) && entry.fromRecord && isSameBasis(entry.basis, leaving.basis))
+    : undefined;
+  const heldAfter = (): HeldAmounts[] => recordHeld
+    ? draft.heldAmounts.filter((entry) => !consumed.includes(entry))
+    : [
+      ...draft.heldAmounts.filter((entry) => !consumed.includes(entry) && !(leaving && isSameBasis(entry.basis, leaving.basis))),
+      ...(leaving ? [leaving] : []),
+    ];
   if (returned) return withHeldReturned(draft, returned, heldAfter(), current.type);
   if (!leaving) return draft;
   const cleared = Object.fromEntries(Object.keys(amounts).map((key) => [key, ""]));
@@ -1655,6 +1648,40 @@ function withTableAmounts(
   }
   // A hand edit of the text was made beside the earlier amounts.
   return { ...draft, values, amountsBasis: basis, amountsYear, tableAmountRoles, text: null };
+}
+
+// Whether the client's record holds only some of the three amounts: not a quote, so on the price
+// message none of them is mixed with the table's or with what staff typed.
+function hasPartialRecord(draft: RecipientDraft) {
+  return draft.client !== null && isIncompleteStored(getStoredAmounts(draft.client).length);
+}
+
+// The price message quotes a client whose record holds only some of the amounts entirely from the
+// price table, as for a pick: all three of its row, none of hers and none typed beforehand on
+// another template. This happens when the price message first takes the draft, and again when
+// amounts of her record are given back to it (see withHeldReturned); what staff edit after that is
+// theirs. The record itself is not touched, so a template that shows the amount she has still
+// gives it back with her period.
+function withPartialRecordPriced(draft: RecipientDraft): RecipientDraft {
+  if (!hasPartialRecord(draft) || (draft.tableAdopted && (draft.ownAmountRoles?.length ?? 0) === 0)) return draft;
+  const values = { ...draft.values };
+  Object.keys(values).forEach((key) => {
+    if (isAmountKey(key)) values[key] = "";
+  });
+  const changed = Object.keys(values).some((key) => values[key] !== draft.values[key]);
+  return {
+    ...draft,
+    values,
+    amountsFromTable: true,
+    amountsBasis: null,
+    amountsYear: null,
+    tableAmountRoles: [],
+    ownAmountRoles: [],
+    // Her record stays held for her period, to be given back where it is shown.
+    heldAmounts: withClientRecordHeld(draft.heldAmounts, draft.client!, [], getKnownType(getDraftPriceBasis(draft).type)),
+    tableAdopted: true,
+    text: changed ? null : draft.text,
+  };
 }
 
 function isBranchTemplateReady(
@@ -2050,7 +2077,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClient }: NewMe
   const isVoucherPriceInfosLoading = priceTableQueries[0]?.isLoading ?? false;
   if (isPriceInfoChosen) {
     const fill = (draft: RecipientDraft) => {
-      const priced = withPriceBasis(draft);
+      const priced = withPriceBasis(withPartialRecordPriced(draft));
       return withTableAmounts(priced, getPriceTableQuery(priced)?.data ?? [], getDraftYear(priced, voucherYears ?? []));
     };
     // With chips the open draft holds no amounts and stays as it is.

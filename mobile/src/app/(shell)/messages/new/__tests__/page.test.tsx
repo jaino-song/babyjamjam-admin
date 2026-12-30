@@ -3352,7 +3352,7 @@ describe("NewMessagePage", () => {
             expect(JSON.stringify(request)).not.toContain("2,000,000");
           });
 
-          it("keeps the three amounts staff typed and none of the one her record has", async () => {
+          it("keeps what staff typed for an amount her record has none of, beside the ones it has, on a template that is not the price message", async () => {
             const onlyTotal = priced({
               id: 34, name: "도하나", phone: "01034340000", duration: 10, fullPrice: "2,000,000",
             });
@@ -3366,12 +3366,16 @@ describe("NewMessagePage", () => {
             mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
             answerArrives();
             await waitFor(() => expect(chip("도하나")).toBeInTheDocument());
+
+            expect(body().value).toBe("도하나|10|2,000,000/2,300,000/800,000");
+            // The price message is quoted entirely from the table, with none of hers or of what staff typed.
             await selectTemplate("금액 및 계좌번호");
 
-            await waitFor(() => expect(body().value).toBe("도하나|2주|10|3,100,000/2,300,000/800,000"));
+            await waitFor(() => expect(body().value).toBe(`도하나|2주|10|${T10}`));
             const [request] = await send(1);
-            expect(request!.message).toBe("도하나|2주|10|3,100,000/2,300,000/800,000");
+            expect(request!.message).toBe(`도하나|2주|10|${T10}`);
             expect(JSON.stringify(request)).not.toContain("2,000,000");
+            expect(JSON.stringify(request)).not.toContain("3,100,000");
           });
 
           it("prices a record with only some of the amounts entirely from the table, never mixed with what staff typed for the others", async () => {
@@ -3395,6 +3399,112 @@ describe("NewMessagePage", () => {
             const [request] = await send(1);
             expect(request!.message).toBe(`도하나|2주|10|${T10}`);
             expect(JSON.stringify(request)).not.toContain("2,000,000");
+          });
+
+          // A record with only some of the amounts is not a quote: the price message first takes her
+          // entirely from the table, whichever way she came and whatever staff typed before. What
+          // staff edit on the price message after that is theirs.
+          describe("a record with only a total, on the price message", () => {
+            const onlyTotal = priced({
+              id: 34, name: "도하나", phone: "01034340000", duration: 10, fullPrice: "2,000,000",
+            });
+            const BRANCH_ALL = `{{name}}|{{duration}}|${ALL}`;
+            const expectOnlyTable = async () => {
+              await waitFor(() => expect(body().value).toBe(`도하나|2주|10|${T10}`));
+              const [request] = await send(1);
+              expect(request!.message).toBe(`도하나|2주|10|${T10}`);
+              expect(JSON.stringify(request)).not.toContain("2,000,000");
+              expect(JSON.stringify(request)).not.toContain("2,300,000/800,000");
+            };
+
+            it("quotes a client found by a search entirely from the table, not her total with the amounts staff typed", async () => {
+              mockBranchTemplate(BRANCH_ALL);
+              mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+              view = renderPage();
+              await selectTemplate("지점 안내");
+              await pick("도하나");
+              typeInto("grant", "2,300,000");
+              typeInto("actualPrice", "800,000");
+              expect(body().value).toBe("도하나|10|2,000,000/2,300,000/800,000");
+
+              await selectTemplate("금액 및 계좌번호");
+
+              await expectOnlyTable();
+            });
+
+            it("quotes a client of a link that loaded with the page entirely from the table", async () => {
+              mockBranchTemplate(BRANCH_ALL);
+              mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+              link(34);
+              view = renderPage();
+              await selectTemplate("지점 안내");
+              typeInto("grant", "2,300,000");
+              typeInto("actualPrice", "800,000");
+
+              await selectTemplate("금액 및 계좌번호");
+
+              await expectOnlyTable();
+            });
+
+            it("quotes her entirely from the table when staff typed all three before her link answered", async () => {
+              mockBranchTemplate(BRANCH_ALL);
+              link(34);
+              listPending();
+              view = renderPage();
+              await selectTemplate("지점 안내");
+              typeAmounts();
+              mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+              answerArrives();
+              await waitFor(() => expect(chip("도하나")).toBeInTheDocument());
+
+              await selectTemplate("금액 및 계좌번호");
+
+              await expectOnlyTable();
+            });
+
+            it("keeps what staff edit on a template after the price message quoted her", async () => {
+              mockBranchTemplate(BRANCH_ALL);
+              mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+              view = renderPage();
+              await selectTemplate("지점 안내");
+              await pick("도하나");
+              await selectTemplate("금액 및 계좌번호");
+              await waitFor(() => expect(body().value).toBe(`도하나|2주|10|${T10}`));
+
+              await selectTemplate("지점 안내");
+              typeInto("grant", "1,700,000");
+              await selectTemplate("금액 및 계좌번호");
+
+              await waitFor(() => expect(body().value).toBe("도하나|2주|10|2,300,000/1,700,000/500,000"));
+              const [request] = await send(1);
+              expect(request!.message).toBe("도하나|2주|10|2,300,000/1,700,000/500,000");
+              expect(JSON.stringify(request)).not.toContain("2,000,000");
+            });
+          });
+
+          // The same record on a template that shows only the total: her total comes back with her
+          // period, as a late link's whole record does.
+          it("gives her total back on a template that shows only it when the period typed before she arrived goes back to hers", async () => {
+            const onlyTotal = priced({
+              id: 34, name: "도하나", phone: "01034340000", duration: 10, fullPrice: "2,000,000",
+            });
+            mockBranchTemplate("{{name}}|{{duration}}|{{fullPrice}}");
+            link(34);
+            listPending();
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            typeInto("duration", "15");
+            mockUseAllClients.mockReturnValue({ data: [onlyTotal], isLoading: false });
+            answerArrives();
+            await waitFor(() => expect(chip("도하나")).toBeInTheDocument());
+            expect(field("fullPrice").value).toBe("");
+
+            typeInto("duration", "10");
+
+            expect(field("fullPrice").value).toBe("2,000,000");
+            expect(body().value).toBe("도하나|10|2,000,000");
+            const [request] = await send(1);
+            expect(request!.message).toBe("도하나|10|2,000,000");
           });
 
           it("keeps an amount edited after she arrived over her stored one", async () => {
@@ -3764,7 +3874,7 @@ describe("NewMessagePage", () => {
                     await expectOnlyHersSent();
                   });
 
-                  it("gives back what staff held, with none of the one amount her record has", async () => {
+                  it("keeps what staff held only for the roles her record has nothing for, and quotes the price message entirely from the table", async () => {
                     const user = typist();
                     await holdStaffQuote(user);
 
@@ -3773,16 +3883,17 @@ describe("NewMessagePage", () => {
                     await user.keyboard(TYPE);
                     await retypePeriod(user, "10");
 
-                    expectAmounts("3,100,000", "2,300,000", "800,000");
+                    expectAmounts("2,000,000", "2,300,000", "800,000");
                     await selectTemplate("금액 및 계좌번호");
-                    await waitFor(() => expect(body().value).toBe("오하늘|2주|10|3,100,000/2,300,000/800,000"));
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
                     const [request] = await send(1);
-                    expect(request!.message).toBe("오하늘|2주|10|3,100,000/2,300,000/800,000");
+                    expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
                     expect(JSON.stringify(request)).not.toContain("2,000,000");
+                    expect(JSON.stringify(request)).not.toContain("3,100,000");
                   });
 
                   // Her record has only the total, whichever of the period and the type was restored first.
-                  it("gives back what staff held when the period comes back before the type, with none of her total", async () => {
+                  it("keeps what staff held for the roles her record has nothing for when the period comes back before the type, and quotes the price message entirely from the table", async () => {
                     const user = typist();
                     await holdStaffQuote(user);
 
@@ -3792,16 +3903,31 @@ describe("NewMessagePage", () => {
                     await user.keyboard(TYPE);
                     await user.tab();
 
-                    expectAmounts("3,100,000", "2,300,000", "800,000");
+                    expectAmounts("2,000,000", "2,300,000", "800,000");
                     await selectTemplate("금액 및 계좌번호");
-                    await waitFor(() => expect(body().value).toBe("오하늘|2주|10|3,100,000/2,300,000/800,000"));
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
                     const [request] = await send(1);
-                    expect(request!.message).toBe("오하늘|2주|10|3,100,000/2,300,000/800,000");
+                    expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
                     expect(JSON.stringify(request)).not.toContain("2,000,000");
-                    expect(JSON.stringify(request)).not.toContain("1,800,000");
+                    expect(JSON.stringify(request)).not.toContain("3,100,000");
                   });
 
-                  it("keeps an amount edited by hand over what staff held, once the type is finished", async () => {
+                  it("keeps an amount edited by hand over what staff held when the type is finished", async () => {
+                    const user = typist();
+                    await holdStaffQuote(user);
+
+                    await arriveWith(onlyTotal);
+                    await retypePeriod(user, "10");
+                    await user.click(field("type"));
+                    await user.keyboard("A");
+                    typeInto("grant", "1,700,000");
+                    await user.keyboard("통합-2형");
+                    await user.tab();
+
+                    expectAmounts("2,000,000", "1,700,000", "800,000");
+                  });
+
+                  it("keeps an amount edited by hand over what staff held when it is edited after the type is finished", async () => {
                     const user = typist();
                     await holdStaffQuote(user);
 
@@ -3812,11 +3938,10 @@ describe("NewMessagePage", () => {
                     await user.tab();
                     typeInto("grant", "1,700,000");
 
-                    expectAmounts("3,100,000", "1,700,000", "800,000");
-                    expect(field("fullPrice").value).not.toBe("2,000,000");
+                    expectAmounts("2,000,000", "1,700,000", "800,000");
                   });
 
-                  it("gives back what staff held when the type was typed before she arrived, with none of her total", async () => {
+                  it("keeps what staff held for the roles her record has nothing for when the type was typed before she arrived, and quotes the price message entirely from the table", async () => {
                     const user = typist();
                     await openLate();
                     typeInto("type", TYPE);
@@ -3829,12 +3954,13 @@ describe("NewMessagePage", () => {
                     expect(field("type").value).toBe(TYPE);
                     await retypePeriod(user, "10");
 
-                    expectAmounts("3,100,000", "2,300,000", "800,000");
+                    expectAmounts("2,000,000", "2,300,000", "800,000");
                     await selectTemplate("금액 및 계좌번호");
-                    await waitFor(() => expect(body().value).toBe("오하늘|2주|10|3,100,000/2,300,000/800,000"));
+                    await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
                     const [request] = await send(1);
-                    expect(request!.message).toBe("오하늘|2주|10|3,100,000/2,300,000/800,000");
+                    expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
                     expect(JSON.stringify(request)).not.toContain("2,000,000");
+                    expect(JSON.stringify(request)).not.toContain("3,100,000");
                   });
 
                   it("still lets her record speak first for the roles it has when the type was typed before she arrived", async () => {
@@ -3897,6 +4023,7 @@ describe("NewMessagePage", () => {
                     moveYear();
                     await retypePeriod(user, "10");
 
+                    expect(field("fullPrice").value).toBe("2,000,000");
                     await selectTemplate("금액 및 계좌번호");
                     await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|2,196,000/${NOW10}`));
                     const [request] = await send(1);
@@ -3957,8 +4084,8 @@ describe("NewMessagePage", () => {
                     await user.click(field("type"));
                     await user.keyboard(TYPE);
                     await retypePeriod(user, "10");
-                    // None of her partial record is held for the period: the table quotes it.
-                    expect(field("fullPrice").value).toBe("");
+                    // Her partial record is hers for her period on a template that shows it.
+                    expect(field("fullPrice").value).toBe("2,000,000");
                   };
 
                   it("quotes the whole table row, never her total beside the table's other amounts", async () => {
@@ -3985,7 +4112,7 @@ describe("NewMessagePage", () => {
                     await user.click(field("type"));
                     await user.keyboard(TYPE);
                     await retypePeriod(user, "10");
-                    expect(field("totalPrice").value).toBe("");
+                    expect(field("totalPrice").value).toBe("2,000,000");
 
                     await selectTemplate("금액 및 계좌번호");
 
@@ -4380,6 +4507,117 @@ describe("NewMessagePage", () => {
               await expectQuote("오하늘", 10, STORED);
               expect(await sentOnce()).toBe(`오하늘|2주|10|${STORED}`);
             });
+          });
+        });
+
+        // The way a keyboard types it on a late link with no voucher type: a period staff typed before
+        // she arrived, then the period she is on record for and her type, one letter at a time, in
+        // either order. Her complete record is hers on the price message and when the selector comes back.
+        describe("a late link with no voucher type, typed one letter at a time", () => {
+          const KEYBOARD_TYPE = "A가-1형";
+          const BRANCH_TYPED = `{{name}}|{{type}}|{{duration}}|${ALL}`;
+          const typeless = (client: Client) => ({ ...client, type: null }) as Client;
+          const restorePeriod = async (user: ReturnType<typeof typist>) => {
+            await user.clear(field("duration"));
+            await user.type(field("duration"), "10");
+            await user.tab();
+          };
+          const restoreType = async (user: ReturnType<typeof typist>) => {
+            await user.click(field("type"));
+            await user.keyboard(KEYBOARD_TYPE);
+            await user.tab();
+          };
+          const orders = [
+            ["the period, then the type", async (user: ReturnType<typeof typist>) => {
+              await restorePeriod(user);
+              await restoreType(user);
+            }],
+            ["the type, then the period", async (user: ReturnType<typeof typist>) => {
+              await restoreType(user);
+              await restorePeriod(user);
+            }],
+          ] as const;
+          const openAt15 = async (client: Client) => {
+            mockBranchTemplate(BRANCH_TYPED);
+            mockSearchParams = new URLSearchParams({ clientId: String(client.id) });
+            mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            const user = typist();
+            await user.type(field("duration"), "15");
+            await user.tab();
+            mockUseAllClients.mockReturnValue({ data: [client, open15, second10], isLoading: false });
+            answerArrives();
+            await waitFor(() => expect(chip(client.name)).toBeInTheDocument());
+            return user;
+          };
+
+          describe.each(orders)("restoring %s", (_order, restore) => {
+            it("gives her complete stored quote back when the price message's period goes 10, 15, 10", async () => {
+              const user = await openAt15(typeless(stored10));
+              await restore(user);
+              expect(field("fullPrice").value).toBe("2,000,000");
+
+              await selectTemplate("금액 및 계좌번호");
+              await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+              await choose("서비스 기간 *", "15일");
+              await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+              await choose("서비스 기간 *", "10일");
+
+              await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${STORED}`));
+              const [request] = await send(1);
+              expect(request!.message).toBe(`오하늘|2주|10|${STORED}`);
+              expect(JSON.stringify(request)).not.toContain("2,300,000");
+              expect(JSON.stringify(request)).not.toContain("2,196,000");
+            });
+
+            it("quotes a record with only some of the amounts entirely from the table at every period", async () => {
+              const user = await openAt15({ ...typeless(stored10), grant: null, actualPrice: null } as Client);
+              await restore(user);
+
+              await selectTemplate("금액 및 계좌번호");
+              await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+              await choose("서비스 기간 *", "15일");
+              await waitFor(() => expect(body().value).toBe(`오하늘|3주|15|${T15}`));
+              await choose("서비스 기간 *", "10일");
+
+              await waitFor(() => expect(body().value).toBe(`오하늘|2주|10|${T10}`));
+              const [request] = await send(1);
+              expect(request!.message).toBe(`오하늘|2주|10|${T10}`);
+              expect(JSON.stringify(request)).not.toContain("2,000,000");
+            });
+          });
+
+          it("keeps an amount edited by hand while the type is only started, over a quote staff held for the type", async () => {
+            mockBranchTemplate(BRANCH_TYPED);
+            mockSearchParams = new URLSearchParams({ clientId: String(stored10.id) });
+            mockUseAllClients.mockReturnValue({ data: undefined, isLoading: true });
+            view = renderPage();
+            await selectTemplate("지점 안내");
+            const user = typist();
+            typeInto("type", KEYBOARD_TYPE);
+            typeInto("duration", "10");
+            typeInto("fullPrice", "3,100,000");
+            typeInto("grant", "2,300,000");
+            typeInto("actualPrice", "800,000");
+            typeInto("duration", "15");
+            typeInto("type", "");
+            await user.tab();
+            mockUseAllClients.mockReturnValue({ data: [typeless(stored10), open15, second10], isLoading: false });
+            answerArrives();
+            await waitFor(() => expect(chip("오하늘")).toBeInTheDocument());
+
+            await restorePeriod(user);
+            await user.click(field("type"));
+            await user.keyboard("A");
+            typeInto("grant", "1,700,000");
+            await user.keyboard("가-1형");
+            await user.tab();
+
+            expect(field("type").value).toBe(KEYBOARD_TYPE);
+            expect(field("fullPrice").value).toBe("2,000,000");
+            expect(field("grant").value).toBe("1,700,000");
+            expect(field("actualPrice").value).toBe("500,000");
           });
         });
 
