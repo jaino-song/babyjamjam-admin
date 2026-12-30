@@ -1305,7 +1305,7 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
                 RETURNING job.*
             `);
             return rows.map((row) => this.toDomain(row));
-        });
+        }, { timeout: 20000 });
     }
 
     async updateProgress(id: string, leaseToken: string, progressStep: string, heartbeatAt = new Date(), progressDetail?: string) {

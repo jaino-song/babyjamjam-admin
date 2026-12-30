@@ -35,8 +35,8 @@ interface GuidePanelProps {
 }
 
 /**
- * Six-slide, animated how-to for the caregiver service-record flow. It is a modal bottom sheet over
- * the current step: progress bars, `n / 6`, 건너뛰기, swipe / arrow-key paging and 이전 / 다음. Five slides
+ * Animated how-to for the caregiver service-record flow. It is a modal bottom sheet over
+ * the current step: progress bars, `n / total`, 건너뛰기, swipe / arrow-key paging and 이전 / 다음. All but the intro
  * carry a looping demo of the real screens (see `guideDemos`); under reduced motion they show a still.
  * The content mounts only while open, so each opening starts on slide 1.
  */

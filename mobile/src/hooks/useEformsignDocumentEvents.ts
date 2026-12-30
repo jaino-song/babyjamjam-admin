@@ -8,6 +8,7 @@ export interface EformsignDocsChangedEvent {
   branchId?: string;
   documentId?: string;
   reason?: string;
+  snapshotGeneration?: number;
 }
 
 interface UseEformsignDocumentEventsOptions {
@@ -66,9 +67,14 @@ export function useEformsignDocumentEvents({
     let source: EventSource | null = null;
     let reconnectTimer: number | null = null;
     let invalidateTimer: number | null = null;
-    let pendingEvent: EformsignDocsChangedEvent | undefined;
+    let pendingEvent: {
+      payload: EformsignDocsChangedEvent;
+      snapshotGeneration?: number;
+    } | undefined;
     let needsCatchUp = isDocumentHidden() || isOffline();
+    let windowBlurred = false;
     let lastDeliveredEventKey: string | null = null;
+    let lastDeliveredSnapshotGeneration: number | undefined;
     let lastDeliveredAt = 0;
     let disposed = false;
     let bootstrapController: AbortController | null = null;
@@ -120,15 +126,19 @@ export function useEformsignDocumentEvents({
         }
 
         const catchUp = needsCatchUp;
-        const payload = pendingEvent;
+        const { payload, snapshotGeneration } = pendingEvent ?? {};
         needsCatchUp = false;
         pendingEvent = undefined;
 
         if (payload) {
           const eventKey = getDocsChangedEventKey(payload);
           const now = Date.now();
-          const duplicate = lastDeliveredEventKey === eventKey &&
+          const sameEvent = lastDeliveredEventKey === eventKey;
+          const duplicate = sameEvent &&
+            (snapshotGeneration === undefined || snapshotGeneration === lastDeliveredSnapshotGeneration) &&
             now - lastDeliveredAt < DUPLICATE_EVENT_SUPPRESSION_MS;
+          lastDeliveredSnapshotGeneration = snapshotGeneration ??
+            (sameEvent ? lastDeliveredSnapshotGeneration : undefined);
           lastDeliveredEventKey = eventKey;
           lastDeliveredAt = now;
           if (!catchUp && duplicate) return;
@@ -158,7 +168,11 @@ export function useEformsignDocumentEvents({
         });
         currentSource.addEventListener("docs-changed", (event) => {
           if (source !== currentSource) return;
-          pendingEvent = parseDocsChangedEvent(event);
+          const payload = parseDocsChangedEvent(event);
+          const pendingGeneration = pendingEvent?.snapshotGeneration;
+          pendingEvent = { payload, snapshotGeneration: payload.snapshotGeneration ?? pendingGeneration };
+          // Keep the deadline and carry the newest snapshot generation through coalescing.
+          if (pendingGeneration !== undefined && invalidateTimer !== null) return;
           scheduleInvalidation(currentSource);
         });
         currentSource.addEventListener("error", () => {
@@ -200,6 +214,13 @@ export function useEformsignDocumentEvents({
       void connect();
     };
 
+    const catchUpOnReturn = () => {
+      // Visibility and pageshow also account for a subsequent window focus.
+      windowBlurred = false;
+      needsCatchUp = true;
+      if (reconnectTimer === null) resume();
+    };
+
     const handleVisibilityChange = () => {
       if (isDocumentHidden()) {
         suspend();
@@ -207,10 +228,27 @@ export function useEformsignDocumentEvents({
         return;
       }
 
-      resume();
+      // A visible transition can arrive even if the browser never notified us of hiding.
+      if (canSync()) clearReconnectTimer();
+      catchUpOnReturn();
+    };
+
+    const handleWindowBlur = (event: FocusEvent) => {
+      if (event.target === window) windowBlurred = true;
+    };
+
+    const handleWindowFocus = (event: FocusEvent) => {
+      if (event.target === window && windowBlurred && !isDocumentHidden()) catchUpOnReturn();
+    };
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) catchUpOnReturn();
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("blur", handleWindowBlur);
+    window.addEventListener("focus", handleWindowFocus);
+    window.addEventListener("pageshow", handlePageShow);
     window.addEventListener("offline", suspend);
     window.addEventListener("online", resume);
     void connect();
@@ -218,6 +256,9 @@ export function useEformsignDocumentEvents({
     return () => {
       disposed = true;
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("blur", handleWindowBlur);
+      window.removeEventListener("focus", handleWindowFocus);
+      window.removeEventListener("pageshow", handlePageShow);
       window.removeEventListener("offline", suspend);
       window.removeEventListener("online", resume);
       clearReconnectTimer();

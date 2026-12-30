@@ -356,7 +356,7 @@ test("standalone mobile fallback keeps frozen install, cache, and mandatory CI J
     assert.doesNotMatch(report.join("\n"), /\b(?:pass(?:ed)?|success(?:ful(?:ly)?)?)\b/i);
 });
 
-test("required Mobile CI listens on dev PRs and runs the same mandatory Jest", async () => {
+test("required Mobile CI listens on dev PRs and runs two parallel lanes with both Jest shards", async () => {
     const fileName = "mobile-ci.yml";
     const workflow = checkoutRetriesAtBase(await readWorkflow(fileName), fileName);
     const prTrigger = triggerBlock(workflow, "pull_request", fileName);
@@ -370,18 +370,70 @@ test("required Mobile CI listens on dev PRs and runs the same mandatory Jest", a
     const checks = jobBlock(workflow, "checks", fileName);
     assert.ok(checks.includes("    needs: impact"));
     assert.ok(checks.includes("    if: needs.impact.outputs.mobile == 'true'"));
-    assert.doesNotMatch(checks.join("\n"), /continue-on-error:/);
+    assert.doesNotMatch(checks.join("\n"), /\bcontinue-on-error['"]?\s*:/, "Mobile CI checks must fail on errors");
 
     const steps = stepBlocks(checks, "checks", fileName);
+    const contentLines = (lines) => lines.filter((line) => line.trim() && !line.trimStart().startsWith("#"));
+    const strategyStart = checks.indexOf("    strategy:");
+    assert.notEqual(strategyStart, -1, "Mobile CI must define the checks matrix strategy");
+    assert.deepEqual(contentLines(checks.slice(strategyStart, checks.indexOf("    steps:"))), [
+        "    strategy:",
+        "      fail-fast: false",
+        "      matrix:",
+        "        lane: [static, build]",
+    ], "Mobile CI must run the exact matrix without exclusions or fail-fast");
+
+    const staticGateNames = ["Type check", "Type check shared package", "Lint", "data-component re-entry guard",
+        "UI architecture gate", "e2e copy drift gate"];
+    assert.deepEqual(steps.map(stepName), [
+        "unnamed step", "Setup pnpm", "Setup Node.js", "Install dependencies", ...staticGateNames,
+        "Unit tests (2/2)", "Unit tests (1/2)", "Build",
+    ], "Mobile CI must set up each lane once and run its checks in order");
+
     const checkout = steps.find((step) => step.some((line) => line.includes("actions/checkout@")));
     assertUnconditionalStep(checkout, "Mobile CI must checkout the event revision");
     assert.doesNotMatch(checkout.join("\n"), /^\s+ref:/m);
+    const pnpm = steps.find((step) => stepName(step) === "Setup pnpm");
+    assertUnconditionalStep(pnpm, "Mobile CI must set up pnpm");
     const node = steps.find((step) => step.some((line) => line.includes("actions/setup-node@")));
     assertUnconditionalStep(node, "Mobile CI must set up Node 20");
     assert.ok(node.includes("          node-version: '20'"));
-    const jest = steps.find((step) => stepName(step) === "Unit tests");
-    assertUnconditionalStep(jest, "Mobile CI must run Jest whenever mobile impact is selected");
-    assert.match(jest.join("\n"), /^        run: pnpm --filter \.\/mobile test\n        env:\n          CI: true$/m);
+    const installs = steps.filter((step) => stepName(step) === "Install dependencies");
+    assert.equal(installs.length, 1, "Mobile CI must have exactly one dependency install step");
+    const [install] = installs;
+    assertUnconditionalStep(install, "Mobile CI must install dependencies unconditionally");
+    assert.deepEqual(contentLines(install), [
+        "      - name: Install dependencies",
+        "        id: install",
+        "        run: pnpm install --frozen-lockfile",
+    ], "Mobile CI must install dependencies with the frozen lockfile");
+
+    for (const gate of steps.filter((step) => staticGateNames.includes(stepName(step)))) {
+        assert.ok(gate.includes("        if: matrix.lane == 'static'"), `${stepName(gate)} must use the static lane`);
+    }
+    const afterInstall = (lane) => `        if: \${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == '${lane}' }}`;
+    const shards = steps.filter((step) => stepName(step).startsWith("Unit tests"));
+    assert.equal(shards.length, 2, "Mobile CI must define exactly two Jest shards");
+    for (const [step, shard, condition] of [
+        [shards[0], 2, afterInstall("static")],
+        [shards[1], 1, "        if: matrix.lane == 'build'"],
+    ]) {
+        assert.deepEqual(contentLines(step), [
+            `      - name: Unit tests (${shard}/2)`,
+            condition,
+            `        run: pnpm --filter ./mobile test --shard=${shard}/2`,
+            "        env:",
+            "          CI: true",
+        ], `Mobile CI Jest shard ${shard}/2 must use its exact predicate, command, and CI env`);
+    }
+    const build = steps.find((step) => stepName(step) === "Build");
+    assert.deepEqual(contentLines(build), [
+        "      - name: Build",
+        afterInstall("build"),
+        "        env:",
+        "          NEXT_PUBLIC_API_BASE_URL: https://ci-build.invalid",
+        "        run: pnpm --filter ./mobile run build",
+    ], "Mobile CI must build after the first Jest shard, including after a test failure");
 
     const verify = jobBlock(workflow, "verify", fileName);
     assert.ok(verify.includes("    name: type-check · lint · test · build"));
@@ -561,8 +613,8 @@ test("backend pull requests and merge queues cannot receive the protected cutove
     const untrustedCutoverStep = cutoverSteps.find((step) => !step.join("\n").includes("secrets.AGENT_CUTOVER_MANIFEST_JSON"));
     assert.ok(trustedCutoverStep, `${fileName} must retain a protected-evidence cutover guard`);
     assert.ok(untrustedCutoverStep, `${fileName} must retain a secret-free pull-request and merge-queue cutover guard`);
-    assert.match(trustedCutoverStep.join("\n"), /^        if: github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch' \|\| github\.event_name == 'schedule'$/m);
-    assert.match(untrustedCutoverStep.join("\n"), /if:\s+github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'/);
+    assert.match(trustedCutoverStep.join("\n"), /^        if: matrix\.lane == 'static' && \(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch' \|\| github\.event_name == 'schedule'\)$/m);
+    assert.match(untrustedCutoverStep.join("\n"), /^        if: matrix\.lane == 'static' && \(github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'\)$/m);
     assert.match(trustedCutoverStep.join("\n"), /secrets\.AGENT_CUTOVER_MANIFEST_JSON/);
     assert.match(untrustedCutoverStep.join("\n"), /AGENT_RELEASE_CANDIDATE_SHA:\s+\$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
     assert.doesNotMatch(untrustedCutoverStep.join("\n"), /secrets\./);

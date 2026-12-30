@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { Injectable, NotFoundException } from "@nestjs/common";
-import { Prisma } from "@prisma/client";
+import { Prisma, type service_record_day } from "@prisma/client";
 import type { MissingSessionPlan } from "application/policies/service-record-missing-session.policy";
 import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
 import { resolveAdminServiceRecordTarget } from "application/services/admin-service-record-target";
@@ -53,15 +54,32 @@ export class AdminServiceRecordMissingSessionRepository {
         scope: MissingSessionScope,
         plan: MissingSessionPlan,
         formVersion: number,
-    ): Promise<void> {
+        removal?: { day: service_record_day; startDate: Date | null },
+    ): Promise<string> {
         const dayScope = { branchId: scope.branchId, serviceRecordCaseId: scope.caseId };
+        // Release the key before moving later rows down in ascending order.
+        if (removal) {
+            const { day, startDate } = removal;
+            await tx.service_record_day_archive.create({
+                data: {
+                    ...dayScope, clientId: scope.clientId, batchId: randomUUID(), reason: "caregiver_delete",
+                    originalDayId: day.id, serviceDate: day.serviceDate, caseSessionIndex: day.caseSessionIndex,
+                    previousStartDate: startDate, newStartDate: startDate ?? day.serviceDate,
+                    payload: JSON.parse(JSON.stringify(day)) as Prisma.InputJsonValue,
+                },
+            });
+            await tx.service_record_day.delete({
+                where: { ...dayScope, id: day.id, locked: false, submittedAt: null, clientSignature: null },
+            });
+        }
         for (const update of plan.updates) {
             await tx.service_record_day.update({
                 where: { id: update.day.id, ...dayScope },
                 data: { caseSessionIndex: update.caseSessionIndex, sessionIndex: update.sessionIndex },
             });
         }
-        await tx.service_record_day.create({
+        const day = removal?.day ?? await tx.service_record_day.create({
+            select: { id: true },
             data: {
                 ...dayScope,
                 scheduleId: plan.assignment.scheduleId,
@@ -79,6 +97,7 @@ export class AdminServiceRecordMissingSessionRepository {
                 data: { plannedSessions: plan.planned as unknown as Prisma.InputJsonValue },
             });
         }
+        return day.id;
     }
 
     // Count out-of-scope child rows to reject their occupied keys without

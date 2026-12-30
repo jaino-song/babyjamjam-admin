@@ -21,7 +21,12 @@ import {
     type EformsignProviderPrincipal,
 } from "application/services/eformsign-credential-boundary.service";
 import { EformsignDocumentMirrorService } from "application/services/eformsign-document-mirror.service";
-import { EformsignService } from "application/services/eformsign.service";
+import {
+    EformsignService,
+    moveServicePeriodEnd,
+    readPrintedContractStartDate,
+    staffCompletionEndBeforeStartException,
+} from "application/services/eformsign.service";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import {
     isContractReviewWindowOpen,
@@ -34,6 +39,7 @@ import {
     uncertainProblemException,
 } from "application/utils/problem-bodies";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
+import { CLIENT_REPOSITORY, IClientRepository } from "domain/repositories/client.repository.interface";
 import {
     EFORMSIGN_DOC_REPOSITORY,
     IEformsignDocRepository,
@@ -70,6 +76,9 @@ export interface ContractReviewEditSave extends ContractReviewEditTarget {
     revision: number;
     changes: Readonly<Record<string, unknown>>;
 }
+
+/** `not_applicable`: the contract is no longer one whose end date this path may write. */
+export type ContractEndDateSyncOutcome = "applied" | "unchanged" | "not_applicable";
 
 /** The vendor's detail read can lag the temp save by a moment. */
 const CONFIRM_RETRY_DELAYS_MS = [0, 1_000, 2_000, 4_000] as const;
@@ -108,6 +117,8 @@ export class ContractReviewEditUsecase {
         private readonly operationLock: EformsignOperationLockService,
         private readonly documentMirrorService: EformsignDocumentMirrorService,
         private readonly holidayCalendar: HolidayCalendarService,
+        @Inject(CLIENT_REPOSITORY)
+        private readonly clientRepository: IClientRepository,
     ) {}
 
     async read(
@@ -125,11 +136,31 @@ export class ContractReviewEditUsecase {
     }
 
     async save(params: ContractReviewEditSave, principal: EformsignProviderPrincipal): Promise<void> {
+        await this.withDocumentLock(params.documentId, (lease) => this.saveLocked(params, principal, lease));
+    }
+
+    /**
+     * Writes the client's current end date into its signed contract: 계약 종료일 and the end of a
+     * two-date 서비스 기간. Unlike 문서 수정 it does not wait for the review window, because a
+     * contract is at the vendor's review step from the customer's signature on. Safe to repeat:
+     * a document that already holds the date is left alone.
+     */
+    async syncEndDate(
+        target: ContractReviewEditTarget,
+        principal: EformsignProviderPrincipal,
+    ): Promise<ContractEndDateSyncOutcome> {
+        return this.withDocumentLock(target.documentId, (lease) => this.syncEndDateLocked(target, principal, lease));
+    }
+
+    private async withDocumentLock<T>(
+        documentId: string,
+        work: (lease: EformsignOperationLease) => Promise<T>,
+    ): Promise<T> {
         try {
             // The finalize key: an edit can never overlap a completion of the same document.
-            await this.operationLock.runExclusive(
-                `finalize:${params.documentId}`,
-                (lease) => this.saveLocked(params, principal, lease),
+            return await this.operationLock.runExclusive(
+                `finalize:${documentId}`,
+                work,
                 EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER,
             );
         } catch (error) {
@@ -137,6 +168,44 @@ export class ContractReviewEditUsecase {
             if (error instanceof EformsignOperationLockUnavailableError) refuse("DOCUMENT_LOCK_UNAVAILABLE");
             throw error;
         }
+    }
+
+    private async syncEndDateLocked(
+        target: ContractReviewEditTarget,
+        principal: EformsignProviderPrincipal,
+        lease: EformsignOperationLease,
+    ): Promise<ContractEndDateSyncOutcome> {
+        const { branchId, documentId } = target;
+        const document = await this.eformsignDocRepository.findByDocumentId(branchId, documentId);
+        if (!isActionableContractDocument(document, [EFORMSIGN_DOCUMENT_KIND.CONTRACT])) return "not_applicable";
+        // Read under the lock, so the newest end date is written however long the job waited.
+        const client = await this.clientRepository.findById(branchId, document.clientId);
+        if (!client?.endDate || client.eDocId !== documentId) return "not_applicable";
+        const endDate = new Date(client.endDate).toISOString().slice(0, 10);
+
+        return this.credentialBoundary.withCredentials(
+            principal,
+            "contract.finalize",
+            async ({ accessToken, refreshToken }) => {
+                const live = await this.readLiveDocument(accessToken, documentId);
+                if (!isAtReviewerStep(live)) return "not_applicable";
+
+                const start = readPrintedContractStartDate(live);
+                if (start !== null && endDate < start) throw staffCompletionEndBeforeStartException();
+                const servicePeriod = moveServicePeriodEnd(live, endDate);
+                const changes = {
+                    ...(readContractReviewEditValues(live.fields ?? []).contractEndDate === undefined
+                        ? {} : { contractEndDate: endDate }),
+                    ...(servicePeriod === null ? {} : { servicePeriod }),
+                };
+                const plan = planContractReviewEdit(live.fields ?? [], changes);
+                if (!plan.ok) invalid(plan.errors);
+                if (plan.writes.length === 0) return "unchanged";
+                await this.assertEndDateUsable({ branchId, changes }, plan.writes);
+                await this.writeAndConfirm(documentId, plan.writes, { accessToken, refreshToken }, principal, lease);
+                return "applied";
+            },
+        );
     }
 
     private async saveLocked(
@@ -158,26 +227,32 @@ export class ContractReviewEditUsecase {
                     invalid([{ pointer: "/changes", code: "REQUIRED", detail: "no changed value", location: "body" }]);
                 }
                 await this.assertEndDateUsable(params, plan.writes);
-
-                const documentOption = await this.buildTempSaveOption(
-                    params.documentId,
-                    accessToken,
-                    refreshToken,
-                    plan.writes,
+                await this.writeAndConfirm(
+                    params.documentId, plan.writes, { accessToken, refreshToken }, principal, lease,
                 );
-                if (!lease.isHeld()) refuse("DOCUMENT_LOCK_LOST");
-
-                const result = await this.dispatchTempSave(documentOption, params.documentId);
-                if (!result.saveClicked) refuse("DEPENDENCY_UNAVAILABLE");
-
-                const confirmed = await this.confirmSaved(accessToken, params.documentId, plan.writes);
-                await this.refreshMirror(params.documentId, principal);
-                if (!confirmed) {
-                    this.logger.warn(`Review edit of ${params.documentId} could not be confirmed`);
-                    unconfirmed();
-                }
             },
         );
+    }
+
+    private async writeAndConfirm(
+        documentId: string,
+        writes: VendorFieldWrite[],
+        { accessToken, refreshToken }: { accessToken: string; refreshToken: string },
+        principal: EformsignProviderPrincipal,
+        lease: EformsignOperationLease,
+    ): Promise<void> {
+        const documentOption = await this.buildTempSaveOption(documentId, accessToken, refreshToken, writes);
+        if (!lease.isHeld()) refuse("DOCUMENT_LOCK_LOST");
+
+        const result = await this.dispatchTempSave(documentOption, documentId);
+        if (!result.saveClicked) refuse("DEPENDENCY_UNAVAILABLE");
+
+        const confirmed = await this.confirmSaved(accessToken, documentId, writes);
+        await this.refreshMirror(documentId, principal);
+        if (!confirmed) {
+            this.logger.warn(`Review edit of ${documentId} could not be confirmed`);
+            unconfirmed();
+        }
     }
 
     /**
@@ -215,7 +290,7 @@ export class ContractReviewEditUsecase {
      * holiday data, so such a date is refused before anything is written.
      */
     private async assertEndDateUsable(
-        { branchId, changes }: ContractReviewEditSave,
+        { branchId, changes }: Pick<ContractReviewEditSave, "branchId" | "changes">,
         writes: readonly VendorFieldWrite[],
     ): Promise<void> {
         const [endYearFieldId] = CONTRACT_REVIEW_EDIT_FIELDS.contractEndDate.ids;
@@ -234,17 +309,23 @@ export class ContractReviewEditUsecase {
         }
     }
 
+    private async readLiveDocument(
+        accessToken: string,
+        documentId: string,
+    ): Promise<EformsignApiDocumentResponse> {
+        try {
+            return await this.eformsignClient.getDocument(accessToken, documentId);
+        } catch (error) {
+            this.logger.warn(`Review edit read failed for ${documentId}: ${sanitizeEformsignErrorMessage(error)}`);
+            return refuse("DEPENDENCY_UNAVAILABLE");
+        }
+    }
+
     private async readReviewStepDocument(
         accessToken: string,
         documentId: string,
     ): Promise<EformsignApiDocumentResponse> {
-        let live: EformsignApiDocumentResponse;
-        try {
-            live = await this.eformsignClient.getDocument(accessToken, documentId);
-        } catch (error) {
-            this.logger.warn(`Review edit read failed for ${documentId}: ${sanitizeEformsignErrorMessage(error)}`);
-            refuse("DEPENDENCY_UNAVAILABLE");
-        }
+        const live = await this.readLiveDocument(accessToken, documentId);
         if (!isAtReviewerStep(live)) refuse("REQUEST_CONFLICT");
         if (!(live.updated_date > 0)) refuse("UPSTREAM_INVALID_RESPONSE");
         return live;
