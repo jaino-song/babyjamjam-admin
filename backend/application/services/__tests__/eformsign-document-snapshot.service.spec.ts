@@ -14,6 +14,10 @@ import {
     ENTITY_CHANGE_COALESCE_MS,
     entityChangeEventBus,
 } from "application/services/entity-change-event-bus.service";
+import {
+    collectDeferredEntityChangeHint,
+    deferEntityChangeHints,
+} from "infrastructure/database/entity-change-deferral";
 
 interface SnapshotExclusionLookup {
     findListExcludedDocumentIds: jest.Mock<Promise<string[]>, []>;
@@ -782,6 +786,28 @@ describe("EformsignDocumentSnapshotService", () => {
             expect(onEntityChange).toHaveBeenLastCalledWith({ branchId: "branch-a", entities: ["document"] });
         });
 
+        it.each([
+            { branchId: "branch-deferred-with-extension", withExtensionHints: true },
+            { branchId: "branch-deferred-bump-only", withExtensionHints: false },
+        ])("coalesces Valkey bumps at deferral exit for $branchId", async ({ branchId, withExtensionHints }) => {
+            useRedisStub(createRedisStub());
+            const service = new EformsignDocumentSnapshotService();
+
+            await deferEntityChangeHints(async () => {
+                for (let document = 0; document < 3; document++) {
+                    if (withExtensionHints) {
+                        collectDeferredEntityChangeHint(entityChangeEventBus, branchId, "document");
+                    }
+                    await service.bumpVersion(branchId);
+                    jest.advanceTimersByTime(450);
+                }
+                expect(onEntityChange.mock.calls).toEqual([]);
+            });
+
+            jest.advanceTimersByTime(ENTITY_CHANGE_COALESCE_MS);
+            expect(onEntityChange.mock.calls).toEqual([[{ branchId, entities: ["document"] }]]);
+        });
+
         it.each(["branch-a", null])("uses the pending document hint for scope %s", async (branchId) => {
             useRedisStub(createRedisStub());
             const service = new EformsignDocumentSnapshotService();
@@ -793,11 +819,13 @@ describe("EformsignDocumentSnapshotService", () => {
             expect(onEntityChange.mock.calls).toEqual([[{ branchId, entities: ["document"] }]]);
         });
 
-        it.each([null, "", " \t"])("skips the realtime hint for an invalid branch %p", async (branchId) => {
+        it.each([null, "", " \t"])("skips the deferred realtime hint for an invalid branch %p", async (branchId) => {
             useRedisStub(createRedisStub());
             const service = new EformsignDocumentSnapshotService();
 
-            await expect(service.bumpVersion(branchId as string)).resolves.toBe(1);
+            await deferEntityChangeHints(async () => {
+                await expect(service.bumpVersion(branchId as string)).resolves.toBe(1);
+            });
             jest.advanceTimersByTime(ENTITY_CHANGE_COALESCE_MS);
 
             expect(onEntityChange).not.toHaveBeenCalled();

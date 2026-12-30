@@ -7,6 +7,7 @@ import {
     EFORMSIGN_DOCUMENT_MIRROR_REPOSITORY,
     IEformsignDocumentMirrorRepository,
 } from "domain/repositories/eformsign-document-mirror.repository.interface";
+import { collectDeferredEntityChangeHint } from "infrastructure/database/entity-change-deferral";
 
 import { EformsignDocsEventBus } from "./eformsign-docs-event-bus.service";
 import { entityChangeEventBus } from "./entity-change-event-bus.service";
@@ -334,7 +335,9 @@ export class EformsignDocumentSnapshotService implements OnModuleDestroy {
             }
 
             try {
-                entityChangeEventBus.emitBranchIfUncovered(branchId, "document");
+                if (branchId?.trim() && !collectDeferredEntityChangeHint(entityChangeEventBus, branchId, "document")) {
+                    entityChangeEventBus.emitBranchIfUncovered(branchId, "document");
+                }
             } catch {
                 // The version is already committed. Keep the local invalidation and return it.
             }
