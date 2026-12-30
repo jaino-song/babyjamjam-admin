@@ -644,6 +644,43 @@ test('backend auth E2E projection rejects changes to the parallel step', () => {
   assert.throws(() => authE2EAtBase(current.replace(parallelAuthE2E, () => parallelAuthE2E.repeat(2)), before), /exact parallel step/);
 });
 
+function mobileUnitOwnershipAtBase(text) {
+  const job = jobText(text, 'mobile-unit');
+  assert.ok(job, 'mobile-unit: expected job');
+  const currentFallback = "        if: ${{ steps.jest-owner.outcome != 'success' || steps.jest-owner.outputs.owner != 'mobile-ci' }}";
+  const historicalFallback = "        if: ${{ steps.jest-owner.outputs.owner != 'mobile-ci' }}";
+  const changes = [
+    ['Jest owner decision', [
+      "          const devPullRequest = process.env.GITHUB_EVENT_NAME === 'pull_request' && process.env.PR_BASE_REF === 'dev';",
+      "          const devPush = process.env.GITHUB_EVENT_NAME === 'push' && process.env.GITHUB_REF === 'refs/heads/dev';",
+      "          const owner = devPullRequest || devPush ? 'mobile-ci' : 'standalone';",
+    ], [
+      "          const owner = process.env.GITHUB_EVENT_NAME === 'pull_request' && process.env.PR_BASE_REF === 'dev'",
+      "            ? 'mobile-ci'",
+      "            : 'standalone';",
+    ]],
+    ['Jest owner report', [
+      '      - name: Report Mobile CI Jest ownership',
+      "        if: ${{ steps.jest-owner.outcome == 'success' && steps.jest-owner.outputs.owner == 'mobile-ci' }}",
+      `        run: echo 'Mobile CI owns both mobile Jest shards for this dev pull request or push.' >> "$GITHUB_STEP_SUMMARY"`,
+    ], [
+      '      - name: Report Jest coverage by required Mobile CI',
+      "        if: ${{ steps.jest-owner.outputs.owner == 'mobile-ci' }}",
+      `        run: echo 'The required Mobile CI runs mobile Jest for dev pull requests.' >> "$GITHUB_STEP_SUMMARY"`,
+    ]],
+    ...['Setup pnpm', 'Set up pnpm cache', 'Install dependencies', 'Unit tests'].map(name => {
+      const step = `      - name: ${name}`;
+      return [name, [step, currentFallback], [step, historicalFallback]];
+    }),
+  ];
+  const projected = changes.reduce((workflowJob, [label, current, historical]) => {
+    const fragment = [...current, ''].join('\n');
+    assert.equal(workflowJob.split(fragment).length, 2, `mobile-unit: exactly one expected ${label} change`);
+    return workflowJob.replace(fragment, () => [...historical, ''].join('\n'));
+  }, job);
+  return text.replace(job, () => projected);
+}
+
 for (const [file, ids] of Object.entries({
   'shared-contracts-ci.yml': ['shared-contracts'],
   'backend-ci.yml': ['auth-e2e'],
@@ -679,10 +716,24 @@ for (const [file, ids] of Object.entries({
         assert.equal(projected.split(key).length, before.split(key).length, `${key} outside auth-e2e`);
       }
     } else {
-      assert.equal(projected, expected, `${file} workflow snapshot`);
+      const historical = file === 'mobile-unit-ci.yml' ? mobileUnitOwnershipAtBase(projected) : projected;
+      assert.equal(historical, expected, `${file} workflow snapshot`);
     }
   };
   assertSnapshot(current);
+  if (file === 'mobile-unit-ci.yml') {
+    for (const [line, replacement, error] of [
+      ["process.env.GITHUB_REF === 'refs/heads/dev'", "process.env.GITHUB_REF === 'refs/heads/Dev'", /expected Jest owner decision change/],
+      ['Mobile CI owns both mobile Jest shards', 'Mobile CI passed both mobile Jest shards', /expected Jest owner report change/],
+      ["steps.jest-owner.outcome != 'success' || ", '', /expected Setup pnpm change/],
+      ['      - name: Workflow contract tests\n', '      - name: Workflow contract tests\n        if: false\n', /workflow snapshot/],
+      ['run: pnpm --filter ./mobile test\n', 'run: pnpm --filter ./mobile test --shard=1/2\n', /workflow snapshot/],
+    ]) {
+      const changed = current.replace(line, () => replacement);
+      assert.notEqual(changed, current, `mobile-unit: mutation target ${line}`);
+      assert.throws(() => assertSnapshot(changed), error);
+    }
+  }
   const workflowEnv = slowCheckoutEnv.replace(/^ {8}/gm, '');
   assert.throws(() => assertSnapshot(workflowEnv + current), /snapshot|GIT_HTTP_LOW_SPEED_LIMIT outside auth-e2e/);
   for (const id of node24Ids) {
