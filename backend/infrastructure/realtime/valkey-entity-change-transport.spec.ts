@@ -7,7 +7,7 @@ import { EntityChangeEventBus } from "application/services/entity-change-event-b
 import { RealtimeController } from "interface/controllers/realtime.controller";
 import { deriveRealtimeCursorKey } from "./entity-change-cursor-codec";
 import type { DeliveredBatch, TransportSignal } from "./entity-change-transport";
-import { STREAM_ID_COMPARE_LUA, ValkeyEntityChangeTransport } from "./valkey-entity-change-transport";
+import { isReplayBatchSettled, replayAgeCutoff, STREAM_ID_COMPARE_LUA, ValkeyEntityChangeTransport } from "./valkey-entity-change-transport";
 
 type Received = Array<MessageEvent & { id?: string }>;
 
@@ -84,6 +84,37 @@ function instance(url: string, streamKey: string, extra: { maxLen?: number; curs
 
 const incarnationOf = (position: string) => position.split("@")[1] as string;
 const changes = (received: Received) => received.filter((e) => e.type === "entity-changed");
+
+describe("replay age proof", () => {
+    const inc = "0123456789abcdef";
+    it.each([
+        ["exactly 3000ms", ["10", "123999"], `7123-1@${inc}`, true],
+        ["only 2999ms", ["10", "123999"], `7124-0@${inc}`, false],
+        ["large exact integer", ["9007199254744", "1000"], `9007199254741001-1@${inc}`, true],
+        ["large integer rounded up by Number", ["9007199254744", "3000"], `9007199254741004-1@${inc}`, false],
+        ["future row", ["10", "0"], `10001-0@${inc}`, false],
+        ["ring cursor", ["10", "0"], "fallback:1", false],
+        ["unknown cursor", ["10", "0"], "unknown", false],
+        ["wrong incarnation", ["10", "0"], "7000-1@aaaaaaaaaaaaaaaa", false],
+        ["stream id beyond uint64", ["10", "0"], `7000-18446744073709551616@${inc}`, false],
+    ])("%s", (_name, time, cursor, expected) => {
+        expect(isReplayBatchSettled(replayAgeCutoff(time), cursor, inc)).toBe(expected);
+    });
+
+    it.each([
+        ["nil", null], ["sentinel", ""], ["error", { err: "NOPERM" }],
+        ["missing component", ["10"]], ["extra component", ["10", "0", "0"]],
+        ["numeric", [10, 0]], ["negative seconds", ["-10", "0"]],
+        ["negative micros", ["10", "-1"]], ["bad seconds", ["1e1", "0"]],
+        ["whitespace", ["10", " 0"]], ["newline", ["10\n", "0"]],
+        ["overflow micros", ["10", "1000000"]],
+        ["overflow seconds", ["18446744073709551616", "0"]],
+    ])("rejects %s TIME without proof", (_name, time) => {
+        const cutoff = replayAgeCutoff(time);
+        expect(cutoff).toBeNull();
+        expect(isReplayBatchSettled(cutoff, `1000-1@${inc}`, inc)).toBe(false);
+    });
+});
 
 describe("ValkeyEntityChangeTransport without a reachable Valkey", () => {
     it("never blocks or throws on a write: batches reach local subscribers in-process, ids are ring-cursor tokens", async () => {
@@ -242,35 +273,73 @@ describeWithValkey("ValkeyEntityChangeTransport (integration, real Valkey)", () 
         return cursors;
     }
 
-    it("replays from B the batches after a cursor that branch-a may see, in order, then continues live", async () => {
-        const [first, , third, fourth] = await seedOnA();
+    it.each(["mid-history", "origin"])("retains raw order and merges visible replay from %s before live delivery", async (from) => {
+        const origin = `0-0@${incarnationOf(b.transport.position())}`;
+        const [first, second, third, fourth] = await seedOnA();
+        const atOrigin = from === "origin";
+        const since = atOrigin ? origin : first as string;
+        const expectedRaw = [
+            { cursor: first, branchId: "branch-a", entities: ["client"] },
+            { cursor: second, branchId: "branch-b", entities: ["employee"] },
+            { cursor: third, branchId: null, entities: ["settings"] },
+            { cursor: fourth, branchId: "branch-a", entities: ["document"] },
+        ];
+        expect(await b.transport.replayAfter(since)).toMatchObject({
+            honoured: true,
+            batches: atOrigin ? expectedRaw : expectedRaw.slice(1),
+        });
 
-        const replayed = b.subscribe("branch-a", first);
-        await waitFor(() => changes(replayed).length === 2, "replay");
-
+        const replayed = b.subscribe("branch-a", since);
+        await waitFor(() => changes(replayed).length === 1, "merged replay");
+        const expectedReplay = { entities: atOrigin ? ["client", "settings", "document"] : ["settings", "document"] };
         expect(replayed[0]?.type).toBe("ready");
-        expect(b.cursorOf(replayed[0]?.id)).toBe(first);
+        expect(b.cursorOf(replayed[0]?.id)).toBe(since);
         expect(replayed[0]?.data).toEqual({ resumed: true });
-        expect(changes(replayed).map((e) => [b.cursorOf(e.id), e.data])).toEqual([
-            [third, { entities: ["settings"] }],
-            [fourth, { entities: ["document"] }],
-        ]);
+        expect(changes(replayed).map((e) => [b.cursorOf(e.id), e.data])).toEqual([[fourth, expectedReplay]]);
 
         a.bus.emit({ branchId: "branch-a", kind: "call" });
-        await waitFor(() => changes(replayed).length === 3, "live batch after replay");
-        expect(changes(replayed)).toHaveLength(3);
+        await waitFor(() => changes(replayed).length === 2, "live batch after replay");
+        expect(changes(replayed).map((e) => [b.cursorOf(e.id), e.data])).toEqual([
+            [fourth, expectedReplay],
+            [b.transport.position(), { entities: ["call"] }],
+        ]);
+        expect(b.transport.position()).not.toBe(fourth);
     });
 
-    it("a position like 0-0 on a never-trimmed stream still resumes and replays everything", async () => {
+    it("marks an aged XADD * replay and still replays normally when TIME is denied", async () => {
         const origin = `0-0@${incarnationOf(b.transport.position())}`;
-        const cursors = await seedOnA();
+        const live = b.subscribe("branch-a");
+        a.bus.emit({ branchId: "branch-a", kind: "document" });
+        await waitFor(() => changes(live).length === 1, "XADD * delivered live");
+        const documentCursor = b.cursorOf(changes(live)[0]?.id);
+        expect(changes(live)[0]?.data).toEqual({ entities: ["document"] });
+        await pause(3100);
 
+        a.bus.emit({ branchId: "branch-b", kind: "employee" });
+        await waitFor(() => b.transport.position() !== documentCursor, "other branch delivered");
         const replayed = b.subscribe("branch-a", origin);
-        await waitFor(() => changes(replayed).length === 3, "full replay");
-
-        expect(b.cursorOf(replayed[0]?.id)).toBe(origin);
+        await waitFor(() => changes(replayed).length === 1, "aged replay");
         expect(replayed[0]?.data).toEqual({ resumed: true });
-        expect(changes(replayed).map((e) => b.cursorOf(e.id))).toEqual([cursors[0], cursors[2], cursors[3]]);
+        expect(b.cursorOf(changes(replayed)[0]?.id)).toBe(documentCursor);
+        expect(changes(replayed)[0]?.data).toEqual({ entities: ["document"], replaySettled: true });
+
+        const user = `rt${randomBytes(4).toString("hex")}`;
+        const url = new URL(VALKEY_URL as string);
+        url.username = user;
+        url.password = "pw";
+        await admin.call("ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-time");
+        const c = instance(url.toString(), streamKey);
+        try {
+            await waitFor(() => c.transport.activeMode === "valkey", "transport without TIME");
+            const unproved = c.subscribe("branch-a", origin);
+            await waitFor(() => changes(unproved).length === 1, "replay without TIME");
+            expect(unproved[0]?.data).toEqual({ resumed: true });
+            expect(c.cursorOf(changes(unproved)[0]?.id)).toBe(documentCursor);
+            expect(changes(unproved)[0]?.data).toEqual({ entities: ["document"] });
+        } finally {
+            await c.destroy();
+            await admin.call("ACL", "DELUSER", user);
+        }
     });
 
     it("resuming from the newest cursor is honoured with an empty replay", async () => {
