@@ -1,8 +1,15 @@
 "use client";
 
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient, type QueryStatus } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+  type QueryState,
+  type QueryStatus,
+} from "@tanstack/react-query";
 import type { EformsignDocClientSummary } from "@babyjamjam/shared/types/eformsign";
 import {
   CONTRACT_DOC_DISPLAY_STATUS_LABELS,
@@ -74,11 +81,11 @@ import {
   Stepper,
   EmptyState,
   PageSection,
-  DetailSkeleton,
   ListEmptyState,
   DetailEmptyState,
   SectionNav,
 } from "@/components/app/v3";
+import { ContractDetailLoadState } from "@/components/app/contracts/ContractDetailLoadState";
 import { ContractStatsBar } from "@/components/app/contracts/ContractStatsBar";
 import { ContractLinkConfirmationsNotice } from "@/components/app/contracts/ContractLinkConfirmationsNotice";
 import { ContractAutomationsManager } from "@/components/app/contracts/ContractAutomationsManager";
@@ -205,6 +212,10 @@ type DetailTabKey = (typeof DETAIL_TABS)[number]["key"];
 type InfoCardRow = {
   label: string;
   value: React.ReactNode;
+  /** Wait on this one value while the rest of the card keeps its confirmed content. */
+  waiting?: boolean;
+  /** Visible lines of the value box (default 1); a longer value scrolls inside the box. */
+  lines?: 1 | 2 | 3;
 };
 
 function matchesDocumentStatusTab(doc: EformsignDocument, tab: string): boolean {
@@ -220,6 +231,9 @@ function formatDate(timestamp: number): string {
 // Off-screen copy — e.g. the receipt-link send confirmation's "OO 산모님께 …" — must
 // treat this as "no name" rather than pass the dash through as a literal name.
 const CUSTOMER_NAME_PLACEHOLDER = "–";
+
+// A date of the same shape as every real one, only to size a loading chip value.
+const DATE_CHIP_SIZER = formatDate(Date.UTC(2000, 10, 22, 12));
 
 function formatDateTime(timestamp: number): string {
   return new Date(timestamp).toLocaleString("ko-KR", {
@@ -402,32 +416,42 @@ function InfoRowsCard({
       {rows.map((row, index) => (
         <InfoRow
           key={row.label}
+          data-component={`${dataComponent}_row-${index + 1}`}
           label={row.label}
-          value={loading ? (
-            <div
-              data-component={`${dataComponent}_row-${index + 1}_skeleton`}
-              className="flex w-full justify-end"
-            >
-              <Skeleton
-                className={cn(
-                  "bg-v3-border/70",
-                  row.label === "주소" ? "h-10 w-[78%] rounded-[12px]" : "h-4 rounded-full",
-                  row.label !== "주소" && ([
-                    "w-24",
-                    "w-20",
-                    "w-28",
-                    "w-32",
-                    "w-36",
-                    "w-24",
-                  ][index % 6]),
-                )}
-              />
-            </div>
-          ) : row.value}
+          lineBox="fixed"
+          lines={row.lines}
+          loading={loading || row.waiting}
+          skeletonClassName={row.label === "주소" ? "w-[78%]" : ["w-24", "w-20", "w-28", "w-32", "w-36", "w-24"][index % 6]}
+          value={row.value}
         />
       ))}
     </InfoCard>
   );
+}
+
+const contractDetailQueryKey = (documentId: string) =>
+  ["eformsign-documents", "detail", documentId] as const;
+
+// A detail response may back a submission only while it is a settled success: a refetch in
+// flight, an invalidation or a rejected refetch (which keeps the cached data for display)
+// means the cached signature state may no longer match the server. The response must also be
+// for the requested document: another document's data never backs this document's submission.
+function isContractDetailQueryCurrent(
+  state: QueryState<EformsignDocument> | undefined,
+  documentId: string,
+): boolean {
+  return (
+    state !== undefined &&
+    state.data !== undefined &&
+    state.data.id === documentId &&
+    state.status === "success" &&
+    state.fetchStatus === "idle" &&
+    !state.isInvalidated
+  );
+}
+
+function readContractDetailQueryState(queryClient: QueryClient, documentId: string) {
+  return queryClient.getQueryState<EformsignDocument>(contractDetailQueryKey(documentId));
 }
 
 function canReRequestDocument(doc: EformsignDocument): boolean {
@@ -692,8 +716,44 @@ export default function ContractsPage() {
     setDeleteTargetDocumentId(documentId);
   };
 
+  // The document whose detail is open in the visible section. A selected id that a list refresh
+  // no longer resolves (or a section or creation form that hides the detail) is not open.
+  const openDocumentId = isCreating
+    ? null
+    : activeSection === "maternity"
+      ? selectedDocument?.id ?? null
+      : activeSection === "service-records"
+        ? selectedServiceRecordDocument?.id ?? null
+        : null;
+
+  // The delete confirmation outlives the detail it was opened from, so its target's detail
+  // query is read here: deletion needs that detail to be the open document and freshly settled.
+  const isDeleteTargetCurrent = useSyncExternalStore(
+    useCallback(
+      (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
+      [queryClient],
+    ),
+    () =>
+      deleteTargetDocumentId != null &&
+      openDocumentId === deleteTargetDocumentId &&
+      isContractDetailQueryCurrent(
+        readContractDetailQueryState(queryClient, deleteTargetDocumentId),
+        deleteTargetDocumentId,
+      ),
+    () => false,
+  );
+
   const handleDeleteConfirm = async () => {
     if (deleteTargetDocumentId == null) return;
+    if (
+      openDocumentId !== deleteTargetDocumentId ||
+      !isContractDetailQueryCurrent(
+        readContractDetailQueryState(queryClient, deleteTargetDocumentId),
+        deleteTargetDocumentId,
+      )
+    ) {
+      return;
+    }
 
     try {
       const response = await deleteDocument.mutateAsync(deleteTargetDocumentId);
@@ -785,7 +845,7 @@ export default function ContractsPage() {
               className="flex flex-1 min-h-0 flex-col"
             >
         <SplitLayout data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout"
-          hasSelection={!!selectedDocument || isCreating || hasContractCreationSession}
+          hasSelection={!!selectedDocument || Boolean(selectedDocId && (isInitialLoading || isDocumentsError)) || isCreating || hasContractCreationSession}
           onBack={() => {
             setSelectedDocId(null);
             setIsCreating(false);
@@ -919,16 +979,16 @@ export default function ContractsPage() {
                 />
             </div>
           )}
-          {!isCreating && isInitialLoading ? (
-            <DetailSkeleton
-              name="desktop_contracts_page_sections_section-content_maternity-section_split-layout_detail-skeleton"
-              headerBadge
-              headerBanner
-              sections={[
-                { titleWidth: "w-16", rows: ["w-1/2", "w-2/3"] },
-                { titleWidth: "w-16", rows: ["w-3/4", "w-1/2", "w-2/3"] },
-                { titleWidth: "w-20", rows: ["w-full"] },
-              ]}
+          {(!isCreating && !hasContractCreationSession &&
+            selectedDocId && !selectedDocument &&
+            (isInitialLoading || isDocumentsError)
+          ) ? (
+            <ContractDetailLoadState
+              data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout_track_panel_detail-panel"
+              isLoading={isInitialLoading}
+              errorTitle="선택한 계약을 불러오지 못했습니다"
+              isRetrying={isFetchingDocuments}
+              onRetry={() => void refetch()}
             />
           ) : !isCreating && selectedDocument ? (
             <ContractDetail
@@ -954,7 +1014,7 @@ export default function ContractsPage() {
               className="flex flex-1 min-h-0 flex-col"
             >
               <SplitLayout data-component="desktop_contracts_page_sections_section-content_service-records-section_split-layout"
-                hasSelection={!!selectedServiceRecordDocument}
+                hasSelection={!!selectedServiceRecordDocument || Boolean(selectedServiceRecordDocId && (isServiceRecordListLoading || isDocumentsError))}
                 onBack={() => setSelectedServiceRecordDocId(null)}
               >
                 <ListPanel data-component="desktop_contracts_page_sections_section-content_service-records-section_split-layout_list-panel"
@@ -1023,16 +1083,16 @@ export default function ContractsPage() {
                     )}
                   />
                 </ListPanel>
-                {isServiceRecordListLoading ? (
-                  <DetailSkeleton
-                    name="desktop_contracts_page_sections_section-content_service-records-section_split-layout_detail-skeleton"
-                    headerBadge
-                    headerBanner
-                    sections={[
-                      { titleWidth: "w-16", rows: ["w-1/2", "w-2/3"] },
-                      { titleWidth: "w-16", rows: ["w-3/4", "w-1/2", "w-2/3"] },
-                      { titleWidth: "w-20", rows: ["w-full"] },
-                    ]}
+                {(selectedServiceRecordDocId &&
+                  !selectedServiceRecordDocument &&
+                  (isServiceRecordListLoading || isDocumentsError)
+                ) ? (
+                  <ContractDetailLoadState
+                    data-component="desktop_contracts_page_sections_section-content_service-records-section_split-layout_track_panel_detail-panel"
+                    isLoading={isServiceRecordListLoading}
+                    errorTitle="선택한 제공기록지를 불러오지 못했습니다"
+                    isRetrying={isFetchingDocuments}
+                    onRetry={() => void refetch()}
                   />
                 ) : selectedServiceRecordDocument ? (
                   <ContractDetail
@@ -1170,6 +1230,7 @@ export default function ContractsPage() {
         pendingLabel="삭제 중"
         approvalVariant="destructive"
         isPending={deleteDocument.isPending}
+        approvalDisabled={!isDeleteTargetCurrent}
         onApprove={() => void handleDeleteConfirm()}
       />
 
@@ -1248,15 +1309,44 @@ export function ContractDetail({
   const { calendar } = useBusinessDayCalendar();
   const enqueueFinalizationMutation = useEnqueueEformsignDocumentFinalization();
   const detailQuery = useQuery<EformsignDocument>({
-    queryKey: ["eformsign-documents", "detail", doc.id],
-    queryFn: async () => eformsignApi.getDocument(doc.id),
+    queryKey: contractDetailQueryKey(doc.id),
+    queryFn: async () => {
+      const response = await eformsignApi.getDocument(doc.id);
+      // A response for another document is a failed load, so it reaches the error state and its
+      // retry instead of being cached as this document's detail.
+      if (response.id !== doc.id) throw new Error("Contract detail response is for another document");
+      return response;
+    },
     placeholderData: doc,
     staleTime: 1000 * 60,
     refetchOnWindowFocus: false,
   });
-  const detailedDocument = detailQuery.data ?? doc;
+  // A response for another document is never shown or trusted as this document's detail.
+  const matchedDetail = detailQuery.data?.id === doc.id ? detailQuery.data : undefined;
+  const detailedDocument = matchedDetail ?? doc;
   const isBaseDetailLoading = detailQuery.isPlaceholderData
     || (detailQuery.isFetching && detailQuery.data === undefined);
+  // Only a settled detail response carries the current signature state and permissions; the
+  // list row that stands in for it (or that remains after a rejection) never unlocks an action.
+  const isDetailAuthoritative = matchedDetail !== undefined && !detailQuery.isPlaceholderData;
+  const isDetailUnavailable = !isBaseDetailLoading && !isDetailAuthoritative;
+  // A rejected refetch keeps the cached response for display, but that response may no longer
+  // match the server: actions stay locked until a fresh detail succeeds.
+  const isActionLocked = !isBaseDetailLoading && (!isDetailAuthoritative || detailQuery.isError);
+  // A refetch in flight (e.g. after an invalidation) also holds actions: the cached response is
+  // kept on screen, but only a settled, successful detail may back a submission. The layout
+  // stays put, so this is a disabled state rather than a different header.
+  const isDetailCurrent = isDetailAuthoritative && !detailQuery.isError && !detailQuery.isFetching;
+  // Handlers re-read the cache so a submit from an already-open dialog cannot use a response
+  // that was invalidated, rejected or replaced after the dialog rendered.
+  const isRenderedDetailSettled = () =>
+    isContractDetailQueryCurrent(readContractDetailQueryState(queryClient, doc.id), doc.id)
+    && queryClient.getQueryData<EformsignDocument>(contractDetailQueryKey(doc.id)) === detailQuery.data;
+  // The more menu closes when freshness is lost, and reopening needs a new user action.
+  const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
+  if (isMoreMenuOpen && !isDetailCurrent) setIsMoreMenuOpen(false);
+  const hasListDocumentName = Boolean(doc.document_name);
+  const hasListSentDate = typeof doc.created_date === "number" && doc.created_date > 0;
   const mappedCustomerName = documentClientSummary?.clientName.trim();
   const customerName = resolveDocumentCustomerName(detailedDocument, mappedCustomerName) || CUSTOMER_NAME_PLACEHOLDER;
   const isServiceRecordDocument = reviewAction === "preview";
@@ -1356,9 +1446,25 @@ export function ContractDetail({
   const currentRecipient = detailedDocument.current_status?.step_recipients?.[0];
   const contactInfo = extractDocumentContactInfo(detailedDocument);
   const initialRecipientPhone = normalizeKoreanPhoneDigits(currentRecipient?.sms);
-  const [recipientPhone, setRecipientPhone] = useState(initialRecipientPhone);
-  const recipientPhoneDigits = normalizeKoreanPhoneDigits(recipientPhone);
-  const hasEditedRecipientPhone = recipientPhoneDigits !== initialRecipientPhone;
+  // Who the re-request goes to: a replacement recipient with the same number is still another person.
+  const recipientIdentity = JSON.stringify([
+    currentRecipient?.recipient_type ?? null,
+    currentRecipient?.id ?? null,
+    currentRecipient?.name ?? null,
+    initialRecipientPhone,
+  ]);
+  // Only what the user typed is an override. The edit is bound to the recipient and step it was
+  // typed against: when a refetch moves either, the stale edit is dropped and the field shows
+  // the current recipient, so an untouched earlier number is never sent as a change.
+  const recipientEditKey = `${reRequestStepType}|${reRequestStepSeq}|${recipientIdentity}`;
+  // The recipient and step the open dialog was confirmed against (null while closed). When a
+  // refetch moves either, submission stays locked until the user confirms the new recipient.
+  const [reRequestConfirmedKey, setReRequestConfirmedKey] = useState<string | null>(null);
+  const [recipientPhoneEdit, setRecipientPhoneEdit] = useState<{ key: string; digits: string } | null>(null);
+  const activeRecipientPhoneEdit = recipientPhoneEdit?.key === recipientEditKey ? recipientPhoneEdit : null;
+  if (recipientPhoneEdit && !activeRecipientPhoneEdit) setRecipientPhoneEdit(null);
+  const recipientPhoneDigits = activeRecipientPhoneEdit?.digits ?? initialRecipientPhone;
+  const hasEditedRecipientPhone = activeRecipientPhoneEdit !== null && recipientPhoneDigits !== initialRecipientPhone;
   const isRecipientPhoneValid =
     !hasEditedRecipientPhone || (recipientPhoneDigits.length >= 10 && recipientPhoneDigits.length <= 11);
   const documentAddress = extractDocumentAddress(detailedDocument);
@@ -1504,6 +1610,11 @@ export function ContractDetail({
   // Decided from the display status (status code + workflow step), not from the label text:
   // an unassigned document ("고객 등록 필요") at the review step is customer-signed too.
   const isReviewNeeded = displayStatus === "review";
+  // Finalization needs a fresh detail that still says 검토 필요: a rejected refetch or a response
+  // that moved the document on (e.g. voided) stops both review surfaces, even when already open.
+  const canFinalize = isDetailCurrent && isReviewNeeded;
+  // The review action is drawn only from a settled detail (never the list row or a rejected one).
+  const isReviewActionShown = !isBaseDetailLoading && !isActionLocked && isReviewNeeded;
   const isCustomerSigned = isCustomerSignedDisplayStatus(displayStatus);
   const isVoided = displayStatus === "voided";
   // A voided document's display status hides how far it got; the header stepper keeps the
@@ -1525,12 +1636,27 @@ export function ContractDetail({
     category === "completed" ? formatDate(detailedDocument.updated_date) : null;
 
   const expiredDate = detailedDocument.current_status?.expired_date;
+  // Both date chips are laid out from the first paint, whatever the list row says: the list status
+  // can differ from the settled detail, and the list response never carries an expiry date, so
+  // neither chip's existence may depend on it. Each chip is an icon, a label and a value slot that
+  // stays one flex item in every state; a hidden date-sized sizer fixes the slot's width and height,
+  // and the skeleton or the real date sits on top of it. While the detail loads the value is a
+  // skeleton; once settled, a chip with no date stays as an invisible placeholder, so a settled
+  // detail changes nothing about the header's size. The dates themselves come only from the
+  // settled detail.
+  const hasCompletedDate = !isBaseDetailLoading
+    && isDetailAuthoritative && Boolean(contractCompletedDate);
+  const hasExpiredDate = !isBaseDetailLoading
+    && isDetailAuthoritative && expiredDate != null && expiredDate > 0;
   const canSubmitFinalizeEndDate = normalizeFinalizeEndDate(finalizeEndDate) !== null
     && (!isFinalizeMappingPending || activeFinalizeDialog?.manualEndDate != null);
 
+  const isReRequestRecipientChanged = isReRequestDialogOpen && reRequestConfirmedKey !== recipientEditKey;
+
   const handleReRequestDialogChange = (open: boolean) => {
     setIsReRequestDialogOpen(open);
-    setRecipientPhone(initialRecipientPhone);
+    setReRequestConfirmedKey(open ? recipientEditKey : null);
+    setRecipientPhoneEdit(null);
   };
 
   const resetFinalizeState = () => {
@@ -1572,6 +1698,15 @@ export function ContractDetail({
       });
     },
   });
+
+  // Re-request needs the settled detail to still show a re-requestable step, checked again at
+  // submit because the dialog can stay open while the detail is refetched or replaced.
+  const canSubmitReRequest = isDetailCurrent && canReRequest && isRecipientPhoneValid
+    && !isReRequestRecipientChanged && !reRequestMutation.isPending;
+  const handleReRequestSubmit = () => {
+    if (!canSubmitReRequest || !isRenderedDetailSettled()) return;
+    reRequestMutation.mutate();
+  };
 
   const openStaffCompletionMutation = useMutation({
     mutationFn: ({ endDate }: { endDate?: string } = {}): Promise<EnqueueEformsignDocumentJobResponse> =>
@@ -1639,6 +1774,7 @@ export function ContractDetail({
   const isFinalizePending = openStaffCompletionMutation.isPending;
 
   const openFinalizeDialog = () => {
+    if (!canFinalize || !isRenderedDetailSettled()) return;
     // The cached summary can predate a change to the client's end date; every opening reads it again.
     void queryClient.refetchQueries({ queryKey: documentClientSummariesKey(activeBranchId), exact: true });
     setFinalizeDialog({
@@ -1664,6 +1800,7 @@ export function ContractDetail({
   };
 
   const handleFinalizeSubmit = () => {
+    if (!canFinalize || !isRenderedDetailSettled()) return;
     if (!activeFinalizeDialog || !canSubmitFinalizeEndDate) return;
     if (activeBranchId && !isBranchContextAligned(activeBranchId)) return;
     if (activeFinalizeDialog.manualEndDate === null) {
@@ -1674,11 +1811,13 @@ export function ContractDetail({
   };
 
   const handleServiceRecordReviewConfirm = () => {
+    if (!canFinalize || !isRenderedDetailSettled()) return;
     setIsPreviewOpen(false);
     setIsServiceRecordFinalizeConfirmOpen(true);
   };
 
   const handleServiceRecordFinalizeApprove = () => {
+    if (!canFinalize || !isRenderedDetailSettled()) return;
     setIsServiceRecordFinalizeConfirmOpen(false);
     openStaffCompletionMutation.mutate({});
   };
@@ -1814,6 +1953,9 @@ export function ContractDetail({
     });
   }
 
+  // A rejected detail leaves only the list row: values only the detail knows must not read as "none".
+  const unavailableOr = (value: React.ReactNode) => (isDetailUnavailable ? "확인 불가" : value);
+
   const documentTabCards = [
     isServiceRecordDocument ? (
       <div data-component={`${dataComponent}_content_document_header-section`} key="document-profile" className="grid content-start gap-5">
@@ -1844,13 +1986,13 @@ export function ContractDetail({
         key="document-profile"
         title="고객 정보"
         loading={isCustomerInfoLoading}
-        className="self-start"
+        className="min-w-0 grid-cols-[minmax(0,1fr)] self-start"
         rows={[
         {
           label: "고객명",
           value: (
             <span className="flex w-full items-center justify-end gap-1.5 text-right">
-              <User className="w-3.5 h-3.5 text-v3-text-muted" />
+              <User className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(14px*var(--glint-ui-scale,1))] shrink-0 text-v3-text-muted" />
               {customerName}
             </span>
           ),
@@ -1858,10 +2000,11 @@ export function ContractDetail({
         { label: "생년월일", value: customerBirthDate },
         {
           label: "주소",
+          lines: 2,
           value: customerAddress ? (
-            <span className="flex w-full min-w-0 items-start justify-end gap-1.5 text-right leading-5">
-              <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-v3-text-muted" />
-              <span className="break-keep whitespace-normal">{customerAddress}</span>
+            <span className="flex w-full min-w-0 items-start justify-end gap-1.5 text-right">
+              <MapPin className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(14px*var(--glint-ui-scale,1))] shrink-0 text-v3-text-muted" />
+              <span className="min-w-0 break-keep whitespace-normal">{customerAddress}</span>
             </span>
           ) : (
             "–"
@@ -1872,7 +2015,7 @@ export function ContractDetail({
           label: "이메일",
           value: contactInfo.email ? (
             <span className="flex w-full items-center justify-end gap-1.5 text-right">
-              <Mail className="w-3.5 h-3.5 text-v3-text-muted" />
+              <Mail className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(14px*var(--glint-ui-scale,1))] shrink-0 text-v3-text-muted" />
               {contactInfo.email}
             </span>
           ) : (
@@ -1886,22 +2029,22 @@ export function ContractDetail({
       data-component={`${dataComponent}_content_document_contract-card`}
       key="document-contract"
       title="전자문서 정보"
-      loading={isBaseDetailLoading}
+      className="min-w-0 grid-cols-[minmax(0,1fr)]"
       rows={[
         {
           label: "문서명",
           value: isServiceRecordDocument ? "제공기록지" : detailedDocument.document_name,
+          waiting: isBaseDetailLoading && !isServiceRecordDocument && !hasListDocumentName,
         },
-        { label: "템플릿", value: detailedDocument.template?.name ?? "–" },
-        { label: "문서번호", value: detailedDocument.document_number ?? "–" },
-        { label: "발송일", value: sentDate },
-        { label: "이용자 서명완료일", value: customerSignedDate ?? "–" },
-        { label: "제공기관 최종확인일", value: contractCompletedDate ?? "–" },
-        ...(contractCompletedDate
-          ? [{ label: "서명 완료일", value: contractCompletedDate }]
-          : []),
+        { label: "템플릿", value: unavailableOr(detailedDocument.template?.name ?? "–"), waiting: isBaseDetailLoading },
+        { label: "문서번호", value: unavailableOr(detailedDocument.document_number ?? "–"), waiting: isBaseDetailLoading },
+        { label: "발송일", value: sentDate, waiting: isBaseDetailLoading && !hasListSentDate },
+        { label: "이용자 서명완료일", value: unavailableOr(customerSignedDate ?? "–"), waiting: isBaseDetailLoading },
+        { label: "제공기관 최종확인일", value: unavailableOr(contractCompletedDate ?? "–"), waiting: isBaseDetailLoading },
+        { label: "서명 완료일", value: unavailableOr(contractCompletedDate ?? "–"), waiting: isBaseDetailLoading },
         {
           label: "문서 ID",
+          lines: 2,
           value: (
             <span className="max-w-[calc(224px*var(--glint-ui-scale,1))] break-all font-mono text-[calc(12px*var(--glint-ui-scale,1))]">
               {detailedDocument.id}
@@ -1961,6 +2104,7 @@ export function ContractDetail({
       key="service-schedule"
       title="서비스 정보"
       loading={isServiceInfoLoading}
+      className="min-w-0 grid-cols-[minmax(0,1fr)]"
       rows={[
         { label: "계약 기간", value: contractDuration },
         { label: "서비스 일수", value: serviceDays },
@@ -1975,6 +2119,7 @@ export function ContractDetail({
       key="service-pricing"
       title="서비스 비용"
       loading={isServiceInfoLoading}
+      className="min-w-0 grid-cols-[minmax(0,1fr)]"
       rows={[
         { label: "서비스 비용", value: servicePrice },
         { label: "정부지원금", value: governmentGrant },
@@ -2006,12 +2151,16 @@ export function ContractDetail({
         />
       </button>
       {(canReRequest || onDeleteRequest || canRegisterClient) && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
+        <DropdownMenu
+          open={isMoreMenuOpen && isDetailCurrent}
+          onOpenChange={(open) => setIsMoreMenuOpen(open && isDetailCurrent)}
+        >
+          <DropdownMenuTrigger asChild disabled={!isDetailCurrent}>
             <Button
               variant="ghost"
               size="icon"
               data-component={`${dataComponent}_header_stepper-actions_more-menu_trigger`}
+              disabled={!isDetailCurrent}
               className="mt-[calc(8px*var(--glint-ui-scale,1))] h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] rounded-full border-0 p-0 text-v3-text-muted hover:bg-v3-dim-white hover:text-v3-primary"
               aria-label="계약 작업 더보기"
             >
@@ -2027,7 +2176,7 @@ export function ContractDetail({
             {canRegisterClient && (
               <DropdownMenuItem
                 data-component={`${dataComponent}_header_stepper-actions_more-menu_content_register-client`}
-                onSelect={() => onRegisterClient?.(doc.id)}
+                onSelect={() => isDetailCurrent && onRegisterClient?.(doc.id)}
               >
                 고객 등록
               </DropdownMenuItem>
@@ -2036,7 +2185,7 @@ export function ContractDetail({
             {canReRequest && (
               <DropdownMenuItem
                 data-component={`${dataComponent}_header_stepper-actions_more-menu_content_rerequest`}
-                onSelect={() => handleReRequestDialogChange(true)}
+                onSelect={() => isDetailCurrent && handleReRequestDialogChange(true)}
               >
                 재요청
               </DropdownMenuItem>
@@ -2046,7 +2195,7 @@ export function ContractDetail({
               <DropdownMenuItem
                 data-component={`${dataComponent}_header_stepper-actions_more-menu_content_delete`}
                 variant="destructive"
-                onSelect={() => onDeleteRequest(doc.id)}
+                onSelect={() => isDetailCurrent && onDeleteRequest(doc.id)}
               >
                 삭제
               </DropdownMenuItem>
@@ -2062,70 +2211,119 @@ export function ContractDetail({
       title={isServiceRecordDocument ? "제공기록지" : detailedDocument.document_name}
       badges={<StatusBadge status={statusType} label={statusLabel} />}
       subtitle={
-        <span className="flex flex-nowrap items-center gap-[calc(16px*var(--glint-ui-scale,1))] whitespace-nowrap text-[calc(12px*var(--glint-ui-scale,1))]">
-          <span className="flex shrink-0 items-center gap-[calc(4px*var(--glint-ui-scale,1))]">
+        <span
+          data-component={`${dataComponent}_header_title-group_subtitle_chips`}
+          className="flex flex-wrap items-center gap-x-[calc(16px*var(--glint-ui-scale,1))] gap-y-[calc(4px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))]"
+        >
+          <span
+            data-component={`${dataComponent}_header_title-group_subtitle_chips_sent`}
+            className="flex shrink-0 items-center gap-[calc(4px*var(--glint-ui-scale,1))] whitespace-nowrap"
+          >
             <Calendar className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(14px*var(--glint-ui-scale,1))] shrink-0" />
             발송일: {sentDateLabel}
           </span>
-          {contractCompletedDate && (
-            <span className="flex shrink-0 items-center gap-[calc(4px*var(--glint-ui-scale,1))]">
-              <CheckCircle2 className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(14px*var(--glint-ui-scale,1))] shrink-0" />
-              서명 완료일: {contractCompletedDateLabel}
+          <span
+            data-component={`${dataComponent}_header_title-group_subtitle_chips_completed`}
+            aria-hidden={isBaseDetailLoading || hasCompletedDate ? undefined : true}
+            className={cn(
+              "flex shrink-0 items-center gap-[calc(4px*var(--glint-ui-scale,1))] whitespace-nowrap",
+              !isBaseDetailLoading && !hasCompletedDate && "invisible",
+            )}
+          >
+            <CheckCircle2 className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(14px*var(--glint-ui-scale,1))] shrink-0" />
+            <span data-component={`${dataComponent}_header_title-group_subtitle_chips_completed_label`}>
+              서명 완료일:
             </span>
-          )}
-          {expiredDate != null && expiredDate > 0 && (
-            <span className="flex shrink-0 items-center gap-[calc(4px*var(--glint-ui-scale,1))]">
-              <Clock className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(14px*var(--glint-ui-scale,1))] shrink-0" />
-              만료일: {formatDate(expiredDate)}
+            <span
+              data-component={`${dataComponent}_header_title-group_subtitle_chips_completed_value`}
+              className="relative inline-flex shrink-0 tabular-nums"
+            >
+              <span aria-hidden="true" className="invisible">{DATE_CHIP_SIZER}</span>
+              {isBaseDetailLoading ? (
+                <Skeleton
+                  data-component={`${dataComponent}_header_title-group_subtitle_chips_completed_skeleton`}
+                  as="span"
+                  aria-hidden="true"
+                  className="absolute inset-y-0 my-auto block h-[0.6em] w-full"
+                />
+              ) : hasCompletedDate ? (
+                <span className="absolute inset-0">{contractCompletedDateLabel}</span>
+              ) : null}
             </span>
-          )}
+          </span>
+          <span
+            data-component={`${dataComponent}_header_title-group_subtitle_chips_expired`}
+            aria-hidden={isBaseDetailLoading || hasExpiredDate ? undefined : true}
+            className={cn(
+              "flex shrink-0 items-center gap-[calc(4px*var(--glint-ui-scale,1))] whitespace-nowrap",
+              !isBaseDetailLoading && !hasExpiredDate && "invisible",
+            )}
+          >
+            <Clock className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(14px*var(--glint-ui-scale,1))] shrink-0" />
+            <span data-component={`${dataComponent}_header_title-group_subtitle_chips_expired_label`}>
+              만료일:
+            </span>
+            <span
+              data-component={`${dataComponent}_header_title-group_subtitle_chips_expired_value`}
+              className="relative inline-flex shrink-0 tabular-nums"
+            >
+              <span aria-hidden="true" className="invisible">{DATE_CHIP_SIZER}</span>
+              {isBaseDetailLoading ? (
+                <Skeleton
+                  data-component={`${dataComponent}_header_title-group_subtitle_chips_expired_skeleton`}
+                  as="span"
+                  aria-hidden="true"
+                  className="absolute inset-y-0 my-auto block h-[0.6em] w-full"
+                />
+              ) : hasExpiredDate ? (
+                <span className="absolute inset-0">{formatDate(expiredDate ?? 0)}</span>
+              ) : null}
+            </span>
+          </span>
         </span>
       }
       trailing={isMobile ? undefined : stepperActions}
       headerAction={
         <>
           {isMobile && stepperActions}
-          {isBaseDetailLoading ? (
-            <Skeleton
-              data-component={`${dataComponent}_header_action-skeleton`}
-              className="h-9 w-full"
-              role="status"
-              aria-label="계약 작업 불러오는 중"
-            />
-          ) : isReviewNeeded ? (
-            // Both review surfaces reuse this trigger: 계약서 (finalize) previews the
-            // contract, 제공기록지 (preview) previews the service-record document — the
-            // shared modal carries that surface's 확인 review-confirm action below.
-            <div className="grid grid-cols-1 gap-[calc(12px*var(--glint-ui-scale,1))] sm:grid-cols-2 [&>button]:!w-full">
-              <Button
-                variant="positive-outline"
-                size="sm"
-                data-component={`${dataComponent}_header_preview-trigger`}
-                className="w-full"
-                onClick={() => setIsPreviewOpen(true)}
-              >
-                <Eye className="h-4 w-4" />
-                문서 보기
-              </Button>
-              <ContractReviewActionButton
-                data-component={`${dataComponent}_header_review-trigger`}
-                action={reviewAction}
-                onPreview={handleServiceRecordReviewConfirm}
-                onFinalize={openFinalizeDialog}
-              />
-            </div>
-          ) : (
+          {/* One two-slot frame in every state, so pending, locked, review and plain details
+              keep the same position and size: 문서 보기 always leads, the review slot waits
+              (skeleton), holds the review action, or stays empty. */}
+          <div
+            data-component={`${dataComponent}_header-action_actions`}
+            className="grid grid-cols-2 gap-[calc(12px*var(--glint-ui-scale,1))] [&>button]:!w-full"
+          >
             <Button
-              variant="positive"
+              variant={isReviewActionShown ? "positive-outline" : "positive"}
               size="sm"
-              data-component={`${dataComponent}_header_preview-trigger`}
-              className="w-[calc(220px*var(--glint-ui-scale,1))]"
+              disabled={isBaseDetailLoading || isActionLocked}
+              data-component={`${dataComponent}_header-action_actions_preview-trigger`}
+              className="w-full"
               onClick={() => setIsPreviewOpen(true)}
             >
               <Eye className="h-4 w-4" />
               문서 보기
             </Button>
-          )}
+            {isBaseDetailLoading ? (
+              <Skeleton
+                data-component={`${dataComponent}_header-action_actions_action-skeleton`}
+                className="h-9 w-full"
+                role="status"
+                aria-label="계약 작업 불러오는 중"
+              />
+            ) : isReviewActionShown ? (
+              // Both review surfaces reuse the 문서 보기 trigger: 계약서 (finalize) previews the
+              // contract, 제공기록지 (preview) previews the service-record document — the
+              // shared modal carries that surface's 확인 review-confirm action.
+              <ContractReviewActionButton
+                data-component={`${dataComponent}_header-action_actions_review-trigger`}
+                action={reviewAction}
+                onPreview={handleServiceRecordReviewConfirm}
+                onFinalize={openFinalizeDialog}
+                disabled={!isDetailCurrent}
+              />
+            ) : null}
+          </div>
         </>
       }
       tabs={
@@ -2153,7 +2351,7 @@ export function ContractDetail({
         panels={[
           {
             key: "document",
-            className: "grid gap-5 lg:grid-cols-2",
+            className: "grid grid-cols-1 gap-5 lg:grid-cols-2",
             children: documentTabCards,
           },
           {
@@ -2163,7 +2361,7 @@ export function ContractDetail({
           },
           {
             key: "service",
-            className: "grid gap-5 lg:grid-cols-2",
+            className: "grid grid-cols-1 gap-5 lg:grid-cols-2",
             children: serviceTabCards,
           },
         ]}
@@ -2191,7 +2389,10 @@ export function ContractDetail({
               placeholder="010-1234-5678"
               value={formatKoreanPhoneNumber(recipientPhoneDigits)}
               onChange={(event) =>
-                setRecipientPhone(normalizeKoreanPhoneDigits(event.target.value).slice(0, 11))
+                setRecipientPhoneEdit({
+                  key: recipientEditKey,
+                  digits: normalizeKoreanPhoneDigits(event.target.value).slice(0, 11),
+                })
               }
               maxLength={20}
               className="h-[calc(48px*var(--glint-ui-scale,1))] px-[calc(16px*var(--glint-ui-scale,1))]"
@@ -2212,6 +2413,28 @@ export function ContractDetail({
               </FormHelperText>
             )}
           </FormField>
+          {isReRequestRecipientChanged && (
+            <div
+              data-component={`${dataComponent}_dialogs_rerequest_recipient-changed`}
+              role="alert"
+              className="flex flex-col items-start gap-[calc(8px*var(--glint-ui-scale,1))]"
+            >
+              <FormHelperText
+                data-component={`${dataComponent}_dialogs_rerequest_recipient-changed_message`}
+                tone="error"
+              >
+                수신자나 단계가 바뀌었어요. 전송 전화번호를 확인한 뒤 다시 재요청해 주세요.
+              </FormHelperText>
+              <Button
+                variant="neutral"
+                size="sm"
+                data-component={`${dataComponent}_dialogs_rerequest_recipient-changed_confirm`}
+                onClick={() => setReRequestConfirmedKey(recipientEditKey)}
+              >
+                변경 확인
+              </Button>
+            </div>
+          )}
           <DialogFooter>
             <Button
               variant="neutral"
@@ -2222,8 +2445,8 @@ export function ContractDetail({
             </Button>
             <Button
               variant="positive"
-              onClick={() => reRequestMutation.mutate()}
-              disabled={reRequestMutation.isPending || !isRecipientPhoneValid}
+              onClick={handleReRequestSubmit}
+              disabled={!canSubmitReRequest}
             >
               재요청
             </Button>
@@ -2240,6 +2463,7 @@ export function ContractDetail({
         approvalLabel="완료"
         pendingLabel="처리 중"
         isPending={isFinalizePending}
+        approvalDisabled={!canFinalize}
         onApprove={handleServiceRecordFinalizeApprove}
       />
       <Dialog open={activeFinalizeDialog !== null} onOpenChange={handleFinalizeDialogChange}>
@@ -2306,7 +2530,7 @@ export function ContractDetail({
                   size="sm"
                   className="flex-1"
                   onClick={handleFinalizeSubmit}
-                  disabled={!canSubmitFinalizeEndDate}
+                  disabled={!canFinalize || !canSubmitFinalizeEndDate}
                 >
                   완료
                 </Button>
@@ -2348,7 +2572,7 @@ export function ContractDetail({
         customerName={customerName}
         canDownloadReceipt={category === "completed" && reviewAction !== "preview"}
         onReviewConfirm={
-          reviewAction === "preview" && isReviewNeeded
+          reviewAction === "preview" && canFinalize
             ? handleServiceRecordReviewConfirm
             : undefined
         }

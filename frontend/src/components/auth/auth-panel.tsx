@@ -11,6 +11,10 @@ export interface AuthPanelProps {
   className?: string;
   contentClassName?: string;
   disableAnimation?: boolean;
+  /** Reserve the title/subtitle geometry with an invisible, inert placeholder. */
+  headerPlaceholder?: boolean;
+  /** Sizes the placeholder subtitle like this loaded subtitle (invisible, not in the DOM text). */
+  headerPlaceholderSubtitle?: string;
   headerActionsLeft?: React.ReactNode;
   headerActionsRight?: React.ReactNode;
   "data-component"?: string;
@@ -33,6 +37,8 @@ export function AuthPanel({
   className,
   contentClassName,
   disableAnimation = false,
+  headerPlaceholder = false,
+  headerPlaceholderSubtitle,
   headerActionsLeft,
   headerActionsRight,
   "data-component": dataComponent,
@@ -72,11 +78,13 @@ export function AuthPanel({
           title={title}
           subtitle={subtitle}
           animated={!disableAnimation}
+          headerPlaceholder={headerPlaceholder}
           className={cn(
             "max-h-[85dvh] overflow-x-hidden overflow-y-auto lg:max-h-[85%]",
             className,
           )}
           contentClassName={contentClassName}
+          headerPlaceholderSubtitle={headerPlaceholderSubtitle}
         >
           {hasHeaderActions ? (
             <div

@@ -1219,6 +1219,8 @@ describe("desktop client service-record allocation", () => {
     const retry = await screen.findByRole("button", { name: "다시 확인" });
     click("저장");
     expect(retry).toHaveFocus();
+    expect(retry).toHaveAttribute("data-slot", "retry");
+    expect(retry.getAttribute("data-component")).toMatch(/_legacy-record_retry$/);
     expect(patch).not.toHaveBeenCalled();
 
     get.mockImplementation(defaultGet);

@@ -29,8 +29,6 @@ export interface AnimatedSlotListProps<T> {
   itemVariant?: SlotVariant;
   size?: "full" | "compact";
   getSlotProps?: (args: SlotClassNameArgs<T>) => { "aria-label"?: string; "data-slot"?: string; "data-component"?: string };
-  /** Delay step in seconds (e.g. 0.04) */
-  delayStepSeconds?: number;
   hideEmptySlots?: boolean;
   getSlotState?: (args: SlotClassNameArgs<T>) => SlotState;
   slotClassName?: string | ((args: SlotClassNameArgs<T>) => string);
@@ -60,7 +58,6 @@ export function AnimatedSlotList<T>({
   itemVariant = "card",
   size = "full",
   getSlotProps,
-  delayStepSeconds = 0.04,
   hideEmptySlots = true,
   getSlotState,
   slotClassName,
@@ -131,9 +128,6 @@ export function AnimatedSlotList<T>({
         const item = !isSlotLoading ? (items?.[index] ?? null) : null;
         const slotArgs = { index, item, isLoading: isSlotLoading };
 
-        const staggerIndex = isAppendLoadingSlot ? index - itemsLength : index;
-        const shouldAnimateSlot = staggerIndex > 0;
-        const animationDelay = `${Math.max(0, staggerIndex) * delayStepSeconds}s`;
         const slotState = getSlotState?.(slotArgs) ?? {};
         const isInteractive =
           slotState.isInteractive ?? Boolean(!isSlotLoading && item && onSlotClick);
@@ -161,38 +155,7 @@ export function AnimatedSlotList<T>({
             ? getItemKey(item, index)
             : `slot-${index}`;
 
-        if (isSlotLoading && itemVariant !== "unstyled") {
-          return (
-            <SelectableItemFrame
-              key={slotKey}
-              isSelected={false}
-              data-component={itemDataComponent}
-              data-slot="animated-slot-list-item"
-              data-state="loading"
-              className={cn(
-                shouldAnimateSlot && "animate-v3-pop-up",
-                // Mirror the real card chrome so a mid-load mix of skeleton and
-                // rendered rows reads as one list, not broken cards.
-                variantClassName,
-                computedSlotClassName
-              )}
-              style={{
-                ...(shouldAnimateSlot ? { animationDelay } : {}),
-                ...(itemVariant === "job" ? { "--v3-selectable-border": "214 20% 92%" } : {}),
-              } as React.CSSProperties}
-            >
-              <div
-                data-component={
-                  itemDataComponent ? `${itemDataComponent}_text-skeleton` : undefined
-                }
-                className="ml-[calc(56px*var(--glint-ui-scale,1))] w-[calc(220px*var(--glint-ui-scale,1))] max-w-full space-y-[calc(8px*var(--glint-ui-scale,1))]"
-              >
-                <Skeleton className="h-[calc(16px*var(--glint-ui-scale,1))] w-[calc(112px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
-                <Skeleton className="h-[calc(12px*var(--glint-ui-scale,1))] w-full bg-v3-dim-white" />
-              </div>
-            </SelectableItemFrame>
-          );
-        }
+        const isCardSkeleton = isSlotLoading && itemVariant !== "unstyled";
 
         const handleClick =
           isInteractive && !isSlotLoading && item && onSlotClick
@@ -216,18 +179,15 @@ export function AnimatedSlotList<T>({
           <div
             data-component={itemDataComponent}
             data-slot="animated-slot-list-item"
-            data-selected={slotState.isActive}
+            data-state={isSlotLoading ? "loading" : undefined}
+            data-selected={isSlotLoading ? undefined : slotState.isActive}
             className={cn(
-              shouldAnimateSlot && "animate-v3-pop-up",
               variantClassName,
               computedSlotClassName,
               shouldHide && "hidden"
             )}
-            style={{
-              ...(shouldAnimateSlot ? { animationDelay } : {}),
-              ...(itemVariant === "job" ? { "--v3-selectable-border": "214 20% 92%" } : {}),
-            } as React.CSSProperties}
-            {...getSlotProps?.(slotArgs)}
+            style={itemVariant === "job" ? { "--v3-selectable-border": "214 20% 92%" } as React.CSSProperties : undefined}
+            {...(isCardSkeleton ? undefined : getSlotProps?.(slotArgs))}
             onClick={handleClick ? event => handleClick(event.currentTarget, event) : undefined}
             {...(isInteractive && handleClick
               ? {
@@ -245,30 +205,48 @@ export function AnimatedSlotList<T>({
                 }
               : {})}
           >
-            {render({ index, item, isLoading: isSlotLoading })}
+            {isCardSkeleton ? (
+              <div
+                data-component={itemDataComponent ? `${itemDataComponent}_text-skeleton` : undefined}
+                className="ml-[calc(56px*var(--glint-ui-scale,1))] w-[calc(220px*var(--glint-ui-scale,1))] max-w-full space-y-[calc(8px*var(--glint-ui-scale,1))]"
+              >
+                <Skeleton className="h-[calc(16px*var(--glint-ui-scale,1))] w-[calc(112px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
+                <Skeleton className="h-[calc(12px*var(--glint-ui-scale,1))] w-full bg-v3-dim-white" />
+              </div>
+            ) : render(slotArgs)}
           </div>
         );
 
-        const group = item ? getItemGroup?.(item) : undefined;
+        const groupItem = items?.[index];
+        const group = groupItem ? getItemGroup?.(groupItem) : undefined;
         const previousItem = index > 0 ? items?.[index - 1] : undefined;
         const previousGroup = previousItem ? getItemGroup?.(previousItem) : undefined;
+        const hasLeadingGroupSlot = index === 0 && !!getItemGroup && !shouldHide;
+        const startsGroup = group && group.id !== previousGroup?.id && !shouldHide;
 
         return (
           <React.Fragment key={slotKey}>
-            {group && group.id !== previousGroup?.id && !shouldHide ? (
-              <h3
-                data-component={dataComponent ? `${dataComponent}_group-${group.id}_heading` : undefined}
+            {startsGroup || hasLeadingGroupSlot ? (
+              <div
+                role={startsGroup ? "heading" : undefined}
+                aria-level={startsGroup ? 3 : undefined}
+                data-component={dataComponent ? `${dataComponent}_group-${group?.id ?? "first"}_heading` : undefined}
                 data-slot="group-heading"
-                className="px-2 pt-3 pb-1 text-sm font-semibold text-v3-text-muted"
+                aria-hidden={!startsGroup || undefined}
+                className="min-h-9 px-2 pt-3 pb-1 text-sm leading-5 font-semibold text-v3-text-muted"
               >
-                {group.label}
-              </h3>
+                {!group && isLoading ? (
+                  <div className="flex h-5 items-center">
+                    <Skeleton className="h-3 w-20 bg-v3-dim-white" />
+                  </div>
+                ) : group?.label}
+              </div>
             ) : null}
             {itemVariant !== "unstyled" ? (
               <SelectableItemFrame
                 asChild
-                isSelected={Boolean(slotState.isActive)}
-                isInteractive={isInteractive}
+                isSelected={!isSlotLoading && Boolean(slotState.isActive)}
+                isInteractive={!isSlotLoading && isInteractive}
               >
                 {slot}
               </SelectableItemFrame>
@@ -293,10 +271,8 @@ export function AnimatedSlotList<T>({
             role="status"
             aria-live="polite"
             aria-hidden={!isFetchingMore}
-            className={cn(
-              "pointer-events-none flex items-center justify-center transition-opacity duration-200 motion-reduce:transition-none",
-              isFetchingMore ? "opacity-100 delay-200" : "opacity-0 delay-0",
-            )}
+            hidden={!isFetchingMore}
+            className="pointer-events-none flex items-center justify-center"
           >
             <span className={cn(isFetchingMore && "animate-spin motion-reduce:animate-none")}>
               <Loader2 className="h-5 w-5 text-v3-primary" aria-hidden="true" />

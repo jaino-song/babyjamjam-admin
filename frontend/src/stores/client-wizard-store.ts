@@ -27,14 +27,19 @@ interface ClientWizardFormData {
   applyMessageAutomation: boolean;
 }
 
+export type ManualPriceField = "fullPrice" | "grant" | "actualPrice";
+
 interface ClientWizardStore extends ClientWizardFormData {
   currentStep: number;
   pricesManuallyEdited: boolean;
+  // Amounts staff typed themselves. A cleared amount is still one: its draft is "".
+  manualPriceFields: ManualPriceField[];
   voucherYear: number | null;
 
   setField: <K extends keyof ClientWizardFormData>(key: K, value: ClientWizardFormData[K]) => void;
   setCurrentStep: (step: number) => void;
   setPricesManuallyEdited: (edited: boolean) => void;
+  setManualPriceFields: (fields: ManualPriceField[]) => void;
   setVoucherYear: (year: number | null) => void;
   reset: () => void;
 }
@@ -69,11 +74,13 @@ export const useClientWizardStore = create<ClientWizardStore>((set) => ({
   ...INITIAL_FORM,
   currentStep: 0,
   pricesManuallyEdited: false,
+  manualPriceFields: [],
   voucherYear: null,
 
   setField: (key, value) => set({ [key]: value }),
   setCurrentStep: (step) => set({ currentStep: step }),
   setPricesManuallyEdited: (edited) => set({ pricesManuallyEdited: edited }),
+  setManualPriceFields: (fields) => set({ manualPriceFields: fields }),
   setVoucherYear: (year) => set({ voucherYear: year }),
-  reset: () => set({ ...INITIAL_FORM, currentStep: 0, pricesManuallyEdited: false, voucherYear: null }),
+  reset: () => set({ ...INITIAL_FORM, currentStep: 0, pricesManuallyEdited: false, manualPriceFields: [], voucherYear: null }),
 }));

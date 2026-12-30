@@ -53,11 +53,13 @@ import {
 } from "@/lib/eformsign/headless-progress";
 import { HeadlessProgressModal } from "@/components/app/eformsign/HeadlessProgressModal";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
+import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { ContractFieldLabelMessage, type FieldLabelMessage } from "@/components/app/contracts/contract-field-label-message";
 import {
   ContractFormField,
   type ContractFormFieldMessage,
 } from "@/components/app/contracts/contract-form-field";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, ButtonLoadingContent } from "@/components/ui/button";
@@ -177,6 +179,9 @@ const clientBirthdayValue = (client: ClientWithBirthdayAliases | null | undefine
 
 const normalizeBirthdayInput = (value: string | null | undefined): string =>
   normalizeBirthdayIsoDate(value) ?? value ?? "";
+
+// Index of the wizard step that shows the voucher amounts.
+const PRICE_STEP_INDEX = 2;
 
 /**
  * Calendar years the form's own dates need on top of the default window: the
@@ -326,6 +331,8 @@ export default function ContractCreationPage() {
     isLoading: isPriceLoading,
     isPending: isPricePending,
     isError: isPriceError,
+    isFetching: isPriceFetching,
+    refetch: refetchPrices,
   } = useVoucherPriceInfos(voucherType, resolvedVoucherYear);
   const { data: allVoucherPrices } = useAllVoucherPrices(resolvedVoucherYear);
 
@@ -335,6 +342,8 @@ export default function ContractCreationPage() {
   const canAutoFillPrices = !pricesManuallyEdited && !preservePrefilledPrices;
   const isPriceLookupPending = isPriceLoading || isPricePending;
   const isAutoFillPending = canAutoFillPrices && Boolean(voucherType && voucherDuration && isPriceLookupPending);
+  // The lookup ended without a table, so the amounts will not fill themselves in: say so and offer a retry.
+  const showsPriceLookupFailure = canAutoFillPrices && Boolean(voucherType) && isPriceError;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isEformsignModalOpen, setIsEformsignModalOpen] = useState(false);
   const [isProgressModalOpen, setIsProgressModalOpen] = useState(false);
@@ -1165,6 +1174,13 @@ export default function ContractCreationPage() {
     const stored = registeredSnapshot?.[key].value;
     return stored ? format(stored) : fallback;
   };
+  // 저장된 금액은 저장된 바우처 유형·기간의 금액이에요. 다른 유형·기간을 고르면 저장 금액을 placeholder로 보여주지 않아요.
+  const registeredPricePlaceholder = (key: "fullPrice" | "grant" | "actualPrice"): string => {
+    const sameVoucher = registeredSnapshot !== null
+      && registeredSnapshot.type.value === (voucherType || null)
+      && registeredSnapshot.duration.value === (voucherDuration || null);
+    return sameVoucher ? registeredPlaceholder(key, "0", formatPrice) : "0";
+  };
 
   const isStepSubmitted = (step: number): boolean => submittedSteps.has(step);
   const revealStepMessages = (step: number) => {
@@ -1254,6 +1270,8 @@ export default function ContractCreationPage() {
       showErrorToast("고객 목록을 불러온 뒤 다시 시도해 주세요");
       return;
     }
+    // The amounts on screen are pending for the selected year; the values still in the form belong to the previous lookup.
+    if (activeStep === PRICE_STEP_INDEX && isAutoFillPending) return;
     if (!isCurrentStepValid) {
       revealStepMessages(activeStep);
       const selector = getFirstProblemSelector(activeStep);
@@ -1903,6 +1921,7 @@ export default function ContractCreationPage() {
   const isFirstStep = activeStep === 0;
   const isBusy = isSubmitting || isNavigationPending;
   const isPrimaryDisabled = isBusy || Boolean(submissionLock)
+    || (activeStep === PRICE_STEP_INDEX && isAutoFillPending)
     || (isContractInfoStep && (!calendarReady || endDateUnsupported || isAutoFillPending));
 
   return (
@@ -2341,10 +2360,27 @@ export default function ContractCreationPage() {
                   <div className={styles.formCard} data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card">
                     <div className={styles.formCardTitle} data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_price-card-title">
                       요금 정보
-                      {selectedPriceInfo && !pricesManuallyEdited ? (
-                        <span className={styles.autoBadge}>자동입력</span>
+                      {isAutoFillPending || (selectedPriceInfo && !pricesManuallyEdited) ? (
+                        <span
+                          className={cn(styles.autoBadge, isAutoFillPending && styles.autoBadgePending)}
+                          data-slot="auto-badge"
+                          aria-hidden={isAutoFillPending || undefined}
+                        >
+                          자동입력
+                        </span>
                       ) : null}
+                      {isAutoFillPending ? <span role="status" className="sr-only">요금을 불러오는 중</span> : null}
                     </div>
+                    {showsPriceLookupFailure ? (
+                      <QueryErrorState
+                        dataComponent="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_lookup-error"
+                        size="inline"
+                        title="요금표를 불러오지 못했어요"
+                        description="금액을 직접 입력하거나 다시 시도해 주세요."
+                        onRetry={() => void refetchPrices()}
+                        isRetrying={isPriceFetching}
+                      />
+                    ) : null}
                     <ContractFormField
                       dataComponent="mobile_contracts-new_voucher_full-price-field"
                       label="총 서비스 금액"
@@ -2357,11 +2393,13 @@ export default function ContractCreationPage() {
                           className={styles.formInput}
                           value={isAutoFillPending ? "" : formatPrice(fullPrice)}
                           disabled={isAutoFillPending}
+                          aria-busy={isAutoFillPending || undefined}
                           onChange={(e) => handlePriceChange("fullPrice", parsePrice(e.target.value))}
                           inputMode="numeric"
-                          placeholder={isAutoFillPending ? undefined : registeredPlaceholder("fullPrice", "0", formatPrice)}
+                          placeholder={isAutoFillPending ? undefined : registeredPricePlaceholder("fullPrice")}
                           aria-describedby={getLabelMessage("fullPrice")?.id}
                         />
+                        {isAutoFillPending ? <Skeleton aria-hidden="true" data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_full-price-input_skeleton" data-slot="price-value-skeleton" className={styles.priceSkeleton} /> : null}
                         <span>원</span>
                       </div>
                     </ContractFormField>
@@ -2377,11 +2415,13 @@ export default function ContractCreationPage() {
                           className={styles.formInput}
                           value={isAutoFillPending ? "" : formatPrice(grant)}
                           disabled={isAutoFillPending}
+                          aria-busy={isAutoFillPending || undefined}
                           onChange={(e) => handlePriceChange("grant", parsePrice(e.target.value))}
                           inputMode="numeric"
-                          placeholder={isAutoFillPending ? undefined : registeredPlaceholder("grant", "0", formatPrice)}
+                          placeholder={isAutoFillPending ? undefined : registeredPricePlaceholder("grant")}
                           aria-describedby={getLabelMessage("grant")?.id}
                         />
+                        {isAutoFillPending ? <Skeleton aria-hidden="true" data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_grant-input_skeleton" data-slot="price-value-skeleton" className={styles.priceSkeleton} /> : null}
                         <span>원</span>
                       </div>
                     </ContractFormField>
@@ -2397,11 +2437,13 @@ export default function ContractCreationPage() {
                           className={styles.formInput}
                           value={isAutoFillPending ? "" : formatPrice(actualPrice)}
                           disabled={isAutoFillPending}
+                          aria-busy={isAutoFillPending || undefined}
                           onChange={(e) => handlePriceChange("actualPrice", parsePrice(e.target.value))}
                           inputMode="numeric"
-                          placeholder={isAutoFillPending ? undefined : registeredPlaceholder("actualPrice", "0", formatPrice)}
+                          placeholder={isAutoFillPending ? undefined : registeredPricePlaceholder("actualPrice")}
                           aria-describedby={getLabelMessage("actualPrice")?.id}
                         />
+                        {isAutoFillPending ? <Skeleton aria-hidden="true" data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_actual-price-input_skeleton" data-slot="price-value-skeleton" className={styles.priceSkeleton} /> : null}
                         <span>원</span>
                       </div>
                     </ContractFormField>

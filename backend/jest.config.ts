@@ -1,5 +1,7 @@
 import type { Config } from "jest";
 
+import telemetry from "../scripts/ci/backend-jest-telemetry.cjs";
+
 const config: Config = {
     rootDir: "./",
     cacheDirectory: "<rootDir>/node_modules/.cache/jest",
@@ -43,6 +45,7 @@ const config: Config = {
         "infrastructure/**/!(*.spec).ts",
     ],
     coveragePathIgnorePatterns: ["/dist/", "/node_modules/"],
+    ...telemetry.jestTelemetryConfig(process.env),
 };
 
 export default config;

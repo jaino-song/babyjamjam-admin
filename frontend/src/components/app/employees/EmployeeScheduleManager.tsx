@@ -8,6 +8,7 @@ import {
     ChevronLeft,
     ChevronRight,
     RefreshCcw,
+    type LucideIcon,
 } from "lucide-react";
 
 import type { Client } from "@/lib/client/types";
@@ -23,11 +24,11 @@ import {
     ListEmptyState,
     ListPanel,
 } from "@/components/app/v3";
+import { useScrollActivity } from "@/components/app/v3/useScrollActivity";
 import { StatusPill } from "@/components/app/ui/status-badge";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { ClientDetailPanel } from "@/components/app/clients/ClientDetailPanel";
-import { LoadingState } from "@/components/app/ui/LoadingState";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { cn } from "@/lib/utils";
 
@@ -344,6 +345,10 @@ interface CalendarGridProps {
     entriesByDate: Map<string, ScheduleEntry[]>;
     selectedDateKey: string;
     onDateSelect: (day: CalendarDay) => void;
+    /** True while the schedule rows are unknown: the grid stays, no event marks are drawn. */
+    isPending?: boolean;
+    /** True when the first load failed: the grid stays, no event marks are drawn and nothing is busy. */
+    isFailed?: boolean;
 }
 
 function CalendarGrid({
@@ -354,6 +359,8 @@ function CalendarGrid({
     entriesByDate,
     selectedDateKey,
     onDateSelect,
+    isPending = false,
+    isFailed = false,
 }: CalendarGridProps) {
     const todayKey = dateKey(today);
 
@@ -363,6 +370,8 @@ function CalendarGrid({
             data-slot="calendar-grid"
             role="group"
             aria-label={`${formatMonthLabel(visibleMonth)} 일정 달력`}
+            aria-busy={isPending || undefined}
+            data-pending={isPending ? "true" : undefined}
             className="flex min-h-0 flex-col gap-2"
         >
             <div
@@ -379,9 +388,9 @@ function CalendarGrid({
                     </span>
                 ))}
             </div>
-            <div className="grid min-h-0 grid-cols-7 gap-2" data-slot="calendar-days">
+            <div className="grid min-h-0 auto-rows-fr grid-cols-7 gap-2" data-slot="calendar-days">
                 {calendarDays.map((day) => {
-                    const entries = entriesByDate.get(day.dateKey) ?? [];
+                    const entries = isPending || isFailed ? [] : entriesByDate.get(day.dateKey) ?? [];
                     const isSelected = selectedDateKey === day.dateKey;
                     const isToday = todayKey === day.dateKey;
                     const state = !day.isInHorizon
@@ -423,7 +432,8 @@ function CalendarGrid({
                                     </span>
                                 ) : null}
                             </span>
-                            <span data-slot="calendar-events" className="min-h-0 space-y-1 overflow-hidden">
+                            {/* Always reserves two event lines plus the overflow line (3 x 16px + 2 x 4px), so a day's height never depends on its events. */}
+                            <span data-slot="calendar-events" className="block min-h-14 shrink-0 space-y-1">
                                 {entries.slice(0, 2).map((entry) => (
                                     <span
                                         key={entry.id}
@@ -455,36 +465,90 @@ interface ScheduleEntryListProps {
     entries: ScheduleEntry[];
     selectedEntryId: string | null;
     onEntrySelect: (entry: ScheduleEntry) => void;
+    /** Reserve the list with fixed-height rows until the schedule rows are known. */
+    isPending?: boolean;
+    emptyIcon: LucideIcon;
+    emptyMessage: string;
 }
 
-function ScheduleEntryList({ dataComponent, entries, selectedEntryId, onEntrySelect }: ScheduleEntryListProps) {
+// Box classes of the measured rows wrapper. AnimatedSlotList owns the wrapper element in every state (pending rows,
+// populated rows and the empty message), so the measured node is never replaced.
+const SCHEDULE_ROWS_WRAPPER_FILL_CLASS = "min-h-0 flex-1";
+// The empty message lives in one unstyled slot of that same wrapper and fills it, like the rows fill it when populated.
+const SCHEDULE_EMPTY_SLOT_CLASS = "flex min-h-0 flex-1 flex-col";
+
+// Count box of the list subheader, identical for the pending placeholder, the loaded number and the failure label.
+// Its width comes only from two hidden sizers (`::before` "조회 실패", `::after` seven digits + "건": one digit wider than
+// the widest full count, as a reserve for fallback fonts) in the one grid cell, in tabular digits so every digit has the
+// same advance. The visible value is absolutely positioned over the box (`absolute inset-0` in the `relative` box), so it
+// never takes part in grid sizing and can never widen the box, whatever font the text falls back to.
+const SCHEDULE_COUNT_BOX_CLASS = "relative inline-grid whitespace-nowrap tabular-nums before:invisible before:col-start-1 before:row-start-1 before:content-['조회_실패'] after:invisible after:col-start-1 after:row-start-1 after:content-['9999999건']";
+const SCHEDULE_COUNT_VALUE_CLASS = "absolute inset-0";
+const SCHEDULE_COUNT_FULL_MAX = 999_999;
+const scheduleCompactNumber = new Intl.NumberFormat("ko-KR", { notation: "compact", maximumFractionDigits: 0 });
+
+// Counts that fit the six-digit sizer render in full. Larger counts render compactly (e.g. "123만건") so the box never
+// grows; the exact count stays available as the box title and as the accessible label.
+export function formatScheduleCount(count: number): { text: string; full: string | null } {
+    const full = `${count}건`;
+    if (count <= SCHEDULE_COUNT_FULL_MAX) return { text: full, full: null };
+    return { text: `${scheduleCompactNumber.format(count)}건`, full: `${count.toLocaleString("ko-KR")}건` };
+}
+
+function ScheduleEntryList({ dataComponent, entries, selectedEntryId, onEntrySelect, isPending = false, emptyIcon, emptyMessage }: ScheduleEntryListProps) {
+    const { isScrollActive, handleScroll } = useScrollActivity();
+    const isEmpty = !isPending && entries.length === 0;
     return (
-        <div data-component={`${dataComponent}_container`} data-slot="schedule-entry-list">
-            <AnimatedSlotList<ScheduleEntry>
+        // The `_list` viewport is the measured box: it fills the panel's remaining space and stays mounted whatever
+        // the state (pending rows, one row, many rows or the empty message), so only its own content scrolls.
+        // The -m-2/p-2 keeps selection rings unclipped.
+        <div data-component={`${dataComponent}_container`} data-slot="schedule-entry-list" className="flex min-h-0 flex-1 flex-col">
+            <div
                 data-component={`${dataComponent}_list`}
-                items={entries}
-                isLoading={false}
-                itemDataComponent={`${dataComponent}_row`}
-                onSlotClick={onEntrySelect}
-                getItemKey={(entry) => entry.id}
-                getSlotState={({ item, isLoading }) => ({
-                    isActive: !isLoading && item?.id === selectedEntryId,
-                    isInteractive: !isLoading && Boolean(item),
-                })}
-                render={({ item }) => {
-                    if (!item) return null;
-                    const Icon = SCHEDULE_KIND_ICONS[item.kind];
-                    return (
-                        <AnimatedSlotListItemContent
-                            dataComponent={`${dataComponent}_item`}
-                            icon={Icon}
-                            title={item.clientName}
-                            subtitle={`${item.dateLabel} · ${item.meta}`}
-                            status={<StatusPill variant={SCHEDULE_KIND_VARIANTS[item.kind]}>{SCHEDULE_KIND_LABELS[item.kind]}</StatusPill>}
-                        />
-                    );
-                }}
-            />
+                data-slot="schedule-entry-viewport"
+                data-scroll-active={isScrollActive ? "true" : "false"}
+                onScroll={handleScroll}
+                className="scrollbar-on-scroll -m-2 flex min-h-0 flex-1 flex-col overflow-y-auto p-2"
+            >
+                {/* One AnimatedSlotList stays mounted in every state, so its measured rows wrapper keeps its identity. The
+                    empty message is its single unstyled slot (count=1) instead of a replacement wrapper. */}
+                <AnimatedSlotList<ScheduleEntry>
+                    data-component={`${dataComponent}_list_rows`}
+                    // The rows wrapper tracks the viewport's available height in every state; only the scrollable
+                    // overflow of the (non-shrinking) rows varies with the row count, so nothing scrolls twice.
+                    className={SCHEDULE_ROWS_WRAPPER_FILL_CLASS}
+                    slotClassName={isEmpty ? SCHEDULE_EMPTY_SLOT_CLASS : "shrink-0"}
+                    itemVariant={isEmpty ? "unstyled" : "card"}
+                    count={isEmpty ? 1 : undefined}
+                    hideEmptySlots={!isEmpty}
+                    items={entries}
+                    isLoading={isPending}
+                    loadingCount={3}
+                    itemDataComponent={`${dataComponent}_row`}
+                    getSlotProps={({ item, isLoading }) => (!item && !isLoading
+                        ? { "data-component": `${dataComponent}_list_rows_empty`, "data-slot": "schedule-entry-empty" }
+                        : {})}
+                    onSlotClick={onEntrySelect}
+                    getItemKey={(entry) => entry.id}
+                    getSlotState={({ item, isLoading }) => ({
+                        isActive: !isLoading && item?.id === selectedEntryId,
+                        isInteractive: !isLoading && Boolean(item),
+                    })}
+                    render={({ item }) => {
+                        if (!item) return <ListEmptyState data-component={`${dataComponent}_list_rows_empty_copy`} icon={emptyIcon} message={emptyMessage} />;
+                        const Icon = SCHEDULE_KIND_ICONS[item.kind];
+                        return (
+                            <AnimatedSlotListItemContent
+                                dataComponent={`${dataComponent}_item`}
+                                icon={Icon}
+                                title={item.clientName}
+                                subtitle={`${item.dateLabel} · ${item.meta}`}
+                                status={<StatusPill variant={SCHEDULE_KIND_VARIANTS[item.kind]}>{SCHEDULE_KIND_LABELS[item.kind]}</StatusPill>}
+                            />
+                        );
+                    }}
+                />
+            </div>
         </div>
     );
 }
@@ -504,8 +568,15 @@ export function EmployeeScheduleManager({
     const [selectedDateKey, setSelectedDateKey] = useState(() => dateKey(today));
     const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
     const [isDetailOpen, setIsDetailOpen] = useState(false);
+    // The month fade is for navigation only; the first frame never animates or translates.
+    const [hasChangedMonth, setHasChangedMonth] = useState(false);
+    // The agenda slide-up (translateY 30px) is for choosing another date only; mounting or loading never moves it.
+    const [hasChangedDate, setHasChangedDate] = useState(false);
     const { data, isLoading, isPaused, isError, isFetching, refetch } = useAllClients();
+    const isSchedulePending = Boolean(isLoading || (isPaused && data === undefined));
+    const isScheduleFailed = !isSchedulePending && isError && data === undefined;
     const entries = useMemo(() => buildScheduleEntries(data ?? [], today), [data, today]);
+    const compactCount = formatScheduleCount(entries.length);
     const entriesByDate = useMemo(() => {
         const grouped = new Map<string, ScheduleEntry[]>();
         for (const entry of entries) {
@@ -524,29 +595,37 @@ export function EmployeeScheduleManager({
         [range.horizonEnd, range.horizonStart, visibleMonth],
     );
 
+    const selectDateKey = (nextKey: string) => {
+        if (nextKey !== selectedDateKey) setHasChangedDate(true);
+        setSelectedDateKey(nextKey);
+    };
+
     const handleDateSelect = (day: CalendarDay) => {
         if (!day.isInHorizon) return;
-        setSelectedDateKey(day.dateKey);
+        selectDateKey(day.dateKey);
         setSelectedEntryId(null);
         setIsDetailOpen(false);
     };
 
     const handleEntrySelect = (entry: ScheduleEntry) => {
-        setSelectedDateKey(entry.dateKey);
+        selectDateKey(entry.dateKey);
         setSelectedEntryId(entry.id);
         setIsDetailOpen(true);
     };
 
     const handleToday = () => {
+        if (monthKey(visibleMonth) !== monthKey(today)) setHasChangedMonth(true);
         setVisibleMonth(startOfMonth(today));
-        setSelectedDateKey(dateKey(today));
+        selectDateKey(dateKey(today));
         setSelectedEntryId(null);
         setIsDetailOpen(false);
     };
 
     const handleMonthChange = (amount: number) => {
         const nextMonth = moveMonth(visibleMonth, amount);
-        if (canNavigateToMonth(nextMonth, range)) setVisibleMonth(nextMonth);
+        if (!canNavigateToMonth(nextMonth, range)) return;
+        setHasChangedMonth(true);
+        setVisibleMonth(nextMonth);
     };
 
     const monthControls = (
@@ -594,34 +673,12 @@ export function EmployeeScheduleManager({
                     isRetrying={isFetching}
                 />
             ) : null}
-            {isLoading || (isPaused && data === undefined) ? (
-
-                <div
-                    data-component={component("loading")}
-                    data-slot="schedule-loading"
-                    className="flex min-h-0 flex-1 items-center justify-center rounded-[28px] bg-white text-sm text-v3-text-muted shadow-v3"
-                >
-                    <LoadingState label="일정 로딩 중" data-component={component("loading_content")} />
-                </div>
-            ) : isError && data === undefined ? (
-                <Alert data-component={component("error")} data-slot="schedule-error" variant="destructive" className="shrink-0">
-                    <AlertTitle>일정을 불러오지 못했습니다</AlertTitle>
-                    <AlertDescription>
-                        잠시 후 다시 시도해 주세요.
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="mt-3"
-                            data-component={component("error_retry")}
-                            onClick={() => void refetch()}
-                        >
-                            다시 시도
-                        </Button>
-                    </AlertDescription>
-                </Alert>
-            ) : (
-                <div
+            {isSchedulePending ? (
+                <span role="status" aria-label="일정 로딩 중" data-component={component("loading")} data-slot="schedule-loading" className="sr-only">
+                    일정 로딩 중
+                </span>
+            ) : null}
+            <div
                     data-component={component("workspace")}
                     data-slot="schedule-workspace"
                     className="grid min-h-0 flex-1 grid-cols-1 gap-[calc(16px*var(--glint-ui-scale,1))] overflow-hidden lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)] lg:grid-rows-1"
@@ -642,7 +699,7 @@ export function EmployeeScheduleManager({
                                     headerPadding="compact"
                                     subHeader={monthControls}
                                 >
-                                    <div key={monthKey(visibleMonth)} data-slot="schedule-content-enter" className="schedule-content-enter">
+                                    <div key={monthKey(visibleMonth)} data-slot="schedule-content-enter" className={hasChangedMonth ? "schedule-content-enter" : undefined}>
                                         <CalendarGrid
                                             dataComponent={component("calendar")}
                                             visibleMonth={visibleMonth}
@@ -651,6 +708,8 @@ export function EmployeeScheduleManager({
                                             entriesByDate={entriesByDate}
                                             selectedDateKey={selectedDateKey}
                                             onDateSelect={handleDateSelect}
+                                            isPending={isSchedulePending}
+                                            isFailed={isScheduleFailed}
                                         />
                                     </div>
                                 </ListPanel>
@@ -659,13 +718,60 @@ export function EmployeeScheduleManager({
                                 <ListPanel
                                     data-component={component("list-panel")}
                                     title="전체 일정"
-                                    subtitle={`${formatScheduleDate(range.horizonStart)} ~ ${formatScheduleDate(range.horizonEnd)} · ${entries.length}건`}
+                                    subHeader={(
+                                        <div
+                                            data-component={component("list-panel_top-area_sub-header_summary")}
+                                            data-slot="schedule-list-summary"
+                                            className="-mt-[calc(10px*var(--glint-ui-scale,1))] text-[calc(12.8px*var(--glint-ui-scale,1))] text-v3-text-muted"
+                                        >
+                                            {`${formatScheduleDate(range.horizonStart)} ~ ${formatScheduleDate(range.horizonEnd)} `}
+                                            {isSchedulePending ? (
+                                                <div
+                                                    data-component={component("list-panel_top-area_sub-header_summary_count")}
+                                                    data-slot="schedule-list-count"
+                                                    aria-busy="true"
+                                                    className="inline"
+                                                >
+                                                    {"· "}
+                                                    <span data-slot="schedule-list-count-box" className={SCHEDULE_COUNT_BOX_CLASS}>
+                                                        <Skeleton
+                                                            data-component={component("list-panel_top-area_sub-header_summary_count_placeholder")}
+                                                            aria-hidden="true"
+                                                            className="col-start-1 row-start-1 h-[0.8em] w-full self-center bg-v3-dim-white"
+                                                        />
+                                                    </span>
+                                                </div>
+                                            ) : (
+                                                <div
+                                                    data-component={component("list-panel_top-area_sub-header_summary_count")}
+                                                    data-slot="schedule-list-count"
+                                                    className="inline"
+                                                >
+                                                    {"· "}
+                                                    {/* The same count box as the placeholder: its width is sized by the full "조회 실패" label (see
+                                                        SCHEDULE_COUNT_BOX_CLASS), so it never changes on load and never clips the failure label. */}
+                                                    <span data-slot="schedule-list-count-box" title={compactCount.full ?? undefined} className={SCHEDULE_COUNT_BOX_CLASS}>
+                                                        <span data-slot="schedule-list-count-value" aria-hidden={compactCount.full ? "true" : undefined} className={SCHEDULE_COUNT_VALUE_CLASS}>
+                                                            {isScheduleFailed ? "조회 실패" : compactCount.text}
+                                                        </span>
+                                                        {compactCount.full ? <span className="sr-only">{compactCount.full}</span> : null}
+                                                    </span>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
                                     headerPadding="compact"
                                 >
-                                    {entries.length > 0 ? (
+                                    {isScheduleFailed ? (
+                                        <p data-slot="schedule-list-failed" className="px-1 py-6 text-center text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted">
+                                            일정을 불러오지 못했습니다. 선택한 날짜의 서비스 일정 패널에서 다시 시도해 주세요.
+                                        </p>
+                                    ) : (
                                         <ScheduleEntryList dataComponent={component("list")} entries={entries}
-                                            selectedEntryId={selectedEntryId} onEntrySelect={handleEntrySelect} />
-                                    ) : <ListEmptyState icon={Calendar} message="조회 기간의 일정이 없습니다." />}
+                                            selectedEntryId={selectedEntryId} onEntrySelect={handleEntrySelect}
+                                            isPending={isSchedulePending}
+                                            emptyIcon={Calendar} emptyMessage="조회 기간의 일정이 없습니다." />
+                                    )}
                                 </ListPanel>
                             ) },
                         ]}
@@ -694,28 +800,42 @@ export function EmployeeScheduleManager({
                         title={formatSelectedDate(selectedDate)}
                         subtitle="선택한 날짜의 서비스 일정"
                         trailing={(
-                            <span data-slot="agenda-count" className="shrink-0 text-[calc(12px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">
-                                {selectedDateEntries.length}건
+                            <span
+                                data-slot="agenda-count"
+                                aria-busy={isSchedulePending || undefined}
+                                className="flex min-w-[calc(32px*var(--glint-ui-scale,1))] shrink-0 items-center justify-end text-[calc(12px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+                            >
+                                {isSchedulePending ? (
+                                    <Skeleton className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(28px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
+                                ) : isScheduleFailed ? "조회 실패" : `${selectedDateEntries.length}건`}
                             </span>
                         )}
-                        mainAnimationKey={selectedDateKey}
+                        mainAnimationKey={hasChangedDate ? selectedDateKey : undefined}
                     >
-                        {selectedDateEntries.length > 0 ? (
-
+                        {isScheduleFailed ? (
+                            <QueryErrorState
+                                dataComponent={component("error")}
+                                size="panel"
+                                title="일정을 불러오지 못했습니다"
+                                description="잠시 후 다시 시도해 주세요."
+                                onRetry={() => void refetch()}
+                                isRetrying={isFetching}
+                            />
+                        ) : (
                             <ScheduleEntryList
                                 dataComponent={component("agenda")}
                                 entries={selectedDateEntries}
                                 selectedEntryId={selectedEntryId}
                                 onEntrySelect={handleEntrySelect}
+                                isPending={isSchedulePending}
+                                emptyIcon={CalendarClock}
+                                emptyMessage="선택한 날짜의 일정이 없습니다."
                             />
-                        ) : (
-                            <ListEmptyState icon={CalendarClock} message="선택한 날짜의 일정이 없습니다." />
                         )}
                     </DetailPanel>
                 )}
                     />
                 </div>
-            )}
         </section>
     );
 }

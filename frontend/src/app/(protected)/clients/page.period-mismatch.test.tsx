@@ -9,6 +9,7 @@ const mockSearchParams = new URLSearchParams();
 const mockRouter = { replace: jest.fn() };
 
 jest.mock("next/navigation", () => ({
+  usePathname: () => "/clients",
   useRouter: () => mockRouter,
   useSearchParams: () => mockSearchParams,
 }));

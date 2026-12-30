@@ -165,6 +165,11 @@ function assertSiblingCasePlan(
 
 const ADMIN_CONFIRM_MAX_WAIT_MS = 5_000;
 const ADMIN_CONFIRM_TIMEOUT_MS = 20_000;
+// The provider documents already exist when this runs, so a timeout is not
+// retried: the job goes to manual review. It can wait on the client lock held
+// by the finalization claim and re-reads the full immutable input.
+const DOCUMENTS_CREATED_MAX_WAIT_MS = 5_000;
+const DOCUMENTS_CREATED_TIMEOUT_MS = 20_000;
 
 function isUniqueConstraintError(error: unknown): boolean {
     return error instanceof Prisma.PrismaClientKnownRequestError
@@ -3744,7 +3749,10 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         input: PromoteServiceRecordRevisionSnapshotInput,
     ): Promise<boolean> {
         assertRevisionPromotionInput(input);
-        return this.prisma.$transaction((tx) => this.recordInitialFinalizationDocumentsCreatedInTransaction({ tx }, input));
+        return this.prisma.$transaction(
+            (tx) => this.recordInitialFinalizationDocumentsCreatedInTransaction({ tx }, input),
+            { maxWait: DOCUMENTS_CREATED_MAX_WAIT_MS, timeout: DOCUMENTS_CREATED_TIMEOUT_MS },
+        );
     }
 
     async recordInitialFinalizationDocumentsCreatedInTransaction(

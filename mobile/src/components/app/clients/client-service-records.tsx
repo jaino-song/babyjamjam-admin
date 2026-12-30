@@ -509,7 +509,10 @@ function LinkCard({
         return [{ caseId: record.caseId, assignmentVersion: credential.assignmentVersion,
             babyId: record.babyId, rank: record.rank, label: serviceRecordBabyLabel(record) ?? serviceRecordCaseLabel(record) }];
     }).sort((a, b) => a.rank - b.rank) : [];
-    const selectedCaseIds = eligibleCases.length > 1 && selection?.key === selectionKey ? selection.caseIds : [defaultCaseId];
+    // Every baby of this caregiver is selected by default so the send carries one combined link.
+    const selectedCaseIds = eligibleCases.length > 1
+        ? selection?.key === selectionKey ? selection.caseIds : eligibleCases.map(({ caseId }) => caseId)
+        : [defaultCaseId];
     const selectedBabies = eligibleCases.filter(({ caseId }) => selectedCaseIds.includes(caseId));
     const sendTarget = target && eligibleCases.length > 1
         ? { employeeId: target.employeeId, members: selectedBabies.map(({ caseId, assignmentVersion }) => ({ caseId, assignmentVersion })) }
@@ -771,7 +774,7 @@ function LinkCard({
                     ? "발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요."
                     : bundlePreview && !confirmedPreview ? "제공기록지 배정이 변경되었어요. 대상을 다시 선택해 주세요."
                     : confirmedPreview ? `${actionLabel} · 제공기록지 링크 1개`
-                    : `기존 링크가 그대로 포함된 메시지를 다시 전송합니다. ${resendQuestion}`}
+                    : `${selectedBabies.length > 1 ? "제공기록지를 함께 작성하는 통합 링크를" : "제공기록지 작성 링크가 포함된 메시지를"} 다시 전송합니다. ${resendQuestion}`}
                 isDescriptionVisuallyHidden={false}
                 size={confirmedPreview ? "detail" : "compact"}
                 approvalLabel={resendModalOpen ? "메시지 재전송" : "메시지 발송"}

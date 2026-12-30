@@ -195,12 +195,14 @@ describe("MobileServiceRecordScreen", () => {
             expect(q("body_invalid-center_title")).toHaveTextContent("링크를 사용할 수 없습니다");
             expect(screen.getByText("잘못된 링크입니다. 다시 확인해 주세요.")).toBeInTheDocument();
             expect(screen.queryByText("만료되었거나 더 이상 유효하지 않은 링크입니다. 지점에 문의해 주세요.")).not.toBeInTheDocument();
+            expect(screen.getByText("받으신 문자에서 링크를 다시 열어 주세요. 계속 열리지 않으면 문자를 보낸 지점에 문의해 주세요.")).toBeVisible();
         });
 
         it("keeps the expired copy for an unavailable link", () => {
             render(<MobileServiceRecordScreen {...makeProps({ screen: "invalid", context: null, invalidReason: "unavailable" })} />);
             expect(screen.getByText("만료되었거나 더 이상 유효하지 않은 링크입니다. 지점에 문의해 주세요.")).toBeInTheDocument();
             expect(screen.queryByText("잘못된 링크입니다. 다시 확인해 주세요.")).not.toBeInTheDocument();
+            expect(screen.getByText("받으신 문자에서 링크를 다시 열어 주세요. 계속 열리지 않으면 문자를 보낸 지점에 문의해 주세요.")).toBeVisible();
         });
 
         it("shows the completion state with the final crumb and a full progress bar", () => {

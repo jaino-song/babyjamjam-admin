@@ -54,6 +54,36 @@ describe("DashboardRedesign query states", () => {
     expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).not.toBeInTheDocument();
   });
 
+  it("keeps the summary label, icon and card mounted from pending to loaded", () => {
+    const { container, rerender } = render(<DashboardRedesign {...props} loading analyticsLoading />);
+    const tile = container.querySelector('[data-slot="stat-mini"]');
+    const content = tile?.querySelector('[data-slot="stat-mini-content"]');
+    const icon = tile?.querySelector("svg");
+    const label = screen.getByText("서비스 진행 중");
+    expect(icon).toBeInTheDocument();
+    const value = content?.querySelector('[data-slot="stat-mini-value"]');
+    expect(value).toHaveAttribute("aria-busy", "true");
+    expect(value?.querySelector('[data-slot="mini-stat-skeleton-num"]')).toBeInTheDocument();
+    expect(value?.textContent).toBe("");
+
+    rerender(<DashboardRedesign {...props} loading />);
+    expect(tile?.querySelector('[data-slot="stat-mini-content"]')).toBe(content);
+    expect(content?.querySelector('[data-slot="stat-mini-value"]')).toBe(value);
+    expect(value).toHaveTextContent("0");
+    expect(value).not.toHaveAttribute("aria-busy");
+    expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).not.toBeInTheDocument();
+
+    rerender(<DashboardRedesign {...props} />);
+    expect(container.querySelector('[data-slot="stat-mini"]')).toBe(tile);
+    expect(tile?.querySelector("svg")).toBe(icon);
+    expect(screen.getByText("서비스 진행 중")).toBe(label);
+    expect(tile?.querySelector('[data-slot="stat-mini-content"]')).toBe(content);
+    expect(content?.querySelector('[data-slot="stat-mini-value"]')).toBe(value);
+    expect(value).toHaveTextContent("0");
+    expect(tile).not.toHaveClass("animate-v3-pop-up");
+    expect(tile).not.toHaveClass("pop-up");
+  });
+
   it("renders available activity without empty-state copy", () => {
     render(<DashboardRedesign {...props} sections={[{ title: "전체", rows: [{ name: "QA 고객", meta: "서비스 시작 예정", initial: "Q", badge: "대기", badgeTone: "muted", onClick: jest.fn() }] }]} />);
     expect(screen.getByText("QA 고객")).toBeInTheDocument();

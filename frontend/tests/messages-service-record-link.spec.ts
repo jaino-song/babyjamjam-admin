@@ -159,7 +159,7 @@ test("shows the exact prepared service-record URL and sends the same token", asy
     // The employee has the same name, so pick the client row by its phone number.
     await page.getByRole("option", { name: /010-3333-4444/ }).click();
 
-    const messageField = page.locator('[data-component="desktop_messages_sections_msg-field"]');
+    const messageField = page.getByRole("textbox", { name: "메시지 본문" });
     await expect(messageField).toBeVisible();
     await expect(messageField).toHaveValue(/2026-07-13 시작 서비스 제공기록지/);
     await expect(messageField).toHaveValue(new RegExp(SERVICE_RECORD_URL));

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { cloneElement, useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { createProblemDetails } from "@babyjamjam/shared";
@@ -314,7 +314,7 @@ describe("ClientServiceRecordsTab", () => {
                 const dialog = screen.getByRole("dialog", { name: "제공기록지 미작성" });
                 fireEvent.click(within(dialog).getByRole("button", { name: "테스트 고객 · 둘째 제공기록지 보기" }));
             } },
-        ])("sends the second case link after selection from the $source", async ({ select }) => {
+        ])("sends one combined link for both babies after selection from the $source", async ({ select }) => {
             mutateAsync.mockResolvedValue({ ok: true, status: "sent" });
             render(<CasesTab />);
             fireEvent.click(screen.getByRole("button", { name: /^첫째 ·/ }));
@@ -328,12 +328,12 @@ describe("ClientServiceRecordsTab", () => {
             expect(mutateAsync.mock.calls).toEqual([[
                 {
                     clientId, scheduleId: assignment.scheduleId,
-                    target: { employeeId: assignment.employee.id, members: [{ caseId: secondCaseId, assignmentVersion: 7 }] },
+                    target: { employeeId: assignment.employee.id, members: [{ caseId: cases[0].caseId, assignmentVersion: 6 }, { caseId: secondCaseId, assignmentVersion: 7 }] },
                 },
             ]]);
         });
 
-        describe("per-baby resend confirmation", () => {
+        describe("combined resend confirmation", () => {
             const sentAssignment = createAssignment(assignment.scheduleId, "sent");
             const firstCaseId = cases[0].caseId;
             const resendLabel = "메시지 재전송";
@@ -413,7 +413,43 @@ describe("ClientServiceRecordsTab", () => {
                 expect(mutateAsync).not.toHaveBeenCalled();
             });
 
-            it("resends only the confirmed baby when a refresh keeps the same assignment version", async () => {
+            it("names every baby in the confirmation", () => {
+                render(resendTab(secondCaseId, 7));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(screen.getByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" }))
+                    .toHaveTextContent("첫째 아기, 둘째 아기 제공기록지를 함께 작성하는 통합 링크를 다시 전송합니다.");
+            });
+
+            it.each([
+                { sibling: "another caregiver's", override: { linkAssignments: [{
+                    scheduleId: assignment.scheduleId, employeeId: assignment.employee.id + 1, assignmentVersion: 7,
+                }] } },
+                { sibling: "a closed", override: { linkAssignments: [] } },
+            ])("leaves out $sibling record", async ({ override }) => {
+                const tab = resendTab(secondCaseId, 7);
+                const overview = tab.props.overview;
+                render(cloneElement(tab, { overview: { ...overview, cases: [{ ...overview.cases[0], ...override }, overview.cases[1]] } }));
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                expect(screen.getByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" }))
+                    .toHaveTextContent("제공기록지 작성 링크가 포함된 메시지를 다시 전송합니다.");
+                await act(async () => {
+                    fireEvent.click(approveResendButton());
+                });
+                expect(mutateAsync).toHaveBeenCalledWith(expect.objectContaining({
+                    target: { employeeId: assignment.employee.id, members: [{ caseId: secondCaseId, assignmentVersion: 7 }] },
+                }));
+            });
+
+            it("blocks approval when a sibling is reassigned after opening", () => {
+                const tab = resendTab(secondCaseId, 7);
+                const overview = tab.props.overview;
+                const { rerender } = render(tab);
+                fireEvent.click(screen.getByRole("button", { name: resendLabel }));
+                rerender(cloneElement(tab, { overview: { ...overview, cases: [{ ...overview.cases[0], linkAssignments: [] }, overview.cases[1]] } }));
+                expect(approveResendButton()).toBeDisabled();
+            });
+
+            it("resends both babies when a refresh keeps the same assignment version", async () => {
                 const { rerender } = render(resendTab(secondCaseId, 7));
                 fireEvent.click(screen.getByRole("button", { name: resendLabel }));
 
@@ -427,7 +463,7 @@ describe("ClientServiceRecordsTab", () => {
                 expect(mutateAsync.mock.calls).toEqual([[
                     {
                         clientId, scheduleId: assignment.scheduleId,
-                        target: { employeeId: assignment.employee.id, members: [{ caseId: secondCaseId, assignmentVersion: 7 }] },
+                        target: { employeeId: assignment.employee.id, members: [{ caseId: firstCaseId, assignmentVersion: 7 }, { caseId: secondCaseId, assignmentVersion: 7 }] },
                     },
                 ]]);
             });

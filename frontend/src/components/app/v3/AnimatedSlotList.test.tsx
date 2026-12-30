@@ -18,11 +18,39 @@ describe("AnimatedSlotList optional groups", () => {
     expect(screen.getByText("산모 대상")).toHaveAttribute("data-component", "desktop_messages_templates_list_group-mother_heading");
   });
 
-  it("keeps old responses and loading placeholders ungrouped", () => {
-    const view = render(<AnimatedSlotList items={rows.map(({ id, name }) => ({ id, name }))} isLoading={false}
-      getItemGroup={group} render={({ item }) => item?.name} />);
+  it("keeps older responses without group metadata ungrouped", () => {
+    const list = (isLoading: boolean) => (
+      <AnimatedSlotList items={rows.map(({ id, name }) => ({ id, name }))} isLoading={isLoading}
+        getItemGroup={group} render={({ item }) => item?.name} />
+    );
+    const view = render(list(true));
+    const leadingSlot = view.container.querySelector('[data-slot="group-heading"]');
+    expect(leadingSlot?.querySelector('[data-slot="skeleton"]')).toBeInTheDocument();
+
+    view.rerender(list(false));
     expect(screen.queryByRole("heading")).not.toBeInTheDocument();
-    view.rerender(<AnimatedSlotList items={rows} isLoading getItemGroup={group} render={() => null} />);
-    expect(screen.queryByRole("heading")).not.toBeInTheDocument();
+    expect(view.container.querySelector('[data-slot="group-heading"]')).toBe(leadingSlot);
+    expect(leadingSlot).toBeEmptyDOMElement();
+  });
+
+  it("reserves the heading and first card before server grouping metadata arrives", () => {
+    const list = (items: Row[], isLoading: boolean) => (
+      <AnimatedSlotList items={items} isLoading={isLoading} getItemGroup={group}
+        render={({ item }) => item?.name} />
+    );
+    const view = render(list([], true));
+    const heading = view.container.querySelector('[data-slot="group-heading"]')!;
+    const first = heading.nextElementSibling;
+    expect(heading).toHaveAttribute("aria-hidden", "true");
+    expect(heading.querySelector('[data-slot="skeleton"]')).toBeInTheDocument();
+
+    view.rerender(list(rows.slice(0, 1), true));
+    expect(screen.getByRole("heading", { name: "산모 대상" })).toBe(heading);
+    expect(heading.nextElementSibling).toBe(first);
+
+    view.rerender(list(rows, false));
+    expect(screen.getByRole("heading", { name: "산모 대상" })).toBe(heading);
+    expect(screen.getByText("첫 인사")).toBe(first);
+    expect(screen.getByRole("heading", { name: "제공인력 대상" })).toBeInTheDocument();
   });
 });

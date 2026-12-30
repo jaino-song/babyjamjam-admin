@@ -6,13 +6,21 @@ import { join } from "node:path";
 // a twin that already matches the server HTML.
 const ROUTE_CLASS = "mobile-contracts-route";
 const ROUTE_BODY = `body.${ROUTE_CLASS}`;
-const FIRST_PAINT_BODY = 'body:has([data-slot="list-content"])';
+// The list root carries both the slot and the class, so a twin may use either spelling.
+const FIRST_PAINT_BODIES = [
+  'body:has([data-slot="contracts-list-content"])',
+  "body:has(.contracts-list-content)",
+];
+const FIRST_PAINT_HTML_HAS = [
+  ':has(body [data-slot="contracts-list-content"])',
+  ":has(.contracts-list-content)",
+];
 
 // `:has()` cannot be nested, so the `html:has(body...)` form has its own spelling.
-const firstPaintTwin = (selector: string) =>
-  selector
-    .replace(`:has(${ROUTE_BODY})`, ':has(body [data-slot="list-content"])')
-    .replace(ROUTE_BODY, FIRST_PAINT_BODY);
+const firstPaintTwins = (selector: string) =>
+  selector.includes(`:has(${ROUTE_BODY})`)
+    ? FIRST_PAINT_HTML_HAS.map((has) => selector.replace(`:has(${ROUTE_BODY})`, has))
+    : FIRST_PAINT_BODIES.map((body) => selector.replace(ROUTE_BODY, body));
 
 /** Splits a selector list at its top-level commas. */
 const splitSelectorList = (list: string) => {
@@ -43,7 +51,7 @@ describe("contracts route first paint", () => {
       for (const selector of selectors) {
         if (!selector.includes(ROUTE_BODY)) continue;
         routeSelectorCount += 1;
-        if (!selectors.includes(firstPaintTwin(selector))) missingTwins.push(selector);
+        if (!firstPaintTwins(selector).some((twin) => selectors.includes(twin))) missingTwins.push(selector);
       }
     }
 
