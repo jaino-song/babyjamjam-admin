@@ -488,6 +488,16 @@ async function standaloneRaster(settings, guard, lockFd) {
         guard = next;
     };
     await fs.mkdir(settings.stateDir, { recursive: true, mode: 0o700 });
+    if (guard.publication === 'initial') {
+        const { segments, syncDir } = await import('./raster-mirror-io.mjs');
+        const parts = segments(settings.stateDir.slice(1));
+        // The recorded depth survives a retry after mkdir. Older guards need every parent synced.
+        const existingDepth = guard.bootstrap?.rootChains[2].length ?? 0;
+        if (existingDepth > parts.length) throw rasterError('invalid_raster_cutover');
+        for (let depth = parts.length - 1; depth >= existingDepth; depth--) {
+            await syncDir('/' + parts.slice(0, depth).join('/'));
+        }
+    }
     if (legacyJournal) await preserveMigration(settings.stateDir, legacyJournal, 'pre-raster');
     await mirror.prepare(guard.publication === 'initial'
         ? { ...options, ...bootstrapOptions, beforeCapture: () => markPublication('capturing') }

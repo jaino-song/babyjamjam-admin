@@ -239,12 +239,14 @@ export async function rollbackRasterArchive(settings, options) {
 `;
 
 const instrument = String.raw`
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 const { readFile, link, open, rename } = fs;
 const { TEST_TOKEN, TEST_EVENTS, TEST_FAIL_LINK, TEST_KILL_LINK, TEST_KILL_RESTORE } = process.env;
 const crash = process.env.TEST_RASTER_CRASH;
+const observeDirectorySyncs = ['fail-state-parent-sync', 'observe-state-parent-sync'].includes(crash);
+const event = (call, path) => appendFileSync(TEST_EVENTS, JSON.stringify({ call, path }) + '\n');
 const kill = () => process.kill(process.pid, 'SIGKILL');
 const observeToken = (path) => {
     if (String(path) === TEST_TOKEN) appendFileSync(TEST_EVENTS, '{"call":"token"}\n');
@@ -253,11 +255,25 @@ fs.readFile = async (path, ...rest) => {
     observeToken(path);
     return readFile(path, ...rest);
 };
-fs.open = async (path, ...rest) => {
+fs.open = async (path, flags, ...rest) => {
     observeToken(path);
-    if (crash === 'before-bootstrap' && String(path).includes('/.bootstrap-')
-        || crash === 'after-blob' && String(path).includes('/.original-')) kill();
-    return open(path, ...rest);
+    const bootstrap = String(path).includes('/.bootstrap-');
+    const original = String(path).includes('/.original-');
+    if (crash === 'before-bootstrap' && bootstrap || crash === 'after-blob' && original) kill();
+    if (observeDirectorySyncs && (bootstrap || original)) event('capture-open', String(path));
+    const handle = await open(path, flags, ...rest);
+    if (observeDirectorySyncs && typeof flags === 'number' && (flags & constants.O_DIRECTORY)) {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => {
+            if (crash === 'fail-state-parent-sync' && path === process.env.HOME + '/outer/base') {
+                event('dir-sync-failed', path);
+                throw new Error('fixture directory sync failed');
+            }
+            await sync();
+            event('dir-sync', String(path));
+        };
+    }
+    return handle;
 };
 fs.rename = async (from, to) => {
     if (String(to).endsWith('/manifest.json') && (crash === 'before-authority' && String(from).includes('/.bootstrap-')
@@ -1482,6 +1498,44 @@ test('real never-started cutover cancels cleanly and reattaches an exact predece
             assert.equal((await fs.stat(f.journal)).ino, (await fs.stat(predecessorRecord(f, legacy))).ino);
         } else await absent(f.journal);
     }
+});
+
+test('real cutover syncs missing state parents before first capture and on retry', async (t) => {
+    const f = await fixture(t, { real: true, remote: false });
+    const base = join(f.home, 'outer', 'base');
+    const stateDir = join(base, 'n1', 'n2', 'state');
+    await fs.mkdir(base, { recursive: true, mode: 0o700 });
+    await fs.mkdir(f.originals, { mode: 0o700 });
+    await f.settings({ stateDir });
+    const path = 'document.pdf';
+    const signed = syntheticPdf('nested state bootstrap');
+    await f.seed(f.publicRoot, [path], [signed]);
+    const parents = [dirname(stateDir), join(base, 'n1'), base];
+    const expectedSyncs = parents.map((path) => ({ call: 'dir-sync', path }));
+    const parentSyncs = (events) => events.filter(({ call, path }) =>
+        ['dir-sync', 'dir-sync-failed'].includes(call) && stateDir.startsWith(path === '/' ? '/' : path + '/'));
+
+    const failed = await stand(f, ['--apply'], 1, { crash: 'fail-state-parent-sync' });
+    assert.deepEqual(parentSyncs(failed.events), [...expectedSyncs.slice(0, -1), { call: 'dir-sync-failed', path: base }]);
+    assert.ok(!names(failed).includes('capture-open'));
+    const guard = await readJson(f.guard);
+    assert.equal(guard.publication, 'initial');
+    assert.equal(guard.bootstrap.rootChains[2].length, base.split('/').length - 1);
+    assert.ok((await fs.stat(stateDir)).isDirectory());
+    await absent(join(stateDir, 'raster-mirror'));
+    assert.deepEqual(await fs.readdir(f.originals), []);
+    await expect(f.publicRoot, [path], [signed]);
+    assert.deepEqual(await remoteWrites(f), []);
+
+    const recovered = await stand(f, ['--apply'], 0, { crash: 'observe-state-parent-sync' });
+    const firstCapture = names(recovered).indexOf('capture-open');
+    assert.ok(firstCapture >= 0);
+    assert.deepEqual(parentSyncs(recovered.events.slice(0, firstCapture)), expectedSyncs);
+    assert.deepEqual(parentSyncs(recovered.events), expectedSyncs);
+    assert.equal((await readJson(f.guard)).phase, 'active');
+    await expect(f.originals, [path], [signed]);
+    await realDerivative(f.publicRoot, path, signed);
+    assert.deepEqual(await remoteWrites(f), []);
 });
 
 test('real first capture resumes across the authority rename and private writes', async (t) => {
