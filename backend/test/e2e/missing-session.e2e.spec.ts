@@ -83,7 +83,6 @@ describeE2E("missing-session admin API and PostgreSQL writes", () => {
         const bus = new ServiceRecordCaseEventBus();
         tokenService = new ServiceRecordTokenService(db);
         editRepo = new ServiceRecordEditRepository(db);
-        entry = new ServiceRecordEntryService(db, tokenService, lifecycle, calendar, undefined, undefined, editRepo);
         const module = await Test.createTestingModule({
             controllers: [AdminServiceRecordController],
             providers: [
@@ -106,6 +105,8 @@ describeE2E("missing-session admin API and PostgreSQL writes", () => {
                 return Boolean(req.user);
             },
         }).compile();
+        entry = new ServiceRecordEntryService(db, tokenService, lifecycle, calendar, undefined, undefined, editRepo,
+            module.get(AdminServiceRecordMissingSessionService));
         app = module.createNestApplication();
         app.useGlobalPipes(new GlobalValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
         await app.init();
@@ -234,6 +235,33 @@ describeE2E("missing-session admin API and PostgreSQL writes", () => {
         expect(ctx).toMatchObject({ tokenId: f.token.id, serviceRecordCaseId: f.record.id, employeeId: f.employee.id });
         return ctx!;
     }
+
+    it.each([false, true])("caregiver inserts then removes a blank under one token (explicit plan: %s)", async (explicitPlan) => {
+        const f = await fixture(explicitPlan);
+        const before = await readDays(f);
+        const planned = (await readRecord(f))?.plannedSessions;
+        const ctx = await caregiver(f);
+        const insert = { action: "insert", serviceDate: targetDate, confirm: false } as const;
+        const preview = await entry.missingSession(ctx, insert);
+        expect(preview).toMatchObject({ sessionIndex: 7, moves, requiresHolidayConfirmation: false });
+        expect(await readDays(f)).toEqual(before);
+        const commit = { ...insert, confirm: true, fingerprint: preview.fingerprint };
+        await expect(entry.missingSession(ctx, commit)).resolves.toMatchObject({ insertionMarker: "1" });
+        await expect(entry.missingSession(ctx, commit)).rejects.toMatchObject({ status: 409 });
+        const context = await entry.getContext(ctx);
+        expect(context.sessions[6]).toMatchObject({ insertedBlank: true, canRemoveBlank: true });
+        const version = context.sessions[6]!.rowVersion;
+        await expect(entry.deleteSession(ctx, 7, "1", version)).rejects.toMatchObject({ status: 409 });
+        const undo = { ...insert, action: "undo" } as const;
+        const removal = await entry.missingSession(ctx, undo, "1", version);
+        expect(removal.moves).toEqual(moves.map(({ from, to, serviceDate }) => ({ from: to, to: from, serviceDate })));
+        await expect(entry.missingSession(ctx, { ...undo, confirm: true, fingerprint: removal.fingerprint }, "1", version))
+            .resolves.toMatchObject({ insertionMarker: "2" });
+        const stable = (day: typeof before[number]) => ({ ...day, updatedAt: undefined });
+        expect((await readDays(f)).map(stable)).toEqual(before.map(stable));
+        expect((await readRecord(f))?.plannedSessions).toEqual(planned);
+        expect(await readAudit(f)).toHaveLength(2);
+    });
 
     it.each([false, true])("preserves rows, keys, signatures and the original link (explicit plan: %s)", async (explicitPlan) => {
         const f = await fixture(explicitPlan);
@@ -538,7 +566,7 @@ describeE2E("missing-session admin API and PostgreSQL writes", () => {
         jest.spyOn(repo, "writeDaysAndPlan").mockImplementationOnce(async (...args) => {
             locked.release();
             await release.entered;
-            await persist(...args);
+            return persist(...args);
         });
         const inserting = post(firstInsert, body(true, fingerprint)).expect(200).then((value) => value);
         await Promise.race([locked.entered, inserting.then(() => { throw new Error("Expected insertion to hold the case lock"); })]);
