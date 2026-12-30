@@ -1,3 +1,4 @@
+import { enqueueContractEndDateSync } from "infrastructure/database/utils/enqueue-contract-end-date-sync";
 import { readBackfilledScalarHousehold } from "application/policies/baby-record-provenance.policy";
 import type { ClientEndDateChangeDecision, ClientTerminationPreview } from "@babyjamjam/shared/types/service-record";
 import type { StartDateChangeMode } from "@babyjamjam/shared/types/start-date-change";
@@ -3226,6 +3227,7 @@ export class ClientService {
                 clientLatched = await this.serviceRecordLifecycleService?.applyCompletionInTransaction(transaction, scope) ?? false;
             }
             await this.serviceRecordLinkService?.recordClientTransitionInTransaction?.(transaction, branchid, id, priorStatusInputs);
+            await enqueueContractEndDateSync(transaction, { ...scope, previousEndDate: currentClient.endDate });
         };
 
         if (this.messageAutomationBranchLockService) {

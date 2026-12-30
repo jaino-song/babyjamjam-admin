@@ -395,6 +395,7 @@ jest.mock("@/hooks/use-send-client-receipt", () => ({
 }));
 
 jest.mock("@/components/app/mobile-redesign/detail-sheet", () => ({
+  DocRowsSkeleton: jest.requireActual("@/components/app/mobile-redesign/detail-sheet").DocRowsSkeleton,
   DetailTabPills: ({ tabs }: { tabs: Array<{ id: string; label: string }> }) => (
     <div role="tablist">{tabs.map((tab) => <button role="tab" key={tab.id}>{tab.label}</button>)}</div>
   ),

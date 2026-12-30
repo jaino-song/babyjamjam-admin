@@ -1,3 +1,4 @@
+import { enqueueContractEndDateSync } from "infrastructure/database/utils/enqueue-contract-end-date-sync";
 import {
     ServiceRecordEditConflictError,
     ServiceRecordEditNotFoundError,
@@ -17,6 +18,13 @@ import {
     assertNoBlockingRevisionDocumentStates,
     ServiceRecordEditRepository,
 } from "infrastructure/database/repositories/service-record-edit.repository";
+
+// Its own spec covers the queued row; here only when a confirm asks for it matters.
+jest.mock("infrastructure/database/utils/enqueue-contract-end-date-sync", () => ({
+    enqueueContractEndDateSync: jest.fn().mockResolvedValue(undefined),
+}));
+const enqueueEndDateSync = jest.mocked(enqueueContractEndDateSync);
+beforeEach(() => enqueueEndDateSync.mockClear());
 
 const branchId = "11111111-1111-4111-8111-111111111111";
 const caseId = "22222222-2222-4222-8222-222222222222";
@@ -1292,6 +1300,9 @@ describe("ServiceRecordEditRepository", () => {
                 where: { id: source.client.id, branchId },
                 data: { endDate: new Date("2026-09-05T00:00:00.000Z") },
             });
+            expect(enqueueEndDateSync.mock.calls).toEqual([[tx, {
+                branchId, clientId: source.client.id, previousEndDate: source.client.endDate,
+            }]]);
             expect(tx.service_record_token.updateMany).toHaveBeenCalledWith({
                 where: {
                     branchId,
@@ -1482,6 +1493,7 @@ describe("ServiceRecordEditRepository", () => {
             ];
             const { tx, confirmed } = await confirmWith(resumePlan, { tokens });
             await confirmed;
+            expect(enqueueEndDateSync).toHaveBeenCalledTimes(1);
             expect(tx.service_record_token.updateMany).toHaveBeenCalledWith({
                 where: {
                     branchId,
@@ -2202,7 +2214,7 @@ describe("ServiceRecordEditRepository", () => {
         }).invalidateSupersededJobs(tx, branchId, caseId, 101, "all")).resolves.toBeUndefined();
 
         const documentUpdate = sqlTextWithValues(tx.$executeRaw.mock.calls[0]?.[0]);
-        expect(documentUpdate).toContain("AND TRUE");
+        expect(documentUpdate).toContain("AND COALESCE(job.request_key, '') NOT LIKE service-record-contract-end-date:%");
         expect(documentUpdate).toContain("job_type IN ('create_document', 'finalize_document')");
         expect(documentUpdate).not.toContain("COALESCE(job.payload->>'kind' = 'service_record_revision', false)");
     });
@@ -2807,7 +2819,7 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         const supersession = sqlText(tx.$executeRaw.mock.calls[0]?.[0]);
         expect(supersession).toContain('UPDATE "eformsign_document_job"');
         expect(supersession).not.toContain("NOT LIKE 'service-record-revision-operations:%'");
-        expect(supersession).toMatch(/AND TRUE\s*$/);
+        expect(supersession).toMatch(/AND COALESCE\(job\.request_key, ''\) NOT LIKE \S*\s*$/);
     });
 
     function mockUnresolvedSibling(tx: ReturnType<typeof setup>["tx"]) {
@@ -3023,6 +3035,9 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
             expect(tx.client.findFirst.mock.calls).toEqual([[{ where, select: { serviceStatus: true, bookingConfirmedAt: true } }]]);
             expect(tx.client.updateMany.mock.calls).toEqual([[{
                 where, data: { ...dbPeriod("2026-09-01", "2026-09-07"), serviceStatus: expectedStatus },
+            }]]);
+            expect(enqueueEndDateSync.mock.calls).toEqual([[tx, {
+                branchId, clientId: source.client.id, previousEndDate: source.client.endDate,
             }]]);
         },
     );

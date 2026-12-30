@@ -74,3 +74,18 @@ For elapsed time, group workflows by PR and tested revision. Measure from
 the earliest workflow creation through the last required check, then through
 the last workflow. Compare revisions with the same selected jobs. A faster
 unit job can leave both times unchanged when another job finishes last.
+
+## Comparing frontend Jest and backend auth E2E
+
+Use the same PR head for every attempt in a measurement set. Rerun all
+selected workflows together and wait for the last one to finish before
+starting another set. Record the head SHA, attempt links and failures.
+Measure from the earliest workflow creation (rerun start for retries) to
+the last workflow completion, including queues. Compare like-for-like
+workflow and test selections.
+
+For frontend Jest, compare the slowest shard and the total number of
+suites across shards. For backend auth E2E, check both tenant isolation
+modes and the real auth, deterministic runtime and conversation task
+suite counts. Report queue delays separately from execution time and
+sum runner time across jobs to make parallelism costs visible.

@@ -34,6 +34,12 @@ function pngChunk(name: string, data: Uint8Array): Buffer {
 }
 
 export function encodeTestPng(width: number, height: number, paint: (x: number, y: number) => Pixel): Uint8Array {
+    return encodeTestPngWithWhiteRows(width, height, height, paint);
+}
+
+export function encodeTestPngWithWhiteRows(
+    width: number, height: number, paintedRows: number, paint: (x: number, y: number) => Pixel,
+): Uint8Array {
     const ihdr = Buffer.alloc(13);
     ihdr.writeUInt32BE(width, 0);
     ihdr.writeUInt32BE(height, 4);
@@ -42,7 +48,7 @@ export function encodeTestPng(width: number, height: number, paint: (x: number, 
 
     const rowSize = width * 3 + 1;
     const rows = Buffer.alloc(rowSize * height);
-    for (let y = 0; y < height; y += 1) {
+    for (let y = 0; y < paintedRows; y += 1) {
         let offset = y * rowSize + 1; // Filter 0.
         for (let x = 0; x < width; x += 1) {
             const pixel = paint(x, y);
@@ -50,6 +56,9 @@ export function encodeTestPng(width: number, height: number, paint: (x: number, 
             rows[offset++] = pixel[1];
             rows[offset++] = pixel[2];
         }
+    }
+    for (let row = paintedRows * rowSize; row < rows.length; row += rowSize) {
+        rows.fill(255, row + 1, row + rowSize); // Leave the scanline filter at 0.
     }
     return Buffer.concat([
         PNG_SIGNATURE,

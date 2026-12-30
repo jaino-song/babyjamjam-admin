@@ -574,6 +574,76 @@ function shallowCheckoutAtBase(text, id) {
   return text.replace(job, () => job.replace(checkoutWithSlowEnv, shallowCheckout));
 }
 
+// Check the exact replacement in the auth job before comparing the historical pins.
+const parallelAuthE2E = String.raw`      - name: Run auth and agent E2E in parallel
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          stage='Auth and agent E2E orchestration'
+          trap 'status=$?; echo "::error::$stage failed (exit $status)" >&2; exit "$status"' ERR
+
+          (
+            stage='Real auth and tenant E2E'
+            pnpm --filter ./backend run test:auth-e2e
+
+            stage='Deterministic agent runtime E2E'
+            AGENT_E2E=1 AGENT_ENABLED=true AGENT_READ_ENABLED=true AGENT_RATE_LIMIT_PER_MINUTE=100 \
+              pnpm --filter ./backend run test:agent-e2e \
+              --testPathIgnorePatterns='test/agent-e2e/runtime/agent-task-.*\.e2e\.spec\.ts$'
+          ) &
+          primary_pid=$!
+
+          (
+            stage='Isolated conversation task migrations'
+            DATABASE_URL=postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test \
+            DIRECT_URL=postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test \
+              pnpm --filter ./backend run db:migrate:deploy
+
+            # Match the exclusion above and isolate live Valkey keys and Jest caches.
+            stage='Isolated conversation task E2E'
+            DATABASE_URL=postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test \
+            DIRECT_URL=postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test \
+            VALKEY_URL=redis://localhost:6379/1 AGENT_E2E=1 \
+              pnpm --filter ./backend run test:agent-e2e \
+              --testPathPatterns='test/agent-e2e/runtime/agent-task-.*\.e2e\.spec\.ts$' \
+              --cacheDirectory='<rootDir>/node_modules/.cache/jest-agent-task-e2e'
+          ) &
+          conversation_pid=$!
+
+          # Collect both results even if a chain fails. Each chain retains errexit.
+          status=0
+          wait "$primary_pid" || status=$?
+          wait "$conversation_pid" || status=$?
+          exit "$status"
+
+`;
+function authE2EAtBase(text, before) {
+  const job = jobText(text, 'auth-e2e');
+  const baseJob = jobText(before, 'auth-e2e');
+  assert.ok(job && baseJob, 'auth-e2e: expected current and historical jobs');
+  const start = job.indexOf('      - name: Run auth and agent E2E in parallel\n');
+  const baseStart = baseJob.indexOf('      - name: Run real auth and tenant E2E\n');
+  assert.ok(start >= 0 && baseStart >= 0, 'auth-e2e: expected parallel step and historical auth steps');
+  assert.equal(job.slice(start), parallelAuthE2E, 'auth-e2e: exact parallel step');
+  return text.replace(job, () => job.slice(0, start) + baseJob.slice(baseStart));
+}
+
+test('backend auth E2E projection rejects changes to the parallel step', () => {
+  const current = readRaw('backend-ci.yml'), before = old('backend-ci.yml');
+  for (const [expected, mutated] of [
+    ['VALKEY_URL=redis://localhost:6379/1', 'VALKEY_URL=redis://localhost:6379'],
+    ['--testPathIgnorePatterns=', '--testPathPatterns='],
+    ['wait "$conversation_pid" || status=$?', 'wait "$conversation_pid" || true'],
+    ["        shell: bash\n        run: |\n          set -Eeuo pipefail",
+      "        continue-on-error: true\n        shell: bash\n        run: |\n          set -Eeuo pipefail"],
+  ]) {
+    assert.ok(parallelAuthE2E.includes(expected), 'auth-e2e: mutation target exists');
+    const mutatedStep = parallelAuthE2E.replace(expected, mutated);
+    assert.throws(() => authE2EAtBase(current.replace(parallelAuthE2E, () => mutatedStep), before), /exact parallel step/);
+  }
+  assert.throws(() => authE2EAtBase(current.replace(parallelAuthE2E, () => parallelAuthE2E.repeat(2)), before), /exact parallel step/);
+});
+
 for (const [file, ids] of Object.entries({
   'shared-contracts-ci.yml': ['shared-contracts'],
   'backend-ci.yml': ['auth-e2e'],
@@ -603,7 +673,7 @@ for (const [file, ids] of Object.entries({
       return workflow.replace(job, () => job.replace(node24Pin, historicalNodePin));
     }, checkoutProjected);
     if (file === 'backend-ci.yml') {
-      assert.equal(jobText(projected, 'auth-e2e'), jobText(before, 'auth-e2e'), 'auth-e2e snapshot');
+      assert.equal(jobText(authE2EAtBase(projected, before), 'auth-e2e'), jobText(before, 'auth-e2e'), 'auth-e2e snapshot');
       // The shard jobs have their own snapshots. Reject any additional settings outside auth-e2e.
       for (const key of ['GIT_HTTP_LOW_SPEED_LIMIT', 'GIT_HTTP_LOW_SPEED_TIME']) {
         assert.equal(projected.split(key).length, before.split(key).length, `${key} outside auth-e2e`);
@@ -1023,10 +1093,10 @@ test('backend scope reads the protected helper and bootstraps full coverage when
   writeFileSync(helper, 'console.log("candidate helper executed"); process.exit(7);\n');
   assert.deepEqual(run('pull_request', base, commit()), full);
 });
-test('backend auth matrix/steps and every operational/deploy block remain byte-identical',()=>{
+test('backend auth matrix, remaining steps, and every operational/deploy block match historical pins',()=>{
   const before = old('backend-ci.yml'), current = read('backend-ci.yml');
   const after = backendWorkflowAtBase(current, 'backend-ci.yml');
-  const a = parse(before).jobs, b = parse(shallowCheckoutAtBase(after, 'auth-e2e')).jobs;
+  const a = parse(before).jobs, b = parse(authE2EAtBase(shallowCheckoutAtBase(after, 'auth-e2e'), before)).jobs;
   assertBackendJobChanges(a,b,'backend-ci.yml',['impact','checks','unit','real-database']);
   for(const id of Object.keys(a).filter(id=>!['verify','auth-e2e','deploy-lightsail'].includes(id))) {
     assert.equal(jobText(after,id),jobText(before,id),`${id} raw block changed`);assert.deepEqual(b[id],a[id]);
