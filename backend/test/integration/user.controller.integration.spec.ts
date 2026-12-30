@@ -281,6 +281,41 @@ describe("UserController (Integration)", () => {
         });
     });
 
+    describe("email input on the admin write routes", () => {
+        const routes = [
+            { name: "POST /users", method: "post", path: "/users", body: { kakaoId: "kakao-1" }, handler: "create" },
+            { name: "PATCH /users", method: "patch", path: "/users?id=user-1", body: {}, handler: "update" },
+            { name: "PATCH /users/:id", method: "patch", path: "/users/user-1", body: {}, handler: "update" },
+        ] as const;
+
+        it.each(routes)("$name passes the email on trimmed and lower-cased", async ({ method, path, body, handler }) => {
+            userService[handler].mockResolvedValue(createMockUser());
+
+            const response = await request(app.getHttpServer())[method](path)
+                .send({ ...body, email: "  Mixed.Case@Example.COM " });
+
+            expect(response.status).toBe(method === "post" ? 201 : 200);
+            expect(userService[handler].mock.calls[0]?.at(-1)).toMatchObject({ email: "mixed.case@example.com" });
+        });
+
+        it.each(routes)("$name rejects a value that is not an email", async ({ method, path, body, handler }) => {
+            const response = await request(app.getHttpServer())[method](path)
+                .send({ ...body, email: "not-an-email" });
+
+            expect(response.status).toBe(400);
+            expect(userService[handler]).not.toHaveBeenCalled();
+        });
+
+        it.each(routes)("$name still accepts a null email", async ({ method, path, body, handler }) => {
+            userService[handler].mockResolvedValue(createMockUser());
+
+            const response = await request(app.getHttpServer())[method](path).send({ ...body, email: null });
+
+            expect(response.status).toBe(method === "post" ? 201 : 200);
+            expect(userService[handler]).toHaveBeenCalledTimes(1);
+        });
+    });
+
     // ============================================
     // GET /users/id - Find By ID
     // ============================================

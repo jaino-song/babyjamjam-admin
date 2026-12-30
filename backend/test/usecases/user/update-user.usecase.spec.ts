@@ -52,6 +52,23 @@ describe("UpdateUserUsecase", () => {
             expect(result.role).toBe("user");
         });
 
+        it("stores the email trimmed and lower-cased so exact-match login lookups find it", async () => {
+            mockRepository.setData([UserFactory.create({ id: "user_1" })]);
+
+            await usecase.execute("user_1", { email: "  Updated.User@Example.COM " });
+
+            const persisted = await mockRepository.findById("user_1");
+            expect(persisted?.email).toBe("updated.user@example.com");
+        });
+
+        it("still clears the email when it is set to null", async () => {
+            mockRepository.setData([UserFactory.create({ id: "user_1", email: "old@example.com" })]);
+
+            const result = await usecase.execute("user_1", { email: null });
+
+            expect(result.email).toBeNull();
+        });
+
         it("should allow an owner to change a user's role", async () => {
             const existingUser = UserFactory.create({ id: "user_1", role: "user" });
             mockRepository.setData([existingUser]);

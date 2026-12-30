@@ -80,6 +80,13 @@ describe("CreateUserUsecase", () => {
             expect(result.kakaoId).toBe("kakao_minimal");
         });
 
+        it("stores the email trimmed and lower-cased so exact-match login lookups find it", async () => {
+            await usecase.execute("kakao_mixed_case", "Mixed", "  New.User@Example.COM ");
+
+            const persisted = await mockRepository.findByKakaoId("kakao_mixed_case");
+            expect(persisted?.email).toBe("new.user@example.com");
+        });
+
         it("should persist new user to repository", async () => {
             // Arrange
             const kakaoId = "kakao_persist_test";

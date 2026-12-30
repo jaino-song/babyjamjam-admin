@@ -14,6 +14,7 @@ import {
     DeleteUserUsecase,
 } from "application/usecases/user";
 import { UserEntity } from "domain/entities/user.entity";
+import { Email } from "domain/value-objects/email.vo";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { AdminAuditActor, AdminAuditEventWriter } from "application/services/admin-audit-event.service";
 import { UserMapper } from "infrastructure/database/mapper/user.mapper";
@@ -643,7 +644,7 @@ export class UserService {
             const roleChanged = params.role !== undefined && params.role !== current.role;
             const data: Prisma.userUpdateInput = {
                 ...(params.name !== undefined ? { name: params.name } : {}),
-                ...(params.email !== undefined ? { email: params.email } : {}),
+                ...(params.email !== undefined ? { email: Email.normalize(params.email) } : {}),
                 ...(params.profileImage !== undefined ? { profileImage: params.profileImage } : {}),
                 ...(params.role !== undefined ? { role: params.role } : {}),
                 ...(roleChanged ? { tokenVersion: { increment: 1 } } : {}),
