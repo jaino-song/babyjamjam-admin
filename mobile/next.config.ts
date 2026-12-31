@@ -22,6 +22,14 @@ const nextConfig: NextConfig = {
         .split(",")
         .map((origin) => origin.trim())
         .filter(Boolean),
+    // Redirect before rendering. A redirect() inside the page commits an empty
+    // /messages screen (and the guard's list skeleton) on client navigation
+    // until the maker loads, so the shell visibly resizes.
+    async redirects() {
+        return [
+            { source: "/messages", destination: "/messages/compose", permanent: false },
+        ];
+    },
     turbopack: {
         root: path.resolve(__dirname, ".."),
     },
