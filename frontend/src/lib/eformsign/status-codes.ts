@@ -35,6 +35,7 @@ import {
   type EformsignStatusInput,
 } from "@babyjamjam/shared/constants/eformsign-status-codes";
 import {
+  calendarForEndDate,
   CONTRACT_DOC_DISPLAY_STATUS_LABELS,
   isContractDocDisplayStatus,
   isContractReviewWindowOpen,
@@ -43,6 +44,8 @@ import {
   type ContractDocDisplayStatusLabel,
 } from "@babyjamjam/shared/constants/eformsign-doc-status";
 import type { KrBusinessDayCalendar } from "@/lib/date/business-days";
+
+export { calendarForEndDate };
 
 export const COMPLETED_CODES = COMPLETED_STATUS_CODES;
 export const EXPIRED_CODES = EXPIRED_STATUS_CODES;
@@ -71,29 +74,6 @@ export function getStatusCategory(statusCode: EformsignStatusInput): EformsignSt
 
 export function mapStatusToLabel(statusCode: EformsignStatusInput): DocumentStatusLabel {
   return getEformsignStatusLabel(statusCode) as DocumentStatusLabel;
-}
-
-/**
- * Display-only guard: a branch calendar only covers the years it loaded, and
- * the shared review-window rule throws for an uncovered year. For labels that
- * would crash a list, hand back `undefined` (the built-in calendar) when the
- * calendar does not cover the end date's year or the year before it (the
- * window opens one business day earlier, which can cross New Year).
- */
-export function calendarForEndDate(
-  contractEndDate: string | null | undefined,
-  calendar: KrBusinessDayCalendar | undefined,
-): KrBusinessDayCalendar | undefined {
-  if (!calendar || !contractEndDate) return calendar;
-  const year = Number(/^(\d{4})/.exec(contractEndDate)?.[1]);
-  if (!Number.isInteger(year)) return calendar;
-  try {
-    calendar.assertSupportedYear(year);
-    calendar.assertSupportedYear(year - 1);
-    return calendar;
-  } catch {
-    return undefined;
-  }
 }
 
 type EformsignWorkflowStatus = {

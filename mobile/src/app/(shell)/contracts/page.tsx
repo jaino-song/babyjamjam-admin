@@ -27,7 +27,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 
-import { isMutationFailureMessage, MESSAGE_HISTORY_STATUS_LABELS, normalizeApiError, resolveProblemPresentation } from "@babyjamjam/shared";
+import {
+  CONTRACT_REVIEW_EDIT_COPY,
+  isContractReviewEditStep,
+  isMutationFailureMessage,
+  MESSAGE_HISTORY_STATUS_LABELS,
+  normalizeApiError,
+  resolveProblemPresentation,
+} from "@babyjamjam/shared";
 import { useEformsignAuth } from "@/hooks/useEformsignAuth";
 import { useEformsignDocumentEvents } from "@/hooks/useEformsignDocumentEvents";
 import {
@@ -40,6 +47,8 @@ import { useEmployees, type Employee } from "@/hooks/useEmployees";
 import { useListInfiniteScroll } from "@/hooks/useListInfiniteScroll";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { useToast } from "@/hooks/use-toast";
+import { useGetAuthUser } from "@/hooks/useGetAuthUser";
+import { canManageBranchFromAuthQuery } from "@/lib/auth/branch-role-policy";
 import { openAuthenticatedEventSource } from "@/lib/api/authenticated-fetch";
 import { useAllVoucherPriceInfos } from "@/hooks/useVoucherData";
 import { fetchAllMessageLogs } from "@/lib/messages/logs";
@@ -84,6 +93,8 @@ import {
   type HeadlessProgressState,
 } from "@/lib/eformsign/headless-progress";
 import { HeadlessProgressModal } from "@/components/app/eformsign/HeadlessProgressModal";
+import { ContractReviewEditPane } from "@/components/app/contracts/ContractReviewEditPane";
+import { SlidingCard } from "@/components/app/mobile-redesign/sliding-card";
 import { ContractLinkConfirmationsNotice } from "@/components/app/contracts/contract-link-confirmations-notice";
 import { ContractPdfViewerPlaceholder } from "@/components/app/contracts/contract-pdf-viewer-placeholder";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
@@ -1423,6 +1434,7 @@ function ContractDetailContent({
   onRefreshMutationOutcome,
   onSendReceiptLink: sendReceiptLink,
   onFocusFinalizeDate,
+  onEditValues,
 }: {
   doc: EformsignDocument;
   metadata?: EformsignDocClientSummary;
@@ -1440,6 +1452,8 @@ function ContractDetailContent({
   onRefreshMutationOutcome: (documentId: string) => void;
   onSendReceiptLink: (doc: EformsignDocument) => void | Promise<void>;
   onFocusFinalizeDate: (documentId: string) => void;
+  /** Passed only to roles that manage the branch. */
+  onEditValues?: (doc: EformsignDocument) => void;
 }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -1489,6 +1503,15 @@ function ContractDetailContent({
   const receiptOperation = mutationOutcomes.find((record) => record.operation === "receipt");
   const isReceiptSendBlocked = receiptOperation?.state === "blocked"
     || receiptOperation?.state === "in-flight";
+  const canEditValues = Boolean(onEditValues)
+    && !isServiceRecord
+    && reviewNeeded
+    && isContractReviewEditStep(doc.current_status?.status_type, doc.current_status?.step_type)
+    && !doc.voided_at;
+  const finalizeOperation = mutationOutcomes.find((record) => record.operation === "finalize");
+  // Completion and an edit of the same document must not run together. A completion that
+  // has ended no longer blocks: the server's lock and live status check cover what is left.
+  const isEditValuesBlocked = finalizeOperation?.state === "in-flight";
   const mutationOutcomeBase = "mobile_contracts_detail-sheet_stack_detail-page_content_mutation-outcome";
   useEffect(() => {
     const downloadControllers = downloadControllersRef.current;
@@ -1644,6 +1667,7 @@ function ContractDetailContent({
                 className="flex-shrink-0 rounded-xl text-v3-text-muted transition-colors hover:bg-v3-dim-white [&_svg]:pointer-events-none [&_svg]:size-5"
                 aria-label="계약 옵션"
                 data-component="mobile_contracts_detail-sheet_stack_detail-page_content_header_menu-trigger"
+                data-slot="contract-options-trigger"
               >
                 <MoreVertical size={20} strokeWidth={2} />
               </Button>
@@ -1693,6 +1717,8 @@ function ContractDetailContent({
       {!isPreviewOpen || (reviewNeeded && onFinalize) ? (
         <MobileDetailActions data-component="mobile_contracts_detail-sheet_stack_detail-page_actions"
           name="contracts"
+          // With 문서 수정 there are three or four actions; the class keeps their labels uncut.
+          className={canEditValues && !isPreviewOpen ? "detail-actions-with-edit" : undefined}
           actions={[
             ...(!isPreviewOpen
               ? [
@@ -1702,6 +1728,18 @@ function ContractDetailContent({
                     onClick: () => setPreviewDocumentId(doc.id),
                     dataComponent: "mobile_contracts_detail-sheet_stack_detail-page_actions_preview",
                   },
+                  ...(canEditValues
+                    ? [
+                        {
+                          label: CONTRACT_REVIEW_EDIT_COPY.action,
+                          variant: "secondary" as const,
+                          onClick: () => onEditValues?.(doc),
+                          disabled: isEditValuesBlocked,
+                          dataComponent: "mobile_contracts_detail-sheet_stack_detail-page_actions_edit",
+                          dataSlot: "contract-edit-values-action",
+                        },
+                      ]
+                    : []),
                   // 영수증 문자 sends the service-end receipt link — this ContractDetailContent
                   // is shared with the 제공기록지 (service-record) detail, which has no receipt
                   // to send, so the action is gated to contracts only (isServiceRecord).
@@ -2048,6 +2086,15 @@ export default function ContractsPage() {
   const contractOperationStateRef = useRef<ContractOperationGuardState>(new Map());
   const [, setContractOperationVersion] = useState(0);
   const isDeleteDocumentBusy = isDeletingDocument || deleteDocument.isPending;
+  const canManageBranch = canManageBranchFromAuthQuery(useGetAuthUser());
+  // Held apart from the button's conditions: a role refetch must not close an open editor.
+  // 문서 수정 slides in inside the detail sheet. `opening` makes each visit a fresh one.
+  const [valuesEdit, setValuesEdit] = useState<{ documentId: string; opening: number } | null>(null);
+  const [isValuesSaving, setIsValuesSaving] = useState(false);
+  const valuesEditOpeningRef = useRef(0);
+  const valuesEditLeftReviewRef = useRef(false);
+  // It belongs to the open document: closing the sheet or changing the document ends it.
+  if (valuesEdit && valuesEdit.documentId !== selectedDoc?.id) setValuesEdit(null);
 
   const beginContractMutation = useCallback(
     (operation: ContractMutationOperation, resourceId: string): boolean => {
@@ -2756,6 +2803,32 @@ export default function ContractsPage() {
     [queryClient],
   );
 
+  const openValuesEdit = useCallback((doc: EformsignDocument) => {
+    valuesEditLeftReviewRef.current = false;
+    valuesEditOpeningRef.current += 1;
+    setValuesEdit({ documentId: doc.id, opening: valuesEditOpeningRef.current });
+  }, []);
+
+  const findValuesEditReturnTarget = useCallback(() => {
+    // A new end date outside the review window takes 문서 수정 away with the next refetch.
+    const editAction = valuesEditLeftReviewRef.current
+      ? null
+      : document.querySelector<HTMLElement>('[data-slot="contract-edit-values-action"]:not(:disabled)');
+    return editAction ?? document.querySelector<HTMLElement>('[data-slot="contract-options-trigger"]');
+  }, []);
+
+  const refreshAfterValuesEdit = useCallback(
+    (documentId: string) => {
+      invalidateContractDocumentQueries(queryClient, [
+        eformsignQueryKeys.documents(),
+        ["eformsign-doc-client-names"],
+        ["eformsign-document-detail", documentId],
+        ["eformsign-document-details"],
+      ]);
+    },
+    [queryClient],
+  );
+
   const focusFinalizeDate = useCallback(
     (documentId: string) => {
       const targetDocument = selectedDetailDoc?.id === documentId
@@ -2906,6 +2979,13 @@ export default function ContractsPage() {
         setSelectedDoc(null);
         setIsAutomationEditorOpen(false);
       }}
+      closeDisabled={isValuesSaving}
+      onEscape={valuesEdit ? () => setValuesEdit(null) : undefined}
+      headerBack={valuesEdit ? {
+        label: "돌아가기",
+        ariaLabel: "계약 상세로 돌아가기",
+        onClick: () => setValuesEdit(null),
+      } : undefined}
       list={
         <div
           className="shell-content contracts-list-content flex-col gap-[calc(8px*var(--glint-ui-scale,1))]"
@@ -3141,34 +3221,65 @@ export default function ContractsPage() {
         activeSection === "automations" && isAutomationEditorOpen ? (
           <ContractAutomationEditor onClose={() => setIsAutomationEditorOpen(false)} />
         ) : selectedDetailDoc ? (
-          <ContractDetailContent
-            doc={selectedDetailDoc}
-            metadata={selectedDocMetadata}
-            isServiceRecord={isServiceRecordDocument(
-              selectedDetailDoc,
-              serviceRecordTemplateIds,
-            )}
-            notificationLogs={notificationLogs}
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
-            onFinalize={openFinalize}
-            onOpenClient={handleOpenClientFromContract}
-            isClientRegistrationPending={isClientRegistrationPending}
-            isDetailLoading={isSelectedDocDetailLoading}
-            onEditSend={handleEditSendFromContract}
-            onDeleteRequest={(doc) => {
-              const operation = getContractOperationRecord(
-                contractOperationStateRef.current,
-                "delete",
-                doc.id,
-              );
-              if (operation?.state === "in-flight" || operation?.state === "blocked") return;
-              setDeleteTargetDoc(doc);
-            }}
-            mutationOutcomes={selectedMutationOutcomes}
-            onRefreshMutationOutcome={refreshMutationOutcome}
-            onSendReceiptLink={handleReceiptLinkSend}
-            onFocusFinalizeDate={focusFinalizeDate}
+          <SlidingCard
+            data-component="mobile_contracts_detail-sheet_stack_detail-page_slide"
+            chrome="plain"
+            open={valuesEdit !== null}
+            detailKey={valuesEdit ? String(valuesEdit.opening) : null}
+            returnFocus={findValuesEditReturnTarget}
+            list={
+              <ContractDetailContent
+                doc={selectedDetailDoc}
+                metadata={selectedDocMetadata}
+                isServiceRecord={isServiceRecordDocument(
+                  selectedDetailDoc,
+                  serviceRecordTemplateIds,
+                )}
+                notificationLogs={notificationLogs}
+                activeTab={activeTab}
+                onTabChange={setActiveTab}
+                onFinalize={openFinalize}
+                onOpenClient={handleOpenClientFromContract}
+                isClientRegistrationPending={isClientRegistrationPending}
+                isDetailLoading={isSelectedDocDetailLoading}
+                onEditSend={handleEditSendFromContract}
+                onDeleteRequest={(doc) => {
+                  const operation = getContractOperationRecord(
+                    contractOperationStateRef.current,
+                    "delete",
+                    doc.id,
+                  );
+                  if (operation?.state === "in-flight" || operation?.state === "blocked") return;
+                  setDeleteTargetDoc(doc);
+                }}
+                mutationOutcomes={selectedMutationOutcomes}
+                onRefreshMutationOutcome={refreshMutationOutcome}
+                onSendReceiptLink={handleReceiptLinkSend}
+                onFocusFinalizeDate={focusFinalizeDate}
+                onEditValues={canManageBranch ? openValuesEdit : undefined}
+              />
+            }
+            detail={valuesEdit ? (
+              <ContractReviewEditPane
+                key={valuesEdit.opening}
+                data-component="mobile_contracts_detail-sheet_stack_detail-page_edit"
+                documentId={valuesEdit.documentId}
+                opening={valuesEdit.opening}
+                onSavingChange={setIsValuesSaving}
+                onClose={(leavesReview) => {
+                  valuesEditLeftReviewRef.current = Boolean(leavesReview);
+                  // A view already left must not close the one opened after it.
+                  setValuesEdit((current) => (current?.opening === valuesEdit.opening ? null : current));
+                }}
+                onDocumentChanged={(saved) => {
+                  refreshAfterValuesEdit(valuesEdit.documentId);
+                  // A completion date typed before the new end date is out of date; prefill again.
+                  if (saved?.contractEndDate !== undefined && finalizeDoc?.id === valuesEdit.documentId) {
+                    setFinalizeEndDateEdit(null);
+                  }
+                }}
+              />
+            ) : null}
           />
         ) : (
           <div className="detail-body" />

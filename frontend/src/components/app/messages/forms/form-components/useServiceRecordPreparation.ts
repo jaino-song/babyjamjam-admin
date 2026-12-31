@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { PrepareServiceRecordLinkResponse } from "@babyjamjam/shared/types/service-record";
 import { caseServiceRecordLinkAssignment, legacyServiceRecordLinkAssignment } from "@babyjamjam/shared/utils";
 import { isIndividualServiceRecordLink, preparedServiceRecordGroup } from "@/features/service-records/api/service-record-link-preparation";
@@ -36,6 +36,7 @@ export function useServiceRecordPreparation({
   const [result, setResult] = useState<{ key: string; value: ServiceRecordLinkPreparation | null } | null>(null);
   const [lastKey, setLastKey] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const inFlight = useRef<{ key: string } | null>(null);
 
   const cases = overview.data?.cases;
   const { eligible, chosen, selected, groupScheduleId } = useMemo(() => {
@@ -62,24 +63,31 @@ export function useServiceRecordPreparation({
   const locked = Boolean(eligible.length || legacyAssignment);
   const online = !overview.isError && !overview.isFetching && !overview.isPaused;
   const key = scheduleId && employeeId !== null && isValidKoreanPhoneNumber(phone) && template
-    ? JSON.stringify([selectionScope, scheduleId, phone, selected, template, serviceStartDate, overview.dataUpdatedAt, attempt])
+    ? JSON.stringify([selectionScope, scheduleId, phone, selected, template, serviceStartDate, attempt])
     : null;
 
   // Clear a previous credential even if the operator later returns to the same selection.
   // A pending refetch hides it immediately while the persisted assignment is checked.
+  // The refetch time must stay out of the key: preparing a link writes a token, which the server
+  // announces as a service-record change, which refetches the overview. Keying on it loops forever.
   if (lastKey !== key) {
     setLastKey(key);
     setResult(null);
   }
   const resultKey = result?.key;
+  // Only a new selection (or unmount) abandons a request. The refetch it causes itself must not.
+  useEffect(() => () => { inFlight.current = null; }, [key]);
   useEffect(() => {
     if (!online || key === null || resultKey === key || scheduleId === undefined || employeeId === null) return;
-    let cancelled = false;
+    if (inFlight.current?.key === key) return;
+    const own = { key };
+    inFlight.current = own;
     const request = selected.length
       ? { employeeId, caseIds: selected.map(({ caseId }) => caseId), recipientPhone: phone }
       : { recipientPhone: phone };
     void serviceRecordsApi.prepareLink(scheduleId, request).then(({ data }) => {
-      if (!cancelled) {
+      if (inFlight.current === own) {
+        inFlight.current = null;
         setResult({
           key,
           value: verifyPreparation(data, employeeId, selected)
@@ -88,9 +96,11 @@ export function useServiceRecordPreparation({
         });
       }
     }).catch(() => {
-      if (!cancelled) setResult({ key, value: null });
+      if (inFlight.current === own) {
+        inFlight.current = null;
+        setResult({ key, value: null });
+      }
     });
-    return () => { cancelled = true; };
   }, [employeeId, key, online, phone, resultKey, scheduleId, selected, serviceStartDate]);
 
   function toggleCase(caseId: string, checked: boolean) {

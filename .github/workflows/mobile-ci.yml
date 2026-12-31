@@ -14,6 +14,7 @@ on:
       - 'scripts/ci/**'
       - '.github/workflows/ci-impact.yml'
       - '.github/workflows/mobile-ci.yml'
+      - '.github/workflows/mobile-unit-ci.yml'
   # No paths filter on pull_request: this job is a REQUIRED check on dev,
   # so it must report on every PR — path-filtered required checks block
   # merges as eternally "expected" when the paths don't match.

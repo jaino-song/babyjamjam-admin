@@ -2167,7 +2167,7 @@ describe("EformsignDocumentJobWorkerService", () => {
             expect(notificationService.sendToBranchUsers).toHaveBeenCalledWith(
                 branchId,
                 "검토완료 처리 실패 · 김산모",
-                "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 다시 처리해 주세요. 서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 PC 화면의 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.",
+                "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 다시 처리해 주세요. 서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.",
                 // Same entry as every other failed staff job: the recovery dialog, which can mark it handled.
                 expect.objectContaining({
                     type: FAILED_TYPE, jobId: JOB_ID, recoveryKind: "manual_send", url: `/contracts?recoverJobId=${JOB_ID}`,
@@ -3673,6 +3673,18 @@ describe("document-job worker Sentry coverage", () => {
                 expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(attempts === 4 ? 1 : 0);
             },
         );
+
+        it("tells the branch about a refusal that follows a waiting notice", async () => {
+            const waiting = await run(jest.fn().mockRejectedValue(problem("DEPENDENCY_UNAVAILABLE")), syncJob(4));
+            const failed = await run(jest.fn().mockRejectedValue(problem("VALIDATION_FAILED")), syncJob(5));
+            const [first, second] = [waiting, failed].map(({ notificationService }) =>
+                notificationService.sendToBranchUsers.mock.calls[0]!);
+            expect(first[1]).toContain("반영 대기");
+            expect(second[1]).toContain("반영 실패");
+            // Same job, so only the outcome keeps the second notice from being dropped as a repeat.
+            expect(waiting.claimed.id).toBe(failed.claimed.id);
+            expect(second[4].dedupe.documentId).not.toBe(first[4].dedupe.documentId);
+        });
 
         it("retries an unexpected error too", async () => {
             const { repository } = await run(jest.fn().mockRejectedValue(new Error("boom")));
