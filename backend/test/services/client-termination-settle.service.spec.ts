@@ -193,6 +193,7 @@ function terminationHarness(
             return Promise.resolve([{ id: "locked" }]);
         }),
         $executeRaw: jest.fn().mockResolvedValue(1),
+        eformsign_doc: { findMany: jest.fn().mockResolvedValue([]) },
         admin_audit_event: audit,
         client: {
             findFirst: jest.fn(({ where, select }: { where: Prisma.clientWhereInput; select: Prisma.clientSelect }) => {

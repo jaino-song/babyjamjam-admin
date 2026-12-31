@@ -3407,6 +3407,7 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
                     updateMany: jest.fn(async ({ data }) => { Object.assign(client, data); return { count: 1 }; }),
                 },
                 client_baby: { findMany: jest.fn().mockResolvedValue([]) },
+                eformsign_doc: { findMany: jest.fn().mockResolvedValue([]) },
                 service_record_case: {
                     ...h.transactionClient.service_record_case,
                     findFirst: jest.fn().mockResolvedValue(record),

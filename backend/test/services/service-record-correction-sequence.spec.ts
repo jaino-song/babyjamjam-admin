@@ -32,6 +32,11 @@ import { pinToday, unpinToday } from "../utils/pin-today";
 import { matchesWhere } from "../utils/prisma-where-evaluator";
 import { SequenceStore, type Row } from "../utils/service-record-sequence-store";
 
+// The store models no contracts, so there is nothing to queue here; the queue has its own specs.
+jest.mock("infrastructure/database/utils/enqueue-contract-end-date-sync", () => ({
+    enqueueContractEndDateSync: jest.fn().mockResolvedValue(undefined),
+}));
+
 // ---------------------------------------------------------------------------------------------
 // Identities (synthetic). 가상산모 is the client; 가상관리사갑 (A) served first, 가상관리사을 (B) took over.
 // ---------------------------------------------------------------------------------------------
