@@ -19,6 +19,8 @@ import {
     MESSAGE_RECORD_REASON_LABEL,
     MESSAGE_RECIPIENT_LABELS,
     getMessageTemplateLabel,
+    CONTRACT_REVIEW_EDIT_COPY,
+    isContractReviewEditStep,
 } from "@babyjamjam/shared";
 import { formatBirthdayYYMMDD } from "@babyjamjam/shared/utils/birthday";
 import { isRealIsoDate } from "@babyjamjam/shared/utils/field-validation-message";
@@ -94,12 +96,12 @@ import {
     DetailTabs,
 } from "@/components/app/v3";
 import { formatKoreanPhoneNumber, normalizeKoreanPhoneLookupKey } from "@/lib/phone";
-import { mapDocStatusLabel, normalizeStatusCode, type DocumentStatusLabel } from "@/lib/eformsign/status-codes";
+import { mapDocStatusLabel, type DocumentStatusLabel } from "@/lib/eformsign/status-codes";
 import type { EformsignDocument } from "@/lib/eformsign/types";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { eformsignApi, type EformsignLinkConfirmation, type LocalEformsignDocRecord } from "@/services/api";
 import { ServiceRecordLinkResetDialog, type ServiceRecordLinkResetSelection } from "@/components/app/clients/ServiceRecordLinkResetDialog";
-import { CONTRACT_REVIEW_EDIT_COPY, ContractReviewEditDialog } from "@/components/app/clients/ContractReviewEditDialog";
+import { ContractReviewEditDialog } from "@/components/app/clients/ContractReviewEditDialog";
 import { ContractLinkConfirmDialog } from "@/components/app/clients/ContractLinkConfirmDialog";
 import {
     clientContractDocsQueryKey,
@@ -969,14 +971,10 @@ function ClientContractsList({
                     statusLabel !== "철회됨" &&
                     statusLabel !== "기간 만료" &&
                     statusLabel !== "파기됨";
-                // 검토 필요 can also come from the step name; the server edits only 070 and 001/06.
-                const providerStatus = normalizeStatusCode(doc.statusType);
-                const isAtReviewerStep =
-                    providerStatus === "070" || (providerStatus === "001" && doc.stepType?.trim() === "06");
                 const isReviewEditable =
                     canEditContracts &&
                     doc.documentKind === "contract" &&
-                    isAtReviewerStep &&
+                    isContractReviewEditStep(doc.statusType, doc.stepType) &&
                     statusLabel === "검토 필요" &&
                     !isVoided;
                 return (

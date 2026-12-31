@@ -5,6 +5,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useEffectEvent,
   useId,
   useLayoutEffect,
@@ -17,7 +18,7 @@ import type {
   PointerEvent as ReactPointerEvent,
   ReactNode,
 } from "react";
-import { Search, X } from "lucide-react";
+import { ChevronLeft, Search, X } from "lucide-react";
 import Link from "next/link";
 
 import { ActionRow } from "@/components/ui/action-row";
@@ -46,6 +47,7 @@ export type DetailAction = {
   busyLabel?: string;
   ariaLabel?: string;
   dataComponent?: string;
+  dataSlot?: string;
   className?: string;
 };
 
@@ -63,6 +65,17 @@ const SHEET_DRAG_COMMIT_VELOCITY_PX_PER_MS = 0.5;
 const SHEET_DRAG_VELOCITY_RECENCY_MS = 100;
 const SHEET_DRAG_INTERACTIVE_SELECTOR =
   'button,a,input,select,textarea,[role="button"]';
+const SHEET_LEVEL_FADE_FALLBACK_MS = 450;
+
+/** A level of the sheet's content with its own way back, shown in the sheet header. */
+export type MobileDetailHeaderBack = {
+  label: string;
+  ariaLabel: string;
+  onClick: () => void;
+};
+
+/** What the header still draws of a level. "fade" leaves within the sheet, "sheet" goes down with it. */
+type SheetHeaderLevel = Omit<MobileDetailHeaderBack, "onClick"> & { exit: "fade" | "sheet" | null };
 
 const RADIX_MODAL_SELECTOR = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
 const SHEET_OVERLAY_SELECTOR = [
@@ -219,6 +232,8 @@ export function MobileDetailStack({
   sheetTitle,
   closeLabel = "상세 닫기",
   closeDisabled,
+  onEscape,
+  headerBack,
 }: {
   "data-component": string;
   /** @internal Zero-DOM wrapper identity; route callers must not override this. */
@@ -250,33 +265,75 @@ export function MobileDetailStack({
   sheetTitle?: ReactNode;
   closeLabel?: string;
   closeDisabled?: boolean;
+  /** Takes Escape instead of closing, for content with a level of its own to go back from. */
+  onEscape?: () => void;
+  /** Puts a back control in the header. `closeDisabled` holds it too. */
+  headerBack?: MobileDetailHeaderBack;
 }) {
   const sheetRef = useRef<HTMLDivElement>(null);
   const scrimRef = useRef<HTMLButtonElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
   const pendingRestoreRef = useRef<{ opener: HTMLElement | null } | null>(null);
   const sheetTitleId = useId();
+  const titleIdCountRef = useRef(0);
   const isModal = detailRole === "dialog" && detailAriaModal === true;
   const closeFromKeyboard = useEffectEvent(() => {
-    if (!closeDisabled) onClose();
+    if (!closeDisabled) (onEscape ?? onClose)();
   });
+  const headerDataComponent =
+    sheetHeaderDataComponent ?? `${detailDataComponent ?? `${dataComponent}_stack_detail-page`}_header`;
+  const backRef = useRef<HTMLButtonElement>(null);
+  // It outlives the prop, so the control can fade out.
+  const [level, setLevel] = useState<SheetHeaderLevel | null>(null);
+  const isLevelLeaving = level?.exit === "fade";
+  if (headerBack) {
+    const { label, ariaLabel } = headerBack;
+    if (!level || level.exit || level.label !== label || level.ariaLabel !== ariaLabel) {
+      setLevel({ label, ariaLabel, exit: null });
+    }
+  } else if (level && !level.exit) {
+    setLevel({ ...level, exit: isOpen ? "fade" : "sheet" });
+  } else if (level?.exit === "sheet" && isOpen) {
+    setLevel(null);
+  }
+
+  useEffect(() => {
+    if (!isLevelLeaving) return;
+    const timeout = setTimeout(() => setLevel(null), SHEET_LEVEL_FADE_FALLBACK_MS);
+    return () => clearTimeout(timeout);
+  }, [isLevelLeaving]);
+
+  // Runs after the content's own focus handling, as effects run inside out, so the control keeps it.
+  const hasHeaderBack = Boolean(headerBack);
+  useEffect(() => {
+    if (hasHeaderBack) backRef.current?.focus({ preventScroll: true });
+  }, [hasHeaderBack]);
 
   useLayoutEffect(() => {
     const sheet = sheetRef.current;
     if (!sheet || !isModal || !isOpen || detailAriaLabelledBy) return;
 
     const updateLabel = () => {
-      const title = sheet.querySelector<HTMLElement>("[data-slot='sheet-title'], .client-detail-name, h1, h2, h3");
+      const titles = Array.from(sheet.querySelectorAll<HTMLElement>("[data-slot='sheet-title'], .client-detail-name, h1, h2, h3"));
+      // Skips a heading in content that is inert, such as the pane a slide left behind.
+      const title = titles.find((element) => {
+        const inert = element.closest("[inert]");
+        return !inert || inert === sheet || !sheet.contains(inert);
+      }) ?? titles[0];
       if (!title) {
         sheet.removeAttribute("aria-labelledby");
         return;
       }
-      if (!title.id) title.id = sheetTitleId;
+      // The name can move between headings, so each one needs an id of its own.
+      if (!title.id) {
+        const count = titleIdCountRef.current++;
+        title.id = count === 0 ? sheetTitleId : `${sheetTitleId}-${count}`;
+      }
       sheet.setAttribute("aria-labelledby", title.id);
     };
     updateLabel();
     const observer = new MutationObserver(updateLabel);
-    observer.observe(sheet, { childList: true, subtree: true });
+    observer.observe(sheet, { childList: true, subtree: true, attributeFilter: ["inert"] });
     return () => observer.disconnect();
   }, [detailAriaLabelledBy, isModal, isOpen, sheetTitleId]);
 
@@ -619,10 +676,7 @@ export function MobileDetailStack({
             onPointerCancel={(event) => finishSheetDrag(event, true)}
           />
           <div
-            data-component={
-              sheetHeaderDataComponent ??
-              `${detailDataComponent ?? `${dataComponent}_stack_detail-page`}_header`
-            }
+            data-component={headerDataComponent}
             data-slot="sheet-header"
             className={cn("sheet-header", sheetHeaderClassName)}
             onPointerDown={handleSheetPointerDown}
@@ -630,13 +684,38 @@ export function MobileDetailStack({
             onPointerUp={(event) => finishSheetDrag(event, false)}
             onPointerCancel={(event) => finishSheetDrag(event, true)}
           >
+            {level ? (
+              <div
+                data-slot="sheet-level"
+                className={cn("sheet-level", isLevelLeaving && "is-leaving")}
+                inert={isLevelLeaving || undefined}
+                aria-hidden={isLevelLeaving || undefined}
+                onAnimationEnd={(event) => {
+                  if (isLevelLeaving && event.target === event.currentTarget) setLevel(null);
+                }}
+              >
+                <button
+                  ref={backRef}
+                  type="button"
+                  data-component={`${headerDataComponent}_back`}
+                  data-slot="sheet-level-back"
+                  className="sheet-level-back"
+                  aria-label={level.ariaLabel}
+                  disabled={!isLevelLeaving && closeDisabled}
+                  onClick={headerBack?.onClick}
+                >
+                  <ChevronLeft aria-hidden="true" size={20} />
+                  <span>{level.label}</span>
+                </button>
+              </div>
+            ) : null}
             {sheetTitle ? (
               <span data-slot="sheet-title" className="sheet-title">
                 {sheetTitle}
               </span>
             ) : null}
             <button
-              data-component={`${sheetHeaderDataComponent ?? `${detailDataComponent ?? `${dataComponent}_stack_detail-page`}_header`}_close`}
+              data-component={`${headerDataComponent}_close`}
               data-slot="sheet-close"
               type="button"
               className="sheet-close"
@@ -664,6 +743,9 @@ export function MobileDetailSheet({
   detail,
   detailDataComponent,
   sheetTitle,
+  closeDisabled,
+  onEscape,
+  headerBack,
 }: {
   "data-component": string;
   name: string;
@@ -678,6 +760,9 @@ export function MobileDetailSheet({
    * one generated `data-component` value.
    */
   detailDataComponent?: string;
+  closeDisabled?: boolean;
+  onEscape?: () => void;
+  headerBack?: MobileDetailHeaderBack;
 }) {
   return (
     <MobileDetailStack
@@ -691,6 +776,9 @@ export function MobileDetailSheet({
       detailRole="dialog"
       detailAriaModal
       sheetTitle={sheetTitle}
+      closeDisabled={closeDisabled}
+      onEscape={onEscape}
+      headerBack={headerBack}
       sectionClassName="mobile-detail-sheet relative flex flex-col flex-1 min-h-0 overflow-hidden -mx-4 -mb-24"
       sectionStyle={{ minHeight: "var(--mobile-detail-sheet-min-height, calc(100dvh - 80px))" }}
     >
@@ -838,6 +926,7 @@ export function MobileDetailActions({
               className={actionClassName}
               aria-label={action.ariaLabel}
               data-component={action.dataComponent ?? `${dataComponent}_action-${index + 1}`}
+              data-slot={action.dataSlot}
             >
               {action.label}
             </Link>
@@ -855,6 +944,7 @@ export function MobileDetailActions({
             aria-label={action.ariaLabel}
             data-loading={action.busy ? "" : undefined}
             data-component={action.dataComponent ?? `${dataComponent}_action-${index + 1}`}
+            data-slot={action.dataSlot}
           >
             <ButtonLoadingContent loading={action.busy} loadingLabel={action.busyLabel ?? "처리 중"}>
               {action.label}

@@ -1534,6 +1534,7 @@ export default function MessagesPage() {
     requiresRecipientName,
     deliveryMode,
     serviceRecordLinkPreparation,
+    onServiceRecordLinkRejected,
     receiptLinkPreparation,
     templateReady = true,
   }) => {
@@ -1557,6 +1558,7 @@ export default function MessagesPage() {
           requiresRecipientName={requiresRecipientName}
           deliveryMode={deliveryMode}
           serviceRecordLinkPreparation={serviceRecordLinkPreparation}
+          onServiceRecordLinkRejected={onServiceRecordLinkRejected}
           receiptLinkPreparation={receiptLinkPreparation}
           className="max-xl:min-w-0 xl:h-full"
           formId={TEMPLATE_SEND_FORM_ID}

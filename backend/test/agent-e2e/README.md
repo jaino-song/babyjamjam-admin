@@ -49,10 +49,8 @@ What it does:
 4. Exports `DATABASE_URL`/`DIRECT_URL` pinned to the exact approved target
    above, and re-checks that literal value before every migrate/test
    invocation.
-5. Exports the same CI job-level environment
-   `.github/workflows/backend-ci.yml`'s `auth-e2e` job sets for this step
-   (dummy JWT/HMAC secrets, `VALKEY_URL` pointing at a port nothing listens
-   on locally, etc.) — no live service, no real credential.
+5. Mirrors the `auth-e2e` job's test configuration with local dummy JWT/HMAC
+   secrets and `VALKEY_URL` pointed at an unused local port.
 6. Reads only the **key names** (never the values) declared in
    `backend/.env` and exports an **empty** value for every key it does not
    already own, so NestJS `ConfigModule`'s env-file fallback — which loads
@@ -78,9 +76,10 @@ This suite needs Valkey (for its deterministic scheduling/lease behavior)
 and a seeded auth fixture set up by `db:seed:auth-e2e`. Neither Valkey nor
 that seed step exists in a plain local setup on this machine (no Docker), so
 **this suite is CI-only** — see the `auth-e2e` job in
-`.github/workflows/backend-ci.yml`, which runs it against the `postgres`,
-`valkey`, and `mailpit` service containers before the isolated
-conversation-task suite above runs against the separate
-`conversation-postgres` service container. Do not try to run it locally with
-the script above; it is intentionally out of scope for
-`run-agent-task-e2e-local.sh`.
+`.github/workflows/backend-ci.yml`. After migrations and fixture seeding on
+the primary Postgres service, real auth and tenant E2E run before deterministic
+agent runtime E2E on that service. The conversation-task migrations and suite
+run in parallel with this chain on the separate `conversation-postgres` service.
+The primary chain uses Valkey DB 0. The conversation-task Jest command uses
+Valkey DB 1 and its own Jest cache. Run the local helper above for the
+conversation-task suite only.

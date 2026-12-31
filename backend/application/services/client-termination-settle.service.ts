@@ -1,3 +1,4 @@
+import { enqueueContractEndDateSync } from "infrastructure/database/utils/enqueue-contract-end-date-sync";
 import { HttpException, Injectable, Logger, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type { Prisma } from "@prisma/client";
@@ -236,6 +237,7 @@ export class ClientTerminationSettleService {
                 data: { endDate: new Date(endDate) },
             });
             if (updated.count !== 1) throw writeTargetChanged();
+            await enqueueContractEndDateSync(tx, { ...scope, previousEndDate: client.endDate });
 
             await this.syncCounts(tx, scope, calendar, plan.cases, casesBeforePress);
 

@@ -445,8 +445,8 @@ function frontendStepsAtBase(checks, previousSteps) {
   assert.deepEqual(strategy, {
     'fail-fast': false,
     'max-parallel': 3,
-    matrix: {lane: ['jest-1', 'jest-2', 'static', 'build']},
-  }, 'frontend checks require the exact four-lane matrix');
+    matrix: {lane: ['jest-1', 'jest-2', 'static']},
+  }, 'frontend checks require the exact three-lane matrix');
   assert.deepEqual(job, {
     name: 'frontend application checks (${{ matrix.lane }})',
     needs: 'impact',
@@ -469,12 +469,25 @@ function frontendStepsAtBase(checks, previousSteps) {
   }
 
   const staticSteps = ['Type check', 'Lint', 'data-component re-entry guard', 'UI architecture gate', 'e2e copy drift gate'];
-  // Project only the validated lane predicates and Jest split out of the pinned comparison.
+  const buildCommand = previousSteps.find(step => step.name === 'Build').run;
+  // Validate each scheduling change before projecting back to the pinned steps.
   return [...steps.slice(0, firstShard), unitTests, ...steps.slice(firstShard + 2)].map(step => {
-    const lane = step.name === 'Build' ? 'build' : staticSteps.includes(step.name) ? 'static' : undefined;
-    if (lane === undefined) return step;
+    if (step.name === 'Install dependencies') {
+      const {id, ...historicalStep} = step;
+      assert.equal(id, 'install', 'frontend Build requires the frozen install outcome');
+      return historicalStep;
+    }
+    if (step.name === 'Build') {
+      const {if: condition, run, ...historicalStep} = step;
+      assert.equal(condition, "${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == 'static' }}",
+        'frontend Build requires the static lane, successful install, and no cancellation');
+      assert.equal(run, `rm -f -- frontend/tsconfig.tsbuildinfo\n${buildCommand}\n`,
+        'frontend Build clears only the type-check cache before running the pinned build command');
+      return {...historicalStep, run: buildCommand};
+    }
+    if (!staticSteps.includes(step.name)) return step;
     const {if: condition, ...historicalStep} = step;
-    assert.equal(condition, laneCondition(lane), `frontend ${step.name} must run in the ${lane} lane`);
+    assert.equal(condition, laneCondition('static'), `frontend ${step.name} must run in the static lane`);
     return historicalStep;
   });
 }
@@ -526,12 +539,13 @@ test('frontend checks reject matrix, shard, setup and gate regressions', async t
     'preserve all existing frontend application checks');
   assertFrontendChecks(checks);
   const cases = [
-    ['missing matrix lane', job => job.strategy.matrix.lane.pop(), /exact four-lane matrix/],
-    ['excluded matrix lane', job => { job.strategy.matrix.exclude = [{lane: 'jest-2'}]; }, /exact four-lane matrix/],
-    ['fail-fast enabled', job => { job.strategy['fail-fast'] = true; }, /exact four-lane matrix/],
-    ['missing parallel limit', job => { delete job.strategy['max-parallel']; }, /exact four-lane matrix/],
-    ['four simultaneous lanes', job => { job.strategy['max-parallel'] = 4; }, /exact four-lane matrix/],
-    ['build offered before Jest', job => { job.strategy.matrix.lane = ['build', 'jest-1', 'jest-2', 'static']; }, /exact four-lane matrix/],
+    ['missing matrix lane', job => job.strategy.matrix.lane.pop(), /exact three-lane matrix/],
+    ['excluded matrix lane', job => { job.strategy.matrix.exclude = [{lane: 'jest-2'}]; }, /exact three-lane matrix/],
+    ['fail-fast enabled', job => { job.strategy['fail-fast'] = true; }, /exact three-lane matrix/],
+    ['missing parallel limit', job => { delete job.strategy['max-parallel']; }, /exact three-lane matrix/],
+    ['four simultaneous lanes', job => { job.strategy['max-parallel'] = 4; }, /exact three-lane matrix/],
+    ['standalone build lane restored', job => job.strategy.matrix.lane.push('build'), /exact three-lane matrix/],
+    ['static offered before Jest', job => { job.strategy.matrix.lane = ['static', 'jest-1', 'jest-2']; }, /exact three-lane matrix/],
     ['job continue-on-error', job => { job['continue-on-error'] = true; }, /failure behavior/],
     ['missing first Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (1/2)'); }, /first Jest shard/],
     ['missing second Jest shard', job => { job.steps = job.steps.filter(step => step.name !== 'Unit tests (2/2)'); }, /require Jest shard 2\/2/],
@@ -539,11 +553,24 @@ test('frontend checks reject matrix, shard, setup and gate regressions', async t
     ['misrouted Jest shard', (_, step) => { step('Unit tests (2/2)').if = step('Unit tests (1/2)').if; }, /require Jest shard 2\/2/],
     ['shard continue-on-error', (_, step) => { step('Unit tests (1/2)')['continue-on-error'] = true; }, /require Jest shard 1\/2/],
     ['conditional install', (_, step) => { step('Install dependencies').if = "matrix.lane == 'static'"; }, /preserve all existing frontend application checks/],
+    ['missing install outcome ID', (_, step) => { delete step('Install dependencies').id; }, /requires the frozen install outcome/],
+    ['install failure ignored', (_, step) => { step('Install dependencies')['continue-on-error'] = true; }, /preserve all existing frontend application checks/],
     ['shallow checkout', job => { job.steps[0].with['fetch-depth'] = 1; }, /preserve all existing frontend application checks/],
     ['missing DOM guard', job => { job.steps = job.steps.filter(step => step.name !== 'data-component re-entry guard'); }, /preserve all existing frontend application checks/],
     ['changed copy drift gate', (_, step) => { step('e2e copy drift gate').run += ' || true'; }, /preserve all existing frontend application checks/],
     ['skipped UI architecture gate', (_, step) => { step('UI architecture gate').if = false; }, /must run in the static lane/],
-    ['wrong build lane', (_, step) => { step('Build').if = "matrix.lane == 'static'"; }, /must run in the build lane/],
+    ['wrong build lane', (_, step) => { step('Build').if = step('Build').if.replace("'static'", "'jest-1'"); }, /Build requires the static lane/],
+    ['build skipped after static failure', (_, step) => { step('Build').if = "matrix.lane == 'static'"; }, /Build requires the static lane/],
+    ['build runs after failed setup', (_, step) => { step('Build').if = step('Build').if.replace("steps.install.outcome == 'success' && ", ''); }, /Build requires the static lane/],
+    ['build uses install conclusion instead of outcome', (_, step) => { step('Build').if = step('Build').if.replace('outcome', 'conclusion'); }, /Build requires the static lane/],
+    ['build runs after cancellation', (_, step) => { step('Build').if = step('Build').if.replace('!cancelled()', 'always()'); }, /Build requires the static lane/],
+    ['build runs before static checks', job => {
+      const firstStatic = job.steps.findIndex(step => step.name === 'Type check');
+      job.steps.splice(firstStatic, 0, job.steps.pop());
+    }, /preserve all existing frontend application checks/],
+    ['build cache cleanup omitted', (_, step) => { step('Build').run = step('Build').run.split('\n').slice(1).join('\n'); }, /clears only the type-check cache/],
+    ['build cleanup can remove other files', (_, step) => { step('Build').run = step('Build').run.replace('rm -f -- frontend/tsconfig.tsbuildinfo', 'git clean -fdx'); }, /clears only the type-check cache/],
+    ['build failure ignored', (_, step) => { step('Build')['continue-on-error'] = true; }, /preserve all existing frontend application checks/],
     ['step continue-on-error', (_, step) => { step('Lint')['continue-on-error'] = true; }, /preserve all existing frontend application checks/],
   ];
   for (const [label, mutate, error] of cases) {
@@ -552,6 +579,36 @@ test('frontend checks reject matrix, shard, setup and gate regressions', async t
       mutate(copy, name => copy.steps.find(step => step.name === name));
       assert.throws(() => assertFrontendChecks(copy), error);
     });
+  }
+});
+test('frontend Build can follow a static failure and verify still requires matrix success', () => {
+  const file = 'frontend-ci.yml';
+  const {checks} = parse(read(file)).jobs;
+  const previousSteps = parse(old(file)).jobs.verify.steps;
+  assert.deepEqual(frontendStepsAtBase(checks, previousSteps), previousSteps);
+  const predicate = checks.steps.find(step => step.name === 'Build').if.slice(3, -2).trim();
+  // Explicit status functions suppress GitHub's implicit success() guard.
+  const hasStatusFunction = /\b(?:always|cancelled|failure|success)\(/.test(predicate);
+  const buildCondition = Function('matrix', 'steps', 'cancelled', `return (${predicate});`);
+  const scenarios = [
+    ['static checks succeed', 'static', 'success', 'success', false, true],
+    ['a static check fails', 'static', 'success', 'failure', false, true],
+    ['checkout or setup fails', 'static', 'skipped', 'failure', false, false],
+    ['install fails', 'static', 'failure', 'failure', false, false],
+    ['install is cancelled', 'static', 'cancelled', 'cancelled', true, false],
+    ['cancelled after install', 'static', 'success', 'cancelled', true, false],
+    ['first Jest lane', 'jest-1', 'success', 'success', false, false],
+    ['second Jest lane', 'jest-2', 'success', 'success', false, false],
+  ];
+  for (const [label, lane, outcome, status, cancelled, expected] of scenarios) {
+    const allowedByStatus = hasStatusFunction || status === 'success';
+    assert.equal(allowedByStatus && buildCondition({lane}, {install: {outcome}}, () => cancelled), expected, label);
+  }
+
+  const routing = classifyPaths(['frontend/src/page.tsx']);
+  assert.equal(complete(routing, 'frontend', 'success', 'success', 'true'), true);
+  for (const result of ['failure', 'cancelled', 'skipped']) {
+    assert.throws(() => complete(routing, 'frontend', 'success', result, 'true'), /Checks did not complete as selected/);
   }
 });
 const shallowCheckoutBase = '57725af847aae0f88fb68b966eb905ebf98d3d5b';
@@ -572,6 +629,113 @@ function shallowCheckoutAtBase(text, id) {
   const job = jobText(text, id);
   assert.ok(job?.includes(checkoutWithSlowEnv), `${id}: exact step-scoped shallow checkout`);
   return text.replace(job, () => job.replace(checkoutWithSlowEnv, shallowCheckout));
+}
+
+// Check the exact replacement in the auth job before comparing the historical pins.
+const parallelAuthE2E = String.raw`      - name: Run auth and agent E2E in parallel
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          stage='Auth and agent E2E orchestration'
+          trap 'status=$?; echo "::error::$stage failed (exit $status)" >&2; exit "$status"' ERR
+
+          (
+            stage='Real auth and tenant E2E'
+            pnpm --filter ./backend run test:auth-e2e
+
+            stage='Deterministic agent runtime E2E'
+            AGENT_E2E=1 AGENT_ENABLED=true AGENT_READ_ENABLED=true AGENT_RATE_LIMIT_PER_MINUTE=100 \
+              pnpm --filter ./backend run test:agent-e2e \
+              --testPathIgnorePatterns='test/agent-e2e/runtime/agent-task-.*\.e2e\.spec\.ts$'
+          ) &
+          primary_pid=$!
+
+          (
+            stage='Isolated conversation task migrations'
+            DATABASE_URL=postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test \
+            DIRECT_URL=postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test \
+              pnpm --filter ./backend run db:migrate:deploy
+
+            # Match the exclusion above and isolate live Valkey keys and Jest caches.
+            stage='Isolated conversation task E2E'
+            DATABASE_URL=postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test \
+            DIRECT_URL=postgresql://bjj_test@127.0.0.1:55433/bjj_conversation_test \
+            VALKEY_URL=redis://localhost:6379/1 AGENT_E2E=1 \
+              pnpm --filter ./backend run test:agent-e2e \
+              --testPathPatterns='test/agent-e2e/runtime/agent-task-.*\.e2e\.spec\.ts$' \
+              --cacheDirectory='<rootDir>/node_modules/.cache/jest-agent-task-e2e'
+          ) &
+          conversation_pid=$!
+
+          # Collect both results even if a chain fails. Each chain retains errexit.
+          status=0
+          wait "$primary_pid" || status=$?
+          wait "$conversation_pid" || status=$?
+          exit "$status"
+
+`;
+function authE2EAtBase(text, before) {
+  const job = jobText(text, 'auth-e2e');
+  const baseJob = jobText(before, 'auth-e2e');
+  assert.ok(job && baseJob, 'auth-e2e: expected current and historical jobs');
+  const start = job.indexOf('      - name: Run auth and agent E2E in parallel\n');
+  const baseStart = baseJob.indexOf('      - name: Run real auth and tenant E2E\n');
+  assert.ok(start >= 0 && baseStart >= 0, 'auth-e2e: expected parallel step and historical auth steps');
+  assert.equal(job.slice(start), parallelAuthE2E, 'auth-e2e: exact parallel step');
+  return text.replace(job, () => job.slice(0, start) + baseJob.slice(baseStart));
+}
+
+test('backend auth E2E projection rejects changes to the parallel step', () => {
+  const current = readRaw('backend-ci.yml'), before = old('backend-ci.yml');
+  for (const [expected, mutated] of [
+    ['VALKEY_URL=redis://localhost:6379/1', 'VALKEY_URL=redis://localhost:6379'],
+    ['--testPathIgnorePatterns=', '--testPathPatterns='],
+    ['wait "$conversation_pid" || status=$?', 'wait "$conversation_pid" || true'],
+    ["        shell: bash\n        run: |\n          set -Eeuo pipefail",
+      "        continue-on-error: true\n        shell: bash\n        run: |\n          set -Eeuo pipefail"],
+  ]) {
+    assert.ok(parallelAuthE2E.includes(expected), 'auth-e2e: mutation target exists');
+    const mutatedStep = parallelAuthE2E.replace(expected, mutated);
+    assert.throws(() => authE2EAtBase(current.replace(parallelAuthE2E, () => mutatedStep), before), /exact parallel step/);
+  }
+  assert.throws(() => authE2EAtBase(current.replace(parallelAuthE2E, () => parallelAuthE2E.repeat(2)), before), /exact parallel step/);
+});
+
+function mobileUnitOwnershipAtBase(text) {
+  const job = jobText(text, 'mobile-unit');
+  assert.ok(job, 'mobile-unit: expected job');
+  const currentFallback = "        if: ${{ steps.jest-owner.outcome != 'success' || steps.jest-owner.outputs.owner != 'mobile-ci' }}";
+  const historicalFallback = "        if: ${{ steps.jest-owner.outputs.owner != 'mobile-ci' }}";
+  const changes = [
+    ['Jest owner decision', [
+      "          const devPullRequest = process.env.GITHUB_EVENT_NAME === 'pull_request' && process.env.PR_BASE_REF === 'dev';",
+      "          const devPush = process.env.GITHUB_EVENT_NAME === 'push' && process.env.GITHUB_REF === 'refs/heads/dev';",
+      "          const owner = devPullRequest || devPush ? 'mobile-ci' : 'standalone';",
+    ], [
+      "          const owner = process.env.GITHUB_EVENT_NAME === 'pull_request' && process.env.PR_BASE_REF === 'dev'",
+      "            ? 'mobile-ci'",
+      "            : 'standalone';",
+    ]],
+    ['Jest owner report', [
+      '      - name: Report Mobile CI Jest ownership',
+      "        if: ${{ steps.jest-owner.outcome == 'success' && steps.jest-owner.outputs.owner == 'mobile-ci' }}",
+      `        run: echo 'Mobile CI owns both mobile Jest shards for this dev pull request or push.' >> "$GITHUB_STEP_SUMMARY"`,
+    ], [
+      '      - name: Report Jest coverage by required Mobile CI',
+      "        if: ${{ steps.jest-owner.outputs.owner == 'mobile-ci' }}",
+      `        run: echo 'The required Mobile CI runs mobile Jest for dev pull requests.' >> "$GITHUB_STEP_SUMMARY"`,
+    ]],
+    ...['Setup pnpm', 'Set up pnpm cache', 'Install dependencies', 'Unit tests'].map(name => {
+      const step = `      - name: ${name}`;
+      return [name, [step, currentFallback], [step, historicalFallback]];
+    }),
+  ];
+  const projected = changes.reduce((workflowJob, [label, current, historical]) => {
+    const fragment = [...current, ''].join('\n');
+    assert.equal(workflowJob.split(fragment).length, 2, `mobile-unit: exactly one expected ${label} change`);
+    return workflowJob.replace(fragment, () => [...historical, ''].join('\n'));
+  }, job);
+  return text.replace(job, () => projected);
 }
 
 for (const [file, ids] of Object.entries({
@@ -603,16 +767,30 @@ for (const [file, ids] of Object.entries({
       return workflow.replace(job, () => job.replace(node24Pin, historicalNodePin));
     }, checkoutProjected);
     if (file === 'backend-ci.yml') {
-      assert.equal(jobText(projected, 'auth-e2e'), jobText(before, 'auth-e2e'), 'auth-e2e snapshot');
+      assert.equal(jobText(authE2EAtBase(projected, before), 'auth-e2e'), jobText(before, 'auth-e2e'), 'auth-e2e snapshot');
       // The shard jobs have their own snapshots. Reject any additional settings outside auth-e2e.
       for (const key of ['GIT_HTTP_LOW_SPEED_LIMIT', 'GIT_HTTP_LOW_SPEED_TIME']) {
         assert.equal(projected.split(key).length, before.split(key).length, `${key} outside auth-e2e`);
       }
     } else {
-      assert.equal(projected, expected, `${file} workflow snapshot`);
+      const historical = file === 'mobile-unit-ci.yml' ? mobileUnitOwnershipAtBase(projected) : projected;
+      assert.equal(historical, expected, `${file} workflow snapshot`);
     }
   };
   assertSnapshot(current);
+  if (file === 'mobile-unit-ci.yml') {
+    for (const [line, replacement, error] of [
+      ["process.env.GITHUB_REF === 'refs/heads/dev'", "process.env.GITHUB_REF === 'refs/heads/Dev'", /expected Jest owner decision change/],
+      ['Mobile CI owns both mobile Jest shards', 'Mobile CI passed both mobile Jest shards', /expected Jest owner report change/],
+      ["steps.jest-owner.outcome != 'success' || ", '', /expected Setup pnpm change/],
+      ['      - name: Workflow contract tests\n', '      - name: Workflow contract tests\n        if: false\n', /workflow snapshot/],
+      ['run: pnpm --filter ./mobile test\n', 'run: pnpm --filter ./mobile test --shard=1/2\n', /workflow snapshot/],
+    ]) {
+      const changed = current.replace(line, () => replacement);
+      assert.notEqual(changed, current, `mobile-unit: mutation target ${line}`);
+      assert.throws(() => assertSnapshot(changed), error);
+    }
+  }
   const workflowEnv = slowCheckoutEnv.replace(/^ {8}/gm, '');
   assert.throws(() => assertSnapshot(workflowEnv + current), /snapshot|GIT_HTTP_LOW_SPEED_LIMIT outside auth-e2e/);
   for (const id of node24Ids) {
@@ -1023,10 +1201,10 @@ test('backend scope reads the protected helper and bootstraps full coverage when
   writeFileSync(helper, 'console.log("candidate helper executed"); process.exit(7);\n');
   assert.deepEqual(run('pull_request', base, commit()), full);
 });
-test('backend auth matrix/steps and every operational/deploy block remain byte-identical',()=>{
+test('backend auth matrix, remaining steps, and every operational/deploy block match historical pins',()=>{
   const before = old('backend-ci.yml'), current = read('backend-ci.yml');
   const after = backendWorkflowAtBase(current, 'backend-ci.yml');
-  const a = parse(before).jobs, b = parse(shallowCheckoutAtBase(after, 'auth-e2e')).jobs;
+  const a = parse(before).jobs, b = parse(authE2EAtBase(shallowCheckoutAtBase(after, 'auth-e2e'), before)).jobs;
   assertBackendJobChanges(a,b,'backend-ci.yml',['impact','checks','unit','real-database']);
   for(const id of Object.keys(a).filter(id=>!['verify','auth-e2e','deploy-lightsail'].includes(id))) {
     assert.equal(jobText(after,id),jobText(before,id),`${id} raw block changed`);assert.deepEqual(b[id],a[id]);

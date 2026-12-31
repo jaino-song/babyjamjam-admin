@@ -51,11 +51,12 @@ finish. All four can run independently after success or failure of the harness
 and skip when the workflow is cancelled. Deferring the two matrix entries frees
 two additional early runner slots.
 
-The frontend checks matrix allows three concurrent jobs and lists `jest-1`,
-`jest-2`, `static`, then `build`. This offers the longer lanes first so the
-build can wait for a matrix slot. Together the two changes can free three early
-slots for backend shards in a saturated PR burst. Actual starts depend on the
-GitHub-hosted queue and runner availability.
+The frontend checks matrix runs `jest-1`, `jest-2`, and `static` with up to three
+concurrent jobs. The `static` lane runs Build after the static checks using the
+same checkout and install, removing the need to queue a fourth job. Build runs
+after a static failure if install succeeded and the run has not been cancelled.
+Any static or build failure still fails the required frontend check. Actual
+starts depend on the GitHub-hosted queue and runner availability.
 
 ## Good tests that caught mistakes
 
@@ -74,3 +75,18 @@ For elapsed time, group workflows by PR and tested revision. Measure from
 the earliest workflow creation through the last required check, then through
 the last workflow. Compare revisions with the same selected jobs. A faster
 unit job can leave both times unchanged when another job finishes last.
+
+## Comparing frontend Jest and backend auth E2E
+
+Use the same PR head for every attempt in a measurement set. Rerun all
+selected workflows together and wait for the last one to finish before
+starting another set. Record the head SHA, attempt links and failures.
+Measure from the earliest workflow creation (rerun start for retries) to
+the last workflow completion, including queues. Compare like-for-like
+workflow and test selections.
+
+For frontend Jest, compare the slowest shard and the total number of
+suites across shards. For backend auth E2E, check both tenant isolation
+modes and the real auth, deterministic runtime and conversation task
+suite counts. Report queue delays separately from execution time and
+sum runner time across jobs to make parallelism costs visible.
