@@ -2,31 +2,20 @@ const { statSync } = require('node:fs');
 const { isAbsolute, relative, resolve, sep } = require('node:path');
 
 const backendRoot = resolve(__dirname, '../../backend');
+const standaloneReceipt = 'test/prisma/standalone-receipt-issue.real-db.spec.ts';
+// Preserve the grouping from the successful hosted baseline. These weights
+// define fixture placement, so re-estimating them can mix incompatible suites.
 const databaseSeconds = new Map([
-  // Hosted Jest medians rounded to whole seconds. See the timing notes in README.md.
-  ['test/integrity/clients/client-termination-agent.real-db.spec.ts', 6],
-  ['test/integrity/clients/client-termination-window.real-db.spec.ts', 7],
-  ['test/integrity/contracts/status-migration.real-db.spec.ts', 5],
-  ['test/integrity/message-policy/message-policy-schema.real-db.spec.ts', 5],
-  ['test/integrity/sms/message-occurrence-admission.real-db.spec.ts', 25],
-  ['test/integrity/sms/receipt-recovery.real-db.spec.ts', 108],
-  ['test/integrity/sms/service-record-bundle-access.real-db.spec.ts', 6],
-  ['test/integrity/sms/service-record-bundle.real-db.spec.ts', 10],
-  ['test/integrity/sms/service-record-link-recovery.real-db.spec.ts', 15],
-  ['test/integrity/sms/sms-migration.real-db.spec.ts', 9],
-  ['test/prisma/baby-record-case-keys.real-db.spec.ts', 6],
-  ['test/prisma/baby-record-foundation.real-db.spec.ts', 4],
-  ['test/prisma/canonical-phone-identity-tombstones.real-db.spec.ts', 26],
-  ['test/prisma/holiday-review.real-db.spec.ts', 7],
-  ['test/prisma/service-record-bundle.real-db.spec.ts', 4],
-  ['test/prisma/standalone-receipt-issue.real-db.spec.ts', 16],
+  ['test/prisma/canonical-phone-identity-tombstones.real-db.spec.ts', 35],
+  ['test/integrity/sms/receipt-recovery.real-db.spec.ts', 110],
+  ['test/integrity/sms/service-record-link-recovery.real-db.spec.ts', 34],
 ]);
 const modes = new Map([
   ['unit', {
     count: 2,
     weight: (_, path) => 8 + Math.min(24, Math.ceil(statSync(path).size / 1024)),
   }],
-  ['real-database', {count: 2, weight: key => databaseSeconds.get(key) ?? 1}],
+  ['real-database', {count: 2, weight: key => databaseSeconds.get(key) ?? 3}],
 ]);
 
 function selectShard(paths, {mode, shard, root = backendRoot}) {
@@ -50,13 +39,24 @@ function selectShard(paths, {mode, shard, root = backendRoot}) {
   tests.sort((a, b) => b.weight - a.weight || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
   // Heaviest first. Equal loads choose the lowest shard index.
-  const shards = Array.from({length: model.count}, () => ({paths: [], load: 0}));
+  const shards = Array.from({length: model.count}, () => ({tests: [], load: 0}));
   for (const test of tests) {
     const lightest = shards.reduce((best, candidate) => candidate.load < best.load ? candidate : best);
-    lightest.paths.push(test.path);
+    lightest.tests.push(test);
     lightest.load += test.weight;
   }
-  return {filtered: shards[Number(shard) - 1].paths};
+
+  // Move only the branch-scoped receipt suite (~16 s median) so the remaining
+  // suites keep their baseline neighbors in the shared database.
+  if (mode === 'real-database' && shards[1].tests.length > 1) {
+    const receiptIndex = shards[1].tests.findIndex(test => test.key === standaloneReceipt);
+    if (receiptIndex !== -1) {
+      const [receipt] = shards[1].tests.splice(receiptIndex, 1);
+      shards[0].tests.push(receipt);
+    }
+  }
+
+  return {filtered: shards[Number(shard) - 1].tests.map(test => test.path)};
 }
 
 module.exports = {selectShard};

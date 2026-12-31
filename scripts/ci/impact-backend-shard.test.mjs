@@ -9,6 +9,7 @@ import { selectShard } from './backend-shard.cjs';
 const phone = 'test/prisma/canonical-phone-identity-tombstones.real-db.spec.ts';
 const receipt = 'test/integrity/sms/receipt-recovery.real-db.spec.ts';
 const record = 'test/integrity/sms/service-record-link-recovery.real-db.spec.ts';
+const standaloneReceipt = 'test/prisma/standalone-receipt-issue.real-db.spec.ts';
 
 function filesAt(t, entries) {
   const root = mkdtempSync(join(tmpdir(), 'backend shard '));
@@ -83,28 +84,45 @@ test('unit sharding caps the file-size contribution at 24 KiB and breaks ties de
   ]);
 });
 
-test('database sharding balances hosted outliers and covers unfamiliar paths', t => {
-  const expectedSeconds = new Map([
-    [receipt, 108],
-    [phone, 26],
-    ['test/integrity/sms/message-occurrence-admission.real-db.spec.ts', 25],
-    ['test/prisma/standalone-receipt-issue.real-db.spec.ts', 16],
-    [record, 15],
-    ['test/integrity/sms/service-record-bundle.real-db.spec.ts', 10],
-    ['test/integrity/sms/sms-migration.real-db.spec.ts', 9],
-  ]);
-  const other = [
-    'test/prisma/New suite.spec.ts',
-    ...Array.from({length: 56}, (_, index) => `test/integrity/fixture-${index}.spec.ts`),
+test('database sharding moves only standalone receipt and preserves fixture separation', t => {
+  const bundleAccess = 'test/integrity/sms/service-record-bundle-access.real-db.spec.ts';
+  const bundle = 'test/integrity/sms/service-record-bundle.real-db.spec.ts';
+  const membership = 'test/integrity/users/membership-removal.real-db.spec.ts';
+  const early = Array.from({length: 14}, (_, index) => `test/integrity/fixture-${index}.spec.ts`);
+  // At weight 3 per file, these first 14 paths bring shard 2 from 69 to 111.
+  // From there the baseline alternates between shards in path order.
+  const alternating = [
+    [bundleAccess, 'test/integrity/sms/service-record-bundle-access.zz.spec.ts'],
+    [bundle, 'test/integrity/sms/service-record-bundle.zz.spec.ts'],
+    [membership, 'test/integrity/users/membership-removal.zz.spec.ts'],
+    ['test/prisma/New suite.spec.ts', standaloneReceipt],
   ];
-  const names = [...expectedSeconds.keys(), ...other];
+  const baseline = [
+    [receipt, ...alternating.map(([first]) => first)],
+    [phone, record, ...early, ...alternating.map(([, second]) => second)],
+  ];
+  const names = baseline.flat();
   const root = filesAt(t, []);
   const shards = getShards('real-database', names, root);
-  assert.deepEqual(loads(shards, name => expectedSeconds.get(name) ?? 1), [133, 133]);
-  assert.deepEqual(shards[0].filter(name => expectedSeconds.has(name)), [receipt]);
-  // Comparing both lists together catches missing paths and duplicates across either shard.
-  assert.deepEqual(shards.flat().sort(), names.toSorted());
+  assert.deepEqual(shards, [
+    [...baseline[0], standaloneReceipt].sort(),
+    baseline[1].filter(name => name !== standaloneReceipt).sort(),
+  ]);
   assert.deepEqual(getShards('real-database', names.toReversed(), filesAt(t, [])), shards);
+
+  // Sum of the hosted per-suite medians, in milliseconds. The totals before
+  // adding standalone receipt are 146906 and 162235.
+  const modeledMs = groups => [146906, 162235].map((rest, index) =>
+    rest + (groups[index].includes(standaloneReceipt) ? 15644 : 0));
+  assert.deepEqual(modeledMs(baseline), [146906, 177879]);
+  assert.deepEqual(modeledMs(shards), [162550, 162235]);
+});
+
+test('database sharding keeps standalone receipt on shard 2 if moving it would empty the shard', t => {
+  assert.deepEqual(getShards('real-database', [standaloneReceipt, receipt], filesAt(t, [])), [
+    [receipt],
+    [standaloneReceipt],
+  ]);
 });
 
 test('database sharding handles discovery with no timed paths', t => {

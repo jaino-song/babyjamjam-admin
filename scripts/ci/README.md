@@ -17,17 +17,30 @@ required check verifies the scope outcome and the results of the selected jobs.
 
 Full backend CI uses two unit jobs and two real-database jobs. Each Jest
 filter partitions the paths Jest discovers with that job's existing selectors.
-The filter assigns the heaviest file first to the shard with the lowest total
-weight. Ties use the backend-relative path and the lowest shard number. This
-also assigns new and renamed files automatically.
+The initial partition assigns the heaviest file first to the shard with the
+lowest total weight. Ties use the backend-relative path and the lowest shard
+number. This also assigns new and renamed files automatically.
 
 - Unit weights start at 8 per file for startup and module loading. Each KiB of
   source adds one point, up to 24 extra points. File size is a proxy. Imports,
   fixture setup and compute-heavy tests can make actual runtimes differ.
-- Real-database weights use whole-second medians from three hosted attempts
-  for suites whose rounded medians are at least 4 s. Other discovered files
-  get 1 s, the rounded median of the 47 measured suites below that cutoff.
-  Large new specs or changes to migration costs can make those estimates drift.
+- Real-database weights preserve the grouping from the successful hosted
+  baseline `6034f9b1a`. Receipt recovery gets 110, canonical phone identity
+  gets 35, service record link recovery gets 34, and other discovered paths
+  get 3. After the initial partition, the filter moves
+  `standalone-receipt-issue.real-db.spec.ts` from shard 2 to shard 1 when
+  shard 2 can spare it. This suite uses its own branches and scoped cleanup,
+  rolls back its schema probes, and uses the same idempotent manual receipt
+  rule as receipt recovery on shard 1.
+
+The jobs run suites in band against one PostgreSQL database per shard.
+`service-record-bundle-access` leaves historical employee rows that collide
+when `canonical-phone-identity-tombstones` replays the phone backfill.
+`service-record-bundle` leaves an owner that changes the global count in
+`membership-removal`. Both pairs shared shard 2 in hosted job
+[164177930834](https://github.com/jaino-song/babyjamjam-admin/actions/runs/53022172569/job/164177930834).
+The single-suite move keeps the two pairs on separate shards for the
+measured suite set. Recheck placement when the discovered set changes.
 
 Keep Jest's native `--shard` out of both full commands. It would split the
 files again after the filter runs. When tuning weights, compare the union of
@@ -56,7 +69,7 @@ Compare repository-relative paths. The two shard lists must be disjoint, and
 their exact union must equal the unsharded list and match across the baseline
 and candidate. Check each hosted job's suite paths against its shard list.
 
-#### Timing sample for the current weights
+#### Timing sample for the standalone receipt move
 
 The archived `.times` files for baseline `6034f9b1a` contain timestamped
 `PASS` lines and Jest summaries. Use Jest's printed duration when present
@@ -67,29 +80,27 @@ estimate includes startup and final reporting time. In these samples the
 first suites had printed durations. For example, the first receipt recovery
 run printed 107.3 s and the timestamp estimate gives 107.5 s.
 
-Jest 30.2.0 applied both `--filter` and native `--shard` in `--listTests`.
-The DB filter alone partitioned the same 64 paths before (25/39) and after
-(29/35), including when the path selectors were reversed. Adding native
-`--shard=1/2` to candidate DB shard 1 reduced its list from 29 paths to 15.
+Jest 30.2.0 discovered the same 64 paths before (25/39) and after (26/38),
+including when the path selectors were reversed. The only membership change
+was standalone receipt, with observed times of 12.548 s, 15.644 s and
+17.565 s in the three samples.
 The baseline 25-suite shard lists only 24 passing suites in its log. Jest
 discovery also includes `test/prisma/message-log-retry-families.real-db.spec.ts`,
-the skipped suite with no sample. It gets the same 1 s fallback as other
-unmeasured paths for assignment. The timing replay below uses zero for its
-unobserved runtime and excludes job setup.
+the skipped suite with no sample. It gets the 3-point fallback for assignment.
+The timing replay below uses zero for its unobserved runtime and excludes job
+setup.
 
 | Hosted job IDs, shard 1 / shard 2 | Observed Jest time (s) | Modeled baseline (s) | Modeled candidate (s) |
 | --- | ---: | ---: | ---: |
-| 164144970694 / 164144970661 | 146.4 / 153.2 | 146.2 / 153.0 | 150.5 / 148.7 |
-| 164149078635 / 164149078654 | 169.9 / 177.2 | 169.7 / 177.0 | 174.8 / 171.9 |
-| 164154367966 / 164154368162 | 146.5 / 224.3 | 146.3 / 223.9 | 166.7 / 203.5 |
-| Sum of per-suite medians | | 146.9 / 177.9 | 155.8 / 169.0 |
+| 164144970694 / 164144970661 | 146.4 / 153.2 | 146.2 / 153.0 | 158.7 / 140.5 |
+| 164149078635 / 164149078654 | 169.9 / 177.2 | 169.7 / 177.0 | 185.3 / 161.4 |
+| 164154367966 / 164154368162 | 146.5 / 224.3 | 146.3 / 223.9 | 163.9 / 206.3 |
+| Sum of per-suite medians | | 146.9 / 177.9 | 162.5 / 162.2 |
 
-Using the rounded scheduling weights for both partitions gives 137/170 s
-before and 154/153 s after. Using the unrounded per-suite medians gives an
-8.9 s reduction for the slower shard. The replay of individual attempts
-estimates reductions of 2.5 s, 2.2 s and 20.4 s. It assumes each suite keeps
-its measured duration when it moves to another shard. Confirm the effect on
-job time with a hosted candidate run.
+The sum of per-suite medians models a 15.3 s reduction for the slower shard.
+The attempt replays model increases of 5.7 s and 8.3 s in the first two samples
+and a reduction of 17.6 s in the third. They assume the moved suite keeps its
+measured duration. Confirm the effect on job time with a hosted candidate run.
 
 ## Shallow PR checkouts
 
