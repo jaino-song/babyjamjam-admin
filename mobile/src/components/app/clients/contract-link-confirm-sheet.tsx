@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Button } from "@/components/ui/button";
 import { clientQueryKeys, useUpdateClient } from "@/hooks/useClients";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
 import { eformsignApi, type EformsignLinkConfirmation } from "@/services/api";
 import { buildContractLinkUpdate, canConfirmContractLink, contractLinkRows, type ContractLinkChoices } from "./contract-link-confirm";
@@ -31,6 +32,7 @@ export function ContractLinkConfirmSheet({ "data-component": dataComponent, entr
 
   const succeed = () => {
     void queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
+    void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
     void queryClient.invalidateQueries({ queryKey: clientQueryKeys.detail(clientId) });
     void queryClient.invalidateQueries({ queryKey: ["eformsign-docs", "document"] });
     // Prefix: covers the per-client key and the branch-wide contracts-list key.

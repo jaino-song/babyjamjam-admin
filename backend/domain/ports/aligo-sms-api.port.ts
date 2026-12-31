@@ -34,7 +34,9 @@ export interface AligoSmsDeliveryDetailsResult {
     /** Aligo result_code (1 = ok). Non-1 is RETURNED, not thrown. */
     resultCode: number;
     message: string;
-    /** All pages concatenated. */
+    /** True only when the adapter read the provider's whole answer for this receipt. */
+    complete?: boolean;
+    /** Rows from the pages read, concatenated. */
     rows: AligoSmsDeliveryDetailRow[];
 }
 

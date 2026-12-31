@@ -1,4 +1,4 @@
-import { AxiosError } from "axios";
+import { AxiosError, type InternalAxiosRequestConfig } from "axios";
 
 import { resetAuthorityState } from "@/lib/auth/authority-state";
 import { captureApiError } from "@/lib/observability/capture-service-record-error";
@@ -222,6 +222,44 @@ describe("application-session 401 recovery", () => {
         expect(adapter).not.toHaveBeenCalledWith(
             expect.objectContaining({ url: "/refresh-access-token" }),
         );
+    });
+
+    it("uses one app session refresh generation for three axios requests with staggered 401s", async () => {
+        const urls = ["/clients", "/notifications", "/message-logs"];
+        const fetchMock = jest.fn().mockResolvedValue({ ok: true, status: 204 });
+        global.fetch = fetchMock;
+
+        let markAllSent: (() => void) | undefined;
+        const allSent = new Promise<void>((resolve) => { markAllSent = resolve; });
+        let releaseLate401s: (() => void) | undefined;
+        const late401s = new Promise<void>((resolve) => { releaseLate401s = resolve; });
+        const originals = new Set<string>();
+        const adapter = jest.fn(async (config: InternalAxiosRequestConfig) => {
+            const url = config.url ?? "";
+            if (!originals.has(url)) {
+                originals.add(url);
+                if (originals.size === urls.length) markAllSent?.();
+                await (url === urls[0] ? allSent : late401s);
+                throw new AxiosError("Unauthorized", "ERR_BAD_REQUEST", config, undefined, {
+                    status: 401, statusText: "Unauthorized", headers: {}, config,
+                    data: { code: "AUTH_REQUIRED" },
+                });
+            }
+
+            return { status: 200, statusText: "OK", headers: {}, config, data: { url } };
+        });
+        api.defaults.adapter = adapter;
+
+        const [first, ...late] = urls.map((url) => api.get(url));
+        const firstResponse = await first;
+        releaseLate401s?.();
+        const responses = [firstResponse, ...await Promise.all(late)];
+
+        expect(responses.map((response) => response.data)).toEqual(urls.map((url) => ({ url })));
+        expect(fetchMock.mock.calls).toEqual([["/api/auth/refresh", {
+            method: "POST", cache: "no-store", credentials: "same-origin",
+        }]]);
+        expect(adapter.mock.calls.map(([config]) => config.url).sort()).toEqual([...urls, ...urls].sort());
     });
 
     it("refreshes a revoked unexpired session and settles authority reset before redirect", async () => {

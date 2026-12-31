@@ -1,3 +1,5 @@
+import { isRecordLinkGroup, recordLinkHash, resolveRecordLinkGroup } from "application/services/service-record-link-group-source";
+import type { MessageTriggerJobPayload } from "domain/entities/message-trigger-job.entity";
 import { Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import type { message_log, message_trigger_job } from "@prisma/client";
@@ -7,6 +9,7 @@ import { MessageTriggerRecipientType, MANUAL_SMS_TEMPLATE_KEY } from "domain/con
 import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
 import { SERVICE_END_NOTICE_RULE_ID } from "domain/constants/service-end-notice-message";
 import { SERVICE_RECORD_LINK_RULE_ID } from "domain/constants/service-record-link-message";
+import { isServiceRecordReminderRuleId, readServiceRecordReminderDate } from "domain/constants/service-record-reminder-message";
 import { occurrenceLevels } from "domain/entities/message-occurrence";
 import type { MessageOccurrence, OccurrenceAdmission, SmsTemplateReference } from "domain/entities/message-occurrence";
 
@@ -53,7 +56,8 @@ function serviceRecordLinkPath(payload: Prisma.JsonValue): string | undefined {
 
 async function resolveJobOccurrence(
     tx: Tx,
-    job: Pick<message_trigger_job, "branchId" | "ruleId" | "clientId" | "employeeScheduleId" | "recipientType" | "templateKey" | "payload" | "dedupeKey">,
+    job: Pick<message_trigger_job, "branchId" | "ruleId" | "clientId" | "employeeScheduleId" | "recipientType" | "templateKey" | "payload" | "dedupeKey">
+        & Partial<Pick<message_trigger_job, "id" | "recipientEmployeeId" | "recipientPhone">>,
     receiver?: string,
     requireLinkProof = false,
 ): Promise<OccurrenceTarget | undefined> {
@@ -75,6 +79,25 @@ async function resolveJobOccurrence(
         branchId, serviceClientId: clientId, recipientKind: "client", recipientId: clientId,
         template: { kind: "system", key: templateKey }, event: rule.eventType, slot,
     };
+    if (isRecordLinkGroup(job)) {
+        const payload = record(job.payload) as unknown as MessageTriggerJobPayload;
+        if (!job.id || !job.recipientPhone || templateKey !== "SERVICE_RECORD_LINK"
+            || (receiver !== undefined && normalizePhone(receiver) !== job.recipientPhone)) {
+            throw new StaleMessageOccurrenceRecipient();
+        }
+        const membership = await resolveRecordLinkGroup(tx, { ...job, id: job.id, recipientPhone: job.recipientPhone, payload });
+        if (!membership) throw new StaleMessageOccurrenceRecipient();
+        occurrence.recipientKind = "employee";
+        occurrence.recipientId = membership.employeeId;
+        // Preserve deployed v1 claim keys. A v2 claim is independent of bundle
+        // replacement and covers only the assignments that triggered this SMS.
+        const slotProof = membership.version === 2
+            ? { incarnationId: membership.scheduleIncarnationId,
+                members: [...membership.occurrenceMembers].sort((left, right) => left.caseId.localeCompare(right.caseId)) }
+            : payload.recordLinkGroup?.members;
+        occurrence.slot = `schedule:${employeeScheduleId}:group:${recordLinkHash(JSON.stringify(slotProof))}`;
+        return { occurrence, manual };
+    }
     if (job.recipientType === MessageTriggerRecipientType.CLIENT) {
         if (receiver !== undefined && (!normalizePhone(receiver) || normalizePhone(client.phone) !== normalizePhone(receiver))) throw new StaleMessageOccurrenceRecipient();
         if (job.ruleId === SERVICE_END_NOTICE_RULE_ID) delete occurrence.slot;
@@ -92,6 +115,13 @@ async function resolveJobOccurrence(
         occurrence.recipientKind = "employee";
         occurrence.recipientId = employeeId;
         occurrence.slot = `schedule:${schedule.id}:${job.recipientType}:${slot}`;
+        if (isServiceRecordReminderRuleId(job.ruleId)) {
+            // One SMS per reminder date: the date is part of the occurrence, or the first accepted reminder
+            // would make every later one of the same assignment and caregiver "already accepted".
+            const reminderDate = readServiceRecordReminderDate(job.payload);
+            if (!reminderDate) throw new StaleMessageOccurrenceRecipient();
+            occurrence.slot = `${occurrence.slot}:date:${reminderDate}`;
+        }
         if (job.ruleId === SERVICE_RECORD_LINK_RULE_ID) {
             const tokens = await tx.service_record_token.findMany({ where: {
                 branchId, scheduleId: schedule.id, employeeId, active: true, revokedAt: null,

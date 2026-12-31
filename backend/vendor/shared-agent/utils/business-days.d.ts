@@ -80,6 +80,8 @@ export declare const KR_BUILTIN_CALENDAR: KrBusinessDayCalendar;
 export declare function isBusinessDayKr(iso: string): boolean;
 export declare function diffBusinessDaysKr(targetISO: string, baseISO?: string): number | null;
 export declare function calcEndDateBusinessDays(startISO: string, numberOfBusinessDays: number): string;
+/** The start date such that `numberOfBusinessDays` service days of `calendar` end exactly on `endISO`. */
+export declare function calcStartDateBusinessDays(calendar: Pick<KrBusinessDayCalendar, "isBusinessDay" | "shiftBusinessDays" | "calcEndDateBusinessDays">, endISO: string, numberOfBusinessDays: number): string;
 export declare function nextBusinessDayKr(iso: string): string;
 export declare function addBusinessDaysKr(iso: string, n: number): string;
 /**

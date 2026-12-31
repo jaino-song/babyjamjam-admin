@@ -168,8 +168,8 @@ async function mockClientsWizardRoutes(page: Page, options?: { onCreate?: (paylo
 async function fillStepZero(page: Page) {
   await page.getByPlaceholder("홍길동").fill("홍테스트 고객");
   await page.getByPlaceholder("010-1234-5678").fill("01011112222");
-  await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-input"]').fill("19950101");
-  await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-input"]').fill("2026-06-15");
+  await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-pending_birthday-input"]').fill("19950101");
+  await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-pending_due-date-input"]').fill("2026-06-15");
   await page.getByPlaceholder("서울시 강남구...").fill("인천광역시 연수구 테스트로 10");
 
   await expect(
@@ -185,11 +185,11 @@ async function goToStepOne(page: Page) {
 }
 
 async function fillDeterministicVoucherFields(page: Page) {
-  const voucherToggle = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle_voucher-button"]');
+  const voucherToggle = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle-pending_toggle_voucher-button"]');
   await voucherToggle.click();
   await expect(voucherToggle).toHaveAttribute("aria-selected", "true");
 
-  const voucherTypeSelect = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field_select-wrap_select"]');
+  const voucherTypeSelect = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field_pending_select-wrap_select"]');
   await voucherTypeSelect.selectOption(VOUCHER_TYPE);
 
   const durationSelect = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_duration-field_select-wrap"] select');
@@ -269,15 +269,15 @@ test.describe("clients/new wizard", () => {
 
     await goToStepOne(page);
 
-    // Autocomplete derives every descendant value from the caller base
-    // (mobile/src/components/app/ui/Autocomplete.tsx:209-214).
+    // The sub helper in Autocomplete.tsx derives every descendant data-component
+    // value from the caller base.
     const primaryAutocomplete =
       "mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card_primary-field_autocomplete";
     const employeeInput = page.locator(`[data-component="${primaryAutocomplete}_input"]`);
 
     await employeeInput.click();
     await employeeInput.fill("최가나");
-    await page.locator(`[data-component="${primaryAutocomplete}_toggle"]`).click();
+    await page.locator(`[data-component="${primaryAutocomplete}_add-button"]`).click();
 
     const dialog = page.locator('[data-component="employees-form-dialog"]');
     await expect(dialog).toBeVisible();
@@ -301,7 +301,7 @@ test.describe("clients/new wizard", () => {
         return Boolean(workSection.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING);
       }))
       .toBe(true);
-    await expect(dialog.locator('[data-component="mobile_employees_form-dialog_card_assignment"]')).toContainText("제공인력 1에 배정");
+    await expect(dialog.locator('[data-component="mobile_employees_form-dialog_card_assignment"]')).toContainText("주 제공인력에 배정");
     await expect(dialog.locator('[data-component="mobile_employees_form-dialog_card_section-basic_field-name"] input')).toHaveValue("최가나");
     await expect(dialog.locator('[data-component="mobile_employees_form-dialog_card_section-basic_field-birthday"] input')).toHaveAttribute("placeholder", "1958-03-03");
     await expect(dialog.locator('[data-component="employees-form-dialog-submit"]')).toHaveText("등록");
@@ -387,6 +387,10 @@ test.describe("clients/new wizard", () => {
         address: "인천광역시 연수구 테스트로 10",
         phone: "010-1111-2222",
         type: VOUCHER_TYPE,
+        fetalType: "SINGLETON",
+        babyCount: 1,
+        providers: [],
+        babyAssignments: [{ ordinal: 1, providerSlot: null }],
         duration: 10,
         fullPrice: "1300000",
         grant: "1000000",
@@ -400,5 +404,7 @@ test.describe("clients/new wizard", () => {
         areaId: null,
       })
     );
+    expect(createdPayload).not.toHaveProperty("primaryEmployeeId");
+    expect(createdPayload).not.toHaveProperty("secondaryEmployeeId");
   });
 });

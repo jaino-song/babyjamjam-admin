@@ -18,6 +18,12 @@ import { SbMessageTriggerJobRepository } from "infrastructure/database/repositor
 
 // Run the real message services against an in-memory SQL and Prisma boundary.
 type Row = Record<string, unknown>;
+const RETRY_SELECTION_LIMIT = 50;
+
+function isDate(value: unknown): value is Date {
+    // structuredClone can return dates from outside Jest's realm.
+    return Object.prototype.toString.call(value) === "[object Date]";
+}
 
 export function memoryQueue(templateBody?: string) {
     const branchId = "88000000-0000-4000-8000-000000000001";
@@ -107,6 +113,8 @@ export function memoryQueue(templateBody?: string) {
         message_log: model("message_log"), message_trigger_job: model("message_trigger_job"), message_trigger_rule: model("message_trigger_rule"),
         message_trigger_rule_branch_override: model("message_trigger_rule_branch_override"),
         client: model("client"), employee: model("employee"), system_setting: model("system_setting"),
+        // The client source reader reads the completion state of the client's record cases; this client has none.
+        service_record_case: { findMany: jest.fn(async () => []) },
         message_occurrence_claim: model("message_occurrence_claim"), message_occurrence_manual_attempt: model("message_occurrence_manual_attempt"),
         $executeRaw: jest.fn(async (input?: Prisma.Sql | TemplateStringsArray) => {
             const sql = input && "sql" in input ? input : undefined;
@@ -128,6 +136,23 @@ export function memoryQueue(templateBody?: string) {
             finally { active = false; }
         }),
         $queryRaw: jest.fn(async (sql: Prisma.Sql) => {
+            if (/\bSELECT log\.id\s+FROM message_log log\b/.test(sql.sql)) {
+                const [now] = sql.values;
+                if (!isDate(now)) throw new Error("Expected a retry selection cutoff");
+                const cutoff = now.getTime();
+
+                return tables["message_log"]!.flatMap(log => {
+                    const { id, status, nextRetryAt } = log;
+                    if (status !== "pending" && status !== "failed") return [];
+                    if (typeof id !== "number" || !isDate(nextRetryAt)) return [];
+                    const due = nextRetryAt.getTime();
+                    if (!(due <= cutoff)) return [];
+
+                    return [{ id, due }];
+                }).sort((left, right) => left.due - right.due || left.id - right.id)
+                    .slice(0, RETRY_SELECTION_LIMIT)
+                    .map(({ id }) => ({ id }));
+            }
             if (sql.sql.includes("FROM message_occurrence_claim")) {
                 return tables["message_occurrence_claim"]!.filter(row => row["branchId"] === sql.values[0] && row["occurrenceKey"] === sql.values[1])
                     .map(row => ({ occurrence_key: row["occurrenceKey"], state: row["state"], holder_log_id: row["holderLogId"] }));
@@ -139,6 +164,17 @@ export function memoryQueue(templateBody?: string) {
                 id: rule["id"], branch_id: rule["branchId"], is_active: rule["isActive"], template_key: rule["templateKey"],
                 target_client_status: rule["targetClientStatus"], retry_on_failure: rule["retryOnFailure"],
             }));
+            if (sql.sql.includes("FROM message_log WHERE branch_id") && sql.sql.includes("ORDER BY id FOR UPDATE")) {
+                const [branchId, jobId] = sql.values;
+                return structuredClone(tables["message_log"]!.filter(log => log["branchId"] === branchId
+                    && log["triggerJobId"] === jobId && log["provider"] === "aligo_sms"));
+            }
+            if (sql.sql.includes('SELECT scheduled_for AS "scheduledFor"') && sql.sql.includes("FOR UPDATE")) {
+                const [id, branchId, claimToken, processingDeadlineAt] = sql.values;
+                const row = tables["message_trigger_job"]!.find(job =>
+                    matches(job, { id, branchId, status: "processing", claimToken, processingDeadlineAt }));
+                return row ? [structuredClone(row)] : [];
+            }
             const row = tables["message_trigger_job"]!.find(job => sql.values.includes(job["id"] as string));
             if (!row) return [];
             if (sql.sql.includes("SET status = 'processing'")) {

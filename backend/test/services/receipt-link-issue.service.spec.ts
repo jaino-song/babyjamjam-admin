@@ -23,6 +23,8 @@ import {
 const BRANCH = "11111111-1111-1111-1111-111111111111";
 const PDF = Buffer.from("%PDF-1.4 fake");
 const PNG = Buffer.from("png-bytes");
+const TEMPLATE = Buffer.from("template-bytes");
+const CLIENT_RECEIPT_PNG = Buffer.from("client-receipt-bytes");
 const PNG_SHA = createHash("sha256").update(PNG).digest("hex");
 const ISSUED_TOKEN = { id: "tok-1", linkToken: "efr_abc", expiresAt: new Date("2026-10-03T00:00:00Z") };
 
@@ -34,6 +36,12 @@ interface ClientFixture {
     birthday: string | null;
     eDocId: string | null;
     endDate?: Date;
+    startDate?: Date | null;
+    fullPrice?: string | null;
+    grant?: string | null;
+    actualPrice?: string | null;
+    copaymentReceivedDate?: string | null;
+    serviceStatus?: string | null;
 }
 
 interface DocFixture {
@@ -196,6 +204,9 @@ function makeService(overrides: MakeServiceOverrides = {}) {
         renderPageToPng: jest.fn().mockResolvedValue(PNG),
     } as unknown as PdfPageRasterizerService;
 
+    const templateLoader = { load: jest.fn().mockResolvedValue(TEMPLATE) };
+    const receiptRenderer = { render: jest.fn().mockResolvedValue(CLIENT_RECEIPT_PNG) };
+
     const issuedTokenStoragePaths = new Map<string, string>();
     const tokenService = {
         issue: jest.fn(async (params: { storagePath: string }) => {
@@ -235,6 +246,8 @@ function makeService(overrides: MakeServiceOverrides = {}) {
         rasterizer,
         tokenService,
         storage,
+        templateLoader as never,
+        receiptRenderer as never,
     );
 
     return {
@@ -247,12 +260,81 @@ function makeService(overrides: MakeServiceOverrides = {}) {
         lockScopedRepository,
         config,
         rasterizer,
+        templateLoader,
+        receiptRenderer,
         tokenService,
         issuedTokenStoragePaths,
         storage,
         storageObjects,
     };
 }
+
+describe("ReceiptLinkIssueService client receipt", () => {
+    const COMPLETE_CLIENT: ClientFixture = {
+        id: 7, name: "김산모", phone: "01012345678", voucherClient: true, birthday: "940315", eDocId: "doc-ext-1",
+        startDate: new Date("2026-12-07"), endDate: new Date("2026-12-21"),
+        fullPrice: "1,500,000", grant: "1,200,000", actualPrice: "300,000",
+        copaymentReceivedDate: "2026-12-05", serviceStatus: "active",
+    };
+    const auto = { branchId: BRANCH, clientId: 7, source: "auto_trigger" as const };
+    beforeEach(() => jest.useFakeTimers({ now: new Date("2026-12-21T15:30:00Z"), doNotFake: ["nextTick", "setImmediate"] }));
+    afterEach(() => jest.useRealTimers());
+
+    it.each([
+        ["automatic", auto],
+        ["manual send of the current contract", { ...auto, source: "manual" as const, eformsignDocId: 42 }],
+    ])("prints the client's final dates and amounts for an %s receipt", async (_label, params) => {
+        const { service, templateLoader, receiptRenderer, rasterizer, storage } = makeService({ client: COMPLETE_CLIENT });
+        await service.issue(params);
+
+        expect(templateLoader.load).toHaveBeenCalledWith(BRANCH);
+        expect(receiptRenderer.render).toHaveBeenCalledWith(TEMPLATE, {
+            customerName: "김산모", serviceStartDate: "2026-12-07", endDate: "2026-12-21",
+            receivedDate: "2026-12-05", issueDate: "2026-12-22",
+            fullPrice: 1_500_000, grant: 1_200_000, actualPrice: 300_000,
+        });
+        expect(storage.upload).toHaveBeenCalledWith(CLIENT_RECEIPT_PNG, expect.any(String), "image/png");
+        expect(rasterizer.renderPageToPng).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, Partial<ClientFixture>]>([
+        ["the payment date is missing", { copaymentReceivedDate: null }],
+        ["the end date is before the start date", { endDate: new Date("2026-12-01") }],
+        ["an amount is missing", { actualPrice: null }],
+        ["the service was terminated", { serviceStatus: "terminated" }],
+    ])("keeps the contract's page when %s", async (_label, client) => {
+        const { service, receiptRenderer, storage } = makeService({ client: { ...COMPLETE_CLIENT, ...client } });
+        await service.issue(auto);
+        expect(receiptRenderer.render).not.toHaveBeenCalled();
+        expect(storage.upload).toHaveBeenCalledWith(PNG, expect.any(String), "image/png");
+    });
+
+    it.each(["template", "render"])("keeps the contract's page when the %s fails", async (step) => {
+        const { service, templateLoader, receiptRenderer, storage } = makeService({ client: COMPLETE_CLIENT });
+        (step === "template" ? templateLoader.load : receiptRenderer.render).mockRejectedValue(new Error("unavailable"));
+        await service.issue(auto);
+        expect(storage.upload).toHaveBeenCalledWith(PNG, expect.any(String), "image/png");
+    });
+
+    it("keeps an older contract's own page when staff send that contract", async () => {
+        const older = { id: 42, documentId: "doc-ext-1", documentKind: "contract", clientId: 7, createdDate: new Date("2026-01-01") };
+        const { service, receiptRenderer, storage } = makeService({
+            client: COMPLETE_CLIENT, doc: older,
+            docsByClient: [{ id: 43, documentId: "new", createdDate: new Date("2026-02-01") }, older],
+        });
+        await service.issue({ ...auto, source: "manual", eformsignDocId: 42 });
+        expect(receiptRenderer.render).not.toHaveBeenCalled();
+        expect(storage.upload).toHaveBeenCalledWith(PNG, expect.any(String), "image/png");
+    });
+
+    it("still refuses a contract the customer has not signed", async () => {
+        const unsigned = mirrorStateForStatus("060", "이용자 서명");
+        unsigned.detailPayload!.current_status.step_type = "05";
+        const { service, storage } = makeService({ client: COMPLETE_CLIENT, mirrorState: unsigned });
+        await expect(service.issue(auto)).rejects.toMatchObject({ skipReason: "contract_not_signed" });
+        expect(storage.upload).not.toHaveBeenCalled();
+    });
+});
 
 describe("ReceiptLinkIssueService", () => {
     it.each([true, false])("newest voided=%s never falls through to the older signed contract", async (isVoided) => {

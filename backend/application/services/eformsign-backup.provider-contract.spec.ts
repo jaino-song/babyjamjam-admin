@@ -13,7 +13,7 @@ const date = new Date("2025-01-01");
 
 async function list(patch: Partial<BackupDocumentRow> = {}) {
     const row: BackupDocumentRow = {
-        id: 1, documentId: "fixture", documentKind: null, documentName: "발급 문서", statusType: "003",
+        id: 1, documentId: "fixture", documentKind: null, documentName: "발급 문서", statusType: "003", stepType: "01",
         detailPayload: { template, fields }, customerName: null, createdDate: date, syncStatus: "ready",
         detailSourceUpdatedDate: date, serviceRecordCase: null, employeeSchedule: null, client: null,
         serviceRecordSnapshotChunk: null, files: [], ...patch,

@@ -2,8 +2,9 @@
 
 import { normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
 
-import { useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { normalizeApiError } from "@babyjamjam/shared";
+import { resolveProblemMessage } from "@babyjamjam/shared/errors/problem-details";
 
 import { Input } from "@/components/ui/input";
 import { LoadingState } from "@/components/app/ui/LoadingState";
@@ -16,8 +17,11 @@ import {
   MobileDetailPage,
 } from "@/components/app/mobile-redesign/detail-sheet";
 import { ClientAutocomplete } from "@/components/app/clients/ClientAutocomplete";
+import { ClientTerminationConfirmation } from "@/components/app/clients/ClientTerminationConfirmation";
+import { SERVICE_STATUS_OPTIONS } from "@/features/clients/types";
 import { toast } from "@/hooks/use-toast";
 import {
+  useCallInboxTerminationRefresh,
   useClientDraft,
   useConfirmDraft,
   useDiscardDraft,
@@ -44,6 +48,9 @@ import { findEvidenceTurnIndex, transcriptTurnId, TranscriptView } from "./Trans
 const LOW_CONFIDENCE_SLOT: SlotMessage = { text: "⚠ 확신도 낮음", tone: "muted" };
 
 const REVIEW_BASE = "mobile_call-inbox_detail-sheet_stack_detail-page_review";
+const MIXED_TERMINATION_MESSAGE_ID = `${REVIEW_BASE}_client-update_diff-row_mixed-termination`;
+const MIXED_TERMINATION_MESSAGE =
+  "중단은 다른 변경과 함께 적용할 수 없어요. 다른 항목을 끄고 중단만 적용하거나, 중단을 끄고 나머지를 적용한 뒤 고객 화면에서 중단해 주세요.";
 
 // Shared problem contract resolution for mutation failures: a registered code
 // drives the surfaced message; the locally authored fallback covers
@@ -194,6 +201,17 @@ function displayValue(value: Proposal["value"]): string {
   if (value === null || value === undefined) return "-";
   if (typeof value === "boolean") return value ? "예" : "아니오";
   return String(value);
+}
+
+function displayUpdateValue(field: string, value: Proposal["value"]): string {
+  if (field === "serviceStatus") {
+    return SERVICE_STATUS_OPTIONS.find((option) => option.value === value)?.label ?? displayValue(value);
+  }
+  return displayValue(value);
+}
+
+function isTerminationProposal(proposal: Proposal): boolean {
+  return proposal.field === "serviceStatus" && proposal.value === "terminated";
 }
 
 export function CallReviewSheet({
@@ -547,14 +565,31 @@ function ClientUpdateReview({
   draft: ClientDraftDetail;
   onClose: () => void;
 }) {
-  const { proposals } = draft;
+  const { clientId, proposals } = draft;
   const confirmDraft = useConfirmDraft(draft.id);
+  const refreshAfterStale = useCallInboxTerminationRefresh();
   const discardDraft = useDiscardDraft(draft.id);
   const patchDraft = usePatchDraft(draft.id);
   const { highlight, jump } = useEvidenceJump();
 
   const isPending = draft.status === "PENDING";
-  const isLinked = draft.clientId != null;
+  const isLinked = clientId != null;
+  const storedStatus = typeof draft.client?.serviceStatus === "string" ? draft.client.serviceStatus : null;
+  const [terminationTargetId, setTerminationTargetId] = useState<number | null>(null);
+  const [showMixedTermination, setShowMixedTermination] = useState(false);
+  const terminationInFlight = useRef(false);
+
+  const handleTerminationConflict = useCallback((targetId: number) => {
+    setTerminationTargetId(null);
+    toast({ title: resolveProblemMessage("REQUEST_CONFLICT", "ko-KR"), variant: "destructive" });
+    refreshAfterStale(targetId);
+  }, [refreshAfterStale]);
+
+  useLayoutEffect(() => {
+    if (terminationTargetId !== null && clientId !== terminationTargetId) {
+      handleTerminationConflict(terminationTargetId);
+    }
+  }, [clientId, terminationTargetId, handleTerminationConflict]);
 
   // per-row include toggles (all ON by default)
   const [included, setIncluded] = useState<Record<string, boolean>>(() =>
@@ -583,7 +618,7 @@ function ClientUpdateReview({
   // Only included, reviewer-editable rows are checked; an excluded row is not applied.
   const locale = useLocale();
   const editableFields = proposals
-    .filter((p) => typeof p.value !== "boolean" && (included[p.field] ?? true))
+    .filter((p) => typeof p.value !== "boolean" && !isTerminationProposal(p) && (included[p.field] ?? true))
     .map((p) => p.field);
   const fieldMessages = useFieldMessages<string>({
     values: editedValues,
@@ -617,8 +652,7 @@ function ClientUpdateReview({
     const changes: Record<string, string | number | boolean | null> = {};
     for (const proposal of proposals) {
       if (!included[proposal.field]) continue;
-      if (typeof proposal.value === "boolean") {
-        // boolean toggles keep their proposal value (read-only in this view)
+      if (typeof proposal.value === "boolean" || isTerminationProposal(proposal)) {
         changes[proposal.field] = proposal.value;
       } else {
         const raw = editedValues[proposal.field] ?? "";
@@ -636,6 +670,15 @@ function ClientUpdateReview({
       }
     }
 
+    if (changes.serviceStatus === "terminated" && storedStatus !== "terminated") {
+      if (Object.keys(changes).some((field) => field !== "serviceStatus")) {
+        setShowMixedTermination(true);
+        return;
+      }
+      setTerminationTargetId(clientId);
+      return;
+    }
+
     try {
       await confirmDraft.mutateAsync({ changes });
       toastAfterSheetClose({
@@ -648,6 +691,34 @@ function ClientUpdateReview({
         title: mutationFailureMessage(error, "적용하지 못했어요. 값을 확인해 주세요"),
         variant: "destructive",
       });
+    }
+  };
+
+  const handleConfirmTermination = async () => {
+    if (terminationTargetId === null || terminationTargetId !== clientId || terminationInFlight.current) return;
+    terminationInFlight.current = true;
+    try {
+      await confirmDraft.mutateAsync({
+        changes: { serviceStatus: "terminated" },
+        confirmTermination: true,
+        expectedClientId: terminationTargetId,
+      });
+      setTerminationTargetId(null);
+      toastAfterSheetClose({ title: "서비스를 중단했어요", variant: "success" });
+      onClose();
+    } catch (error) {
+      const normalized = normalizeApiError(error, { locale: "ko-KR", operation: "mutation" });
+      if (normalized.problem?.code === "REQUEST_CONFLICT") {
+        handleTerminationConflict(terminationTargetId);
+        return;
+      }
+      setTerminationTargetId(null);
+      toast({
+        title: normalized.verified ? normalized.message : "적용하지 못했어요. 값을 확인해 주세요",
+        variant: "destructive",
+      });
+    } finally {
+      terminationInFlight.current = false;
     }
   };
 
@@ -677,6 +748,7 @@ function ClientUpdateReview({
           value={draft.clientId}
           placeholder="전화번호 미매칭 — 고객 검색"
           onChange={(clientId) => {
+            setShowMixedTermination(false);
             patchDraft.mutate({ clientId: clientId ?? null });
           }}
         />
@@ -689,7 +761,10 @@ function ClientUpdateReview({
           const hasCurrent =
             proposal.currentValue !== null && proposal.currentValue !== undefined;
           const isIncluded = included[proposal.field] ?? true;
-          const isBool = typeof proposal.value === "boolean";
+          const canEdit = isPending && typeof proposal.value !== "boolean" && !isTerminationProposal(proposal);
+          const mixedMessageId = isPending && showMixedTermination && proposal.field === "serviceStatus"
+            ? MIXED_TERMINATION_MESSAGE_ID
+            : undefined;
 
           return (
             <div
@@ -698,7 +773,7 @@ function ClientUpdateReview({
               data-component={`${REVIEW_BASE}_client-update_diff-row`}
             >
               <div className="mb-1 flex items-center gap-2 text-[0.72rem] text-v3-text-muted">
-                {isPending && !isBool ? (
+                {canEdit ? (
                   <div className="min-w-0 flex-1">
                     <FieldLabelRow
                       data-component={`${REVIEW_BASE}_client-update_${proposal.field}-field`}
@@ -714,27 +789,29 @@ function ClientUpdateReview({
                   <span className="flex-1">{FIELD_LABELS[proposal.field] ?? proposal.field}</span>
                 )}
                 <div className="flex shrink-0 items-center gap-2">
-                  {isLow && !(isPending && !isBool) && (
+                  {isLow && !canEdit && (
                     <span className="font-bold text-amber-600">{LOW_CONFIDENCE_SLOT.text}</span>
                   )}
                   {isPending && (
                     <Switch
                       checked={isIncluded}
-                      onCheckedChange={(checked) =>
-                        setIncluded((prev) => ({ ...prev, [proposal.field]: checked }))
-                      }
+                      onCheckedChange={(checked) => {
+                        setShowMixedTermination(false);
+                        setIncluded((prev) => ({ ...prev, [proposal.field]: checked }));
+                      }}
                       aria-label={`${FIELD_LABELS[proposal.field] ?? proposal.field} 포함`}
+                      aria-describedby={mixedMessageId}
                     />
                   )}
                 </div>
               </div>
               {hasCurrent && (
                 <div className="mb-1 flex items-center gap-2 text-[0.78rem] text-v3-text-muted">
-                  <span className="line-through">{displayValue(proposal.currentValue ?? null)}</span>
+                  <span className="line-through">{displayUpdateValue(proposal.field, proposal.currentValue ?? null)}</span>
                   <span>→</span>
                 </div>
               )}
-              {isPending && !isBool ? (
+              {canEdit ? (
                 <Input
                   id={inputIdFor(proposal.field)}
                   type={proposal.field === "phone" ? "tel" : "text"}
@@ -743,25 +820,24 @@ function ClientUpdateReview({
                   inputMode={inputHintsFor(proposal.field)?.inputMode}
                   maxLength={inputHintsFor(proposal.field)?.maxLength}
                   placeholder={inputHintsFor(proposal.field)?.placeholder}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setShowMixedTermination(false);
                     setEditedValues((prev) => ({
                       ...prev,
                       [proposal.field]: formatFieldValue(proposal.field, e.target.value),
-                    }))
-                  }
+                    }));
+                  }}
                   {...fieldMessages.bind(proposal.field)}
                   error={fieldMessages.slot(proposal.field)?.tone === "err"}
                   aria-invalid={fieldMessages.slot(proposal.field)?.tone === "err" ? true : undefined}
-                  aria-describedby={fieldMessageId(inputIdFor(proposal.field))}
+                  aria-describedby={mixedMessageId
+                    ? `${fieldMessageId(inputIdFor(proposal.field))} ${mixedMessageId}`
+                    : fieldMessageId(inputIdFor(proposal.field))}
                   className="text-[0.85rem]"
                 />
-              ) : isPending && isBool ? (
-                <div className="flex items-center gap-2 text-[0.85rem]">
-                  <span className="font-bold text-v3-orange">{displayValue(proposal.value)}</span>
-                </div>
               ) : (
                 <div className="flex items-center gap-2 text-[0.85rem]">
-                  <span className="font-bold text-v3-orange">{displayValue(proposal.value)}</span>
+                  <span className="font-bold text-v3-orange">{displayUpdateValue(proposal.field, proposal.value)}</span>
                 </div>
               )}
               <EvidenceChip
@@ -769,6 +845,16 @@ function ClientUpdateReview({
                 transcript={draft.callRecord.transcript}
                 onJump={jump}
               />
+              {mixedMessageId && (
+                <p
+                  id={mixedMessageId}
+                  data-component={mixedMessageId}
+                  data-slot="mixed-termination"
+                  className="mt-2 text-[0.75rem] leading-snug text-destructive"
+                >
+                  {MIXED_TERMINATION_MESSAGE}
+                </p>
+              )}
             </div>
           );
         })}
@@ -791,10 +877,29 @@ function ClientUpdateReview({
               busyLabel: "적용 중",
               variant: "primary",
               onClick: handleApply,
-              disabled: !isLinked || includedCount === 0 || busy,
+              disabled: !isLinked || includedCount === 0 || busy || terminationTargetId !== null,
               busy: confirmDraft.isPending,
             },
           ]}
+        />
+      )}
+
+      {terminationTargetId !== null && isPending && (
+        <ClientTerminationConfirmation
+          clientId={terminationTargetId}
+          data-component={`${REVIEW_BASE}_client-update_termination-confirmation`}
+          open
+          loading={confirmDraft.isPending}
+          onConfirm={handleConfirmTermination}
+          onCancel={() => setTerminationTargetId(null)}
+          onPreviewError={(error) => {
+            setTerminationTargetId(null);
+            toast({
+              title: normalizeApiError(error, { locale: "ko-KR", operation: "read" }).message,
+              variant: "destructive",
+            });
+          }}
+          onStale={() => handleTerminationConflict(terminationTargetId)}
         />
       )}
 

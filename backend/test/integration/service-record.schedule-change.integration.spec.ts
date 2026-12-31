@@ -1,5 +1,6 @@
 import { ExecutionContext, RequestMethod } from "@nestjs/common";
-import { METHOD_METADATA, PATH_METADATA } from "@nestjs/common/constants";
+import { METHOD_METADATA, PATH_METADATA, ROUTE_ARGS_METADATA } from "@nestjs/common/constants";
+import { RouteParamtypes } from "@nestjs/common/enums/route-paramtypes.enum";
 import { Test, TestingModule } from "@nestjs/testing";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { ServiceRecordEntryService } from "application/services/service-record-entry.service";
@@ -83,9 +84,31 @@ describe("ServiceRecordEntryController caregiver endpoints (Integration)", () =>
             ServiceRecordEntryController["deleteSession"]
         >[0], 3);
         expect(result).toEqual({ deleted: true, sessionIndex: 3 });
-        expect(moduleFixture.get(ServiceRecordEntryService).deleteSession).toHaveBeenCalledWith(serviceRecordContext, 3);
+        expect(moduleFixture.get(ServiceRecordEntryService).deleteSession).toHaveBeenCalledWith(
+            serviceRecordContext, 3, undefined, undefined,
+        );
         expect(ServiceRecordEntryController.prototype).not.toHaveProperty("previewScheduleChange");
         expect(ServiceRecordEntryController.prototype).not.toHaveProperty("createScheduleChange");
+    });
+
+    it("forwards the insertion marker and row version headers when deleting a session", async () => {
+        expect(Reflect.getMetadata(ROUTE_ARGS_METADATA, ServiceRecordEntryController, "deleteSession")).toMatchObject({
+            [`${RouteParamtypes.HEADERS}:2`]: { data: "x-service-record-insertion" },
+            [`${RouteParamtypes.HEADERS}:3`]: { data: "x-service-record-row-version" },
+        });
+
+        const insertionMarker = "test-insertion-marker";
+        const rowVersion = "2026-12-26T00:00:00.000Z";
+        await controller.deleteSession(
+            { serviceRecordContext } as Parameters<ServiceRecordEntryController["deleteSession"]>[0],
+            3,
+            insertionMarker,
+            rowVersion,
+        );
+
+        expect(moduleFixture.get(ServiceRecordEntryService).deleteSession).toHaveBeenCalledWith(
+            serviceRecordContext, 3, insertionMarker, rowVersion,
+        );
     });
 
     describe("GET /service-record/holidays", () => {

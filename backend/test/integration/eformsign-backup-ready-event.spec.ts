@@ -23,7 +23,7 @@ const audit = { ...body, id: "audit-id", fileType: "audit_trail", byteSize: 210 
 type Seed = BackupDocumentRow & { branchId: string | null; permanentPurgeRequestedAt: Date | null };
 const seed: Seed = {
     id: 30, documentId: "vendor-b", documentKind: "service_record_snapshot", documentName: "Synthetic title",
-    statusType: "003", detailPayload: { internal: true }, customerName: "Synthetic client", createdDate: start,
+    statusType: "003", stepType: "01", detailPayload: { internal: true }, customerName: "Synthetic client", createdDate: start,
     syncStatus: "ready", detailSourceUpdatedDate: revision, serviceRecordCase: null, employeeSchedule: null, client: null,
     serviceRecordSnapshotChunk: chunk, files: [body, audit], permanentPurgeRequestedAt: null, branchId: null,
 };
@@ -118,33 +118,54 @@ describe("eformsign PDF-ready internal API", () => {
         await target().expect(200, { status, sourceUpdatedAt, items: [] });
     });
 
+    it.each([["6", "ready"], ["00", "pending"]])(
+        "looks up peers for a raw temp-save seed at step %s only when it is at review", async (stepType, status) => {
+            findUnique.mockResolvedValue({ ...seed, statusType: "doc_tempsave", stepType, syncStatus: "partial", files: [body] });
+            findMany.mockResolvedValue([]);
+            const { body: result } = await target().expect(200);
+            expect(result).toMatchObject({
+                status, sourceUpdatedAt: revision.toISOString(),
+                items: status === "ready" ? [{ docId: seed.documentId, completed: false, files: [{ fileId: body.id }] }] : [],
+            });
+            expect(findMany).toHaveBeenCalledTimes(status === "ready" ? 1 : 0);
+        },
+    );
+
     it("selects only non-purged eligible same-branch case/version peers, then omits not-yet-current pairs", async () => {
         findUnique.mockResolvedValue(seed);
+        const tempSavePeer = { ...seed, documentId: "vendor-a", statusType: "1", stepType: "06", syncStatus: "partial", files: [body],
+            serviceRecordSnapshotChunk: { ...chunk, chunkIndex: 0, firstSessionIndex: 0 } };
         findMany.mockResolvedValue([
-            { ...seed, documentId: "vendor-a", serviceRecordSnapshotChunk: { ...chunk, chunkIndex: 0, firstSessionIndex: 0 } },
+            tempSavePeer,
+            { ...tempSavePeer, documentId: "vendor-draft", stepType: "00" },
             { ...seed, documentId: "vendor-pending", files: [audit] },
         ]);
         const response = await target().expect("Cache-Control", "no-store").expect(200);
-        expect(findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { documentId: "vendor-b" } }));
+        expect(findUnique).toHaveBeenCalledWith(expect.objectContaining({
+            where: { documentId: "vendor-b" }, select: expect.objectContaining({ stepType: true }),
+        }));
         expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
             where: {
                 id: { not: seed.id }, branchId: null, permanentPurgeRequestedAt: null,
-                statusType: { in: expect.arrayContaining(["003", "070"]) },
+                OR: [
+                    { statusType: { in: expect.arrayContaining(["003", "070"]) } },
+                    { statusType: { in: ["001", "01", "1", "doc_tempsave"] }, stepType: { in: ["06", "6"] } },
+                ],
                 serviceRecordSnapshotChunk: { serviceRecordCaseId: chunk.serviceRecordCaseId, snapshotVersion: 2 },
             },
             orderBy: [{ serviceRecordSnapshotChunk: { firstSessionIndex: "asc" } }, { id: "asc" }], take: 199,
+            select: expect.objectContaining({ stepType: true }),
         }));
         expect(response.body).toEqual({
             status: "ready", sourceUpdatedAt: revision.toISOString(), items: ["vendor-a", "vendor-b"].map((docId, index) => ({
                 docId, kind: "service_record", title: seed.documentName, customerName: seed.customerName,
-                serviceStartDate: null, createdAt: start.toISOString(), completed: true,
+                serviceStartDate: null, createdAt: start.toISOString(), completed: index === 1,
                 serviceRecordChunk: {
                     caseId: chunk.serviceRecordCaseId, snapshotVersion: 2, chunkIndex: index, chunkCount: 2, firstSessionIndex: index * 10,
                 },
-                files: [
-                    { fileId: body.id, fileType: "document", sha256: body.sha256, byteSize: body.byteSize },
-                    { fileId: audit.id, fileType: "audit_trail", sha256: audit.sha256, byteSize: audit.byteSize },
-                ],
+                files: (index === 0 ? [body] : [body, audit]).map(({ id, fileType, sha256, byteSize }) => ({
+                    fileId: id, fileType, sha256, byteSize,
+                })),
             })),
         });
     });

@@ -1,3 +1,4 @@
+import { allowsLegacyServiceRecordLink } from "./service-record-legacy-link-target";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import type { MessageTriggerRuleEntity } from "domain/entities/message-trigger-rule.entity";
@@ -7,6 +8,8 @@ import { DEFAULT_MESSAGE_AUTOMATION_PAST_TRIGGER_CONFIG, type MessageAutomationP
 import { isRuleActiveForBranch } from "domain/utils/message-trigger-rule-activation";
 import { MESSAGE_AUTOMATION_DATABASE, type MessageAutomationDatabase } from "domain/repositories/message-automation-database.repository.interface";
 import { hasColumn, hasTable } from "infrastructure/database/schema-capabilities";
+import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
+import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 import { MessageSenderApprovalService } from "./message-sender-approval.service";
 import { SystemSettingService } from "./system-setting.service";
 import { MessageAutomationActivationService } from "./message-automation-activation.service";
@@ -97,8 +100,9 @@ export class ClientAutomationSourceReader {
         const supportsCreatedAt = await hasColumn(transaction ?? this.prisma, "client", "created_at");
         const supportsAreaId = await hasColumn(transaction ?? this.prisma, "client", "area_id");
         // Prisma's type inference does not correctly narrow the `area` relation type when
-        // the select key is inside a conditional spread; cast to ClientTriggerSource explicitly.
-        return await (transaction ?? this.prisma).client.findFirst({
+        // the select key is inside a conditional spread; cast to the source shape explicitly.
+        const db = transaction ?? this.prisma;
+        const row = await db.client.findFirst({
             where: { id: clientId, branchId, deletedAt: null },
             select: {
                 id: true,
@@ -107,7 +111,9 @@ export class ClientAutomationSourceReader {
                 type: true,
                 startDate: true,
                 endDate: true,
+                serviceStatus: true,
                 serviceEndNoticeSentAt: true,
+                bookingConfirmedAt: true,
                 duration: true,
                 fullPrice: true,
                 grant: true,
@@ -115,13 +121,23 @@ export class ClientAutomationSourceReader {
                 ...(supportsAreaId ? { area: { select: { bankAccountInfo: { select: { bankName: true, accNum: true } } } } } : {}),
                 ...(supportsCreatedAt ? { createdAt: true } : {}),
             },
-        }) as ClientTriggerSource | null;
+        }) as (Omit<ClientTriggerSource, "serviceRecordIncomplete"> & { bookingConfirmedAt: Date | null }) | null;
+        if (!row) return null;
+        const { bookingConfirmedAt, ...fields } = row;
+        const [latch, completion] = await Promise.all([
+            readClientRecordCompletionLatch(db, { branchId, clientId }),
+            loadClientRecordCompletion(db, branchId, [clientId]),
+        ]);
+        // Held means an open record on a confirmed booking: only then will completion latch and send.
+        const client: ClientTriggerSource = { ...fields,
+            serviceRecordIncomplete: completion.get(clientId) === "incomplete" && bookingConfirmedAt !== null };
+        return latch ? { ...client, serviceRecordCompletedForDispatchAt: latch.createdAt } : client;
     }
 
     /** Dedicated caregiver facts; legacy source shapes and fingerprint inputs remain unchanged. */
     async readCaregiverSource(branchId: string, clientId: number, transaction?: Prisma.TransactionClient) {
         const database = transaction ?? this.prisma;
-        const [client, branch, schedules] = await Promise.all([
+        const [client, branch, schedules, completion, latch] = await Promise.all([
             database.client.findFirst({ where: { id: clientId, branchId }, select: {
                 id: true, branchId: true, name: true, phone: true, createdAt: true, deletedAt: true,
                 serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true,
@@ -133,8 +149,11 @@ export class ClientAutomationSourceReader {
                     primaryEmployee: { select: { id: true, branchId: true, name: true, phone: true, deletedAt: true, smsAutomationEnabled: true } },
                     secondaryEmployee: { select: { id: true, branchId: true, name: true, phone: true, deletedAt: true, smsAutomationEnabled: true } },
                 }, orderBy: { id: "asc" }, take: 501 }),
+            loadClientRecordCompletion(database, branchId, [clientId]),
+            readClientRecordCompletionLatch(database, { branchId, clientId }),
         ]);
-        return { client, branch, schedules };
+        return { client, branch, schedules, recordCompletion: completion.get(clientId) ?? "none",
+            serviceRecordCompletedForDispatchAt: latch?.createdAt };
     }
 
     /** Normal client writes permit branch-owned and global areas; preview uses the same scope. */
@@ -170,28 +189,6 @@ export class ClientAutomationSourceReader {
         clientId: number,
         transaction?: Prisma.TransactionClient,
     ): Promise<ClientAutomationServiceRecordLinkSource[]> {
-        // The dispatch authority resolves the client-owned case by branch+client
-        // (AgentAutomationJobAuthorityService), never by following the token's
-        // serviceRecordCaseId relation: a legacy token can keep a stale null
-        // case id after a case exists, and trusting the relation here would let
-        // preview accept a token/case pair that dispatch later rejects. Read
-        // the same source so preview and dispatch evaluate identical inputs.
-        const serviceRecordCase = await (transaction ?? this.prisma).service_record_case.findFirst({
-            where: { branchId, clientId },
-            select: {
-                id: true,
-                branchId: true,
-                clientId: true,
-                status: true,
-                startDate: true,
-                endDate: true,
-                requiredSessionCount: true,
-                formVersion: true,
-                version: true,
-                finalizedAt: true,
-                updatedAt: true,
-            },
-        });
         const rows = await (transaction ?? this.prisma).employee_schedule.findMany({
             where: { branchId, clientId, replaced: false, terminatedAt: null },
             select: {
@@ -211,6 +208,7 @@ export class ClientAutomationSourceReader {
                         branchId: true,
                         createdAt: true,
                         serviceStatus: true,
+                        fetalConfirmation: true,
                     },
                 },
                 primaryEmployee: {
@@ -246,9 +244,36 @@ export class ClientAutomationSourceReader {
             take: 501,
         });
 
-        return rows.map((row) => {
+        // The dispatch authority resolves the client-owned case by branch+client
+        // (AgentAutomationJobAuthorityService), never by following the token's
+        // serviceRecordCaseId relation: a legacy token can keep a stale null
+        // case id after a case exists, and trusting the relation here would let
+        // preview accept a token/case pair that dispatch later rejects. Read
+        // the same source so preview and dispatch evaluate identical inputs.
+        const cases = await (transaction ?? this.prisma).service_record_case.findMany({
+            where: { branchId, clientId },
+            select: {
+                id: true,
+                branchId: true,
+                clientId: true,
+                status: true,
+                startDate: true,
+                endDate: true,
+                requiredSessionCount: true,
+                formVersion: true,
+                version: true,
+                finalizedAt: true,
+                updatedAt: true,
+            },
+            take: 2,
+        });
+        if (cases.length > 1) return [];
+        const [serviceRecordCase = null] = cases;
+        const sources: ClientAutomationServiceRecordLinkSource[] = [];
+        for (const row of rows) {
+            if (!await allowsLegacyServiceRecordLink(transaction ?? this.prisma, row)) continue;
             const token = row.serviceRecordTokens[0] ?? null;
-            return {
+            sources.push({
                 schedule: row as unknown as ServiceRecordLinkScheduleSource,
                 serviceRecordCase: token
                     ? serviceRecordCase as ServiceRecordLinkCaseSource | null
@@ -256,8 +281,9 @@ export class ClientAutomationSourceReader {
                 token: token
                     ? token as unknown as ServiceRecordLinkTokenSource
                     : null,
-            };
-        });
+            });
+        }
+        return sources;
     }
 
     async getRetroactiveSendConfig(

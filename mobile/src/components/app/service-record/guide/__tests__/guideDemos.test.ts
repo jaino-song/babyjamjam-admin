@@ -1,6 +1,6 @@
 import { createDemoRun, renderInitialFrame, renderStaticFrame, startDemo, type DemoName } from "../guideDemos";
 
-const NAMES: DemoName[] = ["basics", "grid", "form", "sign", "edit"];
+const NAMES: DemoName[] = ["basics", "grid", "form", "sign", "missing", "pending", "undo", "edit"];
 
 function makeStage() {
     const stage = document.createElement("div");
@@ -142,7 +142,8 @@ describe("guideDemos", () => {
         const stop = startDemo("sign", els);
         try {
             await until(() => Boolean(els.m.querySelector(".m-modal.on")));
-            expect(els.m.querySelector(".m-modal.on")).toHaveTextContent("제출하시겠어요?확인하면 4회차 기록이 제출됩니다.");
+            expect(els.m.querySelector(".m-modal.on .m-question")?.textContent).toBe("확인하면 4회차 기록이 제출됩니다. 제출하시겠어요?");
+            expect(els.m.querySelector(".m-modal.on h4")).toBeNull();
             expect(element(els.m, "sigok")).toHaveTextContent("서명 완료");
             expect(els.m).toHaveAttribute("data-overlay", "true");
             await until(() => els.m.querySelector(".toast")?.textContent === "4회차 기록이 제출됐어요");
@@ -170,7 +171,8 @@ describe("guideDemos", () => {
             expect(els.m).toHaveTextContent("다른 회차 날짜는 바뀌지 않아요.");
             await until(() => Boolean(els.m.querySelector(".m-done.on")));
             await until(() => Boolean(els.m.querySelector(".m-modal.on")));
-            expect(els.m.querySelector(".m-modal.on")).toHaveTextContent("1회차 기록을 삭제할까요?기록과 고객 서명이 모두 삭제됩니다.취소삭제");
+            expect(els.m.querySelector(".m-modal.on .m-question")?.textContent).toBe("기록과 고객 서명이 모두 삭제됩니다. 1회차 기록을 삭제할까요?");
+            expect(els.m.querySelector(".m-modal.on h4")).toBeNull();
             expect(element(els.m, "mok")).toHaveClass("destructive");
             await until(() => els.m.querySelector(".toast")?.textContent === "1회차 기록을 삭제했어요");
             expect(element(els.m, "c1")).toHaveTextContent("입력 가능");
@@ -183,6 +185,40 @@ describe("guideDemos", () => {
         } finally { stop(); }
     });
 
+    it("confirms a holiday, previews the move, and adds the blank before the submitted day", async () => {
+        const els = makeStage();
+        const stop = startDemo("missing", els);
+        try {
+            expect(element(els.m, "extra")).toHaveTextContent("누락 회차 추가");
+            await until(() => !!element(els.m, "day-25"));
+            expect(element(els.m, "day-25")).toHaveTextContent("성탄절");
+            expect(element(els.m, "calok")).toHaveTextContent("확인");
+            await until(() => element(els.m, "action")?.textContent === "계속하기");
+            await until(() => element(els.m, "action")?.textContent === "8회차로 추가하기");
+            expect(els.m).toHaveTextContent("12.28(월)8회차9회차");
+            await until(() => !!element(els.m, "c8")?.classList.contains("pending"));
+            expect(element(els.m, "c9")).toHaveTextContent("2026.12.28");
+        } finally { stop(); }
+    });
+
+    it.each(["pending", "undo"] as const)("shows the correct final card for %s", async (name) => {
+        const els = makeStage();
+        const stop = startDemo(name, els);
+        try {
+            expect(element(els.m, "c8")).toHaveClass("pending");
+            await until(() => !!element(els.m, "sd"));
+            expect(element(els.m, "extra")).toHaveTextContent("추가된 회차 삭제");
+            if (name === "undo") {
+                await until(() => !!element(els.m, "action"));
+                expect(els.m).toHaveTextContent("12.28(월)9회차8회차");
+            } else {
+                await until(() => !!els.m.textContent?.includes("확인하면 8회차 기록이 제출됩니다"));
+            }
+            await until(() => !!element(els.m, "c8")?.classList.contains("done"));
+            expect(element(els.m, "c8")).toHaveTextContent(name === "undo" ? "2026.12.28" : "2026.12.25");
+        } finally { stop(); }
+    });
+
     describe.each(NAMES)("%s", (name) => {
         it("plays against a layout-less DOM, then leaves no timer or frame after stop()", async () => {
             const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
@@ -192,6 +228,9 @@ describe("guideDemos", () => {
                 grid: '[data-g="c4"].current',
                 form: '[data-g="meal"]',
                 sign: '[data-g="sigpath"]',
+                missing: '[data-g="c9"].current',
+                pending: '[data-g="c8"].pending',
+                undo: '[data-g="c8"].pending',
                 edit: '[data-g="c1"].done',
             };
             let initialFrames = 0;

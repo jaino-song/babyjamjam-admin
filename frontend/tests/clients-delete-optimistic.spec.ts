@@ -1,5 +1,6 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Route } from "@playwright/test";
 import { holidayCalendarResponse } from "./helpers/client-form";
+import { enableE2EAuth } from "./helpers/e2e-shell";
 
 const CLIENT_A = {
   id: 101,
@@ -22,28 +23,6 @@ const CLIENT_B = {
   endDate: null,
   dueDate: "2026-09-02",
 };
-
-async function enableE2EAuth(page: Page) {
-  const baseURL = process.env.BASE_URL ?? "http://localhost:3000";
-  const tokenPayload = Buffer.from(JSON.stringify({
-    exp: 4_102_444_800,
-    sub: "e2e-user",
-    sid: "e2e-session",
-    type: "access",
-    branchId: "branch-1",
-    role: "admin",
-  })).toString("base64url");
-  const authToken = `eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.${tokenPayload}.e2e`;
-
-  await page.context().addCookies([
-    { name: "auth_token", value: authToken, url: baseURL, sameSite: "Lax" },
-    { name: "e2e_auth", value: "1", url: baseURL, sameSite: "Lax" },
-  ]);
-  await page.addInitScript(() => {
-    (window as Window & { __E2E_AUTH__?: boolean }).__E2E_AUTH__ = true;
-    sessionStorage.clear();
-  });
-}
 
 test("closes and unlocks the page before a pending delete settles", async ({ page }) => {
   await enableE2EAuth(page);
@@ -102,6 +81,9 @@ test("closes and unlocks the page before a pending delete settles", async ({ pag
     if (pathname.startsWith("/api/admin/service-records/client/")) {
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ record: null, assignments: [] }) });
     }
+    if (pathname === "/api/eformsign-docs/link-confirmations") {
+      return route.fulfill({ json: [] });
+    }
     if (pathname === "/api/eformsign-docs/client" || pathname === "/api/clients/alerts" || pathname === "/api/message-trigger-jobs/upcoming" || pathname === "/api/voucher-price-infos/years" || pathname === "/api/out-of-pocket-price-infos" || pathname === "/api/area-templates" || pathname === "/api/area-templates/available-areas" || pathname === "/api/notifications") {
       return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
     }
@@ -124,12 +106,12 @@ test("closes and unlocks the page before a pending delete settles", async ({ pag
   });
 
   await page.goto("/clients");
-  const listPanel = page.locator('[data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel"]');
+  const listPanel = page.locator('[data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel"]');
   await listPanel.getByText(CLIENT_A.name, { exact: true }).click();
   await page.getByRole("button", { name: "고객 작업 메뉴 열기" }).click();
   await page.getByText("삭제", { exact: true }).click();
 
-  const modal = page.locator('[data-component="desktop_clients_modals_delete-approval"]');
+  const modal = page.locator('[data-component="desktop_clients_page_modals_delete-approval"]');
   await expect(modal).toBeVisible();
   await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).pointerEvents)).toBe("none");
   await modal.getByRole("button", { name: "삭제" }).click();
@@ -143,5 +125,5 @@ test("closes and unlocks the page before a pending delete settles", async ({ pag
   await listPanel.getByText(CLIENT_B.name, { exact: true }).click();
   releaseDelete?.();
   await expect.poll(() => deleteSucceeded).toBe(true);
-  await expect(page.locator('[data-component="desktop_clients_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_title-group_title-row_title"]')).toHaveText(CLIENT_B.name);
+  await expect(page.locator('[data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_title-group_title-row_title"]')).toHaveText(CLIENT_B.name);
 });

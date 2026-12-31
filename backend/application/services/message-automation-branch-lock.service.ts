@@ -6,8 +6,7 @@ import {
 } from "domain/repositories/message-automation-database.repository.interface";
 
 const MESSAGE_AUTOMATION_BRANCH_LOCK_NAMESPACE = "babyjamjam:message-automation-branch";
-const TRANSACTION_MAX_WAIT_MS = 5_000;
-const TRANSACTION_TIMEOUT_MS = 15_000;
+export const MESSAGE_AUTOMATION_TRANSACTION_OPTIONS = { maxWait: 5_000, timeout: 15_000 };
 
 /**
  * Serialize all message-automation mutations for one branch.
@@ -34,14 +33,7 @@ export class MessageAutomationBranchLockService {
         }
 
         const runWithLock = async (lockTransaction: Prisma.TransactionClient): Promise<T> => {
-            await lockTransaction.$executeRaw(Prisma.sql`
-                SELECT pg_advisory_xact_lock(
-                    hashtextextended(
-                        ${`${MESSAGE_AUTOMATION_BRANCH_LOCK_NAMESPACE}:${normalizedBranchId}`},
-                        0
-                    )
-                )
-            `);
+            await lockMessageAutomationBranch(lockTransaction, normalizedBranchId);
             return work(lockTransaction);
         };
 
@@ -49,9 +41,16 @@ export class MessageAutomationBranchLockService {
             return runWithLock(transaction);
         }
 
-        return this.prisma.$transaction(runWithLock, {
-            maxWait: TRANSACTION_MAX_WAIT_MS,
-            timeout: TRANSACTION_TIMEOUT_MS,
-        });
+        return this.prisma.$transaction(runWithLock, MESSAGE_AUTOMATION_TRANSACTION_OPTIONS);
     }
+}
+
+/** Acquire before client/schedule locks when a write can change message automation. */
+export async function lockMessageAutomationBranch(tx: Prisma.TransactionClient, branchId: string): Promise<void> {
+    if (typeof tx.$executeRaw !== "function") return;
+    await tx.$executeRaw(Prisma.sql`
+        SELECT pg_advisory_xact_lock(
+            hashtextextended(${`${MESSAGE_AUTOMATION_BRANCH_LOCK_NAMESPACE}:${branchId}`}, 0)
+        )
+    `);
 }

@@ -237,7 +237,7 @@ describe("AdminServiceRecordController (Integration)", () => {
         });
         expect(adminServiceRecordEditService.previewDraft).toHaveBeenCalledWith("branch-1", "draft-1", "admin-1", {
             expectedDraftVersion: 2,
-        });
+        }, { householdDisplay: false });
     });
 
     it("reads a draft through the branch-pinned service without creating one in the controller", async () => {

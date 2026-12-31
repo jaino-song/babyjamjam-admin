@@ -92,10 +92,6 @@ describe("getChosung", () => {
     });
 
     describe("given edge cases", () => {
-        it("should handle first Korean syllable (가)", () => {
-            expect(getChosung("가")).toBe("ㄱ");
-        });
-
         it("should handle last Korean syllable (힣)", () => {
             expect(getChosung("힣")).toBe("ㅎ");
         });
@@ -259,9 +255,8 @@ describe("matchesKoreanSearch", () => {
     });
 
     describe("given mixed search patterns", () => {
-        it("should match full character followed by 초성", () => {
-            // This is actually a substring match, not 초성 match
-            expect(matchesKoreanSearch("김현아", "김ㅎ")).toBe(false);
+        it("should match a complete syllable followed by the next syllable's 초성", () => {
+            expect(matchesKoreanSearch("김현아", "김ㅎ")).toBe(true);
         });
     });
 

@@ -12,6 +12,12 @@ const OPERATION_LOCK_PREFIX = "babyjamjam:eformsign:operation";
 const OPERATION_LOCK_LEASE_MS = 4 * 60 * 1000;
 const OPERATION_LOCK_RENEW_INTERVAL_MS = 60 * 1000;
 
+/**
+ * Holder name of a 문서 수정, which never sends a document. A finalize that meets it can
+ * simply try again; any other holder, or none named, may be sending.
+ */
+export const EFORMSIGN_REVIEW_EDIT_LOCK_HOLDER = "review-edit";
+
 const RENEW_LOCK_SCRIPT = `
     if redis.call("GET", KEYS[1]) == ARGV[1] then
         return redis.call("PEXPIRE", KEYS[1], ARGV[2])
@@ -31,7 +37,8 @@ export interface EformsignOperationLease {
 }
 
 export class EformsignOperationAlreadyRunningError extends Error {
-    constructor() {
+    /** The name the current holder took the lock with; null when it gave none or it is unknown. */
+    constructor(readonly holder: string | null = null) {
         super("The same eformsign operation is already running");
         this.name = EformsignOperationAlreadyRunningError.name;
     }
@@ -47,7 +54,7 @@ export class EformsignOperationLockUnavailableError extends Error {
 @Injectable()
 export class EformsignOperationLockService {
     private readonly logger = new Logger(EformsignOperationLockService.name);
-    private readonly localLocks = new Set<string>();
+    private readonly localLocks = new Map<string, string | null>();
 
     constructor(
         @Inject(EFORMSIGN_BACKFILL_REDIS_CLIENT)
@@ -57,15 +64,16 @@ export class EformsignOperationLockService {
     async runExclusive<TResult>(
         operationKey: string,
         work: (lease: EformsignOperationLease) => Promise<TResult>,
+        holder?: string,
     ): Promise<TResult> {
         const lockKey = this.lockKey(operationKey);
         if (!this.redis) {
-            return this.runLocally(lockKey, work);
+            return this.runLocally(lockKey, work, holder);
         }
 
         const redis = this.redis;
         await this.ensureConnected(redis);
-        const token = randomUUID();
+        const token = holder ? `${holder}:${randomUUID()}` : randomUUID();
         const acquiredAt = Date.now();
         let acquired: "OK" | null;
         try {
@@ -83,7 +91,7 @@ export class EformsignOperationLockService {
             );
         }
         if (acquired !== "OK") {
-            throw new EformsignOperationAlreadyRunningError();
+            throw new EformsignOperationAlreadyRunningError(await this.readHolder(redis, lockKey));
         }
 
         let held = true;
@@ -138,17 +146,28 @@ export class EformsignOperationLockService {
     private async runLocally<TResult>(
         lockKey: string,
         work: (lease: EformsignOperationLease) => Promise<TResult>,
+        holder?: string,
     ): Promise<TResult> {
         if (this.localLocks.has(lockKey)) {
-            throw new EformsignOperationAlreadyRunningError();
+            throw new EformsignOperationAlreadyRunningError(this.localLocks.get(lockKey));
         }
-        this.localLocks.add(lockKey);
+        this.localLocks.set(lockKey, holder ?? null);
         let held = true;
         try {
             return await work({ isHeld: () => held });
         } finally {
             held = false;
             this.localLocks.delete(lockKey);
+        }
+    }
+
+    private async readHolder(redis: EformsignBackfillRedisClient, lockKey: string): Promise<string | null> {
+        try {
+            const token = await redis.get(lockKey);
+            const separator = token?.indexOf(":") ?? -1;
+            return separator > 0 ? token!.slice(0, separator) : null;
+        } catch {
+            return null;
         }
     }
 

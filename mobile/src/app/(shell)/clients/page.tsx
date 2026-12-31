@@ -4,6 +4,7 @@ import { User, Users, Workflow } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { useClientDetailController } from "@/components/app/clients/client-detail-controller";
+import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
 import { useServiceRecordMissingClients } from "@/features/clients/hooks/use-clients";
@@ -334,7 +335,7 @@ export default function ClientsPage() {
                       data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_header_count-skeleton"
                     />
                   )
-                  : isError && allClients.length === 0 ? null : `${displayedClientCount}명`
+                  : isError && allClients.length === 0 ? "—" : `${displayedClientCount}명`
               }
               actionLabel="+ 추가"
               actionHref="/clients/new"
@@ -405,14 +406,13 @@ export default function ClientsPage() {
                     key={section.key}
                     data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_body_section"
                   >
-                    {section.rows.map((c, idx) => {
+                    {section.rows.map((c) => {
                       const g = groupForClient(c);
                       const badges = getMobileClientBadges(c);
                       const avatarTone = badges[0]?.tone ?? g.badgeTone;
                       return (
                       <ListItemRow
                         key={c.id}
-                        style={{ animationDelay: `${Math.min(idx, 4) * 40}ms` }}
                         data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_body_section_row"
                         left={
                           <div
@@ -424,12 +424,14 @@ export default function ClientsPage() {
                         }
                         name={c.name}
                         meta={clientMeta(c)}
-                        right={
+                        right={c.servicePeriodMismatch === true ? (
+                          <PeriodMismatchIndicator data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_body_section_row_period-mismatch-warning" />
+                        ) : (
                           <ListRowBadges
                             data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_body_section_row_badges"
                             badges={badges}
                           />
-                        }
+                        )}
                         onClick={() => handleSelectClient(c)}
                       />
                       );

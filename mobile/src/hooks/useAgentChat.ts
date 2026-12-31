@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { BjjUIMessage } from "@babyjamjam/shared";
 import { normalizeApiError } from "@babyjamjam/shared";
 import {
@@ -26,6 +27,7 @@ import {
 } from "@babyjamjam/shared/agent";
 import { z } from "zod";
 import { authenticatedFetch } from "@/lib/api/authenticated-fetch";
+import { invalidateClientTermination } from "@/hooks/useClients";
 
 export type MobileAgentMessage = Pick<BjjUIMessage, "id" | "role" | "parts">;
 type MobileAgentPart = { type: string; text?: string; data?: unknown };
@@ -54,6 +56,28 @@ export type MobileAgentTaskMutationResult = {
     snapshot?: MobileAgentTaskSnapshot;
 };
 const AGENT_SESSION_KEY = "agent_session_id";
+
+const TerminationOutcomeSchema = z.enum(["succeeded", "uncertain"]);
+const OptionalClientIdSchema = z.int().positive().optional().catch(undefined);
+const TerminationApprovalSchema = z.object({
+    action: z.discriminatedUnion("capability", [
+        z.object({
+            capability: z.literal("clients.update"),
+            status: TerminationOutcomeSchema,
+            proposal: z.object({
+                input: z.object({ id: OptionalClientIdSchema, serviceStatus: z.literal("terminated") }),
+            }),
+        }),
+        z.object({
+            capability: z.literal("drafts.confirm"),
+            status: TerminationOutcomeSchema,
+            proposal: z.object({
+                input: z.object({ changes: z.object({ serviceStatus: z.literal("terminated") }) }),
+            }),
+        }),
+    ]),
+    result: z.object({ id: OptionalClientIdSchema }).optional().catch(undefined),
+});
 
 function readActionErrorCode(error: unknown): string | undefined {
     if (!error || typeof error !== "object" || Array.isArray(error)) return undefined;
@@ -149,6 +173,7 @@ export function useAgentCapabilities(): AgentDiscoveryState {
 }
 
 export function useAgentChat() {
+    const queryClient = useQueryClient();
     const [messages, setMessages] = useState<MobileAgentMessage[]>([]);
     const [status, setStatus] = useState<"ready" | "streaming" | "error">("ready");
     const [sessions, setSessions] = useState<MobileAgentSessionSummary[]>([]);
@@ -691,12 +716,20 @@ export function useAgentChat() {
             const response = await authenticatedFetch(`/api/ai/agent/actions/${encodeURIComponent(actionId)}/approve`, {
                 method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision, ...(acknowledgementToken ? { acknowledgementToken } : {}) }),
             });
+            if (response.ok) {
+                const approval = TerminationApprovalSchema.safeParse(await response.json().catch(() => null));
+                if (approval.success) {
+                    const { action, result } = approval.data;
+                    const clientId = result?.id ?? (action.capability === "clients.update" ? action.proposal.input.id : undefined);
+                    void invalidateClientTermination(queryClient, clientId);
+                }
+            }
             await refreshCurrentSession();
             if (!response.ok) setErrorState(await resolveActionError(actionId, "승인 작업을 완료하지 못했습니다."));
         } catch {
             setErrorState(await resolveActionError(actionId, "승인 결과를 확인하지 못했습니다."));
         }
-    }, [refreshCurrentSession, resolveActionError]);
+    }, [queryClient, refreshCurrentSession, resolveActionError]);
 
     const rejectAction = useCallback(async (actionId: string) => {
         setErrorState(null);

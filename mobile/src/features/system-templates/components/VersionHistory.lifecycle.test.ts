@@ -8,6 +8,6 @@ describe("mobile VersionHistory mutation lifecycle", () => {
       "const isApplying = rollbackMutation.isPending || resetMutation.isPending",
     );
     expect(source).toContain("if (!open && !isApplying)");
-    expect(source.match(/disabled=\{isApplying\}/g)).toHaveLength(2);
+    expect(source).toContain("loading={isApplying}");
   });
 });

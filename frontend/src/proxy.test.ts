@@ -208,7 +208,110 @@ describe("admin gateway proxy", () => {
     );
   });
 
-  it("rotates an expired desktop auth session instead of forcing login", async () => {
+  describe("desktop branch hint recovery", () => {
+    const branchId = "branch-1";
+    const documentHeaders = { "sec-fetch-dest": "document" };
+
+    const scopedSession = () => ({
+      sid: "session-1",
+      role: "manager",
+      branchId,
+      type: "access",
+      exp: Math.floor(Date.now() / 1000) + 60,
+    });
+    beforeEach(() => {
+      mockJwtDecode.mockReturnValue(scopedSession());
+    });
+
+    function requestClients(headers: HeadersInit, cookie = "auth_token=valid", method = "GET", path = "/clients") {
+      const requestHeaders = new Headers(headers);
+      requestHeaders.set("cookie", cookie);
+      return proxy(new NextRequest(`https://admin.babyjamjam.com${path}`, { method, headers: requestHeaders }));
+    }
+
+    it.each([
+      ["missing hints", "auth_token=valid", documentHeaders],
+      ["stale hints", "auth_token=valid; selected_branch_id=old; selected_organization_id=old",
+        { accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8" }],
+    ])("repairs %s on a protected document request", async (_case, cookie, headers) => {
+      const response = await requestClients(headers, cookie);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("location")).toBeNull();
+      for (const name of ["selected_branch_id", "selected_organization_id"]) {
+        expect(response.cookies.get(name)).toMatchObject({ value: branchId, httpOnly: false });
+      }
+      expect(response.cookies.has("auth_token")).toBe(false);
+      expect(response.cookies.has("refresh_token")).toBe(false);
+    });
+
+    it("only repairs the hint that is stale", async () => {
+      const response = await requestClients(documentHeaders,
+        "auth_token=valid; selected_branch_id=branch-1; selected_organization_id=old");
+
+      expect(response.cookies.getAll().map(({ name, value }) => [name, value])).toEqual([
+        ["selected_organization_id", branchId],
+      ]);
+    });
+
+    it("leaves already aligned hints alone", async () => {
+      const response = await requestClients(documentHeaders,
+        "auth_token=valid; selected_branch_id=branch-1; selected_organization_id=branch-1");
+
+      expect(response.headers.get("set-cookie")).toBeNull();
+    });
+
+    const skippedRequests: Array<[string, HeadersInit, string?, string?]> = [
+      ["ordinary RSC", { "sec-fetch-dest": "empty", accept: "text/x-component" }],
+      ["RSC without a fetch destination", { accept: "text/x-component" }],
+      ["non-document destination", { "sec-fetch-dest": "empty", accept: "text/html" }],
+      ["wildcard Accept", { accept: "*/*" }],
+      ["disabled HTML Accept", { accept: "text/html;q=0,*/*;q=1" }],
+      ["unrelated media type", { accept: "application/example; type=text/html" }],
+      ["prefetch with Purpose", { ...documentHeaders, purpose: "prefetch" }],
+      ["prefetch with Sec-Purpose", { accept: "text/html", "sec-purpose": "prefetch;prerender" }],
+      ["server action", { ...documentHeaders, "next-action": "action-id" }, "POST"],
+      ["HEAD", documentHeaders, "HEAD"],
+      ["public page", documentHeaders, "GET", "/login"],
+      ["API", documentHeaders, "GET", "/api/auth/token"],
+      ["branch selection", documentHeaders, "GET", "/select-branch"],
+    ];
+
+    it.each(skippedRequests)("skips hint recovery for %s", async (_case, headers, method = "GET", path = "/clients") => {
+      const response = await requestClients(headers, "auth_token=valid", method, path);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("set-cookie")).toBeNull();
+    });
+
+    it("repairs hints when the protected session has only the legacy claim", async () => {
+      mockJwtDecode.mockReturnValue({ ...scopedSession(), branchId: undefined, organizationId: branchId });
+      const response = await requestClients(documentHeaders);
+
+      expect(response.status).toBe(200);
+      expect(response.cookies.get("selected_branch_id")?.value).toBe(branchId);
+      expect(response.cookies.get("selected_organization_id")?.value).toBe(branchId);
+    });
+
+    it("keeps the branch selection redirect when only the hint cookies imply a branch", async () => {
+      mockJwtDecode.mockReturnValue({ ...scopedSession(), branchId: undefined });
+      const response = await requestClients(documentHeaders,
+        "auth_token=valid; selected_branch_id=branch-1; selected_organization_id=branch-1");
+
+      expect(response.headers.get("location")).toBe("https://admin.babyjamjam.com/select-branch");
+      expect(response.headers.get("set-cookie")).toBeNull();
+    });
+
+    it("does not mirror an unsafe claim on an otherwise allowed document request", async () => {
+      mockJwtDecode.mockReturnValue({ ...scopedSession(), branchId: "branch;unsafe" });
+      const response = await requestClients(documentHeaders);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("set-cookie")).toBeNull();
+    });
+  });
+
+  it("rotates an expired desktop auth session with the new branch hints instead of forcing login", async () => {
     mockJwtDecode.mockImplementation((token: string) => token === "new-access"
       ? {
         sub: "user-1",
@@ -237,7 +340,8 @@ describe("admin gateway proxy", () => {
 
     const response = await proxy(new NextRequest("http://localhost/dashboard", {
       headers: {
-        cookie: "auth_token=expired; refresh_token=current; selected_branch_id=branch-1",
+        cookie: "auth_token=expired; refresh_token=current; selected_branch_id=old-branch",
+        "sec-fetch-dest": "document",
       },
     }));
 
@@ -245,6 +349,8 @@ describe("admin gateway proxy", () => {
     expect(response.headers.get("location")).toBe("http://localhost/dashboard");
     expect(response.headers.get("set-cookie")).toContain("auth_token=new-access");
     expect(response.headers.get("set-cookie")).toContain("refresh_token=next-refresh");
+    expect(response.cookies.get("selected_branch_id")?.value).toBe("branch-1");
+    expect(response.cookies.get("selected_organization_id")?.value).toBe("branch-1");
     fetchMock.mockRestore();
   });
 

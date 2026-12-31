@@ -5,6 +5,10 @@ import PricesPage from "./page";
 const mockRefetchYears = jest.fn();
 const mockRefetchPrices = jest.fn();
 
+jest.mock("@tanstack/react-query", () => ({
+  useQueryClient: () => ({ getQueryState: jest.fn() }),
+}));
+
 interface YearsState {
   data: number[] | undefined;
   isLoading: boolean;
@@ -13,6 +17,7 @@ interface YearsState {
 }
 interface PricesState {
   data: Array<{ id: number; type: string | null; duration: string; fullPrice: string; grant: string; actualPrice: string }>;
+  isDataComplete?: boolean;
   isLoading: boolean;
   isError: boolean;
   isFetching: boolean;
@@ -32,6 +37,7 @@ jest.mock("@/hooks/useVoucherData", () => ({
 }));
 
 jest.mock("@/components/app/mobile-redesign/primitives", () => ({
+  FilterPills: jest.requireActual("@/components/app/mobile-redesign/primitives").FilterPills,
   ListCard: ({ count, filters, beforeFilters, children }: {
     count?: React.ReactNode;
     filters?: Array<{ label: string; count: string }>;
@@ -48,8 +54,8 @@ jest.mock("@/components/app/mobile-redesign/primitives", () => ({
     </div>
   ),
   ListCountSkeleton: () => <span data-testid="count-skeleton" />,
-  ListItemRow: ({ name }: { name: string }) => <div data-component="test-prices-row">{name}</div>,
-  ListRowsSkeleton: () => <div data-testid="rows-skeleton" />,
+  ListItemRow: jest.requireActual("@/components/app/mobile-redesign/primitives").ListItemRow,
+  ListRowsSkeleton: jest.requireActual("@/components/app/mobile-redesign/primitives").ListRowsSkeleton,
 }));
 
 jest.mock("@/components/app/mobile-redesign/detail-sheet", () => ({
@@ -127,6 +133,48 @@ describe("mobile prices page load failures", () => {
   });
 
   describe("prices query", () => {
+    it("keeps the same loading slots when D arrives before A and shows both rows in order once complete", () => {
+      const laterRow = { ...ROW, id: 2, type: "D가1" };
+      mockPrices = { ...mockPrices, isLoading: true, isFetching: true };
+      const view = render(<PricesPage />);
+      const card = screen.getByTestId("list-count").parentElement;
+      const yearFilter = screen.getByRole("button", { name: "2026년" });
+      const getSkeletonRows = () => Array.from(
+        view.container.querySelectorAll('[data-source-component="ListRowsSkeleton"] [data-slot="list-item"]'),
+      );
+      const initialSlots = getSkeletonRows();
+      expect(initialSlots).toHaveLength(6);
+      expect(screen.getByTestId("count-skeleton")).toBeInTheDocument();
+
+      mockPrices = { ...mockPrices, data: [laterRow] };
+      view.rerender(<PricesPage />);
+
+      expect(screen.queryByText(laterRow.type)).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.queryByText(NO_MATCH_TEXT)).not.toBeInTheDocument();
+      expect(screen.getByTestId("count-skeleton")).toBeInTheDocument();
+      const partialSlots = getSkeletonRows();
+      expect(partialSlots).toHaveLength(initialSlots.length);
+      partialSlots.forEach((slot, index) => expect(slot).toBe(initialSlots[index]));
+      expect(screen.getByRole("button", { name: "2026년" })).toBe(yearFilter);
+
+      mockPrices = { data: [laterRow, ROW], isDataComplete: true, isLoading: false, isError: false, isFetching: false };
+      view.rerender(<PricesPage />);
+
+      expect(getSkeletonRows()).toHaveLength(0);
+      expect(screen.getByTestId("list-count").parentElement).toBe(card);
+      expect(screen.getByTestId("list-count")).toHaveTextContent("2개");
+      const rows = Array.from(view.container.querySelectorAll('[data-source-component="ListItemRow"]'));
+      expect(rows.map((row) => row.querySelector('[data-slot="list-name"]')?.textContent)).toEqual([ROW.type, laterRow.type]);
+
+      mockPrices = { ...mockPrices, isFetching: true };
+      view.rerender(<PricesPage />);
+
+      expect(getSkeletonRows()).toHaveLength(0);
+      expect(screen.getByRole("button", { name: /A가1/ })).toBe(rows[0]);
+      expect(screen.getByRole("button", { name: /D가1/ })).toBe(rows[1]);
+    });
+
     it("shows a failure state with retry and a dash instead of zero when prices failed with no cache", () => {
       mockPrices = { data: [], isLoading: false, isError: true, isFetching: false };
 

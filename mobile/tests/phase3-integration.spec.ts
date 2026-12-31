@@ -155,7 +155,7 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     );
   });
 
-  test("2. preserves a selected employee across reopen while focus and click may refetch twice", async ({ page }) => {
+  test("2. preserves a selected employee on reopen with at most three requests across focus, click, and close", async ({ page }) => {
     let employeeRequests = 0;
     await installPhase3WizardFixture(page, {
       onEmployees: async (route) => {
@@ -177,18 +177,24 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     await expect(autocompleteInput).toHaveValue("테스트제공인력");
     const requestsAfterSelect = employeeRequests;
 
-    // Reopening is the user path that used to lose the selected id. The
-    // implementation intentionally allows focus+click to issue duplicate
-    // refresh calls; assert that bounded behavior while the selected label stays.
+    // Reopening used to lose the selected id. Focus calls refetch once and
+    // opens the dropdown before the click, which only refetches a closed input.
+    // The bound allows up to three requests across focus, click, and close.
+    // With a selection the clear button replaces the toggle, so Escape closes.
     await autocompleteInput.focus();
     await autocompleteInput.click();
     await expect(page.locator(selector(`${phase3Selectors.primaryAutocomplete}_dropdown`))).toBeVisible();
+    await expect(autocompleteInput).toHaveValue("");
+    await expect(autocompleteInput).toHaveAttribute("placeholder", "테스트제공인력");
+    await expect(page.locator(selector(`${phase3Selectors.primaryAutocomplete}_toggle`))).toHaveCount(0);
+    await autocompleteInput.press("Escape");
+    await expect(page.locator(selector(`${phase3Selectors.primaryAutocomplete}_dropdown`))).toBeHidden();
     await expect(autocompleteInput).toHaveValue("테스트제공인력");
     await expect.poll(() => employeeRequests, { timeout: 5_000 }).toBeGreaterThanOrEqual(requestsAfterSelect);
     await expect.poll(() => employeeRequests, { timeout: 5_000 }).toBeLessThanOrEqual(requestsAfterSelect + 3);
   });
 
-  test("3. hydrates birthday and document dates into normalized fields without changing saved period", async ({ page }) => {
+  test("3. shows the saved birthday and period in normalized fields and never requests the contract document", async ({ page }) => {
     const client = {
       id: 42,
       name: "테스트 고객",
@@ -213,12 +219,15 @@ test.describe("Phase 3.1 functional integration matrix", () => {
       hasSigned: false,
       documentStatus: null,
     };
+    let employeeRequests = 0;
+    let contractRequests = 0;
 
     await installPhase3ShellFixture(page);
     await page.route("**/api/clients/42", async (route) => {
       await route.fulfill(phase3Json(client));
     });
     await page.route("**/api/employees**", async (route) => {
+      employeeRequests += 1;
       await route.fulfill(phase3Json(PHASE3_EMPLOYEES));
     });
     await page.route("**/api/voucher-price-infos**", async (route) => {
@@ -238,22 +247,8 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     await page.route("**/api/out-of-pocket-price-infos**", async (route) => {
       await route.fulfill(phase3Json([]));
     });
-    let resolveEformDocumentRequest!: () => void;
-    let releaseEformDocumentResponse!: () => void;
-    let resolveEformDocumentResponse!: () => void;
-    const eformDocumentRequest = new Promise<void>((resolve) => {
-      resolveEformDocumentRequest = resolve;
-    });
-    const eformDocumentRelease = new Promise<void>((resolve) => {
-      releaseEformDocumentResponse = resolve;
-    });
-    const eformDocumentResponse = new Promise<void>((resolve) => {
-      resolveEformDocumentResponse = resolve;
-    });
-
     await page.route("**/api/eformsign/documents/doc-42", async (route) => {
-      resolveEformDocumentRequest();
-      await eformDocumentRelease;
+      contractRequests += 1;
       await route.fulfill(
         phase3Json({
           id: "doc-42",
@@ -264,15 +259,10 @@ test.describe("Phase 3.1 functional integration matrix", () => {
           ],
         }),
       );
-      resolveEformDocumentResponse();
     });
 
     await page.goto("/clients/new?clientId=42");
     await expect(page.locator(selector("mobile_clients-new_screen_root_page_navbar_title"))).toHaveText("고객 정보 수정");
-    // Hold the real document response open until the operator has cleared the
-    // already-populated end date. This handshake makes hydration ordering
-    // deterministic and avoids timing-based sleeps.
-    await eformDocumentRequest;
     await expect(page.locator(phase3Selectors.birthday)).toHaveValue("1995-04-14");
     await expect(page.locator(phase3Selectors.dueDate)).toHaveValue("2026-09-15");
     await advanceWizardStep(page);
@@ -280,14 +270,12 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     await expect(page.locator(phase3Selectors.startDate)).toHaveValue("2026-09-03");
     await expect(page.locator(phase3Selectors.endDate)).toHaveValue("2026-09-30");
 
-    // The operator clears the field before the non-empty e-form end date is
-    // released. Hydration must not replace this explicit user edit.
     await page.locator(phase3Selectors.endDate).fill("");
     await expect(page.locator(phase3Selectors.endDate)).toHaveValue("");
-    releaseEformDocumentResponse();
-    await eformDocumentResponse;
+    await expect.poll(() => employeeRequests, { timeout: 5_000 }).toBeGreaterThan(0);
     await expect(page.locator(phase3Selectors.startDate)).toHaveValue("2026-09-03");
     await expect(page.locator(phase3Selectors.endDate)).toHaveValue("");
+    expect(contractRequests).toBe(0);
   });
 
   test("4. renders receipt PNG and ordinary PDF links with their byte contracts", async ({ page }) => {
@@ -353,50 +341,86 @@ test.describe("Phase 3.1 functional integration matrix", () => {
   test("5. records auth-refresh and transport retry totals for 401/403/network/5xx", async ({ page }) => {
     await installPhase3ShellFixture(page);
     await installMessagesApprovalFixture(page);
-    let historyRequests = 0;
+    let historyRequestTimes: number[] = [];
+    let refreshRequestTimes: number[] = [];
     let historyMode: "401" | "403" | "network" | "503" = "401";
     await page.route("**/api/auth/refresh**", async (route) => {
-      await route.fulfill(
-        phase3Json({ message: "refresh unavailable" }, historyMode === "401" ? 401 : 200),
-      );
+      refreshRequestTimes.push(Date.now());
+      await route.fulfill(phase3Json({ success: true }));
     });
     await page.route("**/api/message-trigger-jobs/upcoming**", async (route) => {
       await route.fulfill(phase3Json([]));
     });
     await page.route("**/api/message-logs/page**", async (route) => {
-      historyRequests += 1;
+      historyRequestTimes.push(Date.now());
       if (historyMode === "401") {
         await route.fulfill(phase3Json({ message: "unauthorized" }, 401));
       } else if (historyMode === "403") {
         await route.fulfill(phase3Json({ message: "forbidden" }, 403));
       } else if (historyMode === "network") {
         await route.abort("failed");
-      } else if (historyRequests === 1) {
+      } else if (historyRequestTimes.length === 1) {
         await route.fulfill(phase3Json({ message: "temporary" }, 503));
       } else {
         await route.fulfill(historyPage([]));
       }
     });
 
-    const runAndReadCount = async (mode: typeof historyMode) => {
+    // The page polls the history every 5 s, and on a slow load a poll can arrive
+    // before the counts are read. Count only the first load and its immediate
+    // retries: what was requested within 4 s of its first history request.
+    const runAndReadCounts = async (mode: typeof historyMode) => {
+      await page.goto("about:blank");
       historyMode = mode;
-      historyRequests = 0;
+      historyRequestTimes = [];
+      refreshRequestTimes = [];
+      const firstHistoryRequest = page.waitForRequest(
+        (request) => new URL(request.url()).pathname.startsWith("/api/message-logs/page"),
+      );
       await page.goto("/messages/history");
+      await firstHistoryRequest;
       await page.waitForTimeout(mode === "network" || mode === "503" ? 2200 : 1200);
-      return historyRequests;
+      const pollCutoff = historyRequestTimes[0] + 4_000;
+      return {
+        history: historyRequestTimes.filter((time) => time < pollCutoff).length,
+        refresh: refreshRequestTimes.filter((time) => time < pollCutoff).length,
+      };
     };
 
+    const unauthorized = await runAndReadCounts("401");
+    expect(unauthorized.refresh).toBe(1);
     const attempts = {
-      unauthorized: await runAndReadCount("401"),
-      forbidden: await runAndReadCount("403"),
-      network: await runAndReadCount("network"),
-      server: await runAndReadCount("503"),
+      unauthorized: unauthorized.history,
+      forbidden: (await runAndReadCounts("403")).history,
+      network: (await runAndReadCounts("network")).history,
+      server: (await runAndReadCounts("503")).history,
     };
-    // React Query retry:false keeps page failures from adding query-level
-    // retries. The API client still retries one network transport failure,
-    // while a resolved 503 gets no transport retry; 401 adds one auth-refresh
-    // request and 403 remains a single request.
+    // A 401 with a successful refresh and a network failure each resend history once.
+    // 403 and 503 each get one history request.
     expect(attempts).toEqual({ unauthorized: 2, forbidden: 1, network: 2, server: 1 });
+  });
+
+  test("5b. sends the user to login when the session refresh is refused", async ({ page }) => {
+    await installPhase3ShellFixture(page);
+    await installMessagesApprovalFixture(page);
+    let refreshRequests = 0;
+    await page.route("**/api/auth/refresh**", async (route) => {
+      refreshRequests += 1;
+      await route.fulfill(phase3Json({ message: "refresh unavailable" }, 401));
+    });
+    await page.route("**/api/message-trigger-jobs/upcoming**", async (route) => {
+      await route.fulfill(phase3Json([]));
+    });
+    await page.route("**/api/message-logs/page**", async (route) => {
+      await route.fulfill(phase3Json({ message: "unauthorized" }, 401));
+    });
+
+    const loginRequested = page.waitForRequest(
+      (request) => request.resourceType() === "document" && new URL(request.url()).pathname === "/login",
+    );
+    await Promise.all([loginRequested, page.goto("/messages/history", { waitUntil: "commit" })]);
+    expect(refreshRequests).toBeGreaterThan(0);
+    // The history count varies when a cache refetch races with login navigation.
   });
 
   test("6. keeps legacy and unsafe mutation failures safe and prevents replay", async ({ page }) => {
@@ -439,13 +463,13 @@ test.describe("Phase 3.1 functional integration matrix", () => {
 
     const legacyConflictSummary = await submitAndReadErrorSummary();
     await expect(legacyConflictSummary).toContainText(
-      "변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.",
+      "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.",
     );
     await expect(
       legacyConflictSummary.locator(
         selector("mobile_clients-new_screen_root_error-summary_status-guidance"),
       ),
-    ).toContainText("다시 실행하기 전에 작업 상태를 확인해 주세요.");
+    ).toHaveCount(0);
     await expect(legacyConflictSummary).not.toContainText("P2002");
     await expect(legacyConflictSummary).not.toContainText("duplicate phone number");
     await expect(legacyConflictSummary).not.toContainText("PrismaClientKnownRequestError");
@@ -471,7 +495,7 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     responseMode = "unsafe";
     const unsafeSummary = await submitAndReadErrorSummary();
     await expect(unsafeSummary).toContainText(
-      "변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.",
+      "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.",
     );
     await expect(unsafeSummary).not.toContainText("PrismaClientKnownRequestError");
     await expect(unsafeSummary).not.toContainText("SELECT");

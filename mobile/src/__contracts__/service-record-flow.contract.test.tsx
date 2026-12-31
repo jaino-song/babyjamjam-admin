@@ -10,7 +10,7 @@
  * text or visible text, option selection is asserted through the request
  * payload or the review screen, never through a control's own selected state.
  */
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import ServiceRecordPage from "@/app/(public)/service-record/[token]/page";
@@ -339,13 +339,29 @@ describe("service-record page contract", () => {
 
         it.each([
             ["1. an invalid or expired link shows the invalid state", { linkValid: false }],
-            ["1. a link check that cannot reach the server shows the invalid state", { linkNetworkError: true }],
         ] as const)("%s", async (_name, script) => {
             const { api } = await renderPage(script);
 
             expect(await screen.findByText(PINNED_COPY.invalidLinkTitle)).toBeInTheDocument();
             expect(screen.queryByLabelText(PINNED_COPY.phoneLabel)).not.toBeInTheDocument();
             expect(api.callsTo("GET", "/context")).toHaveLength(0);
+        });
+
+        it("1. a link check that cannot reach the server shows the load-failed state", async () => {
+            jest.useFakeTimers({ now: NOW, doNotFake: FAKE_DATE_ONLY.filter((timer) => timer !== "setTimeout" && timer !== "clearTimeout") });
+            try {
+                const api = installApi({ linkNetworkError: true });
+                render(<ServiceRecordPage />);
+                await act(async () => { await jest.advanceTimersByTimeAsync(7000); });
+
+                expect(within(screen.getByRole("alert")).getByText("불러오지 못했습니다")).toBeInTheDocument();
+                expect(screen.queryByText(PINNED_COPY.invalidLinkTitle)).not.toBeInTheDocument();
+                expect(screen.queryByLabelText(PINNED_COPY.phoneLabel)).not.toBeInTheDocument();
+                expect(api.callsTo("GET", "/link")).toHaveLength(4);
+                expect(api.callsTo("GET", "/context")).toHaveLength(0);
+            } finally {
+                jest.useFakeTimers({ now: NOW, doNotFake: [...FAKE_DATE_ONLY] });
+            }
         });
 
         it("2. submitting an empty phone number asks for it and does not call the server", async () => {

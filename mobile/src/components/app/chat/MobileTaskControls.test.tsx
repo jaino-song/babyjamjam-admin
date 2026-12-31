@@ -48,6 +48,29 @@ function makeTask(overrides: Partial<AgentTask> = {}): AgentTask {
 }
 
 describe("MobileTaskControls", () => {
+    it("offers 중단 in an update task's service status options", () => {
+        const task = makeTask({ kind: "clients.update", capabilityId: "clients.update" });
+        render(<MobileTaskControls data-component="mobile_chat_task_controls" task={task} />);
+
+        expect(screen.getByRole("option", { name: "중단" })).toHaveValue("terminated");
+        expect(screen.queryByRole("option", { name: "종료" })).not.toBeInTheDocument();
+    });
+
+    it("omits 중단 in a create task's service status options", () => {
+        render(<MobileTaskControls data-component="mobile_chat_task_controls" task={makeTask()} />);
+
+        expect(screen.queryByRole("option", { name: "중단" })).not.toBeInTheDocument();
+        expect(screen.getByRole("option", { name: "완료" })).toHaveValue("completed");
+    });
+
+    it("preserves the displayed 중단 value when it is already on a create task", () => {
+        const task = makeTask({ confirmed: { serviceStatus: "terminated" } });
+        render(<MobileTaskControls data-component="mobile_chat_task_controls" task={task} />);
+
+        expect(screen.getByRole("combobox", { name: "서비스 상태" })).toHaveValue("terminated");
+        expect(screen.getByRole("option", { name: "중단" })).toBeInTheDocument();
+    });
+
     it("patches edited fields with the current task revision and ignores concurrent taps", async () => {
         let resolvePatch: ((value: { status: "applied" }) => void) | undefined;
         const onPatch = jest.fn(() => new Promise<{ status: "applied" }>((resolve) => { resolvePatch = resolve; }));
@@ -93,7 +116,8 @@ describe("MobileTaskControls", () => {
         expect(screen.getByRole("button", { name: "검토 준비" })).toBeEnabled();
 
         fireEvent.click(screen.getByRole("button", { name: "취소" }));
-        expect(screen.getByRole("dialog")).toBeInTheDocument();
+        expect(screen.getByRole("dialog", { name: "업무 초안을 취소할까요?" }))
+            .toHaveAccessibleDescription("취소한 초안은 다시 실행할 수 없습니다. 업무 초안을 취소할까요?");
         expect(screen.getByRole("button", { name: "초안 취소" })).toBeEnabled();
     });
 

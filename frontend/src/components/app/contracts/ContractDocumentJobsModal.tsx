@@ -38,7 +38,7 @@ export function ContractDocumentJobsModal({ ref, open, onClose, anchorRef, jobs,
   return <AnchoredNotificationModalShell open={open} onClose={onClose} anchorRef={anchorRef} label="전자문서 작업" data-component={base} interactionPaused={interactionPaused}
     onEscapeKeyDown={event => panes.current?.onEscapeKeyDown(event)}>
     <ContractDocumentJobsPanes memory={memory} onRemember={remember} ref={panes} open={open} jobs={jobs} recoveryProjections={jobs ?? summary} isLoading={isLoading} error={error} onRetry={onRetry} onRecover={onRecover} onCancel={onCancel} onRetryJob={onRetryJob} onInitialAction={onInitialAction}
-      onClose={onClose} interactionPaused={interactionPaused} height="half-viewport" data-component={`${base}_panes`} />
+      onClose={onClose} interactionPaused={interactionPaused} height="desktop" data-component={`${base}_panes`} />
     {recoveryDialog}
   </AnchoredNotificationModalShell>;
 }

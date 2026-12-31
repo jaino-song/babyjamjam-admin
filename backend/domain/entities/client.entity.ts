@@ -5,6 +5,9 @@ import {
 } from "domain/value-objects/service-status.vo";
 import { assertValidPhone, normalizePhone } from "domain/utils/normalize-phone";
 import { normalizeKoreanWon } from "domain/value-objects/money.vo";
+import { ClientSessionCutFieldsLockedError } from "domain/errors/client-session-cut-fields-locked.error";
+import { normalizeClientPricing } from "domain/services/client-pricing";
+import { changedSessionCutFields } from "domain/services/client-session-cut";
 import type { KrBusinessDayCalendar, ServiceDayPolicy } from "domain/utils/business-days";
 
 interface UpdateClientProps {
@@ -45,6 +48,7 @@ interface CreateClientProps {
     actualPrice: string | null;
     startDate: Date | null;
     endDate: Date | null;
+    copaymentReceivedDate?: string | null;
     careCenter: boolean | null;
     voucherClient: boolean;
     birthday: string | null;
@@ -197,6 +201,10 @@ export class ClientEntity {
         public allowSundayService: boolean = false,
         public allowHolidayService: boolean = false,
         public readonly copaymentReceivedDate: string | null = null,
+        public readonly originalDuration: number | null = null,
+        public readonly originalFullPrice: string | null = null,
+        public readonly originalGrant: string | null = null,
+        public readonly originalActualPrice: string | null = null,
     ) {}
 
     isGoingToCareCenter(): boolean {
@@ -266,6 +274,7 @@ export class ClientEntity {
             props.allowSaturdayService ?? false,
             props.allowSundayService ?? false,
             props.allowHolidayService ?? false,
+            props.copaymentReceivedDate ?? null,
         );
     }
 
@@ -302,6 +311,30 @@ export class ClientEntity {
             // so clearing a date must not silently wipe out a stored count.
             if (props.duration !== undefined && props.duration !== null) {
                 throw new Error(CLIENT_DURATION_NEEDS_SERVICE_PERIOD_MESSAGE);
+            }
+        }
+
+        if (this.originalDuration !== null) {
+            const next = {
+                duration: props.duration !== undefined ? props.duration : this.duration ?? derivedDuration ?? null,
+                voucherClient: props.voucherClient ?? this.voucherClient,
+                type: props.type !== undefined ? props.type : this.type,
+                fullPrice: props.fullPrice !== undefined ? props.fullPrice : this.fullPrice,
+                grant: props.grant !== undefined ? props.grant : this.grant,
+                actualPrice: props.actualPrice !== undefined ? props.actualPrice : this.actualPrice,
+            };
+            if (changedSessionCutFields(this, next).length > 0) throw new ClientSessionCutFieldsLockedError();
+
+            // Persist the non-voucher values that the comparison used even
+            // when a caller supplied a patch without AI-chat normalization.
+            if (!next.voucherClient && (props.type !== undefined || props.grant !== undefined || props.actualPrice !== undefined)) {
+                const pricing = normalizeClientPricing(next);
+                props = {
+                    ...props,
+                    type: props.type === undefined ? undefined : pricing.type,
+                    grant: props.grant === undefined ? undefined : pricing.grant,
+                    actualPrice: props.actualPrice === undefined ? undefined : pricing.actualPrice,
+                };
             }
         }
 
@@ -376,6 +409,10 @@ export class ClientEntity {
         allowSundayService: boolean = false,
         allowHolidayService: boolean = false,
         copaymentReceivedDate: string | null = null,
+        originalDuration: number | null = null,
+        originalFullPrice: string | null = null,
+        originalGrant: string | null = null,
+        originalActualPrice: string | null = null,
     ): ClientEntity {
         return new ClientEntity(
             id,
@@ -412,6 +449,10 @@ export class ClientEntity {
             allowSundayService,
             allowHolidayService,
             copaymentReceivedDate,
+            originalDuration,
+            normalizeKoreanWon(originalFullPrice?.trim() || null),
+            normalizeKoreanWon(originalGrant?.trim() || null),
+            normalizeKoreanWon(originalActualPrice?.trim() || null),
         );
     }
 }

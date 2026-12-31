@@ -1,6 +1,9 @@
+import { CONTRACT_GATE_IDLE_BEFORE_CLICK } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { ConflictException, HttpException, Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
 import type { ProblemCode, ProblemOutcome, ProblemRecovery } from "@babyjamjam/shared/errors/problem-details";
+import { assertEformsignPhone } from "infrastructure/config/eformsign-recipient-policy";
+import { OutboundRecipientBlockedError } from "infrastructure/config/outbound-recipient-policy";
 import { createHash } from "node:crypto";
 import { ContractDataDto } from "application/dto/contract.dto";
 import { parseContractCopaymentReceivedDate } from "application/utils/contract-copayment-date";
@@ -150,6 +153,7 @@ export interface DispatchHeadlessParams {
     force?: boolean;
     /** Set only by the synchronous creation controller. */
     saveCopaymentReceivedDate?: boolean;
+    beforeGateClick?: () => Promise<void>;
     onProgress?: (step: EformsignHeadlessProgressStep) => void | Promise<void>;
 }
 
@@ -167,6 +171,7 @@ export interface DispatchHeadlessFailure {
     failedStep?: EformsignHeadlessProgressStep;
     remoteDocumentId?: string;
     existingDocumentId?: string;
+    idleCreationReleased?: true;
     dispatchIntentId?: string;
     /**
      * BJJ-319 phase 5-4a additive contract: every field above stays
@@ -285,14 +290,14 @@ export class DispatchDocumentHeadlessUsecase {
         const start = Date.now();
         let latestProgressStep: EformsignHeadlessProgressStep | undefined;
         let dispatchIntent: Awaited<ReturnType<EformsignDispatchBoundaryService["claim"]>>["intent"] | undefined;
-        let sdkStarted = false;
-        try {
+            try {
             if (!this.dispatchBoundary || (worker && (principal.source !== "worker" || principal.branchId !== branchId))) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
             const assignment = await this.assignmentGuard.assertLiveAssignedProvider(
                 branchId,
                 params.clientId,
                 params.contractData.caretaker1Contact,
             );
+            assertEformsignPhone(params.contractData.customerContact);
             return await this.credentialBoundary.withCredentials(
                 principal,
                 "contract.dispatch",
@@ -407,7 +412,7 @@ export class DispatchDocumentHeadlessUsecase {
                 dispatchIntent = claim.intent;
             }
 
-            const documentOption = this.eformsignService.generateDocumentOptions(
+            const documentOption = this.eformsignService.generateDispatchOptions(
                 params.contractData,
                 accessToken,
                 refreshToken,
@@ -420,10 +425,8 @@ export class DispatchDocumentHeadlessUsecase {
 
             if (lease && !lease.isHeld()) {
                 if (dispatchIntent) {
-                    await this.dispatchBoundary?.releaseBeforeSend(
-                        dispatchIntent,
-                        "operation_lock_lost",
-                    ).catch(() => undefined);
+                    if (worker) await this.dispatchBoundary?.markUncertain(dispatchIntent, "contract_creation_unverified").catch(() => undefined);
+                    else await this.dispatchBoundary?.releaseBeforeSend(dispatchIntent, "operation_lock_lost").catch(() => undefined);
                 }
                 return {
                     ok: false,
@@ -435,9 +438,12 @@ export class DispatchDocumentHeadlessUsecase {
                 };
             }
 
-            sdkStarted = true;
             const result = await this.headlessService.dispatchCreation({
                 documentOption,
+                ...(worker ? { beforeGateClick: async () => {
+                    if (lease && !lease.isHeld()) throw new Error("operation_lock_lost");
+                    await params.beforeGateClick?.();
+                } } : {}),
                 onProgress: async (step) => {
                     latestProgressStep = step;
                     await params.onProgress?.(step);
@@ -457,6 +463,13 @@ export class DispatchDocumentHeadlessUsecase {
             const resultReason = result.ok ? undefined : sanitizeEformsignErrorMessage(result.reason);
 
             if (worker && (!result.ok || !result.documentId)) {
+                if (!result.ok && result.noSendProof === CONTRACT_GATE_IDLE_BEFORE_CLICK
+                    && !result.documentId && dispatchIntent && this.dispatchBoundary && (!lease || lease.isHeld())) {
+                    await this.dispatchBoundary.releaseIdleContractCreation(worker, dispatchIntent);
+                    this.progressService.emit(params.progressId, "failed", resultReason, latestProgressStep);
+                    return { ok: false, reason: "contract_gate_timeout", idleCreationReleased: true,
+                        durationMs: result.durationMs, ...dispatchProblemFields(resultReason!) };
+                }
                 if (dispatchIntent) await this.dispatchBoundary?.markUncertain(dispatchIntent, "contract_creation_unverified", result.documentId).catch(() => undefined);
                 return { ok: false, reason: "remote_unconfirmed", remoteDocumentId: result.documentId, fallbackHint: "manual_check",
                     dispatchIntentId: dispatchIntent?.id, durationMs: result.durationMs, ...dispatchProblemFields("remote_unconfirmed") };
@@ -618,8 +631,9 @@ export class DispatchDocumentHeadlessUsecase {
             const reason = registeredProblemCode(error)
                 ?? sanitizeEformsignErrorMessage(error || "unknown headless dispatch error");
             if (dispatchIntent) {
-                if ((worker && sdkStarted) || latestProgressStep === "creating" || latestProgressStep === "sent") {
-                    await this.dispatchBoundary?.markUncertain(dispatchIntent, reason).catch((persistError) => {
+                if (worker || (!(error instanceof OutboundRecipientBlockedError)
+                    && (latestProgressStep === "creating" || latestProgressStep === "sent"))) {
+                    await this.dispatchBoundary?.markUncertain(dispatchIntent, worker ? "contract_creation_unverified" : reason).catch((persistError) => {
                         this.logger.error(`Failed to persist uncertain eformsign dispatch outcome: ${sanitizeEformsignErrorMessage(persistError)}`);
                     });
                 } else {
@@ -631,7 +645,7 @@ export class DispatchDocumentHeadlessUsecase {
             return {
                 ok: false,
                 reason,
-                fallbackHint: "iframe",
+                fallbackHint: worker || error instanceof OutboundRecipientBlockedError ? "manual_check" : "iframe",
                 dispatchIntentId: dispatchIntent?.id,
                 durationMs: Date.now() - start,
                 failedStep: latestProgressStep,

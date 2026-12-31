@@ -1,3 +1,5 @@
+import type { ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
+
 // Employee summary for client responses
 export interface EmployeeSummary {
     id: number;
@@ -8,7 +10,13 @@ export interface EmployeeSummary {
 // Document status type for eformsign documents
 export type DocumentStatus = 'created' | 'opened' | 'completed' | 'requested' | 'revoke_requested' | 'rejected' | 'revoked' | 'deleted' | 'voided' | null;
 
-export type ClientBadgeKey = "contract_required" | "contract_status" | "breast_pump" | "service_status" | "care_center";
+export type ClientBadgeKey =
+    | "contract_info_mismatch"
+    | "contract_required"
+    | "contract_status"
+    | "breast_pump"
+    | "service_status"
+    | "care_center";
 export type ClientBadgeTone = "danger" | "success" | "primary" | "warning" | "neutral";
 export type ClientBadgeStatus =
     | "active"
@@ -18,6 +26,7 @@ export type ClientBadgeStatus =
     | "terminated"
     | "expired"
     | "completed"
+    | "recordIncomplete"
     | "signed"
     | "breastPump"
     | "careCenter";
@@ -32,7 +41,7 @@ export interface ClientBadge {
 
 // Client entity types
 import type { ClientActionRequired } from "@babyjamjam/shared/types/client-action-required";
-import type { StartDateChangeMode } from "@babyjamjam/shared";
+import type { ExistingBaby, FetalType, FetalTypeConfirmation, ProviderSlot, StartDateChangeMode } from "@babyjamjam/shared";
 
 export type {
     ActionRequiredReason,
@@ -55,6 +64,10 @@ export interface Client {
     fullPrice: string | null;
     grant: string | null;
     actualPrice: string | null;
+    originalDuration?: number | null;
+    originalFullPrice?: string | null;
+    originalGrant?: string | null;
+    originalActualPrice?: string | null;
     readonly copaymentReceivedDate?: string | null;
     startDate: string | null;
     endDate: string | null;
@@ -77,20 +90,58 @@ export interface Client {
     latestContractDocumentId?: string | null;
     badges?: ClientBadge[];
     actionRequired?: ClientActionRequired | null;
-    /** 서비스 기록이 확정 단계라 시작일·종료일·서비스 기간을 바꿀 수 없어요. */
+    /** 제공기록지 문서를 만드는 몇 초 동안이라 시작일·종료일·서비스 기간을 잠시 바꿀 수 없어요. */
     serviceRecordPeriodLocked?: boolean;
+    /** 제공기록지가 확정 단계예요. 시작일을 옮기면 제출·서명된 회차도 새 시작일로 함께 옮겨요. */
+    serviceRecordFinalized?: boolean;
+    /** 제공기록지 전자문서가 완료됐어요. 이름·시작일·종료일을 고쳐도 그 문서는 바뀌지 않아요. */
+    serviceRecordCompleted?: boolean;
+    servicePeriodMismatch?: boolean;
+    /** 종료일이 지났는데 제공기록지가 모두 제출되지 않았어요. */
+    serviceRecordOverdue?: boolean;
+    fetalType?: FetalType | null;
+    fetalConfirmation?: FetalTypeConfirmation | null;
+    babyCount?: number | null;
+    babies?: readonly ExistingBaby[];
+    historicalMaxOrdinal?: number;
+    providers?: readonly ClientProvider[];
+    babyAssignments?: readonly (ExistingBaby & { providerSlot: ProviderSlot | null })[];
+    allocationVersion?: string;
+    voucherIssuanceYear?: number | null;
 }
 
+export interface ClientProvider {
+    slot: ProviderSlot;
+    employeeId: number;
+}
+
+export type ClientBabyAssignmentWrite = { providerSlot: ProviderSlot | null } & (
+    | { babyId: string; ordinal?: never }
+    | { ordinal: number; babyId?: never }
+);
+
+export interface ClientAllocationWrite {
+    fetalType: FetalType;
+    babyCount: number;
+    providers: ClientProvider[];
+    voucherIssuanceYear: number;
+    babyAssignments: ClientBabyAssignmentWrite[];
+}
+
+type LegacyClientProviders = {
+    providers?: never;
+    primaryEmployeeId?: number | null;
+    secondaryEmployeeId?: number | null;
+};
+
 // Create client DTO - Frontend sends employeeId, backend converts to scheduleId
-export interface CreateClientDto {
+interface CreateClientFields {
     name: string;
     birthday?: string | null;
     dueDate?: string | null;
     birthDate?: string | null;
     address?: string | null;
     phone?: string | null;
-    primaryEmployeeId: number | null;  // Employee ID (backend converts to schedule)
-    secondaryEmployeeId?: number | null; // Employee ID (backend converts to schedule)
     type?: string | null;
     duration?: number | null;
     /** Set only after the service-period confirmation for this save. */
@@ -100,6 +151,7 @@ export interface CreateClientDto {
     actualPrice?: string | null;
     startDate?: string | null;
     endDate?: string | null;
+    copaymentReceivedDate?: string | null;
     careCenter: boolean | null;
     voucherClient: boolean;
     breastPump: boolean;
@@ -116,10 +168,19 @@ export interface CreateClientDto {
     reuseExistingClient?: boolean;
 }
 
-export type ClientFormData = Omit<CreateClientDto, "primaryEmployeeId" | "allowBusinessDayMismatch"> & { primaryEmployeeId: number | null };
+type AllocationProviders = ClientAllocationWrite & { primaryEmployeeId?: never; secondaryEmployeeId?: never };
+export type CreateClientDto = CreateClientFields & (
+    | (LegacyClientProviders & { primaryEmployeeId: number | null })
+    | AllocationProviders
+);
+
+export type ClientFormData = Omit<CreateClientFields, "allowBusinessDayMismatch"> &
+    Omit<LegacyClientProviders, "providers"> & { primaryEmployeeId: number | null };
 
 // Update client DTO - Frontend sends employeeId, backend converts to scheduleId
-export interface UpdateClientDto {
+interface UpdateClientFields {
+    /** Set only after the service termination confirmation. */
+    confirmTermination?: boolean;
     /** Set only after an explicit start-date change confirmation for this save. */
     startDateChangeMode?: StartDateChangeMode;
     name?: string;
@@ -128,8 +189,6 @@ export interface UpdateClientDto {
     birthDate?: string | null;
     address?: string | null;
     phone?: string | null;
-    primaryEmployeeId?: number | null;  // Employee ID (backend converts to schedule)
-    secondaryEmployeeId?: number | null; // Employee ID (backend converts to schedule)
     type?: string | null;
     duration?: number | null;
     /** Set only after the service-period confirmation for this save. */
@@ -139,6 +198,7 @@ export interface UpdateClientDto {
     actualPrice?: string | null;
     startDate?: string | null;
     endDate?: string | null;
+    copaymentReceivedDate?: string | null;
     careCenter?: boolean | null;
     areaId?: string | null;
     smsAutomationEnabled?: boolean;
@@ -157,8 +217,19 @@ export interface UpdateClientDto {
     expectedEndDate?: string | null;
 }
 
+export interface LegacyRecordBinding {
+    caseId: string;
+    babyOrdinal: number;
+}
+
+export type UpdateClientDto = UpdateClientFields & { endDateChange?: ClientEndDateChangeDecision } & (
+    | (LegacyClientProviders & { legacyRecordBinding?: never })
+    | (AllocationProviders & { expectedAllocationVersion: string; legacyRecordBinding?: LegacyRecordBinding })
+);
+
 // DTO for terminating service
 export interface TerminateServiceDto {
+    confirmTermination: true;
     reason?: string;
 }
 
@@ -183,6 +254,7 @@ export const CLIENT_LIST_TAB_VALUES = [
     "waiting",
     "replacement_requested",
     "active",
+    "record_incomplete",
     "completed",
     "terminated",
 ] as const;

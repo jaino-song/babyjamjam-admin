@@ -18,7 +18,6 @@ import { EformsignDocumentMirrorService } from "application/services/eformsign-d
 import { EformsignWebhookEventWriter } from "application/services/eformsign-webhook-event.service";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { NotificationService } from "application/services/notification.service";
-import { SyncClientEndDateUsecase } from "application/usecases/eformsign-doc";
 import { MirrorUnassignedEformsignDocUsecase } from "application/usecases/eformsign-doc/mirror-unassigned-eformsign-doc.usecase";
 import { EFORMSIGN_CLIENT_REPOSITORY } from "domain/repositories/eformsign.client.interface";
 import { EFORMSIGN_DOC_REPOSITORY } from "domain/repositories/eformsign-doc.repository.interface";
@@ -49,7 +48,6 @@ class FixtureConfigModule {}
 
 const webhookDependencies = [
     { provide: EformsignDocsEventBus, useValue: {} },
-    { provide: SyncClientEndDateUsecase, useValue: {} },
     { provide: EformsignCredentialBoundary, useValue: {} },
     { provide: MirrorUnassignedEformsignDocUsecase, useValue: { mirrorRemoteDocument: jest.fn() } },
     { provide: EformsignDocumentMirrorService, useValue: {

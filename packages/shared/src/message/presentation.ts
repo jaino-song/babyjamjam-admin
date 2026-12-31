@@ -43,6 +43,8 @@ export const MESSAGE_TEMPLATE_LABELS: Readonly<Record<string, string>> = {
   SERVICE_END_REMINDER: "서비스 종료 알림",
   EMPLOYEE_ASSIGNED: "제공인력 배정 알림",
   SERVICE_RECORD_LINK: "제공기록지 작성 링크",
+  SERVICE_RECORD_REMINDER: "제공기록지 미작성 알림",
+  SERVICE_RECORD_MISSED_DATES: "제공기록지 미제출 날짜 안내",
   CLIENT_GREETING: "인사 메시지",
   PRICE_INFO: "비용 안내",
   REMINDER: "리마인드",
@@ -159,6 +161,16 @@ export const MESSAGE_JOB_CANCEL_COPY = {
 } as const;
 
 export const MESSAGE_RECORD_REASON_LABEL = "사유";
+
+/** Why an automatic receipt SMS was refused just before sending. */
+export const MESSAGE_RECEIPT_RECOVERY_REFUSED_REASON =
+  "발송 직전에 계약서 또는 영수증 상태가 달라져 보내지 않았습니다.";
+
+/** Machine tokens the backend stores as a reason, with the sentence staff read instead. */
+const MESSAGE_FAILURE_REASON_BY_TOKEN: ReadonlyMap<string, string> = new Map([
+  // Backend RECEIPT_RECOVERY_REFUSED.
+  ["receipt_recovery_not_proven", MESSAGE_RECEIPT_RECOVERY_REFUSED_REASON],
+]);
 
 /** Reason label for a `needs_setup` row, where "사유" alone reads as a failure. */
 export const MESSAGE_SETUP_REASON_LABEL = "추가 필요 정보";
@@ -431,6 +443,9 @@ const CARRIER_FAILURE_REASON_PREFIX = "통신사 전달 실패:";
 export function formatMessageFailureReason(reason: string | null | undefined): string {
   if (!reason) return "";
 
+  const tokenSentence = MESSAGE_FAILURE_REASON_BY_TOKEN.get(reason.trim());
+  if (tokenSentence) return tokenSentence;
+
   const permanentFailure = reason.trim().startsWith("발송 실패:");
   const body = permanentFailure ? reason.trim().slice("발송 실패:".length) : reason;
 
@@ -456,6 +471,14 @@ export function formatFailedMessageReason(reason: string | null | undefined): st
   return formatMessageFailureReason(reason) || MESSAGE_FAILURE_REASON_FALLBACK;
 }
 
+/**
+ * True for an unsent automatic draft that a later decision retired. The server
+ * refuses to retry it, whatever value the key carries.
+ */
+export function isOutdatedMessageDraft(variables: Record<string, unknown> | null | undefined): boolean {
+  return !!variables && Object.prototype.hasOwnProperty.call(variables, "supersededTriggerJobId");
+}
+
 export interface NormalizeMessageHistoryPresentationOptions {
   recipientNameFallback?: string | null;
   recipientListLabelFallback?: string | null;
@@ -467,6 +490,8 @@ export interface NormalizedMessageHistoryPresentation {
   isResent: boolean;
   /** True when a manual retry would be refused because of the retry family (includes every resent row). */
   isRetryBlocked: boolean;
+  /** True for a failed row whose unsent draft is outdated: it offers no retry at all. */
+  isOutdatedDraft: boolean;
   id: number | string;
   title: string;
   templateLabel: string;
@@ -516,6 +541,7 @@ export function normalizeMessageHistoryPresentation(
     id: record.id,
     isResent: record.status === "failed" && record.resentByLogId != null,
     isRetryBlocked: record.status === "failed" && (record.resentByLogId != null || record.retryBlockedByLogId != null),
+    isOutdatedDraft: record.status === "failed" && isOutdatedMessageDraft(record.variables),
     title,
     templateLabel,
     recipientName: resolvedRecipientName || "-",

@@ -115,40 +115,53 @@ test.describe('System Template Detail', () => {
     await expect(sendCta).toBeVisible();
     await expect(sendCta).toHaveText('이 템플릿으로 보내기');
 
-    const layout = await footer.evaluate((element) => {
-      const button = element.querySelector('button');
-      if (!button) {
-        throw new Error('Expected the template detail footer to contain a send button');
-      }
+    await expect(async () => {
+      const layout = await footer.evaluate((element) => {
+        const button = element.querySelector('button');
+        if (!button) {
+          throw new Error('Expected the template detail footer to contain a send button');
+        }
 
-      const footerRect = element.getBoundingClientRect();
-      const buttonRect = button.getBoundingClientRect();
-      const footerStyle = getComputedStyle(element);
-      const buttonStyle = getComputedStyle(button);
-      const paddingLeft = Number.parseFloat(footerStyle.paddingLeft);
-      const paddingRight = Number.parseFloat(footerStyle.paddingRight);
+        const footerRect = element.getBoundingClientRect();
+        const buttonRect = button.getBoundingClientRect();
+        const footerStyle = getComputedStyle(element);
+        const buttonStyle = getComputedStyle(button);
+        const paddingLeft = Number.parseFloat(footerStyle.paddingLeft);
+        const paddingRight = Number.parseFloat(footerStyle.paddingRight);
 
-      return {
-        documentClientWidth: document.documentElement.clientWidth,
-        documentScrollWidth: document.documentElement.scrollWidth,
-        footerLeft: footerRect.left,
-        footerRight: footerRect.right,
-        buttonLeft: buttonRect.left,
-        buttonRight: buttonRect.right,
-        availableWidth: footerRect.width - paddingLeft - paddingRight,
-        buttonWidth: buttonRect.width,
-        buttonClientWidth: button.clientWidth,
-        buttonScrollWidth: button.scrollWidth,
-        gridColumn: buttonStyle.gridColumn,
-      };
-    });
+        return {
+          footerConnected: element.isConnected,
+          buttonConnected: button.isConnected,
+          documentClientWidth: document.documentElement.clientWidth,
+          documentScrollWidth: document.documentElement.scrollWidth,
+          footerLeft: footerRect.left,
+          footerRight: footerRect.right,
+          footerWidth: footerRect.width,
+          footerHeight: footerRect.height,
+          buttonLeft: buttonRect.left,
+          buttonRight: buttonRect.right,
+          availableWidth: footerRect.width - paddingLeft - paddingRight,
+          buttonWidth: buttonRect.width,
+          buttonHeight: buttonRect.height,
+          buttonClientWidth: button.clientWidth,
+          buttonScrollWidth: button.scrollWidth,
+          gridColumn: buttonStyle.gridColumn,
+        };
+      });
 
-    expect(layout.documentScrollWidth).toBeLessThanOrEqual(layout.documentClientWidth);
-    expect(layout.buttonScrollWidth).toBeLessThanOrEqual(layout.buttonClientWidth);
-    expect(layout.gridColumn).toBe('1 / -1');
-    expect(layout.buttonWidth).toBeCloseTo(layout.availableWidth, 0);
-    expect(layout.buttonLeft).toBeCloseTo(layout.footerLeft + 16, 0);
-    expect(layout.buttonRight).toBeCloseTo(layout.footerRight - 16, 0);
+      expect(layout.footerConnected).toBe(true);
+      expect(layout.buttonConnected).toBe(true);
+      expect(layout.footerWidth).toBeGreaterThan(0);
+      expect(layout.footerHeight).toBeGreaterThan(0);
+      expect(layout.buttonWidth).toBeGreaterThan(0);
+      expect(layout.buttonHeight).toBeGreaterThan(0);
+      expect(layout.documentScrollWidth).toBeLessThanOrEqual(layout.documentClientWidth);
+      expect(layout.buttonScrollWidth).toBeLessThanOrEqual(layout.buttonClientWidth);
+      expect(layout.gridColumn).toBe('1 / -1');
+      expect(layout.buttonWidth).toBeCloseTo(layout.availableWidth, 0);
+      expect(layout.buttonLeft).toBeCloseTo(layout.footerLeft + 16, 0);
+      expect(layout.buttonRight).toBeCloseTo(layout.footerRight - 16, 0);
+    }).toPass({ timeout: 5000 });
 
     await sendCta.click();
     await expect

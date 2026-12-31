@@ -11,7 +11,7 @@ const trace = () => new EformsignWebhookTrace({} as EformsignWebhookPayloadDto);
 
 /**
  * BJJ-247 contract-isolation guarantee: completing a SERVICE_RECORD snapshot document must NOT run
- * the contract-completion side effects (link eDocId / sync endDate), which
+ * the contract-completion side effects (link eDocId), which
  * all funnel through handleCompletedDocument(). The gate keys on the document's template_id.
  */
 const SERVICE_RECORD_TPL = "tpl_service_record_123";
@@ -28,7 +28,6 @@ function makeService() {
     const deps = {
         updateStatusUsecase: { execute: jest.fn() },
         linkDocumentUsecase: { execute: jest.fn() },
-        syncClientEndDateUsecase: { execute: jest.fn() },
         eventBus: { emit: jest.fn() },
         notificationService: {},
         eformsignApiClient: { getAccessToken: jest.fn().mockResolvedValue({ oauth_token: { access_token: "x" } }) },
@@ -48,7 +47,6 @@ function makeService() {
     const service = new EformsignWebhookService(
         deps.updateStatusUsecase as any,
         deps.linkDocumentUsecase as any,
-        deps.syncClientEndDateUsecase as any,
         deps.eventBus as any,
         deps.notificationService as any,
         deps.eformsignApiClient as any,

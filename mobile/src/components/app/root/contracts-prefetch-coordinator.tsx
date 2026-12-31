@@ -8,9 +8,12 @@ import {
   infiniteContractsQueryOptions,
 } from "@/hooks/useInfiniteContracts";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
-import { dashboardQueryKeys, fetchDashboardAnalytics } from "@/hooks/useDashboardAnalytics";
-import { clientQueryKeys } from "@/hooks/useClients";
-import { api } from "@/lib/api/client";
+import {
+  dashboardQueryKeys,
+  DASHBOARD_DUE_STALE_TIME,
+  fetchDashboardDue,
+} from "@/hooks/useDashboardDue";
+import { isoDateInKorea } from "@/lib/date/business-days";
 import { eformsignApi } from "@/services/api";
 
 export function ContractsPrefetchCoordinator(): null {
@@ -38,20 +41,10 @@ export function ContractsPrefetchCoordinator(): null {
         if (!attemptedBranchIdsRef.current.has(branchId)) {
           attemptedBranchIdsRef.current.add(branchId);
 
-          // Prefetch Dashboard queries in background
           void queryClient.prefetchQuery({
-            queryKey: dashboardQueryKeys.analytics(),
-            queryFn: fetchDashboardAnalytics,
-            staleTime: 60_000,
-          });
-
-          void queryClient.prefetchQuery({
-            queryKey: clientQueryKeys.list(1, 50, undefined),
-            queryFn: async () => {
-              const { data } = await api.get("/clients", { params: { page: 1, limit: 50 } });
-              return data;
-            },
-            staleTime: 60_000,
+            queryKey: dashboardQueryKeys.due(isoDateInKorea(new Date())),
+            queryFn: fetchDashboardDue,
+            staleTime: DASHBOARD_DUE_STALE_TIME,
           });
         }
 

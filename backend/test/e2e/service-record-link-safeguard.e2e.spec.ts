@@ -59,7 +59,7 @@ describeE2E("service-record link SMS obeys the employee SMS automation flag (rea
         });
         const created = await request(app.getHttpServer()).post("/clients").send({
             name: `안전장치산모${tag}${RUN}`, phone: `010-8${tag}${RUN.slice(1, 3)}-${RUN.slice(3, 7)}`, primaryEmployeeId: employee.id,
-            voucherClient: false, duration: 10, fullPrice: "1,000,000원", startDate: kstDate(0), endDate: kstDate(16),
+            voucherClient: false, fullPrice: "1,000,000원", startDate: kstDate(0), endDate: kstDate(16),
             breastPump: false, careCenter: false, serviceStatus: "active", applyMessageAutomation: false, suppressGreetingSms: true,
         });
         expect(created.status).toBe(201);

@@ -5,6 +5,7 @@ import {
     summarizeErrorForLog,
     normalizeApiError,
     resolveProblemPresentation,
+    isMutationFailureMessage,
     type ProblemError,
     type ProblemOutcome,
 } from "@babyjamjam/shared";
@@ -432,11 +433,16 @@ export function EmployeeFormPanel({
 }
 
 export function EmployeeFormDialog({ open, onClose, onBeforeClose, employee, onSuccess }: EmployeeFormDialogProps) {
+    const clearPrefillName = useEmployeeDialogStore((state) => state.clearPrefillName);
+
     return (
         <EmployeeFormContent
             surface="dialog"
             open={open}
-            onClose={onClose}
+            onClose={() => {
+                if (!employee) clearPrefillName();
+                onClose();
+            }}
             onBeforeClose={onBeforeClose}
             employee={employee}
             onSuccess={onSuccess}
@@ -875,7 +881,7 @@ function EmployeeFormContent({
                             ))}
                         </ul>
                     ) : null}
-                    {error.outcome === "UNKNOWN" ? (
+                    {error.outcome === "UNKNOWN" && !isMutationFailureMessage(error.message) ? (
                         <p>{problemPresentation.checkStatus}</p>
                     ) : null}
                     {error.requestId ? (

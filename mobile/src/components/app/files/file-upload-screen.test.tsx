@@ -43,6 +43,19 @@ describe("FileUploadScreen", () => {
     expect(screen.getByRole("status", { name: "업로드 설정 불러오는 중" })).toBeInTheDocument();
   });
 
+  it("keeps the pending capabilities status out of layout flow so ready state does not shift content", () => {
+    mockCapabilities.mockReturnValue({ data: undefined, isPending: true, isError: false });
+    render(<FileUploadScreen />);
+    const status = screen.getByRole("status", { name: "업로드 설정 불러오는 중" });
+    expect(status).toHaveClass("sr-only");
+    expect(status).toHaveAttribute("data-component", "mobile_files-upload_screen_root_scroll_capabilities-loading");
+    expect(status).toHaveAttribute("data-source-component", "LoadingState");
+    expect(status).toHaveAttribute("data-slot", "loading-state");
+    expect(status).toHaveTextContent("업로드 설정 불러오는 중");
+    expect(status.querySelector('[data-slot="spinner"]')).toHaveAttribute("aria-hidden", "true");
+    expect(status.parentElement).toHaveAttribute("data-component", "mobile_files-upload_screen_root_scroll");
+  });
+
   it("blocks errors even with stale capabilities and retries", () => {
     const refetch = jest.fn();
     mockCapabilities.mockReturnValue({ data: ownerCapabilities, isPending: false, isError: true, refetch });

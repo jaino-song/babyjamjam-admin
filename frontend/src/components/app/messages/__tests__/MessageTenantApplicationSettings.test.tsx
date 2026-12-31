@@ -589,6 +589,44 @@ describe("MessageTenantApplicationSettings", () => {
     });
   });
 
+  it("lists the two missed-record reminder system rules in the late-send order like any active rule, described in words", () => {
+    const reminder: MessageTriggerRule = {
+      ...DEFAULT_TRIGGER_RULES[0],
+      id: "33333333-cccc-4ccc-8ccc-333333333333",
+      branchId: null,
+      name: "제공기록지 미작성 알림",
+      eventType: "SERVICE_START",
+      offsetType: "SAME_DAY",
+      recipientType: "PRIMARY_EMPLOYEE",
+      templateKey: "SERVICE_RECORD_REMINDER",
+    };
+    const missedDates: MessageTriggerRule = {
+      ...DEFAULT_TRIGGER_RULES[0],
+      id: "44444444-dddd-4ddd-8ddd-444444444444",
+      branchId: null,
+      name: "제공기록지 미제출 날짜 안내",
+      eventType: "SERVICE_END",
+      offsetType: "SAME_DAY",
+      recipientType: "PRIMARY_EMPLOYEE",
+      templateKey: "SERVICE_RECORD_MISSED_DATES",
+    };
+    const triggerRules = [DEFAULT_TRIGGER_RULES[0], reminder, missedDates];
+    mockSettingsQueries(true, {
+      ...DEFAULT_AUTOMATION_POLICIES,
+      pastTriggerConfig: { sendIntervalMinutes: 1, ruleOrder: triggerRules.map((rule) => rule.id) },
+    }, triggerRules);
+
+    render(<MessageTenantApplicationSettings />);
+    fireEvent.click(screen.getAllByText("지난 자동 전송 처리 규칙")[0]);
+
+    expect(screen.getByText("제공기록지 미작성 알림")).toBeInTheDocument();
+    expect(screen.getByText("제공기록지 미제출 날짜 안내")).toBeInTheDocument();
+    expect(screen.getByText("기록이 없는 날의 다음 날 오전 9시 · 담당 제공인력")).toBeInTheDocument();
+    expect(screen.getByText("서비스 종료일 오전 9시 · 담당 제공인력")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "제공기록지 미작성 알림 위로 이동" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "제공기록지 미제출 날짜 안내 아래로 이동" })).toBeDisabled();
+  });
+
   it("preserves an inactive rule position when displayed rules are reordered", async () => {
     const inactiveReminder = {
       ...DEFAULT_TRIGGER_RULES[2],

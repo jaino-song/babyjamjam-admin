@@ -1,8 +1,10 @@
-import { ForbiddenException } from "@nestjs/common";
+import { ForbiddenException, NotFoundException } from "@nestjs/common";
+import type { Prisma } from "@prisma/client";
 import { MessageSenderApprovalService } from "application/services/message-sender-approval.service";
 import { PrismaService } from "infrastructure/database/prisma.service";
 
 const createMockPrisma = () => ({
+    $executeRaw: jest.fn().mockResolvedValue(0),
     branch: {
         findMany: jest.fn(),
         findUnique: jest.fn(),
@@ -290,6 +292,8 @@ describe("MessageSenderApprovalService", () => {
             });
 
             await expect(service.ensureApproved("branch-1")).resolves.toBeUndefined();
+            expect(prisma.branch.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "branch-1" } }));
+            expect(prisma.$executeRaw).not.toHaveBeenCalled();
         });
 
         it("should throw when the branch is not approved", async () => {
@@ -302,6 +306,46 @@ describe("MessageSenderApprovalService", () => {
             await expect(service.ensureApproved("branch-1")).rejects.toBeInstanceOf(
                 ForbiddenException,
             );
+            await expect(service.ensureApproved("branch-1")).rejects.toMatchObject({
+                status: 403, response: { code: "ACCESS_DENIED" },
+            });
+            expect(prisma.branch.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "branch-1" } }));
+            expect(prisma.$executeRaw).not.toHaveBeenCalled();
+        });
+
+        it.each(["approved", "pending"])("uses only the transaction when sender approval is %s", async status => {
+            const transaction = createMockPrisma();
+            transaction.branch.findUnique.mockResolvedValue({
+                smsSenderApprovalStatus: status,
+                smsSenderApprovalRequestedAt: null,
+                smsSenderApprovalApprovedAt: null,
+            });
+
+            const approval = service.ensureApproved("branch-1", transaction as unknown as Prisma.TransactionClient);
+
+            if (status === "approved") {
+                await expect(approval).resolves.toBeUndefined();
+            } else {
+                await expect(approval).rejects.toBeInstanceOf(ForbiddenException);
+                await expect(approval).rejects.toMatchObject({ status: 403, response: { code: "ACCESS_DENIED" } });
+            }
+            expect(transaction.branch.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "branch-1" } }));
+            expect(prisma.branch.findUnique).not.toHaveBeenCalled();
+            expect(prisma.$executeRaw).not.toHaveBeenCalled();
+            expect(transaction.$executeRaw).not.toHaveBeenCalled();
+        });
+
+        it("throws NotFoundException directly when the transaction finds no branch", async () => {
+            const transaction = createMockPrisma();
+            transaction.branch.findUnique.mockResolvedValue(null);
+
+            const approval = service.ensureApproved("branch-1", transaction as unknown as Prisma.TransactionClient);
+
+            await expect(approval).rejects.toBeInstanceOf(NotFoundException);
+            await expect(approval).rejects.toMatchObject({ status: 404, response: { code: "RESOURCE_NOT_FOUND" } });
+            expect(transaction.branch.findUnique).toHaveBeenCalledTimes(1);
+            expect(prisma.branch.findUnique).not.toHaveBeenCalled();
+            expect(transaction.$executeRaw).not.toHaveBeenCalled();
         });
     });
 });

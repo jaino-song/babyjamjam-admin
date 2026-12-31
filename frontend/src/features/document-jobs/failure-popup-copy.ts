@@ -11,6 +11,19 @@ export interface FailurePopupCopy {
   actionLabel: string;
 }
 
+/**
+ * `last_error_code` of a finalize job the backend refused because the end date is before
+ * the start date the contract prints. The job fails at once (no retry) and its key is free.
+ * A staff job still goes through the recovery dialog, which never resends: staff mark it
+ * handled and open the contract to fix the end date.
+ */
+export const END_DATE_BEFORE_CONTRACT_START_CODE = "END_DATE_BEFORE_CONTRACT_START";
+const END_DATE_BEFORE_CONTRACT_START_CAUSE = "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요.";
+const END_DATE_BEFORE_CONTRACT_START_REASON =
+  `${END_DATE_BEFORE_CONTRACT_START_CAUSE} 서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.`;
+const END_DATE_BEFORE_CONTRACT_START_NEXT_ACTION = "종료일을 확인한 뒤 계약서에서 다시 처리해 주세요.";
+const END_DATE_BEFORE_CONTRACT_START_ACTION_LABEL = "확인하고 처리하기";
+
 const FALLBACK_COPY: FailurePopupCopy = {
   title: "전자문서 작업 실패",
   description: "확인이 필요한 전자문서가 있어요.",
@@ -23,10 +36,18 @@ const FALLBACK_COPY: FailurePopupCopy = {
  * copy so the popup is never blank while its details load.
  */
 export function describeFailurePopup(
-  job: Pick<EformsignDocumentJobResponse, "jobType" | "recoveryKind" | "clientName" | "documentKind" | "failureReasonCode"> & Partial<Pick<EformsignDocumentJobResponse, "retryable" | "cancellable" | "progressStep" | "progressDetail">> | undefined,
+  job: Pick<EformsignDocumentJobResponse, "jobType" | "recoveryKind" | "clientName" | "documentKind" | "failureReasonCode"> & Partial<Pick<EformsignDocumentJobResponse, "retryable" | "cancellable" | "progressStep" | "progressDetail" | "lastErrorCode">> | undefined,
 ): FailurePopupCopy {
   if (!job) return FALLBACK_COPY;
   const who = `${job.clientName?.trim() || "고객"} 님`;
+
+  if (job.jobType === "finalize_document" && job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_CODE) {
+    return {
+      title: "검토완료 처리 실패",
+      description: `${who} · ${END_DATE_BEFORE_CONTRACT_START_CAUSE} ${END_DATE_BEFORE_CONTRACT_START_NEXT_ACTION}`,
+      actionLabel: "확인하기",
+    };
+  }
 
   if (job.documentKind === "service_record") {
     const failure = describeServiceRecordFailure(job);
@@ -82,7 +103,7 @@ export function recoverJobHref(jobId: string): string {
   return `/contracts?recoverJobId=${encodeURIComponent(jobId)}`;
 }
 
-type FailureDetailJob = Partial<Pick<EformsignDocumentJobResponse, "documentKind" | "source" | "recoveryKind" | "retryable" | "cancellable" | "progressStep" | "progressDetail" | "lastErrorCode">> & {
+type FailureDetailJob = Partial<Pick<EformsignDocumentJobResponse, "documentKind" | "displayOperation" | "source" | "recoveryKind" | "retryable" | "cancellable" | "progressStep" | "progressDetail" | "lastErrorCode">> & {
   status: string;
   failureReasonCode?: string | null;
 };
@@ -243,6 +264,23 @@ export function describeJobFailureDetail(job: FailureDetailJob): JobFailureDetai
     ...job,
     failureReasonCode: initialDocumentStateLabel(job.lastErrorCode) ? job.lastErrorCode : job.failureReasonCode,
   });
+  if (job.displayOperation === "end_date_sync") {
+    return {
+      reason: job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_CODE
+        ? "종료일이 계약서에 적힌 시작일보다 빨라서 계약서에 반영하지 않았어요."
+        : "바뀐 종료일을 계약서에 반영하지 못했어요.",
+      nextAction: "고객 정보와 계약서의 날짜를 확인해 주세요.",
+    };
+  }
+  if (job.lastErrorCode === END_DATE_BEFORE_CONTRACT_START_CODE) {
+    // The cause replaces the generic reason; the recovery dialog (mark handled, open the contract)
+    // stays reachable for a staff job, under a label that does not promise a send.
+    return {
+      reason: END_DATE_BEFORE_CONTRACT_START_REASON,
+      nextAction: END_DATE_BEFORE_CONTRACT_START_NEXT_ACTION,
+      ...(isRecoverableJob(job) ? { actionKind: job.recoveryKind ?? undefined, actionLabel: END_DATE_BEFORE_CONTRACT_START_ACTION_LABEL } : {}),
+    };
+  }
   const code = job.failureReasonCode;
   const reason = describeFailureReason(job);
   const actionKind = isRecoverableJob(job) ? job.recoveryKind ?? undefined : undefined;

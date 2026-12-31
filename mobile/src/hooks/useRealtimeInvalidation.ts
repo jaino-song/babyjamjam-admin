@@ -69,8 +69,9 @@ function parseReadyResumed(data: unknown): boolean {
  * `lastEventId`), remembered once the connection has delivered `ready` (ids on a
  * connection without `ready` are an old backend's per-connection counters and are
  * ignored). The reconnect sends it as `?since=`; when this connection's `ready`
- * says `resumed: true` the backend replays exactly the missed `entity-changed`
- * events and nothing else is refetched. Every mapped root is invalidated once
+ * says `resumed: true`, one merged `entity-changed` carries the distinct missed
+ * kinds visible to this connection, or no replay event follows if none are visible.
+ * Nothing else is refetched. Every mapped root is invalidated once
  * instead when no cursor was sent, `ready` says `resumed: false`, the first
  * message is not `ready`, or no `ready` arrives within {@link READY_TIMEOUT_MS}.
  * A `reset` message (the backend lost continuity) does the same at any time.

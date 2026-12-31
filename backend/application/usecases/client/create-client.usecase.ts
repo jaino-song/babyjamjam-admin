@@ -8,7 +8,9 @@ import {
 } from "domain/repositories/client.repository.interface";
 import type { Prisma } from "@prisma/client";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
+import { codeOnlyProblemException } from "application/utils/problem-bodies";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 
 type CreateClientParams = {
     name: string;
@@ -22,6 +24,7 @@ type CreateClientParams = {
     actualPrice: string | null;
     startDate: Date | null;
     endDate: Date | null;
+    copaymentReceivedDate?: string | null;
     careCenter: boolean | null;
     voucherClient: boolean;
     birthday: string | null;
@@ -37,6 +40,17 @@ type CreateClientParams = {
     allowSundayService?: boolean;
     allowHolidayService?: boolean;
 };
+
+export function isTerminatedClientCreateRefusal(error: unknown): boolean {
+    if (typeof error !== "object" || error === null
+        || !("getResponse" in error) || typeof error.getResponse !== "function") {
+        return false;
+    }
+    const response: unknown = error.getResponse();
+    return typeof response === "object" && response !== null
+        && "code" in response && response.code === "CLIENT_SERVICE_STATUS_INVALID"
+        && "reason" in response && response.reason === "terminated_on_create";
+}
 
 @Injectable()
 export class CreateClientUsecase {
@@ -60,6 +74,7 @@ export class CreateClientUsecase {
         calendar?: KrBusinessDayCalendar,
         prelockedAuthorityOwnerIds?: readonly number[],
     ): Promise<ClientEntity> {
+        this.assertInitialServiceStatus(params.serviceStatus);
         const branchCalendar = calendar ?? await this.holidayCalendar.forBranch(branchid, { fresh: true });
         const client = ClientEntity.create({
             ...params,
@@ -76,11 +91,18 @@ export class CreateClientUsecase {
         calendar?: KrBusinessDayCalendar,
         prelockedAuthorityOwnerIds?: readonly number[],
     ): Promise<ClientWithInitialSchedule> {
+        this.assertInitialServiceStatus(params.serviceStatus);
         const branchCalendar = calendar ?? await this.holidayCalendar.forBranch(branchid, { fresh: true });
         const client = ClientEntity.create({
             ...params,
             eDocId: params.eDocId ?? null,
         }, branchCalendar);
         return this.clientRepository.createWithInitialSchedule(branchid, client, schedule, transaction, prelockedAuthorityOwnerIds);
+    }
+
+    private assertInitialServiceStatus(serviceStatus: CreateClientParams["serviceStatus"]): void {
+        if (serviceStatus === SERVICE_STATUS.TERMINATED) {
+            throw codeOnlyProblemException("CLIENT_SERVICE_STATUS_INVALID", { reason: "terminated_on_create" });
+        }
     }
 }

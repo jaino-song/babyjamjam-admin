@@ -93,6 +93,7 @@ describe("ScriptedAligoStub", () => {
 
         const mid = String(sent.msg_id);
         const details = await stub.getSmsDeliveryDetails(mid);
+        expect(details).toMatchObject({ complete: true });
         const states = smsStatesByReceiver(details.rows);
         expect(states.get("01011112222")).toBe(SCRIPTED_ALIGO_CARRIER_FAIL_STATE);
         expect(states.get("01033334444")).toBe("발송완료");
@@ -103,6 +104,7 @@ describe("ScriptedAligoStub", () => {
         const sent = await stub.sendSms(sendParams("01055550000,01066667777"));
 
         const details = await stub.getSmsDeliveryDetails(String(sent.msg_id));
+        expect(details).toMatchObject({ complete: true });
         const states = smsStatesByReceiver(details.rows);
         expect(states.get("01055550000")).toBe(SCRIPTED_ALIGO_CARRIER_FAIL_STATE);
         expect(states.get("01066667777")).toBe("발송완료");

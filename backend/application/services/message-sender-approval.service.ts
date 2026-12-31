@@ -50,7 +50,11 @@ export class MessageSenderApprovalService {
     }
 
     async getState(branchId: string): Promise<BranchSenderApprovalRecord> {
-        const branch = await this.prisma.branch.findUnique({
+        return this.readState(branchId, this.prisma);
+    }
+
+    private async readState(branchId: string, client: Prisma.TransactionClient): Promise<BranchSenderApprovalRecord> {
+        const branch = await client.branch.findUnique({
             where: { id: branchId },
             select: {
                 smsSenderApprovalStatus: true,
@@ -248,8 +252,10 @@ export class MessageSenderApprovalService {
         );
     }
 
-    async ensureApproved(branchId: string): Promise<void> {
-        const state = await this.getState(branchId);
+    async ensureApproved(branchId: string, transaction?: Prisma.TransactionClient): Promise<void> {
+        const state = transaction
+            ? await this.readState(branchId, transaction)
+            : await this.getState(branchId);
         if (state.approvalStatus !== "approved") {
             throw new ForbiddenException(codeOnlyProblemBody("ACCESS_DENIED"));
         }

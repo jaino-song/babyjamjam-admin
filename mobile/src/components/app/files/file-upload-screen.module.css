@@ -333,9 +333,31 @@
 }
 
 .categoryGrid {
+  --category-chip-height: 40px;
+  --category-grid-gap: 6px;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  /* Rows stay chip-height however many options there are or whether they have arrived. */
+  grid-auto-rows: minmax(var(--category-chip-height), auto);
+  align-content: start;
+  gap: var(--category-grid-gap);
+  /* Three rows and a half: the same area before and after the options load; any more scroll inside,
+     and the half row shows there is more. */
+  block-size: calc(var(--category-chip-height) * 3.5 + var(--category-grid-gap) * 3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  /* Reserve the scrollbar so chip widths do not change when the options arrive. */
+  scrollbar-gutter: stable;
+}
+
+.categoryGrid[data-loading] {
+  overflow: hidden;
+}
+
+/* The empty and error notices span the whole viewport instead of one column. */
+.categoryGrid > :not(.categoryChip) {
+  grid-column: 1 / -1;
 }
 
 .categoryChip {
@@ -343,8 +365,9 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  height: 40px;
-  padding: 0 8px;
+  /* At least chip-height; a long label wraps in full and grows only its row inside the scrolling picker. */
+  min-height: var(--category-chip-height);
+  padding: 6px 8px;
   border: 1px solid hsl(var(--v3-border));
   border-radius: 12px;
   background: white;
@@ -354,6 +377,24 @@
   font-weight: 600;
   line-height: 1.2;
   cursor: pointer;
+}
+
+.categoryChipPending {
+  cursor: default;
+  pointer-events: none;
+}
+
+.categoryChipLabelPlaceholder {
+  width: 64px;
+  max-width: 100%;
+  height: 12px;
+  border-radius: 4px;
+}
+
+.categoryChipLabel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
 }
 
 .categoryChip.selected {

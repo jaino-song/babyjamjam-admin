@@ -3,12 +3,19 @@ import { Prisma } from "@prisma/client";
 import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
 import {
     assertEmployeeScheduleDateRange,
+    employeeScheduleDatesOverlap,
     type EmployeeScheduleEntity,
 } from "domain/entities/employee-schedule.entity";
 
 type EmployeeScheduleWriteTransaction = Prisma.TransactionClient;
 
 export const EMPLOYEE_SCHEDULE_OVERLAP_CODE = "EMPLOYEE_SCHEDULE_OVERLAP" as const;
+
+export function clientLiveScheduleWhere(scope: { branchId: string; clientId: number }) {
+    return { branchId: scope.branchId, clientId: scope.clientId, replaced: false, terminatedAt: null };
+}
+
+export const CLIENT_LIVE_SCHEDULE_ORDER = { id: "desc" } as const;
 
 export function employeeScheduleReplacementEndDate(
     replacementAt: Date,
@@ -166,7 +173,39 @@ export async function assertNoActiveEmployeeScheduleOverlap(
     }
 }
 
-export async function assertEmployeeScheduleWriteIsAvailable(
+/** 호출자가 쓰기 잠금을 보유한 상태에서 보정 후의 활성 일정끼리 비교한다. */
+export async function assertCorrectedSchedulePeriodsDoNotOverlap(
+    transaction: EmployeeScheduleWriteTransaction,
+    { branchId, clientId, periods }: {
+        branchId: string;
+        clientId: number;
+        periods: ReadonlyArray<{ scheduleId: number; startDate: Date; endDate: Date }>;
+    },
+): Promise<void> {
+    const liveSchedules = await transaction.employee_schedule.findMany({
+        where: { branchId, clientId, replaced: false, terminatedAt: null },
+        select: { id: true, startDate: true, endDate: true },
+    });
+    const correctedById = new Map(periods.map((period) => [period.scheduleId, period]));
+
+    for (const { id } of liveSchedules) {
+        const corrected = correctedById.get(id);
+        if (!corrected) continue;
+
+        const overlaps = liveSchedules.some((other) => {
+            if (other.id === id) return false;
+            const otherPeriod = correctedById.get(other.id) ?? other;
+            return employeeScheduleDatesOverlap(
+                corrected.startDate, corrected.endDate, otherPeriod.startDate, otherPeriod.endDate,
+            );
+        });
+        if (overlaps) {
+            throw new ConflictException(codeOnlyProblemBody(EMPLOYEE_SCHEDULE_OVERLAP_CODE));
+        }
+    }
+}
+
+export const assertEmployeeScheduleWriteIsAvailable: (
     transaction: EmployeeScheduleWriteTransaction,
     schedule: Pick<
         EmployeeScheduleEntity,
@@ -174,7 +213,9 @@ export async function assertEmployeeScheduleWriteIsAvailable(
     >,
     branchId: string,
     excludeScheduleId?: number,
-): Promise<void> {
+    // Existing schedule-update callers can pass the extra staff IDs.
+    additionalEmployeeIds?: number[],
+) => Promise<void> = async (transaction, schedule, branchId, excludeScheduleId) => {
     await assertNoActiveEmployeeScheduleOverlap(transaction, {
         branchId,
         clientId: schedule.clientId,
@@ -185,4 +226,4 @@ export async function assertEmployeeScheduleWriteIsAvailable(
         replaced: schedule.replaced,
         excludeScheduleId,
     });
-}
+};

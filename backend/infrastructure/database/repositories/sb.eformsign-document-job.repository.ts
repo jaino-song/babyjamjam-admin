@@ -3,7 +3,10 @@ import { initialRegenerationProjections } from "application/policies/service-rec
 import { BadRequestException, ConflictException, Injectable, Logger } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { toJobErrorCode } from "domain/value-objects/eformsign-job-error-code";
+import {
+    END_DATE_BEFORE_CONTRACT_START_JOB_CODE,
+    toJobErrorCode,
+} from "domain/value-objects/eformsign-job-error-code";
 
 import { isInitialFinalizationJobIdentity, isInitialFinalizationWorkflowScope, newestInitialFinalizationStateSql } from "application/policies/service-record-initial-finalization.policy";
 import type { ContractDataDto } from "application/dto/contract.dto";
@@ -11,6 +14,7 @@ import { assertContractDataPhones, sha256CanonicalJson } from "application/servi
 import {
     CANCELLED_PROGRESS_STEP,
     DISPATCH_AUTHORIZED_PROGRESS_STEP,
+    type ContractNonDeliveryConfirmation,
     EformsignDocumentJobEntity,
     EformsignDocumentJobPayload,
     EformsignDocumentJobSource,
@@ -40,9 +44,10 @@ import {
     RequeueInitialFinalizationJobResult,
     DiagnoseInitialFinalizationJobResult,
 } from "domain/repositories/eformsign-document-job.repository.interface";
+import { appendDocumentJobFailureEvent } from "../utils/document-job-failure-event";
 import { INITIAL_FINALIZATION_CANCELLABLE_STATE_STATUSES, historicalInitialFinalizationJobSql, cancelledDocumentJobSql, initialFinalizationJobSql, initialFinalizationCancellableSql, initialFinalizationRetryCandidateSql } from "../utils/service-record-initial-recovery-sql";
 import { PrismaService } from "infrastructure/database/prisma.service";
-import { ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
+import { CONTRACT_GATE_IDLE_BEFORE_CLICK, ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { withoutEntityChangeHints } from "infrastructure/database/entity-change-suppression";
 import { normalizeVerifiedAuthority, retireProvenNoEffect } from "../utils/eformsign-contract-authority-release";
 import { AuthorityConflictError, lockAuthorityScope, reserveAuthority } from "../utils/eformsign-contract-authority";
@@ -61,6 +66,7 @@ import type {
 type RawJob = {
     cancellable?: boolean;
     retryable?: boolean;
+    non_delivery_confirmation?: ContractNonDeliveryConfirmation | null;
     contract_generation?: string | null;
     id: string; branch_id: string; client_id: number | null; document_id: string | null;
     job_type: string; source: string; status: string; request_key: string; active_key: string | null;
@@ -186,7 +192,7 @@ function contractJobSql(alias = ""): Prisma.Sql {
         `(${column("source")} = 'staff'`
         + ` AND ${column("job_type")} IN ('create_document', 'finalize_document')`
         + ` AND ${column("request_key")} NOT LIKE 'service-record-%'`
-        + ` AND (${column("payload")} IS NULL OR NOT (${column("payload")} ? 'kind')))`,
+        + ` AND NOT COALESCE(jsonb_typeof(${column("payload")}) = 'object' AND ${column("payload")} ? 'kind', false))`,
     );
 }
 
@@ -202,6 +208,13 @@ function unresolvedJobSql(alias = ""): Prisma.Sql {
     ))`;
 }
 
+/** The failure popup selector over alias `j` for a job this transaction just moved into `status`; superseded generations never alert. */
+export function failureEventEligibleSql(status: "failed" | "requires_attention", initialContextValid: boolean): Prisma.Sql {
+    return Prisma.sql`(j.status = ${status} AND j.lease_token IS NULL AND (
+        (${contractJobSql("j")} AND ${unresolvedJobSql("j")} AND j.progress_step IS DISTINCT FROM ${SUPERSEDED_PROGRESS_STEP})
+        OR (${initialContextValid}::boolean AND ${initialFinalizationCancellableSql()})))`;
+}
+
 /** SQL display proof. POST additionally locks, validates linked identities and vetoes live claims. */
 function cancellableJobSql(): Prisma.Sql {
     return nonDeliveryJobSql(false);
@@ -215,8 +228,15 @@ function nonDeliveryJobSql(allowSendMarkers: boolean): Prisma.Sql {
     const noEffect = (alias: string) => {
         // Aliases are source-owned identifiers, never request input.
         const i = Prisma.raw(alias);
+        const idleCreation = allowSendMarkers && alias === "i"
+            ? Prisma.sql`OR (${i}.id = a.creation_intent_id AND a.phase = 'creation_uncertain' AND j.status = 'failed'
+                AND ${i}.action = 'create' AND ${i}.attempt_count > 0 AND ${i}.started_at IS NULL
+                AND ${i}.provider_accepted_at IS NULL AND (${i}.provider_receipt IS NULL OR ${i}.provider_receipt = 'null'::jsonb)
+                AND ${i}.reconciliation_reason = ${CONTRACT_GATE_IDLE_BEFORE_CLICK})`
+            : Prisma.empty;
         return Prisma.sql`(${i}.provider_document_id IS NULL AND (
-            (${i}.status = 'prepared' AND (${i}.attempt_count = 0 OR (${i}.started_at IS NULL AND ${i}.reconciliation_reason = 'draft_released_before_open')))
+            (${i}.status = 'prepared' AND (${i}.attempt_count = 0 OR (${i}.started_at IS NULL AND ${i}.action = 'create_draft'
+                AND ${i}.reconciliation_reason = 'draft_released_before_open') ${idleCreation}))
             OR (${i}.status = 'reconciled_not_delivered' AND ${i}.reconciled_outcome = 'not_delivered'
                 AND ${i}.reconciled_at IS NOT NULL AND ${i}.reconciled_by_user_id::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
         ))`;
@@ -273,6 +293,29 @@ function retryableJobSql(): Prisma.Sql {
             AND (a.claim_expires_at IS NULL OR a.claim_expires_at <= CURRENT_TIMESTAMP))
         AND ${nonDeliveryJobSql(true)}
     ), false)`;
+}
+
+/** Operator action projection only. The reconciliation endpoint owns the locked checks. */
+function nonDeliveryConfirmationSql(): Prisma.Sql {
+    return Prisma.sql`(
+        SELECT jsonb_build_object('intentId', i.id, 'attemptCount', i.attempt_count)
+        FROM eformsign_contract_authority a
+        JOIN eformsign_dispatch_intent i ON i.id = a.creation_intent_id
+            AND i.branch_id = a.branch_id AND i.client_id = a.client_id AND i.action = 'create'
+        JOIN client c ON c.id = a.client_id AND c.branch_id = a.branch_id
+        WHERE a.creation_job_id = j.id AND a.branch_id = j.branch_id AND a.client_id = j.client_id
+            AND a.generation = j.contract_generation AND a.fingerprint = j.payload_fingerprint
+            AND a.phase IN ('creation_pending', 'creation_uncertain', 'reserved')
+            AND a.human_intent_id IS NULL AND a.provider_document_id IS NULL
+            AND c.e_doc_id IS NOT DISTINCT FROM a.prior_document_id
+            AND (a.claim_expires_at IS NULL OR a.claim_expires_at <= CURRENT_TIMESTAMP)
+            AND i.status = 'uncertain' AND i.attempt_count > 0 AND i.provider_document_id IS NULL
+            AND i.provider_accepted_at IS NULL AND (i.provider_receipt IS NULL OR i.provider_receipt = 'null'::jsonb)
+            AND ${contractJobSql("j")} AND j.job_type = 'create_document'
+            AND j.status IN ('failed', 'requires_attention') AND j.lease_token IS NULL AND j.document_id IS NULL
+            AND COALESCE(j.progress_step, '') NOT LIKE 'manual_in_progress:%'
+            AND COALESCE(j.progress_step, '') NOT IN ('cancelled', 'superseded', 'manual_resolved')
+    )`;
 }
 
 /**
@@ -403,6 +446,7 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
                 assertContractDataPhones(contractData);
                 const payload: EformsignDocumentJobPayload = {
                     clientId: job.clientId, contractData,
+                    ...(stored["force"] === true ? { force: true } : {}),
                     ...(stored["supersedeDocumentId"] ? { supersedeDocumentId: stored["supersedeDocumentId"] } : {}),
                 };
                 const client = await tx.client.findUnique({ where: { id: job.clientId }, select: { eDocId: true } });
@@ -662,7 +706,44 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
         ) {
             throw new Error("EFORMSIGN_DOCUMENT_JOB_IDEMPOTENCY_MISMATCH");
         }
+        if (
+            input.source === "staff"
+            && input.jobType === "finalize_document"
+            && existing[0].source === "auto_finalize"
+            && existing[0].status === "queued"
+        ) {
+            const taken = await this.takeOverWaitingNightlyFinalize(tx, existing[0].id, input);
+            if (taken) return { job: taken, existing: false };
+        }
         return { job: this.toDomain(existing[0]), existing: true };
+    }
+
+    /**
+     * A staff 검토완료 must not ride on a nightly job that is only waiting: the staff's date
+     * would not be stored, and a run that finds the contract no longer due would drop the
+     * request without a word. The waiting row becomes the staff job, under the staff's own
+     * request key. The row predicate is the guard: a job that was claimed in the meantime,
+     * or that has sent anything, is left alone (`null`).
+     */
+    private async takeOverWaitingNightlyFinalize(
+        tx: Prisma.TransactionClient,
+        jobId: string,
+        input: EnqueueEformsignDocumentJobInput,
+    ) {
+        const rows = await tx.$queryRaw<RawJob[]>(Prisma.sql`
+            UPDATE "eformsign_document_job"
+            SET source = ${input.source}, client_id = ${input.clientId ?? null}, request_key = ${input.requestKey},
+                payload = ${JSON.stringify(input.payload)}::jsonb, payload_fingerprint = ${input.payloadFingerprint},
+                created_by_user_id = ${input.createdByUserId ?? null}::uuid, progress_step = 'queued',
+                progress_detail = NULL, attempts = 0, next_attempt_at = now(), last_error_code = NULL,
+                started_at = NULL, created_at = now(), updated_at = now()
+            WHERE id = ${jobId}::uuid AND branch_id = ${input.branchId}::uuid AND active_key = ${input.activeKey}
+              AND status = 'queued' AND source = 'auto_finalize' AND job_type = 'finalize_document'
+              AND COALESCE(progress_step, '') NOT IN ('creating', 'sent')
+              AND COALESCE(progress_detail, '') NOT IN ('creating', 'sent')
+            RETURNING *
+        `);
+        return rows[0] ? this.toDomain(rows[0]) : null;
     }
 
     /**
@@ -1232,6 +1313,9 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
 
     async claimDue(limit = 1): Promise<EformsignDocumentJobEntity[]> {
         const requested = Math.max(1, Math.min(limit, 3));
+        const contractCreation = (alias: string) => Prisma.sql`(
+            ${Prisma.raw(alias)}.job_type = 'create_document' AND ${contractJobSql(alias)}
+        )`;
         return this.prisma.$transaction(async (tx) => {
             await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(240813, 3)`);
             const counts = await tx.$queryRaw<Array<{ count: bigint | number }>>(Prisma.sql`
@@ -1242,10 +1326,21 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
             if (available === 0) return [];
             const take = Math.min(requested, available);
             const rows = await tx.$queryRaw<RawJob[]>(Prisma.sql`
-                WITH picked AS (
-                    SELECT id FROM "eformsign_document_job"
-                    WHERE status = 'queued' AND next_attempt_at <= now()
-                    ORDER BY next_attempt_at ASC, created_at ASC
+                WITH next_contract AS (
+                    SELECT c.id FROM "eformsign_document_job" c
+                    WHERE c.status = 'queued' AND c.next_attempt_at <= now()
+                      AND ${contractCreation("c")}
+                      AND NOT EXISTS (
+                          SELECT 1 FROM "eformsign_document_job" active
+                          WHERE active.status IN ('processing', 'reconciling') AND ${contractCreation("active")}
+                      )
+                    ORDER BY c.next_attempt_at ASC, c.created_at ASC, c.id ASC
+                    LIMIT 1
+                ), picked AS (
+                    SELECT j.id FROM "eformsign_document_job" j
+                    WHERE j.status = 'queued' AND j.next_attempt_at <= now()
+                      AND (NOT ${contractCreation("j")} OR j.id = (SELECT id FROM next_contract))
+                    ORDER BY j.next_attempt_at ASC, j.created_at ASC, j.id ASC
                     FOR UPDATE SKIP LOCKED
                     LIMIT ${take}
                 )
@@ -1257,6 +1352,9 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
                 RETURNING job.*
             `);
             return rows.map((row) => this.toDomain(row));
+        }, {
+            timeout: 20000,
+            isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
         });
     }
 
@@ -1350,23 +1448,40 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
         return this.terminal(id, leaseToken, "failed", errorCode, true);
     }
 
+    async markNoLongerDue(id: string, leaseToken: string) {
+        return this.updateOne(Prisma.sql`
+            UPDATE "eformsign_document_job" SET status = 'failed', progress_step = ${CANCELLED_PROGRESS_STEP},
+                last_error_code = 'AUTO_FINALIZE_NO_LONGER_DUE', completed_at = now(), payload = NULL,
+                active_key = NULL, heartbeat_at = NULL, lease_token = NULL, updated_at = now()
+            WHERE id = ${id}::uuid AND lease_token = ${leaseToken}::uuid
+              AND status = 'processing' AND source = 'auto_finalize' RETURNING *
+        `);
+    }
+
     async markRequiresAttention(id: string, leaseToken: string, errorCode: string) {
         return this.terminal(id, leaseToken, "requires_attention", errorCode, false);
     }
 
     async recoverStale(cutoff: Date) {
+        const safeToRequeue = Prisma.sql`(
+            (progress_step IS NULL OR progress_step IN ('queued', 'validating', 'preparing'))
+            AND NOT EXISTS (
+                SELECT 1 FROM eformsign_contract_authority a
+                WHERE a.creation_job_id = eformsign_document_job.id AND a.creation_intent_id IS NOT NULL
+            )
+        )`;
         const rows = await this.prisma.$queryRaw<RawJob[]>(Prisma.sql`
             UPDATE "eformsign_document_job" SET
                 status = CASE
-                    WHEN progress_step IS NULL OR progress_step IN ('queued', 'validating', 'preparing') THEN 'queued'
+                    WHEN ${safeToRequeue} THEN 'queued'
                     ELSE 'reconciling'
                 END,
                 next_attempt_at = CASE
-                    WHEN progress_step IS NULL OR progress_step IN ('queued', 'validating', 'preparing') THEN now()
+                    WHEN ${safeToRequeue} THEN now()
                     ELSE next_attempt_at
                 END,
                 payload = CASE
-                    WHEN progress_step IS NULL OR progress_step IN ('queued', 'validating', 'preparing') THEN payload
+                    WHEN ${safeToRequeue} THEN payload
                     WHEN contract_generation IS NOT NULL THEN payload
                     WHEN jsonb_typeof(payload) = 'object'
                         AND payload->>'kind' = 'service_record_revision' THEN payload
@@ -1374,7 +1489,7 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
                 END,
                 heartbeat_at = NULL,
                 lease_token = CASE
-                    WHEN progress_step IS NULL OR progress_step IN ('queued', 'validating', 'preparing') THEN NULL
+                    WHEN ${safeToRequeue} THEN NULL
                     ELSE gen_random_uuid()
                 END,
                 updated_at = now()
@@ -1418,34 +1533,61 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
             failedCount: Number(rows[0]?.failed_count ?? 0),
             unresolvedCount: Number(rows[0]?.unresolved_count ?? 0) + actionable.initialCount,
             unresolvedJobIds: actionable.ids,
+            failureHistory: actionable.failureHistory,
         };
     }
 
-    /** Shared popup/list selection: SQL state binding plus the same TS context proof. */
+    /**
+     * Shared popup/list selection: SQL state binding plus the same TS context proof.
+     * One statement, so the history head and each job's latest ordinal share a snapshot
+     * with the selected ids. Retryable INITIAL rows also satisfy cancellation's state
+     * binding; they keep the listing's SQL proof and TS context validation, without read locks.
+     */
     private async findActionableJobs(branchId: string) {
-        const [unresolvedRows, initialRows] = await Promise.all([
-            this.prisma.$queryRaw<SummaryJob[]>(Prisma.sql`
-                SELECT id, completed_at, created_at FROM "eformsign_document_job"
-                WHERE branch_id = ${branchId}::uuid AND ${contractJobSql()} AND ${unresolvedJobSql()}
-                ORDER BY completed_at DESC NULLS LAST, created_at DESC, id ASC
-                LIMIT ${ATTENTION_JOB_LIMIT}
-            `),
-            // Retryable INITIAL rows also satisfy cancellation's state binding. Keep the
-            // same SQL proof and TS context validation as the listing, without read locks.
-            this.prisma.$queryRaw<Array<SummaryJob & Pick<RawJob, "payload" | "branch_id" | "client_id">>>(Prisma.sql`
-                SELECT j.id, j.completed_at, j.created_at, j.payload, j.branch_id, j.client_id
+        const rows = await this.prisma.$queryRaw<Array<{
+            head: string; latest_ordinal: string | null;
+            id: string | null; completed_at: RawJob["completed_at"]; created_at: RawJob["created_at"];
+            payload: RawJob["payload"]; branch_id: string | null; client_id: number | null; initial: boolean | null;
+        }>>(Prisma.sql`
+            WITH head AS (
+                SELECT COALESCE(MAX(ordinal), 0)::text AS head FROM "eformsign_document_job_failure_events"
+                WHERE branch_id = ${branchId}::uuid
+            ), live AS (
+                (SELECT id, completed_at, created_at, NULL::jsonb AS payload, NULL::uuid AS branch_id,
+                        NULL::integer AS client_id, false AS initial
+                 FROM "eformsign_document_job"
+                 WHERE branch_id = ${branchId}::uuid AND ${contractJobSql()} AND ${unresolvedJobSql()}
+                 ORDER BY completed_at DESC NULLS LAST, created_at DESC, id ASC
+                 LIMIT ${ATTENTION_JOB_LIMIT})
+                UNION ALL
+                SELECT j.id, j.completed_at, j.created_at, j.payload, j.branch_id, j.client_id, true AS initial
                 FROM "eformsign_document_job" j
                 WHERE j.branch_id = ${branchId}::uuid AND ${initialFinalizationCancellableSql()}
-            `),
-        ]);
-        const actionableInitial = initialRows.filter(row => initialRecoveryContext(row) !== null);
+            )
+            SELECT head.head, live.id, live.completed_at, live.created_at, live.payload, live.branch_id,
+                   live.client_id, live.initial,
+                   (SELECT MAX(e.ordinal)::text FROM "eformsign_document_job_failure_events" e
+                    WHERE e.branch_id = ${branchId}::uuid AND e.job_id = live.id) AS latest_ordinal
+            FROM head LEFT JOIN live ON true
+        `);
+        const head = rows[0]?.head ?? "0";
+        const candidates = rows.filter((row): row is typeof row & { id: string } => row.id !== null);
+        const actionable = candidates.filter(row => !row.initial
+            || initialRecoveryContext({ payload: row.payload, branch_id: row.branch_id as string, client_id: row.client_id }) !== null);
         const time = (value: RawJob["completed_at"]) => value === null ? Number.NEGATIVE_INFINITY : new Date(value).getTime();
-        const jobs = [...unresolvedRows, ...actionableInitial].sort((left, right) => {
+        const jobs = [...actionable].sort((left, right) => {
             const completed = time(right.completed_at) - time(left.completed_at);
             const created = time(right.created_at) - time(left.created_at);
             return completed || created || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
         });
-        return { ids: jobs.slice(0, ATTENTION_JOB_LIMIT).map(row => row.id), initialCount: actionableInitial.length };
+        const capped = jobs.slice(0, ATTENTION_JOB_LIMIT);
+        const liveJobOrdinals: Record<string, string> = {};
+        for (const row of capped) if (row.latest_ordinal != null) liveJobOrdinals[row.id] = row.latest_ordinal;
+        return {
+            ids: capped.map(row => row.id),
+            initialCount: actionable.filter(row => row.initial).length,
+            failureHistory: { head, liveJobOrdinals },
+        };
     }
 
     async listForBranch(branchId: string, terminalSince: Date, terminalLimit = 50): Promise<EformsignDocumentJobList> {
@@ -1466,7 +1608,8 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
             // Current unresolved authority holds remain reachable after the failed-history cutoff.
             // Their contact payload still expires after seven days.
             this.prisma.$queryRaw<RawJob[]>(Prisma.sql`
-                SELECT j.*, (${cancellableJobSql()} OR ${initialFinalizationCancellableSql()}) AS cancellable, ${retryableJobSql()} AS retryable, c.name AS client_name FROM "eformsign_document_job" j
+                SELECT j.*, (${cancellableJobSql()} OR ${initialFinalizationCancellableSql()}) AS cancellable, ${retryableJobSql()} AS retryable,
+                    ${nonDeliveryConfirmationSql()} AS non_delivery_confirmation, c.name AS client_name FROM "eformsign_document_job" j
                 LEFT JOIN "client" c ON c.id = j.client_id
                 WHERE j.branch_id = ${branchId}::uuid
                   AND NOT ${cancelledDocumentJobSql("j")}
@@ -1686,13 +1829,20 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
             }
             if (status === "failed" && recordedAttempts !== null) {
                 const maxAttempts = await this.getContractAutoFinalizeMaxAttempts(tx, row.branch_id);
+                // The last attempt keeps the key so the exhausted contract is not re-queued, except for
+                // a refused end date: nothing was sent, the used-up attempts already stop the nightly
+                // run, and a held key would hand a corrected desktop completion the old failed job.
+                const freeKey = recordedAttempts < maxAttempts || code === END_DATE_BEFORE_CONTRACT_START_JOB_CODE;
                 await tx.$executeRaw(Prisma.sql`
                     UPDATE "eformsign_document_job"
-                    SET active_key = ${recordedAttempts < maxAttempts ? null : row.active_key}
+                    SET active_key = ${freeKey ? null : row.active_key}
                     WHERE id = ${id}::uuid
                 `);
-                if (recordedAttempts < maxAttempts) row.active_key = null;
+                if (freeKey) row.active_key = null;
             }
+            // Last write before commit; a rejected append rolls the transition back.
+            await appendDocumentJobFailureEvent(tx, { id: row.id, branchId: row.branch_id },
+                failureEventEligibleSql(status, initialRecoveryContext(row) !== null));
             return new EformsignDocumentJobEntity({
                 ...this.toDomain(row),
                 autoFinalizeOutcomeAttempts: recordedAttempts,
@@ -1725,6 +1875,7 @@ export class SbEformsignDocumentJobRepository implements IEformsignDocumentJobRe
     private toDomain = (row: RawJob): EformsignDocumentJobEntity => new EformsignDocumentJobEntity({
         cancellable: row.cancellable === true,
         retryable: row.retryable === true,
+        ...(row.non_delivery_confirmation ? { nonDeliveryConfirmation: row.non_delivery_confirmation } : {}),
         contractGeneration: row.contract_generation ?? null,
         id: row.id, branchId: row.branch_id, clientId: row.client_id, documentId: row.document_id,
         jobType: row.job_type as EformsignDocumentJobType, source: row.source as EformsignDocumentJobSource,

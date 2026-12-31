@@ -80,7 +80,7 @@ export function DayPageHead({
                 {day}회차{currentServiceDate ? ` · ${currentServiceDate.replaceAll("-", ".")}` : ""}
             </div>}
             {dateField}
-            <div className="flex items-center justify-between gap-2"><div data-component={child("body_day-title")} className="text-xl font-bold text-v3-dark">{title}</div>{titleAccessory}</div>
+            <div className="flex items-center justify-between gap-2"><div data-component={child("body_day-title")} className="min-w-0 [overflow-wrap:anywhere] text-xl font-bold text-v3-dark">{title}</div>{titleAccessory}</div>
             {children}
         </div>
     );
@@ -101,10 +101,13 @@ export type DayPageStepProps = Pick<
     | "onToggleMulti"
     | "onNextPage"
 > & {
+    title?: string;
     /** The service-date field's state, owned by the screen root so it outlives this step (SRW:529-536). */
     dateState: ServiceDateFieldState;
+    onRemoveBlank?: () => void;
     onOpenDateSheet?: () => void;
     serviceDateError?: string | null;
+    sessionLocked?: boolean;
 };
 
 /**
@@ -116,6 +119,7 @@ export type DayPageStepProps = Pick<
  */
 export function DayPageStep({
     "data-component": root,
+    title,
     context,
     day,
     pageIdx,
@@ -128,14 +132,16 @@ export function DayPageStep({
     onToggleMulti,
     onNextPage,
     dateState,
+    onRemoveBlank,
     onOpenDateSheet,
     serviceDateError,
+    sessionLocked = false,
 }: DayPageStepProps) {
     const child = (suffix: string) => `${root}_${suffix}`;
     const { submittedPageKey, setSubmittedPageKey } = dateState;
 
     const currentDayPage = DAY_PAGES[pageIdx] ?? DAY_PAGES[0];
-    const { currentServiceDate } = resolvePlannedDates({
+    const { currentServiceDate, currentSession } = resolvePlannedDates({
         context, day, adminMode: false, draft, defaultDate,
     });
     const numericErrors = getServiceRecordNumericErrors(draft);
@@ -186,7 +192,7 @@ export function DayPageStep({
                 readOnly
                 aria-haspopup="dialog"
                 placeholder={SERVICE_DATE_PLACEHOLDER}
-                disabled={isRecordFinalized}
+                disabled={isRecordFinalized || sessionLocked || currentSession?.insertedBlank}
                 value={currentServiceDate}
                 onClick={onOpenDateSheet}
                 onKeyDown={(event) => {
@@ -214,27 +220,34 @@ export function DayPageStep({
                     onBack={onBack}
                     currentServiceDate={currentServiceDate}
                     dateField={dateField}
-                    title={currentDayPage.title}
+                    title={title ?? currentDayPage.title}
                 />
-                {currentDayPage.items.map((index) => {
-                    const item = DAILY_ITEMS[index];
-                    if (!item) return null;
-                    return (
-                        <DailyItemField
-                            key={item.key}
-                            data-component={dailyFieldComponent(root, item)}
-                            item={item}
-                            draft={draft}
-                            onFieldChange={onFieldChange}
-                            onToggleMulti={onToggleMulti}
-                            numericErrors={numericErrors}
-                            submitted={daySubmitted}
-                        />
-                    );
-                })}
+                <fieldset disabled={sessionLocked} data-slot="fields" className="contents">
+                    {currentDayPage.items.map((index) => {
+                        const item = DAILY_ITEMS[index];
+                        if (!item) return null;
+                        return (
+                            <DailyItemField
+                                key={item.key}
+                                data-component={dailyFieldComponent(root, item)}
+                                item={item}
+                                draft={draft}
+                                onFieldChange={onFieldChange}
+                                onToggleMulti={onToggleMulti}
+                                numericErrors={numericErrors}
+                                submitted={daySubmitted}
+                            />
+                        );
+                    })}
+                </fieldset>
             </div>
             <StickyActionBar data-component={child("body_nav")}>
-                <Button className="h-[46px] text-base" type="button" variant="v3" size="md" onClick={handleNextPage}>
+                {pageIdx === 0 && onRemoveBlank && (
+                    <Button data-component={child("body_nav_remove-blank")} type="button" variant="v3-outline" size="md"
+                        className="min-h-[46px] h-auto px-1 text-base whitespace-normal break-keep border-v3-burgundy text-v3-burgundy"
+                        disabled={sessionLocked} onClick={onRemoveBlank}>추가된 회차 삭제</Button>
+                )}
+                <Button className="h-[46px] text-base" type="button" variant="v3" size="md" onClick={handleNextPage} disabled={sessionLocked}>
                     {editing ? SAVE_SECTION_LABEL : NEXT_LABEL}
                 </Button>
             </StickyActionBar>

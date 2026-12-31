@@ -300,6 +300,11 @@ it("allows inclusive window edges and blocks weekends, holidays, and unloaded ye
     expect(classifyServiceDate("2026-10-23", rules)).toBe("blocked");
     expect(classifyServiceDate("2026-11-24", rules)).toBe("available");
     expect(classifyServiceDate("2026-11-25", rules)).toBe("blocked");
+    const termination = { day: "2026-11-19", closesAt: "2026-11-19T15:00:00.000Z" };
+    const terminatedRules = { ...rules, context: { ...rules.context, termination } };
+    expect(classifyServiceDate("2026-11-19", terminatedRules)).toBe("available");
+    expect(classifyServiceDate("2026-11-20", terminatedRules)).toBe("blocked");
+    expect(classifyServiceDate("2026-11-20", rules)).toBe("available");
     expect(classifyServiceDate("2026-11-07", rules)).toBe("blocked");
     expect(classifyServiceDate("2026-11-08", rules)).toBe("blocked");
     expect(classifyServiceDate("2026-11-09", rules)).toBe("blocked");
@@ -307,6 +312,20 @@ it("allows inclusive window edges and blocks weekends, holidays, and unloaded ye
     expect(classifyServiceDate("2027-01-04", { ...rules, context: { ...rules.context, startDate: null, endDate: null } })).toBe("blocked");
     const enabled = { ...rules, calendar: calendar.withServiceDays({ saturday: true, sunday: true, holiday: true }) };
     for (const date of ["2026-11-07", "2026-11-08", "2026-11-09"]) expect(classifyServiceDate(date, enabled)).toBe("available");
+});
+
+it("keeps the saved date and the original gap allowance after the termination day", () => {
+    const rules = props();
+    const terminatedRules = {
+        ...rules,
+        context: {
+            ...rules.context,
+            termination: { day: "2026-11-19", closesAt: "2026-11-19T15:00:00.000Z" },
+            sessions: [{ sessionIndex: 3, serviceDate: "2026-11-23", locked: true }],
+        },
+    };
+    expect(classifyServiceDate("2026-11-19", terminatedRules)).toBe("available");
+    expect(classifyServiceDate("2026-11-23", { ...terminatedRules, day: 3 })).toBe("current");
 });
 
 it("uses nearest stored rows, including drafts, for both order bounds", () => {
@@ -367,6 +386,18 @@ it("limits month navigation to window months and cancels without applying a sele
     fireEvent.click(screen.getByRole("button", { name: "취소" }));
     expect(p.onClose).toHaveBeenCalledTimes(1);
     expect(p.onSelect).not.toHaveBeenCalled();
+});
+
+it.each([
+    ["2026-12-17", "2026-11-19", "2026년 11월", "다음 달 12월"],
+    [null, "2026-11-19", "2026년 11월", "다음 달 12월"],
+    ["2026-11-17", "2026-12-10", "2026년 11월", "다음 달 12월"],
+])("limits the initial month and next month with end %s and termination %s", (endDate, terminationDay, month, nextLabel) => {
+    jest.setSystemTime(new Date("2026-12-21T03:00:00Z"));
+    const context = { ...props().context, endDate, termination: { day: terminationDay, closesAt: `${terminationDay}T15:00:00Z` } };
+    render(<ServiceDateSheet {...props({ context })} />);
+    expect(screen.getByText(month)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: nextLabel })).toBeDisabled();
 });
 
 it("opens with the pending pick selected and lets it return to the stored 현재 day", () => {
@@ -466,4 +497,39 @@ it("reserves a service day for an empty upper session", () => {
     ] } });
     expect(classifyServiceDate("2026-11-04", rules)).toBe("gap");
     expect(classifyServiceDate("2026-11-03", rules)).toBe("available");
+});
+
+describe("one-off service dates", () => {
+    const context = {
+        ...props().context, missingSessionEnabled: true,
+        sessions: [
+            { sessionIndex: 1, serviceDate: "2026-11-02", locked: true },
+            { sessionIndex: 2, serviceDate: "2026-11-10", locked: true },
+        ],
+    };
+
+    it("offers only unused, in-window, nonfuture gaps and exceptional appends in the overview", () => {
+        const rules = props({ context, insertionMode: "overview", day: 0 });
+        expect(classifyServiceDate("2026-11-01", rules)).toBe("blocked");
+        expect(classifyServiceDate("2026-11-02", rules)).toBe("blocked");
+        expect(classifyServiceDate("2026-11-03", rules)).toBe("insert");
+        expect(classifyServiceDate("2026-11-07", rules)).toBe("exception");
+        expect(classifyServiceDate("2026-11-08", rules)).toBe("exception");
+        expect(classifyServiceDate("2026-11-09", rules)).toBe("exception");
+        expect(classifyServiceDate("2026-11-11", rules)).toBe("blocked");
+        expect(classifyServiceDate("2026-11-14", rules)).toBe("blocked");
+        expect(classifyServiceDate("2026-11-09", { ...rules, calendarReady: false })).toBe("blocked");
+        expect(classifyServiceDate("2026-11-09", { ...rules, context: { ...context, totalSessions: 2 } })).toBe("blocked");
+    });
+
+    it("uses enabled weekends as normal service dates and leaves disabled ones for one-off confirmation", () => {
+        const rules = props({
+            context: { ...context, sessions: [context.sessions[0]] }, day: 2, insertionMode: "form",
+            calendar: calendar.withServiceDays({ saturday: true, sunday: false, holiday: false }),
+        });
+        expect(classifyServiceDate("2026-11-07", rules)).toBe("available");
+        expect(classifyServiceDate("2026-11-08", rules)).toBe("exception");
+        expect(classifyServiceDate("2026-11-09", rules)).toBe("exception");
+        expect(classifyServiceDate("2026-11-10", rules)).toBe("available");
+    });
 });

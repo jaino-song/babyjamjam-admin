@@ -92,7 +92,7 @@ function fixture(options: {
     const eventBus = { emit: jest.fn() };
     const webhook = new EformsignWebhookService(
         new UpdateEformsignDocStatusUsecase(repository as never),
-        { execute: jest.fn() } as never, {} as never, eventBus as never,
+        { execute: jest.fn() } as never, eventBus as never,
         { sendToBranchUsers: jest.fn() } as never, {} as never, {} as never, {} as never,
         repository as never, {} as never, {} as never, {} as never,
         prisma as never, lifecycle,

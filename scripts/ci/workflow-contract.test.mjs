@@ -1,10 +1,21 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { classifyPaths } from "./impact.mjs";
+import { checkoutRetriesAtBase } from "./impact-checkout-projection.mjs";
 
 const WORKSPACE_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
+const BABY_CASE_KEYS_MIGRATION_NAME = "20261126010000_baby_case_keys";
+const MANUAL_BABY_CASE_KEYS_MIGRATION = `prisma/migrations/${BABY_CASE_KEYS_MIGRATION_NAME}/migration.sql`;
+const SERVICE_RECORD_REPLAY = "./scripts/replay-service-record-patch.sh";
+const LEGACY_SCHEDULE_REPAIRS = new Set([
+    "prisma/migrations/20260902000000_repair_replacement_schedule_start_date/migration.sql",
+    "prisma/migrations/20260903000000_add_employee_schedule_terminated_at/migration.sql",
+]);
 
 async function readWorkflow(fileName) {
     return readFile(resolve(WORKSPACE_ROOT, ".github/workflows", fileName), "utf8");
@@ -132,6 +143,71 @@ function assertUsesPinnedActions(workflow, fileName) {
     }
 }
 
+test("designated CI jobs require the exact bounded checkout pair", async () => {
+    for (const fileName of [
+        "backend-ci.yml", "frontend-ci.yml", "mobile-ci.yml", "ci-impact.yml",
+        "backend-full-flow-ci.yml", "shared-contracts-ci.yml", "mobile-unit-ci.yml", "playwright.yml",
+    ]) {
+        const workflow = await readWorkflow(fileName);
+        assert.ok(checkoutRetriesAtBase(workflow, fileName) !== workflow, `${fileName} must project the bounded checkout pair`);
+    }
+});
+
+test("checkout contract rejects unsafe or ineffective retries", async (t) => {
+    const fileName = "backend-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    const condition = "        if: steps.checkout.outcome != 'success'";
+    const retry = workflow.match(/^      - uses: actions\/checkout@[^\n]+\n        if: steps\.checkout\.outcome != 'success'\n        timeout-minutes: 2\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n/m)?.[0];
+    assert.ok(retry, "backend checks define the retry fixture");
+
+    for (const [label, replacement] of [
+        ["missing retry", ""],
+        ["step inserted before retry", "      - run: pnpm install\n" + retry],
+        ["duplicate retry", retry + retry],
+        ["skipped retry", retry.replace(condition, "        if: false")],
+        ["runs even on cancellation", retry.replace(condition, `${condition} && always()`)],
+        ["uses masked conclusion", retry.replace(".outcome", ".conclusion")],
+        ["ignores final failure", retry.replace("        with:", "        continue-on-error: true\n        with:")],
+        ["wider retry timeout", retry.replace("timeout-minutes: 2", "timeout-minutes: 3")],
+        ["changed credential persistence", retry.replace("persist-credentials: false", "persist-credentials: true")],
+        ["changed revision", retry.replace("          fetch-depth: 0", "          ref: main\n          fetch-depth: 0")],
+        ["extra authentication input", retry.replace("          fetch-depth: 0", "          ssh-key: unapproved\n          fetch-depth: 0")],
+        ["changed fetch depth", retry.replace("fetch-depth: 0", "fetch-depth: 1")],
+        ["disabled workspace cleanup", retry.replace("          fetch-depth: 0", "          clean: false\n          fetch-depth: 0")],
+        ["changed pin", retry.replace(/@[0-9a-f]{40}/, "@v4")],
+    ]) {
+        await t.test(label, () => {
+            assert.notEqual(replacement, retry);
+            assert.throws(() => checkoutRetriesAtBase(workflow.replace(retry, () => replacement), fileName),
+                /backend-ci.yml checks: (exact immediate checkout retry|only two checkout attempts)/);
+        });
+    }
+
+    assert.throws(() => checkoutRetriesAtBase(workflow.replace("timeout-minutes: 1\n", "timeout-minutes: 2\n"), fileName),
+        /backend-ci.yml checks: exact first checkout/);
+
+    const mobile = await readWorkflow("mobile-ci.yml");
+    const unguardedUpload = mobile.replace(/^        if: always\(\) && \(steps\.checkout[^\n]+$/m, "        if: always()");
+    assert.notEqual(unguardedUpload, mobile);
+    assert.throws(() => checkoutRetriesAtBase(unguardedUpload, "mobile-ci.yml"), /requires a successful checkout/);
+});
+
+test("Playwright rejects always-running uploads after failed checkout", async () => {
+    const fileName = "playwright.yml";
+    const workflow = await readWorkflow(fileName);
+    const uploads = stepBlocks(jobBlock(workflow, "test", fileName), "test", fileName)
+        .filter((step) => step[0].includes("uses: actions/upload-artifact@"));
+    assert.equal(uploads.length, 6, "all Playwright reports and the backend log must be covered");
+
+    for (const upload of uploads) {
+        const guarded = upload.join("\n");
+        const unguarded = guarded.replace(/^        if: always\(\) && \(steps\.checkout[^\n]+$/m, "        if: always()");
+        assert.notEqual(unguarded, guarded, "the raw upload must have a checkout guard");
+        assert.throws(() => checkoutRetriesAtBase(workflow.replace(guarded, () => unguarded), fileName),
+            /playwright.yml test: .* requires a successful checkout/);
+    }
+});
+
 test("mobile unit gate selects source and configuration changes but not docs-only paths", async () => {
     const workflow = await readWorkflow("mobile-unit-ci.yml");
 
@@ -158,8 +234,335 @@ test("mobile unit gate selects source and configuration changes but not docs-onl
     assert.match(workflow, /run: pnpm --filter \.\/mobile test/);
     assert.doesNotMatch(workflow, /- 'mobile\/\*\*'/, "a broad mobile glob would select docs-only changes");
     assert.doesNotMatch(workflow, /- 'mobile\/docs\/\*\*'/, "docs-only mobile changes must stay out of the unit gate");
-    assert.doesNotMatch(workflow, /continue-on-error:/, "a skipped or failing unit gate must not be hidden");
+    assert.doesNotMatch(checkoutRetriesAtBase(workflow, "mobile-unit-ci.yml"), /continue-on-error:/,
+        "a skipped or failing unit gate must not be hidden");
     assertUsesPinnedActions(workflow, "mobile-unit-ci.yml");
+});
+
+function mobileUnitJob(workflow) {
+    return jobBlock(workflow, "mobile-unit", "mobile-unit-ci.yml");
+}
+
+function assertUnconditionalStep(step, description) {
+    assert.ok(step, description);
+    assert.doesNotMatch(step.join("\n"), /^\s*(?:-\s+)?if:/m, description);
+}
+
+test("standalone mobile Jest delegates only exact dev pull requests and branch pushes", async (t) => {
+    const fileName = "mobile-unit-ci.yml";
+    const steps = stepBlocks(mobileUnitJob(await readWorkflow(fileName)), "mobile-unit", fileName);
+    const route = steps.find((step) => step.includes("        id: jest-owner"));
+    assertUnconditionalStep(route, "Jest ownership must be resolved on every event");
+    const routeText = route.join("\n");
+    assert.ok(route.includes("          PR_BASE_REF: ${{ github.base_ref }}"), "use the PR base ref");
+    assert.doesNotMatch(routeText, /github\.(?:head_ref|ref(?:_name)?)\b/);
+
+    const scriptStart = route.indexOf("          node --input-type=module <<'NODE'");
+    const scriptEnd = route.indexOf("          NODE");
+    assert.ok(scriptStart !== -1 && scriptEnd > scriptStart, "ownership must use the installed Node");
+    assert.deepEqual(route.slice(0, scriptStart), [
+        "      - name: Resolve mobile Jest ownership",
+        "        id: jest-owner",
+        "        env:",
+        "          PR_BASE_REF: ${{ github.base_ref }}",
+        "        run: |",
+    ], "run the resolver directly with the PR base supplied through env");
+    assert.deepEqual(route.slice(scriptEnd).filter(Boolean), ["          NODE"], "leave the resolver exit status intact");
+    const script = route.slice(scriptStart + 1, scriptEnd).map((line) => line.slice(10)).join("\n");
+    assert.doesNotMatch(script, /\$\{\{/, "pass expressions through env, outside the script");
+    const directory = await mkdtemp(resolve(tmpdir(), "mobile-jest-owner-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+
+    const devRef = "refs/heads/dev";
+    for (const [label, event, base, head, ref, owner] of [
+        ["dev PR", "pull_request", "dev", "feature/mobile", "refs/pull/42/merge", "mobile-ci"],
+        ["main PR from a dev head", "pull_request", "main", "dev", "refs/pull/42/merge", "standalone"],
+        ["preview PR", "pull_request", "preview", "feature/mobile", "refs/pull/42/merge", "standalone"],
+        ["feature PR", "pull_request", "feature/mobile", "dev", "refs/pull/42/merge", "standalone"],
+        ["fix PR", "pull_request", "fix/mobile", "dev", "refs/pull/42/merge", "standalone"],
+        ["CI PR", "pull_request", "ci/mobile", "dev", "refs/pull/42/merge", "standalone"],
+        ["case-variant base", "pull_request", "Dev", "dev", "refs/pull/42/merge", "standalone"],
+        ["prefixed dev base", "pull_request", devRef, "dev", "refs/pull/42/merge", "standalone"],
+        ["empty base", "pull_request", "", "dev", devRef, "standalone"],
+        ["missing base", "pull_request", undefined, "dev", devRef, "standalone"],
+        ["dev push", "push", undefined, "", devRef, "mobile-ci"],
+        ["main push", "push", "dev", "dev", "refs/heads/main", "standalone"],
+        ["preview push", "push", "dev", "dev", "refs/heads/preview", "standalone"],
+        ["case-variant branch", "push", "dev", "dev", "refs/heads/Dev", "standalone"],
+        ["case-variant ref prefix", "push", "dev", "dev", "refs/Heads/dev", "standalone"],
+        ["branch under dev", "push", "dev", "dev", "refs/heads/dev/mobile", "standalone"],
+        ["unqualified dev ref", "push", "dev", "dev", "dev", "standalone"],
+        ["dev tag", "push", "dev", "dev", "refs/tags/dev", "standalone"],
+        ["empty ref", "push", "dev", "dev", "", "standalone"],
+        ["missing ref", "push", "dev", "dev", undefined, "standalone"],
+        ["case-variant push event", "Push", "dev", "dev", devRef, "standalone"],
+        ["case-variant PR event", "Pull_Request", "dev", "dev", devRef, "standalone"],
+        ["merge group", "merge_group", "dev", "dev", devRef, "standalone"],
+        ["dispatch", "workflow_dispatch", "dev", "dev", devRef, "standalone"],
+        ["related PR event", "pull_request_target", "dev", "dev", devRef, "standalone"],
+        ["unknown event", "future_event", "dev", "dev", devRef, "standalone"],
+        ["empty event", "", "dev", "dev", devRef, "standalone"],
+        ["missing event", undefined, "dev", "dev", devRef, "standalone"],
+    ]) {
+        const output = resolve(directory, "output");
+        await writeFile(output, "");
+        const env = { GITHUB_OUTPUT: output, GITHUB_HEAD_REF: head };
+        if (event !== undefined) env.GITHUB_EVENT_NAME = event;
+        if (base !== undefined) env.PR_BASE_REF = base;
+        if (ref !== undefined) env.GITHUB_REF = ref;
+        execFileSync(process.execPath, ["--input-type=module", "-e", script], { env });
+        assert.equal(await readFile(output, "utf8"), "owner=" + owner + "\n", label);
+    }
+
+    assert.throws(() => execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+        env: { GITHUB_EVENT_NAME: "push", GITHUB_REF: devRef },
+        stdio: "pipe",
+    }), { status: 1 }, "the resolver must fail if it cannot publish ownership");
+});
+
+test("standalone mobile contracts run with checkout and Node 20 before pnpm", async () => {
+    const fileName = "mobile-unit-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    const job = mobileUnitJob(checkoutRetriesAtBase(workflow, fileName));
+    const steps = stepBlocks(job, "mobile-unit", fileName);
+    assert.match(workflow, /^permissions:\n  contents: read$/m);
+    assert.doesNotMatch(workflow, /^ {2,}[A-Za-z-]+: write$/m);
+    assert.match(workflow, /^  pull_request:\n    branches: \[ main, dev, preview, "feature\/\*\*", "fix\/\*\*", "ci\/\*\*" \]$/m);
+    assert.match(workflow, /^  workflow_dispatch:$/m);
+    assert.match(workflow, /^  merge_group:$/m);
+    assert.ok(job.includes("    name: mobile unit tests"));
+    assert.ok(job.includes("    timeout-minutes: 20"));
+    assert.doesNotMatch(job.join("\n"), /^    if:/m);
+
+    const [checkout, node, contracts] = steps;
+    assertUnconditionalStep(checkout, "checkout must run on every event");
+    assert.match(checkout.join("\n"), /^      - uses: actions\/checkout@[0-9a-f]{40}\b/m);
+    assert.ok(checkout.includes("          persist-credentials: false"));
+    assert.doesNotMatch(checkout.join("\n"), /^\s+ref:/m, "checkout the event revision");
+
+    assertUnconditionalStep(node, "Node setup must run on every event");
+    assert.match(node.join("\n"), /^        uses: actions\/setup-node@[0-9a-f]{40}\b/m);
+    assert.ok(node.includes("          node-version: '20'"));
+    assert.doesNotMatch(node.join("\n"), /pnpm|cache:/);
+
+    assertUnconditionalStep(contracts, "workflow contracts must run on every event");
+    assert.deepEqual(contracts.filter(Boolean), [
+        "      - name: Workflow contract tests",
+        "        run: node --test scripts/ci/workflow-contract.test.mjs scripts/ci/aggregate-gate.test.mjs scripts/ci/migration-idempotency.test.mjs",
+    ]);
+});
+
+function assertMobileUnitFallback(workflow) {
+    const fileName = "mobile-unit-ci.yml";
+    const steps = stepBlocks(mobileUnitJob(checkoutRetriesAtBase(workflow, fileName)), "mobile-unit", fileName);
+    const pnpm = steps.find((step) => stepName(step) === "Setup pnpm");
+    const cachedNode = steps.find((step) => step.includes("          cache: 'pnpm'"));
+    const install = steps.find((step) => stepName(step) === "Install dependencies");
+    const jest = steps.find((step) => stepName(step) === "Unit tests");
+    // With GitHub's implicit success check, missing ownership runs each fallback and a failed resolver fails the job.
+    const fallback = "        if: ${{ steps.jest-owner.outcome != 'success' || steps.jest-owner.outputs.owner != 'mobile-ci' }}";
+    const route = steps.find((step) => step.includes("        id: jest-owner"));
+    let previousIndex = steps.indexOf(route);
+    assert.notEqual(previousIndex, -1, "ownership resolver must exist");
+    for (const [name, step] of [["pnpm", pnpm], ["cache", cachedNode], ["install", install], ["Jest", jest]]) {
+        assert.ok(step?.includes(fallback), name + " must run unless Mobile CI owns Jest");
+        assert.ok(steps.indexOf(step) > previousIndex, name + " must run in order after ownership resolution");
+        previousIndex = steps.indexOf(step);
+    }
+    assert.match(pnpm.join("\n"), /^        uses: pnpm\/action-setup@[0-9a-f]{40}\b/m);
+    assert.ok(pnpm.includes("          run_install: false"));
+    assert.match(cachedNode.join("\n"), /^        uses: actions\/setup-node@[0-9a-f]{40}\b/m);
+    assert.ok(cachedNode.includes("          node-version: '20'"));
+    assert.ok(cachedNode.includes("          cache-dependency-path: pnpm-lock.yaml"));
+    assert.ok(install.includes("        run: pnpm install --frozen-lockfile"));
+    assert.match(jest.join("\n"), /^        run: pnpm --filter \.\/mobile test\n        env:\n          CI: true$/m);
+
+    const report = steps.find((step) => stepName(step) === "Report Mobile CI Jest ownership");
+    assert.deepEqual(report?.filter(Boolean), [
+        "      - name: Report Mobile CI Jest ownership",
+        "        if: ${{ steps.jest-owner.outcome == 'success' && steps.jest-owner.outputs.owner == 'mobile-ci' }}",
+        `        run: echo 'Mobile CI owns both mobile Jest shards for this dev pull request or push.' >> "$GITHUB_STEP_SUMMARY"`,
+    ], "report ownership only after successful delegation");
+}
+
+test("standalone mobile fallback keeps frozen install, cache, and mandatory CI Jest", async () => {
+    assertMobileUnitFallback(await readWorkflow("mobile-unit-ci.yml"));
+});
+
+test("standalone mobile contract rejects weakening ownership and fallback checks", async (t) => {
+    const fileName = "mobile-unit-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    const steps = stepBlocks(mobileUnitJob(workflow), "mobile-unit", fileName);
+    const route = steps.find((step) => step.includes("        id: jest-owner")).join("\n");
+    for (const [label, mutated, failure] of [
+        ["ignore resolver failure", workflow.replace("        id: jest-owner", "        id: jest-owner\n        continue-on-error: true"), /only the first checkout may continue on error/],
+        ["drop resolver", workflow.replace(route, ""), /ownership resolver must exist/],
+        ["skip fallback with missing output", workflow.replace("owner != 'mobile-ci'", "owner == 'standalone'"), /pnpm must run unless Mobile CI owns Jest/],
+        ["report ownership with a failed resolver", workflow.replace("steps.jest-owner.outcome == 'success' && ", ""), /report ownership only after successful delegation/],
+    ]) {
+        await t.test(label, () => {
+            assert.notEqual(mutated, workflow);
+            assert.throws(() => assertMobileUnitFallback(mutated), failure);
+        });
+    }
+});
+
+test("Mobile CI runs two parallel lanes with both Jest shards for selected dev PRs and pushes", async () => {
+    const fileName = "mobile-ci.yml";
+    const workflow = checkoutRetriesAtBase(await readWorkflow(fileName), fileName);
+    const prTrigger = triggerBlock(workflow, "pull_request", fileName);
+    const branches = prTrigger.match(/^    branches: \[([^\n]+)\]$/m);
+    assert.ok(branches?.[1].split(",").map((branch) => branch.trim()).includes("dev"));
+    assert.doesNotMatch(prTrigger, /^    (?:paths(?:-ignore)?|branches-ignore|types):/m);
+
+    const impact = jobBlock(workflow, "impact", fileName).join("\n");
+    assert.match(impact, /^    uses: \.\/\.github\/workflows\/ci-impact\.yml$/m);
+    assert.match(impact, /^      component: mobile$/m);
+    const checks = jobBlock(workflow, "checks", fileName);
+    assert.ok(checks.includes("    needs: impact"));
+    assert.ok(checks.includes("    if: needs.impact.outputs.mobile == 'true'"));
+    assert.doesNotMatch(checks.join("\n"), /\bcontinue-on-error['"]?\s*:/, "Mobile CI checks must fail on errors");
+
+    const steps = stepBlocks(checks, "checks", fileName);
+    const contentLines = (lines) => lines.filter((line) => line.trim() && !line.trimStart().startsWith("#"));
+    const strategyStart = checks.indexOf("    strategy:");
+    assert.notEqual(strategyStart, -1, "Mobile CI must define the checks matrix strategy");
+    assert.deepEqual(contentLines(checks.slice(strategyStart, checks.indexOf("    steps:"))), [
+        "    strategy:",
+        "      fail-fast: false",
+        "      matrix:",
+        "        lane: [static, build]",
+    ], "Mobile CI must run the exact matrix without exclusions or fail-fast");
+
+    const staticGateNames = ["Type check", "Type check shared package", "Lint", "data-component re-entry guard",
+        "UI architecture gate", "e2e copy drift gate"];
+    assert.deepEqual(steps.map(stepName), [
+        "unnamed step", "Setup pnpm", "Setup Node.js", "Install dependencies", ...staticGateNames,
+        "Unit tests (2/2)", "Unit tests (1/2)", "Build",
+    ], "Mobile CI must set up each lane once and run its checks in order");
+
+    const checkout = steps.find((step) => step.some((line) => line.includes("actions/checkout@")));
+    assertUnconditionalStep(checkout, "Mobile CI must checkout the event revision");
+    assert.doesNotMatch(checkout.join("\n"), /^\s+ref:/m);
+    const pnpm = steps.find((step) => stepName(step) === "Setup pnpm");
+    assertUnconditionalStep(pnpm, "Mobile CI must set up pnpm");
+    const node = steps.find((step) => step.some((line) => line.includes("actions/setup-node@")));
+    assertUnconditionalStep(node, "Mobile CI must set up Node 20");
+    assert.ok(node.includes("          node-version: '20'"));
+    const installs = steps.filter((step) => stepName(step) === "Install dependencies");
+    assert.equal(installs.length, 1, "Mobile CI must have exactly one dependency install step");
+    const [install] = installs;
+    assertUnconditionalStep(install, "Mobile CI must install dependencies unconditionally");
+    assert.deepEqual(contentLines(install), [
+        "      - name: Install dependencies",
+        "        id: install",
+        "        run: pnpm install --frozen-lockfile",
+    ], "Mobile CI must install dependencies with the frozen lockfile");
+
+    for (const gate of steps.filter((step) => staticGateNames.includes(stepName(step)))) {
+        assert.ok(gate.includes("        if: matrix.lane == 'static'"), `${stepName(gate)} must use the static lane`);
+    }
+    const afterInstall = (lane) => `        if: \${{ !cancelled() && steps.install.outcome == 'success' && matrix.lane == '${lane}' }}`;
+    const shards = steps.filter((step) => stepName(step).startsWith("Unit tests"));
+    assert.equal(shards.length, 2, "Mobile CI must define exactly two Jest shards");
+    for (const [step, shard, condition] of [
+        [shards[0], 2, afterInstall("static")],
+        [shards[1], 1, "        if: matrix.lane == 'build'"],
+    ]) {
+        assert.deepEqual(contentLines(step), [
+            `      - name: Unit tests (${shard}/2)`,
+            condition,
+            `        run: pnpm --filter ./mobile test --shard=${shard}/2`,
+            "        env:",
+            "          CI: true",
+        ], `Mobile CI Jest shard ${shard}/2 must use its exact predicate, command, and CI env`);
+    }
+    const build = steps.find((step) => stepName(step) === "Build");
+    assert.deepEqual(contentLines(build), [
+        "      - name: Build",
+        afterInstall("build"),
+        "        env:",
+        "          NEXT_PUBLIC_API_BASE_URL: https://ci-build.invalid",
+        "        run: pnpm --filter ./mobile run build",
+    ], "Mobile CI must build after the first Jest shard, including after a test failure");
+
+    const verify = jobBlock(workflow, "verify", fileName);
+    assert.ok(verify.includes("    name: type-check · lint · test · build"));
+    assert.ok(verify.includes("    needs: [impact, checks]"));
+    assert.ok(verify.includes("    if: ${{ always() }}"));
+    assert.ok(verify.includes("          CHECKS_RESULT: ${{ needs.checks.result }}"));
+});
+
+test("mobile impact selects every standalone unit trigger path family", async () => {
+    const fileName = "mobile-unit-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    const pathFamilies = new Map([
+        ["mobile/src/**", ["mobile/src/app/page.tsx", "mobile/src/AGENTS.md", "mobile/src/README.md"]],
+        ["mobile/tests/**", ["mobile/tests/example.spec.ts", "mobile/tests/README.md"]],
+        ["mobile/scripts/**", ["mobile/scripts/check.mjs", "mobile/scripts/README.md"]],
+        ["mobile/*.config.*", ["mobile/jest.config.js"]],
+        ["mobile/*config*", ["mobile/tsconfig.json", "mobile/.editorconfig"]],
+        ["mobile/*.json", ["mobile/app.json"]],
+        ["mobile/package.json", ["mobile/package.json"]],
+        ["mobile/next-env.d.ts", ["mobile/next-env.d.ts"]],
+        ["packages/shared/**", ["packages/shared/src/index.ts", "packages/shared/policies/test.md"]],
+        ["packages/service-record-ui/**", ["packages/service-record-ui/src/index.tsx"]],
+        ["package.json", ["package.json"]],
+        ["pnpm-lock.yaml", ["pnpm-lock.yaml"]],
+        ["pnpm-workspace.yaml", ["pnpm-workspace.yaml"]],
+        ["scripts/ci/**", ["scripts/ci/workflow-contract.test.mjs", "scripts/ci/policies/gates.md"]],
+        [".github/workflows/mobile-unit-ci.yml", [".github/workflows/mobile-unit-ci.yml"]],
+    ]);
+    for (const trigger of ["push", "pull_request"]) {
+        const block = triggerBlock(workflow, trigger, fileName);
+        const globs = [...block.matchAll(/^      - '([^']+)'$/gm)].map((match) => match[1]);
+        assert.deepEqual(globs.sort(), [...pathFamilies.keys()].sort(), trigger + " path families");
+    }
+    for (const paths of pathFamilies.values()) {
+        for (const path of paths) {
+            assert.equal(classifyPaths([path]).selected.mobile, true, path);
+        }
+    }
+});
+
+function mobilePushPaths(workflow, fileName) {
+    const [trigger, branches, paths, ...patterns] = triggerBlock(workflow, "push", fileName)
+        .split("\n").filter((line) => line.trim() && !line.trimStart().startsWith("#"));
+    assert.deepEqual([trigger, branches, paths], ["  push:", "    branches: [ main, dev, preview ]", "    paths:"],
+        `${fileName} must listen on dev pushes with a paths filter`);
+    assert.ok(patterns.length > 0, `${fileName} must define push paths`);
+    return patterns.map((line) => {
+        const match = line.match(/^      - '([^!'][^']*)'$/);
+        assert.ok(match, `${fileName} must use positive push path filters`);
+        return match[1];
+    });
+}
+
+function assertMobilePushCoverage(unitWorkflow, ownerWorkflow) {
+    const standalonePaths = mobilePushPaths(unitWorkflow, "mobile-unit-ci.yml");
+    const ownerPaths = mobilePushPaths(ownerWorkflow, "mobile-ci.yml");
+    for (const pattern of standalonePaths) {
+        // An identical pattern covers the same paths. The owner glob also covers all mobile/ descendants.
+        assert.ok(ownerPaths.includes(pattern) || (pattern.startsWith("mobile/") && ownerPaths.includes("mobile/**")),
+            `Mobile CI must cover standalone push path ${pattern}`);
+    }
+}
+
+test("Mobile CI owns every standalone dev push path, including a unit workflow-only change", async (t) => {
+    const [unitWorkflow, ownerWorkflow] = await Promise.all([readWorkflow("mobile-unit-ci.yml"), readWorkflow("mobile-ci.yml")]);
+    assertMobilePushCoverage(unitWorkflow, ownerWorkflow);
+
+    for (const [label, mutated, failure] of [
+        ["drop the standalone workflow path", ownerWorkflow.replace("      - '.github/workflows/mobile-unit-ci.yml'\n", ""), /must cover standalone push path \.github\/workflows\/mobile-unit-ci\.yml/],
+        ["drop the mobile subtree", ownerWorkflow.replace("      - 'mobile/**'\n", ""), /must cover standalone push path mobile\/src/],
+        ["exclude a covered path", ownerWorkflow.replace("      - 'mobile/**'\n", "      - 'mobile/**'\n      - '!mobile/src/**'\n"), /positive push path filters/],
+        ["drop the dev branch", ownerWorkflow.replace("branches: [ main, dev, preview ]", "branches: [ main, preview ]"), /must listen on dev pushes/],
+    ]) {
+        await t.test(label, () => {
+            assert.notEqual(mutated, ownerWorkflow);
+            assert.throws(() => assertMobilePushCoverage(unitWorkflow, mutated), failure);
+        });
+    }
 });
 
 test("shared contract gate covers the package and all three consumers", async () => {
@@ -182,7 +585,8 @@ test("shared contract gate covers the package and all three consumers", async ()
     assert.match(workflow, /jobs:\n  shared-contracts:/);
     assert.match(workflow, /run: pnpm --filter @babyjamjam\/shared run type-check/);
     assert.match(workflow, /run: pnpm --filter @babyjamjam\/shared test/);
-    assert.doesNotMatch(workflow, /continue-on-error:/, "shared tests must remain a truthful gate");
+    assert.doesNotMatch(checkoutRetriesAtBase(workflow, "shared-contracts-ci.yml"), /continue-on-error:/,
+        "shared tests must remain a truthful gate");
     assertUsesPinnedActions(workflow, "shared-contracts-ci.yml");
 });
 
@@ -204,12 +608,67 @@ test("full-flow gate invokes only the local stubbed harness with bounded runtime
     assert.match(workflow, /jobs:\n  full-flow:/);
     assert.match(workflow, /timeout-minutes: 30/);
     assert.match(workflow, /run: pnpm --filter \.\/backend run e2e:full-flow/);
+    assert.match(
+        jobBlock(workflow, "full-flow", "backend-full-flow-ci.yml").join("\n"),
+        /^        run: pnpm --filter \.\/backend run e2e:full-flow\n        env:\n          NODE_OPTIONS: --max-old-space-size=4096$/m,
+        "full-flow E2E step must set the Node heap limit to 4096 MB",
+    );
     assert.match(workflow, /E2E_VENDOR_STUBS:\s*['"]1['"]/);
     assert.match(workflow, /EFORMSIGN_SERVICE_RECORD_TEMPLATE_ID:\s*tpl-test/);
     assert.match(workflow, /services:\n      postgres:/);
     assert.doesNotMatch(workflow, /secrets\./, "stubbed full-flow CI must not require provider secrets");
-    assert.doesNotMatch(workflow, /continue-on-error:/, "full-flow failures must remain visible");
+    assert.doesNotMatch(checkoutRetriesAtBase(workflow, "backend-full-flow-ci.yml"), /continue-on-error:/,
+        "full-flow failures must remain visible");
     assertUsesPinnedActions(workflow, "backend-full-flow-ci.yml");
+});
+
+function assertFullFlowScheduling(workflow, fileName) {
+    const fullFlow = jobBlock(workflow, "full-flow", fileName).join("\n");
+    assert.doesNotMatch(fullFlow, /^    (?:needs|if):/m, "full-flow starts in the first wave");
+
+    for (const jobId of ["message-automation-cron", "call-inbox", "baby-record-message-groups"]) {
+        const job = jobBlock(workflow, jobId, fileName);
+        assert.deepEqual(job.filter((line) => /^    needs:/.test(line)), ["    needs: full-flow"],
+            `${jobId} waits only for full-flow`);
+        assert.equal(jobCondition(job), "    if: always() && !cancelled()",
+            `${jobId} runs after full-flow failure and skips workflow cancellation`);
+    }
+
+    const matrixJob = jobBlock(workflow, "baby-record-message-groups", fileName).join("\n");
+    const strategy = matrixJob.match(/^    strategy:\n(?:^ {6,}.*\n)*/m)?.[0];
+    assert.equal(strategy, [
+        "    strategy:",
+        "      fail-fast: false",
+        "      matrix:",
+        "        include:",
+        "          - database: throwaway_baby_send_work",
+        "          - database: throwaway_baby_bound_expiry",
+        "",
+    ].join("\n"), "baby-record message groups require both matrix entries with fail-fast disabled");
+}
+
+test("four delayed full-flow jobs wait for the harness and still run after its failure", async () => {
+    const fileName = "backend-full-flow-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    assertFullFlowScheduling(workflow, fileName);
+    for (const [jobId, change, error] of [
+        ["message-automation-cron", (job) => job.replace("    needs: full-flow\n", ""), /waits only for full-flow/],
+        ["call-inbox", (job) => job.replace("    needs: full-flow", "    needs: message-automation-cron"), /waits only for full-flow/],
+        ["call-inbox", (job) => job.replace("always() && !cancelled()", "success()"), /runs after full-flow failure/],
+        ["message-automation-cron", (job) => job.replace("always() && !cancelled()", "always()"), /skips workflow cancellation/],
+        ["full-flow", (job) => job.replace("\n    name:", "\n    if: false\n    name:"), /starts in the first wave/],
+        ["baby-record-message-groups", (job) => job.replace("    needs: full-flow\n", ""), /waits only for full-flow/],
+        ["baby-record-message-groups", (job) => job.replace("needs: full-flow", "needs: [full-flow, call-inbox]"), /waits only for full-flow/],
+        ["baby-record-message-groups", (job) => job.replace("always() && !cancelled()", "success()"), /runs after full-flow failure/],
+        ["baby-record-message-groups", (job) => job.replace("always() && !cancelled()", "always()"), /skips workflow cancellation/],
+        ["baby-record-message-groups", (job) => job.replace("fail-fast: false", "fail-fast: true"), /both matrix entries with fail-fast disabled/],
+        ["baby-record-message-groups", (job) => job.replace("          - database: throwaway_baby_bound_expiry\n", ""), /both matrix entries with fail-fast disabled/],
+    ]) {
+        const original = jobBlock(workflow, jobId, fileName).join("\n");
+        const changed = change(original);
+        assert.notEqual(changed, original, `${jobId} mutation must change the job`);
+        assert.throws(() => assertFullFlowScheduling(workflow.replace(original, changed), fileName), error);
+    }
 });
 
 test("mobile pull-request E2E uses only a run-scoped dummy JWT", async () => {
@@ -245,8 +704,8 @@ test("backend pull requests and merge queues cannot receive the protected cutove
     const untrustedCutoverStep = cutoverSteps.find((step) => !step.join("\n").includes("secrets.AGENT_CUTOVER_MANIFEST_JSON"));
     assert.ok(trustedCutoverStep, `${fileName} must retain a protected-evidence cutover guard`);
     assert.ok(untrustedCutoverStep, `${fileName} must retain a secret-free pull-request and merge-queue cutover guard`);
-    assert.match(trustedCutoverStep.join("\n"), /if:\s+github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'/);
-    assert.match(untrustedCutoverStep.join("\n"), /if:\s+github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'/);
+    assert.match(trustedCutoverStep.join("\n"), /^        if: matrix\.lane == 'static' && \(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch' \|\| github\.event_name == 'schedule'\)$/m);
+    assert.match(untrustedCutoverStep.join("\n"), /^        if: matrix\.lane == 'static' && \(github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'\)$/m);
     assert.match(trustedCutoverStep.join("\n"), /secrets\.AGENT_CUTOVER_MANIFEST_JSON/);
     assert.match(untrustedCutoverStep.join("\n"), /AGENT_RELEASE_CANDIDATE_SHA:\s+\$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
     assert.doesNotMatch(untrustedCutoverStep.join("\n"), /secrets\./);
@@ -255,6 +714,28 @@ test("backend pull requests and merge queues cannot receive the protected cutove
         /^      [A-Z0-9_]+:.*secrets\.AGENT_CUTOVER_MANIFEST_JSON/m,
         `${fileName} must not expose the cutover manifest at job scope`,
     );
+});
+
+test("only environment branches trigger push CI and the backend nightly cannot deploy", async () => {
+    for (const fileName of [
+        "backend-ci.yml", "backend-full-flow-ci.yml", "frontend-ci.yml",
+        "mobile-ci.yml", "mobile-unit-ci.yml", "shared-contracts-ci.yml",
+    ]) {
+        const workflow = await readWorkflow(fileName);
+        assert.match(workflow, /^  push:\n    branches: \[ main, dev, preview \]$/m, fileName);
+    }
+
+    const fileName = "backend-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    assert.match(workflow, /^  schedule:\n    - cron: '17 18 \* \* \*'/m);
+    assert.match(workflow, /^  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
+    assert.match(workflow, /^  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}-\$\{\{ github\.event_name == 'pull_request' && 'pr' \|\| github\.run_id \}\}$/m);
+    for (const jobId of ["build-lightsail-image", "wait-database-patches", "resolve-backend-deploy-target", "deploy-cloudrun", "deploy-lightnode"]) {
+        const condition = jobCondition(jobBlock(workflow, jobId, fileName));
+        assert.match(condition, /github\.event_name == 'push' &&/, jobId);
+        assert.match(condition, jobId === "deploy-lightnode" ? /github\.ref_name == 'main'/ : /github\.ref_name == 'preview'/, jobId);
+        assert.doesNotMatch(condition, /github\.event_name == 'schedule'/, jobId);
+    }
 });
 
 test("PR-controlled frontend and mobile lanes use explicit read-only permissions and no persisted checkout token", async () => {
@@ -391,7 +872,7 @@ test("database patch credentials are step-scoped and never reach setup or instal
     for (const jobDefinition of jobs) {
         assertNoJobLevelEnvWithSecrets(workflow, jobDefinition.id, fileName);
         const steps = stepBlocks(jobBlock(workflow, jobDefinition.id, fileName), jobDefinition.id, fileName);
-        const databaseSteps = steps.filter((step) => /(?:prisma db execute|run-prisma-db-execute\.sh)/.test(step.join("\n")));
+        const databaseSteps = steps.filter((step) => /(?:prisma db execute|run-prisma-db-execute\.sh|replay-service-record-patch\.sh)/.test(step.join("\n")));
         assert.ok(databaseSteps.length > 0, `${fileName} ${jobDefinition.id} must contain database operation steps`);
 
         const expectedSecrets = new Set([
@@ -456,6 +937,32 @@ test("database patch jobs apply the call-processing claim lease migration after 
     }
 });
 
+test("manual baby case keys stay outside automatic database patches", async () => {
+    const migration = await stat(resolve(WORKSPACE_ROOT, "backend", MANUAL_BABY_CASE_KEYS_MIGRATION));
+    assert.ok(migration.isFile(), "the canonical baby case keys migration must exist");
+
+    for (const fileName of await workflowFiles()) {
+        const workflow = await readWorkflow(fileName);
+        for (const manualScript of [BABY_CASE_KEYS_MIGRATION_NAME, "stage-baby-case-keys.sql"]) {
+            assert.ok(!workflow.includes(manualScript), `${fileName} must not invoke ${manualScript}`);
+        }
+    }
+});
+
+test("all database patch jobs guard service-record replay and verification", async () => {
+    const fileName = "database-patches.yml";
+    const workflow = await readWorkflow(fileName);
+
+    for (const jobId of ["apply-dev", "apply-preview", "apply-production"]) {
+        const job = jobBlock(workflow, jobId, fileName).join("\n");
+        assert.doesNotMatch(job, /20260629000000|20260713000000|verify-service-record-cases\.sql|verify-replacement-schedule-start-date\.sql/);
+        for (const operation of ["cases", "verify-schedules"]) {
+            const command = `run: ${SERVICE_RECORD_REPLAY} ${operation}`;
+            assert.equal(job.split("\n").filter((line) => line.trim() === command).length, 1, `${jobId} ${operation}`);
+        }
+    }
+});
+
 test("database patch jobs apply every schema migration after the pre-applied baseline", async () => {
     const fileName = "database-patches.yml";
     const workflow = await readWorkflow(fileName);
@@ -471,7 +978,8 @@ test("database patch jobs apply every schema migration after the pre-applied bas
     assert.notEqual(baselineNameIndex, -1, `${fileName} must retain the pre-applied baseline migration directory`);
     const postBaselineMigrations = migrationNames
         .slice(baselineNameIndex + 1)
-        .map((name) => `prisma/migrations/${name}/migration.sql`);
+        .map((name) => `prisma/migrations/${name}/migration.sql`)
+        .filter((migrationPath) => migrationPath !== MANUAL_BABY_CASE_KEYS_MIGRATION);
     assert.ok(postBaselineMigrations.length > 0, `${fileName} must have post-baseline migrations to verify`);
 
     for (const jobId of ["apply-dev", "apply-preview", "apply-production"]) {
@@ -488,12 +996,20 @@ test("database patch jobs apply every schema migration after the pre-applied bas
             const migrationIndex = steps.indexOf(migrationSteps[0]);
             assert.ok(migrationIndex > baselineIndex, `${fileName} ${jobId} must apply ${migrationPath} after the pre-applied baseline`);
             const migrationOffset = jobText.indexOf(migrationPath);
+            assert.equal(jobText.lastIndexOf(migrationPath), migrationOffset, `${fileName} ${jobId} must reference ${migrationPath} exactly once`);
             assert.ok(migrationOffset > previousMigrationOffset, `${fileName} ${jobId} must apply ${migrationPath} in chronological migration order`);
             previousMigrationOffset = migrationOffset;
-            const migrationText = migrationSteps[0].join("\n");
+            const migrationStep = migrationSteps[0];
+            const migrationText = migrationStep.join("\n");
+            const command = LEGACY_SCHEDULE_REPAIRS.has(migrationPath)
+                ? `${SERVICE_RECORD_REPLAY} ${migrationPath}`
+                : `./scripts/run-prisma-db-execute.sh --schema prisma/schema.prisma --file ${migrationPath}`;
             assert.match(migrationText, /working-directory: backend/);
             assert.match(migrationText, /run:\s*(?:\||\.\/scripts\/run-prisma-db-execute\.sh)/);
-            assert.match(migrationText, /run-prisma-db-execute\.sh/);
+            assert.ok(
+                migrationStep.some((line) => line.trim() === command || line.trim() === `run: ${command}`),
+                `${fileName} ${jobId} must execute ${migrationPath} through the safe runner`,
+            );
         }
     }
 });
@@ -517,24 +1033,28 @@ function jobDisplayName(job) {
     return nameLine.replace(/^    name:\s*/, "").trim();
 }
 
-test("preview and main pushes patch the production database and the backend gate requires that job (BJJ-484)", async () => {
+test("preview and main pushes patch their backend databases and the deploy gate checks the matching job", async () => {
     const patchesFile = "database-patches.yml";
     const patches = await readWorkflow(patchesFile);
+    const dev = jobBlock(patches, "apply-dev", patchesFile);
     const production = jobBlock(patches, "apply-production", patchesFile);
     const preview = jobBlock(patches, "apply-preview", patchesFile);
+    const devPush = "(github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'preview'))";
+    const dispatch = (target) => `github.event_name == 'workflow_dispatch' && inputs.target == '${target}'`;
+    const normalize = (value) => value.trim().replace(/\s+/g, " ");
 
-    const productionIf = jobCondition(production);
-    assert.match(productionIf, /always\(\)/, "apply-production must keep always() so a skipped apply-preview does not skip it");
-    assert.match(productionIf, /github\.event_name == 'push' && github\.ref_name == 'preview'/, "apply-production must run on a push to preview (the preview backend uses the production database)");
-    assert.match(productionIf, /github\.event_name == 'push' && github\.ref_name == 'main'/, "apply-production must run on a push to main");
-    assert.match(productionIf, /github\.event_name == 'workflow_dispatch' && inputs\.target == 'production'/, "apply-production must keep the manual production dispatch");
+    assert.equal(normalize(jobCondition(dev)), `if: >- ${devPush} || (${dispatch("dev")})`);
+    assert.equal(
+        normalize(jobCondition(production)),
+        `if: >- always() && ( (github.event_name == 'push' && github.ref_name == 'main') || (${dispatch("production")}) )`,
+        "production must keep always() so a skipped apply-preview does not skip it",
+    );
+    assert.equal(normalize(jobCondition(preview)), `if: ${dispatch("preview")}`);
 
-    const previewIf = jobCondition(preview);
-    assert.doesNotMatch(previewIf, /\bpush\b/, "apply-preview must not run on push: no backend uses PREVIEW_DATABASE_URL");
-    assert.match(previewIf, /github\.event_name == 'workflow_dispatch' && inputs\.target == 'preview'/, "apply-preview must stay available to manual dispatch");
-
-    const requiredJobName = jobDisplayName(production);
-    assert.equal(requiredJobName, "apply production database patches", "the backend gate keys on this exact job name");
+    const devJobName = jobDisplayName(dev);
+    const productionJobName = jobDisplayName(production);
+    assert.equal(devJobName, "apply dev database patches");
+    assert.equal(productionJobName, "apply production database patches");
 
     const concurrencyMatch = patches.match(/^concurrency:\n([\s\S]*?)^jobs:/m);
     assert.ok(concurrencyMatch, `${patchesFile} must define a top-level concurrency block`);
@@ -542,12 +1062,11 @@ test("preview and main pushes patch the production database and the backend gate
         .split("\n")
         .filter((line) => !/^\s*#/.test(line))
         .join("\n");
-    assert.match(concurrency, /database-patches-production/, "preview push, main push and production dispatch must share the production group");
-    assert.match(concurrency, /database-patches-dev/);
-    assert.match(concurrency, /database-patches-preview-db/);
-    assert.doesNotMatch(concurrency, /github\.ref_name\s*\}\}/, "the concurrency group must be keyed by target database, not by branch name");
-    assert.doesNotMatch(concurrency, /github\.ref_name == '(?:preview|main)'/, "preview and main pushes must not get their own groups");
-    assert.match(concurrency, /cancel-in-progress: false/);
+    assert.equal(
+        normalize(concurrency),
+        `group: >- \${{ (${devPush} || inputs.target == 'dev') && 'database-patches-dev' || (inputs.target == 'preview' && 'database-patches-preview-db') || 'database-patches-production' }} cancel-in-progress: false`,
+        "each push and manual dispatch must use the concurrency group of the database it writes",
+    );
 
     const ciFile = "backend-ci.yml";
     const ci = await readWorkflow(ciFile);
@@ -555,8 +1074,8 @@ test("preview and main pushes patch the production database and the backend gate
     const waitStep = stepBlocks(waitJob, "wait-database-patches", ciFile).find((step) => stepName(step) === "Wait for the Database Patches run of this commit");
     assert.ok(waitStep, `${ciFile} wait-database-patches must have the wait step`);
     assert.ok(
-        waitStep.includes(`          REQUIRED_JOB_NAME: ${requiredJobName}`),
-        `${ciFile} wait step must require the job named "${requiredJobName}" (read from ${patchesFile})`,
+        waitStep.includes(`          REQUIRED_JOB_NAME: \${{ github.ref_name == 'preview' && '${devJobName}' || '${productionJobName}' }}`),
+        `${ciFile} wait step must use the dev patch job for preview and the production patch job for main`,
     );
 
     const cloudRunJob = jobBlock(ci, "deploy-cloudrun", ciFile);
@@ -565,4 +1084,5 @@ test("preview and main pushes patch the production database and the backend gate
     const smokeText = smokeStep.join("\n");
     assert.match(smokeText, /\/health\/schema/, "the Cloud Run smoke step must check /health/schema");
     assert.ok(smokeText.includes(".status == \"ok\""), "the Cloud Run smoke step must require status ok from /health/schema");
+    assert.match(smokeText, /run Database Patches with target=dev/);
 });

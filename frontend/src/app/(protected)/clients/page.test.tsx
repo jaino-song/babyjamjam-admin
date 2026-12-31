@@ -1,6 +1,10 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import type { ResetServiceRecordLinkResponse } from "@babyjamjam/shared/types/service-record";
 import { fireEvent, render, screen, cleanup, waitFor, within } from "@testing-library/react";
 import type { ComponentType, ReactNode } from "react";
+import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
+import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
 
 const mockRouter = { replace: jest.fn(), push: jest.fn() };
 let mockSearchParams = new URLSearchParams();
@@ -11,6 +15,7 @@ const mockServiceRecordMissing = jest.fn(() => ({ data: mockMissingData, error: 
 let mockActiveBranchId = "branch-a";
 let mockClientFromParam: { id: number; name: string; serviceStatus?: string | null; bookingConfirmedAt?: string | null } | undefined;
 const mockClientRefetch = jest.fn();
+const mockToast = jest.fn();
 const IDLE_MOCK_CLIENT_QUERY = { isError: false, isFetching: false, isPaused: false, isLoading: false };
 let mockClientQueryState: { isError: boolean; isFetching: boolean; isPaused: boolean; isLoading: boolean } = IDLE_MOCK_CLIENT_QUERY;
 const mockQueryClient = {
@@ -50,6 +55,7 @@ jest.mock("@/hooks/useGetAuthUser", () => ({
 }));
 
 jest.mock("@/features/system-templates/branch-context", () => ({
+  getActiveBranchId: () => mockActiveBranchId,
   useActiveBranchId: () => mockActiveBranchId,
 }));
 
@@ -78,36 +84,48 @@ jest.mock("@/features/service-records/api/service-records.api", () => ({
 }));
 
 jest.mock("@/hooks/use-toast", () => ({
-  useToast: () => ({ toast: jest.fn() }),
+  useToast: () => ({ toast: mockToast }),
 }));
 
 jest.mock("@/lib/client/badges", () => ({
+  getClientAvatarBadge: () => null,
   getClientBadgeAvatarClassName: () => "",
   getClientBadges: () => [],
   getPrimaryClientBadge: () => undefined,
+  isContractInfoMismatchBadge: () => false,
   prioritizeClientBadges: () => [],
 }));
 
 jest.mock("@/components/app/clients/ClientFormDialog", () => ({
   CLIENT_FORM_STEPPER_STEPS: [
     { label: "이용자 정보" },
-    { label: "제공인력 정보" },
     { label: "바우처 정보" },
+    { label: "제공인력 정보" },
     { label: "계약 정보" },
   ],
-  ClientFormDialog: () => null,
+  ClientFormDialog: ({ open, client, onClose }: {
+    open: boolean;
+    client?: { id: number; allocationVersion?: string };
+    onClose: () => void;
+  }) => open ? (
+    <div role="dialog" aria-label="고객 수정" data-client-id={client?.id} data-allocation-version={client?.allocationVersion}>
+      <button type="button" onClick={onClose}>고객 수정 닫기</button>
+    </div>
+  ) : null,
   ClientFormPanel: ({
+    client,
     onBeforeClose,
     onClose,
     onDirtyChange,
     onSuccess,
   }: {
+    client?: { allocationVersion?: string };
     onBeforeClose?: () => boolean;
     onClose: () => void;
     onDirtyChange?: (dirty: boolean) => void;
     onSuccess?: (client: typeof mockCreatedClient) => void;
   }) => (
-    <div data-testid="client-form-panel">
+    <div data-testid="client-form-panel" data-allocation-version={client?.allocationVersion}>
       <button type="button" onClick={() => onDirtyChange?.(true)}>
         입력 시작
       </button>
@@ -150,12 +168,20 @@ jest.mock("@/components/app/clients/ClientDetailPanel", () => ({
     trailing?: ReactNode;
     tabRequest?: { clientId: number; tab: string; nonce: number } | null;
     onBookingConfirmed?: (booking: { id: number; bookingConfirmedAt: string; serviceStatus: "waiting" }) => void;
-  }) => (
-    <div data-testid="client-detail" data-tab={tabRequest?.tab ?? "basic"} data-nonce={tabRequest?.nonce} data-booking-confirmed-at={client.bookingConfirmedAt} data-service-status={client.serviceStatus}>
-      {client.name}{trailing}
-      <button onClick={() => onBookingConfirmed?.({ id: client.id, bookingConfirmedAt: "2026-10-13T00:00:00.000Z", serviceStatus: "waiting" })}>확정 응답 적용</button>
-    </div>
-  ),
+  }) => {
+    const { useState } = jest.requireActual<typeof import("react")>("react");
+    const [chosenTab, setChosenTab] = useState<string | null>(null);
+    return (
+      <div data-testid="client-detail" data-tab={chosenTab ?? tabRequest?.tab ?? "basic"} data-nonce={tabRequest?.nonce} data-booking-confirmed-at={client.bookingConfirmedAt} data-service-status={client.serviceStatus}>
+        <div data-slot="detail-panel-scroll-content">
+          {client.name}
+          <button onClick={() => setChosenTab("service-records")}>제공기록지 탭</button>
+        </div>
+        {trailing}
+        <button onClick={() => onBookingConfirmed?.({ id: client.id, bookingConfirmedAt: "2026-10-13T00:00:00.000Z", serviceStatus: "waiting" })}>확정 응답 적용</button>
+      </div>
+    );
+  },
 }));
 
 jest.mock("@/components/app/clients/client-display", () => ({
@@ -164,19 +190,29 @@ jest.mock("@/components/app/clients/client-display", () => ({
 
 jest.mock("@/components/app/ui/TwoButtonModal", () => ({
   TwoButtonModal: ({
+    approvalDisabled,
     approvalLabel,
+    children,
+    description,
+    isPending,
     onApprove,
     open,
     title,
   }: {
+    approvalDisabled?: boolean;
     approvalLabel: ReactNode;
+    children?: ReactNode;
+    description?: ReactNode;
+    isPending?: boolean;
     onApprove: () => void;
     open: boolean;
     title: ReactNode;
   }) => open ? (
     <div role="alertdialog">
       <h2>{title}</h2>
-      <button type="button" onClick={onApprove}>{approvalLabel}</button>
+      {description}
+      {children}
+      <button type="button" disabled={approvalDisabled || isPending} onClick={onApprove}>{approvalLabel}</button>
     </div>
   ) : null,
 }));
@@ -191,10 +227,6 @@ jest.mock("@/components/app/ui/NotificationOneButtonModal", () => ({
 
 jest.mock("@/components/app/clients/ClientDetailModal", () => ({
   ClientDetailModal: () => null,
-}));
-
-jest.mock("@/components/app/clients/ServiceRecordLinkResetResultModal", () => ({
-  ServiceRecordLinkResetResultModal: () => null,
 }));
 
 jest.mock("@/components/app/service-record/ServiceRecordScheduleDialog", () => ({
@@ -321,6 +353,7 @@ afterEach(() => {
   mockClientFromParam = undefined;
   mockClientQueryState = IDLE_MOCK_CLIENT_QUERY;
   mockClientRefetch.mockReset();
+  mockToast.mockClear();
 });
 
 const source = fs.readFileSync(require.resolve("./page"), "utf8");
@@ -352,17 +385,15 @@ describe("ClientsPage deletion conflicts", () => {
 });
 
 describe("ClientsPage visual conventions", () => {
-  it("renders overflow client statuses as plain text instead of a badge", () => {
+  it("renders the list status through ClientListStatus instead of page-local badge markup", () => {
+    expect(source).toContain("<ClientListStatus");
     expect(source).toContain(
-      'data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status-more"',
+      'data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status_badges"',
     );
-    expect(source).toContain("+{remainingClientBadges.length}");
-    const overflowStatus = source.slice(
-      source.indexOf('data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status-more"') - 80,
-      source.indexOf("+{remainingClientBadges.length}") + 40,
-    );
-    expect(overflowStatus).toContain("<span");
-    expect(overflowStatus).not.toContain("StatusPill");
+    expect(source).toContain("badges={sortedClientBadges}");
+    expect(source).not.toContain("+{remainingClientBadges.length}");
+    // The avatar keeps the service-status tone even when "정보 불일치" leads the badges.
+    expect(source).toContain("getClientBadgeAvatarClassName(avatarClientBadge)");
   });
 
   it("uses the people icon for the empty client list", () => {
@@ -668,6 +699,45 @@ describe("ClientsPage directory subtitle behavior", () => {
     expect(screen.getByTestId("client-detail")).toHaveTextContent("지점 A 고객 2");
   });
 
+  it("reopens the edit dialog using a fresh allocation projection", async () => {
+    mockSearchParams = new URLSearchParams("id=8");
+    mockClientFromParam = { id: 8, name: "지점 A 고객 2" };
+    mockClientRefetch.mockResolvedValueOnce({
+      isSuccess: true, data: { ...mockClientFromParam, allocationVersion: "opened-version" },
+    }).mockResolvedValueOnce({
+      isSuccess: true, data: { ...mockClientFromParam, allocationVersion: "latest-version" },
+    });
+    renderClientsPage({ clients: [], data: { pages: [{ data: [], total: 0 }] } });
+
+    fireEvent.click(screen.getByRole("button", { name: "common.edit" }));
+    const dialog = await screen.findByRole("dialog", { name: "고객 수정" });
+    expect(dialog).toHaveAttribute("data-client-id", "8");
+    expect(dialog).toHaveAttribute("data-allocation-version", "opened-version");
+    expect(screen.queryByTestId("client-form-panel")).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "고객 수정 닫기" }));
+    expect(dialog).not.toBeInTheDocument();
+    expect(screen.getByTestId("client-detail")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "common.edit" }));
+    expect(await screen.findByRole("dialog", { name: "고객 수정" })).toHaveAttribute("data-allocation-version", "latest-version");
+    expect(mockClientRefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the error toast and leaves both form surfaces closed when the fresh read fails", async () => {
+    mockSearchParams = new URLSearchParams("id=8");
+    mockClientFromParam = { id: 8, name: "지점 A 고객 2" };
+    mockClientRefetch.mockResolvedValueOnce({ isSuccess: false });
+    renderClientsPage({ clients: [], data: { pages: [{ data: [], total: 0 }] } });
+
+    fireEvent.click(screen.getByRole("button", { name: "common.edit" }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith({
+      variant: "destructive",
+      description: "고객 정보를 불러오지 못했어요. 다시 시도해 주세요.",
+    }));
+    expect(screen.queryByRole("dialog", { name: "고객 수정" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("client-form-panel")).not.toBeInTheDocument();
+  });
+
   describe("service-record schedule menu item", () => {
     // Booking-confirmed client: the backend only creates the service-record case once the booking is confirmed.
     const CONFIRMED_CLIENT = {
@@ -681,6 +751,169 @@ describe("ClientsPage directory subtitle behavior", () => {
       mockClientFromParam = client;
       renderClientsPage({ clients: [], data: { pages: [{ data: [], total: 0 }] } });
     };
+
+    const firstTarget = { caseId: "10000000-0000-4000-8000-000000000001", assignmentVersion: 3 };
+    const secondTarget = { caseId: "10000000-0000-4000-8000-000000000002", assignmentVersion: 7 };
+    const expiresAt = "2026-12-31T00:00:00Z";
+    const firstLink = {
+      ...firstTarget, babyId: "20000000-0000-4000-8000-000000000001", activeRank: 1, expiresAt,
+      serviceRecordUrl: "https://mobile.test/service-record/first",
+    };
+    const secondLink = {
+      ...secondTarget, babyId: "20000000-0000-4000-8000-000000000002", activeRank: 2, expiresAt,
+      serviceRecordUrl: "https://mobile.test/service-record/second",
+    };
+    const overview = (secondEmployee: number, secondCompleted = false) => ({
+      data: {
+        assignments: [],
+        cases: [firstLink, secondLink].map(({ caseId, babyId, activeRank, assignmentVersion }) => {
+          const employeeId = activeRank === 1 ? 31 : secondEmployee;
+          return {
+            caseId, babyId, rank: activeRank, babyCount: 2, retired: false,
+            assignees: [{ id: employeeId, name: employeeId === 31 ? "김봄" : "이봄" }],
+            linkAssignments: activeRank === 2 && secondCompleted ? [] : [{ assignmentVersion, scheduleId: 51, employeeId }],
+          };
+        }),
+      },
+    } as Awaited<ReturnType<typeof serviceRecordsApi.getClientOverview>>);
+    const getOverview = jest.mocked(serviceRecordsApi.getClientOverview);
+    const reset = jest.mocked(serviceRecordsApi.resetLink);
+    const originalRandomUUID = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID");
+    const resetResponse = (data: ResetServiceRecordLinkResponse) => ({ data } as Awaited<ReturnType<typeof serviceRecordsApi.resetLink>>);
+    const openReset = async () => {
+      selectClient();
+      fireEvent.click(screen.getByRole("button", { name: "제공기록지 링크 재설정" }));
+      const approval = screen.getByRole("button", { name: "링크 재설정" });
+      expect(approval).toBeDisabled();
+      await waitFor(() => expect(approval).toBeEnabled());
+      return approval;
+    };
+
+    beforeEach(() => {
+      getOverview.mockReset();
+      reset.mockReset();
+      mockQueryClient.invalidateQueries.mockClear();
+    });
+
+    beforeAll(() => Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: randomUUID }));
+    afterAll(() => {
+      if (originalRandomUUID) Object.defineProperty(globalThis.crypto, "randomUUID", originalRandomUUID);
+      else Reflect.deleteProperty(globalThis.crypto, "randomUUID");
+    });
+
+    it("resets both babies, shows each v1 URL in rank order and copies a single message", async () => {
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      const copy = jest.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: copy } });
+      try {
+        getOverview.mockResolvedValue(overview(31));
+        reset.mockResolvedValueOnce(resetResponse({ kind: "group", employeeId: 31, members: [secondLink, firstLink] }));
+        const approval = await openReset();
+        expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["김봄 · 첫째 아기, 둘째 아기"]);
+        fireEvent.click(approval);
+
+        await screen.findByRole("button", { name: "링크 복사" });
+        expect(getOverview.mock.calls).toEqual([[8], [8]]);
+        expect(reset.mock.calls).toEqual([[51, { employeeId: 31, members: [firstTarget, secondTarget] }, expect.any(String)]]);
+        const fields = screen.getAllByRole("textbox", { name: /첫째|둘째/ });
+        expect(fields[0]).toHaveAccessibleName("첫째");
+        expect(fields[0]).toHaveValue(firstLink.serviceRecordUrl);
+        expect(fields[1]).toHaveAccessibleName("둘째");
+        expect(fields[1]).toHaveValue(secondLink.serviceRecordUrl);
+        fireEvent.click(screen.getByRole("button", { name: "링크 복사" }));
+        await waitFor(() => expect(copy).toHaveBeenCalledWith(
+          `첫째: ${firstLink.serviceRecordUrl}\n둘째: ${secondLink.serviceRecordUrl}`,
+        ));
+        expect(mockQueryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: serviceRecordKeys.clientOverview(8) });
+      } finally {
+        if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+        else Reflect.deleteProperty(navigator, "clipboard");
+      }
+    });
+
+    it("keeps the confirm dialog open if the second caregiver reset fails and retries only that caregiver", async () => {
+      getOverview.mockResolvedValue(overview(32));
+      reset.mockResolvedValueOnce(resetResponse({ kind: "group", version: 1, employeeId: 31, members: [firstLink] }))
+        .mockRejectedValueOnce(new Error("second reset failed"))
+        .mockResolvedValueOnce(resetResponse({ kind: "group", version: 1, employeeId: 32, members: [secondLink] }));
+      const approval = await openReset();
+      expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["김봄 · 첫째 아기", "이봄 · 둘째 아기"]);
+      fireEvent.click(approval);
+
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith({
+        variant: "destructive", description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요",
+      }));
+      expect(reset.mock.calls).toEqual([
+        [51, { employeeId: 31, members: [firstTarget] }], [51, { employeeId: 32, members: [secondTarget] }],
+      ]);
+      expect(screen.getByRole("button", { name: "링크 재설정" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "링크 복사" })).not.toBeInTheDocument();
+
+      expect(approval).toBeEnabled();
+      fireEvent.click(approval);
+
+      expect(await screen.findByRole("textbox", { name: "첫째" })).toHaveValue(firstLink.serviceRecordUrl);
+      expect(screen.getByRole("textbox", { name: "둘째" })).toHaveValue(secondLink.serviceRecordUrl);
+      expect(reset.mock.calls).toEqual([
+        [51, { employeeId: 31, members: [firstTarget] }],
+        [51, { employeeId: 32, members: [secondTarget] }],
+        [51, { employeeId: 32, members: [secondTarget] }],
+      ]);
+    });
+
+    it("labels the only reset link and names the twin whose link could not be reset", async () => {
+      getOverview.mockResolvedValue(overview(31, true));
+      reset.mockResolvedValueOnce(resetResponse({ kind: "group", employeeId: 31, members: [firstLink] }));
+      fireEvent.click(await openReset());
+      expect(await screen.findByRole("textbox", { name: "첫째" })).toHaveValue(firstLink.serviceRecordUrl);
+      expect(screen.getByText("둘째 링크는 재설정하지 못했어요.")).toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: "둘째" })).not.toBeInTheDocument();
+      expect(reset.mock.calls).toEqual([[51, { employeeId: 31, members: [firstTarget] }]]);
+    });
+
+    it("rejects confirmation when the reviewed caregiver assignment changes", async () => {
+      getOverview.mockResolvedValueOnce(overview(31)).mockResolvedValueOnce(overview(32));
+      fireEvent.click(await openReset());
+
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith({
+        variant: "destructive", description: "배정이 변경되었어요. 재설정할 제공기록지를 다시 확인해 주세요",
+      }));
+      expect(reset).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "링크 재설정" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "링크 복사" })).not.toBeInTheDocument();
+    });
+
+    it("reuses the reset key on retry and copies one v2 URL for both babies", async () => {
+      const serviceRecordUrl = `https://mobile.test/service-record/efl_bundle__${"A".repeat(35)}`;
+      const request = { employeeId: 31, members: [firstTarget, secondTarget] };
+      getOverview.mockResolvedValue(overview(31));
+      reset.mockRejectedValueOnce(new Error("reset response lost"))
+        .mockResolvedValueOnce(resetResponse({
+          kind: "group", version: 2, employeeId: 31, serviceRecordUrl,
+          bundleId: "30000000-0000-4000-8000-000000000001",
+          members: [{ ...firstLink, serviceRecordUrl }, { ...secondLink, serviceRecordUrl }],
+        }));
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      const copy = jest.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: copy } });
+      try {
+        const approval = await openReset();
+        fireEvent.click(approval);
+        await waitFor(() => expect(approval).toBeEnabled());
+        expect(reset.mock.calls).toEqual([[51, request, expect.stringMatching(/^[\da-f-]{36}$/i)]]);
+        expect(screen.queryByRole("button", { name: "링크 복사" })).not.toBeInTheDocument();
+        fireEvent.click(approval);
+
+        expect(await screen.findByRole("textbox", { name: "첫째, 둘째" })).toHaveValue(serviceRecordUrl);
+        expect(screen.getAllByRole("textbox", { name: /첫째|둘째/ })).toHaveLength(1);
+        expect(reset.mock.calls).toEqual([reset.mock.calls[0], reset.mock.calls[0]]);
+        fireEvent.click(screen.getByRole("button", { name: "링크 복사" }));
+        await waitFor(() => expect(copy.mock.calls).toEqual([[serviceRecordUrl]]));
+      } finally {
+        if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+        else Reflect.deleteProperty(navigator, "clipboard");
+      }
+    });
 
     it("sits right below 제공기록지 보기 for a branch manager and opens the dialog for the selected client", () => {
       selectClient();
@@ -816,6 +1049,34 @@ describe("ClientsPage create selection behavior", () => {
     expect(screen.getByText("고객을 선택하면 상세 정보가 표시됩니다")).toBeInTheDocument();
   });
 
+  it.each([false, true])("returns to the selected records pane and invoking action on create cancellation (dirty: %s)", (dirty) => {
+    const client = { id: 12, name: "QA-기록 고객" };
+    mockDirectory.mockReturnValue({ clients: [client], data: {}, matchedTotal: 1, isBranchContextReady: true });
+    render(<ClientsPage />);
+    fireEvent.click(screen.getByRole("button", { name: client.name }));
+    fireEvent.click(screen.getByRole("button", { name: "제공기록지 탭" }));
+    const detail = screen.getByTestId("client-detail");
+    expect(detail).toHaveAttribute("data-tab", "service-records");
+    const scroll = detail.querySelector<HTMLElement>('[data-slot="detail-panel-scroll-content"]')!;
+    scroll.scrollTop = 137;
+
+    const add = screen.getByRole("button", { name: "고객 추가" });
+    fireEvent.click(add);
+    expect(screen.getByTestId("client-form-panel")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "제공기록지 탭" })).not.toBeInTheDocument();
+    scroll.scrollTop = 0;
+    if (dirty) fireEvent.click(screen.getByRole("button", { name: "입력 시작" }));
+    fireEvent.click(screen.getByRole("button", { name: "고객 추가 취소" }));
+    if (dirty) fireEvent.click(screen.getByRole("button", { name: "버리기" }));
+
+    expect(screen.queryByTestId("client-form-panel")).not.toBeInTheDocument();
+    expect(screen.getByTestId("client-detail")).toBe(detail);
+    expect(detail).toHaveTextContent(client.name);
+    expect(detail).toHaveAttribute("data-tab", "service-records");
+    expect(scroll.scrollTop).toBe(137);
+    expect(add).toHaveFocus();
+  });
+
   it("keeps dirty cancel and discard on the clearing path", () => {
     render(<ClientsPage />);
 
@@ -890,6 +1151,40 @@ describe("ClientsPage unknown data is never shown as a definite value (paused / 
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("shows the loading placeholder, not the unavailable alert, while the branch context is hydrating", () => {
+    mockDirectory.mockReturnValue({
+      ...successfulDirectory([]),
+      data: undefined,
+      isBranchContextReady: false,
+      isBranchContextUnavailable: false,
+      isEndOfList: false,
+      isInitialLoading: true,
+      isSuccessfulEmpty: false,
+    });
+
+    render(<ClientsPage />);
+
+    expect(screen.queryByText("고객 목록을 확인할 수 없어요")).not.toBeInTheDocument();
+    expect(screen.getByTestId("clients-slot-list")).toHaveAttribute("data-loading", "true");
+  });
+
+  it("shows the unavailable alert after hydration when no branch is selected", () => {
+    mockDirectory.mockReturnValue({
+      ...successfulDirectory([]),
+      data: undefined,
+      isBranchContextReady: false,
+      isBranchContextUnavailable: true,
+      isEndOfList: false,
+      isSuccessfulEmpty: false,
+    });
+
+    render(<ClientsPage />);
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("고객 목록을 확인할 수 없어요");
+    expect(alert).toHaveTextContent("현재 지점 정보를 확인한 뒤 다시 시도해 주세요.");
   });
 
   // Characterisation: the hooks already report a paused first load (no data, device offline) as

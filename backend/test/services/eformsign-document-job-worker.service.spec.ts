@@ -134,6 +134,7 @@ function buildWorker(overrides: {
     notification?: Record<string, jest.Mock>;
     client?: Record<string, jest.Mock>;
     contractRecovery?: { recoverBeforeCreation: jest.Mock };
+    contractReviewEdit?: { syncEndDate: jest.Mock };
 } = {}) {
     const repository = {
         recoverStale: jest.fn().mockResolvedValue([]),
@@ -144,6 +145,7 @@ function buildWorker(overrides: {
         markReconciling: jest.fn().mockResolvedValue(null),
         markCompleted: jest.fn().mockResolvedValue(null),
         markFailed: jest.fn().mockResolvedValue(null),
+        markNoLongerDue: jest.fn().mockResolvedValue(null),
         markRequiresAttention: jest.fn().mockResolvedValue(null),
         deleteExpiredTerminal: jest.fn().mockResolvedValue(0),
         purgeExpiredAttentionPayloads: jest.fn().mockResolvedValue(0),
@@ -164,6 +166,8 @@ function buildWorker(overrides: {
     };
     const autoFinalizeScheduler = {
         recordTerminalFailure: jest.fn().mockResolvedValue(undefined),
+        recordParked: jest.fn().mockResolvedValue(undefined),
+        findDueEndDate: jest.fn().mockResolvedValue("2026-08-10"),
     };
     const eformsignDocRepository = {
         findByDocumentId: jest.fn().mockResolvedValue({ documentId: "doc" }),
@@ -209,6 +213,8 @@ function buildWorker(overrides: {
         overrides.revisionOperationCoordinator as never,
         undefined,
         overrides.contractRecovery as never,
+        undefined,
+        overrides.contractReviewEdit as never,
     );
     return {
         worker,
@@ -283,6 +289,34 @@ describe("EformsignDocumentJobWorkerService", () => {
             claimed.leaseToken,
             "revision-document-1",
         );
+    });
+
+    it("drains later claims after a persisted idle failure while processing a mixed batch", async () => {
+        const idle = job({ contractGeneration: "00000000-0000-0000-0000-000000000011" });
+        const review = job({ id: "00000000-0000-0000-0000-000000000003", jobType: "finalize_document",
+            documentId: "doc-3", payload: { documentId: "doc-3" } });
+        const next = job({ id: "00000000-0000-0000-0000-000000000012" });
+        const claimDue = jest.fn().mockResolvedValueOnce([idle, review]).mockResolvedValueOnce([next]).mockResolvedValue([]);
+        const contractRecovery = { recoverBeforeCreation: jest.fn() };
+        const { worker, repository, dispatch, finalize } = buildWorker({
+            repository: { claimDue },
+            contractRecovery,
+            dispatch: { execute: jest.fn()
+                .mockResolvedValueOnce({ ok: false, idleCreationReleased: true, reason: "contract_gate_timeout", durationMs: 10 })
+                .mockResolvedValueOnce({ ok: true, documentId: "next-contract", durationMs: 10 }) },
+            finalize: { execute: jest.fn().mockResolvedValue({ ok: true, completed: true, documentId: review.documentId, durationMs: 10 }) },
+        });
+
+        await worker.processDueJobs();
+        await worker.processDueJobs();
+        await worker.processDueJobs();
+
+        expect(claimDue.mock.calls).toEqual([[3], [3], [3]]);
+        expect(dispatch.execute).toHaveBeenCalledTimes(2);
+        expect(finalize.execute).toHaveBeenCalledTimes(1);
+        expect(contractRecovery.recoverBeforeCreation).not.toHaveBeenCalled();
+        expect(repository.scheduleRetry).not.toHaveBeenCalled();
+        expect(repository.markCompleted).toHaveBeenCalledWith(next.id, next.leaseToken, "next-contract");
     });
 
     it("retries a pre-send provider failure after authorization: the dispatch_authorized marker is not send evidence", async () => {
@@ -548,6 +582,55 @@ describe("EformsignDocumentJobWorkerService", () => {
                 expect(repository.markReconciling).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "reconciling");
             },
         );
+
+        // A 문서 수정 holds the same lock and never sends, so the finalize only has to wait.
+        const heldByReviewEdit = {
+            ...lockUnavailable,
+            reason: "operation_in_progress",
+            code: "DOCUMENT_FINALIZE_IN_PROGRESS",
+            heldByReviewEdit: true,
+        };
+
+        it.each(["auto_finalize", "staff"] as const)(
+            "retries a %s finalize job that meets a 문서 수정 instead of parking it",
+            async (source) => {
+                const claimed = finalizeJob({ source });
+                const { worker, repository, reconciliation } = buildWorker({
+                    repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+                    finalize: { execute: jest.fn().mockResolvedValue(heldByReviewEdit) },
+                });
+
+                await worker.processDueJobs();
+
+                expect(repository.markReconciling).not.toHaveBeenCalled();
+                expect(reconciliation.reconcile).not.toHaveBeenCalled();
+                expect(repository.scheduleRetry).toHaveBeenCalledTimes(1);
+                expect(repository.scheduleRetry.mock.calls[0]![3]).toBe("OPERATION_IN_PROGRESS");
+            },
+        );
+
+        it("still reconciles when an earlier step was sent before the 문서 수정 took the lock", async () => {
+            const claimed = finalizeJob();
+            const { worker, repository } = buildWorker({
+                repository: {
+                    claimDue: jest.fn().mockResolvedValue([claimed]),
+                    markReconciling: jest.fn().mockResolvedValue({ ...claimed, status: "reconciling", payload: null }),
+                },
+                finalize: {
+                    execute: jest.fn()
+                        .mockImplementationOnce(async ({ onProgress }) => {
+                            await onProgress?.("sent");
+                            return { ok: true, completed: false, durationMs: 1 };
+                        })
+                        .mockResolvedValue(heldByReviewEdit),
+                },
+            });
+
+            await worker.processDueJobs();
+
+            expect(repository.scheduleRetry).not.toHaveBeenCalled();
+            expect(repository.markReconciling).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "sent");
+        });
 
         it.each(["operation_lock_lost", "operation_in_progress", "uncertain_intent"])(
             "keeps reconciling a finalize manual_check result with reason %s",
@@ -1121,7 +1204,9 @@ describe("EformsignDocumentJobWorkerService", () => {
         } });
         await worker.processDueJobs();
         expect(repository.markRequiresAttention).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, expected);
-        expect(autoFinalizeScheduler.recordTerminalFailure).toHaveBeenCalledWith("legacy-doc", expected, 2);
+        expect(autoFinalizeScheduler.recordParked).toHaveBeenCalledTimes(1);
+        expect(autoFinalizeScheduler.recordParked).toHaveBeenCalledWith("legacy-doc", expected);
+        expect(autoFinalizeScheduler.recordTerminalFailure).not.toHaveBeenCalled();
         expect(finalize.execute).not.toHaveBeenCalled();
     });
 
@@ -2079,6 +2164,46 @@ describe("EformsignDocumentJobWorkerService", () => {
             );
         });
 
+        it("states the cause when a staff finalize job fails because the end date is before the contract start", async () => {
+            const claimed = job({
+                jobType: "finalize_document", documentId: "doc-1", payload: { documentId: "doc-1" }, attempts: 1,
+            });
+            const failed = job({
+                jobType: "finalize_document", documentId: "doc-1", payload: { documentId: "doc-1" }, attempts: 1,
+                status: "failed", lastErrorCode: "END_DATE_BEFORE_CONTRACT_START",
+            });
+            const { worker, repository, notificationService, finalize } = buildWorker({
+                repository: {
+                    claimDue: jest.fn().mockResolvedValue([claimed]),
+                    markFailed: jest.fn().mockResolvedValue(failed),
+                },
+                finalize: { execute: jest.fn().mockResolvedValue({
+                    ok: false, reason: "end_date_before_contract_start", fallbackHint: "iframe", durationMs: 1,
+                    code: "CONTRACT_END_DATE_BEFORE_START", outcome: "NOT_APPLIED",
+                    recovery: { action: "NONE", retry: { mode: "NEVER" } },
+                }) },
+                client: named,
+            });
+
+            await worker.processDueJobs();
+            await flush();
+
+            expect(finalize.execute).toHaveBeenCalledTimes(1);
+            expect(repository.markFailed).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "END_DATE_BEFORE_CONTRACT_START");
+            expect(repository.scheduleRetry).not.toHaveBeenCalled();
+            expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(1);
+            expect(notificationService.sendToBranchUsers).toHaveBeenCalledWith(
+                branchId,
+                "검토완료 처리 실패 · 김산모",
+                "종료일이 계약서에 적힌 시작일보다 빨라서 완료 처리하지 않았어요. 종료일을 확인한 뒤 다시 처리해 주세요. 서비스 시작일 자체가 바뀌었다면, 검토 필요 상태에서는 [문서 수정]으로 계약 시작일과 서비스 기간을 고치고 그 밖에는 계약서를 새로 작성해야 해요.",
+                // Same entry as every other failed staff job: the recovery dialog, which can mark it handled.
+                expect.objectContaining({
+                    type: FAILED_TYPE, jobId: JOB_ID, recoveryKind: "manual_send", url: `/contracts?recoverJobId=${JOB_ID}`,
+                }),
+                expect.anything(),
+            );
+        });
+
         it("asks staff to verify the result when a payload-less create job needs attention", async () => {
             const claimed = job({ payload: {} });
             const attention = job({ payload: {}, status: "requires_attention" });
@@ -2863,6 +2988,546 @@ describe("INITIAL finalization worker authorization", () => {
     });
 });
 
+describe("nightly contract auto-finalization", () => {
+    const FINALIZE_JOB = {
+        jobType: "finalize_document",
+        documentId: "doc-auto",
+        activeKey: "finalize:doc-auto",
+        payload: { documentId: "doc-auto", prefillEndDate: "2026-08-10" },
+    } as const;
+    const COMPLETED = { ok: true, completed: true, durationMs: 1 };
+    const ADVANCED = { ok: true, completed: false, durationMs: 1 };
+    const REFUSAL = {
+        ok: false,
+        reason: "not_provider_step",
+        fallbackHint: "iframe",
+        durationMs: 1,
+        code: "DOCUMENT_FINALIZE_FAILED",
+        outcome: "NOT_APPLIED",
+        recovery: { action: "NONE", retry: { mode: "NEVER" } },
+    };
+    const PRE_SEND_FAILURE = "HEADLESS_FINALIZE_PRE_SEND_FAILURE";
+
+    it("requires the live provider step for the nightly job", async () => {
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize" });
+        const { worker, finalize } = buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            finalize: { execute: jest.fn().mockResolvedValue(COMPLETED) },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).toHaveBeenCalledWith(expect.objectContaining({
+            documentId: "doc-auto",
+            requireProviderStep: true,
+        }), workerPrincipal);
+    });
+
+    it("omits the provider-step requirement for a staff job", async () => {
+        const claimed = job(FINALIZE_JOB);
+        const { worker, finalize } = buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            finalize: { execute: jest.fn().mockResolvedValue(COMPLETED) },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).toHaveBeenCalledTimes(1);
+        expect(finalize.execute.mock.calls[0]![0]).not.toHaveProperty("requireProviderStep");
+    });
+
+    it("schedules a pre-send retry when the first step is refused", async () => {
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize" });
+        const { worker, repository, finalize, reconciliation } = buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            finalize: { execute: jest.fn().mockResolvedValue(REFUSAL) },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).toHaveBeenCalledTimes(1);
+        expect(repository.scheduleRetry).toHaveBeenCalledTimes(1);
+        expect(repository.scheduleRetry.mock.calls[0]![3]).toBe(PRE_SEND_FAILURE);
+        expect(repository.markReconciling).not.toHaveBeenCalled();
+        expect(reconciliation.reconcile).not.toHaveBeenCalled();
+    });
+
+    it("reports retry exhaustion as a failed nightly job when the first step is refused", async () => {
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize", attempts: 4 });
+        const failed = job({ ...claimed, status: "failed", autoFinalizeOutcomeAttempts: 3 });
+        const reason = "PRE_SEND_RETRY_EXHAUSTED";
+        const { worker, repository, finalize, autoFinalizeScheduler } = buildWorker({
+            repository: {
+                claimDue: jest.fn().mockResolvedValue([claimed]),
+                markFailed: jest.fn().mockResolvedValue(failed),
+            },
+            finalize: { execute: jest.fn().mockResolvedValue(REFUSAL) },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).toHaveBeenCalledTimes(1);
+        expect(repository.markFailed).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, reason);
+        expect(autoFinalizeScheduler.recordTerminalFailure).toHaveBeenCalledTimes(1);
+        expect(autoFinalizeScheduler.recordTerminalFailure).toHaveBeenCalledWith("doc-auto", reason, 3);
+        expect(autoFinalizeScheduler.recordParked).not.toHaveBeenCalled();
+    });
+
+    // A 문서 수정 can move the end date after the job was queued, and completion cannot be
+    // undone, so the queued date is not trusted by a run that has sent nothing yet.
+    describe("a nightly job that has not sent anything", () => {
+        const retried = (overrides: Partial<EformsignDocumentJobEntity> = {}) => job({
+            ...FINALIZE_JOB,
+            source: "auto_finalize",
+            attempts: 2,
+            lastErrorCode: "OPERATION_IN_PROGRESS",
+            ...overrides,
+        });
+        const run = (claimed: EformsignDocumentJobEntity) => buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            finalize: { execute: jest.fn().mockResolvedValue(COMPLETED) },
+        });
+
+        it("completes with the date that is due now", async () => {
+            const built = run(retried());
+            built.autoFinalizeScheduler.findDueEndDate.mockResolvedValue("2026-08-07");
+
+            await built.worker.processDueJobs();
+
+            expect(built.autoFinalizeScheduler.findDueEndDate).toHaveBeenCalledWith("doc-auto");
+            expect(built.finalize.execute).toHaveBeenCalledWith(
+                expect.objectContaining({ prefillEndDate: "2026-08-07" }),
+                workerPrincipal,
+            );
+        });
+
+        it("ends without sending, counting or alerting when the contract is no longer due", async () => {
+            const claimed = retried();
+            const built = run(claimed);
+            built.autoFinalizeScheduler.findDueEndDate.mockResolvedValue(null);
+
+            await built.worker.processDueJobs();
+
+            expect(built.finalize.execute).not.toHaveBeenCalled();
+            expect(built.repository.markNoLongerDue).toHaveBeenCalledWith(claimed.id, claimed.leaseToken);
+            expect(built.repository.markFailed).not.toHaveBeenCalled();
+            expect(built.repository.markCompleted).not.toHaveBeenCalled();
+            expect(built.repository.scheduleRetry).not.toHaveBeenCalled();
+            expect(built.autoFinalizeScheduler.recordTerminalFailure).not.toHaveBeenCalled();
+            expect(built.autoFinalizeScheduler.recordParked).not.toHaveBeenCalled();
+        });
+
+        it("retries, without sending, when the due date cannot be read", async () => {
+            const built = run(retried());
+            built.autoFinalizeScheduler.findDueEndDate.mockRejectedValue(new Error("db down"));
+
+            await built.worker.processDueJobs();
+
+            expect(built.finalize.execute).not.toHaveBeenCalled();
+            expect(built.repository.markNoLongerDue).not.toHaveBeenCalled();
+            expect(built.repository.scheduleRetry).toHaveBeenCalledTimes(1);
+        });
+
+        it("is checked on its first run too, since an edit can finish before the claim", async () => {
+            const claimed = retried({ attempts: 1, lastErrorCode: null });
+            const built = run(claimed);
+            built.autoFinalizeScheduler.findDueEndDate.mockResolvedValue(null);
+
+            await built.worker.processDueJobs();
+
+            expect(built.finalize.execute).not.toHaveBeenCalled();
+            expect(built.repository.markNoLongerDue).toHaveBeenCalledWith(claimed.id, claimed.leaseToken);
+        });
+
+        it.each(["creating", "sent"])(
+            "is not checked or ended once the job has sent (%s), and reconciles as before",
+            async (progressStep) => {
+                const claimed = retried({ progressStep });
+                const built = buildWorker({
+                    repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+                    finalize: {
+                        execute: jest.fn().mockResolvedValue({ ...REFUSAL, reason: "headless_timeout", outcome: "UNKNOWN" }),
+                    },
+                });
+                built.autoFinalizeScheduler.findDueEndDate.mockResolvedValue(null);
+
+                await built.worker.processDueJobs();
+
+                expect(built.autoFinalizeScheduler.findDueEndDate).not.toHaveBeenCalled();
+                expect(built.repository.markNoLongerDue).not.toHaveBeenCalled();
+                expect(built.finalize.execute).toHaveBeenCalledWith(
+                    expect.objectContaining({ prefillEndDate: "2026-08-10" }),
+                    workerPrincipal,
+                );
+                expect(built.repository.markReconciling).toHaveBeenCalledWith(
+                    claimed.id, claimed.leaseToken, progressStep,
+                );
+                expect(built.repository.scheduleRetry).not.toHaveBeenCalled();
+            },
+        );
+
+        it("keeps the date the staff chose for a staff job", async () => {
+            const built = run(retried({ source: "staff" }));
+
+            await built.worker.processDueJobs();
+
+            expect(built.autoFinalizeScheduler.findDueEndDate).not.toHaveBeenCalled();
+            expect(built.finalize.execute).toHaveBeenCalledWith(
+                expect.objectContaining({ prefillEndDate: "2026-08-10" }),
+                workerPrincipal,
+            );
+        });
+    });
+
+    // A 문서 수정 holds the finalize lock and can change the start date the end date is checked
+    // against, so a job can meet both refusals, in either order.
+    describe("a 문서 수정 and a refused end date on one document", () => {
+        const CAUSE_CODE = "END_DATE_BEFORE_CONTRACT_START";
+        const HELD_BY_EDIT = {
+            ...REFUSAL,
+            reason: "operation_in_progress",
+            fallbackHint: "manual_check",
+            code: "DOCUMENT_FINALIZE_IN_PROGRESS",
+            heldByReviewEdit: true,
+        };
+        const END_BEFORE_START = {
+            ...REFUSAL,
+            reason: "end_date_before_contract_start",
+            code: "CONTRACT_END_DATE_BEFORE_START",
+        };
+
+        it.each(["staff", "auto_finalize"] as const)(
+            "retries a %s job behind the edit, then closes it on the refusal",
+            async (source) => {
+                const first = job({ ...FINALIZE_JOB, source, attempts: 1 });
+                const second = job({ ...FINALIZE_JOB, source, attempts: 2 });
+                const failed = job({ ...second, status: "failed", lastErrorCode: CAUSE_CODE });
+                const { worker, repository, reconciliation } = buildWorker({
+                    repository: {
+                        claimDue: jest.fn()
+                            .mockResolvedValueOnce([first])
+                            .mockResolvedValueOnce([second])
+                            .mockResolvedValue([]),
+                        markFailed: jest.fn().mockResolvedValue(failed),
+                    },
+                    finalize: {
+                        execute: jest.fn().mockResolvedValueOnce(HELD_BY_EDIT).mockResolvedValue(END_BEFORE_START),
+                    },
+                });
+
+                await worker.processDueJobs();
+                expect(repository.scheduleRetry).toHaveBeenCalledTimes(1);
+                expect(repository.markFailed).not.toHaveBeenCalled();
+
+                await worker.processDueJobs();
+                expect(repository.scheduleRetry).toHaveBeenCalledTimes(1);
+                expect(repository.markFailed).toHaveBeenCalledWith(second.id, second.leaseToken, CAUSE_CODE);
+                expect(reconciliation.reconcile).not.toHaveBeenCalled();
+            },
+        );
+
+        it("lets the corrected submission after a refusal wait for an edit and then complete", async () => {
+            const refused = job({ ...FINALIZE_JOB, attempts: 1 });
+            const corrected = job({
+                ...FINALIZE_JOB,
+                id: "00000000-0000-0000-0000-000000000009",
+                payload: { documentId: "doc-auto", prefillEndDate: "2026-08-20" },
+            });
+            const { worker, repository, finalize, reconciliation } = buildWorker({
+                repository: {
+                    claimDue: jest.fn()
+                        .mockResolvedValueOnce([refused])
+                        .mockResolvedValueOnce([corrected])
+                        .mockResolvedValueOnce([corrected])
+                        .mockResolvedValue([]),
+                    markFailed: jest.fn().mockResolvedValue(
+                        job({ ...refused, status: "failed", lastErrorCode: CAUSE_CODE }),
+                    ),
+                },
+                finalize: {
+                    execute: jest.fn()
+                        .mockResolvedValueOnce(END_BEFORE_START)
+                        .mockResolvedValueOnce(HELD_BY_EDIT)
+                        .mockResolvedValue(COMPLETED),
+                },
+            });
+
+            await worker.processDueJobs();
+            await worker.processDueJobs();
+            expect(repository.markFailed).toHaveBeenCalledTimes(1);
+            expect(repository.scheduleRetry).toHaveBeenCalledTimes(1);
+            expect(repository.scheduleRetry.mock.calls[0]![0]).toBe(corrected.id);
+
+            await worker.processDueJobs();
+            expect(finalize.execute).toHaveBeenCalledTimes(3);
+            expect(repository.markCompleted).toHaveBeenCalledWith(corrected.id, corrected.leaseToken, "doc-auto");
+            expect(reconciliation.reconcile).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("an end date before the contract start", () => {
+        const CAUSE_CODE = "END_DATE_BEFORE_CONTRACT_START";
+        const END_BEFORE_START = {
+            ...REFUSAL,
+            reason: "end_date_before_contract_start",
+            code: "CONTRACT_END_DATE_BEFORE_START",
+        };
+
+        it("fails the nightly job on the first attempt with its own code, never retrying or reconciling", async () => {
+            const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize", attempts: 1 });
+            const failed = job({ ...claimed, status: "failed", lastErrorCode: CAUSE_CODE, autoFinalizeOutcomeAttempts: 1 });
+            const { worker, repository, finalize, reconciliation, autoFinalizeScheduler } = buildWorker({
+                repository: {
+                    claimDue: jest.fn().mockResolvedValue([claimed]),
+                    markFailed: jest.fn().mockResolvedValue(failed),
+                },
+                finalize: { execute: jest.fn().mockResolvedValue(END_BEFORE_START) },
+            });
+
+            await worker.processDueJobs();
+
+            expect(finalize.execute).toHaveBeenCalledTimes(1);
+            expect(repository.markFailed).toHaveBeenCalledTimes(1);
+            expect(repository.markFailed).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, CAUSE_CODE);
+            expect(repository.scheduleRetry).not.toHaveBeenCalled();
+            expect(repository.markReconciling).not.toHaveBeenCalled();
+            expect(reconciliation.reconcile).not.toHaveBeenCalled();
+            // The nightly attempt accounting and its staff notification keep their path,
+            // now carrying the cause code instead of a generic one.
+            expect(autoFinalizeScheduler.recordTerminalFailure).toHaveBeenCalledWith("doc-auto", CAUSE_CODE, 1);
+            expect(autoFinalizeScheduler.recordParked).not.toHaveBeenCalled();
+        });
+
+        it("also fails when an earlier step of the same run already advanced the document", async () => {
+            const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize", attempts: 1 });
+            const failed = job({ ...claimed, status: "failed", lastErrorCode: CAUSE_CODE });
+            const execute = jest.fn()
+                .mockImplementationOnce(async (params: { onProgress?: (step: string) => Promise<void> }) => {
+                    await params.onProgress?.("creating");
+                    await params.onProgress?.("sent");
+                    return ADVANCED;
+                })
+                .mockResolvedValueOnce(END_BEFORE_START);
+            const { worker, repository, reconciliation } = buildWorker({
+                repository: {
+                    claimDue: jest.fn().mockResolvedValue([claimed]),
+                    markFailed: jest.fn().mockResolvedValue(failed),
+                },
+                finalize: { execute },
+            });
+
+            await worker.processDueJobs();
+
+            expect(execute).toHaveBeenCalledTimes(2);
+            expect(repository.markFailed).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, CAUSE_CODE);
+            expect(repository.markReconciling).not.toHaveBeenCalled();
+            expect(reconciliation.reconcile).not.toHaveBeenCalled();
+        });
+
+        it("does not take this path for a refusal that is not NOT_APPLIED", async () => {
+            const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize", attempts: 1 });
+            const { worker, repository } = buildWorker({
+                repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+                finalize: { execute: jest.fn().mockResolvedValue({ ...END_BEFORE_START, outcome: "UNKNOWN" }) },
+            });
+
+            await worker.processDueJobs();
+
+            expect(repository.markFailed).not.toHaveBeenCalledWith(claimed.id, claimed.leaseToken, CAUSE_CODE);
+        });
+    });
+
+    it.each([
+        { source: "auto_finalize", transition: "moved", reason: "PROVIDER_STATE_UNFINISHED" },
+        { source: "auto_finalize", transition: "moved", reason: undefined },
+        { source: "auto_finalize", transition: "lost", reason: "PROVIDER_STATE_UNFINISHED" },
+        { source: "auto_finalize", transition: "absent", reason: "PROVIDER_STATE_UNFINISHED" },
+        { source: "staff", transition: "moved", reason: "PROVIDER_STATE_UNFINISHED" },
+    ] as const)("reports only newly parked nightly jobs after reconciliation ($source, $transition, $reason)", async ({
+        source, transition, reason,
+    }) => {
+        const claimed = job({ ...FINALIZE_JOB, source });
+        const reconciling = job({ ...claimed, status: "reconciling" });
+        const attention = job({ ...claimed, status: "requires_attention", autoFinalizeOutcomeAttempts: 1 });
+        const transitioned = transition === "moved" ? attention : transition === "lost" ? null : undefined;
+        const { worker, reconciliation, autoFinalizeScheduler } = buildWorker({
+            repository: {
+                claimDue: jest.fn().mockResolvedValue([claimed]),
+                markReconciling: jest.fn().mockResolvedValue(reconciling),
+            },
+            finalize: { execute: jest.fn().mockResolvedValue({
+                ...REFUSAL,
+                reason: "dispatch_uncertain_manual_reconciliation_required",
+                fallbackHint: "manual_check",
+            }) },
+            reconciliation: { reconcile: jest.fn().mockResolvedValue({
+                status: "requires_attention", reason, recordedAttempts: 1, transitioned,
+            }) },
+        });
+
+        await worker.processDueJobs();
+
+        expect(reconciliation.reconcile).toHaveBeenCalledWith(reconciling, workerPrincipal);
+        if (source === "auto_finalize" && transitioned) {
+            expect(autoFinalizeScheduler.recordParked).toHaveBeenCalledTimes(1);
+            expect(autoFinalizeScheduler.recordParked).toHaveBeenCalledWith(
+                "doc-auto", reason ?? "RECONCILIATION_REQUIRES_ATTENTION",
+            );
+        } else {
+            expect(autoFinalizeScheduler.recordParked).not.toHaveBeenCalled();
+        }
+        expect(autoFinalizeScheduler.recordTerminalFailure).not.toHaveBeenCalled();
+    });
+
+    it("reports a nightly job parked for an invalid finalize payload", async () => {
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize", payload: { documentId: "" } });
+        const attention = job({ ...claimed, status: "requires_attention" });
+        const reason = "INVALID_FINALIZE_JOB_PAYLOAD";
+        const { worker, repository, finalize, autoFinalizeScheduler } = buildWorker({
+            repository: {
+                claimDue: jest.fn().mockResolvedValue([claimed]),
+                markRequiresAttention: jest.fn().mockResolvedValue(attention),
+            },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).not.toHaveBeenCalled();
+        expect(repository.markRequiresAttention).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, reason);
+        expect(autoFinalizeScheduler.recordParked).toHaveBeenCalledTimes(1);
+        expect(autoFinalizeScheduler.recordParked).toHaveBeenCalledWith("doc-auto", reason);
+        expect(autoFinalizeScheduler.recordTerminalFailure).not.toHaveBeenCalled();
+    });
+
+    it.each(["auto_finalize", "staff"] as const)(
+        "reports a reconciliation ownership refusal only for nightly jobs (%s)",
+        async (source) => {
+            const recovered = job({ ...FINALIZE_JOB, source, status: "reconciling" });
+            const attention = job({ ...recovered, status: "requires_attention" });
+            const reason = "JOB_TARGET_NOT_OWNED_BY_BRANCH";
+            const { worker, repository, reconciliation, eformsignDocRepository, autoFinalizeScheduler } = buildWorker({
+                repository: {
+                    recoverStale: jest.fn().mockResolvedValue([recovered]),
+                    markRequiresAttention: jest.fn().mockResolvedValue(attention),
+                },
+            });
+            eformsignDocRepository.findByDocumentId.mockResolvedValue(null);
+
+            await worker.processDueJobs();
+
+            expect(eformsignDocRepository.findByDocumentId).toHaveBeenCalledWith(branchId, "doc-auto");
+            expect(repository.markRequiresAttention).toHaveBeenCalledWith(recovered.id, recovered.leaseToken, reason);
+            expect(reconciliation.reconcile).not.toHaveBeenCalled();
+            if (source === "auto_finalize") {
+                expect(autoFinalizeScheduler.recordParked).toHaveBeenCalledTimes(1);
+                expect(autoFinalizeScheduler.recordParked).toHaveBeenCalledWith("doc-auto", reason);
+            } else {
+                expect(autoFinalizeScheduler.recordParked).not.toHaveBeenCalled();
+            }
+            expect(autoFinalizeScheduler.recordTerminalFailure).not.toHaveBeenCalled();
+        },
+    );
+
+    it("requires the live provider step on each pass through consecutive steps", async () => {
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize" });
+        const { worker, finalize } = buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            finalize: { execute: jest.fn().mockResolvedValueOnce(ADVANCED).mockResolvedValueOnce(COMPLETED) },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).toHaveBeenCalledTimes(2);
+        expect(finalize.execute.mock.calls.map(([params]) => params.requireProviderStep)).toEqual([true, true]);
+    });
+
+    function advanceThenFail(reason: string) {
+        return jest.fn()
+            .mockImplementationOnce(async ({ onProgress }) => {
+                await onProgress("creating");
+                await onProgress("sent");
+                return ADVANCED;
+            })
+            .mockResolvedValueOnce({ ...REFUSAL, reason });
+    }
+
+    it("records and reports a terminal failure when a subsequent step is refused", async () => {
+        mockSentryCapture.mockClear();
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize" });
+        const failed = job({
+            source: "auto_finalize",
+            jobType: "finalize_document",
+            documentId: "doc-auto",
+            activeKey: "finalize:doc-auto",
+            status: "failed",
+            lastErrorCode: PRE_SEND_FAILURE,
+            autoFinalizeOutcomeAttempts: 3,
+        });
+        const { worker, repository, finalize, reconciliation, autoFinalizeScheduler } = buildWorker({
+            repository: {
+                claimDue: jest.fn().mockResolvedValue([claimed]),
+                markFailed: jest.fn().mockResolvedValue(failed),
+            },
+            finalize: { execute: advanceThenFail("not_provider_step") },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).toHaveBeenCalledTimes(2);
+        expect(repository.markFailed).toHaveBeenCalledTimes(1);
+        expect(repository.markFailed).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, PRE_SEND_FAILURE);
+        expect(autoFinalizeScheduler.recordTerminalFailure).toHaveBeenCalledTimes(1);
+        expect(autoFinalizeScheduler.recordTerminalFailure).toHaveBeenCalledWith("doc-auto", PRE_SEND_FAILURE, 3);
+        expect(autoFinalizeScheduler.recordParked).not.toHaveBeenCalled();
+        expect(mockSentryCapture).toHaveBeenCalledTimes(1);
+        expect(repository.scheduleRetry).not.toHaveBeenCalled();
+        expect(repository.markReconciling).not.toHaveBeenCalled();
+        expect(reconciliation.reconcile).not.toHaveBeenCalled();
+    });
+
+    it("reports a parked job if persisting a later provider-step refusal fails", async () => {
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize" });
+        const reconciling = job({ ...claimed, status: "reconciling", progressStep: "sent" });
+        const attention = job({ ...reconciling, status: "requires_attention", autoFinalizeOutcomeAttempts: 1 });
+        const reason = "PROVIDER_STATE_UNFINISHED";
+        const { worker, repository, finalize, reconciliation, autoFinalizeScheduler } = buildWorker({
+            repository: {
+                claimDue: jest.fn().mockResolvedValue([claimed]),
+                markFailed: jest.fn().mockRejectedValueOnce(new Error("terminal write unavailable")),
+                markReconciling: jest.fn().mockResolvedValue(reconciling),
+            },
+            finalize: { execute: advanceThenFail("not_provider_step") },
+            reconciliation: { reconcile: jest.fn().mockResolvedValue({
+                status: "requires_attention", reason, recordedAttempts: 1, transitioned: attention,
+            }) },
+        });
+
+        await worker.processDueJobs();
+
+        expect(finalize.execute).toHaveBeenCalledTimes(2);
+        expect(repository.markFailed).toHaveBeenCalledTimes(1);
+        expect(repository.markFailed).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, PRE_SEND_FAILURE);
+        expect(repository.markReconciling).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "sent");
+        expect(reconciliation.reconcile).toHaveBeenCalledWith(reconciling, workerPrincipal);
+        expect(autoFinalizeScheduler.recordParked).toHaveBeenCalledTimes(1);
+        expect(autoFinalizeScheduler.recordParked).toHaveBeenCalledWith("doc-auto", reason);
+        expect(autoFinalizeScheduler.recordTerminalFailure).not.toHaveBeenCalled();
+    });
+
+    it("keeps reconciling a later failure with another reason after an earlier step was sent", async () => {
+        const claimed = job({ ...FINALIZE_JOB, source: "auto_finalize" });
+        const { worker, repository } = buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            finalize: { execute: advanceThenFail("boom") },
+        });
+
+        await worker.processDueJobs();
+
+        expect(repository.markReconciling).toHaveBeenCalledTimes(1);
+        expect(repository.markFailed).not.toHaveBeenCalled();
+    });
+});
+
 describe("document-job worker Sentry coverage", () => {
     beforeEach(() => jest.clearAllMocks());
     afterEach(() => jest.restoreAllMocks());
@@ -2985,5 +3650,91 @@ describe("document-job worker Sentry coverage", () => {
         expect(capture).toHaveBeenCalledWith(error, { handled: true, operation: "document-job-tick" });
         await worker.processDueJobs();
         expect(repository.claimDue).toHaveBeenCalledTimes(1);
+    });
+
+    describe("contract end date sync", () => {
+        const syncJob = (attempts = 1) => job({
+            jobType: "finalize_document",
+            documentId: "contract-1",
+            clientName: "김고객",
+            requestKey: "service-record-contract-end-date:contract-1:4b7e",
+            activeKey: null,
+            payload: { kind: "contract_end_date_sync", documentId: null },
+            attempts,
+        });
+        const run = async (syncEndDate: jest.Mock, claimed = syncJob()) => {
+            const built = buildWorker({
+                repository: {
+                    claimDue: jest.fn().mockResolvedValue([claimed]),
+                    scheduleRetry: jest.fn().mockResolvedValue(claimed),
+                    markFailed: jest.fn().mockResolvedValue(claimed),
+                },
+                contractReviewEdit: { syncEndDate },
+            });
+            await built.worker.processDueJobs();
+            // Whatever happens, this job must never complete the contract or look like a send.
+            expect(built.finalize.execute).not.toHaveBeenCalled();
+            expect(built.repository.authorizeForDispatch).not.toHaveBeenCalled();
+            return { ...built, claimed };
+        };
+        const problem = (code: string) => new ConflictException({ code });
+
+        it.each(["applied", "unchanged", "not_applicable"])("completes when the outcome is %s", async (outcome) => {
+            const syncEndDate = jest.fn().mockResolvedValue(outcome);
+            const { repository, claimed, notificationService } = await run(syncEndDate);
+            expect(syncEndDate).toHaveBeenCalledWith({ branchId, documentId: "contract-1" }, workerPrincipal);
+            expect(repository.markCompleted).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "contract-1");
+            expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
+        });
+
+        it.each([[1, 60_000], [2, 300_000], [3, 900_000], [4, 900_000], [500, 900_000]])(
+            "keeps waiting for eformsign: attempt %i retries after %i ms",
+            async (attempts, delayMs) => {
+                jest.useFakeTimers({ now: new Date("2026-12-30T10:00:00Z") });
+                const { repository, claimed, notificationService } = await run(
+                    jest.fn().mockRejectedValue(problem("DEPENDENCY_UNAVAILABLE")), syncJob(attempts),
+                );
+                expect(repository.scheduleRetry).toHaveBeenCalledWith(
+                    claimed.id, claimed.leaseToken, new Date(Date.now() + delayMs), "DEPENDENCY_UNAVAILABLE",
+                );
+                expect(repository.markFailed).not.toHaveBeenCalled();
+                expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(attempts === 4 ? 1 : 0);
+            },
+        );
+
+        it("tells the branch about a refusal that follows a waiting notice", async () => {
+            const waiting = await run(jest.fn().mockRejectedValue(problem("DEPENDENCY_UNAVAILABLE")), syncJob(4));
+            const failed = await run(jest.fn().mockRejectedValue(problem("VALIDATION_FAILED")), syncJob(5));
+            const [first, second] = [waiting, failed].map(({ notificationService }) =>
+                notificationService.sendToBranchUsers.mock.calls[0]!);
+            expect(first[1]).toContain("반영 대기");
+            expect(second[1]).toContain("반영 실패");
+            // Same job, so only the outcome keeps the second notice from being dropped as a repeat.
+            expect(waiting.claimed.id).toBe(failed.claimed.id);
+            expect(second[4].dedupe.documentId).not.toBe(first[4].dedupe.documentId);
+        });
+
+        it("retries an unexpected error too", async () => {
+            const { repository } = await run(jest.fn().mockRejectedValue(new Error("boom")));
+            expect(repository.scheduleRetry).toHaveBeenCalledWith(
+                expect.anything(), expect.anything(), expect.any(Date), "CONTRACT_END_DATE_SYNC_FAILED",
+            );
+        });
+
+        it.each([
+            ["CONTRACT_END_DATE_BEFORE_START", "END_DATE_BEFORE_CONTRACT_START", "시작일보다 빨라서"],
+            ["VALIDATION_FAILED", "VALIDATION_FAILED", "넣을 수 없었어요"],
+        ])("fails at once and tells the branch when the date is refused (%s)", async (code, jobCode, body) => {
+            const { repository, claimed, notificationService } = await run(jest.fn().mockRejectedValue(problem(code)));
+            expect(repository.markFailed).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, jobCode);
+            expect(repository.scheduleRetry).not.toHaveBeenCalled();
+            expect(notificationService.sendToBranchUsers).toHaveBeenCalledWith(
+                branchId,
+                "계약서 종료일 반영 실패 · 김고객",
+                expect.stringContaining(body),
+                expect.objectContaining({ type: "contract-end-date-sync", url: "/contracts?documentId=contract-1" }),
+                expect.objectContaining({ dedupe: expect.objectContaining({ type: "contract-end-date-sync" }) }),
+            );
+        });
     });
 });

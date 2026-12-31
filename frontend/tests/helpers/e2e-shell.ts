@@ -1,5 +1,6 @@
 import type { Page, Route } from '@playwright/test';
 import { holidayCalendarResponse } from './client-form';
+import { syntheticSessionCookies } from './synthetic-session';
 
 /**
  * Helpers for specs that mock every `/api/**` call themselves.
@@ -13,20 +14,7 @@ import { holidayCalendarResponse } from './client-form';
 
 export async function enableE2EAuth(page: Page) {
     const baseURL = process.env.BASE_URL ?? 'http://localhost:3000';
-    const tokenPayload = Buffer.from(JSON.stringify({
-        exp: 4_102_444_800,
-        sub: 'e2e-user',
-        sid: 'e2e-session',
-        type: 'access',
-        branchId: 'branch-1',
-        role: 'admin',
-    })).toString('base64url');
-    const authToken = `eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.${tokenPayload}.e2e`;
-
-    await page.context().addCookies([
-        { name: 'auth_token', value: authToken, url: baseURL, sameSite: 'Lax' },
-        { name: 'e2e_auth', value: '1', url: baseURL, sameSite: 'Lax' },
-    ]);
+    await page.context().addCookies(syntheticSessionCookies(baseURL));
     await page.addInitScript(() => {
         (window as Window & { __E2E_AUTH__?: boolean }).__E2E_AUTH__ = true;
         sessionStorage.clear();

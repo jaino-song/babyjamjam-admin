@@ -27,7 +27,9 @@ export type RealtimeEntityKind =
 // app shell. `__tests__/entity-query-keys.test.ts` pins every root against the
 // real factory output so a renamed key fails there instead of going stale silently.
 export const ENTITY_QUERY_KEY_ROOTS: Readonly<Record<RealtimeEntityKind, readonly QueryKey[]>> = {
-    client: [["clients"], ["dashboard"]],
+    // `eformsign-client-names`: the document-to-client summary carries the client's end date,
+    // which the review dialog offers as the completion date.
+    client: [["clients"], ["dashboard"], ["eformsign-client-names"]],
     // `data-source`: dynamic-select option lists built from employee data.
     employee: [["employees"], ["data-source"]],
     document: [
@@ -41,7 +43,13 @@ export const ENTITY_QUERY_KEY_ROOTS: Readonly<Record<RealtimeEntityKind, readonl
         ["eformsign-client-candidate"],
     ],
     message: [["message-triggers"], ["message-templates"], ["data-source"]],
-    "service-record": [["service-records"], ["employees"], ["clients", "service-record-missing"]],
+    "service-record": [
+        ["service-records"],
+        ["employees"],
+        ["clients", "service-record-missing"],
+        // A completed service record moves the client's end date (see `client`).
+        ["eformsign-client-names"],
+    ],
     inquiry: [["consultation-inquiries"]],
     // The desktop app has no call inbox; the kind is announced for mobile only.
     call: [],

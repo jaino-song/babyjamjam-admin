@@ -26,7 +26,9 @@ export type RealtimeEntityKind = (typeof REALTIME_ENTITY_KINDS)[number];
 // this file free of hook imports; entity-query-keys.test.ts pins them to the
 // factories so a renamed root cannot silently stop refreshing.
 export const ENTITY_QUERY_ROOTS: Record<RealtimeEntityKind, readonly QueryKey[]> = {
-  client: [["clients"], ["dashboard"]],
+  // `eformsign-doc-client-names`: the contracts page's document-to-client summary, whose
+  // client end date is what the review dialog offers as the completion date.
+  client: [["clients"], ["dashboard"], ["eformsign-doc-client-names"]],
   employee: [["employees"]],
   document: [
     ["clients"],
@@ -40,13 +42,20 @@ export const ENTITY_QUERY_ROOTS: Record<RealtimeEntityKind, readonly QueryKey[]>
     ["dashboard"],
   ],
   message: [["message-triggers"], ["messages"], ["message-templates"]],
-  "service-record": [["service-records"], ["employees"], ["clients", "service-record-missing"]],
+  "service-record": [
+    ["service-records"],
+    ["employees"],
+    ["clients", "service-record-missing"],
+    // A completed service record moves the client's end date (see `client`).
+    ["eformsign-doc-client-names"],
+  ],
   inquiry: [["consultation-inquiries"]],
   call: [["call-inbox"]],
   // The file library (`document` + `document_category`), not the eformsign `document` kind.
   file: [["documents"], ["document-categories"]],
   holiday: [
     ["holidays"],
+    ["dashboard", "due"],
     ["holiday-settings"],
     ["holiday-review-events"],
     ["holiday-review-items"],

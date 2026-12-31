@@ -4,6 +4,7 @@ import {
   MESSAGE_JOB_CANCEL_COPY,
   MESSAGE_JOB_RESEND_COPY,
   MESSAGE_FAILURE_REASON_FALLBACK,
+  MESSAGE_RECEIPT_RECOVERY_REFUSED_REASON,
   createProblemDetails,
 } from "@babyjamjam/shared";
 
@@ -599,10 +600,17 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     const filterBar = container.querySelector('[data-component$="_filters"]') as HTMLElement;
     await userEvent.setup().click(within(filterBar).getByRole("button", { name: /^예정/ }));
 
-    const allPill = within(filterBar).getByText("전체").closest("button");
+    const allPill = within(filterBar).getByRole("button", { name: "전체" });
+    expect(allPill).toBeVisible();
     expect(allPill).toHaveClass("filter-pill-skeleton");
-    expect(allPill).toHaveAttribute("aria-hidden", "true");
-    expect(allPill?.querySelector(".count")).not.toBeInTheDocument();
+    expect(allPill).toHaveAttribute("aria-busy", "true");
+    expect(allPill).toBeDisabled();
+    expect(allPill).toHaveTextContent(/^전체$/);
+    expect(allPill.querySelector(".count")).not.toBeInTheDocument();
+    expect(allPill.querySelector('[data-slot="filter-count-placeholder"]')).toHaveAttribute("aria-hidden", "true");
+    for (const name of [/^예정/, /^발송 성공/, /^발송 실패/, /^발송 취소/]) {
+      expect(within(filterBar).getByRole("button", { name })).toBeVisible();
+    }
     const upcomingPill = within(filterBar).getByRole("button", { name: /^예정/ });
     expect(upcomingPill).not.toHaveClass("filter-pill-skeleton");
     expect(upcomingPill).toHaveTextContent("1");
@@ -619,10 +627,17 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     const filterBar = container.querySelector('[data-component$="_filters"]') as HTMLElement;
     await userEvent.setup().click(within(filterBar).getByRole("button", { name: /^발송 성공/ }));
 
-    const allPill = within(filterBar).getByText("전체").closest("button");
+    const allPill = within(filterBar).getByRole("button", { name: "전체" });
+    expect(allPill).toBeVisible();
     expect(allPill).toHaveClass("filter-pill-skeleton");
-    expect(allPill).toHaveAttribute("aria-hidden", "true");
-    expect(allPill?.querySelector(".count")).not.toBeInTheDocument();
+    expect(allPill).toHaveAttribute("aria-busy", "true");
+    expect(allPill).toBeDisabled();
+    expect(allPill).toHaveTextContent(/^전체$/);
+    expect(allPill.querySelector(".count")).not.toBeInTheDocument();
+    expect(allPill.querySelector('[data-slot="filter-count-placeholder"]')).toHaveAttribute("aria-hidden", "true");
+    for (const name of [/^예정/, /^발송 성공/, /^발송 실패/, /^발송 취소/]) {
+      expect(within(filterBar).getByRole("button", { name })).toBeVisible();
+    }
     const sentPill = within(filterBar).getByRole("button", { name: /^발송 성공/ });
     expect(sentPill).not.toHaveClass("filter-pill-skeleton");
     expect(sentPill).toHaveTextContent("1");
@@ -909,7 +924,8 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     await user.click(screen.getByRole("button", { name: /김문자/ }));
     expect(screen.getByRole("button", { name: "재발송" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "재발송" }));
-    expect(screen.getByRole("dialog", { name: "메시지를 다시 보낼까요?" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "메시지를 다시 보낼까요?" })).toHaveAccessibleDescription("김문자 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?");
+    expect(screen.getByText("김문자 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?")).toHaveClass("text-balance");
 
     const approveButton = document.querySelector('[data-component$="_retry-modal_approve"]');
     expect(approveButton).not.toBeNull();
@@ -920,6 +936,87 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
       description: "재발송 요청을 접수했어요",
       variant: "success",
     }));
+  });
+
+  it.each([
+    { draft: "an outdated draft", variables: { supersededTriggerJobId: "job-1" }, retryButtons: 0 },
+    { draft: "a current draft", variables: {}, retryButtons: 1 },
+  ])("shows $retryButtons retry button(s) for the failed log of $draft", async ({ variables, retryButtons }) => {
+    mockUseMessageHistory.mockReturnValue({
+      isLoading: false,
+      isError: false,
+      data: [{ ...sentRecord, id: 79, status: "failed", variables, errorMessage: "실패" }],
+    });
+    render(<MessagesHistoryPage />);
+
+    await userEvent.setup().click(screen.getByRole("button", { name: /김문자/ }));
+
+    expect(screen.getByText("실패 사유")).toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: "재발송" })).toHaveLength(retryButtons);
+  });
+
+  it("keeps the history resend recipient and labels while closing", async () => {
+    const original = window.getComputedStyle.bind(window);
+    const style = jest.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const computed = original(element);
+      if (element.getAttribute("data-component")?.endsWith("_retry-modal")) {
+        // Radix reads a live animation name in the browser. JSDOM returns a snapshot.
+        Object.defineProperty(computed, "animationName", {
+          get: () => element.getAttribute("data-state") === "closed" ? "test-exit" : "none",
+        });
+      }
+      return computed;
+    });
+    try {
+      mockUseMessageHistory.mockReturnValue({
+        isLoading: false, isError: false,
+        data: [{ ...sentRecord, status: "failed", errorMessage: "실패" }],
+      });
+      const user = userEvent.setup();
+      render(<MessagesHistoryPage />);
+      await user.click(screen.getByRole("button", { name: /김문자/ }));
+      await user.click(screen.getByRole("button", { name: "재발송" }));
+      const dialog = screen.getByRole("dialog", { name: "메시지를 다시 보낼까요?" });
+      const copy = "김문자 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?";
+      expect(dialog).toHaveAccessibleDescription(copy);
+      fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+
+      expect(dialog).toBeInTheDocument();
+      expect(dialog).toHaveAttribute("data-state", "closed");
+      const content = within(dialog);
+      expect(content.getByText(copy)).toHaveClass("text-balance");
+      expect(content.getByText("메시지를 다시 보낼까요?")).toHaveClass("sr-only");
+      expect(content.getByText("취소")).toBeInTheDocument();
+      expect(content.getByText("재발송")).toBeInTheDocument();
+    } finally {
+      style.mockRestore();
+    }
+  });
+
+  it("shows the next history resend recipient and retries the next log after reopening", async () => {
+    const failedRecord = { ...sentRecord, id: 77, status: "failed" as const, errorMessage: "실패" };
+    const next = { ...failedRecord, id: 78, recipientName: "다음 수신자" };
+    const mutateAsync = jest.fn().mockResolvedValue({ ...next, status: "pending" });
+    mockUseRetryMessageHistory.mockReturnValue({ mutateAsync, isPending: false });
+    mockUseMessageHistory.mockReturnValue({
+      isLoading: false, isError: false, data: [failedRecord, next],
+    });
+    const user = userEvent.setup();
+    render(<MessagesHistoryPage />);
+    await user.click(screen.getByRole("button", { name: /김문자/ }));
+    await user.click(screen.getByRole("button", { name: "재발송" }));
+    const first = screen.getByRole("dialog", { name: "메시지를 다시 보낼까요?" });
+    expect(first).toHaveAccessibleDescription("김문자 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?");
+    await user.click(within(first).getByRole("button", { name: "취소" }));
+
+    await user.click(screen.getByRole("button", { name: "발송 기록 목록으로 돌아가기" }));
+    await user.click(await screen.findByRole("button", { name: /다음 수신자/ }));
+    await user.click(screen.getByRole("button", { name: "재발송" }));
+    const second = screen.getByRole("dialog", { name: "메시지를 다시 보낼까요?" });
+    expect(second).toHaveAccessibleDescription("다음 수신자 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?");
+    await user.click(within(second).getByRole("button", { name: "재발송" }));
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledWith(78));
+    expect(mutateAsync).toHaveBeenCalledTimes(1);
   });
 
   it.each(["checking", "exhausted"])("shows a resent success badge in list and SlidingCard header despite %s lookup and never retries", async historyLookup => {
@@ -1046,7 +1143,10 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
 
     await user.click(screen.getByRole("button", { name: MESSAGE_JOB_CANCEL_COPY.action }));
 
-    expect(screen.getByText(MESSAGE_JOB_CANCEL_COPY.confirmTitle)).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: MESSAGE_JOB_CANCEL_COPY.confirmTitle });
+    const copy = "취소하면 이 메시지는 자동으로 발송되지 않습니다. 고객 정보를 수정해도 다시 예약되지 않습니다. 예정된 발송을 취소할까요?";
+    expect(dialog).toHaveAccessibleDescription(copy);
+    expect(within(dialog).getByText(copy)).toHaveClass("text-balance");
 
     // ApprovalTwoButtonModal renders through a Radix Portal (appended to
     // document.body), so it sits outside RTL's `container` subtree — query
@@ -1434,6 +1534,29 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
       expect(button).toBeDisabled();
     });
 
+    it.each([
+      [
+        "receipt_recovery_not_proven",
+        `${MESSAGE_JOB_RESEND_COPY.notSent} ${MESSAGE_RECEIPT_RECOVERY_REFUSED_REASON}`,
+      ],
+      ["Client data changed", MESSAGE_JOB_RESEND_COPY.notSent],
+    ])("never shows the raw reason %s of a canceled job resend", async (reason, description) => {
+      const user = userEvent.setup();
+      const mutateAsync = jest.fn().mockResolvedValue({ id: JOB_UUID, status: "canceled", reason });
+      mockUseResendMessageTriggerJob.mockReturnValue({ mutateAsync, isPending: false });
+      mockJobHistory();
+      render(<MessagesHistoryPage />);
+
+      await openJobDetail(user);
+      await confirmResend(user);
+
+      await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+      expect(mockToast).toHaveBeenCalledWith({
+        title: MESSAGE_JOB_RESEND_COPY.action,
+        description,
+        variant: "destructive",
+      });
+    });
     it("keeps the failed-log retry on the history retry mutation with its old labels", async () => {
       const user = userEvent.setup();
       const failedRecord = { ...sentRecord, id: 91, status: "failed" as const, errorMessage: "등록되지 않은 발신번호입니다." };

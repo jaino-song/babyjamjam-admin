@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import type {
   PointerEvent as ReactPointerEvent,
   ReactElement,
@@ -41,17 +41,24 @@ interface CachedDetail {
   detail: ReactNode;
 }
 
-export interface SlidingCardProps {
+/**
+ * "card" is a surface of its own with a back header. "plain" slides inside another surface:
+ * no card look, no header and no edge swipe, so the detail brings its own back control.
+ */
+type SlidingCardChromeProps =
+  | { chrome?: "card"; onBack: () => void; backLabel: string; detailHeaderTrailing?: ReactNode }
+  | { chrome: "plain"; onBack?: undefined; backLabel?: undefined; detailHeaderTrailing?: undefined };
+
+export type SlidingCardProps = SlidingCardChromeProps & {
   "data-component": string;
   open: boolean;
-  onBack: () => void;
-  backLabel: string;
   detailKey: string | null;
   list: ReactNode;
   detail: ReactNode;
-  detailHeaderTrailing?: ReactNode;
   listBottomPadding?: "default" | "none";
-}
+  /** Where focus goes on closing, instead of the list element it was opened from. */
+  returnFocus?: () => HTMLElement | null;
+};
 
 export function SlidingCard({
   "data-component": dataComponent,
@@ -63,7 +70,10 @@ export function SlidingCard({
   detail,
   detailHeaderTrailing,
   listBottomPadding = "default",
+  chrome = "card",
+  returnFocus,
 }: SlidingCardProps): ReactElement {
+  const isPlain = chrome === "plain";
   const detailBodyRef = useRef<HTMLDivElement>(null);
   const detailPaneRef = useRef<HTMLDivElement>(null);
   const detailTitleId = useId();
@@ -143,6 +153,8 @@ export function SlidingCard({
     }
   }, [detailKey]);
 
+  const focusOnClose = useEffectEvent(() => returnFocus?.() ?? restoreFocusRef.current);
+
   useEffect(() => {
     const wasOpen = previousOpenRef.current;
 
@@ -152,7 +164,7 @@ export function SlidingCard({
       // overflow:hidden stage를 강제 스크롤해 전환이 점프/튕김으로 보인다.
       detailPaneRef.current?.focus({ preventScroll: true });
     } else if (wasOpen && !open) {
-      const elementToRestore = restoreFocusRef.current;
+      const elementToRestore = focusOnClose();
       if (elementToRestore?.isConnected) {
         elementToRestore.focus({ preventScroll: true });
       }
@@ -212,7 +224,7 @@ export function SlidingCard({
       setIsDragging(false);
     }
 
-    if (!open || !event.isPrimary || event.pointerType === "mouse") {
+    if (!open || isPlain || !event.isPrimary || event.pointerType === "mouse") {
       return;
     }
 
@@ -327,7 +339,7 @@ export function SlidingCard({
 
     if (shouldCommit) {
       suppressClickRef.current = Date.now();
-      onBack();
+      onBack?.();
       gestureResetTimeoutRef.current = setTimeout(() => {
         gestureResetTimeoutRef.current = null;
         clearGestureStyles();
@@ -380,7 +392,7 @@ export function SlidingCard({
       data-component={dataComponent}
       data-slot="sliding-card"
       data-source-component={SLIDING_CARD_SOURCE_COMPONENT}
-      className={styles.slidingCard}
+      className={cn(styles.slidingCard, isPlain && styles.plain)}
     >
       <div
         data-component={`${dataComponent}_stage`}
@@ -455,41 +467,43 @@ export function SlidingCard({
           onPointerUp={(event) => finishDetailGesture(event, false)}
           onTransitionEnd={handleDetailTransitionEnd}
         >
-          <div
-            data-component={`${dataComponent}_stage_detail-pane_header`}
-            data-slot="detail-pane-header"
-            className={styles.detailHeader}
-          >
-            <button
-              type="button"
-              aria-label={`${backLabel} 목록으로 돌아가기`}
-              data-component={`${dataComponent}_stage_detail-pane_header_back`}
-              data-slot="detail-pane-header-back"
-              className={styles.backButton}
-              onClick={onBack}
+          {isPlain ? null : (
+            <div
+              data-component={`${dataComponent}_stage_detail-pane_header`}
+              data-slot="detail-pane-header"
+              className={styles.detailHeader}
             >
-              <ChevronLeft
-                aria-hidden="true"
-                data-slot="detail-pane-header-back-icon"
-                className={styles.backIcon}
-              />
-              {backLabel}
-            </button>
-            {detailHeaderTrailing != null ? (
-              <div
-                data-slot="detail-pane-header-trailing"
-                className={styles.detailHeaderTrailing}
+              <button
+                type="button"
+                aria-label={`${backLabel} 목록으로 돌아가기`}
+                data-component={`${dataComponent}_stage_detail-pane_header_back`}
+                data-slot="detail-pane-header-back"
+                className={styles.backButton}
+                onClick={onBack}
               >
-                {detailHeaderTrailing}
-              </div>
-            ) : null}
-          </div>
+                <ChevronLeft
+                  aria-hidden="true"
+                  data-slot="detail-pane-header-back-icon"
+                  className={styles.backIcon}
+                />
+                {backLabel}
+              </button>
+              {detailHeaderTrailing != null ? (
+                <div
+                  data-slot="detail-pane-header-trailing"
+                  className={styles.detailHeaderTrailing}
+                >
+                  {detailHeaderTrailing}
+                </div>
+              ) : null}
+            </div>
+          )}
 
           <div
             ref={detailBodyRef}
             data-component={`${dataComponent}_stage_detail-pane_body`}
             data-slot="detail-pane-body"
-            className={styles.detailBody}
+            className={isPlain ? styles.plainBody : styles.detailBody}
           >
             {renderedDetail}
           </div>

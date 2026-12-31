@@ -19,16 +19,23 @@
  * 11-06.
  */
 import { ConflictException } from "@nestjs/common";
+import type { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 
 import { AdminServiceRecordEditService } from "application/services/admin-service-record-edit.service";
 import { ServiceRecordFinalizationService } from "application/services/service-record-finalization.service";
-import { ServiceRecordEditNotFoundError } from "domain/errors/service-record-edit.error";
+import type { CreateServiceRecordEditDraftInput } from "domain/repositories/service-record-edit.repository.interface";
 import { ServiceRecordEditRepository } from "infrastructure/database/repositories/service-record-edit.repository";
 
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 import { pinToday, unpinToday } from "../utils/pin-today";
+import { matchesWhere } from "../utils/prisma-where-evaluator";
 import { SequenceStore, type Row } from "../utils/service-record-sequence-store";
+
+// The store models no contracts, so there is nothing to queue here; the queue has its own specs.
+jest.mock("infrastructure/database/utils/enqueue-contract-end-date-sync", () => ({
+    enqueueContractEndDateSync: jest.fn().mockResolvedValue(undefined),
+}));
 
 // ---------------------------------------------------------------------------------------------
 // Identities (synthetic). 가상산모 is the client; 가상관리사갑 (A) served first, 가상관리사을 (B) took over.
@@ -99,6 +106,11 @@ interface SeedOptions {
     dueAt: string;
     tokenBExpiresAt: string;
 }
+
+const system_setting = { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+    if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+    return null;
+} };
 
 function seedStore(options: SeedOptions): SequenceStore {
     const owners = {
@@ -407,11 +419,11 @@ type Internals = {
     allocateServiceRecordRevisionDocumentVersionInTransaction: (context: unknown, input: unknown) => Promise<number>;
     enqueueRevisionJob: (...args: unknown[]) => Promise<void>;
     enqueueRevisionOperationJob: (...args: unknown[]) => Promise<void>;
-    assertCaseBelongsToBranchWithClient: (client: SequenceStore, branchId: string, caseId: string) => Promise<void>;
+    lockAndCheckDraftStart: (tx: SequenceStore, input: CreateServiceRecordEditDraftInput) => Promise<void>;
 };
 
-function createHarness(store: SequenceStore) {
-    const repository = new ServiceRecordEditRepository(store as never);
+function createHarness(store: SequenceStore, auditEvents: readonly Row[] = []) {
+    const repository = new ServiceRecordEditRepository(Object.assign(store, { system_setting }) as never);
     const internals = repository as unknown as Internals;
     const recorded = {
         documentStates: [] as Array<Record<string, unknown>>,
@@ -472,13 +484,33 @@ function createHarness(store: SequenceStore) {
     jest.spyOn(internals, "enqueueRevisionOperationJob").mockImplementation(async () => {
         recorded.operationJobs += 1;
     });
-    // The case-ownership lock behind `startDraft` is `SELECT ... FOR UPDATE` (needs `$queryRaw`, which the
-    // store deliberately lacks). Same check, answered from the store.
-    // Accepted by the orchestrator as an exception to the brief's K1 list of spied methods: it replaces a
-    // raw-SQL lock seam and keeps the id/branch predicate, so no case/client/day/assignment write is bypassed.
-    jest.spyOn(internals, "assertCaseBelongsToBranchWithClient").mockImplementation(async (client, branchId, caseId) => {
-        const owned = client.rows("service_record_case").filter((row) => row["id"] === caseId && row["branchId"] === branchId);
-        if (owned.length !== 1) throw new ServiceRecordEditNotFoundError();
+    // Run the real draft-start check inside the store transaction. Only this check sees the SQL
+    // double, so other repository paths still use the store's existing non-SQL fallbacks.
+    const lockAndCheckDraftStart = internals.lockAndCheckDraftStart.bind(internals);
+    jest.spyOn(internals, "lockAndCheckDraftStart").mockImplementation(async (tx, input) => {
+        const draftStartClient = Object.assign(Object.create(tx) as SequenceStore, {
+            async $queryRaw(query: Prisma.Sql) {
+                const lockSql = `SELECT version FROM service_record_case WHERE id = $1::uuid AND branch_id = $2::uuid
+                    AND NOT EXISTS (SELECT 1 FROM client WHERE client.id = service_record_case.client_id AND client.deleted_at IS NOT NULL)
+                    AND (baby_id IS NULL OR EXISTS (SELECT 1 FROM client_baby WHERE client_baby.id = service_record_case.baby_id AND client_baby.active))
+                    FOR UPDATE`;
+                const [caseId, branchId] = query.values;
+                if (query.text.trim().replace(/\s+/g, " ") !== lockSql.replace(/\s+/g, " ")
+                    || query.values.length !== 2 || typeof caseId !== "string" || typeof branchId !== "string") {
+                    throw new Error("Unexpected draft-start case lock query");
+                }
+                return tx.rows("service_record_case").filter((row) =>
+                    row["id"] === caseId && row["branchId"] === branchId
+                    && !tx.rows("client").some((client) => client["id"] === row["clientId"] && client["deletedAt"] !== null)
+                    && (row["babyId"] === null || tx.rows("client_baby").some((baby) =>
+                        baby["id"] === row["babyId"] && baby["active"] === true)),
+                ).map((row) => ({ version: row["version"] }));
+            },
+            admin_audit_event: {
+                count: async ({ where }: { where: Row }) => auditEvents.filter((row) => matchesWhere(row, where)).length,
+            },
+        });
+        await lockAndCheckDraftStart(draftStartClient, input);
     });
 
     const editor = new AdminServiceRecordEditService(repository, createHolidayCalendarStub());
@@ -491,7 +523,10 @@ async function openEdit(
     harness: Harness,
     edit: { changes?: Record<string, unknown>; resumeReplan?: Record<string, unknown> },
 ) {
-    const started = await harness.editor.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {});
+    const { sourceCaseVersion } = await harness.editor.getDraft(BRANCH_ID, CLIENT_ID);
+    const started = await harness.editor.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {
+        expectedSourceCaseVersion: sourceCaseVersion,
+    });
     const draft = started.draft;
     if (!draft) throw new Error("startDraft returned no draft");
     const patched = await harness.editor.updateDraft(BRANCH_ID, draft.id, ACTOR_ID, {
@@ -572,7 +607,7 @@ async function finalizationClaim(store: SequenceStore) {
     };
     const lifecycle = { recompute: jest.fn().mockResolvedValue(undefined) };
     const service = new ServiceRecordFinalizationService(
-        store as never,
+        Object.assign(store, { system_setting }) as never,
         lifecycle as never,
         {} as never,
         createHolidayCalendarStub(),
@@ -695,6 +730,33 @@ describe("service-record correction sequences (real services over one persisted 
     });
     afterEach(() => {
         unpinToday();
+    });
+
+    it("rejects stale and versionless starts after insertion before creating a correction draft", async () => {
+        const store = seedGoldenIncident();
+        // The insertion already committed before these requests reach the editor.
+        caseRow(store)["version"] = 8;
+        const { editor } = createHarness(store, [{
+            branchId: BRANCH_ID,
+            targetType: "service_record_case",
+            targetId: CASE_ID,
+            action: "service_record.missing_session_insert",
+            outcome: "success",
+        }]);
+        const mark = store.mark();
+        for (const dto of [{ expectedSourceCaseVersion: 7 }, {}]) {
+            const error = await rejectionOf(editor.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, dto));
+            expect(conflictCode(error)).toBe("SERVICE_RECORD_WRITE_TARGET_CHANGED");
+        }
+        expect(store.writesSince(mark)).toEqual([]);
+        expect(store.rows("service_record_edit_draft")).toEqual([]);
+
+        const { sourceCaseVersion } = await editor.getDraft(BRANCH_ID, CLIENT_ID);
+        const started = await editor.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {
+            expectedSourceCaseVersion: sourceCaseVersion,
+        });
+        expect(started.draft).toMatchObject({ status: "ACTIVE", sourceCaseVersion: 8 });
+        expect(store.rows("service_record_edit_draft")).toHaveLength(1);
     });
 
     describe("S1 golden incident (가상산모)", () => {
@@ -1323,17 +1385,17 @@ describe("service-record correction sequences (real services over one persisted 
 
         it("throws on an unsupported where field, select key, data column, argument and orderBy", async () => {
             const store = seedGoldenIncident();
-            await expect(store.service_record_case.findMany({ where: { client: { is: { deletedAt: null } } } })).rejects.toThrow(/unsupported where field "client"/);
+            await expect(store.service_record_case.findMany({ where: { client: { some: { deletedAt: null } } } })).rejects.toThrow(/unsupported where field "some"/);
             await expect(store.service_record_case.findMany({ select: { notAColumn: true } })).rejects.toThrow(/unsupported select\/include "notAColumn"/);
             await expect(store.service_record_case.updateMany({ where: { id: CASE_ID }, data: { notAColumn: 1 } })).rejects.toThrow(/unknown data column/);
-            await expect(store.service_record_case.findMany({ where: { id: CASE_ID }, take: 1 } as never)).rejects.toThrow(/unsupported argument "take"/);
+            await expect(store.service_record_case.findMany({ where: { id: CASE_ID }, skip: 1 })).rejects.toThrow(/unsupported argument "skip"/);
             await expect(store.service_record_case.findMany({ orderBy: { version: "sideways" } } as never)).rejects.toThrow(/orderBy direction/);
             await expect(store.service_record_case.findMany({ where: { version: { between: [1, 2] } } })).rejects.toThrow(/unsupported operator/);
         });
 
-        it("accepts only the isolationLevel transaction option and rolls every table back when the callback throws", async () => {
+        it("rejects unknown transaction options and rolls every table back when the callback throws", async () => {
             const store = seedGoldenIncident();
-            await expect(store.$transaction(async () => undefined, { timeout: 1 })).rejects.toThrow(/unsupported \$transaction option/);
+            await expect(store.$transaction(async () => undefined, { retries: 1 })).rejects.toThrow(/unsupported \$transaction option/);
             const snapshot = store.snapshot();
             await expect(store.$transaction(async (tx) => {
                 await tx.service_record_case.updateMany({ where: { id: CASE_ID }, data: { version: { increment: 5 } } });
@@ -1341,6 +1403,29 @@ describe("service-record correction sequences (real services over one persisted 
                 throw new Error("boom");
             }, { isolationLevel: "RepeatableRead" })).rejects.toThrow("boom");
             expect(store.snapshot()).toEqual(snapshot);
+        });
+
+        it.each([
+            { label: "timing options alone", options: { maxWait: 5_000, timeout: 20_000 } },
+            { label: "timing options with isolationLevel", options: { maxWait: 5_000, timeout: 20_000, isolationLevel: "RepeatableRead" } },
+        ])("runs the transaction callback with $label", async ({ options }) => {
+            const store = seedGoldenIncident();
+            const callback = jest.fn(async () => "saved");
+            await expect(store.$transaction(callback, options)).resolves.toBe("saved");
+            expect(callback).toHaveBeenCalledTimes(1);
+            expect(callback).toHaveBeenCalledWith(store);
+        });
+
+        it.each([
+            { options: { retries: 1 }, message: /unsupported \$transaction option "retries"/ },
+            { options: { timeout: "20s" }, message: /unsupported \$transaction option value for "timeout"/ },
+            { options: { maxWait: 0 }, message: /unsupported \$transaction option value for "maxWait"/ },
+            { options: { timeout: Number.NaN }, message: /unsupported \$transaction option value for "timeout"/ },
+        ])("rejects unsupported transaction options $options", async ({ options, message }) => {
+            const store = seedGoldenIncident();
+            const callback = jest.fn(async () => undefined);
+            await expect(store.$transaction(callback, options)).rejects.toThrow(message);
+            expect(callback).not.toHaveBeenCalled();
         });
 
         it("evaluates the whole where: a wrong id matches nothing and nothing is written", async () => {
@@ -1381,14 +1466,14 @@ describe("service-record correction sequences (real services over one persisted 
             await expect(store.service_record_day.update({ where: { serviceRecordCaseId: CASE_ID, caseSessionIndex: 1 }, data: { notes: "x" } })).rejects.toThrow(/names none of the unique keys/);
             // A null, list, `{ equals }` or other object value does not identify a row (Prisma's WhereUniqueInput types reject them).
             await expect(store.service_record_case.update({ where: { id: { equals: CASE_ID }, branchId: BRANCH_ID }, data: { formVersion: 4 } })).rejects.toThrow(/unique key "id" must be a string literal/);
-            await expect(store.service_record_case.findUnique({ where: { clientId: { equals: CLIENT_ID } } })).rejects.toThrow(/unique key "clientId" must be a int literal/);
+            await expect(store.service_record_case.findUnique({ where: { clientId: { equals: CLIENT_ID } } })).rejects.toThrow(/names none of the unique keys/);
             await expect(store.service_record_case.findUnique({ where: { id: null } })).rejects.toThrow(/unique key "id" must be a string literal/);
             await expect(store.service_record_case.findUnique({ where: { id: { in: [CASE_ID] } } })).rejects.toThrow(/unique key "id" must be a string literal/);
             expect(store.snapshot()).toEqual(snapshot);
 
-            // The primary key (alone, or with extra filters as Prisma allows) and a modelled @unique work.
+            // The primary key works alone or with the client as an additional filter.
             expect(await store.service_record_case.findUnique({ where: { id: CASE_ID }, select: { id: true } })).toEqual({ id: CASE_ID });
-            expect(await store.service_record_case.findUnique({ where: { clientId: CLIENT_ID }, select: { id: true } })).toEqual({ id: CASE_ID });
+            expect(await store.service_record_case.findUnique({ where: { id: CASE_ID, clientId: CLIENT_ID }, select: { id: true } })).toEqual({ id: CASE_ID });
             await store.service_record_case.update({ where: { id: CASE_ID, branchId: BRANCH_ID }, data: { formVersion: 4 } });
             expect(store.one("service_record_case", { id: CASE_ID })["formVersion"]).toBe(4);
             // Extra filters that match nothing still fail like Prisma's "record not found".
@@ -1407,11 +1492,11 @@ describe("service-record correction sequences (real services over one persisted 
                 data: Row;
                 create: Row;
             }
-            const ASSIGNMENT_ID = "eeeeeeee-eeee-4eee-8eee-000000000001";
+            const BABY_ID = "aaaaaaaa-aaaa-4aaa-8aaa-000000000001";
             const MODELS: UniqueModel[] = [
                 {
                     table: "service_record_case", methods: ["findUnique", "update", "upsert"],
-                    keys: [{ column: "id", value: CASE_ID, wrongKind: 7 }, { column: "clientId", value: CLIENT_ID, wrongKind: "5" }],
+                    keys: [{ column: "id", value: CASE_ID, wrongKind: 7 }, { column: "babyId", value: BABY_ID, wrongKind: 5 }],
                     data: { formVersion: 4 }, create: { branchId: BRANCH_ID },
                 },
                 // A second multi-key model, with the string key and the int key the other way round.
@@ -1419,11 +1504,6 @@ describe("service-record correction sequences (real services over one persisted 
                     table: "client", methods: ["findUnique", "update"],
                     keys: [{ column: "id", value: CLIENT_ID, wrongKind: "5" }, { column: "eDocId", value: "edoc-1", wrongKind: 9 }],
                     data: { name: "x" }, create: { branchId: BRANCH_ID },
-                },
-                {
-                    table: "service_record_assignment", methods: ["upsert"],
-                    keys: [{ column: "id", value: ASSIGNMENT_ID, wrongKind: 1 }, { column: "scheduleId", value: SCHEDULE_A, wrongKind: "126" }],
-                    data: { employeeNameSnapshot: "x" }, create: { branchId: BRANCH_ID },
                 },
             ];
             type RowCall = (args: Row) => Promise<unknown>;
@@ -1474,17 +1554,34 @@ describe("service-record correction sequences (real services over one persisted 
                 }
             }
 
+            for (const [variant, makeStore] of [["an empty store", () => new SequenceStore()], ["a populated store", seedGoldenIncident]] as const) {
+                it(`service_record_assignment.upsert on ${variant}: a schedule filter cannot stand in for the case assignment ID`, async () => {
+                    const store = makeStore();
+                    const snapshot = store.snapshot();
+                    const mark = store.mark();
+                    const shape = { create: { branchId: BRANCH_ID }, update: { employeeNameSnapshot: "x" } };
+                    await expect(store.service_record_assignment.upsert({ ...shape, where: { scheduleId: SCHEDULE_A } }))
+                        .rejects.toThrow(/names none of the unique keys/);
+                    for (const id of [{ equals: CASE_ID }, { in: [CASE_ID] }, null, [CASE_ID], 1, {}]) {
+                        await expect(store.service_record_assignment.upsert({ ...shape, where: { id, scheduleId: SCHEDULE_A } }))
+                            .rejects.toThrow(/unique key "id" must be a string literal/);
+                    }
+                    expect(store.writesSince(mark)).toEqual([]);
+                    expect(store.snapshot()).toEqual(snapshot);
+                });
+            }
+
             it("accepts a literal unique key beside other keys: both literal keys, a non-unique filter, nested predicates", async () => {
                 const store = seedGoldenIncident();
                 const only = { select: { id: true } };
                 // Both literal unique keys.
-                expect(await store.service_record_case.findUnique({ where: { id: CASE_ID, clientId: CLIENT_ID }, ...only })).toEqual({ id: CASE_ID });
-                await store.service_record_case.update({ where: { id: CASE_ID, clientId: CLIENT_ID }, data: { formVersion: 4 } });
-                await store.service_record_case.upsert({ where: { id: CASE_ID, clientId: CLIENT_ID }, create: { branchId: BRANCH_ID }, update: { formVersion: 5 } });
+                await store.service_record_case.update({ where: { id: CASE_ID, clientId: CLIENT_ID }, data: { babyId: BABY_ID, formVersion: 4 } });
+                expect(await store.service_record_case.findUnique({ where: { id: CASE_ID, babyId: BABY_ID }, ...only })).toEqual({ id: CASE_ID });
+                await store.service_record_case.upsert({ where: { id: CASE_ID, babyId: BABY_ID }, create: { branchId: BRANCH_ID }, update: { formVersion: 5 } });
                 expect(store.one("service_record_case", { id: CASE_ID })["formVersion"]).toBe(5);
                 expect(store.rows("service_record_case")).toHaveLength(1);
                 // A literal key plus a non-unique filter (even an operator object on the non-unique field).
-                expect(await store.service_record_case.findUnique({ where: { clientId: CLIENT_ID, branchId: BRANCH_ID }, ...only })).toEqual({ id: CASE_ID });
+                expect(await store.service_record_case.findUnique({ where: { babyId: BABY_ID, clientId: { equals: CLIENT_ID } }, ...only })).toEqual({ id: CASE_ID });
                 expect(await store.service_record_case.findUnique({ where: { id: CASE_ID, version: { gte: 1 } }, ...only })).toEqual({ id: CASE_ID });
                 // A literal key plus ordinary nested predicates: AND / OR / NOT follow ordinary `where` rules, so an
                 // `{ equals }` on a unique column inside them is a plain filter, not a unique selector.
@@ -1492,9 +1589,9 @@ describe("service-record correction sequences (real services over one persisted 
                     where: { id: CASE_ID, AND: [{ id: { equals: CASE_ID } }, { branchId: { not: "other" } }], OR: [{ version: { gte: 1 } }], NOT: { clientId: { in: [99] } } },
                     ...only,
                 })).toEqual({ id: CASE_ID });
-                // The second model: both literal keys of an assignment, on the upsert path.
-                const assignmentId = store.one("service_record_assignment", { scheduleId: SCHEDULE_A })["id"] as string;
-                await store.service_record_assignment.upsert({ where: { id: assignmentId, scheduleId: SCHEDULE_A }, create: { branchId: BRANCH_ID }, update: { employeeNameSnapshot: "x" } });
+                // An assignment ID can be constrained with an ordinary schedule filter.
+                const assignmentId = store.one("service_record_assignment", { scheduleId: SCHEDULE_A, serviceRecordCaseId: CASE_ID })["id"];
+                await store.service_record_assignment.upsert({ where: { id: assignmentId, scheduleId: { equals: SCHEDULE_A } }, create: { branchId: BRANCH_ID }, update: { employeeNameSnapshot: "x" } });
                 expect(store.one("service_record_assignment", { id: assignmentId })["employeeNameSnapshot"]).toBe("x");
                 expect(store.rows("service_record_assignment")).toHaveLength(2);
             });
@@ -1581,18 +1678,23 @@ describe("service-record correction sequences (real services over one persisted 
             await expect(store.service_record_day.create({ data: { id: "dddddddd-dddd-4ddd-8ddd-000000000001", branchId: BRANCH_ID } })).rejects.toThrow(/unique constraint \(id\)/);
             await expect(store.service_record_day.create({ data: { branchId: BRANCH_ID, serviceRecordCaseId: CASE_ID, caseSessionIndex: 1 } })).rejects.toThrow(/unique constraint \(serviceRecordCaseId, caseSessionIndex\)/);
             // upsert-create: the where matches no row, so the create branch runs and must not duplicate a key.
-            await expect(store.service_record_case.upsert({ where: { clientId: 777 }, create: { id: CASE_ID, branchId: BRANCH_ID, clientId: 777 }, update: {} })).rejects.toThrow(/unique constraint \(id\)/);
+            const otherCaseId = "00000000-0000-4000-8000-0000000000c3";
+            await expect(store.service_record_case.upsert({ where: { id: otherCaseId }, create: { id: CASE_ID, branchId: BRANCH_ID, clientId: 777 }, update: {} })).rejects.toThrow(/unique constraint \(id\)/);
             await expect(store.service_record_case.upsert({ where: { id: "00000000-0000-4000-8000-0000000000c2" }, create: { branchId: BRANCH_ID, clientId: CLIENT_ID }, update: {} })).rejects.toThrow(/unique constraint \(clientId\)/);
-            await expect(store.service_record_assignment.upsert({ where: { scheduleId: 4242 }, create: { branchId: BRANCH_ID, scheduleId: SCHEDULE_A }, update: {} })).rejects.toThrow(/unique constraint \(scheduleId\)/);
+            await expect(store.service_record_assignment.upsert({
+                where: { id: "eeeeeeee-eeee-4eee-8eee-000000000099" },
+                create: { branchId: BRANCH_ID, scheduleId: SCHEDULE_A, serviceRecordCaseId: CASE_ID },
+                update: {},
+            })).rejects.toThrow(/unique constraint \(scheduleId, serviceRecordCaseId\)/);
             // test-facing insert and seeding.
             expect(() => store.insert("service_record_case", { id: CASE_ID })).toThrow(/unique constraint/);
             expect(() => new SequenceStore({ tables: { client: [{ id: 1 }, { id: 1 }] } })).toThrow(/unique constraint/);
             expect(store.snapshot()).toEqual(snapshot);
 
             // A fresh key is created, and an upsert whose where matches updates instead of inserting.
-            await store.service_record_case.upsert({ where: { clientId: 777 }, create: { branchId: BRANCH_ID, clientId: 777 }, update: {} });
+            await store.service_record_case.upsert({ where: { id: otherCaseId }, create: { id: otherCaseId, branchId: BRANCH_ID, clientId: 777 }, update: {} });
             expect(store.rows("service_record_case")).toHaveLength(2);
-            await store.service_record_case.upsert({ where: { clientId: CLIENT_ID }, create: { branchId: BRANCH_ID, clientId: CLIENT_ID }, update: { formVersion: 9 } });
+            await store.service_record_case.upsert({ where: { id: CASE_ID }, create: { branchId: BRANCH_ID, clientId: CLIENT_ID }, update: { formVersion: 9 } });
             expect(store.rows("service_record_case")).toHaveLength(2);
             expect(store.one("service_record_case", { id: CASE_ID })["formVersion"]).toBe(9);
         });

@@ -1,6 +1,14 @@
 import type { ServiceRecordEditSource, ServiceRecordEditSourceDay } from "./service-record-edit.repository.interface";
+import { clientRecordCompletionTabWhere, clientRecordIncompleteWhere } from "./client-record-completion";
 import { ClientEntity } from "domain/entities/client.entity";
-import { SERVICE_STATUS, ServiceStatusType, computeServiceStatus } from "domain/value-objects/service-status.vo";
+import {
+    SERVICE_STATUS,
+    SERVICE_RECORD_COMPLETION_RULE_START_DATE,
+    computeServiceStatus,
+    type ClientCalendarDate,
+    type ClientRecordCompletion,
+    type ServiceStatusType,
+} from "domain/value-objects/service-status.vo";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import type { Prisma } from "@prisma/client";
 
@@ -14,6 +22,10 @@ export interface PaginatedResult<T> {
     totalPages: number;
 }
 
+export interface ClientListPage extends PaginatedResult<ClientEntity> {
+    recordCompletion: ReadonlyMap<number, ClientRecordCompletion>;
+}
+
 export const CLIENT_LIST_TAB_VALUES = [
     "all",
     SERVICE_STATUS.PRE_BOOKING,
@@ -21,6 +33,8 @@ export const CLIENT_LIST_TAB_VALUES = [
     SERVICE_STATUS.REPLACEMENT_REQUESTED,
     SERVICE_STATUS.ACTIVE,
     SERVICE_STATUS.COMPLETED,
+    // A display tab, not a stored status: service ended but the service record is incomplete.
+    "record_incomplete",
     SERVICE_STATUS.TERMINATED,
 ] as const;
 
@@ -156,9 +170,10 @@ export function getClientDateWindow(
 }
 
 /**
- * Resolve the status shown by the client list from the stored status and the
- * authoritative Korean calendar date. The stored manual states are preserved;
- * every other state follows booking confirmation and the service period dates.
+ * The date-only status: the stored manual states are preserved; every other
+ * state follows booking confirmation and the service period dates on the
+ * authoritative Korean calendar date. The status the client list SHOWS also
+ * looks at the client's service records: resolveClientServiceState.
  */
 export function getEffectiveClientServiceStatus(
     currentStatus: string | null,
@@ -189,8 +204,13 @@ function withNonManualStatus(
 
 export function clientListTabWhere(
     tab: Exclude<ClientListTab, "all">,
+    branchId: string,
     todayStart = getClientListDateRanges().todayStart,
+    ruleStartDate: ClientCalendarDate | null = SERVICE_RECORD_COMPLETION_RULE_START_DATE,
+    latchedClientIds: readonly number[] = [],
 ): Prisma.clientWhereInput {
+    const latch = { id: { in: [...latchedClientIds] } };
+    const excludeLatch = latchedClientIds.length ? [{ NOT: latch }] : [];
     switch (tab) {
         case SERVICE_STATUS.PRE_BOOKING:
             return withNonManualStatus([
@@ -200,19 +220,38 @@ export function clientListTabWhere(
             return withNonManualStatus([
                 { bookingConfirmedAt: { not: null } },
                 { startDate: { gt: todayStart } },
+                ...excludeLatch,
                 { endDate: { not: null } },
             ]);
         case SERVICE_STATUS.ACTIVE:
             return withNonManualStatus([
                 { bookingConfirmedAt: { not: null } },
                 { startDate: { lte: todayStart } },
-                { endDate: { gte: todayStart } },
+                { endDate: { not: null } },
+                clientRecordCompletionTabWhere("active", branchId, todayStart, ruleStartDate),
+                ...excludeLatch,
             ]);
         case SERVICE_STATUS.COMPLETED:
+            if (latchedClientIds.length) {
+                return {
+                    OR: [
+                        withNonManualStatus([latch, { bookingConfirmedAt: { not: null }, startDate: { not: null }, endDate: { not: null } }]),
+                        clientListTabWhere(tab, branchId, todayStart, ruleStartDate),
+                    ],
+                };
+            }
             return withNonManualStatus([
                 { bookingConfirmedAt: { not: null } },
                 { startDate: { lte: todayStart } },
-                { endDate: { lt: todayStart } },
+                { endDate: { not: null } },
+                clientRecordCompletionTabWhere("completed", branchId, todayStart, ruleStartDate),
+            ]);
+        case "record_incomplete":
+            return withNonManualStatus([
+                { bookingConfirmedAt: { not: null } },
+                { startDate: { lte: todayStart } },
+                clientRecordIncompleteWhere(branchId, todayStart, ruleStartDate),
+                ...excludeLatch,
             ]);
         case SERVICE_STATUS.TERMINATED:
         case SERVICE_STATUS.REPLACEMENT_REQUESTED:
@@ -225,6 +264,7 @@ export function buildClientListWhere(
     search?: string,
     tab: ClientListTab = "all",
     todayStart = getClientListDateRanges().todayStart,
+    latchedClientIds: readonly number[] = [],
 ): Prisma.clientWhereInput {
     const normalizedSearch = search?.trim();
     const where: Prisma.clientWhereInput = {
@@ -243,7 +283,7 @@ export function buildClientListWhere(
     };
 
     if (tab !== "all") {
-        where.AND = [clientListTabWhere(tab, todayStart)];
+        where.AND = [clientListTabWhere(tab, branchid, todayStart, SERVICE_RECORD_COMPLETION_RULE_START_DATE, latchedClientIds)];
     }
 
     return where;
@@ -266,6 +306,11 @@ export interface ClientWithInitialSchedule {
 
 /** Lean, observed projection evidence; no answers, signatures, tokens or documents. */
 export interface ServiceRecordAlertCandidate {
+    rank?: number | null;
+    babyCount?: number | null;
+    /** Saved name of this active case in a confirmed multiple birth, for internal display. */
+    babyName?: string | null;
+    legacyName?: string | null;
     source: Pick<ServiceRecordEditSource,
         "caseId" | "caseVersion" | "requiredSessionCount" | "startDate" | "endDate"
         | "plannedSessions" | "assignments" | "client"> & {
@@ -275,6 +320,10 @@ export interface ServiceRecordAlertCandidate {
     /** Effective UI indexes (caseSessionIndex ?? sessionIndex), including drafts and legacy rows without a case link. */
     assignmentSessions: Array<{ scheduleId: number; sessionIndex: number; serviceDate: string }>;
 }
+
+export type DashboardDueCandidate = Pick<ClientEntity,
+    "id" | "startDate" | "endDate" | "serviceStatus" | "bookingConfirmedAt"
+    | "allowSaturdayService" | "allowSundayService" | "allowHolidayService">;
 
 export interface IClientRepository {
     /** Branch-owned, non-deleted clients and their lean service-record schedule evidence. */
@@ -299,7 +348,11 @@ export interface IClientRepository {
         limit: number,
         search?: string,
         tab?: ClientListTab,
-    ): Promise<PaginatedResult<ClientEntity>>;
+        now?: Date,
+    ): Promise<ClientListPage>;
+    findByIds(branchid: string, ids: number[]): Promise<ClientEntity[]>;
+    /** Lean branch candidates with a start or end on or after Korean today. */
+    findDashboardDueCandidates(branchid: string, now: Date): Promise<DashboardDueCandidate[]>;
     getListSummary?(branchid: string, search?: string): Promise<ClientListSummary>;
     /** A prelocked owner snapshot restricts creation; it never permits an authority write. */
     create(branchid: string, client: ClientEntity, transaction?: Prisma.TransactionClient, prelockedAuthorityOwnerIds?: readonly number[]): Promise<ClientEntity>;

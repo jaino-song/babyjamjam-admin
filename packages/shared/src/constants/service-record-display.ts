@@ -1,4 +1,5 @@
 import type { StatusBadgeVariant } from "../tokens/status-badge";
+import type { AdminServiceRecordCaseSummary } from "../types/service-record";
 import {
     EFORMSIGN_REVOKE_REQUESTED_STATUS_CODE,
     getEformsignStatusCategory,
@@ -40,6 +41,40 @@ export const SERVICE_RECORD_STATUS_FALLBACK_META: ServiceRecordStatusMeta = {
 
 export function getServiceRecordStatusMeta(status: string | null | undefined): ServiceRecordStatusMeta {
     return (status && SERVICE_RECORD_STATUS_META[status]) || SERVICE_RECORD_STATUS_FALLBACK_META;
+}
+
+const KOREAN_ORDINALS = ["첫째", "둘째", "셋째", "넷째", "다섯째", "여섯째", "일곱째", "여덟째", "아홉째", "열째"];
+
+interface ServiceRecordBabyLabelInput {
+    rank?: number | null;
+    /** Active baby count from a confirmed household. */
+    babyCount?: number | null;
+    babyName?: unknown;
+}
+
+function multipleBirthLabel({ rank, babyCount, babyName }: ServiceRecordBabyLabelInput, unnamedSuffix: string): string | null {
+    if (rank == null || babyCount == null || !Number.isInteger(rank) || !Number.isInteger(babyCount)
+        || babyCount < 2 || rank < 1 || rank > babyCount) return null;
+
+    const ordinal = KOREAN_ORDINALS[rank - 1] ?? `${rank}번째`;
+    const name = typeof babyName === "string" ? babyName.trim() : "";
+    return name ? `${ordinal}(${name})` : `${ordinal}${unnamedSuffix}`;
+}
+
+export function serviceRecordBabyLabel(input: ServiceRecordBabyLabelInput): string | null {
+    return multipleBirthLabel(input, " 아기");
+}
+
+export function serviceRecordCaseLabel(
+    record: Pick<AdminServiceRecordCaseSummary, "rank" | "legacyName">
+        & Omit<ServiceRecordBabyLabelInput, "rank"> & { retired?: boolean },
+): string {
+    if (record.rank === null) return record.legacyName?.trim() || "기존 제공기록지";
+    if (!record.retired) {
+        const label = multipleBirthLabel(record, "");
+        if (label !== null) return label;
+    }
+    return KOREAN_ORDINALS[record.rank - 1] ?? `${record.rank}번째 아기`;
 }
 
 export interface SignatureStatusInput {

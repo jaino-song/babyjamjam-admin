@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/hooks/use-toast';
 import {
   TemplateContentEditor,
@@ -53,7 +54,12 @@ export interface SystemTemplateEditorHandle {
 }
 
 export interface SystemTemplateEditorProps {
-  template: SystemTemplate;
+  /**
+   * The template detail. While it is `undefined` the editor stays mounted as a locked frame
+   * (same label, editor box, note and actions) whose values wait behind skeletons; it never
+   * turns a default text into a draft, and nothing can be edited or saved until it arrives.
+   */
+  template: SystemTemplate | undefined;
   onPreviewMessageChange?: (message: string) => void;
   /** Global defaults are the backwards-compatible editor mode. */
   scope?: SystemTemplateScope;
@@ -85,6 +91,15 @@ export interface SystemTemplateValidationState {
   isOverBodyLimit: boolean;
   isEmpty: boolean;
 }
+
+// Stand-in identity for the not-yet-loaded detail: never equal to a real key, so the first real
+// detail is adopted as a different template (preview + pristine draft) instead of as an edit.
+const PENDING_TEMPLATE = {
+  templateKey: '',
+  content: '',
+  requiredVariables: [],
+  customVariables: [],
+} as unknown as SystemTemplate;
 
 function getCustomVariables(template: SystemTemplate): CustomVariable[] {
   return template.customVariables ?? EMPTY_CUSTOM_VARIABLES;
@@ -160,7 +175,7 @@ export const SystemTemplateEditor = forwardRef<
   SystemTemplateEditorProps
 >(function SystemTemplateEditor(
   {
-    template,
+    template: loadedTemplate,
     onPreviewMessageChange,
     scope = 'global',
     branchId = null,
@@ -172,6 +187,7 @@ export const SystemTemplateEditor = forwardRef<
   },
   ref,
 ) {
+  const template = loadedTemplate ?? PENDING_TEMPLATE;
   const { content: templateContent, templateKey } = template;
   const incomingCustomVariables = getCustomVariables(template);
   const incomingCustomVariablesJson = getCustomVariablesJson(incomingCustomVariables);
@@ -223,6 +239,9 @@ export const SystemTemplateEditor = forwardRef<
   });
   const contentEditorRef = useRef<TemplateContentEditorHandle>(null);
   const { toast } = useToast();
+  // Pending until the detail exists AND the draft has adopted it (the sync effect below runs one
+  // commit after the detail arrives), so the stand-in's empty text is never shown as a draft.
+  const isPending = loadedTemplate === undefined || baselineRef.current.templateKey !== templateKey;
 
   const updateMutation = useUpdateSystemTemplate();
 
@@ -318,7 +337,7 @@ export const SystemTemplateEditor = forwardRef<
   ]);
 
   const handleContentChange = (nextContent: string) => {
-    if (updateMutation.isPending) return;
+    if (isPending || updateMutation.isPending) return;
     contentRef.current = nextContent;
     setContent(nextContent);
     onPreviewMessageChange?.(nextContent);
@@ -344,7 +363,7 @@ export const SystemTemplateEditor = forwardRef<
   };
 
   const handleSave = async (): Promise<boolean> => {
-    if (!hasChanges || !isValid || updateMutation.isPending) return false;
+    if (isPending || !hasChanges || !isValid || updateMutation.isPending) return false;
 
     try {
       const baseParams = {
@@ -433,7 +452,7 @@ export const SystemTemplateEditor = forwardRef<
       : null,
   ].filter((message): message is string => Boolean(message));
 
-  const validationHint = validationSlot ?? (
+  const validationHint = isPending ? null : validationSlot ?? (
     validationMessages.length > 0 ? (
       <div
         data-component={`${dataComponent}_validation`}
@@ -459,16 +478,36 @@ export const SystemTemplateEditor = forwardRef<
         dataComponent={dataComponent}
         label="템플릿 내용"
         disabled={updateMutation.isPending}
+        pending={isPending}
         quickInsert={
-          <VariableInserter
-            dataComponent={`${dataComponent}_quick-insert`}
-            variables={quickInsertVariables}
-            allowCustom={false}
-            disabled={updateMutation.isPending}
-            onInsert={(key) => contentEditorRef.current?.insertVariable(key)}
-          />
+          <div
+            data-slot="quick-insert-frame"
+            className="h-[60px] overflow-y-auto p-1"
+          >
+            {isPending ? (
+              <div
+                data-component={`${dataComponent}_quick-insert`}
+                data-slot="variable-inserter-skeleton"
+                role="status"
+                aria-label="변수 목록을 불러오는 중"
+                className="flex flex-row flex-wrap gap-2"
+              >
+                <Skeleton className="h-[22px] w-16 rounded-full bg-v3-dim-white" />
+                <Skeleton className="h-[22px] w-20 rounded-full bg-v3-dim-white" />
+                <Skeleton className="h-[22px] w-14 rounded-full bg-v3-dim-white" />
+              </div>
+            ) : (
+              <VariableInserter
+                dataComponent={`${dataComponent}_quick-insert`}
+                variables={quickInsertVariables}
+                allowCustom={false}
+                disabled={updateMutation.isPending}
+                onInsert={(key) => contentEditorRef.current?.insertVariable(key)}
+              />
+            )}
+          </div>
         }
-        content={content}
+        content={isPending ? '' : content}
         onContentChange={handleContentChange}
         variables={editorVariables}
         placeholder={CONTENT_PLACEHOLDER}
@@ -492,7 +531,7 @@ export const SystemTemplateEditor = forwardRef<
             onClick={() => void handleSave()}
             loading={updateMutation.isPending}
             loadingLabel="저장 중"
-            disabled={!hasChanges || !isValid || updateMutation.isPending}
+            disabled={isPending || !hasChanges || !isValid || updateMutation.isPending}
           >
             저장
           </Button>

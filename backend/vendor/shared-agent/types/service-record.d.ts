@@ -6,6 +6,8 @@ export interface ServiceRecordToken {
     verifiedAt: string | null;
     expiresAt: string;
     state: ServiceRecordTokenState;
+    /** True when the link is past its date but stays valid until the record is complete. */
+    validUntilRecordComplete?: boolean;
 }
 export interface ServiceRecordLink {
     status: ServiceRecordLinkStatus;
@@ -58,6 +60,8 @@ export interface ServiceRecordEditPreviewBlockingReason {
     message: string;
     sessionIndex?: number;
     assignmentId?: string;
+    /** The household record this reason is about; absent for reasons about the edited record. */
+    record?: ServiceRecordEditHouseholdRecordRef;
 }
 export type ServiceRecordEditEvidence = "observed" | "unverified";
 /**
@@ -143,6 +147,22 @@ export interface ServiceRecordEditPreviewImpactedAssignment {
     startDate: string | null;
     endDate: string | null;
 }
+export interface ServiceRecordEditPreviewPeriod {
+    before: {
+        startDate: string | null;
+        endDate: string | null;
+    };
+    after: {
+        startDate: string;
+        endDate: string;
+    };
+}
+export interface ServiceRecordEditPreviewAssignmentPeriod {
+    assignmentId: string;
+    employeeName: string | null;
+    before: ServiceRecordEditPreviewPeriod["after"];
+    after: ServiceRecordEditPreviewPeriod["after"];
+}
 /** Which non-weekday days a client accepts service on (mirrors `ServiceDayPolicy`). */
 export interface ServiceRecordEditServiceDays {
     saturday: boolean;
@@ -162,6 +182,46 @@ export interface ServiceRecordEditPreviewServiceDays {
     before: ServiceRecordEditServiceDays;
     /** The toggles that confirming this draft would store. */
     after: ServiceRecordEditServiceDays;
+}
+/** One baby's record of a household. `babyName` is the record header's value; the UI owns the fallback label. */
+export interface ServiceRecordEditHouseholdRecordRef {
+    caseId: string;
+    babyName: string | null;
+}
+export interface ServiceRecordEditPreviewHouseholdSchedule {
+    scheduleId: number;
+    employeeName: string | null;
+    before: ServiceRecordEditPreviewPeriod["after"];
+    after: ServiceRecordEditPreviewPeriod["after"];
+}
+export interface ServiceRecordEditPreviewHouseholdSession {
+    sessionIndex: number;
+    before: string;
+    after: string;
+}
+export interface ServiceRecordEditPreviewHouseholdRecord {
+    record: ServiceRecordEditHouseholdRecordRef;
+    /** True for the record the draft edits. */
+    edited: boolean;
+    /** Server fingerprint of this record's rows; part of the preview identity. */
+    fingerprint: string;
+    period: ServiceRecordEditPreviewPeriod;
+    assignmentPeriods: ServiceRecordEditPreviewAssignmentPeriod[];
+    /** True when confirming stores this record's currently derived session dates as its plan. */
+    storesPlan: boolean;
+    /** Sessions of this record that move with the edited record's. */
+    sessions?: ServiceRecordEditPreviewHouseholdSession[];
+    /** Signed or submitted sessions among `sessions`; their signatures are kept. */
+    signedSessions?: ServiceRecordEditSignatureSessionMetadata[];
+    removedSessionIndexes?: number[];
+    sessionCount?: ServiceRecordSessionCountChange;
+}
+/** Everything a confirm writes outside the edited record's own sessions. */
+export interface ServiceRecordEditPreviewHousehold {
+    client: ServiceRecordEditPreviewPeriod;
+    schedules: ServiceRecordEditPreviewHouseholdSchedule[];
+    /** Every participating record, the edited one included. */
+    records: ServiceRecordEditPreviewHouseholdRecord[];
 }
 /**
  * Server-owned preview contract. The identifier is bound to every value that
@@ -185,6 +245,10 @@ export interface ServiceRecordEditPreviewResponse {
     impactedAssignments: string[];
     /** Display details for `impactedAssignments`, in the same order. */
     impactedAssignmentDetails?: ServiceRecordEditPreviewImpactedAssignment[];
+    period?: ServiceRecordEditPreviewPeriod;
+    assignmentPeriods?: ServiceRecordEditPreviewAssignmentPeriod[];
+    /** Present only when confirming also writes the client, shared schedules or other records. Hashed, unlike `period`. */
+    household?: ServiceRecordEditPreviewHousehold;
     blockingReasons: ServiceRecordEditPreviewBlockingReason[];
     signatureMetadata: ServiceRecordEditSignatureMetadata;
     documentScope: ServiceRecordEditDocumentScope;
@@ -196,6 +260,13 @@ export interface ServiceRecordEditPreviewResponse {
  */
 export type ServiceRecordEditConfirmStatus = "confirmed" | "no_changes";
 export type ServiceRecordEditConfirmDocumentStatus = "not_required" | "waiting_for_completion" | "capability_unverified" | "pending";
+export interface ServiceRecordEditConfirmSiblingResult {
+    caseId: string;
+    caseVersion: number;
+    revisionId: string | null;
+    revisionNumber: number | null;
+    documentStatus: ServiceRecordEditConfirmDocumentStatus;
+}
 export interface ServiceRecordEditConfirmResponse {
     status: ServiceRecordEditConfirmStatus;
     caseId: string;
@@ -207,6 +278,8 @@ export interface ServiceRecordEditConfirmResponse {
     revisionNumber: number | null;
     documentStatus: ServiceRecordEditConfirmDocumentStatus;
     confirmedAt: string;
+    /** Other household records this confirm wrote; absent when it wrote none. */
+    siblings?: ServiceRecordEditConfirmSiblingResult[];
 }
 /**
  * Revision identity and business snapshot consumed by provider adapters.
@@ -414,6 +487,7 @@ export interface ServiceRecordCase {
     status: string;
     startDate: string | null;
     endDate: string | null;
+    plannedEndDate?: string | null;
     totalSessions: number;
     completedAt: string | null;
     finalizationDueAt: string | null;
@@ -440,7 +514,34 @@ export interface ServiceRecordAssignment {
     sessions: ServiceRecordSession[];
     signatureDoc: SignatureDocStatus | null;
 }
+export interface ServiceRecordLinkAssignment {
+    scheduleId: number;
+    employeeId: number;
+    assignmentVersion: number;
+}
+export interface AdminServiceRecordCaseSummary {
+    caseId: string;
+    babyId: string | null;
+    rank: number | null;
+    babyCount: number | null;
+    babyName?: string | null;
+    legacyName: string | null;
+    retired: boolean;
+    status: string;
+    assignees: {
+        id: number;
+        name: string;
+    }[];
+    linkAssignments?: ServiceRecordLinkAssignment[];
+    totalSessions: number;
+    submittedSessions: number;
+}
 export interface ServiceRecordOverview {
+    legacyLinkAssignment?: {
+        scheduleId: number;
+        employeeId: number;
+    } | null;
+    cases?: AdminServiceRecordCaseSummary[];
     record?: ServiceRecordCase | null;
     assignments: ServiceRecordAssignment[];
     /** Editor-only latest confirmation for each session reported by the revision changes policy. */
@@ -457,19 +558,247 @@ export interface SendServiceRecordLinkResponse {
     status: MessageTriggerJobStatus;
     scheduledFor: string;
 }
-export interface PrepareServiceRecordLinkResponse {
+export interface LegacyResetServiceRecordLinkResponse {
+    kind?: "legacy";
     serviceRecordUrl: string;
+    expiresAt: string;
+}
+export interface LegacyPrepareServiceRecordLinkResponse extends LegacyResetServiceRecordLinkResponse {
     preparedLinkToken: string;
-    expiresAt: string;
+    previewContent?: string;
 }
-export interface ResetServiceRecordLinkResponse {
+export interface ResetServiceRecordLinkMember extends ServiceRecordLinkTarget {
+    babyId: string;
+    activeRank: number;
     serviceRecordUrl: string;
     expiresAt: string;
 }
-export interface PrepareServiceRecordLinkRequest {
-    recipientPhone?: string;
+export interface PreparedServiceRecordLinkMember extends ResetServiceRecordLinkMember {
+    preparedLinkToken: string;
 }
-export interface SendServiceRecordLinkRequest {
+interface GroupServiceRecordLinkResponse<Member> {
+    kind: "group";
+    employeeId: number;
+    members: Member[];
+}
+type IndividualServiceRecordLinkGroupResponse<Member> = GroupServiceRecordLinkResponse<Member> & {
+    version?: 1;
+};
+/** Issued for at least two targets. Members are in ascending active-rank order. */
+export type BundleServiceRecordLinkResponse<Member extends ResetServiceRecordLinkMember> = GroupServiceRecordLinkResponse<Member> & {
+    version: 2;
+    /** UUID of the bundle issuance. */
+    bundleId: string;
+    /** The same URL appears in every member for consumers that render the target list. */
+    serviceRecordUrl: string;
+};
+export type PrepareServiceRecordLinkResponse = LegacyPrepareServiceRecordLinkResponse | ((IndividualServiceRecordLinkGroupResponse<PreparedServiceRecordLinkMember> | BundleServiceRecordLinkResponse<PreparedServiceRecordLinkMember>) & {
+    householdBabyCount: number;
+    previewContent: string;
+    /** In v2 the button targets the same URL as the message body. */
+    buttonUrl: string | null;
+});
+export type ResetServiceRecordLinkResponse = LegacyResetServiceRecordLinkResponse | IndividualServiceRecordLinkGroupResponse<ResetServiceRecordLinkMember> | BundleServiceRecordLinkResponse<ResetServiceRecordLinkMember>;
+export type PrepareServiceRecordLinkRequest = {
+    caseId?: string;
+    recipientPhone?: string;
+} | {
+    employeeId: number;
+    caseIds: string[];
+    recipientPhone?: string;
+};
+export interface ServiceRecordLinkTarget {
+    caseId: string;
+    assignmentVersion: number;
+}
+/** UUID bundle and case IDs, with the assignment version captured when issued. */
+export interface ServiceRecordLinkBundleMemberKey extends ServiceRecordLinkTarget {
+    bundleId: string;
+}
+export interface RecordLinkGroupSnapshotV1 {
+    version: 1;
+    sourceHash: string;
+    members: Array<{
+        caseId: string;
+        tokenId: string;
+    }>;
+    previewHash?: string;
+    /** IDs of staff presses this job serves, including IDs carried over from jobs it replaced. */
+    requestIds?: string[];
+}
+/** Private dispatch snapshot. Resolve against current server state before sending. */
+export interface RecordLinkGroupSnapshotV2 {
+    version: 2;
+    bundleId: ServiceRecordLinkBundleMemberKey["bundleId"];
+    /** Digest binding the current source to both the access scope and occurrence. */
+    sourceHash: string;
+    /** Full issued access scope, keyed by the parent bundleId and each caseId. */
+    accessMembers: ServiceRecordLinkTarget[];
+    /** Occurrence members only. A nonempty subset of accessMembers, possibly just one newly due case. */
+    members: ServiceRecordLinkTarget[];
+    /** For manual delivery, bind the confirmed target scope and rendered preview. */
+    previewHash?: string;
+    requestIds?: string[];
+}
+export type RecordLinkGroupSnapshot = RecordLinkGroupSnapshotV1 | RecordLinkGroupSnapshotV2;
+type PreparedServiceRecordLinkTarget = ServiceRecordLinkTarget & {
+    preparedLinkToken: string;
+};
+export type SendServiceRecordLinkRequest = {
+    caseId?: string;
     preparedLinkToken?: string;
     recipientPhone?: string;
+} | {
+    /** Omitted for existing callers. Version 2 submits the same bundle token for every target. */
+    version?: 1 | 2;
+    employeeId: number;
+    members: PreparedServiceRecordLinkTarget[];
+    recipientPhone?: string;
+    requestId?: string;
+};
+export type ResetServiceRecordLinkRequest = {
+    caseId?: string;
+} | {
+    employeeId: number;
+    members: ServiceRecordLinkTarget[];
+};
+/** Carries the issued path token for the bundle cases list, detail and mutations. Bound to the verified session. */
+export declare const SERVICE_RECORD_LINK_HEADER = "X-Service-Record-Link";
+/** Required for bundle detail and mutations. The server verifies membership for each request. */
+export declare const SERVICE_RECORD_CASE_ID_HEADER = "X-Service-Record-Case-Id";
+export interface ServiceRecordLinkCaseSummary extends ServiceRecordLinkTarget {
+    /** One-based active-baby ordinal within the household. */
+    rank: number;
+    displayName: string;
+    progress: {
+        submittedSessions: number;
+        totalSessions: number;
+    };
+    status: "writable" | "read_only" | "completed";
+    /** Only dates with one unambiguous writable session. Korea calendar date (YYYY-MM-DD). */
+    sameDateContinuations: Array<{
+        serviceDate: string;
+        next: {
+            kind: "header";
+        } | {
+            kind: "session";
+            sessionIndex: number;
+        };
+    }>;
 }
+/** GET /service-record/cases, after session and link binding have been verified. */
+export interface ServiceRecordLinkCasesResponse {
+    /** Stable per issuance, non-secret local draft namespace. Never use a link or session credential. */
+    draftScopeId: string;
+    /** Currently authorized cases, ordered by rank. */
+    cases: ServiceRecordLinkCaseSummary[];
+}
+export declare const CLIENT_END_DATE_CHANGE_KINDS: readonly ["NONE", "SLIDE", "TRIM", "EXTEND", "REFUSED"];
+export type ClientEndDateChangeKind = (typeof CLIENT_END_DATE_CHANGE_KINDS)[number];
+export declare const CLIENT_END_DATE_CHANGE_DECISION_KINDS: readonly ["SLIDE", "TRIM", "EXTEND"];
+export type ClientEndDateChangeDecisionKind = (typeof CLIENT_END_DATE_CHANGE_DECISION_KINDS)[number];
+export declare function isClientEndDateChangeDecisionKind(value: unknown): value is ClientEndDateChangeDecisionKind;
+/** Sent with a client update to confirm what the preview showed. */
+export interface ClientEndDateChangeDecision {
+    kind: ClientEndDateChangeDecisionKind;
+    decisionKey: string;
+}
+export interface ServiceRecordSessionCountChange {
+    before: number;
+    after: number;
+}
+/** What the preview window reads: the wizard's preview without its draft identity, plus removed sessions. */
+export type ServiceRecordEditPreviewView = Omit<ServiceRecordEditPreviewResponse, "previewId" | "draftId" | "draftVersion" | "sourceCaseVersion" | "sourceFingerprint" | "calendarVersion" | "provenance"> & {
+    /** Session indexes present in `before` and removed by the change, ascending. */
+    removedSessionIndexes?: number[];
+    sessionCount?: ServiceRecordSessionCountChange;
+};
+export interface ClientEndDateChangePeriod {
+    before: {
+        startDate: string | null;
+        endDate: string | null;
+    };
+    after: {
+        startDate: string | null;
+        endDate: string | null;
+    };
+}
+/** Answer of the client end-date change preview. */
+export interface ClientEndDateChangePreview {
+    kind: ClientEndDateChangeKind;
+    /** Null for NONE and REFUSED. */
+    decisionKey: string | null;
+    period: ClientEndDateChangePeriod;
+    /** The client's session count before the change (SLIDE and EXTEND keep it; TRIM's before and after are in `preview.sessionCount`). Null for NONE and REFUSED. */
+    sessionCount: number | null;
+    /** Set only for REFUSED: the problem code and its localized text. */
+    refusal: {
+        code: string;
+        title: string;
+        detail: string;
+    } | null;
+    /** Set for TRIM and EXTEND; may be set for REFUSED when the window shows blocking reasons. */
+    preview: ServiceRecordEditPreviewView | null;
+    /** Set for a TRIM that will cut the client's days and amounts; null or absent otherwise. */
+    sessionCut?: {
+        duration: {
+            before: number;
+            after: number;
+        };
+        fullPrice: {
+            before: string | null;
+            after: string | null;
+        };
+        grant: {
+            before: string | null;
+            after: string | null;
+        };
+        actualPrice: {
+            before: string | null;
+            after: string | null;
+        };
+    } | null;
+}
+interface ClientTerminationEstimate {
+    /** Calendar date in Korea. */
+    terminatedOn: string;
+    /** ISO timestamp for the end of the record window. */
+    recordWindowClosesAt: string | null;
+    endDate: {
+        before: string | null;
+        estimate: string | null;
+        basis: "RETRY_FINALIZING" | "NO_RECORD" | "BEFORE_START" | "SETTLE";
+    };
+    sessionCount: {
+        before: number | null;
+        estimate: number | null;
+    };
+    sessionCut: NonNullable<ClientEndDateChangePreview["sessionCut"]> | null;
+    cases: Array<{
+        caseId: string;
+        result: "TRIMMED" | "UNCHANGED" | "KEPT" | "NOT_COUNTED";
+        before: number | null;
+        after: number | null;
+        reason: string | null;
+    }>;
+}
+/** Answer of the client termination preview. */
+export type ClientTerminationPreview = (ClientTerminationEstimate & {
+    state: "estimate";
+}) | (ClientTerminationEstimate & {
+    state: "pending";
+    editedAfterPress: boolean;
+    differences: string[];
+}) | {
+    state: "settled";
+    resolvedAt: string;
+    details: unknown;
+} | {
+    state: "skipped";
+    resolvedAt: string;
+    reason: string | null;
+    details: unknown;
+} | {
+    state: "legacy";
+};
+export {};

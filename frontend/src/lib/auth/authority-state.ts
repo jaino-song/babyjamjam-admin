@@ -5,6 +5,7 @@ import { useClientWizardStore } from "@/stores/client-wizard-store";
 import { useEmployeeDialogStore } from "@/stores/employee-dialog-store";
 import { useEmployeeWizardStore } from "@/stores/employee-wizard-store";
 import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { useTemplateStore } from "@/stores/template-store";
 import { safeStorageRemoveItem } from "@/lib/safe-storage";
 
@@ -35,6 +36,7 @@ export async function resetAuthorityState(
   activeClient.clear();
 
   useFormStore.getState().resetAll();
+  useMessageFormStore.getState().resetAll();
   useClientWizardStore.getState().reset();
   useEmployeeWizardStore.getState().reset();
   useClientDialogStore.getState().reset();

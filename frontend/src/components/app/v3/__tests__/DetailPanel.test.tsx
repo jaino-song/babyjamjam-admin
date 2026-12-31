@@ -140,6 +140,77 @@ describe("DetailPanel", () => {
     expect(goToList).toHaveBeenCalledTimes(1);
   });
 
+  it("renders the compact back action before the mode is measured and hides it above the breakpoint", () => {
+    const goToList = jest.fn();
+    const { rerender } = render(
+      <SplitLayoutContext.Provider value={{ goToList, isMobile: false, compactBelowBreakpointCss: true }}>
+        <DetailPanel data-component="desktop_v3_tests_split-layout_detail-panel-css-back" title="상세">{null}</DetailPanel>
+      </SplitLayoutContext.Provider>,
+    );
+    const back = screen.getByText("목록으로 돌아가기").closest("button")!;
+    // Compact CSS is width < 1280px (innerWidth < COMPACT_BREAKPOINT), so 1280px is desktop and must hide the back action.
+    expect(back).toHaveClass("min-[1280px]:hidden");
+    expect(back).not.toHaveClass("min-[1281px]:hidden");
+    expect(back).toHaveClass("w-full", "justify-start");
+    fireEvent.click(back);
+    expect(goToList).toHaveBeenCalledTimes(1);
+
+    // Measured compact mode: same button, always visible.
+    rerender(
+      <SplitLayoutContext.Provider value={{ goToList, isMobile: true, compactBelowBreakpointCss: true }}>
+        <DetailPanel data-component="desktop_v3_tests_split-layout_detail-panel-css-back" title="상세">{null}</DetailPanel>
+      </SplitLayoutContext.Provider>,
+    );
+    const measuredBack = screen.getByText("목록으로 돌아가기").closest("button");
+    expect(measuredBack).not.toHaveClass("min-[1280px]:hidden");
+    expect(measuredBack).toHaveClass("w-full", "justify-start");
+  });
+
+  it("keeps an explicit back action at its content width", () => {
+    render(
+      <SplitLayoutContext.Provider value={{ goToList: jest.fn(), isMobile: true, compactBelowBreakpointCss: true }}>
+        <DetailPanel
+          data-component="desktop_v3_tests_split-layout_detail-panel-explicit-back"
+          title="상세"
+          backAction={{ label: "직접 지정", onClick: jest.fn() }}
+        >
+          {null}
+        </DetailPanel>
+      </SplitLayoutContext.Provider>,
+    );
+    const back = screen.getByText("직접 지정").closest("button")!;
+    expect(back).not.toHaveClass("w-full");
+    expect(back).not.toHaveClass("justify-start");
+  });
+
+  it("keeps the measured automatic back action at its content width without the compact CSS opt-in", () => {
+    render(
+      <SplitLayoutContext.Provider value={{ goToList: jest.fn(), isMobile: true }}>
+        <DetailPanel data-component="desktop_v3_tests_split-layout_detail-panel-css-off-measured" title="상세">{null}</DetailPanel>
+      </SplitLayoutContext.Provider>,
+    );
+    const back = screen.getByText("목록으로 돌아가기").closest("button")!;
+    expect(back).not.toHaveClass("w-full");
+    expect(back).not.toHaveClass("justify-start");
+    expect(back).not.toHaveClass("min-[1280px]:hidden");
+  });
+
+  it("adds no header or back action without the compact CSS opt-in or without a header", () => {
+    const goToList = jest.fn();
+    const { container } = render(
+      <>
+        <SplitLayoutContext.Provider value={{ goToList, isMobile: false }}>
+          <DetailPanel data-component="desktop_v3_tests_split-layout_detail-panel-css-off" title="상세">{null}</DetailPanel>
+        </SplitLayoutContext.Provider>
+        <SplitLayoutContext.Provider value={{ goToList, isMobile: false, compactBelowBreakpointCss: true }}>
+          <DetailPanel data-component="desktop_v3_tests_split-layout_detail-panel-css-nohead">{null}</DetailPanel>
+        </SplitLayoutContext.Provider>
+      </>,
+    );
+    expect(container.querySelector('[data-slot="detail-panel-header"] button')).not.toBeInTheDocument();
+    expect(container.querySelector('[data-component="desktop_v3_tests_split-layout_detail-panel-css-nohead_header"]')).not.toBeInTheDocument();
+  });
+
   it("renders the optional stepper on the right side of the structured header", () => {
     render(
       <DetailPanel data-component="desktop_v3_tests_split-layout_detail-panel-8"
@@ -251,13 +322,15 @@ describe("DetailPanel", () => {
     });
   });
 
-  it("keeps the panel mounted while loading and skeletonizes only text chrome", () => {
+  it("keeps the header, tabs, main and footer mounted while loading detail content", () => {
     const onTabChange = jest.fn();
-    const { container } = render(
+    const panel = (isLoading: boolean) => (
       <DetailPanel data-component="desktop_v3_tests_split-layout_detail-panel-9"
-        isLoading
+        isLoading={isLoading}
         title="전자계약서 작성"
         subtitle="고객에게 전자계약서를 발송합니다"
+        loadingContent={<div role="status">불러오는 중</div>}
+        footer={<button type="button" disabled={isLoading}>저장</button>}
         tabs={
           <DetailTabs
             tabs={[
@@ -270,17 +343,88 @@ describe("DetailPanel", () => {
         }
       >
         <div data-testid="detail-loaded-body">본문</div>
+      </DetailPanel>
+    );
+    const { container, rerender } = render(panel(true));
+
+    const title = screen.getByRole("heading", { level: 2 });
+    const titleGroup = title.parentElement?.parentElement;
+    const skeleton = title.querySelector('[data-slot="skeleton"]');
+    const subtitle = screen.getByText("고객에게 전자계약서를 발송합니다");
+    const previewTab = screen.getByRole("tab", { name: "미리보기" });
+    const main = container.querySelector('[data-slot="detail-panel-main"]');
+    const scrollContent = container.querySelector('[data-slot="detail-panel-scroll-content"]');
+    const footer = screen.getByRole("contentinfo");
+    expect(title.textContent).toBe("\u200b");
+    expect(skeleton).toHaveClass("absolute");
+    expect(skeleton?.closest('[aria-hidden="true"]')).toBeInTheDocument();
+    expect(titleGroup?.parentElement).toHaveClass("flex-1");
+    expect(previewTab).toHaveAttribute("aria-disabled", "true");
+    expect(scrollContent).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.queryByTestId("detail-loaded-body")).not.toBeInTheDocument();
+
+    fireEvent.click(previewTab);
+    expect(onTabChange).not.toHaveBeenCalled();
+
+    rerender(panel(false));
+
+    expect(screen.getByRole("heading", { name: "전자계약서 작성" })).toBe(title);
+    expect(skeleton).not.toBeInTheDocument();
+    expect(screen.getByText("고객에게 전자계약서를 발송합니다")).toBe(subtitle);
+    expect(screen.getByRole("tab", { name: "미리보기" })).toBe(previewTab);
+    expect(previewTab).not.toHaveAttribute("aria-disabled");
+    expect(container.querySelector('[data-slot="detail-panel-main"]')).toBe(main);
+    expect(screen.getByRole("contentinfo")).toBe(footer);
+    expect(screen.getByTestId("detail-loaded-body")).toBeInTheDocument();
+    fireEvent.click(previewTab);
+    expect(onTabChange).toHaveBeenCalledWith("preview");
+  });
+  it("renders the reusable header notice beside the subtitle and hides it while loading", () => {
+    const { rerender } = render(
+      <DetailPanel
+        data-component="desktop_v3_tests_split-layout_detail-panel"
+        title="상세"
+        subtitle="부제"
+        headerNotice={{ tone: "warning", content: "계약서는 따로 확인해 주세요." }}
+      >
+        본문
       </DetailPanel>,
     );
 
-    expect(container.querySelector('[data-slot="detail-panel"]')).toBeInTheDocument();
-    expect(container.querySelector('[data-component="desktop_v3_tests_split-layout_detail-panel-9_header_title-group_title-row_title-skeleton"]')).toBeInTheDocument();
-    expect(container.querySelector('[data-component="desktop_v3_tests_split-layout_detail-panel-9_header_title-group_subtitle-skeleton"]')).toBeInTheDocument();
-    expect(container.querySelectorAll('[data-component="desktop_v3_detail-tabs_button_text-skeleton"]')).toHaveLength(2);
-    expect(container.querySelector('[data-slot="detail-panel-scroll-content"]')).toBeEmptyDOMElement();
-    expect(screen.queryByTestId("detail-loaded-body")).not.toBeInTheDocument();
+    const notice = screen.getByRole("status");
+    expect(notice).toHaveAttribute(
+      "data-component",
+      "desktop_v3_tests_split-layout_detail-panel_header_title-group_subtitle-row_notice",
+    );
+    expect(notice).toHaveTextContent("계약서는 따로 확인해 주세요.");
 
-    fireEvent.click(container.querySelector('[data-component="desktop_v3_detail-tabs_button"]') as HTMLElement);
-    expect(onTabChange).not.toHaveBeenCalled();
+    rerender(
+      <DetailPanel
+        data-component="desktop_v3_tests_split-layout_detail-panel"
+        title="상세"
+        subtitle="부제"
+        headerNotice={{ tone: "warning", content: "계약서는 따로 확인해 주세요." }}
+        isLoading
+      >
+        본문
+      </DetailPanel>,
+    );
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("keeps the header lines fixed only when asked, so the default panel is unchanged", () => {
+    const render1 = (stable: boolean) => render(
+      <DetailPanel data-component="desktop_v3_tests_split-layout_detail-panel" title="상세" stableHeaderLines={stable}>본문</DetailPanel>,
+    );
+    const { container, unmount } = render1(true);
+    const row = () => container.querySelector('[data-component$="_title-group_title-row"]');
+    expect(row()).toHaveClass("flex-nowrap", "h-[calc(26px*var(--glint-ui-scale,1))]");
+    expect(container.querySelector('[data-slot="panel-subtitle-row"]')).toBeInTheDocument();
+    unmount();
+
+    const plain = render1(false).container;
+    expect(plain.querySelector('[data-component$="_title-group_title-row"]')).toHaveClass("flex-wrap");
+    expect(plain.querySelector('[data-slot="panel-subtitle-row"]')).toBeNull();
   });
 });

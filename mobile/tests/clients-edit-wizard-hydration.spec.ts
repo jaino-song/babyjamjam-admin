@@ -34,6 +34,14 @@ const MOCK_CLIENT = {
   phone: "010-0000-9641",
   primaryEmployee: { id: 1, name: "최가나" },
   secondaryEmployee: { id: 2, name: "박지영" },
+  fetalType: "SINGLETON",
+  fetalConfirmation: "CONFIRMED",
+  babyCount: 1,
+  babies: [{ babyId: "saved-1", ordinal: 1 }],
+  historicalMaxOrdinal: 1,
+  providers: [{ slot: 0, employeeId: 1 }, { slot: 1, employeeId: 2 }],
+  babyAssignments: [{ babyId: "saved-1", ordinal: 1, providerSlot: 0 }],
+  allocationVersion: "opening-version",
   type: VOUCHER_TYPE,
   duration: 20,
   fullPrice: "2848000",
@@ -118,9 +126,9 @@ test.describe("clients edit wizard hydration", () => {
     const phoneInput = page.locator('input[placeholder="010-1234-5678"]');
     await expect(phoneInput).toHaveValue(MOCK_CLIENT.phone);
     // Existing six-digit birthdays normalize to the same ISO input as new entries.
-    const birthdayInput = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-input"]');
+    const birthdayInput = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-pending_birthday-input"]');
     await expect(birthdayInput).toHaveValue("1995-04-14");
-    const dueDateInput = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-input"]');
+    const dueDateInput = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-pending_due-date-input"]');
     await expect(dueDateInput).toHaveValue("2026-06-11");
     const addressInput = page.locator('input[placeholder="서울시 강남구..."]');
     await expect(addressInput).toHaveValue(MOCK_CLIENT.address);
@@ -137,6 +145,9 @@ test.describe("clients edit wizard hydration", () => {
 
     // ── Step 2 (서비스 설정 — 바우처/제공인력/요금/옵션) ──
     await expect(page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card"]')).toBeVisible();
+    const secondaryInput = page.getByRole("textbox", { name: "보조 제공인력 1", exact: true });
+    await expect(secondaryInput).toBeDisabled();
+    await expect(secondaryInput).toHaveValue("");
     // 가격 hydrate (1000s 단위 콤마 포매팅)
     const fullPriceInput = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_full-price-field_input-wrap"] input');
     await expect(fullPriceInput).toHaveValue("2,848,000");
@@ -155,9 +166,9 @@ test.describe("clients edit wizard hydration", () => {
     // ── Step 3 (계약 정보) ──
     await expect(page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_contract-status-card"]')).toBeVisible();
     await expect(page.getByRole("combobox", { name: "계약 상태", exact: true })).toBeVisible();
-    const startDateInput = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field_start-date-input"]');
+    const startDateInput = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field_pending_start-date-input"]');
     await expect(startDateInput).toHaveValue("2026-05-30");
-    const endDateInput = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field_end-date-input"]');
+    const endDateInput = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field_pending_end-date-input"]');
     // business-days 재계산이 덮어쓸 수 있는데, 정확한 결과는 휴일 캘린더
     // 의존이므로 ISO 모양만 확인.
     await expect(endDateInput).toHaveValue(/^\d{4}-\d{2}-\d{2}$/);
@@ -194,17 +205,18 @@ test.describe("clients edit wizard hydration", () => {
     });
 
     await page.goto("/clients/new");
-    await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_name-field_name-input"]').fill("자부담 신규 고객");
-    await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-input"]').fill("19900101");
-    await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-input"]').fill("2026-09-01");
-    await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field_phone-input"]').fill("01012345678");
+    await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_name-field_name-pending_name-input"]').fill("자부담 신규 고객");
+    await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-pending_birthday-input"]').fill("19900101");
+    await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-pending_due-date-input"]').fill("2026-09-01");
+    await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field_phone-pending_phone-input"]').fill("01012345678");
+    await page.getByPlaceholder("서울시 강남구...").fill("인천시 동구 송현로 100");
 
     const nextButton = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_actions"] button').nth(1);
     await expect(nextButton).toBeEnabled();
     await nextButton.click();
 
-    await expect(page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle_self-pay-button"]')).toHaveAttribute("aria-selected", "true");
-    await expect(page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field_select-wrap_select"]')).toHaveCount(0);
+    await expect(page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle-pending_toggle_self-pay-button"]')).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field_pending_select-wrap_select"]')).toHaveCount(0);
     await expect(page.getByText("정부지원금", { exact: true })).toHaveCount(0);
     await expect(page.getByText("본인부담금", { exact: true })).toHaveCount(0);
 

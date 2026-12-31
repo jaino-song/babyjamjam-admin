@@ -21,10 +21,10 @@ function LiveJobs() {
   return <ContractDocumentJobsPopover defaultOpen documentJobs={query.data} isLoading={query.isLoading} onOpenChange={onOpenChange} data-component={BASE} />;
 }
 
-function setup() {
+function setup(job = JOB) {
   const client = createTestQueryClient();
   const invalidate = jest.spyOn(client, "invalidateQueries");
-  const getJobs = jest.spyOn(eformsignApi, "getDocumentJobs").mockResolvedValue(makeJobList({ requiresAttention: [JOB] }));
+  const getJobs = jest.spyOn(eformsignApi, "getDocumentJobs").mockResolvedValue(makeJobList({ requiresAttention: [job] }));
   jest.spyOn(eformsignApi, "getDocumentJobSummary").mockResolvedValue(makeSummary({ unresolvedCount: 1, unresolvedJobIds: [JOB_ID] }));
   render(<QueryClientProvider client={client}><LiveJobs /></QueryClientProvider>);
   return { client, invalidate, getJobs };
@@ -87,6 +87,42 @@ describe.each([390, 1280])("document job retry at %spx", width => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: eformsignDocumentJobsQueryKeys.all });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["eformsign-documents"] });
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it.each([
+    ["retained", true],
+    ["expired", false],
+  ] as const)("records the exact operator-confirmed attempt with %s inputs", async (_inputs, retryable) => {
+    const confirmation = { intentId: "22222222-2222-4222-8222-222222222222", attemptCount: 2 };
+    const { getJobs } = setup({ ...JOB, retryable: false, nonDeliveryConfirmation: confirmation });
+    const post = jest.spyOn(api, "post").mockImplementation(async () => {
+      getJobs.mockResolvedValue(makeJobList({ requiresAttention: [{ ...JOB, retryable }] }));
+      return { data: undefined };
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /김하늘.*상세 보기/ }));
+    expect(screen.queryByRole("button", { name: "재시도" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "미발송 확인" }));
+    const dialog = await screen.findByRole("dialog", { name: "이폼사인에서 계약서가 없는 것을 확인했나요?" });
+    expect(dialog).toHaveAccessibleDescription(
+      "이폼사인에서 이 작업으로 생성되거나 발송된 계약서가 없음을 확인한 경우에만 선택해 주세요. " +
+      "확인 후 실패 목록에 재시도 버튼이 보이면 재시도해 주세요. " +
+      "입력값 보관 기간이 지나 재시도할 수 없으면 계약서 작성 화면에서 다시 입력해 제출해 주세요.",
+    );
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "미발송 확인" }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith(
+      `/eformsign-docs/dispatch-intents/${confirmation.intentId}/reconcile`,
+      { jobId: JOB_ID, attemptCount: confirmation.attemptCount },
+    ));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(post).toHaveBeenCalledTimes(1);
+    if (retryable) {
+      await openConfirmation();
+    } else {
+      fireEvent.click(await screen.findByRole("button", { name: /김하늘.*상세 보기/ }));
+      expect(screen.queryByRole("button", { name: "재시도" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "미발송 확인" })).not.toBeInTheDocument();
+    }
   });
 
   it("returns through back() and restores card focus and scroll even when a refreshed row remains", async () => {

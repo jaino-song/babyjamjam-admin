@@ -33,9 +33,12 @@ import { SettingsList } from "@/components/app/mobile-redesign/settings/Settings
 import {
   buildSettingsListItems,
   CLIENT_REGISTRATION_POLICY_ITEM_ID,
+  getServiceRecordReminderRuleId,
+  getServiceRecordRuleItemId,
   type SettingsListItem,
 } from "@/components/app/mobile-redesign/settings/settings-items";
-import { Spinner } from "@/components/ui/spinner";
+import { LoadingState } from "@/components/app/ui/LoadingState";
+import { Skeleton } from "@/components/ui/skeleton";
 import { StatusPill } from "@/components/app/ui/status-badge";
 import {
   useMessageTriggerRules,
@@ -157,7 +160,8 @@ export function MessagesSettingsPage(): ReactElement {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const selectedItemId = useSearchParams().get("item");
-  const branchId = useGetAuthUser().data?.branchId ?? null;
+  const auth = useGetAuthUser();
+  const branchId = auth.data?.branchId ?? null;
   const configKey = ["settings", "message-automation-config", branchId] as const;
   const configQuery = useQuery({ queryKey: configKey, queryFn: () => settingsApi.getMessageAutomationConfig(branchId!), enabled: Boolean(branchId) });
   const [draftState, setDraftState] = useState<{ branchId: string; expectedVersion: string | null; configuration: MessageAutomationPolicyConfiguration } | null>(null);
@@ -263,6 +267,10 @@ export function MessagesSettingsPage(): ReactElement {
     }),
   });
   const displayConfiguration = configQuery.isError || !persisted?.permissions.canRead ? undefined : configuration;
+  const configurationPending = !configQuery.data && (auth.isLoading || configQuery.isLoading || configQuery.isPaused);
+  const approvalPending = !approvalQuery.data && (approvalQuery.isLoading || approvalQuery.isPaused);
+  const policiesPending = !policiesQuery.data && (policiesQuery.isLoading || policiesQuery.isPaused);
+  const serviceRecordLinkPending = !triggerRulesQuery.data && (triggerRulesQuery.isLoading || triggerRulesQuery.isPaused);
   const items = useMemo(
     () =>
       buildSettingsListItems({
@@ -277,11 +285,16 @@ export function MessagesSettingsPage(): ReactElement {
               }
             : policy,
         ),
+        serviceRecordReminderRules: triggerRulesQuery.data,
         clientAutoRegistration:
           clientRegistration.policy?.clientAutoRegistration ?? false,
         policyActivations: policiesQuery.data?.policyActivations,
         configuration: displayConfiguration,
         canWriteConfiguration: canWriteConfig,
+        configurationPending,
+        clientRegistrationPending: clientRegistration.isLoading,
+        policiesPending,
+        serviceRecordLinkPending,
       }),
     [
       approvalQuery.data,
@@ -291,6 +304,10 @@ export function MessagesSettingsPage(): ReactElement {
       triggerRulesQuery.data,
       canWriteConfig,
       displayConfiguration,
+      configurationPending,
+      clientRegistration.isLoading,
+      policiesPending,
+      serviceRecordLinkPending,
     ],
   );
   const selectedItem = useMemo(
@@ -298,8 +315,8 @@ export function MessagesSettingsPage(): ReactElement {
     [items, selectedItemId],
   );
   const isInitialLoading =
-    approvalQuery.isLoading ||
-    policiesQuery.isLoading ||
+    approvalPending ||
+    policiesPending ||
     clientRegistration.isLoading;
 
   const handleToggle = (id: string, enabled: boolean) => {
@@ -316,6 +333,20 @@ export function MessagesSettingsPage(): ReactElement {
       clientRegistration.updatePolicy.mutate({
         clientAutoRegistration: enabled,
       });
+      return;
+    }
+
+    const reminderRuleId = getServiceRecordReminderRuleId(id, triggerRulesQuery.data);
+    if (reminderRuleId !== null) {
+      serviceRecordLinkMutation.mutate(
+        { id: reminderRuleId, dto: { isActive: enabled } },
+        {
+          onError: (error) => toast({
+            variant: "destructive",
+            description: getUserErrorMessage(error, "메시지 설정을 저장하지 못했어요"),
+          }),
+        },
+      );
       return;
     }
 
@@ -389,7 +420,13 @@ export function MessagesSettingsPage(): ReactElement {
     }
 
     if (["trigger-dispatch", "trigger-job-retry", "sms-retry", PAST_TRIGGER_POLICY_ID, "duplicate-send-confirmation", "quiet-hours"].includes(selectedItem.id)) {
-      if (configQuery.isLoading) return <Spinner data-component={`${detailBase}_loading`} role="status" aria-label="메시지 설정을 불러오는 중" />;
+      if (configurationPending) {
+        return <div data-component={`${detailBase}_pending`} className="flex flex-col gap-3">
+          <LoadingState label="메시지 설정을 불러오는 중" className="sr-only" data-component={`${detailBase}_loading`} />
+          <Skeleton className="h-32 w-full" data-component={`${detailBase}_pending_summary`} aria-hidden="true" />
+          <Skeleton className="h-16 w-full" data-component={`${detailBase}_pending_field`} aria-hidden="true" />
+        </div>;
+      }
       if (!configuration || !persisted?.permissions.canRead || configQuery.isError || !branchId) return <p role="alert">메시지 설정을 불러올 수 없습니다. 다시 불러온 뒤 편집해 주세요.</p>;
       return <div data-component={`${detailBase}_configuration`} className="flex flex-col gap-3">
         <DetailContent data-component={`${detailBase}_detail-content`} item={selectedItem} />
@@ -405,9 +442,11 @@ export function MessagesSettingsPage(): ReactElement {
     );
   })();
   const detailStatusLabel =
-    selectedItem?.kind === "tenant-application" ||
-    selectedItem?.kind === "automation-policy" ||
-    selectedItem?.kind === "duplicate-send-policy"
+    !selectedItem?.statusPending && (
+      selectedItem?.kind === "tenant-application" ||
+      selectedItem?.kind === "automation-policy" ||
+      selectedItem?.kind === "duplicate-send-policy"
+    )
       ? selectedItem.statusLabel
       : null;
 
@@ -455,13 +494,14 @@ export function MessagesSettingsPage(): ReactElement {
                     ? policyActivationMutation.variables?.policyId ?? null
                     : null) ??
                   (serviceRecordLinkMutation.isPending
-                    ? "service-feedback-link"
+                    ? getServiceRecordRuleItemId(serviceRecordLinkMutation.variables?.id, triggerRulesQuery.data)
                     : null) ??
                   (clientRegistration.updatePolicy.isPending
                     ? CLIENT_REGISTRATION_POLICY_ITEM_ID
                     : null)
                 }
-                isLoading={isInitialLoading}
+                isLoading={approvalPending || policiesPending}
+                policiesPending={policiesPending}
                 policiesError={policiesQuery.isError}
                 onRetryPolicies={() => policiesQuery.refetch()}
                 approvalError={approvalQuery.isError}
@@ -484,7 +524,7 @@ export function MessagesSettingsPage(): ReactElement {
         </div>
       </div>
     </section>
-    <ApprovalTwoButtonModal data-component={`${SETTINGS_PAGE_BASE}_leave-modal`} open={leaveOpen} onOpenChange={setLeaveOpen} title="변경 내용을 취소할까요?" description="저장하지 않은 변경 내용은 취소됩니다." isDescriptionVisuallyHidden={false} approvalLabel="변경 취소" onApprove={() => { cancelConfig(); setLeaveOpen(false); const action = leaveAction.current; leaveAction.current = null; action?.(); }} />
+    <ApprovalTwoButtonModal data-component={`${SETTINGS_PAGE_BASE}_leave-modal`} open={leaveOpen} onOpenChange={setLeaveOpen} title="변경 내용을 취소할까요?" description="저장하지 않은 변경 내용은 취소됩니다. 변경 내용을 취소할까요?" isDescriptionVisuallyHidden={false} approvalLabel="변경 취소" onApprove={() => { cancelConfig(); setLeaveOpen(false); const action = leaveAction.current; leaveAction.current = null; action?.(); }} />
     </>
   );
 }

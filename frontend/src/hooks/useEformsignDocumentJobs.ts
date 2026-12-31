@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { focusManager, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
     eformsignApi,
@@ -12,6 +12,7 @@ import {
     type EnqueueEformsignDocumentJobResponse,
     type FinalizeEformsignDocumentJobRequest,
 } from "@/services/api";
+import type { ContractNonDeliveryConfirmation } from "@/services/eformsign";
 import { eformsignQueryKeys } from "@/hooks/useEformsignDocuments";
 import { clientKeys } from "@/features/clients/hooks/keys";
 import { isBranchContextAligned, useActiveBranchId } from "@/features/system-templates/branch-context";
@@ -78,12 +79,15 @@ export interface UseEformsignDocumentJobsOptions {
      * can see it, and it would otherwise poll every 3 s on every page.
      */
     fetchWhenActive?: boolean;
+    /** Poll the list in hidden tabs. Foreground-only polling refreshes on visibility or visible reconnect. */
+    refetchIntervalInBackground?: boolean;
 }
 
 export function useEformsignDocumentJobs({
     isAuthenticated = true,
     isPopoverOpen = false,
     fetchWhenActive = true,
+    refetchIntervalInBackground = true,
 }: UseEformsignDocumentJobsOptions = {}) {
     const activeBranchId = useActiveBranchId();
     const branchContextReady = isBranchContextAligned(activeBranchId);
@@ -102,8 +106,11 @@ export function useEformsignDocumentJobs({
         },
         enabled: shouldFetchList,
         refetchInterval: shouldFetchList ? JOB_LIST_REFETCH_INTERVAL_MS : false,
-        refetchIntervalInBackground: true,
-        refetchOnWindowFocus: false,
+        refetchIntervalInBackground,
+        refetchOnWindowFocus: refetchIntervalInBackground ? false : "always",
+        ...(!refetchIntervalInBackground && {
+            refetchOnReconnect: (): "always" | true => focusManager.isFocused() ? "always" : true,
+        }),
     });
 
     return {
@@ -196,6 +203,17 @@ export function useRetryDocumentJob() {
     return useMutation<RetryEformsignDocumentJobResponse, Error, string>({
         networkMode: "always",
         mutationFn: (jobId) => eformsignApi.retryDocumentJob(jobId),
+        onSuccess: async () => {
+            await invalidateDocumentJobQueries(queryClient);
+        },
+    });
+}
+
+export function useConfirmContractNonDelivery() {
+    const queryClient = useQueryClient();
+    return useMutation<void, Error, { jobId: string; confirmation: ContractNonDeliveryConfirmation }>({
+        networkMode: "always",
+        mutationFn: ({ jobId, confirmation }) => eformsignApi.confirmContractNonDelivery(jobId, confirmation),
         onSuccess: async () => {
             await invalidateDocumentJobQueries(queryClient);
         },

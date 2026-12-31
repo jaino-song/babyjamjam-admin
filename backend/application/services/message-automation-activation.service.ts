@@ -1,3 +1,5 @@
+import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
+import { isRecordLinkGroup } from "./service-record-link-group-source";
 import { lockClientForScheduleWrite } from "application/policies/employee-schedule-invariants.policy";
 import { RECEIPT_RECOVERY_PREFIX } from "domain/constants/receipt-job-recovery";
 import { hasApprovedReceiptSender } from "./message-sender-approval.service";
@@ -81,12 +83,14 @@ type RetryRuleLockRow = {
 };
 
 /**
- * What an automatic retry may rely on, read from the rule row locked by the
- * retry boundary: the rule's CURRENT 대상 고객 상태 / 실패 시 재전송 (규칙
- * 메시지-04) and the client the source job belongs to.
+ * The current rule policy and the source job's client and schedule,
+ * read while the retry boundary holds the rule and job locks.
  */
 export interface AutomaticRetryRulePolicy extends RuleSendPolicy {
     clientId: number | null;
+    employeeScheduleId: number | null;
+    eventType: string;
+    recipientType: string;
 }
 
 /**
@@ -364,6 +368,14 @@ export class MessageAutomationActivationService {
 
             // A recovered receipt must re-prove its own document generation
             // even on a definite transport retry. Match its source lock order.
+            if (isRecordLinkGroup(candidate) && candidate.clientId !== null) {
+                // Retry authorization locks the rule and source job below.
+                // Take the grouped sender's aggregate locks before either row.
+                await lockServiceRecordWriteSet(transaction, {
+                    branchId, clientId: candidate.clientId,
+                    ...(candidate.employeeScheduleId === null ? {} : { scheduleIds: [candidate.employeeScheduleId] }),
+                });
+            }
             if (candidate.dedupeKey.startsWith(RECEIPT_RECOVERY_PREFIX)) {
                 await hasApprovedReceiptSender(transaction, branchId);
                 if (candidate.clientId !== null) await lockClientForScheduleWrite(transaction, branchId, candidate.clientId);
@@ -423,6 +435,9 @@ export class MessageAutomationActivationService {
                     retryOnFailure: lockedRule.retry_on_failure,
                 }),
                 clientId: job.clientId,
+                employeeScheduleId: job.employeeScheduleId,
+                eventType: job.rule.eventType,
+                recipientType: job.rule.recipientType,
             };
             return { allowed: true, applies: true, value: await work(transaction, rulePolicy) };
         });

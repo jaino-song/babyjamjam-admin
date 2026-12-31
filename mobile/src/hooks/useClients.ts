@@ -1,9 +1,12 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, type QueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useCallback } from "react";
+
 import { api } from "@/lib/api/client";
-import { dashboardQueryKeys } from "@/hooks/useDashboardAnalytics";
+import { acknowledgeDashboardDueEdit, confirmClientDeleted, invalidateDashboardAfterClientWrite } from "@/hooks/useDashboardDue";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
+import { employeeQueryKeys } from "@/hooks/useEmployees";
 import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
 import {
     removeById,
@@ -17,6 +20,8 @@ import type {
     UpdateClientDto, 
     PaginatedResponse 
 } from "@/lib/client/types";
+
+import { clientMutationKeys } from "./client-mutation-keys";
 
 interface UseClientsOptions {
     refetchOnMount?: boolean | "always";
@@ -84,12 +89,22 @@ export function useAllClients() {
 }
 
 // Fetch single client by ID
-export function useClient(id: number) {
-    return useQuery<Client>({
+type FreshClientResult = Omit<UseQueryResult<Client>, "data"> & { data: Client | undefined };
+
+export function useClient(id: number): UseQueryResult<Client>;
+export function useClient(id: number, options: { freshOnMount: true }): FreshClientResult;
+export function useClient(id: number, options?: { freshOnMount: true }): FreshClientResult {
+    const result = useQuery<Client>({
         queryKey: clientQueryKeys.detail(id),
         queryFn: () => fetchClient(id),
         enabled: isValidClientId(id),
+        ...(options?.freshOnMount ? { refetchOnMount: "always", staleTime: 0 } as const : {}),
     });
+    if (!options?.freshOnMount) return result;
+    // The wizard snapshots a version for the lifetime of the form. A failed
+    // refetch also changes isFetchedAfterMount, so never pair it with cached data.
+    if (result.isFetchedAfterMount && result.isSuccess && !result.isFetching && !result.isPlaceholderData) return result;
+    return { ...result, data: undefined };
 }
 
 // Fetch filtered clients
@@ -121,7 +136,7 @@ export function useCreateClient() {
             queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
             // Dashboard summary counters derive from clients (review finding:
             // with staleTime 60s they otherwise show stale counts post-mutation).
-            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.analytics() });
+            invalidateDashboardAfterClientWrite(queryClient);
         },
     });
 }
@@ -130,12 +145,16 @@ export function useCreateClient() {
 export function useUpdateClient() {
     const queryClient = useQueryClient();
 
-    return useMutation({
+    const mutation = useMutation({
+        mutationKey: clientMutationKeys.update(),
         mutationFn: async ({ id, dto }: { id: number; dto: UpdateClientDto }) => {
             const { data } = await api.patch(`/clients/${id}`, dto);
             return data as Client;
         },
         onSuccess: (_, variables) => {
+            // Capture before invalidation can land post-commit data. The first
+            // render that sees success may already be displaying that data.
+            const sources = acknowledgeDashboardDueEdit(queryClient, variables);
             queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
             queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(variables.id) });
             // Invalidate all client queries (lists + details) using prefix match
@@ -144,9 +163,63 @@ export function useUpdateClient() {
             queryClient.invalidateQueries({ 
                 queryKey: clientQueryKeys.detail(variables.id) 
             });
-            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.analytics() });
+            invalidateDashboardAfterClientWrite(queryClient, sources);
         },
     });
+
+    // Give each mutation its own WeakMap key even if callers reuse the input object.
+    const { mutate, mutateAsync } = mutation;
+    const submit = useCallback<typeof mutate>((variables, options) => mutate({ ...variables }, options), [mutate]);
+    const submitAsync = useCallback<typeof mutateAsync>(
+        (variables, options) => mutateAsync({ ...variables }, options), [mutateAsync],
+    );
+    return { ...mutation, mutate: submit, mutateAsync: submitAsync };
+}
+
+const terminationDto = { serviceStatus: "terminated", confirmTermination: true } satisfies UpdateClientDto;
+
+function invalidateClientQueries(queryClient: QueryClient, id?: number): void {
+    void queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
+    if (id !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: clientQueryKeys.detail(id) });
+    }
+}
+
+export function invalidateClientTermination(
+    queryClient: QueryClient,
+    id?: number,
+    sources?: ReturnType<typeof acknowledgeDashboardDueEdit>,
+): void {
+    invalidateClientQueries(queryClient, id);
+    void queryClient.invalidateQueries({ queryKey: employeeQueryKeys.all });
+    void queryClient.invalidateQueries({
+        queryKey: id === undefined ? serviceRecordQueryKeys.clientOverviews() : serviceRecordQueryKeys.clientOverview(id),
+    });
+    void queryClient.invalidateQueries({ queryKey: messageTriggerKeys.all });
+    void queryClient.invalidateQueries({ queryKey: ["messages", "logs"] });
+    invalidateDashboardAfterClientWrite(queryClient, sources);
+}
+
+export function useTerminateClient() {
+    const queryClient = useQueryClient();
+
+    const refreshAfterStale = useCallback((id: number) => {
+        invalidateClientQueries(queryClient, id);
+    }, [queryClient]);
+
+    const { mutateAsync, isPending } = useMutation({
+        mutationKey: clientMutationKeys.update(),
+        mutationFn: async (id: number) => {
+            const { data } = await api.patch<Client>(`/clients/${id}`, terminationDto);
+            return data;
+        },
+        onSuccess: (_, id) => {
+            const sources = acknowledgeDashboardDueEdit(queryClient, { id, dto: terminationDto });
+            invalidateClientTermination(queryClient, id, sources);
+        },
+    });
+
+    return { mutateAsync, isPending, refreshAfterStale };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -187,6 +260,7 @@ export function useDeleteClient() {
     const queryClient = useQueryClient();
 
     return useMutation<void, Error, number, { previous: QuerySnapshot }>({
+        mutationKey: clientMutationKeys.delete(),
         mutationFn: async (id: number) => {
             await api.delete(`/clients/${id}`);
         },
@@ -206,9 +280,13 @@ export function useDeleteClient() {
         onError: (_error, _id, context) => {
             if (context?.previous) restoreQueries(queryClient, context.previous);
         },
+        onSuccess: (_data, id) => {
+            // Keep the row hidden before the mutation stops being pending.
+            confirmClientDeleted(queryClient, id);
+        },
         onSettled: () => {
             queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
-            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.analytics() });
+            invalidateDashboardAfterClientWrite(queryClient);
             // Backend client deletion also cancels that client's pending jobs.
             queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
         },

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createProblemDetails } from "@babyjamjam/shared";
 
@@ -22,6 +22,11 @@ jest.mock("@/services/api", () => ({
 
 const mockCheckEmailExists = jest.mocked(authApi.checkEmailExists);
 
+function setupUserWithFakeTimers() {
+  jest.useFakeTimers();
+  return userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+}
+
 describe("RegisterPage", () => {
   beforeEach(() => {
     mockPush.mockReset();
@@ -29,9 +34,12 @@ describe("RegisterPage", () => {
     mockCheckEmailExists.mockReset();
     mockCheckEmailExists.mockResolvedValue({ exists: false });
   });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
 
   it("advances to the profile step when the account fields are valid", async () => {
-    const user = userEvent.setup();
+    const user = setupUserWithFakeTimers();
 
     render(<RegisterPage />);
 
@@ -40,9 +48,8 @@ describe("RegisterPage", () => {
     await user.type(screen.getByLabelText("비밀번호"), "Password1!");
     await user.type(screen.getByLabelText("비밀번호 확인"), "Password1!");
 
-    await waitFor(() => {
-      expect(mockCheckEmailExists).toHaveBeenCalledWith("new.user@example.com");
-    });
+    await act(async () => { jest.advanceTimersByTime(250); });
+    expect(mockCheckEmailExists).toHaveBeenCalledWith("new.user@example.com");
 
     await user.click(screen.getByRole("button", { name: "다음" }));
 
@@ -62,9 +69,8 @@ describe("RegisterPage", () => {
       await user.type(screen.getByLabelText("이름"), "테스트");
       await user.type(screen.getByLabelText("비밀번호"), "Password1!");
       await user.type(screen.getByLabelText("비밀번호 확인"), "Password1!");
-      await waitFor(() => {
-        expect(mockCheckEmailExists).toHaveBeenCalledWith("new.user@example.com");
-      });
+      await act(async () => { jest.advanceTimersByTime(250); });
+      expect(mockCheckEmailExists).toHaveBeenCalledWith("new.user@example.com");
       await user.click(screen.getByRole("button", { name: "다음" }));
       return screen.findByLabelText("전화번호");
     };
@@ -130,25 +136,26 @@ describe("RegisterPage", () => {
     });
 
     it("keeps the email duplicate-check status in the email slot", async () => {
-      const user = userEvent.setup();
+      const user = setupUserWithFakeTimers();
       render(<RegisterPage />);
 
       await user.type(screen.getByLabelText("이메일"), "new.user@example.com");
 
-      await waitFor(() => {
-        expect(slotOf(screen.getByLabelText("이메일"))).toHaveTextContent("이메일 확인됨");
-      });
+      await act(async () => { jest.advanceTimersByTime(250); });
+      expect(slotOf(screen.getByLabelText("이메일"))).toHaveTextContent("이메일 확인됨");
       expect(document.querySelector(".auth-input-trailing")).toBeNull();
     });
 
     it("leaves an unchecked email unconfirmed before its lookup settles", async () => {
+      jest.useFakeTimers();
       render(<RegisterPage />);
       const email = screen.getByLabelText("이메일");
       fireEvent.change(email, { target: { value: "new.user@example.com" } });
       expect(slotOf(email)).toBeEmptyDOMElement();
 
-      await waitFor(() => expect(mockCheckEmailExists).toHaveBeenCalledWith("new.user@example.com"));
-      expect(await screen.findByText("이메일 확인됨")).toBeInTheDocument();
+      await act(async () => { jest.advanceTimersByTime(250); });
+      expect(mockCheckEmailExists).toHaveBeenCalledWith("new.user@example.com");
+      expect(screen.getByText("이메일 확인됨")).toBeInTheDocument();
       fireEvent.change(email, { target: { value: "another@example.com" } });
 
       expect(slotOf(email)).toBeEmptyDOMElement();
@@ -156,7 +163,7 @@ describe("RegisterPage", () => {
     });
 
     it("hints while the phone number is incomplete and errors once it is left", async () => {
-      const user = userEvent.setup();
+      const user = setupUserWithFakeTimers();
       render(<RegisterPage />);
       const phone = await fillAccountStep(user);
 
@@ -172,7 +179,7 @@ describe("RegisterPage", () => {
     });
 
     it("types the birth date as digits and reports a partial one after leaving it", async () => {
-      const user = userEvent.setup();
+      const user = setupUserWithFakeTimers();
       render(<RegisterPage />);
       await fillAccountStep(user);
       const birth = screen.getByLabelText("생년월일");
@@ -189,7 +196,7 @@ describe("RegisterPage", () => {
     });
 
     it("stays on the profile step and shows both messages when 다음 is pressed with nothing filled in", async () => {
-      const user = userEvent.setup();
+      const user = setupUserWithFakeTimers();
       render(<RegisterPage />);
       const phone = await fillAccountStep(user);
 
@@ -204,7 +211,7 @@ describe("RegisterPage", () => {
     });
 
     it("sends a duplicate phone back to the profile step and focuses the phone field", async () => {
-      const user = userEvent.setup();
+      const user = setupUserWithFakeTimers();
       jest.mocked(authApi.register).mockRejectedValue({
         response: { status: 409, data: { code: "P2002", field: "phone" } },
       });
@@ -224,7 +231,7 @@ describe("RegisterPage", () => {
     });
 
     it("shows the same exact duplicate-phone copy for a REQUEST_CONFLICT problem", async () => {
-      const user = userEvent.setup();
+      const user = setupUserWithFakeTimers();
       jest.mocked(authApi.register).mockRejectedValue({
         response: { status: 409, data: createProblemDetails({ code: "REQUEST_CONFLICT", requestId: "test", errors: [{ pointer: "/phone", code: "INVALID_VALUE", detail: "Invalid value" }] }) },
       });

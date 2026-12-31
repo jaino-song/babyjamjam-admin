@@ -1,5 +1,5 @@
 /**
- * The guide's demo player: five scripted loops that act on a miniature, decorative copy of the
+ * The guide's demo player: scripted loops that act on a miniature, decorative copy of the
  * service-record screens (touch indicator, typing, page swaps, signature, modal, spotlight).
  *
  * It drives plain DOM through refs (the mini screen is not React state), so every wait goes through a
@@ -10,11 +10,11 @@
 import { summarizeErrorForLog } from "@babyjamjam/shared";
 import styles from "./ServiceRecordGuide.module.css";
 
-export type DemoName = "basics" | "grid" | "form" | "sign" | "edit";
+export type DemoName = "basics" | "grid" | "form" | "sign" | "missing" | "pending" | "undo" | "edit";
 
 /** Loop lengths in ms, refined from every completed loop so the progress bar stays honest. */
 const EXPECTED_LOOP_MS: Record<DemoName, number> = {
-    basics: 14000, grid: 12000, form: 22000, sign: 16000, edit: 24000,
+    basics: 14000, grid: 12000, form: 22000, sign: 16000, missing: 15000, pending: 21000, undo: 10000, edit: 24000,
 };
 const loopMs: Record<DemoName, number> = { ...EXPECTED_LOOP_MS };
 
@@ -150,16 +150,19 @@ function head(crumb: string, progress = 3): string {
 const back = () => `<div class="${cls("m-back")}">이전</div>`;
 const title = (text: string, badge = "") => `<div class="${cls("m-title")}">${text}${badge ? `<span class="${cls("status")}">${badge}</span>` : ""}</div>`;
 const footer = (label = "다음", disabled = false, deletable = false) => `<div class="${cls("m-foot")}">${deletable ? `<div class="${cls("m-btn delete-outline")}" data-g="del">기록 삭제</div>` : ""}<div class="${cls(`m-btn ${disabled ? "off" : ""}`.trim())}" data-g="go">${label}</div></div>`;
-const modal = (): string => `<div class="${cls("m-modal")}"><div class="${cls("m-box")}"><h4></h4><p></p><div class="${cls("acts")}"><div class="${cls("m-btn cancel")}">취소</div><div class="${cls("m-btn")}" data-g="mok">확인</div></div></div></div><div class="${cls("toast")}"></div>`;
+const modal = (): string => `<div class="${cls("m-modal")}"><div class="${cls("m-box")}"><p class="${cls("m-question")}"></p><div class="${cls("acts")}"><div class="${cls("m-btn cancel")}">취소</div><div class="${cls("m-btn")}" data-g="mok">확인</div></div></div></div><div class="${cls("toast")}"></div>`;
 
-type CardState = "done" | "current" | "locked";
-function cardHTML(index: number, state: CardState): string {
-    const label = { done: "제출완료", current: "입력 가능", locked: "대기" }[state];
-    const date = state === "done" ? `2026.11.${String(index + 1).padStart(2, "0")}` : "";
+type CardState = "done" | "current" | "pending" | "locked";
+function cardHTML(index: number, state: CardState, providedDay?: number): string {
+    const label = { done: "제출완료", current: "입력 가능", pending: "입력 가능", locked: "대기" }[state];
+    const date = providedDay ? `2026.12.${providedDay}` : state === "done" ? `2026.11.${String(index + 1).padStart(2, "0")}` : "";
     return `<div class="${cls(`card ${state}`)}" data-g="c${index}"><div class="${cls("d")}">${date}</div><div class="${cls("n")}">${index}</div><div class="${cls("s")}">${label}</div></div>`;
 }
-function gridScreen(states: CardState[]): string {
-    return `${head("3단계 · 일자별 기록")}<div class="${cls("m-body")}"><div class="${cls("grid-heading")}">${title("제공기록표")}<span>사용방법</span></div><div class="${cls("m-help")}">제출된 기록은 눌러서 수정할 수 있습니다.</div><div class="${cls("cards")}">${states.map((state, index) => cardHTML(index + 1, state)).join("")}</div></div>${footer("다음 회차 입력")}${modal()}`;
+function sessionFooter(remove: boolean): string {
+    return `<div class="${cls("m-foot")}"><div class="${cls(remove ? "m-btn delete-outline" : "m-btn session-outline")}" data-g="extra">${remove ? "추가된 회차 삭제" : "누락 회차 추가"}</div><div class="${cls("m-btn")}" data-g="go">${remove ? "다음" : "다음 회차 입력"}</div></div>`;
+}
+function gridScreen(states: CardState[], dates?: number[]): string {
+    return `${head("3단계 · 일자별 기록")}<div class="${cls("m-body")}"><div class="${cls("grid-heading")}">${title("제공기록표")}<span>사용방법</span></div><div class="${cls("m-help")}">제출된 기록은 눌러서 수정할 수 있습니다.</div><div class="${cls("cards")}">${states.map((state, index) => cardHTML(index + 1, state, dates?.[index])).join("")}</div></div>${sessionFooter(false)}${modal()}`;
 }
 
 const PAGES = {
@@ -189,30 +192,45 @@ function reviewRow(label: string, value: string, id = "", extra = ""): string {
 function section(label: string, content: string, editId = "", tone = ""): string {
     return `<div class="${cls("sec")}"><div class="${cls("sec-h")}"><span class="${cls(`section-tag ${tone}`.trim())}">${label}</span>${editId ? `<span class="${cls("edit")}" data-g="${editId}">수정</span>` : ""}</div>${content}</div>`;
 }
-function reviewHTML(submitted: boolean): string {
+function reviewHTML(submitted: boolean, date = "2026.11.05"): string {
     return section("산모", reviewRow("① 회음절개부위 (또는 수술부위)", "이상없음") + reviewRow("② 유방상태", "이상없음") + reviewRow("③ 배뇨/배변", "이상없음") + reviewRow("④ 좌욕", "실시") + reviewRow("⑤ 식사/간식", "식사 2회 · 간식 1회"), submitted ? "e-mom" : "", "warm")
         + section("신생아", reviewRow("⑥ 체온", "36.6℃") + reviewRow("⑦ 수면 양상", "잘 잠") + reviewRow("⑧ 모유수유", "6회") + reviewRow("⑨ 분유수유", "1회 · 회당 60ml") + reviewRow("⑩ 배변양상", "정상변 (노란색)") + reviewRow("⑪ 목욕·제대관리", "실시"), submitted ? "e-baby" : "")
         + section("서비스 기록", reviewRow("기타 서비스 (필요 시 기재)", "입력 없음", "", "rw-note") + reviewRow("특이사항 (필요 시 기재)", "오후 수유 시간 조정", "", "rw-note") + reviewRow("결제 확인", "✓ 확인 완료", "", "payment"), submitted ? "e-svc" : "")
-        + (submitted ? `<span class="${cls("done-chip on")}">서명 완료 · 2026.11.02</span>` : `<div class="${cls("signature")}"><div class="${cls("sig-l")}">산모 서명 <small>지우기</small></div><div class="${cls("sig")}"><span class="${cls("hint")}">여기에 손가락으로 서명해 주세요</span><svg viewBox="0 0 208 74"><path data-g="sigpath" d="${SIGN_PATH}" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" visibility="hidden"/></svg></div><div class="${cls("sig-note")}">기록 내용을 확인하였음을 서명으로 확인합니다.</div><span class="${cls("done-chip")}" data-g="sigok">서명 완료 · 2026.11.05</span></div>`);
+        + (submitted ? `<span class="${cls("done-chip on")}">서명 완료 · 2026.11.02</span>` : `<div class="${cls("signature")}"><div class="${cls("sig-l")}">산모 서명 <small>지우기</small></div><div class="${cls("sig")}"><span class="${cls("hint")}">여기에 손가락으로 서명해 주세요</span><svg viewBox="0 0 208 74"><path data-g="sigpath" d="${SIGN_PATH}" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" visibility="hidden"/></svg></div><div class="${cls("sig-note")}">기록 내용을 확인하였음을 서명으로 확인합니다.</div><span class="${cls("done-chip")}" data-g="sigok">서명 완료 · ${date}</span></div>`);
 }
-const signScreen = (): string => `${head("4회차 · 기록 내용 확인 (4/4)", 4)}<div class="${cls("m-body")}">${back()}${title("기록 내용 확인")}${reviewHTML(false)}</div>${footer("확인", true)}${modal()}`;
+const signScreen = (session = 4): string => `${head(`${session}회차 · 기록 내용 확인 (4/4)`, 4)}<div class="${cls("m-body")}">${back()}${title("기록 내용 확인")}${reviewHTML(false, session === 8 ? "2026.12.25" : undefined)}</div>${footer("확인", true)}${modal()}`;
 const reviewScreen = (changed = false): string => `${head("1회차 · 기록 수정 (4/4)", 4)}<div class="${cls("m-body")}">${back()}${title("1회차 기록 수정", "제출완료")}${section("서비스 제공일", reviewRow("서비스 제공일", changed ? `<del>11.02</del> <strong>2026.11.05 (목)</strong>` : "2026.11.02 (월)", "r-date") + (changed ? `<p class="${cls("date-note")}">다른 회차 날짜는 바뀌지 않아요.</p>` : ""), "e-date", changed ? "warm" : "")}${reviewHTML(true)}</div>${footer("확인", false, true)}${modal()}`;
-const momScreen = (filled = true): string => `${head("4회차 · 산모 기록 (1/4)", 1)}<div class="${cls("m-body")}">${back()}<div class="${cls("session-chip")}" data-g="session">${filled ? "4회차 · 2026.11.05" : "4회차"}</div>${field("sd", "서비스 제공일", filled ? "2026-11-05" : "날짜를 선택하세요", filled ? "date-filled" : "")}${title("산모 기록")}${PAGES.mom}</div>${footer()}${modal()}`;
+function momScreen(filled = true, pending = false): string {
+    const session = pending ? "8회차" : "4회차";
+    const date = pending ? "2026-12-25" : "2026-11-05";
+    return `${head(`${session} · 산모 기록 (1/4)`, 1)}<div class="${cls("m-body")}">${back()}<div class="${cls("session-chip")}" data-g="session">${filled ? `${session} · ${date.replaceAll("-", ".")}` : session}</div>${field("sd", "서비스 제공일", filled ? date : "날짜를 선택하세요", filled ? "date-filled" : "")}${title("산모 기록")}${PAGES.mom}</div>${pending ? sessionFooter(true) : footer()}${modal()}`;
+}
 const recordScreen = (step: "baby" | "svc"): string => `${head(`4회차 · ${step === "baby" ? "신생아 기록 (2/4)" : "서비스 기록 (3/4)"}`, step === "baby" ? 2 : 3)}<div class="${cls("m-body")}">${back()}${title(step === "baby" ? "신생아 기록" : "서비스 기록")}${PAGES[step]}</div>${footer()}${modal()}`;
 
 const GRID_STATES: CardState[] = ["done", "done", "done", "current", "locked", "locked", "locked", "locked", "locked", "locked"];
 
-/** A miniature of the captured November sheet; its body never shares the background scroll area. */
-function calendarHTML(edit: boolean): string {
-    const taken: Record<number, string> = edit ? { 3: "2회차", 4: "3회차" } : { 2: "1회차", 3: "2회차", 4: "3회차" };
+const ORIGINAL_DAYS = [15, 16, 17, 18, 21, 22, 24, 28];
+function missingGrid(status: "before" | "pending" | "done"): string {
+    const dates = [...ORIGINAL_DAYS];
+    if (status !== "before") dates.splice(7, 0, 25);
+    const states: CardState[] = dates.map((day) => day === 25 && status === "pending" ? "pending" : "done");
+    if (status === "before") states.push("current");
+    return gridScreen(states, dates);
+}
+
+/** The sheet's body never shares the background scroll area. */
+function calendarHTML(edit: boolean, missing = false): string {
+    const taken: Record<number, string> = missing
+        ? Object.fromEntries(ORIGINAL_DAYS.map((day, i) => [day, `${i + 1}회차`]))
+        : edit ? { 3: "2회차", 4: "3회차" } : { 2: "1회차", 3: "2회차", 4: "3회차" };
     const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
-    const days = Array.from({ length: 30 }, (_, index) => {
+    const days = Array.from({ length: missing ? 31 : 30 }, (_, index) => {
         const day = index + 1;
         const own = edit && day === 2;
-        const blocked = !own && (index % 7 === 0 || index % 7 === 6 || day > 24 || Boolean(taken[day]));
-        return `<div class="${cls(`cal-day ${own ? "own" : blocked ? "blocked" : ""}`.trim())}" data-g="day-${day}" data-blocked="${blocked}" data-current="${own}"><b>${day}</b>${own || taken[day] ? `<small>${own ? "현재" : taken[day]}</small>` : ""}</div>`;
+        const blocked = missing ? day < 15 || day > 29 || Boolean(taken[day]) : !own && (index % 7 === 0 || index % 7 === 6 || day > 24 || Boolean(taken[day]));
+        return `<div class="${cls(`cal-day ${own ? "own" : blocked ? "blocked" : ""}`.trim())}" data-g="day-${day}" data-blocked="${blocked}" data-current="${own}"><b>${day}</b>${missing && day === 25 ? "<small>성탄절</small>" : own || taken[day] ? `<small>${own ? "현재" : taken[day]}</small>` : ""}</div>`;
     }).join("");
-    return `<div class="${cls("cal-overlay")}" data-slot="cal-overlay"><div class="${cls("cal-sheet")}" data-slot="cal-sheet"><i class="${cls("cal-handle")}"></i><div class="${cls("cal-title")}">${edit ? 1 : 4}회차 서비스 제공일<span>×</span></div><p class="${cls("cal-sub")}">${edit ? "현재 2026.11.02(월)" : "날짜를 골라 주세요."}</p><p class="${cls("cal-range")}">서비스 기간: 11.02(월) ~ 11.17(화)</p><div class="${cls("cal-month")}"><b>2026년 11월</b><span>‹ 10월</span><span>12월 ›</span></div><div class="${cls("cal-grid")}">${weekdays.map((day) => `<span class="${cls("weekday")}">${day}</span>`).join("")}${days}</div><div class="${cls("cal-legend")}"><span><i class="${cls("selected-key")}"></i>선택한 날</span><span><i></i>선택 가능</span><span><i class="${cls("blocked")}"></i>선택 불가</span></div><div class="${cls("cal-actions acts")}"><div class="${cls("m-btn cancel")}">취소</div><div class="${cls("m-btn off")}" data-g="calok" data-disabled="true">선택</div></div></div></div>`;
+    return `<div class="${cls("cal-overlay")}" data-slot="cal-overlay"><div class="${cls("cal-sheet")}" data-slot="cal-sheet"><i class="${cls("cal-handle")}"></i><div class="${cls("cal-title")}">${missing ? "서비스 제공일 선택" : `${edit ? 1 : 4}회차 서비스 제공일`}<span>×</span></div><p class="${cls("cal-sub")}">${missing ? "" : edit ? "현재 2026.11.02(월)" : "날짜를 골라 주세요."}</p><p class="${cls("cal-range")}">서비스 기간: ${missing ? "12.15(화) ~ 01.04(월)" : "11.02(월) ~ 11.17(화)"}</p><div class="${cls("cal-month")}"><b>2026년 ${missing ? 12 : 11}월</b><span>‹ ${missing ? 11 : 10}월</span><span>${missing ? 1 : 12}월 ›</span></div><div class="${cls("cal-grid")}">${weekdays.map((day) => `<span class="${cls("weekday")}">${day}</span>`).join("")}${missing ? "<span></span><span></span>" : ""}${days}</div><div class="${cls("cal-legend")}"><span><i class="${cls("selected-key")}"></i>선택한 날</span><span><i></i>선택 가능</span><span><i class="${cls("blocked")}"></i>선택 불가</span></div><div class="${cls("cal-actions acts")}"><div class="${cls("m-btn cancel")}">취소</div><div class="${cls("m-btn off")}" data-g="calok" data-disabled="true">확인</div></div></div></div>`;
 }
 
 /* ---------- touch indicator and actions ---------- */
@@ -289,10 +307,9 @@ async function toast(ctx: DemoCtx, text: string, ms = 1300) {
     removeClass(t, "on");
 }
 
-async function confirmModal(ctx: DemoCtx) {
+async function confirmModal(ctx: DemoCtx, session = 4) {
     const md = $(ctx.m, ".m-modal");
-    $(md, "h4").textContent = "제출하시겠어요?";
-    $(md, "p").textContent = "확인하면 4회차 기록이 제출됩니다.";
+    $(md, "p").textContent = `확인하면 ${session}회차 기록이 제출됩니다. 제출하시겠어요?`;
     ctx.m.dataset.overlay = "true";
     addClass(md, "on");
     await ctx.run.sleep(900);
@@ -301,14 +318,14 @@ async function confirmModal(ctx: DemoCtx) {
     ctx.m.dataset.overlay = "false";
 }
 
-async function openCalendar(ctx: DemoCtx, edit: boolean) {
+async function openCalendar(ctx: DemoCtx, edit: boolean, missing = false) {
     ctx.m.dataset.overlay = "true";
-    $(ctx.m, ".m-app").insertAdjacentHTML("beforeend", calendarHTML(edit));
+    $(ctx.m, ".m-app").insertAdjacentHTML("beforeend", calendarHTML(edit, missing));
     markSlots(ctx.m);
     await ctx.run.sleep(edit ? 900 : 800);
 }
-async function pickDay(ctx: DemoCtx) {
-    await tap(ctx, "#day-5", (day) => {
+async function pickDay(ctx: DemoCtx, dayNumber = 5) {
+    await tap(ctx, `#day-${dayNumber}`, (day) => {
         addClass(day, "selected");
         const ok = $(ctx.m, "#calok");
         removeClass(ok, "off");
@@ -406,6 +423,54 @@ async function drawSign(ctx: DemoCtx) {
     removeClass($(ctx.m, "#go"), "off");
 }
 
+function movementSheet(mode: "holiday" | "add" | "undo"): string {
+    const undo = mode === "undo";
+    const holiday = mode === "holiday";
+    const [heading, message, action] = holiday ? [
+        "12.25(금)에 근무하셨나요?",
+        "공휴일은 기본 서비스 제공일이 아니에요. 정말 8회차 제공기록을 이 날짜에 기록할까요?",
+        "계속하기",
+    ] : undo ? [
+        "추가한 회차를 삭제할까요?",
+        "12.25(금)에 추가한 8회차를 삭제하면 이후 회차가 하나씩 앞으로 당겨져요.",
+        "추가된 회차 삭제",
+    ] : [
+        "빠진 기록을 추가할까요?",
+        "12.25(금)의 기록을 8회차로 추가할까요? 기존의 8회차와 그 이후로 등록된 회차들은 하나씩 밀려요.",
+        "8회차로 추가하기",
+    ];
+    const rows = [
+        ["제공일", "현재", "변경 후"],
+        ["12.25(금)", undo ? "8회차" : "미작성", undo ? "삭제" : "8회차"],
+        ["12.28(월)", undo ? "9회차" : "8회차", undo ? "8회차" : "9회차"],
+    ];
+    const preview = rows.map((row) => `<div>${row.map((cell) => `<span>${cell}</span>`).join("")}</div>`).join("");
+    return `<div class="${cls("cal-overlay")}"><div class="${cls("cal-sheet movement-sheet")}">
+        <i class="${cls("cal-handle")}"></i><strong class="${cls("cal-title")}">${heading}</strong>
+        <p>${message}</p>
+        ${holiday ? "" : `<div class="${cls(undo ? "movement-table undo" : "movement-table")}">${preview}</div>`}
+        <div class="${cls(undo ? "m-btn destructive" : "m-btn")}" data-g="action">${action}</div>
+        <div class="${cls("m-btn session-outline")}">${undo ? "돌아가기" : "날짜 다시 선택"}</div>
+    </div></div>`;
+}
+
+async function openBlank(ctx: DemoCtx) {
+    setScreen(ctx.m, missingGrid("pending"));
+    await ctx.run.sleep(1200);
+    await tap(ctx, "#c8");
+    setScreen(ctx.m, momScreen(true, true));
+    ctx.m.querySelectorAll(toSelector(".ch.on")).forEach((chip) => removeClass(chip, "on"));
+    fillValue(ctx.m, "sd", "2026-12-25");
+    hideTouch(ctx);
+    await ctx.run.sleep(1450);
+}
+
+async function showResult(ctx: DemoCtx, status: "before" | "pending" | "done") {
+    hideTouch(ctx);
+    setScreen(ctx.m, missingGrid(status));
+    await ctx.run.sleep(2400);
+}
+
 /* ---------- demo scripts ---------- */
 
 const DEMOS: Record<DemoName, (ctx: DemoCtx) => Promise<void>> = {
@@ -477,6 +542,49 @@ const DEMOS: Record<DemoName, (ctx: DemoCtx) => Promise<void>> = {
         await toast(ctx, "4회차 기록이 제출됐어요", 1800);
     },
 
+    async missing(ctx) {
+        renderInitialFrame("missing", ctx.m);
+        await ctx.run.sleep(1200);
+        await tap(ctx, "#extra");
+        await openCalendar(ctx, false, true);
+        await pickDay(ctx, 25);
+        await closeCalendar(ctx);
+        for (const mode of ["holiday", "add"] as const) {
+            hideTouch(ctx);
+            setScreen(ctx.m, missingGrid("before") + movementSheet(mode));
+            await ctx.run.sleep(mode === "holiday" ? 2350 : 2600);
+            await tap(ctx, "#action");
+        }
+        await showResult(ctx, "pending");
+    },
+
+    async pending(ctx) {
+        await openBlank(ctx);
+        for (const id of ["p0", "b0", "u0", "z0"]) {
+            await tap(ctx, `#${id}`, (chip) => addClass(chip, "on"));
+        }
+        await type(ctx, "#meal", "2", 110);
+        await type(ctx, "#snack", "1", 110);
+        await tap(ctx, "#go");
+        setScreen(ctx.m, signScreen(8));
+        await drawSign(ctx);
+        await tap(ctx, "#go");
+        await confirmModal(ctx, 8);
+        hideTouch(ctx);
+        await showDone(ctx);
+        await showResult(ctx, "done");
+    },
+
+    async undo(ctx) {
+        await openBlank(ctx);
+        await tap(ctx, "#extra");
+        hideTouch(ctx);
+        setScreen(ctx.m, missingGrid("pending") + movementSheet("undo"));
+        await ctx.run.sleep(2700);
+        await tap(ctx, "#action");
+        await showResult(ctx, "before");
+    },
+
     async edit(ctx) {
         renderInitialFrame("edit", ctx.m);
         const submitted = $(ctx.m, "#c1");
@@ -501,8 +609,7 @@ const DEMOS: Record<DemoName, (ctx: DemoCtx) => Promise<void>> = {
         await spotOff(ctx);
         await tap(ctx, del);
         const md = $(ctx.m, ".m-modal");
-        $(md, "h4").textContent = "1회차 기록을 삭제할까요?";
-        $(md, "p").textContent = "기록과 고객 서명이 모두 삭제됩니다.";
+        $(md, "p").textContent = "기록과 고객 서명이 모두 삭제됩니다. 1회차 기록을 삭제할까요?";
         const ok = $(md, "#mok");
         ok.textContent = "삭제";
         addClass(ok, "destructive");
@@ -571,6 +678,9 @@ export function renderInitialFrame(name: DemoName, m: HTMLElement): void {
         grid: () => gridScreen(GRID_STATES),
         form: momScreen,
         sign: signScreen,
+        missing: () => missingGrid("before"),
+        pending: () => missingGrid("pending"),
+        undo: () => missingGrid("pending"),
         edit: () => gridScreen(GRID_STATES),
     };
     setScreen(m, screens[name]());
@@ -600,6 +710,12 @@ export function renderStaticFrame(name: DemoName, m: HTMLElement): void {
             $(m, "#sigpath").removeAttribute("visibility");
             removeClass($(m, "#go"), "off");
             scrollBodyTo($(m, ".m-body"), $(m, ".m-body").scrollHeight, false);
+            break;
+        case "missing":
+        case "undo":
+            setScreen(m, missingGrid(name === "missing" ? "before" : "pending") + movementSheet(name === "missing" ? "add" : "undo"));
+            break;
+        case "pending":
             break;
         case "edit":
             setScreen(m, reviewScreen(true));

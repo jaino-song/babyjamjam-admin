@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createProblemDetails } from "@babyjamjam/shared";
 import type { ChangeEvent, ReactNode } from "react";
 
@@ -18,6 +18,7 @@ const mockCreateClient = jest.fn();
 const mockUpdateClient = jest.fn();
 const mockToast = jest.fn();
 const mockUseFormStore = jest.fn();
+const mockGetFormState = jest.fn();
 const mockSelectClient = jest.fn();
 // The stored record of the client already selected in the form store (id 7). It matches the
 // default form state below, so a submit without edits has nothing to ask about; the page builds
@@ -42,6 +43,7 @@ const defaultClients = [{
 } as Client];
 let mockClients = defaultClients;
 let mockAreaTemplates: Array<{ areaId: string; templateName: string }> = [];
+let mockVoucherPrices: Array<{ duration: string; fullPrice: number; grant: number; actualPrice: number }> = [];
 
 jest.mock("@/hooks/useBusinessDayCalendar");
 
@@ -50,16 +52,19 @@ jest.mock("next/navigation", () => ({
 }));
 
 jest.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
+  useQueryClient: () => ({
+    invalidateQueries: mockInvalidateQueries,
+    getQueryData: () => mockClients,
+  }),
 }));
 
 jest.mock("@/stores/form-store", () => ({
-  useFormStore: () => mockUseFormStore(),
+  useFormStore: Object.assign(() => mockUseFormStore(), { getState: () => mockGetFormState() }),
 }));
 
 jest.mock("@/hooks", () => ({
   useVoucherYears: () => ({ data: [2026] }),
-  useVoucherPriceInfos: () => ({ data: [] }),
+  useVoucherPriceInfos: (type: string) => ({ data: type === "A가1형" ? mockVoucherPrices : [] }),
   useAreaTemplates: () => ({ data: mockAreaTemplates }),
   useAllVoucherPrices: () => ({ data: [] }),
 }));
@@ -123,6 +128,10 @@ jest.mock("@/components/app/eformsign/HeadlessProgressModal", () => ({
 jest.mock("@/components/app/ui/MobileTwoButtonModal", () => ({
   MobileTwoButtonModal: (props: Record<string, unknown>) => {
     const React = jest.requireActual("react") as typeof import("react");
+    if (props["data-component"] === "mobile_contracts-new_confirmation_submit-modal") {
+      const { MobileTwoButtonModal } = jest.requireActual("@/components/app/ui/MobileTwoButtonModal");
+      return React.createElement(MobileTwoButtonModal, props);
+    }
     if (!props.open) return null;
     return React.createElement(
       "div",
@@ -155,9 +164,13 @@ jest.mock("@/components/ui/alert", () => {
 
 jest.mock("@/components/ui/button", () => {
   const React = jest.requireActual("react") as typeof import("react");
+  const actual = jest.requireActual<typeof import("@/components/ui/button")>("@/components/ui/button");
   return {
-    ...jest.requireActual<typeof import("@/components/ui/button")>("@/components/ui/button"),
-    Button: (props: Record<string, unknown>) => React.createElement("button", props, props.children as ReactNode),
+    ...actual,
+    Button: (props: Record<string, unknown>) => typeof props["data-component"] === "string"
+      && props["data-component"].startsWith("mobile_contracts-new_confirmation_submit-modal_")
+      ? React.createElement(actual.Button, props)
+      : React.createElement("button", props, props.children as ReactNode),
   };
 });
 
@@ -204,6 +217,12 @@ function installEventSourceStub() {
   });
 }
 
+// Puts the real store behind the mock. getState() must not go through the hook: it is read outside a render.
+function installRealFormStore(store: typeof import("@/stores/form-store").useFormStore) {
+  mockUseFormStore.mockImplementation(store);
+  mockGetFormState.mockImplementation(store.getState);
+}
+
 function installFormState(overrides: Record<string, unknown> = {}) {
   const setter = () => jest.fn();
   const state = {
@@ -225,9 +244,11 @@ function installFormState(overrides: Record<string, unknown> = {}) {
     employee2Phone: "",
     startDate: "2026-09-10",
     endDate: "2026-09-16",
+    keptEndDateInputs: null,
     fullPrice: "100000",
     grant: "50000",
     actualPrice: "50000",
+    pricesManuallyEdited: false,
     paymentDate: "2026-09-10",
     voucherType: "A가1형",
     voucherDuration: "5",
@@ -250,9 +271,11 @@ function installFormState(overrides: Record<string, unknown> = {}) {
     setEmployee2Selection: setter(),
     setStartDate: setter(),
     setEndDate: setter(),
+    setKeptEndDateInputs: setter(),
     setFullPrice: setter(),
     setGrant: setter(),
     setActualPrice: setter(),
+    setPricesManuallyEdited: setter(),
     setPaymentDate: setter(),
     setVoucherType: setter(),
     setVoucherDuration: setter(),
@@ -294,8 +317,10 @@ beforeEach(() => {
   jest.useRealTimers();
   jest.clearAllMocks();
   mockUseFormStore.mockReset();
+  mockGetFormState.mockReset().mockImplementation(() => mockUseFormStore());
   mockClients = defaultClients;
   mockAreaTemplates = [];
+  mockVoucherPrices = [];
   installEventSourceStub();
   installFormState();
   mockCreateClient.mockResolvedValue({ id: 8 });
@@ -304,6 +329,35 @@ beforeEach(() => {
   mockAdoptDocument.mockResolvedValue({ documentId: "doc-adopted" });
   mockGenerateDocument.mockResolvedValue({ mode: { type: "01" } });
   mockSupersedeDocument.mockResolvedValue(undefined);
+});
+
+describe("stored voucher duration", () => {
+  it.each([
+    { duration: 18, options: ["", "5", "10", "15", "18", "20"] },
+    { duration: 10, options: ["", "5", "10", "15", "20"] },
+  ])("selects the stored $duration days and renders each duration once", async ({ duration, options }) => {
+    const { useFormStore } = jest.requireActual<typeof import("@/stores/form-store")>("@/stores/form-store");
+    useFormStore.getState().resetAll();
+    installRealFormStore(useFormStore);
+    const client = { ...defaultClients[0], voucherClient: true, duration };
+    mockClients = [client];
+    mockAreaTemplates = [{ areaId: "Namdonggu", templateName: "남동구 산모 계약서" }];
+    const { default: ContractCreationPage } = await import("./page");
+    const view = render(<ContractCreationPage />);
+    act(() => mockSelectClient(client.id, client));
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+
+    mockVoucherPrices = ["20", "5", "15", "10"].map((days) => ({
+      duration: days, fullPrice: 100000, grant: 50000, actualPrice: 50000,
+    }));
+    view.rerender(<ContractCreationPage />);
+
+    const select = (await screen.findByRole("option", { name: "5일" })).closest("select")!;
+    expect(select).toHaveValue(String(duration));
+    expect(select.selectedOptions[0]).toHaveTextContent(`${duration}일`);
+    expect(Array.from(select.options, (option) => option.value)).toEqual(options);
+  });
 });
 
 describe("contract creation mutation lifecycle", () => {
@@ -647,7 +701,7 @@ describe("contract date validation", () => {
       paymentDate: reissueDate,
       isContractReissue: true,
     });
-    mockUseFormStore.mockImplementation(useFormStore);
+    installRealFormStore(useFormStore);
     mockDispatchHeadless.mockResolvedValue({ ok: true, documentId: "doc-reissue", durationMs: 1 });
 
     const submit = await renderReadyPage();
@@ -696,7 +750,7 @@ describe("contract date validation", () => {
   it("copies the next client's date, recomputes the fallback on another switch, and discards the draft on close", async () => {
     const { useFormStore } = jest.requireActual<typeof import("@/stores/form-store")>("@/stores/form-store");
     useFormStore.getState().prefillFromContract({ clientId: 7, name: "테스트 고객", paymentDate: "2026-11-21", isContractReissue: true });
-    mockUseFormStore.mockImplementation(useFormStore);
+    installRealFormStore(useFormStore);
     const { default: ContractCreationPage } = await import("./page");
     render(<ContractCreationPage />);
     const next = { ...defaultClients[0], id: 8, copaymentReceivedDate: "2026-11-20", startDate: null };
@@ -727,7 +781,7 @@ describe("contract date validation", () => {
       isContractReissue: true,
       supersedeDocumentId,
     });
-    mockUseFormStore.mockImplementation(useFormStore);
+    installRealFormStore(useFormStore);
     const { default: ContractCreationPage } = await import("./page");
     render(<ContractCreationPage />);
 
@@ -736,6 +790,38 @@ describe("contract date validation", () => {
     expect(useFormStore.getState().paymentDate).toBe(todayIsoDate());
     expect(useFormStore.getState().isContractReissue).toBe(false);
     expectNoContractSideEffects();
+  });
+
+  it("registers a hand-typed customer with the real form store and redirects", async () => {
+    const { useFormStore } = jest.requireActual<typeof import("@/stores/form-store")>("@/stores/form-store");
+    useFormStore.getState().resetAll();
+    useFormStore.getState().prefillFromContract({
+      name: "새로운 고객",
+      phone: "010-0000-6621",
+      employeeId: 11,
+      employeeName: "테스트 제공인력",
+      employeePhone: "010-9999-8888",
+      startDate: "2026-09-10",
+      endDate: "2026-09-16",
+      fullPrice: "100000",
+      grant: "50000",
+      actualPrice: "50000",
+      voucherType: "A가1형",
+      voucherDuration: "5",
+      paymentDate: "2026-09-10",
+    });
+    installRealFormStore(useFormStore);
+    mockDispatchHeadless.mockResolvedValue({ ok: true, documentId: "doc-new", durationMs: 1 });
+    const { default: ContractCreationPage } = await import("./page");
+    render(<ContractCreationPage />);
+    act(() => useFormStore.getState().setArea("Namdonggu"));
+    for (let step = 0; step < 3; step += 1) fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    fireEvent.click(screen.getByRole("button", { name: "계약서 생성" }));
+
+    await waitFor(() => expect(mockStartNavigation).toHaveBeenCalledTimes(1));
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+    expect(mockDispatchHeadless).toHaveBeenCalledWith(expect.anything(), 8, expect.any(String));
+    expect(useFormStore.getState().clientId).toBe(8);
   });
 
   it("re-enables creation after correcting a reversed end date and uses the corrected identity", async () => {
@@ -918,6 +1004,38 @@ describe("duplicate-phone conflict handling", () => {
     );
   });
 
+  it("keeps the customer reuse question mounted during the exit animation after cancel", async () => {
+    const getComputedStyle = window.getComputedStyle.bind(window);
+    const spy = jest.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = getComputedStyle(element);
+      if (element.getAttribute("data-component") === "mobile_contracts-new_confirmation_submit-modal") {
+        // Radix reads a live CSS style in the browser. JSDOM returns a snapshot.
+        Object.defineProperty(style, "animationName", {
+          get: () => element.getAttribute("data-state") === "closed" ? "test-exit" : "none",
+        });
+      }
+      return style;
+    });
+    try {
+      mockCreateClient.mockRejectedValueOnce(conflictError({ code: "CLIENT_PHONE_ALREADY_REGISTERED" }));
+      const submit = await renderReadyPage();
+      fireEvent.click(submit);
+
+      const dialog = await screen.findByRole("dialog", { name: "계약서 생성 확인" });
+      expect(dialog).toHaveAccessibleDescription(CONFLICT_TEXT);
+      fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+
+      expect(dialog).toBeInTheDocument();
+      expect(dialog).toHaveAttribute("data-state", "closed");
+      expect(within(dialog).getByText(CONFLICT_TEXT, { exact: true })).toBeVisible();
+      expect(within(dialog).getByText("계약서 생성 확인", { exact: true })).toHaveClass("sr-only");
+      await waitFor(() => expect(submit).toBeEnabled());
+      expect(mockCreateClient).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("still offers the reuse retry for the legacy clientId conflict payload", async () => {
     mockCreateClient
       .mockRejectedValueOnce(conflictError({
@@ -950,5 +1068,37 @@ describe("duplicate-phone conflict handling", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
     expect(screen.queryByText(CONFLICT_TEXT)).not.toBeInTheDocument();
     expect(mockCreateClient).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ContractCreationPage — service end-date decision", () => {
+  it("directs staff to 고객 수정 and keeps submit available when the client update requires a decision", async () => {
+    const newEndDate = "2026-09-17";
+    installFormState({ endDate: newEndDate });
+    mockUpdateClient.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: createProblemDetails({ code: "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED", requestId: "req-c2" }),
+      },
+    });
+
+    const submit = await renderReadyPage();
+    fireEvent.click(submit);
+    fireEvent.click(await screen.findByRole("button", { name: "고객 정보도 수정" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toContainElement(screen.getByText("종료일 변경을 확인해 주세요"));
+    expect(alert).toContainElement(screen.getByText(
+      "종료일을 바꾸면 서비스 기간이나 회차가 함께 바뀌어요. 고객 수정에서 변경 내용을 확인한 뒤 저장해 주세요.",
+    ));
+    expect(screen.queryByText("이미 같은 전화번호의 고객이 있습니다. 기존 고객으로 계약을 진행할까요?")).not.toBeInTheDocument();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(mockUpdateClient).toHaveBeenCalledWith({
+      id: 7,
+      dto: expect.objectContaining({ endDate: newEndDate }),
+    });
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "계약서 생성" })).not.toBeDisabled();
   });
 });

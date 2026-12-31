@@ -5,7 +5,7 @@ import { jwtDecode } from "jwt-decode";
 
 import { createServerApiUrl } from "@/lib/api/server-base-url";
 import { createAuthServiceUnavailableResponse } from "@/lib/auth/service-unavailable-response";
-import { setAuthSessionCookies } from "@/lib/auth/session-cookies";
+import { setAuthSessionCookies, setBranchHintCookies } from "@/lib/auth/session-cookies";
 import { getMobileGatewayRedirectUrl } from "@/lib/gateway/mobile-redirect";
 import {
   getSafeReturnPathFromSearchParams,
@@ -122,6 +122,34 @@ function isAutoLoginEnabled(value: string | undefined): boolean {
   return value !== "0" && value !== "false";
 }
 
+function isDocumentGet(request: NextRequest): boolean {
+  const { headers } = request;
+  if (
+    request.method !== "GET"
+    || /\bprefetch\b/i.test(headers.get("purpose") ?? "")
+    || /\bprefetch\b/i.test(headers.get("sec-purpose") ?? "")
+  ) {
+    return false;
+  }
+
+  const destination = headers.get("sec-fetch-dest");
+  if (destination !== null) {
+    return destination === "document";
+  }
+
+  // Next strips the internal Flight headers before invoking this proxy.
+  return headers.get("accept")?.split(",").some((range) => {
+    const [mediaType, ...parameters] = range.toLowerCase().split(";").map((part) => part.trim());
+    if (mediaType !== "text/html" && mediaType !== "application/xhtml+xml") {
+      return false;
+    }
+    const quality = parameters.find((parameter) => /^q\s*=/.test(parameter));
+    const weight = quality?.slice(quality.indexOf("=") + 1).trim();
+    return weight === undefined
+      || (/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(weight) && Number(weight) > 0);
+  }) ?? false;
+}
+
 function nextWithUpdatedRequestCookies(
   request: NextRequest,
   accessToken: string,
@@ -204,16 +232,7 @@ export async function proxy(request: NextRequest) {
       const response = NextResponse.redirect(target);
       setAuthSessionCookies(response.cookies, { ...session, autoLogin: true });
       if (session.branchId) {
-        // Same cookies the /select-branch action sets after choosing a branch.
-        for (const name of ["selected_branch_id", "selected_organization_id"]) {
-          response.cookies.set(name, session.branchId, {
-            httpOnly: false,
-            secure: false,
-            sameSite: "lax",
-            path: "/",
-            maxAge: 30 * 24 * 60 * 60,
-          });
-        }
+        setBranchHintCookies(response.cookies, { branchId: session.branchId });
       }
       response.headers.set("Cache-Control", "no-store");
       return response;
@@ -364,6 +383,8 @@ export async function proxy(request: NextRequest) {
         refreshToken: refreshedSession.refreshToken,
         autoLogin,
       });
+    } else if (isDocumentGet(request)) {
+      setBranchHintCookies(response.cookies, decoded, request.cookies);
     }
     return response;
   } catch {

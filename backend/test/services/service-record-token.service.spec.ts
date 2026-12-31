@@ -1,27 +1,64 @@
+import type { ServiceRecordLinkBundleService } from "application/services/service-record-link-bundle.service";
 import { getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
+import {
+    CLIENT_TERMINATION_REQUESTED_ACTION,
+    CLIENT_TERMINATION_SETTLED_ACTION,
+    CLIENT_TERMINATION_SKIPPED_ACTION,
+} from "infrastructure/database/utils/client-termination-latch";
 import { checkWriteArgs } from "infrastructure/database/tenant-isolation.extension";
 import { tenantContextStore } from "infrastructure/tenant/tenant-context.store";
 import {
     SERVICE_RECORD_PHONE_CHALLENGE_WINDOW_MS,
     ServiceRecordTokenService,
     isServiceRecordAccessTokenUsable,
+    isServiceRecordTokenPastLife,
+    keepsServiceRecordTokenAlive,
+    loadServiceRecordTokenLifeFacts,
+    type ServiceRecordTokenLifeFacts,
 } from "../../application/services/service-record-token.service";
 
-/** Minimal in-memory fake of the prisma service_record_token delegate. */
+const BRANCH = "11111111-1111-1111-1111-111111111111";
+const OTHER_BRANCH = "22222222-2222-2222-2222-222222222222";
+const CASE = "33333333-3333-3333-3333-333333333333";
+
+/** Minimal in-memory fixture of the token's branch, schedule, case and employee. */
 function makePrismaMock() {
     const rows: any[] = [];
     let seq = 0;
-    const schedules = [{ id: 10, clientId: 1, branchId: "b1", replaced: false, primaryEmployeeId: 7,
-        primaryEmployee: { id: 7, phone: "010-1111-2222", deletedAt: null }, client: { serviceStatus: "in_progress" } }];
+    const schedules = [{ id: 10, clientId: 1, branchId: BRANCH, replaced: false, primaryEmployeeId: 7,
+        terminatedAt: null as Date | null,
+        primaryEmployee: { id: 7, name: "QA-Caregiver", phone: "010-1111-2222", deletedAt: null },
+        client: { serviceStatus: "in_progress", deletedAt: null as Date | null, fetalConfirmation: "UNCONFIRMED" } }];
+    const matches = (row: any, where: any): boolean => Object.entries(where).every(([key, value]) => {
+        if (key === "OR") return (value as object[]).some((clause) => matches(row, clause));
+        if (key === "lockedAt" && value && typeof value === "object" && "not" in value) return row.lockedAt !== value.not;
+        return value === undefined || row[key] === value;
+    });
     const prisma = {
         __schedules: schedules,
         $executeRaw: jest.fn(),
         employee_schedule: {
             findUnique: jest.fn(async ({ where }: any) => schedules.find(s => s.id === where.id) ?? null),
-            findFirst: jest.fn(async ({ where }: any) => [...schedules].reverse().find(s => s.clientId === where.clientId && s.branchId === where.branchId && !s.replaced) ?? null),
+            findFirst: jest.fn(async ({ where }: any) => [...schedules].reverse().find(s =>
+                s.branchId === where.branchId
+                && (where.id === undefined || s.id === where.id)
+                && (where.clientId === undefined || s.clientId === where.clientId)
+                && (where.replaced === undefined || s.replaced === where.replaced)
+                && (where.terminatedAt === undefined || s.terminatedAt === where.terminatedAt)
+                && (!where.client || (!s.client.deletedAt
+                    && (where.client.serviceStatus === undefined || s.client.serviceStatus === where.client.serviceStatus)))) ?? null),
         },
+        admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
+        client: {
+            findFirst: jest.fn(async ({ where }: any) => schedules.find(s =>
+                s.branchId === where.branchId && s.clientId === where.id && !s.client.deletedAt)?.client ?? null),
+        },
+        client_baby: { findMany: jest.fn().mockResolvedValue([]) },
         __rows: rows,
-        service_record_case: { findFirst: jest.fn().mockResolvedValue(null) },
+        service_record_case: {
+            findMany: jest.fn(async ({ where }: any) => (!where.id || where.id === CASE) ? [{ id: CASE, babyId: null }] : []),
+            findFirst: jest.fn().mockResolvedValue({ finalizedAt: null }),
+        },
         service_record_token: {
             create: jest.fn(async ({ data }: any) => {
                 const row = {
@@ -38,81 +75,27 @@ function makePrismaMock() {
                 rows.push(row);
                 return row;
             }),
-            findMany: jest.fn(async ({ where }: any) => rows.filter(r => r.branchId === where.branchId && where.OR.some((c: any) => c.scheduleId === r.scheduleId || (c.serviceRecordCaseId && c.serviceRecordCaseId === r.serviceRecordCaseId)))),
-            findUnique: jest.fn(async ({ where }: any) => {
-                if (where.linkTokenHash) return rows.find((r) => r.linkTokenHash === where.linkTokenHash) ?? null;
-                if (where.accessTokenHash) return rows.find((r) => r.accessTokenHash === where.accessTokenHash) ?? null;
-                if (where.id) return rows.find((r) => r.id === where.id) ?? null;
-                return null;
-            }),
-            findFirst: jest.fn(async ({ where }: any) => {
-                return [...rows].reverse().find((r) => (
-                    (where.branchId === undefined || r.branchId === where.branchId)
-                    && (where.scheduleId === undefined || r.scheduleId === where.scheduleId)
-                    && (where.employeeId === undefined || r.employeeId === where.employeeId)
-                    && (where.expectedPhoneHash === undefined || r.expectedPhoneHash === where.expectedPhoneHash)
-                    && (where.active === undefined || r.active === where.active)
-                    && (where.revokedAt === undefined || r.revokedAt === where.revokedAt)
-                    && (
-                        where.lockedAt === undefined
-                        || (where.lockedAt && typeof where.lockedAt === "object" && "not" in where.lockedAt
-                            ? (where.lockedAt.not === null ? r.lockedAt !== null : r.lockedAt !== where.lockedAt.not)
-                            : r.lockedAt === where.lockedAt)
-                    )
-                    && (!where.OR || where.OR.some((clause: any) => (
-                        (clause.scheduleId !== undefined && r.scheduleId === clause.scheduleId)
-                        || (clause.serviceRecordCaseId !== undefined && r.serviceRecordCaseId === clause.serviceRecordCaseId)
-                    )))
-                )) ?? null;
+            findMany: jest.fn(async ({ where }: any) => rows.filter(r => matches(r, where))),
+            findUnique: jest.fn(async ({ where }: any) => rows.find((r) => matches(r, where)) ?? null),
+            findFirst: jest.fn(async ({ where, orderBy }: any) => {
+                const matching = [...rows].reverse().filter(r => matches(r, where));
+                return (orderBy?.[0]?.active ? matching.find(r => r.active) : null) ?? matching[0] ?? null;
             }),
             update: jest.fn(async ({ where, data }: any) => {
-                const row = rows.find((r) => r.id === where.id);
-                for (const k of Object.keys(data)) {
-                    const v = data[k];
-                    if (v && typeof v === "object" && "increment" in v) row[k] = (row[k] ?? 0) + v.increment;
-                    else row[k] = v;
-                }
-                return row;
+                const row = rows.find((r) => matches(r, where));
+                return Object.assign(row, data);
             }),
             updateMany: jest.fn(async ({ where, data }: any) => {
-                let count = 0;
-                for (const r of rows) {
-                    const idMatches = where.id === undefined || r.id === where.id;
-                    const branchMatches = where.branchId === undefined || r.branchId === where.branchId;
-                    const scheduleMatches = where.scheduleId === undefined || r.scheduleId === where.scheduleId;
-                    const employeeMatches = where.employeeId === undefined || r.employeeId === where.employeeId;
-                    const phoneMatches = where.expectedPhoneHash === undefined || r.expectedPhoneHash === where.expectedPhoneHash;
-                    const revokedMatches = where.revokedAt === undefined || r.revokedAt === where.revokedAt;
-                    const lockedAtMatches = where.lockedAt === undefined
-                        ? true
-                        : where.lockedAt && typeof where.lockedAt === "object" && "not" in where.lockedAt
-                            ? (where.lockedAt.not === null ? r.lockedAt !== null : r.lockedAt !== where.lockedAt.not)
-                            : r.lockedAt === where.lockedAt;
-                    const orMatches = !where.OR || where.OR.some((clause: any) => (
-                        (clause.scheduleId !== undefined && r.scheduleId === clause.scheduleId)
-                        || (clause.serviceRecordCaseId !== undefined && r.serviceRecordCaseId === clause.serviceRecordCaseId)
-                    ));
-                    if (
-                        idMatches
-                        && branchMatches
-                        && scheduleMatches
-                        && employeeMatches
-                        && phoneMatches
-                        && revokedMatches
-                        && lockedAtMatches
-                        && orMatches
-                        && (where.active === undefined || r.active === where.active)
-                    ) {
-                        Object.assign(r, data);
-                        count++;
-                    }
-                }
-                return { count };
+                const matching = rows.filter(r => matches(r, where));
+                matching.forEach(r => Object.assign(r, data));
+                return { count: matching.length };
             }),
         },
         employee: {
-            // Live employee lookup used by the stale-snapshot fallback; tests override per case.
-            findFirst: jest.fn<Promise<{ phone: string } | null>, [any]>(async () => null),
+            findFirst: jest.fn(async ({ where }: any) => {
+                const schedule = schedules.find(s => s.branchId === where.branchId && s.primaryEmployee.id === where.id);
+                return schedule?.primaryEmployee.deletedAt === null ? schedule.primaryEmployee : null;
+            }),
         },
     };
     return Object.assign(prisma, {
@@ -129,6 +112,33 @@ describe("ServiceRecordTokenService", () => {
         return { prisma, svc };
     }
 
+    it("requires the bundle link plus explicit case for a single-case v2 session and keeps v1 lookup isolated", async () => {
+        const prisma = makePrismaMock();
+        const context = {
+            tokenId: CASE, branchId: BRANCH, scheduleId: 10, employeeId: 7, serviceRecordCaseId: CASE,
+            bundle: { linkTokenHash: "synthetic-test-proof", assignmentVersion: 3 },
+        };
+        const bundle = {
+            resolveAccessContexts: jest.fn().mockResolvedValue([context]),
+            currentEmployeeForWrite: jest.fn().mockResolvedValue({ name: "QA-Caregiver" }),
+        };
+        const svc = new ServiceRecordTokenService(prisma as any, undefined, bundle as unknown as ServiceRecordLinkBundleService);
+        const link = "efl_bundle__" + Buffer.alloc(26).toString("base64url");
+        const access = "efa_bundle__" + Buffer.alloc(32).toString("base64url");
+        await expect(svc.resolveAccess(access)).resolves.toBeNull();
+        await expect(svc.resolveAccess(access, "efl_legacy", CASE)).resolves.toBeNull();
+        await expect(svc.resolveAccess(access, link)).resolves.toBeNull();
+        expect(bundle.resolveAccessContexts).not.toHaveBeenCalled();
+
+        await expect(svc.resolveAccessContexts(access, link)).resolves.toEqual([context]);
+        expect(bundle.resolveAccessContexts).toHaveBeenLastCalledWith(access, link);
+        await expect(svc.resolveAccess(access, link, CASE)).resolves.toEqual(context);
+        expect(bundle.resolveAccessContexts).toHaveBeenLastCalledWith(access, link, CASE);
+        await expect(svc.currentEmployeeForWrite(prisma as any, context, CASE)).resolves.toEqual({ name: "QA-Caregiver" });
+        expect(bundle.currentEmployeeForWrite).toHaveBeenCalledWith(prisma, context, CASE);
+        expect(prisma.service_record_token.findUnique).not.toHaveBeenCalled();
+    });
+
     it.each([
         ["2026-11-14T14:59:59.999Z", true],
         ["2026-11-14T15:00:00.000Z", false],
@@ -137,7 +147,7 @@ describe("ServiceRecordTokenService", () => {
         jest.useFakeTimers().setSystemTime(new Date("2026-11-14T00:00:00.000Z"));
         try {
             const { svc } = setup();
-            const params = { branchId: "b1", scheduleId: 10, employeeId: 7,
+            const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7,
                 expectedPhone: "01011112222", expiresAt: new Date("2026-11-14T15:00:00.000Z") };
             const { linkToken } = await svc.issueLink(params);
             const auth = await svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone);
@@ -153,10 +163,145 @@ describe("ServiceRecordTokenService", () => {
         }
     });
 
+    describe("termination window", () => {
+        const terminatedAt = "2026-12-10T06:00:00.000Z";
+        const closesAt = "2026-12-10T15:00:00.000Z";
+        type PressOptions = {
+            window?: { scheduleId: number; employeeIds: number[] } | null;
+            resolution?: typeof CLIENT_TERMINATION_SETTLED_ACTION | typeof CLIENT_TERMINATION_SKIPPED_ACTION | null;
+            malformed?: boolean;
+            stamp?: boolean;
+            marker?: boolean;
+        };
+
+        beforeEach(() => jest.useFakeTimers().setSystemTime(new Date(terminatedAt)));
+        afterEach(() => jest.useRealTimers());
+
+        async function credential() {
+            const { svc, prisma } = setup();
+            const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "01011112222",
+                expiresAt: new Date("2026-12-11T15:00:00.000Z") };
+            const { linkToken } = await svc.issueLink(params);
+            const auth = await svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone);
+            if (!auth.ok) throw new Error("fixture verification failed");
+            const ctx = await svc.resolveAccess(auth.accessToken);
+            if (!ctx) throw new Error("fixture access resolution failed");
+            prisma.admin_audit_event.findFirst.mockClear();
+            prisma.service_record_token.update.mockClear();
+            const schedule = prisma.__schedules[0]!;
+            function press({
+                window = { scheduleId: schedule.id, employeeIds: [params.employeeId] },
+                resolution = null,
+                malformed = false,
+                stamp = true,
+                marker = true,
+            }: PressOptions = {}) {
+                schedule.client.serviceStatus = "terminated";
+                if (stamp) schedule.terminatedAt = new Date(terminatedAt);
+                const request = {
+                    id: "press-1", createdAt: new Date(terminatedAt), actorUserId: null,
+                    beforePayload: { snapshot: { client: {
+                        startDate: null, endDate: null, duration: null, fullPrice: null, grant: null, actualPrice: null,
+                        originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+                    }, schedules: [] }, cases: [] },
+                    afterPayload: { terminatedAt, closesAt: malformed ? "invalid" : closesAt, window, stampedScheduleIds: [schedule.id] },
+                };
+                prisma.admin_audit_event.findFirst.mockImplementation(async ({ where }) => {
+                    if (where.action === CLIENT_TERMINATION_REQUESTED_ACTION && marker) return request;
+                    return resolution && where.correlationId === request.id ? { action: resolution } : null;
+                });
+            }
+            const expectAccess = async (allowed: boolean) => {
+                expect(Boolean(await svc.resolveLink(linkToken))).toBe(allowed);
+                expect(Boolean(await svc.resolveAccess(auth.accessToken))).toBe(allowed);
+                expect(Boolean(await svc.currentEmployeeForWrite(prisma as never, ctx, CASE))).toBe(allowed);
+                expect((await svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone)).ok).toBe(allowed);
+            };
+            return { svc, prisma, params, linkToken, schedule, press, expectAccess };
+        }
+
+        it.each<[string, boolean]>([
+            ["2026-12-10T14:59:59.999Z", true],
+            [closesAt, false],
+        ])("checks the bound token on all four paths at %s", async (instant, allowed) => {
+            const fixture = await credential();
+            fixture.press();
+            jest.setSystemTime(new Date(instant));
+            await fixture.expectAccess(allowed);
+        });
+
+        it("checks phone verification after waiting for the owner lock", async () => {
+            const { svc, prisma, params, linkToken, press } = await credential();
+            press();
+            jest.setSystemTime(new Date("2026-12-10T14:59:59.999Z"));
+            prisma.$executeRaw.mockImplementationOnce(async () => { jest.setSystemTime(new Date(closesAt)); });
+
+            await expect(svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone)).resolves.toEqual({
+                ok: false, reason: "verification_failed",
+            });
+            expect(prisma.service_record_token.update).not.toHaveBeenCalled();
+        });
+
+        it.each<[string, PressOptions]>([
+            ["older live schedule", { window: { scheduleId: 11, employeeIds: [7] }, stamp: false }],
+            ["current owner outside the captured binding", { window: { scheduleId: 10, employeeIds: [8] } }],
+            ["settled marker", { resolution: CLIENT_TERMINATION_SETTLED_ACTION }],
+            ["skipped marker", { resolution: CLIENT_TERMINATION_SKIPPED_ACTION }],
+            ["null window", { window: null }],
+            ["no marker", { marker: false }],
+            ["malformed marker", { malformed: true }],
+        ])("refuses all four paths with %s", async (_label, termination) => {
+            const fixture = await credential();
+            if (termination.stamp === false) {
+                fixture.prisma.__schedules.push({ ...fixture.schedule, id: 11, terminatedAt: new Date(terminatedAt) });
+            }
+            fixture.press(termination);
+            await fixture.expectAccess(false);
+            expect(fixture.prisma.service_record_token.update).not.toHaveBeenCalled();
+        });
+
+        it("leaves the active client's token paths free of termination audit reads", async () => {
+            const fixture = await credential();
+            await fixture.expectAccess(true);
+            expect(fixture.prisma.admin_audit_event.findFirst).not.toHaveBeenCalled();
+        });
+
+        it("refuses a finalized case and an independently expired token during the window", async () => {
+            const fixture = await credential();
+            fixture.press();
+            fixture.prisma.service_record_case.findFirst.mockResolvedValue({ finalizedAt: new Date() });
+            await fixture.expectAccess(false);
+            fixture.prisma.service_record_case.findFirst.mockResolvedValue({ finalizedAt: null });
+            fixture.prisma.__rows[0].expiresAt = new Date();
+            await fixture.expectAccess(false);
+        });
+
+        it("still checks assignment ownership during the window", async () => {
+            const fixture = await credential();
+            fixture.press();
+            fixture.schedule.primaryEmployeeId = 8;
+            await fixture.expectAccess(false);
+        });
+
+        it("refuses link issuance, preparation, reuse and activation during the window", async () => {
+            const { svc, params, linkToken, press, prisma } = await credential();
+            press();
+            prisma.service_record_token.updateMany.mockClear();
+            prisma.service_record_token.create.mockClear();
+            await expect(svc.issueLink(params)).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" } });
+            await expect(svc.prepareLink(params)).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" } });
+            await expect(svc.reuseActiveLink(params)).resolves.toBeNull();
+            await expect(svc.activatePreparedLink({ ...params, linkToken })).resolves.toBe(false);
+            expect(prisma.admin_audit_event.findFirst).not.toHaveBeenCalled();
+            expect(prisma.service_record_token.create).not.toHaveBeenCalled();
+            expect(prisma.service_record_token.updateMany).not.toHaveBeenCalled();
+        });
+    });
+
     it("issues a link, then a correct phone number mints an access token that resolves to the assignment context", async () => {
         const { prisma, svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
 
         expect(prisma.__rows[0].linkTokenHash).toBe(linkToken);
@@ -167,11 +312,41 @@ describe("ServiceRecordTokenService", () => {
 
         const accessToken = (result as { ok: true; accessToken: string }).accessToken;
         const ctx = await svc.resolveAccess(accessToken);
-        expect(ctx).toEqual({ tokenId: expect.any(String), branchId: "b1", scheduleId: 10, employeeId: 7 });
+        expect(ctx).toMatchObject({ tokenId: expect.any(String), branchId: BRANCH, scheduleId: 10, employeeId: 7,
+            serviceRecordCaseId: CASE, babyId: null, babyRank: null, babyCount: null });
+    });
+
+    it("refuses every reissue after completion and preserves the live credential through KST midnight", async () => {
+        jest.useFakeTimers().setSystemTime(new Date("2026-12-14T04:00:00Z"));
+        try {
+            const { prisma, svc } = setup();
+            const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7,
+                expectedPhone: "01011112222", expiresAt: new Date("2026-12-14T15:00:00Z") };
+            const { linkToken } = await svc.issueLink(params);
+            const auth = await svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone);
+            if (!auth.ok) throw new Error("fixture verification failed");
+
+            Object.assign(prisma, { admin_audit_event: { findFirst: jest.fn().mockResolvedValue({ createdAt: new Date() }) } });
+            const reissue = { ...params, expiresAt: new Date("2026-12-20T15:00:00Z") };
+            await expect(svc.issueLink(reissue)).rejects.toThrow();
+            await expect(svc.prepareLink(reissue)).rejects.toThrow();
+            await expect(svc.reuseActiveLink(reissue)).resolves.toBeNull();
+            await expect(svc.activatePreparedLink({ ...reissue, linkToken })).resolves.toBe(false);
+            expect(prisma.__rows[0].expiresAt).toEqual(params.expiresAt);
+
+            jest.setSystemTime(new Date("2026-12-14T14:59:59.999Z"));
+            expect(await svc.resolveLink(linkToken)).not.toBeNull();
+            expect(await svc.resolveAccess(auth.accessToken)).not.toBeNull();
+            jest.setSystemTime(params.expiresAt);
+            expect(await svc.resolveLink(linkToken)).toBeNull();
+            expect(await svc.resolveAccess(auth.accessToken)).toBeNull();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     describe("client tombstone (deletedAt)", () => {
-        const params = () => ({ branchId: "b1", scheduleId: 10, employeeId: 7,
+        const params = () => ({ branchId: BRANCH, scheduleId: 10, employeeId: 7,
             expectedPhone: "01011112222", expiresAt: future() });
 
         it("stops every token entry point from resolving once the client is tombstoned, without any revocation", async () => {
@@ -216,7 +391,7 @@ describe("ServiceRecordTokenService", () => {
     it("reports whether a token row exists for the exact link token, whatever its state", async () => {
         const { prisma, svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         expect(await svc.linkTokenExists(linkToken)).toBe(true);
         expect(await svc.linkTokenExists(`${linkToken}junk`)).toBe(false);
@@ -229,7 +404,7 @@ describe("ServiceRecordTokenService", () => {
 
     it("does not reactivate finalized tokens when preparing the composer", async () => {
         const { prisma, svc } = setup();
-        const params = { branchId: "b1", scheduleId: 10, employeeId: 7,
+        const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7,
             expectedPhone: "01011112222", expiresAt: future() };
         await svc.issueLink(params);
         Object.assign(prisma.__rows[0], { active: false, revokedAt: new Date(), accessTokenHash: null });
@@ -239,22 +414,22 @@ describe("ServiceRecordTokenService", () => {
         expect(prisma.__rows[0]).toEqual(before);
     });
 
-    it.each(["case1", undefined])("blocks a finalized replacement without reactivating its old token (case %s)", async (serviceRecordCaseId) => {
+    it.each([["case1", CASE], ["undefined", undefined]] as const)("blocks a finalized replacement without reactivating its old token (case %s)", async (_label, serviceRecordCaseId) => {
         const { prisma, svc } = setup();
-        const params = { branchId: "b1", scheduleId: 10, employeeId: 7, serviceRecordCaseId,
+        const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7, serviceRecordCaseId,
             expectedPhone: "01011112222", expiresAt: future() };
         const { linkToken } = await svc.issueLink(params);
         await svc.revokeForSchedule(10);
         prisma.__schedules[0]!.replaced = true;
         prisma.__schedules.push({ ...prisma.__schedules[0]!, id: 11, replaced: false, primaryEmployeeId: 8,
-            primaryEmployee: { id: 8, phone: "01033334444", deletedAt: null } });
+            primaryEmployee: { id: 8, name: "QA-Next caregiver", phone: "01033334444", deletedAt: null } });
         prisma.service_record_case.findFirst.mockResolvedValue({ finalizedAt: new Date() });
         const before = { ...prisma.__rows[0] };
         prisma.service_record_token.update.mockClear();
         expect(await svc.resolveLink(linkToken)).toBeNull();
         expect(await svc.verifyPhoneAndMintAccess(linkToken, "01033334444")).toMatchObject({ ok: false });
         expect(prisma.service_record_case.findFirst).toHaveBeenLastCalledWith({
-            where: { branchId: "b1", clientId: 1 }, select: { finalizedAt: true },
+            where: { id: CASE, branchId: BRANCH, clientId: 1 }, select: { finalizedAt: true },
         });
         expect(prisma.service_record_token.update).not.toHaveBeenCalled();
         expect(prisma.__rows[0]).toEqual(before);
@@ -262,7 +437,7 @@ describe("ServiceRecordTokenService", () => {
 
     it("rejects an existing session and prepared activation after finalization even if a legacy row remains active", async () => {
         const { prisma, svc } = setup();
-        const params = { branchId: "b1", scheduleId: 10, employeeId: 7,
+        const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7,
             expectedPhone: "01011112222", expiresAt: future() };
         const { linkToken } = await svc.issueLink(params);
         const auth = await svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone);
@@ -277,7 +452,7 @@ describe("ServiceRecordTokenService", () => {
 
     it("waits for the case lock and rechecks finalization before locking or changing a token", async () => {
         const { prisma, svc } = setup();
-        const { linkToken } = await svc.issueLink({ branchId: "b1", scheduleId: 10, employeeId: 7,
+        const { linkToken } = await svc.issueLink({ branchId: BRANCH, scheduleId: 10, employeeId: 7,
             expectedPhone: "01011112222", expiresAt: future() });
         prisma.$executeRaw.mockImplementationOnce(async () => {
             // A finalizer commits while verification waits for its case lock.
@@ -296,7 +471,7 @@ describe("ServiceRecordTokenService", () => {
 
     it("uses the resolved tenant for public verification and branch-pins every challenge write", async () => {
         const { prisma, svc } = setup();
-        const { linkToken } = await svc.issueLink({ branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "01011112222", expiresAt: future() });
+        const { linkToken } = await svc.issueLink({ branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "01011112222", expiresAt: future() });
         const findUnique = prisma.service_record_token.findUnique;
         prisma.service_record_token.findUnique = jest.fn(async (args: any) => {
             expect(tenantContextStore.get()?.systemScope).toBe(true);
@@ -304,8 +479,8 @@ describe("ServiceRecordTokenService", () => {
         });
         const update = prisma.service_record_token.update;
         prisma.service_record_token.update = jest.fn(async (args: any) => {
-            expect(tenantContextStore.get()).toEqual({ origin: "http", branchId: "b1" });
-            expect(checkWriteArgs("update", args, "b1")).toBeNull();
+            expect(tenantContextStore.get()).toEqual({ origin: "http", branchId: BRANCH });
+            expect(checkWriteArgs("update", args, BRANCH)).toBeNull();
             return update(args);
         });
         await tenantContextStore.run({ origin: "http" }, async () => {
@@ -317,7 +492,7 @@ describe("ServiceRecordTokenService", () => {
     it("allows the correct phone on the final allowed attempt and clears transient failures", async () => {
         const { prisma, svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
 
         for (let i = 0; i < 4; i++) {
@@ -337,7 +512,7 @@ describe("ServiceRecordTokenService", () => {
     it("locks after five failed guesses and does not mint access after lockout", async () => {
         const { prisma, svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
 
         for (let i = 0; i < 4; i++) {
@@ -371,7 +546,7 @@ describe("ServiceRecordTokenService", () => {
     it("fails closed for legacy rows that already exhausted the budget before the lock marker existed", async () => {
         const { prisma, svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         prisma.__rows[0].failedAttempts = 5;
         prisma.__rows[0].challengeWindowStartedAt = new Date(Date.now() - SERVICE_RECORD_PHONE_CHALLENGE_WINDOW_MS - 1);
@@ -388,7 +563,7 @@ describe("ServiceRecordTokenService", () => {
         const { prisma, svc } = setup();
         // Link issued while the employee record still held a wrong number.
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         const staleHash = prisma.__rows[0].expectedPhoneHash;
         // Admin has since corrected the employee's phone.
@@ -414,7 +589,7 @@ describe("ServiceRecordTokenService", () => {
     it("rejects a phone matching neither the snapshot nor the live employee record", async () => {
         const { prisma, svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         prisma.__schedules[0]!.primaryEmployee.phone = "010-9999-8888";
 
@@ -429,7 +604,7 @@ describe("ServiceRecordTokenService", () => {
     it("starts a fresh challenge window after the prior transient window expires", async () => {
         const { prisma, svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         prisma.__rows[0].failedAttempts = 4;
         prisma.__rows[0].challengeWindowStartedAt = new Date(
@@ -451,7 +626,7 @@ describe("ServiceRecordTokenService", () => {
     it("serializes concurrent wrong guesses so the attempt budget cannot be bypassed", async () => {
         const { prisma, svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         let transactionTail = Promise.resolve();
         prisma.$transaction.mockImplementation((callback: (tx: typeof prisma) => Promise<unknown>) => {
@@ -472,7 +647,7 @@ describe("ServiceRecordTokenService", () => {
     it("does not mint through the fallback when the live employee phone is empty", async () => {
         const { prisma, svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         prisma.__schedules[0]!.primaryEmployee.phone = "";
 
@@ -485,7 +660,7 @@ describe("ServiceRecordTokenService", () => {
     it("treats an expired token as unusable for both link resolution and access", async () => {
         const { prisma, svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         const verify = await svc.verifyPhoneAndMintAccess(linkToken, "01011112222");
         const accessToken = (verify as { ok: true; accessToken: string }).accessToken;
@@ -500,7 +675,7 @@ describe("ServiceRecordTokenService", () => {
     it("returns the same generic verification result for invalid, expired, and locked links", async () => {
         const { prisma, svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         const wrong = await svc.verifyPhoneAndMintAccess(linkToken, "01000000000");
         prisma.__rows[0].expiresAt = new Date(Date.now() - 1);
@@ -517,7 +692,7 @@ describe("ServiceRecordTokenService", () => {
     it("revokes an access token when its challenge is locked", async () => {
         const { prisma, svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         const result = await svc.verifyPhoneAndMintAccess(linkToken, "01011112222");
         const accessToken = (result as { ok: true; accessToken: string }).accessToken;
@@ -530,7 +705,7 @@ describe("ServiceRecordTokenService", () => {
     it("revokes by schedule (replacement/termination) so the old access stops working", async () => {
         const { svc } = setup();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         const accessToken = (
             (await svc.verifyPhoneAndMintAccess(linkToken, "01011112222")) as { ok: true; accessToken: string }
@@ -542,50 +717,61 @@ describe("ServiceRecordTokenService", () => {
         expect(await svc.resolveLink(linkToken)).toBeNull();
     });
 
-    it("reuses the URL on provider change and invalidates the former session", async () => {
+    it("a primary reassignment replaces the old URL and session with a new assignee link", async () => {
         const { prisma, svc } = setup();
-        const first = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
-        });
+        const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future() };
+        const first = await svc.issueLink(params);
         const oldAuth = await svc.verifyPhoneAndMintAccess(first.linkToken, "01011112222");
-        expect(oldAuth.ok).toBe(true);
+        if (!oldAuth.ok) throw new Error("fixture verification failed");
         prisma.__schedules[0]!.primaryEmployeeId = 8;
-        prisma.__schedules[0]!.primaryEmployee = { id: 8, phone: "010-3333-4444", deletedAt: null };
-        const second = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 8, expectedPhone: "010-3333-4444", expiresAt: future(),
-        });
+        prisma.__schedules[0]!.primaryEmployee = { id: 8, name: "QA-Next caregiver", phone: "010-3333-4444", deletedAt: null };
 
-        expect(second.linkToken).toBe(first.linkToken);
-        expect(await svc.resolveLink(first.linkToken)).toMatchObject({ employeeId: 8 });
-        if (oldAuth.ok) expect(await svc.resolveAccess(oldAuth.accessToken)).toBeNull();
-        expect(await svc.verifyPhoneAndMintAccess(first.linkToken, "01011112222")).toEqual({ ok: false, reason: "verification_failed" });
-        expect(await svc.verifyPhoneAndMintAccess(first.linkToken, "01033334444")).toMatchObject({ ok: true });
+        expect(await svc.resolveLink(first.linkToken)).toBeNull();
+        expect(await svc.resolveAccess(oldAuth.accessToken)).toBeNull();
+        for (const phone of [params.expectedPhone, "01033334444"]) {
+            expect(await svc.verifyPhoneAndMintAccess(first.linkToken, phone)).toEqual({ ok: false, reason: "verification_failed" });
+        }
+        await expect(svc.issueLink(params)).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" } });
+        const next = { ...params, employeeId: 8, expectedPhone: "01033334444" };
+        const second = await svc.issueLink(next);
+        expect(second.linkToken).not.toBe(first.linkToken);
+        expect(await svc.issueLink(next)).toEqual(second);
+        expect(await svc.resolveLink(first.linkToken)).toBeNull();
+        expect(await svc.verifyPhoneAndMintAccess(second.linkToken, params.expectedPhone)).toMatchObject({ ok: false });
+        expect(await svc.verifyPhoneAndMintAccess(second.linkToken, next.expectedPhone)).toMatchObject({ ok: true });
     });
 
-    it("keeps the contract URL and rejects former authentication immediately after replacement, before resend", async () => {
+    it("a replaced assignee cannot recover the old URL and a new employee receives a separate URL", async () => {
         const { prisma, svc } = setup();
-        const params = { branchId: "b1", scheduleId: 10, employeeId: 7, serviceRecordCaseId: "case1", expectedPhone: "01011112222", expiresAt: future() };
+        const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7, serviceRecordCaseId: CASE, expectedPhone: "01011112222", expiresAt: future() };
         const first = await svc.issueLink(params);
         const auth = await svc.verifyPhoneAndMintAccess(first.linkToken, params.expectedPhone);
+        if (!auth.ok) throw new Error("fixture verification failed");
         prisma.__schedules[0]!.replaced = true;
         prisma.__schedules.push({ ...prisma.__schedules[0]!, id: 11, replaced: false, primaryEmployeeId: 8,
-            primaryEmployee: { id: 8, phone: "01033334444", deletedAt: null } });
-        if (auth.ok) expect(await svc.resolveAccess(auth.accessToken)).toBeNull();
+            primaryEmployee: { id: 8, name: "QA-Next caregiver", phone: "01033334444", deletedAt: null } });
+        expect(await svc.resolveAccess(auth.accessToken)).toBeNull();
+        expect(await svc.resolveLink(first.linkToken)).toBeNull();
+        for (const phone of [params.expectedPhone, "01033334444"]) {
+            expect(await svc.verifyPhoneAndMintAccess(first.linkToken, phone)).toMatchObject({ ok: false });
+        }
         await svc.revokeForSchedule(10);
-        expect(await svc.resolveLink(first.linkToken)).not.toBeNull();
-        expect(await svc.verifyPhoneAndMintAccess(first.linkToken, params.expectedPhone)).toMatchObject({ ok: false });
-        const nextAuth = await svc.verifyPhoneAndMintAccess(first.linkToken, "01033334444");
-        expect(nextAuth.ok).toBe(true);
-        if (nextAuth.ok) expect(await svc.resolveAccess(nextAuth.accessToken)).toMatchObject({ scheduleId: 11, employeeId: 8 });
-        const resend = await svc.issueLink({ ...params, scheduleId: 11, employeeId: 8, expectedPhone: "01033334444" });
-        expect(resend.linkToken).toBe(first.linkToken);
-        expect(prisma.__rows).toHaveLength(1);
         await expect(svc.issueLink(params)).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" } });
+        const next = { ...params, scheduleId: 11, employeeId: 8, expectedPhone: "01033334444" };
+        const resend = await svc.issueLink(next);
+        expect(resend.linkToken).not.toBe(first.linkToken);
+        expect(await svc.issueLink(next)).toEqual(resend);
+        expect(prisma.__rows).toHaveLength(2);
+        expect(await svc.resolveLink(first.linkToken)).toBeNull();
+        expect(await svc.verifyPhoneAndMintAccess(resend.linkToken, params.expectedPhone)).toMatchObject({ ok: false });
+        const nextAuth = await svc.verifyPhoneAndMintAccess(resend.linkToken, next.expectedPhone);
+        if (!nextAuth.ok) throw new Error("fresh verification failed");
+        expect(await svc.resolveAccess(nextAuth.accessToken)).toMatchObject({ scheduleId: 11, employeeId: 8 });
     });
 
     it("rejects an old session and old phone as soon as the registered phone changes", async () => {
         const { prisma, svc } = setup();
-        const first = await svc.issueLink({ branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "01011112222", expiresAt: future() });
+        const first = await svc.issueLink({ branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "01011112222", expiresAt: future() });
         const auth = await svc.verifyPhoneAndMintAccess(first.linkToken, "01011112222");
         prisma.__schedules[0]!.primaryEmployee.phone = "01033334444";
         if (auth.ok) expect(await svc.resolveAccess(auth.accessToken)).toBeNull();
@@ -595,7 +781,7 @@ describe("ServiceRecordTokenService", () => {
 
     it("does not reset a locked challenge on resend; explicit reset retains the URL", async () => {
         const { prisma, svc } = setup();
-        const params = { branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "01011112222", expiresAt: future() };
+        const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "01011112222", expiresAt: future() };
         const first = await svc.issueLink(params);
         for (let i = 0; i < 5; i++) await svc.verifyPhoneAndMintAccess(first.linkToken, "wrong");
         expect(await svc.issueLink(params)).toEqual(first);
@@ -607,8 +793,8 @@ describe("ServiceRecordTokenService", () => {
 
     it("rejects a branch mismatch and refuses access when no current assignment remains", async () => {
         const { prisma, svc } = setup();
-        const params = { branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "01011112222", expiresAt: future() };
-        await expect(svc.issueLink({ ...params, branchId: "b2" })).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" } });
+        const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "01011112222", expiresAt: future() };
+        await expect(svc.issueLink({ ...params, branchId: OTHER_BRANCH })).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" } });
         const first = await svc.issueLink(params);
         const auth = await svc.verifyPhoneAndMintAccess(first.linkToken, params.expectedPhone);
         prisma.__schedules[0]!.replaced = true;
@@ -621,7 +807,7 @@ describe("ServiceRecordTokenService", () => {
         const { prisma, svc } = setup();
         const firstExpiry = future();
         const { linkToken } = await svc.issueLink({
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             expectedPhone: "010-1111-2222",
@@ -634,7 +820,7 @@ describe("ServiceRecordTokenService", () => {
         const extendedExpiry = new Date(firstExpiry.getTime() + 24 * 60 * 60 * 1000);
 
         await expect(svc.reuseActiveLink({
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             expectedPhone: "01011112222",
@@ -655,7 +841,7 @@ describe("ServiceRecordTokenService", () => {
     it("does not reuse a link after the provider identity changes or the token is revoked", async () => {
         const { svc } = setup();
         await svc.issueLink({
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             expectedPhone: "010-1111-2222",
@@ -663,14 +849,14 @@ describe("ServiceRecordTokenService", () => {
         });
 
         await expect(svc.reuseActiveLink({
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 8,
             expectedPhone: "010-1111-2222",
             expiresAt: future(),
         })).resolves.toBeNull();
         await expect(svc.reuseActiveLink({
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             expectedPhone: "010-9999-9999",
@@ -680,7 +866,7 @@ describe("ServiceRecordTokenService", () => {
         await svc.revokeForSchedule(10);
 
         await expect(svc.reuseActiveLink({
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             expectedPhone: "010-1111-2222",
@@ -691,7 +877,7 @@ describe("ServiceRecordTokenService", () => {
     it("does not return a link when it is revoked between lookup and expiry extension", async () => {
         const { prisma, svc } = setup();
         await svc.issueLink({
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             expectedPhone: "010-1111-2222",
@@ -700,7 +886,7 @@ describe("ServiceRecordTokenService", () => {
         prisma.service_record_token.updateMany.mockResolvedValueOnce({ count: 0 });
 
         await expect(svc.reuseActiveLink({
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             expectedPhone: "010-1111-2222",
@@ -711,11 +897,11 @@ describe("ServiceRecordTokenService", () => {
     it("prepares an inactive link that cannot be used before an admin sends it", async () => {
         const { prisma, svc } = setup();
         const prepared = await svc.prepareLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
 
         expect(prisma.__rows[0]).toMatchObject({
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             active: false,
@@ -727,16 +913,16 @@ describe("ServiceRecordTokenService", () => {
     it("keeps the same URL through preview and activation", async () => {
         const { svc } = setup();
         const previous = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         const prepared = await svc.prepareLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         const activatedExpiry = future();
 
         await expect(svc.activatePreparedLink({
             linkToken: prepared.linkToken,
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             expectedPhone: "01011112222",
@@ -746,7 +932,7 @@ describe("ServiceRecordTokenService", () => {
         expect(prepared.linkToken).toBe(previous.linkToken);
         expect(await svc.resolveLink(previous.linkToken)).toMatchObject({ active: true });
         expect(await svc.resolveLink(prepared.linkToken)).toMatchObject({
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             active: true,
@@ -757,12 +943,12 @@ describe("ServiceRecordTokenService", () => {
     it("does not activate a prepared link for a different assignment or phone", async () => {
         const { svc } = setup();
         const prepared = await svc.prepareLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
 
         await expect(svc.activatePreparedLink({
             linkToken: prepared.linkToken,
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 11,
             employeeId: 7,
             expectedPhone: "010-1111-2222",
@@ -770,7 +956,7 @@ describe("ServiceRecordTokenService", () => {
         })).resolves.toBe(false);
         await expect(svc.activatePreparedLink({
             linkToken: prepared.linkToken,
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             expectedPhone: "010-9999-9999",
@@ -782,10 +968,10 @@ describe("ServiceRecordTokenService", () => {
     it("does not activate a token prepared before lockout after the active challenge is locked", async () => {
         const { prisma, svc } = setup();
         const previous = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         const prepared = await svc.prepareLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
 
         for (let i = 0; i < 5; i++) {
@@ -795,7 +981,7 @@ describe("ServiceRecordTokenService", () => {
         expect(prisma.__rows[0]).toMatchObject({ active: true, lockedAt: expect.any(Date) });
         await expect(svc.activatePreparedLink({
             linkToken: prepared.linkToken,
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             expectedPhone: "01011112222",
@@ -811,10 +997,10 @@ describe("ServiceRecordTokenService", () => {
     it("locks active assignment rows before activating the persistent link", async () => {
         const { prisma, svc } = setup();
         const previous = await svc.issueLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         const prepared = await svc.prepareLink({
-            branchId: "b1", scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
+            branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "010-1111-2222", expiresAt: future(),
         });
         const order: string[] = [];
         const queryRaw = jest.fn(async (query: { sql?: string }) => {
@@ -824,13 +1010,13 @@ describe("ServiceRecordTokenService", () => {
         (prisma as any).$queryRaw = queryRaw;
         const revoke = prisma.service_record_token.updateMany;
         prisma.service_record_token.updateMany = jest.fn(async (args: any) => {
-            order.push("revoke");
+            if (args.data.revokedAt) order.push("revoke");
             return revoke(args);
         });
 
         await expect(svc.activatePreparedLink({
             linkToken: prepared.linkToken,
-            branchId: "b1",
+            branchId: BRANCH,
             scheduleId: 10,
             employeeId: 7,
             expectedPhone: "01011112222",
@@ -865,5 +1051,179 @@ describe("caregiver token expiry window", () => {
             expiresAt: getServiceRecordTokenExpiresAt(new Date("2026-11-17T00:00:00.000Z")),
         };
         expect(isServiceRecordAccessTokenUsable(token, Date.parse(now))).toBe(expected);
+    });
+});
+
+describe("token life while the record is open", () => {
+    const issuedAt = "2026-12-01T00:00:00.000Z";
+    const lapsedAt = "2026-12-20T00:00:00.000Z";
+    const expiresAt = new Date("2026-12-05T00:00:00.000Z");
+    const RULE_END = new Date("2026-12-10T00:00:00.000Z");
+
+    const openFacts = (overrides: Partial<ServiceRecordTokenLifeFacts> = {}): ServiceRecordTokenLifeFacts => ({
+        case: { status: "IN_PROGRESS", completedAt: null, finalizedAt: null, babyId: null, babyActive: false },
+        clientEndDate: RULE_END,
+        clientTerminated: false,
+        ...overrides,
+    });
+
+    describe("the helper", () => {
+        const now = Date.parse(lapsedAt);
+
+        it("leaves a token whose clock is ahead alone, with or without facts", () => {
+            const token = { expiresAt: new Date(now + 1) };
+            expect(isServiceRecordTokenPastLife(token, null, now)).toBe(false);
+            expect(isServiceRecordTokenPastLife(token, openFacts({ clientTerminated: true }), now)).toBe(false);
+        });
+
+        it("keeps a lapsed token alive for an open, countable case under the rule", () => {
+            expect(isServiceRecordTokenPastLife({ expiresAt }, openFacts(), now)).toBe(false);
+            expect(keepsServiceRecordTokenAlive(openFacts())).toBe(true);
+            expect(keepsServiceRecordTokenAlive(openFacts({
+                case: { status: "WAITING_FOR_DETAILS", completedAt: null, finalizedAt: null, babyId: "b1", babyActive: true },
+            }))).toBe(true);
+        });
+
+        it.each<[string, ServiceRecordTokenLifeFacts | null]>([
+            ["no facts", null],
+            ["a completed case", openFacts({ case: { status: "IN_PROGRESS", completedAt: new Date(now), finalizedAt: null, babyId: null, babyActive: false } })],
+            ...["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"].map((status): [string, ServiceRecordTokenLifeFacts] => [
+                `a finalized case (${status})`,
+                openFacts({ case: { status, completedAt: null, finalizedAt: null, babyId: null, babyActive: false } }),
+            ]),
+            ["a finalized timestamp", openFacts({ case: { status: "IN_PROGRESS", completedAt: null, finalizedAt: new Date(now), babyId: null, babyActive: false } })],
+            ...["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"].map((status): [string, ServiceRecordTokenLifeFacts] => [
+                `a review-held case (${status})`,
+                openFacts({ case: { status, completedAt: null, finalizedAt: null, babyId: null, babyActive: false } }),
+            ]),
+            ["a retired baby's case", openFacts({ case: { status: "IN_PROGRESS", completedAt: null, finalizedAt: null, babyId: "b1", babyActive: false } })],
+            ["a terminated client", openFacts({ clientTerminated: true })],
+            ["an end date before the rule start", openFacts({ clientEndDate: new Date("2026-11-30T00:00:00.000Z") })],
+            ["no end date", openFacts({ clientEndDate: null })],
+        ])("refuses a lapsed token for %s", (_label, facts) => {
+            expect(isServiceRecordTokenPastLife({ expiresAt }, facts, now)).toBe(true);
+            expect(keepsServiceRecordTokenAlive(facts)).toBe(false);
+        });
+
+        it("applies the rule start on its first day", () => {
+            expect(keepsServiceRecordTokenAlive(openFacts({ clientEndDate: new Date("2026-12-01T00:00:00.000Z") }))).toBe(true);
+        });
+
+        it("lets a usable access row through only with the facts, and never past other checks", () => {
+            const row = { active: true, revokedAt: null, verifiedAt: new Date(issuedAt), lockedAt: null, failedAttempts: 0, expiresAt };
+            expect(isServiceRecordAccessTokenUsable(row, now)).toBe(false);
+            expect(isServiceRecordAccessTokenUsable(row, now, openFacts())).toBe(true);
+            expect(isServiceRecordAccessTokenUsable({ ...row, active: false }, now, openFacts())).toBe(false);
+            expect(isServiceRecordAccessTokenUsable({ ...row, revokedAt: new Date(issuedAt) }, now, openFacts())).toBe(false);
+            expect(isServiceRecordAccessTokenUsable({ ...row, lockedAt: new Date(issuedAt) }, now, openFacts())).toBe(false);
+            expect(isServiceRecordAccessTokenUsable({ ...row, failedAttempts: 5 }, now, openFacts())).toBe(false);
+            expect(isServiceRecordAccessTokenUsable({ ...row, verifiedAt: null }, now, openFacts())).toBe(false);
+        });
+    });
+
+    describe("the four token paths", () => {
+        beforeEach(() => jest.useFakeTimers().setSystemTime(new Date(issuedAt)));
+        afterEach(() => jest.useRealTimers());
+
+        /** An issued, verified link whose clock has run out. */
+        async function lapsedCredential() {
+            const prisma = makePrismaMock();
+            const svc = new ServiceRecordTokenService(prisma as any);
+            const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "01011112222", expiresAt };
+            const { linkToken } = await svc.issueLink(params);
+            const auth = await svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone);
+            if (!auth.ok) throw new Error("fixture verification failed");
+            const ctx = await svc.resolveAccess(auth.accessToken);
+            if (!ctx) throw new Error("fixture access resolution failed");
+
+            const caseRow = (overrides: Record<string, unknown> = {}, client: Record<string, unknown> = {}) =>
+                prisma.service_record_case.findFirst.mockResolvedValue({
+                    finalizedAt: null, status: "IN_PROGRESS", completedAt: null, babyId: null, baby: null,
+                    client: { endDate: RULE_END, serviceStatus: "in_progress", ...client }, ...overrides,
+                } as never);
+            caseRow();
+            jest.setSystemTime(new Date(lapsedAt));
+
+            /** The four read paths, then activation last because it rewrites the expiry. */
+            const reachable = async () => {
+                const link = Boolean(await svc.resolveLink(linkToken));
+                const access = Boolean(await svc.resolveAccess(auth.accessToken));
+                const write = Boolean(await svc.currentEmployeeForWrite(prisma as never, ctx, CASE));
+                const verify = (await svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone)).ok;
+                const activate = await svc.activatePreparedLink({
+                    ...params, linkToken, expiresAt: new Date("2026-12-21T00:00:00.000Z"),
+                });
+                return { link, access, write, verify, activate };
+            };
+            return { prisma, svc, caseRow, reachable, row: prisma.__rows[0], schedule: prisma.__schedules[0]! };
+        }
+        const everywhere = (allowed: boolean) => ({ link: allowed, access: allowed, write: allowed, verify: allowed, activate: allowed });
+
+        it("accepts a lapsed token while its case is open", async () => {
+            const { reachable } = await lapsedCredential();
+            await expect(reachable()).resolves.toEqual(everywhere(true));
+        });
+
+        it("accepts an older token with no case id for a single-baby client", async () => {
+            const { reachable, row, prisma } = await lapsedCredential();
+            row.serviceRecordCaseId = null;
+            await expect(reachable()).resolves.toEqual(everywhere(true));
+            expect(prisma.service_record_case.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+                where: { id: CASE, branchId: BRANCH, clientId: 1 },
+            }));
+        });
+
+        it("does not guess a case for an older token of a household with more than one case", async () => {
+            const { reachable, row, prisma } = await lapsedCredential();
+            row.serviceRecordCaseId = null;
+            prisma.service_record_case.findMany.mockResolvedValue([
+                { id: CASE, babyId: null }, { id: "44444444-4444-4444-4444-444444444444", babyId: null },
+            ]);
+            await expect(loadServiceRecordTokenLifeFacts(prisma as never, {
+                branchId: BRANCH, scheduleId: 10, serviceRecordCaseId: null,
+            })).resolves.toBeNull();
+            const { link, access, verify } = await reachable();
+            expect({ link, access, verify }).toEqual({ link: false, access: false, verify: false });
+        });
+
+        it("leaves a completed record's link on the clock alone until its completion expiry", async () => {
+            const { reachable, row, caseRow } = await lapsedCredential();
+            caseRow({ completedAt: new Date("2026-12-19T00:00:00.000Z"), status: "COMPLETED" });
+            row.expiresAt = new Date("2026-12-20T15:00:00.000Z");
+            await expect(reachable()).resolves.toMatchObject({ link: true, access: true, write: true });
+        });
+
+        it.each<[string, (fixture: Awaited<ReturnType<typeof lapsedCredential>>) => void]>([
+            ["the case is complete and its completion expiry has passed", ({ caseRow }) => {
+                caseRow({ completedAt: new Date("2026-12-18T00:00:00.000Z") });
+            }],
+            ["the case is finalized", ({ caseRow }) => { caseRow({ status: "DOCUMENTS_CREATED" }); }],
+            ["the case is held for review", ({ caseRow }) => { caseRow({ status: "TERMINATED_REVIEW_REQUIRED" }); }],
+            ["the token is revoked", ({ row }) => { row.revokedAt = new Date("2026-12-10T00:00:00.000Z"); }],
+            ["the token is locked", ({ row }) => { row.lockedAt = new Date("2026-12-10T00:00:00.000Z"); }],
+            ["the failed attempts are spent", ({ row }) => { row.failedAttempts = 5; }],
+            ["the schedule is replaced", ({ schedule }) => { schedule.replaced = true; }],
+            ["the client is terminated", ({ schedule, caseRow }) => {
+                schedule.client.serviceStatus = "terminated";
+                caseRow({}, { serviceStatus: "terminated" });
+            }],
+            ["the client's end date is before the rule start", ({ caseRow }) => {
+                caseRow({}, { endDate: new Date("2026-11-30T00:00:00.000Z") });
+            }],
+        ])("refuses a lapsed token when %s", async (_label, change) => {
+            const fixture = await lapsedCredential();
+            change(fixture);
+            await expect(fixture.reachable()).resolves.toEqual(everywhere(false));
+        });
+
+        it("does not read the case while the token's clock is ahead", async () => {
+            const { svc, prisma, row } = await lapsedCredential();
+            row.expiresAt = new Date("2026-12-30T00:00:00.000Z");
+            prisma.service_record_case.findFirst.mockClear();
+            await svc.resolveLink(row.linkTokenHash);
+            const caseReads = prisma.service_record_case.findFirst.mock.calls
+                .filter(([args]) => (args as { select?: { status?: boolean } }).select?.status);
+            expect(caseReads).toHaveLength(0);
+        });
     });
 });

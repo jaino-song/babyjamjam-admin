@@ -12,8 +12,12 @@ import { MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON } from "domain/constants
 import { PrismaService } from "infrastructure/database/prisma.service";
 import * as sentry from "infrastructure/observability/service-record-sentry";
 import { createSchedulerLeaseMock } from "../utils/mocks/scheduler-lease.mock";
+import { matchesWhere } from "../utils/prisma-where-evaluator";
 
 describe("ServiceRecordLinkReconciliationService", () => {
+    const referenceDateBeforeKstMidnight = new Date("2026-12-09T14:59:59.000Z");
+    const scanDay = new Date("2026-12-09T00:00:00.000Z");
+
     const createPrisma = () => ({
         branch: {
             findMany: jest.fn().mockResolvedValue([{ id: "branch-1" }]),
@@ -30,6 +34,35 @@ describe("ServiceRecordLinkReconciliationService", () => {
             primaryEmployee: { phone },
         },
     });
+
+    const createEndedCancellation = (scheduleId: number, clientEndDate: Date | null) => ({
+        id: `marker-${scheduleId}`,
+        status: "canceled",
+        cancelReason: SERVICE_RECORD_LINK_ENDED_REASON,
+        employeeSchedule: {
+            id: scheduleId,
+            branchId: "branch-1",
+            replaced: false,
+            terminatedAt: null,
+            endDate: new Date("2026-12-11T00:00:00.000Z"),
+            client: { endDate: clientEndDate },
+            messageTriggerJobs: [],
+            primaryEmployee: { phone: "010-1111-2222" },
+        },
+    });
+
+    const findMarkers = (rows: ReturnType<typeof createEndedCancellation>[]) => async ({
+        where, take, cursor, skip = 0,
+    }: {
+        where: { employeeSchedule: unknown };
+        take: number;
+        cursor?: { id: string };
+        skip?: number;
+    }) => {
+        const matches = rows.filter((row) => matchesWhere(row, { employeeSchedule: where.employeeSchedule }));
+        const start = (cursor ? matches.findIndex((row) => row.id === cursor.id) : 0) + skip;
+        return matches.slice(start, start + take);
+    };
 
     const createLinkService = () => ({
         scheduleForServiceStart: jest.fn().mockResolvedValue(true),
@@ -181,6 +214,59 @@ describe("ServiceRecordLinkReconciliationService", () => {
             expect(reasons).not.toContain("Service record access revoked");
             expect(reasons).not.toContain("Service record link schedule ended or replaced");
         }
+    });
+
+    it("repairs an eligible marker on the first run even behind 100 ended clients", async () => {
+        const prisma = createPrisma();
+        const linkService = createLinkService();
+        const eligibleScheduleId = 101;
+        const yesterday = new Date("2026-12-08T00:00:00.000Z");
+        const tomorrow = new Date("2026-12-10T00:00:00.000Z");
+        const markers = [
+            ...Array.from({ length: 100 }, (_, index) => createEndedCancellation(index + 1, yesterday)),
+            createEndedCancellation(eligibleScheduleId, tomorrow),
+        ];
+        prisma.message_trigger_job.findMany.mockImplementation(findMarkers(markers));
+        linkService.scheduleForServiceStart.mockImplementation(async (id: number) => id === eligibleScheduleId);
+        const service = new ServiceRecordLinkReconciliationService(
+            prisma as unknown as PrismaService, linkService as never, createSchedulerLeaseMock(),
+        );
+
+        await expect(service.reconcileMissingJobs(referenceDateBeforeKstMidnight)).resolves.toBe(1);
+        expect(linkService.scheduleForServiceStart.mock.calls).toEqual([[eligibleScheduleId]]);
+    });
+
+    it.each([
+        { condition: "ends today in KST", endDate: scanDay },
+        { condition: "has no end date", endDate: null },
+    ])("repairs a marker whose client $condition", async ({ endDate }) => {
+        const prisma = createPrisma();
+        const linkService = createLinkService();
+        const scheduleId = 10;
+        prisma.message_trigger_job.findMany.mockImplementation(findMarkers([createEndedCancellation(scheduleId, endDate)]));
+        const service = new ServiceRecordLinkReconciliationService(
+            prisma as unknown as PrismaService, linkService as never, createSchedulerLeaseMock(),
+        );
+
+        await expect(service.reconcileMissingJobs(referenceDateBeforeKstMidnight)).resolves.toBe(1);
+        expect(linkService.scheduleForServiceStart.mock.calls).toEqual([[scheduleId]]);
+    });
+
+    it("uses the same KST day for the schedule and client end-date filters", async () => {
+        const prisma = createPrisma();
+        const linkService = createLinkService();
+        prisma.message_trigger_job.findMany.mockResolvedValue([]);
+        const service = new ServiceRecordLinkReconciliationService(
+            prisma as unknown as PrismaService, linkService as never, createSchedulerLeaseMock(),
+        );
+
+        await service.reconcileMissingJobs(referenceDateBeforeKstMidnight);
+
+        const scheduleWhere = prisma.message_trigger_job.findMany.mock.calls[0]?.[0].where.employeeSchedule.is;
+        expect({ endDate: scheduleWhere.endDate, client: scheduleWhere.client }).toStrictEqual({
+            endDate: { gte: scanDay },
+            client: { is: { OR: [{ endDate: null }, { endDate: { gte: scanDay } }] } },
+        });
     });
 
     it("retries a failed late-registration marker through the end date, not after it", async () => {

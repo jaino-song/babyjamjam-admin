@@ -79,7 +79,7 @@ describe("contract copayment date acceptance", () => {
             id: 2, name: "Fixture", eDocId: null, copaymentReceivedDate: parsed,
         } as Parameters<typeof ClientMapper.toDomain>[0]);
         expect(JSON.parse(JSON.stringify(entity)).copaymentReceivedDate).toBe(DATE_B);
-        expect(ClientMapper.toPrismaCreate(entity)).not.toHaveProperty("copaymentReceivedDate");
+        expect(ClientMapper.toPrismaCreate(entity)).toHaveProperty("copaymentReceivedDate", dbDate(DATE_B));
         expect(ClientMapper.toPrismaUpdate(entity)).not.toHaveProperty("copaymentReceivedDate");
     });
 

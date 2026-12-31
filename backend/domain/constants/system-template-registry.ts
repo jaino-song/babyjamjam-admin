@@ -1,3 +1,4 @@
+import { SERVICE_RECORD_LINK_DEFAULT_TEMPLATE } from "@babyjamjam/shared/message/service-record-links";
 import { SERVICE_END_NOTICE_DEFAULT_CONTENT, SERVICE_END_NOTICE_SMS_TITLE } from './service-end-notice-message';
 
 export enum SystemTemplateKey {
@@ -15,6 +16,7 @@ export enum SystemTemplateKey {
   PROVIDER_NOTICE = 'PROVIDER_NOTICE',
   SERVICE_RECORD_LINK = 'SERVICE_RECORD_LINK',
   SERVICE_RECORD_REMINDER = 'SERVICE_RECORD_REMINDER',
+  SERVICE_RECORD_MISSED_DATES = 'SERVICE_RECORD_MISSED_DATES',
   CAREGIVER_SERVICE_START_NOTICE = 'CAREGIVER_SERVICE_START_NOTICE',
   CAREGIVER_SERVICE_END_NOTICE = 'CAREGIVER_SERVICE_END_NOTICE',
 }
@@ -306,7 +308,7 @@ blog.naver.com/imirae-incheon`,
     name: '제공기록지 작성 요청',
     group: 'provider',
     groupLabel: '제공인력 대상',
-    description: '서비스 시작일 오후 3시에 제공인력에게 발송되는 제공기록지 작성 링크 SMS',
+    description: '서비스 시작 전날 정오(한국 시간)에 제공인력에게 발송되는 제공기록지 작성 링크 SMS',
     requiredVariables: [
       {
         key: 'employeeName',
@@ -333,22 +335,18 @@ blog.naver.com/imirae-incheon`,
         key: 'serviceRecordUrl',
         label: '제공기록지 링크',
         type: 'string',
-        required: true,
-        description: '제공인력이 작성할 제공기록지 링크',
+        required: false,
+        description: '제공기록지 링크 또는 링크 목록 (serviceRecordLinks와 둘 중 하나 필요)',
+      },
+      {
+        key: 'serviceRecordLinks',
+        label: '아기별 제공기록지 링크 목록',
+        type: 'string',
+        required: false,
+        description: '아기별 제공기록지 링크 목록 (serviceRecordUrl과 둘 중 하나 필요)',
       },
     ],
-    defaultContent: `[사회서비스 제공자 품질평가 A등급]
-안녕하세요, 인천 아이미래로 입니다 :)
-
-{{employeeName}} 관리사님, {{clientName}} 산모님의 {{serviceStartDate}} 시작 서비스 제공기록지 작성 링크입니다.
-매일 서비스 제공 완료 직전에 서비스 세부사항 기록 후에, 산모님께 승인을 받으시면 됩니다.
-
-최초 접속 시에 관리사님의 전화번호 인증이 필요합니다. 링크 접속 후 휴대폰 번호로 본인확인하고, 방문일마다 기록을 남겨주세요.
-
-감사합니다.
-
-제공기록지 링크
-{{serviceRecordUrl}}`,
+    defaultContent: SERVICE_RECORD_LINK_DEFAULT_TEMPLATE,
   },
 
   [SystemTemplateKey.REMINDER]: {
@@ -444,10 +442,61 @@ blog.naver.com/imirae-incheon`,
     name: '제공기록지 미작성 알림',
     group: 'provider',
     groupLabel: '제공인력 대상',
-    description: '',
-    requiredVariables: [],
-    defaultContent: '',
+    description: '기록이 제출되지 않은 날의 다음 날 오전 9시에 제공인력에게 발송',
+    requiredVariables: [
+      { key: 'employeeName', label: '관리사님 성함', type: 'string', required: true, description: '미제출 알림을 받는 관리사명' },
+      { key: 'clientName', label: '산모님 성함', type: 'string', required: true, description: '제공기록지 대상 고객명' },
+      { key: 'missedDate', label: '미제출 날짜', type: 'string', required: true, description: '제공기록지가 제출되지 않은 날짜 (예: 12월 10일(목))' },
+      { key: 'branchName', label: '지점명', type: 'string', required: false, description: '메시지 첫 줄에 표시되는 지점명' },
+      { key: 'serviceRecordUrl', label: '제공기록지 링크', type: 'string', required: false, description: '제공기록지 링크 또는 링크 목록 (serviceRecordLinks와 둘 중 하나 필요)' },
+      { key: 'serviceRecordLinks', label: '아기별 제공기록지 링크 목록', type: 'string', required: false, description: '아기별 제공기록지 링크 목록 (serviceRecordUrl과 둘 중 하나 필요)' },
+    ],
+    defaultContent: `{{branchName}}
+
+{{employeeName}} 관리사님, {{clientName}} 산모님의 {{missedDate}} 제공기록지가 아직 제출되지 않았습니다.
+
+제출되지 않은 서비스 제공기록 회차를 아래 링크에서 작성해 주세요.
+만약 산모님과의 협의로 서비스를 쉬신 날이라면 그대로 두셔도 됩니다.
+
+모든 회차가 제출되지 않으면 산모님께 영수증이 발급되지 않으니 꼭 모두 제출해 주세요.
+
+감사합니다.
+
+제공기록지 링크
+{{serviceRecordUrl}}`,
   },
+
+  [SystemTemplateKey.SERVICE_RECORD_MISSED_DATES]: {
+    key: SystemTemplateKey.SERVICE_RECORD_MISSED_DATES,
+    name: '제공기록지 미제출 날짜 안내',
+    group: 'provider',
+    groupLabel: '제공인력 대상',
+    description: '서비스 종료일 오전 9시에, 제출되지 않은 날짜가 있는 제공인력에게 발송',
+    requiredVariables: [
+      { key: 'employeeName', label: '관리사님 성함', type: 'string', required: true, description: '미제출 알림을 받는 관리사명' },
+      { key: 'clientName', label: '산모님 성함', type: 'string', required: true, description: '제공기록지 대상 고객명' },
+      { key: 'missedDates', label: '미제출 날짜 목록', type: 'string', required: true, description: '제공기록지가 제출되지 않은 날짜 목록 (예: 12월 10일(목), 12월 12일(토))' },
+      { key: 'branchName', label: '지점명', type: 'string', required: false, description: '메시지 첫 줄에 표시되는 지점명' },
+      { key: 'serviceRecordUrl', label: '제공기록지 링크', type: 'string', required: false, description: '제공기록지 링크 또는 링크 목록 (serviceRecordLinks와 둘 중 하나 필요)' },
+      { key: 'serviceRecordLinks', label: '아기별 제공기록지 링크 목록', type: 'string', required: false, description: '아기별 제공기록지 링크 목록 (serviceRecordUrl과 둘 중 하나 필요)' },
+    ],
+    defaultContent: `{{branchName}}
+
+{{employeeName}} 관리사님, 오늘은 {{clientName}} 산모님의 서비스 종료일입니다.
+
+아직 제출되지 않은 날짜가 있습니다.
+{{missedDates}}
+
+서비스 제공기록 링크에서 빠진 날짜의 기록을 모두 작성해 주세요.
+
+모든 회차가 제출되지 않으면 산모님께 영수증이 발급되지 않으니 꼭 모두 제출해 주세요.
+
+감사합니다.
+
+제공기록지 링크
+{{serviceRecordUrl}}`,
+  },
+
   [SystemTemplateKey.CAREGIVER_SERVICE_START_NOTICE]: {
     group: 'provider',
     groupLabel: '제공인력 대상',

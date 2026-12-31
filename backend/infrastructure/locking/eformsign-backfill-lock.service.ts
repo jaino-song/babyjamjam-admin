@@ -40,6 +40,7 @@ export interface EformsignBackfillRedisClient {
         leaseMs: number,
         condition: "NX",
     ): Promise<"OK" | null>;
+    get(key: string): Promise<string | null>;
     eval(
         script: string,
         keyCount: number,

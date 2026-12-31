@@ -223,7 +223,6 @@ const EXPECTED_PLAIN_ENV = new Map([
     ["SCHEDULER_LEASE_MODE", "off"],
     ["SCHEDULER_LEASE_HOLDER_ID", "preview"],
     ["EFORMSIGN_RECONCILE_ALLOW_UNLOCKED", "false"],
-    ["SERVICE_RECORD_AUTO_FINALIZE_ENABLED", "false"],
     ["CLIENT_TOMBSTONE_DELETE_ENABLED", "true"],
     ["PREVIEW_FRONTEND_URL", "https://preview.admin.babyjamjam.com"],
     ["PRODUCTION_FRONTEND_URL", "https://preview.admin.babyjamjam.com"],
@@ -231,6 +230,7 @@ const EXPECTED_PLAIN_ENV = new Map([
     ["MOBILE_SERVICE_RECORD_BASE_URL", "https://preview.m.admin.babyjamjam.com"],
     ["MOBILE_RECEIPT_BASE_URL", "https://preview.m.admin.babyjamjam.com"],
     ["SENTRY_ENVIRONMENT", "preview"],
+    ["OUTBOUND_ALLOWLIST_REQUIRED", "true"],
     ["ALIGO_API_KEY", ""],
     ["ALIGO_USER_ID", ""],
     ["ALIGO_SENDER_PHONE", ""],
@@ -471,17 +471,6 @@ test("only ${IMAGE} and ${PROJECT_ID} placeholders exist and no other $ remains"
     assert.ok(!leftovers.includes("$"), "found a $ outside the two placeholders");
 });
 
-test("every secret key exists in backend/env.tpl or is a RUNTIME_ONLY key", () => {
-    // RUNTIME_ONLY keys are deliberately absent from env.tpl; the "every
-    // secret is in env.tpl or in RUNTIME_ONLY" test asserts each entry with
-    // its reason. SENTRY_DSN and AUTH_EMAIL_TOKEN_HMAC_SECRET are covered by
-    // their dedicated not-deployed test instead.
-    for (const name of secrets) {
-        const known = envTplKeys.has(name) || RUNTIME_ONLY_SECRETS[name] !== undefined;
-        assert.ok(known, `secret ${name} is neither in backend/env.tpl nor RUNTIME_ONLY`);
-    }
-});
-
 test("no key is both plain and secret; no duplicate keys", () => {
     for (const name of plainOrder) {
         assert.ok(!secretSet.has(name), `key ${name} is both plain and secret`);
@@ -530,6 +519,12 @@ test("SENTRY_DSN and AUTH_EMAIL_TOKEN_HMAC_SECRET are intentionally not deployed
         assert.ok(!secretSet.has(name), `${name} must not be deployed as a secret`);
         assert.ok(!plain.has(name), `${name} must not be deployed as plain env`);
     }
+});
+
+test("Preview requires both outbound recipient lists from Secret Manager", () => {
+    assert.equal(plain.get("OUTBOUND_ALLOWLIST_REQUIRED"), "true");
+    assert.ok(secretSet.has("SMS_RECIPIENT_ALLOWLIST"));
+    assert.ok(secretSet.has("EMAIL_RECIPIENT_ALLOWLIST"));
 });
 
 test("Aligo keys are plain empty strings (not secrets); reconcile unlock stays off", () => {

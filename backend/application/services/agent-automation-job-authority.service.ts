@@ -1,3 +1,4 @@
+import { allowsLegacyServiceRecordLink } from "./service-record-legacy-link-target";
 import { RECEIPT_RECOVERY_PREFIX, isReceiptRecoveryReason, readReceiptObservation, receiptRuleSlot } from "domain/constants/receipt-job-recovery";
 import { MessageTriggerRecipientResolverService, describeCaregiverMessageEffect } from "./message-trigger-recipient-resolver.service";
 import { isCaregiverTriggerTemplate } from "domain/constants/message-trigger-catalog";
@@ -9,6 +10,7 @@ import { AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY, isReservedAutomationJob } from "
 import { MessageTriggerEventType, MessageTriggerOffsetType, MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
 import { SERVICE_RECORD_LINK_RULE_ID } from "domain/constants/service-record-link-message";
+import { isServiceRecordReminderRuleId } from "domain/constants/service-record-reminder-message";
 import type { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
 import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
 import { AligoDefaultSenderPolicyService } from "./aligo-default-sender-policy.service";
@@ -74,6 +76,7 @@ export class AgentAutomationJobAuthorityService {
                     : job.recipientType === MessageTriggerRecipientType.SECONDARY_EMPLOYEE ? "secondary-employee" : null;
             if (!recipientType) return refuse();
             const kind = job.ruleId === SERVICE_RECORD_LINK_RULE_ID ? "service-record-link"
+                : isServiceRecordReminderRuleId(job.ruleId) ? "service-record-reminder"
                 : isCaregiverTriggerTemplate(job.templateKey) ? "caregiver-service" : job.employeeScheduleId === null ? "client-rule" : "employee-assignment";
             const payload = job.payload as unknown as Record<string, unknown>;
             const seal = Object.prototype.hasOwnProperty.call(payload, AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY)
@@ -391,6 +394,7 @@ export class AgentAutomationJobAuthorityService {
                         branchId: true,
                         createdAt: true,
                         serviceStatus: true,
+                        fetalConfirmation: true,
                     },
                 },
                 primaryEmployee: {
@@ -404,7 +408,8 @@ export class AgentAutomationJobAuthorityService {
                 },
             },
         });
-        if (!schedule || !schedule.primaryEmployee || !schedule.client) return null;
+        if (!schedule || !schedule.primaryEmployee || !schedule.client
+            || !await allowsLegacyServiceRecordLink(transaction, schedule)) return null;
 
         // ServiceRecordTokenService.currentProvider selects the latest active
         // assignment for the client. Mirror that check inside this transaction
@@ -416,7 +421,7 @@ export class AgentAutomationJobAuthorityService {
         });
         if (!latestSchedule || latestSchedule.id !== schedule.id) return null;
 
-        const serviceRecordCase = await transaction.service_record_case.findFirst({
+        const cases = await transaction.service_record_case.findMany({
             where: { branchId: input.scope.branchId, clientId: input.scope.clientId },
             select: {
                 id: true,
@@ -431,7 +436,10 @@ export class AgentAutomationJobAuthorityService {
                 finalizedAt: true,
                 updatedAt: true,
             },
+            take: 2,
         });
+        if (cases.length > 1) return null;
+        const [serviceRecordCase = null] = cases;
 
         const payload = agentAutomationSourcePayload(job.payload, job.templateKey);
         const variables = payload["templateVariables"];

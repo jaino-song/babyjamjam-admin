@@ -9,7 +9,9 @@ import {
 } from "domain/constants/message-automation-policy";
 import type { MessageQuietHold } from "domain/message-policy-evaluator";
 import type { AgentAutomationJobSeal, AgentAutomationTaskCommitReference } from "./agent-automation-consent";
-import type { ServiceRecordRevisionDispatchContext } from "@babyjamjam/shared/types/service-record";
+import type { RecordLinkGroupSnapshot, ServiceRecordRevisionDispatchContext } from "@babyjamjam/shared/types/service-record";
+
+export type { RecordLinkGroupSnapshot } from "@babyjamjam/shared/types/service-record";
 
 export type MessageTriggerJobStatus =
     | "pending"
@@ -43,6 +45,8 @@ export interface CaregiverSourceSnapshot {
 }
 
 export interface MessageTriggerJobPayload {
+    recordLinkGroup?: RecordLinkGroupSnapshot;
+    residualOfManualJobId?: string;
     existingMessageLogId?: number;
     origin?: "ADMIN_DIRECT";
     caregiverSourceSnapshot?: CaregiverSourceSnapshot;
@@ -69,6 +73,7 @@ export interface MessageTriggerJobPayload {
     buttonUrl?: string | null;
     messageBody?: string | null;
     catchUp?: MessageTriggerCatchUpMetadata;
+    serviceRecordCompletion?: true;
     /** The staff user who triggered a manual send, when applicable. Absent for automatic jobs. */
     sentByUserId?: string | null;
     /**

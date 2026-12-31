@@ -31,6 +31,7 @@ jest.mock("@/providers/LocaleProvider", () => ({
 }));
 
 jest.mock("@/features/clients/hooks/use-clients", () => ({
+    useClient: () => ({}),
     useConfirmBooking: () => ({ isPending: false, mutateAsync: jest.fn() }),
 }));
 
@@ -85,6 +86,7 @@ jest.mock("@/components/app/messages/MessageHistoryDetailPanel", () => ({
         status: record.status,
         isResent: jest.requireActual("@/components/app/messages/MessageHistoryDetailPanel").normalizeMessageHistoryRecord(record, options).isResent,
         isRetryBlocked: jest.requireActual("@/components/app/messages/MessageHistoryDetailPanel").normalizeMessageHistoryRecord(record, options).isRetryBlocked,
+        isOutdatedDraft: jest.requireActual("@/components/app/messages/MessageHistoryDetailPanel").normalizeMessageHistoryRecord(record, options).isOutdatedDraft,
         messagePreview: record.messageBody,
         failureReason: record.status === "failed" ? record.errorMessage ?? undefined : undefined,
         cancelReason: record.status === "canceled" ? record.errorMessage ?? undefined : undefined,
@@ -438,6 +440,15 @@ describe("ClientDetailPanel messages tab", () => {
         await waitFor(() => expect(mockRetryHistory).toHaveBeenCalledWith(11));
         expect(mockResendJob).not.toHaveBeenCalled();
         await waitFor(() => expect(mockToast).toHaveBeenCalledWith({ variant: "success", description: "재발송 요청을 접수했어요" }));
+    });
+
+    it.each([
+        { draft: "an outdated draft", variables: { supersededTriggerJobId: "job-10" }, retryButtons: 0 },
+        { draft: "a current draft", variables: {} as Record<string, string>, retryButtons: 1 },
+    ])("shows $retryButtons retry button(s) for the failed log of $draft", ({ variables, retryButtons }) => {
+        openRecord({ ...failedHistoryRecord, variables });
+        expect(screen.getByTestId("message-history-detail-body")).toHaveTextContent(failedHistoryRecord.messageBody);
+        expect(screen.queryAllByRole("button", { name: "재발송" })).toHaveLength(retryButtons);
     });
 
     it("keeps failed badges and blocks the button and callback for a blocked but not resent log", () => {

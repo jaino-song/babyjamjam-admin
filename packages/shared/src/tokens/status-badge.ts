@@ -1,4 +1,10 @@
-export type ClientBadgeKey = "contract_required" | "contract_status" | "breast_pump" | "service_status" | "care_center";
+export type ClientBadgeKey =
+    | "contract_info_mismatch"
+    | "contract_required"
+    | "contract_status"
+    | "breast_pump"
+    | "service_status"
+    | "care_center";
 
 export type ClientBadgeStatus =
     | "active"
@@ -8,6 +14,7 @@ export type ClientBadgeStatus =
     | "terminated"
     | "expired"
     | "completed"
+    | "recordIncomplete"
     | "signed"
     | "breastPump"
     | "careCenter";
@@ -31,6 +38,8 @@ export const CLIENT_BADGE_STATUS_TOKENS = {
         terminated: { variant: "danger", defaultLabel: "중단" },
         expired: { variant: "danger", defaultLabel: "만료" },
         completed: { variant: "success", defaultLabel: "완료" },
+        // Service ended but the service record is not complete (display state of a completed client).
+        recordIncomplete: { variant: "warning", defaultLabel: "기록 미완료" },
     },
     breast_pump: {
         breastPump: { variant: "primary", defaultLabel: "유축기 대여" },
@@ -47,6 +56,11 @@ export const CLIENT_BADGE_STATUS_TOKENS = {
     contract_status: {
         review: { variant: "warning", defaultLabel: "철회 요청됨" },
     },
+    // The client's info changed after the contract was completed, so the contract no longer
+    // matches and cannot be changed. Backend-only (an open client note); no legacy derivation.
+    contract_info_mismatch: {
+        review: { variant: "warning", defaultLabel: "정보 불일치" },
+    },
 } as const satisfies Record<ClientBadgeKey, Partial<Record<ClientBadgeStatus, ClientBadgeStatusToken>>>;
 
 const DEFAULT_CLIENT_BADGE_KEY_BY_STATUS = {
@@ -58,6 +72,7 @@ const DEFAULT_CLIENT_BADGE_KEY_BY_STATUS = {
     terminated: "service_status",
     expired: "service_status",
     completed: "service_status",
+    recordIncomplete: "service_status",
     breastPump: "breast_pump",
     careCenter: "care_center",
 } as const satisfies Record<ClientBadgeStatus, ClientBadgeKey>;

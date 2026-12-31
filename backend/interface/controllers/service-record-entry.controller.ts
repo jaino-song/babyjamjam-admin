@@ -1,10 +1,13 @@
 import {
     Controller,
+    HttpCode,
     Get,
+    Header,
     Post,
     Put,
     Delete,
     Body,
+    Headers,
     Param,
     Req,
     ParseIntPipe,
@@ -13,20 +16,21 @@ import {
 } from "@nestjs/common";
 import { Type } from "class-transformer";
 import { IsDefined, IsInt, Max, Min } from "class-validator";
-import { Request } from "express";
+import type { ServiceRecordLinkCasesResponse } from "@babyjamjam/shared/types/service-record";
 import type { HolidayYearPayload } from "@babyjamjam/shared/utils/holiday-calendar";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { ServiceRecordEntryService } from "application/services/service-record-entry.service";
-import { ServiceRecordGuard } from "infrastructure/auth/service-record.guard";
+import { ServiceRecordCollectionAccess, ServiceRecordGuard, type ServiceRecordRequest } from "infrastructure/auth/service-record.guard";
 import { RateLimitGuard } from "infrastructure/auth/rate-limit.guard";
-import { ServiceRecordTokenContext } from "application/services/service-record-token.service";
 import {
+    CaregiverMissingSessionDto,
     VerifyServiceRecordPhoneDto,
     SaveServiceHeaderDto,
     UpsertSessionDto,
 } from "interface/dto/service-record-entry.dto";
 
-type ServiceRecordRequest = Request & { serviceRecordContext: ServiceRecordTokenContext };
+const INSERTION_MARKER_HEADER = "x-service-record-insertion";
+const ROW_VERSION_HEADER = "x-service-record-row-version";
 
 /** `?year=` of the token-page holiday read; unlike the admin read it is required. */
 export class ServiceRecordHolidaysQueryDto {
@@ -63,9 +67,30 @@ export class ServiceRecordEntryController {
     }
 
     @UseGuards(ServiceRecordGuard)
+    @ServiceRecordCollectionAccess()
+    @Header("Cache-Control", "no-store")
+    @Get("cases")
+    getCases(@Req() req: ServiceRecordRequest): Promise<ServiceRecordLinkCasesResponse> {
+        return this.service.getCases(req.serviceRecordContexts);
+    }
+
+    @UseGuards(ServiceRecordGuard)
     @Get("context")
     getContext(@Req() req: ServiceRecordRequest) {
         return this.service.getContext(req.serviceRecordContext);
+    }
+
+    @UseGuards(ServiceRecordGuard)
+    @Post("missing-session")
+    @HttpCode(200)
+    @Header("Cache-Control", "no-store")
+    missingSession(
+        @Req() req: ServiceRecordRequest,
+        @Body() dto: CaregiverMissingSessionDto,
+        @Headers(INSERTION_MARKER_HEADER) insertionMarker?: string,
+        @Headers(ROW_VERSION_HEADER) rowVersion?: string,
+    ) {
+        return this.service.missingSession(req.serviceRecordContext, dto, insertionMarker, rowVersion);
     }
 
     /**
@@ -74,6 +99,7 @@ export class ServiceRecordEntryController {
      * omitted and branch additions are included.
      */
     @UseGuards(ServiceRecordGuard)
+    @ServiceRecordCollectionAccess()
     @Get("holidays")
     async getHolidays(
         @Req() req: ServiceRecordRequest,
@@ -106,8 +132,10 @@ export class ServiceRecordEntryController {
         @Req() req: ServiceRecordRequest,
         @Param("index", ParseIntPipe) index: number,
         @Body() dto: UpsertSessionDto,
+        @Headers(INSERTION_MARKER_HEADER) insertionMarker?: string,
+        @Headers(ROW_VERSION_HEADER) rowVersion?: string,
     ) {
-        return this.service.upsertSession(req.serviceRecordContext, index, dto, false);
+        return this.service.upsertSession(req.serviceRecordContext, index, dto, false, insertionMarker, rowVersion);
     }
 
     @UseGuards(ServiceRecordGuard)
@@ -115,8 +143,10 @@ export class ServiceRecordEntryController {
     deleteSession(
         @Req() req: ServiceRecordRequest,
         @Param("index", ParseIntPipe) index: number,
+        @Headers(INSERTION_MARKER_HEADER) insertionMarker?: string,
+        @Headers(ROW_VERSION_HEADER) rowVersion?: string,
     ) {
-        return this.service.deleteSession(req.serviceRecordContext, index);
+        return this.service.deleteSession(req.serviceRecordContext, index, insertionMarker, rowVersion);
     }
 
     @UseGuards(ServiceRecordGuard)
@@ -125,8 +155,10 @@ export class ServiceRecordEntryController {
         @Req() req: ServiceRecordRequest,
         @Param("index", ParseIntPipe) index: number,
         @Body() dto: UpsertSessionDto,
+        @Headers(INSERTION_MARKER_HEADER) insertionMarker?: string,
+        @Headers(ROW_VERSION_HEADER) rowVersion?: string,
     ) {
-        return this.service.upsertSession(req.serviceRecordContext, index, dto, true);
+        return this.service.upsertSession(req.serviceRecordContext, index, dto, true, insertionMarker, rowVersion);
     }
 
     @UseGuards(ServiceRecordGuard)

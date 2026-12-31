@@ -168,7 +168,7 @@ describe("mobile BFF local problem responses", () => {
         const mutation = upstreamSseUpstreamErrorResponse(400, malformedProblem, "mutation");
         const mutationPayload = JSON.parse((await mutation.text()).replace(/^event: error\ndata: /, "").trim());
         expect(mutation.status).toBe(400);
-        expect(mutationPayload.error).toBe("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.");
+        expect(mutationPayload.error).toBe("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.");
 
         const read = upstreamSseUpstreamErrorResponse(400, malformedProblem, "read");
         const readPayload = JSON.parse((await read.text()).replace(/^event: error\ndata: /, "").trim());

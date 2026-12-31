@@ -103,7 +103,9 @@ const fillAndSubmit = async (failure: unknown) => {
 
   const submit = screen.getByRole("button", { name: "등록" });
   await waitFor(() => expect(submit).toBeEnabled());
-  fireEvent.click(submit);
+  await act(async () => {
+    fireEvent.click(submit);
+  });
 };
 
 describe("EmployeeFormDialog (mobile) API errors", () => {
@@ -153,6 +155,31 @@ describe("EmployeeFormDialog (mobile) API errors", () => {
     expect(
       await screen.findByText("같은 전화번호의 관리사가 이미 등록되어 있어요."),
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      kind: "transport failure",
+      failure: new Error("transport failed"),
+      message: "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.",
+      guidanceCount: 0,
+    },
+    {
+      kind: "server problem",
+      failure: {
+        response: {
+          status: 500,
+          data: createProblemDetails({ code: "INTERNAL_ERROR", requestId: "req-employee-unknown", outcome: "UNKNOWN" }),
+        },
+      },
+      message: "요청을 처리하는 중 예상하지 못한 문제가 발생했어요.",
+      guidanceCount: 1,
+    },
+  ])("shows the expected status guidance for a $kind", async ({ failure, message, guidanceCount }) => {
+    await fillAndSubmit(failure);
+
+    expect(await screen.findAllByText(message)).toHaveLength(1);
+    expect(screen.queryAllByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toHaveLength(guidanceCount);
   });
 
   it("keeps the legacy mapper message for an unstructured error", async () => {

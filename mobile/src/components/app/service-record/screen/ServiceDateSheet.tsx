@@ -32,15 +32,40 @@ export function formatServiceDate(iso: string, short = false): string {
     return `${iso.slice(short ? 5 : 0, 10).replaceAll("-", ".")}(${weekday})`;
 }
 
-type DateState = "available" | "current" | "used" | "before" | "after" | "blocked" | "gap";
+type DateState = "insert" | "exception" | "available" | "current" | "used" | "before" | "after" | "blocked" | "gap";
 interface DateRules {
     context: ServiceRecordContext;
     day: number;
     calendar: KrBusinessDayCalendar;
     calendarReady: boolean;
+    insertionMode?: "overview" | "form";
 }
 
-export function classifyServiceDate(iso: string, { context, day, calendar, calendarReady }: DateRules): DateState {
+// The server preview also checks the active assignment and the current session order.
+function insertionCandidate(iso: string, { context, calendar, calendarReady }: DateRules): DateState | null {
+    if (!calendarReady || !context.startDate || !context.endDate || context.termination
+        || iso < context.startDate.slice(0, 10) || iso > context.endDate.slice(0, 10) || iso > isoDateInKorea()
+        || context.sessions.some((row) => row.sessionIndex >= context.totalSessions || row.serviceDate.slice(0, 10) === iso)) return null;
+    try {
+        const before = context.sessions.some((row) => row.locked && row.serviceDate.slice(0, 10) < iso);
+        const after = context.sessions.some((row) => row.locked && row.serviceDate.slice(0, 10) > iso);
+        if (before && after) return calendar.isBusinessDay(iso) ? "insert" : "exception";
+        const latest = context.sessions.reduce((last, row) => Math.max(last, row.sessionIndex), 0);
+        if (context.sessions.every((row) => (row.sessionIndex !== latest || row.locked) && row.serviceDate.slice(0, 10) < iso)
+            && !calendar.isBusinessDay(iso)) return "exception";
+    } catch {
+        return null;
+    }
+    return null;
+}
+
+export function classifyServiceDate(iso: string, rules: DateRules): DateState {
+    const { context, day, calendar, calendarReady, insertionMode } = rules;
+    if (insertionMode) {
+        const candidate = insertionCandidate(iso, rules);
+        if (candidate) return candidate;
+        if (insertionMode === "overview") return "blocked";
+    }
     const current = context.sessions.find((row) => row.sessionIndex === day)?.serviceDate.slice(0, 10);
     if (iso === current) return "current";
     // Session order feedback also applies to dates blocked for another reason.
@@ -51,7 +76,8 @@ export function classifyServiceDate(iso: string, { context, day, calendar, calen
     if (context.sessions.some((row) => row.sessionIndex !== day && row.serviceDate.slice(0, 10) === iso)) return "used";
     const first = offsetServiceDate(context.startDate, -7);
     const last = offsetServiceDate(context.endDate, 7);
-    if ((first && iso < first) || (last && iso > last) || !calendarReady) return "blocked";
+    const terminationDay = context.termination?.day;
+    if ((first && iso < first) || (last && iso > last) || (terminationDay && iso > terminationDay) || !calendarReady) return "blocked";
     try {
         if (!calendar.isBusinessDay(iso)) return "blocked";
         return hasServiceDaysForGap({ sessionIndex: day, serviceDate: iso, rows: context.sessions, calendar, first, last }) ? "available" : "gap";
@@ -63,18 +89,21 @@ export function classifyServiceDate(iso: string, { context, day, calendar, calen
 
 export interface ServiceDateSheetProps extends DateRules {
     "data-component": string;
+    babyLabel?: string | null;
     value: string;
     editing: boolean;
     onClose: () => void;
-    onSelect: (iso: string) => void;
+    onSelect: (iso: string, insert?: boolean) => void;
     onOrderBlocked: (message: string) => void;
 }
 
 /** Mounted only while open, so cancelling discards the pending selection. */
-export function ServiceDateSheet({ "data-component": root, context, day, calendar, calendarReady, value, editing, onClose, onSelect, onOrderBlocked }: ServiceDateSheetProps) {
+export function ServiceDateSheet({ "data-component": root, babyLabel, context, day, calendar, calendarReady, value, editing, insertionMode, onClose, onSelect, onOrderBlocked }: ServiceDateSheetProps) {
     const { open, close, exitWatcher } = useSheetExit();
     const first = offsetServiceDate(context.startDate, -7);
-    const last = offsetServiceDate(context.endDate, 7);
+    const endBound = offsetServiceDate(context.endDate, 7);
+    const terminationDay = context.termination?.day;
+    const last = terminationDay && (!endBound || terminationDay < endBound) ? terminationDay : endBound;
     const current = context.sessions.find((row) => row.sessionIndex === day)?.serviceDate.slice(0, 10) ?? "";
     const pending = value !== current;
     const today = isoDateInKorea();
@@ -91,19 +120,22 @@ export function ServiceDateSheet({ "data-component": root, context, day, calenda
     const next = shiftMonth(1);
     const prevMonthNumber = Number(previous.slice(5, 7));
     const nextMonthNumber = Number(next.slice(5, 7));
-    const rules = { context, day, calendar, calendarReady };
+    const rules = { context, day, calendar, calendarReady, insertionMode };
     const selectedState = classifyServiceDate(selected, rules);
-    const canSelect = selected !== "" && selected !== value && (selectedState === "available" || (pending && selectedState === "current"));
+    const insert = selectedState === "insert" || selectedState === "exception";
+    const canSelect = selected !== "" && selected !== value && (insert || selectedState === "available" || (pending && selectedState === "current"));
     const child = (suffix: string) => `${root}_${suffix}`;
 
     return (
         <Sheet open={open} onOpenChange={(next) => { if (!next) close(onClose); }}>
-            <SheetContent side="bottom" inert={!open || undefined} overlayClassName="z-[200]" data-component={root} data-source-component="ServiceDateSheet" className="z-[201] flex h-[80dvh] max-h-[94dvh] min-w-0 flex-col gap-0 overflow-hidden rounded-t-[28px] bg-white p-0">
+            <SheetContent side="bottom" inert={!open || undefined} overlayClassName="z-[200]" data-component={root} data-source-component="ServiceDateSheet" {...(insertionMode ? { "aria-describedby": undefined } : {})} className="z-[201] flex h-[80dvh] max-h-[94dvh] min-w-0 flex-col gap-0 overflow-hidden rounded-t-[28px] bg-white p-0">
                 {exitWatcher}
                 <div aria-hidden="true" data-slot="date-sheet-handle" className="mx-auto mt-3 h-1 w-9 shrink-0 rounded-full bg-v3-border" />
                 <SheetHeader data-component={child("header")} className="gap-0.5 px-[22px] pb-2 pt-3 pr-16">
-                    <SheetTitle className="text-2xl font-bold text-v3-dark">{day}회차 서비스 제공일</SheetTitle>
-                    <SheetDescription className="text-sm font-semibold text-v3-text-muted">{editing && current ? `현재 ${formatServiceDate(current)}` : "날짜를 골라 주세요."}</SheetDescription>
+                    <SheetTitle className="[overflow-wrap:anywhere] text-2xl font-bold text-v3-dark">
+                        {babyLabel ? `${babyLabel} ` : ""}{insertionMode === "overview" ? "서비스 제공일 선택" : `${day}회차 서비스 제공일`}
+                    </SheetTitle>
+                    {!insertionMode && <SheetDescription className="text-sm font-semibold text-v3-text-muted">{editing && current ? `현재 ${formatServiceDate(current)}` : "날짜를 골라 주세요."}</SheetDescription>}
                     <Button data-component={child("header_close")} type="button" variant="ghost" size="icon" aria-label="닫기" className="text-base absolute right-2 top-3 h-11 w-11 rounded-2xl text-v3-text-muted after:content-none" onClick={() => close(onClose)}><X size={20} /></Button>
                 </SheetHeader>
                 <div data-component={child("calendar")} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-4">
@@ -126,15 +158,17 @@ export function ServiceDateSheet({ "data-component": root, context, day, calenda
                             const isCurrent = iso === current;
                             const showCurrent = editing && isCurrent;
                             const showToday = !editing && iso === today && !usedBy;
-                            const blocked = state !== "available" && state !== "current";
+                            const label = state === "insert" ? "추가" : state === "exception"
+                                ? ([0, 6].includes(new Date(iso).getUTCDay()) ? "주말" : "공휴일") : "";
+                            const blocked = !label && state !== "available" && state !== "current";
                             const isInPeriod = Boolean(context.startDate && context.endDate && context.startDate.slice(0, 10) <= iso && iso <= context.endDate.slice(0, 10));
-                            return <button key={iso} type="button" data-component={child(`calendar_days_day-${index + 1}`)} data-day-state={state} data-in-period={isInPeriod ? "true" : undefined} aria-label={`${formatServiceDate(iso)}${usedBy ? ` ${usedBy.sessionIndex}회차` : showCurrent ? " 현재" : showToday ? " 오늘" : ""}`} aria-pressed={isSelected} aria-disabled={blocked || (isCurrent && !pending)} onClick={() => {
+                            return <button key={iso} type="button" data-component={child(`calendar_days_day-${index + 1}`)} data-day-state={state} data-in-period={isInPeriod ? "true" : undefined} aria-label={`${formatServiceDate(iso)}${usedBy ? ` ${usedBy.sessionIndex}회차` : label ? ` ${label}` : showCurrent ? " 현재" : showToday ? " 오늘" : ""}`} aria-pressed={isSelected} aria-disabled={blocked || (isCurrent && !pending)} onClick={() => {
                                 if (state === "before" || state === "after") onOrderBlocked(state === "before" ? ORDER_BEFORE : ORDER_AFTER);
                                 else if (state === "gap") onOrderBlocked(GAP_ROOM);
-                                else if (state === "available" || (pending && state === "current")) setSelected(iso);
-                            }} className={cn(MONTH_CELL_BASE, "border-v3-border bg-white text-v3-dark", blocked && HATCHED, isInPeriod && (!blocked || usedBy ? "border-[1.5px] border-v3-primary!" : "border-[1.5px] border-v3-primary/40!"), showCurrent && "border-dashed border-v3-primary! text-v3-primary", isSelected && "border-v3-primary! bg-v3-primary text-white")}>
+                                else if (label || state === "available" || (pending && state === "current")) setSelected(iso);
+                            }} className={cn(MONTH_CELL_BASE, "border-v3-border bg-white text-v3-dark", blocked && HATCHED, isInPeriod && (!blocked || usedBy ? "border-[1.5px] border-v3-primary!" : "border-[1.5px] border-v3-primary/40!"), state === "exception" && "bg-amber-50 text-amber-900", showCurrent && "border-dashed border-v3-primary! text-v3-primary", isSelected && "border-v3-primary! bg-v3-primary text-white")}>
                                 <span>{index + 1}</span>
-                                {usedBy || showCurrent || showToday ? <small className={cn("mt-0.5 text-xs font-extrabold leading-none", showToday && !isSelected && "text-v3-primary")}>{usedBy ? `${usedBy.sessionIndex}회차` : showCurrent ? "현재" : "오늘"}</small> : null}
+                                {label || usedBy || showCurrent || showToday ? <small className={cn("mt-0.5 text-xs font-extrabold leading-none", showToday && !isSelected && "text-v3-primary")}>{usedBy ? `${usedBy.sessionIndex}회차` : label || (showCurrent ? "현재" : "오늘")}</small> : null}
                             </button>;
                         })}
                     </div>
@@ -146,7 +180,7 @@ export function ServiceDateSheet({ "data-component": root, context, day, calenda
                 </div>
                 <div data-component={child("actions")} className="flex shrink-0 gap-2 border-t border-v3-border px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] [&>*]:flex-1">
                     <Button className="h-[46px] text-base" data-component={child("actions_cancel")} type="button" variant="v3-outline" size="md" onClick={() => close(onClose)}>취소</Button>
-                    <Button className="h-[46px] text-base" data-component={child("actions_select")} type="button" variant="v3" size="md" disabled={!canSelect} onClick={() => { if (canSelect) close(() => onSelect(selected)); }}>선택</Button>
+                    <Button className="h-[46px] text-base" data-component={child("actions_select")} type="button" variant="v3" size="md" disabled={!canSelect} onClick={() => { if (canSelect) close(() => insert ? onSelect(selected, true) : onSelect(selected)); }}>{context.missingSessionEnabled ? "확인" : "선택"}</Button>
                 </div>
             </SheetContent>
         </Sheet>

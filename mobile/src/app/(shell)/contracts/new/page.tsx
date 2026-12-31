@@ -7,7 +7,6 @@ import {
   type ProblemOutcome,
 } from "@babyjamjam/shared";
 
-
 import { useState, useMemo, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronLeft, X } from "lucide-react";
@@ -22,6 +21,7 @@ import { toast } from "@/hooks/use-toast";
 import { openAuthenticatedEventSource } from "@/lib/api/authenticated-fetch";
 import { useVoucherYears, useVoucherPriceInfos, useAreaTemplates, useAllVoucherPrices } from "@/hooks";
 import { clientQueryKeys, useAllClients, useCreateClient, useUpdateClient } from "@/hooks/useClients";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { useEmployees, type Employee } from "@/hooks/useEmployees";
 import { eformsignQueryKeys } from "@/hooks/useEformsignDocuments";
 import { eformsignApi, type ContractDataDto } from "@/services/api";
@@ -33,6 +33,7 @@ import { EmployeeAutocomplete } from "@/components/app/clients/EmployeeAutocompl
 
 import voucherOptions from "@/components/app/messages/templates/json/voucher.json";
 import { isStrictIsoDate, normalizeIsoDate, toIsoDate, todayIsoDate } from "@/lib/contracts/date-input";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
 import { CalendarLoadNotice } from "@/components/app/holidays/calendar-load-notice";
@@ -43,6 +44,7 @@ import {
   INITIAL_HEADLESS_PROGRESS,
   createHeadlessProgressId,
   getSafeHeadlessFailureMessage,
+  getLockedHeadlessFailureHint,
   isHeadlessProgressStepKey,
   resolveFailedHeadlessProgress,
   resolveNextHeadlessProgress,
@@ -51,11 +53,13 @@ import {
 } from "@/lib/eformsign/headless-progress";
 import { HeadlessProgressModal } from "@/components/app/eformsign/HeadlessProgressModal";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
+import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { ContractFieldLabelMessage, type FieldLabelMessage } from "@/components/app/contracts/contract-field-label-message";
 import {
   ContractFormField,
   type ContractFormFieldMessage,
 } from "@/components/app/contracts/contract-form-field";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, ButtonLoadingContent } from "@/components/ui/button";
@@ -100,6 +104,7 @@ import {
   getContractDateProblem,
   getContractDateValues,
   getFieldMessageText,
+  PRICE_LOAD_FAILED_MESSAGE,
   getPhoneProblem,
   resolveBirthdayMessage,
   useFieldInteractions,
@@ -156,6 +161,9 @@ function resolveStoredAreaId(
   return areaTemplates?.some((template) => template.areaId === trimmed) ? trimmed : "";
 }
 
+// `hint` is the specific reason behind a failure whose alert message does not already say it.
+type PageSubmissionAlert = ContractSubmissionAlert & { hint?: string };
+
 type ClientWithBirthdayAliases = Client & Partial<Record<
   "birthDate" | "birth_date" | "dateOfBirth" | "customerBirthDate" | "customerDOB",
   string | null
@@ -171,6 +179,9 @@ const clientBirthdayValue = (client: ClientWithBirthdayAliases | null | undefine
 
 const normalizeBirthdayInput = (value: string | null | undefined): string =>
   normalizeBirthdayIsoDate(value) ?? value ?? "";
+
+// Index of the wizard step that shows the voucher amounts.
+const PRICE_STEP_INDEX = 2;
 
 /**
  * Calendar years the form's own dates need on top of the default window: the
@@ -242,15 +253,15 @@ export default function ContractCreationPage() {
     employeeId, employeeName, employeePhone,
     showEmployee2, employee2Id, employee2Name, employee2Phone,
     voucherType, voucherDuration, voucherYear,
-    fullPrice, grant, actualPrice,
-    startDate, endDate, paymentDate, historicalPaymentDate, isContractReissue,
+    fullPrice, grant, actualPrice, pricesManuallyEdited,
+    startDate, endDate, keptEndDateInputs, paymentDate, historicalPaymentDate, isContractReissue,
     preservePrefilledPrices,
     setClientId, setIsManualEntry, setName, setPhone, setBirthday, setAddress, setDueDate, setArea,
     setIsEmployeeManualEntry, setEmployeeSelection,
     setShowEmployee2, setIsEmployee2ManualEntry, setEmployee2Selection,
     setVoucherType, setVoucherDuration, setVoucherYear,
-    setFullPrice, setGrant, setActualPrice,
-    setStartDate, setEndDate, setPaymentDate,
+    setFullPrice, setGrant, setActualPrice, setPricesManuallyEdited,
+    setStartDate, setEndDate, setKeptEndDateInputs, setPaymentDate,
     resetAll,
     setPreservePrefilledPrices,
     supersede, clearSupersede,
@@ -300,31 +311,57 @@ export default function ContractCreationPage() {
   // cleared (never left stale), a notice is shown and submitting is blocked until it is resolved.
   const [endDateUnsupported, setEndDateUnsupported] = useState(false);
   const endDateCalcInputsRef = useRef<{ startDate: string; voucherDuration: string } | null>(null);
-  // The (startDate, duration) a picked client's stored end date was filled with; no recalculation while they stay the same.
-  // A client prefilled from another screen arrives with its stored end date, which is kept too.
-  const keptEndDateInputsRef = useRef<{ startDate: string; voucherDuration: string } | null>(
-    clientId !== null && endDate && startDate && voucherDuration ? { startDate, voucherDuration } : null,
-  );
+  // The (startDate, duration) the present end date was kept for; no recalculation while they stay the same.
+  // The store remembers it across visits. A copy, because the duration effects below change it in place.
+  const keptEndDateInputsRef = useRef(keptEndDateInputs ? { ...keptEndDateInputs } : null);
 
-  const { data: voucherPriceInfos, isLoading: isPriceLoading } =
-    useVoucherPriceInfos(voucherType || "", voucherYear || 0);
-  const { data: allVoucherPrices } = useAllVoucherPrices(voucherYear || undefined);
+  const pickedVoucherYearRef = useRef(false);
+  // An authority reset clears the contract draft even if this page is still mounted.
+  const isFormReset = clientId === null && !isManualEntry && !name && employeeId === null
+    && !voucherType && !voucherDuration && !fullPrice && !grant && !actualPrice;
+  const resolvedVoucherYear = !isFormReset && pickedVoucherYearRef.current && voucherYear
+    ? voucherYear
+    : resolveVoucherLookupYear({
+      startDate: toIsoDate(startDate),
+      endDate: toIsoDate(endDate),
+      availableYears: voucherYears ?? [],
+    });
+  const {
+    data: voucherPriceInfos,
+    isLoading: isPriceLoading,
+    isPending: isPricePending,
+    isError: isPriceError,
+    isFetching: isPriceFetching,
+    refetch: refetchPrices,
+  } = useVoucherPriceInfos(voucherType, resolvedVoucherYear);
+  const { data: allVoucherPrices } = useAllVoucherPrices(resolvedVoucherYear);
 
   const [activeStep, setActiveStep] = useState(0);
-  const [pricesManuallyEdited, setPricesManuallyEdited] = useState(false);
+  const [clientSelectionCount, setClientSelectionCount] = useState(0);
+  const autoFilledPriceFieldsRef = useRef(new Set<"fullPrice" | "grant" | "actualPrice">());
+  const canAutoFillPrices = !pricesManuallyEdited && !preservePrefilledPrices;
+  const isPriceLookupPending = isPriceLoading || isPricePending;
+  const isAutoFillPending = canAutoFillPrices && Boolean(voucherType && voucherDuration && isPriceLookupPending);
+  // The lookup ended without a table, so the amounts will not fill themselves in: say so and offer a retry.
+  const showsPriceLookupFailure = canAutoFillPrices && Boolean(voucherType) && isPriceError;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isEformsignModalOpen, setIsEformsignModalOpen] = useState(false);
   const [isProgressModalOpen, setIsProgressModalOpen] = useState(false);
   const [isExistingContractConfirmOpen, setIsExistingContractConfirmOpen] = useState(false);
-  const [submissionAlert, setSubmissionAlert] = useState<ContractSubmissionAlert | null>(null);
+  const [submissionAlert, setSubmissionAlert] = useState<PageSubmissionAlert | null>(null);
   const [submissionLock, setSubmissionLock] = useState<ContractSubmissionAlert | null>(null);
+  const isMountedRef = useRef(false);
   const submissionInFlightRef = useRef(false);
+  const submissionFinishedRef = useRef(false);
+  // True once the current submission started writing: creating or updating the client, or sending the contract.
+  const submissionWriteStartedRef = useRef(false);
   const submissionLockRef = useRef<ContractSubmissionAlert | null>(null);
   const iframeOutcomeConfirmedRef = useRef(false);
   const confirmationResolverRef = useRef<((approved: boolean) => void) | null>(null);
-  const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
+  // Keep the message mounted while the dismissed dialog animates out.
+  const [confirmation, setConfirmation] = useState({ open: false, message: "" });
   const requestConfirmation = (message: string): Promise<boolean> => {
-    setConfirmationMessage(message);
+    setConfirmation({ open: true, message });
     return new Promise((resolve) => {
       confirmationResolverRef.current = resolve;
     });
@@ -332,7 +369,7 @@ export default function ContractCreationPage() {
   const resolveConfirmation = (approved: boolean) => {
     confirmationResolverRef.current?.(approved);
     confirmationResolverRef.current = null;
-    setConfirmationMessage(null);
+    setConfirmation((current) => ({ ...current, open: false }));
   };
   // 기존 고객을 골랐고 계약서 입력값이 저장된 고객 정보와 다르면, 제출 전에 고객 정보도 수정할지 물어봐요.
   const clientDiffResolverRef = useRef<((decision: ClientDiffDecision) => void) | null>(null);
@@ -360,6 +397,8 @@ export default function ContractCreationPage() {
   const selectedClientRef = useRef<Pick<Client, "id" | "name"> | null>(null);
   const persistedClientIdRef = useRef<number | null>(null);
   const persistedClientSnapshotRef = useRef<string | null>(null);
+  // 위 두 ref를 남긴 제출의 이름과 전화번호예요. 고객 id가 없는 초안은 둘 다 같을 때만 그 고객을 다시 써요.
+  const persistedClientIdentityRef = useRef<{ name: string; phone: string } | null>(null);
   const retryWithPersistedClientRef = useRef(false);
   const defaultPaymentDate = useMemo(() => isContractReissue ? "" : todayIsoDate(), [isContractReissue]);
   const hasAppliedPaymentStepDefaultRef = useRef(false);
@@ -389,6 +428,13 @@ export default function ContractCreationPage() {
   const effectivePaymentDate = shouldUseFallbackPaymentDate
     ? fallbackPaymentDate
     : contractDateValues.paymentDate || paymentDate;
+
+  useEffect(() => {
+    if (isFormReset) {
+      pickedVoucherYearRef.current = false;
+      autoFilledPriceFieldsRef.current.clear();
+    }
+  }, [isFormReset]);
 
   useEffect(() => {
     if (!isContractInfoStep) {
@@ -461,6 +507,11 @@ export default function ContractCreationPage() {
     const list = [...new Set(voucherPriceInfos.map((i) => String(i.duration)))];
     return list.sort((a, b) => Number(a) - Number(b));
   }, [voucherPriceInfos]);
+
+  const durationOptions = useMemo(() => {
+    if (!voucherDuration || availableDurations.includes(voucherDuration)) return availableDurations;
+    return [...availableDurations, voucherDuration].sort((a, b) => Number(a) - Number(b));
+  }, [availableDurations, voucherDuration]);
 
   const selectedPriceInfo = useMemo(() => {
     if (!voucherPriceInfos || !voucherDuration) return null;
@@ -556,75 +607,68 @@ export default function ContractCreationPage() {
     grant,
     preservePrefilledPrices,
     setPreservePrefilledPrices,
+    setPricesManuallyEdited,
   ]);
 
+  // Keep the form year in sync with the date-based lookup or the staff's pick.
   useEffect(() => {
-    if (hasSelectableVoucherType || !fullPrice || !grant || !actualPrice) return;
-
-    const normalizedFullPrice = normalizeAmount(fullPrice);
-    const normalizedGrant = normalizeAmount(grant);
-    const normalizedActualPrice = normalizeAmount(actualPrice);
-    if (!normalizedFullPrice || !normalizedGrant || !normalizedActualPrice) return;
-
-    const matches = (allVoucherPrices ?? []).filter((priceInfo) =>
-      normalizeAmount(priceInfo.fullPrice) === normalizedFullPrice &&
-      normalizeAmount(priceInfo.grant) === normalizedGrant &&
-      normalizeAmount(priceInfo.actualPrice) === normalizedActualPrice,
-    );
-    const matchedPrice =
-      matches.find((priceInfo) => String(priceInfo.duration) === voucherDuration) ??
-      matches[0];
-    const matchedType = matchedPrice?.type?.trim();
-
-    if (!matchedPrice || !matchedType) return;
-
-    setVoucherType(matchedType);
-    setVoucherDuration(String(matchedPrice.duration));
-    setPricesManuallyEdited(true);
-  }, [
-    actualPrice,
-    allVoucherPrices,
-    fullPrice,
-    grant,
-    setVoucherDuration,
-    setVoucherType,
-    hasSelectableVoucherType,
-    voucherDuration,
-  ]);
-
-  useEffect(() => {
-    if (!voucherType || voucherDuration || !voucherPriceInfos || voucherPriceInfos.length !== 1) return;
-    const onlyDuration = String(voucherPriceInfos[0]?.duration ?? "");
-    if (onlyDuration) setVoucherDuration(onlyDuration);
-  }, [setVoucherDuration, voucherDuration, voucherPriceInfos, voucherType]);
-
-  // Default voucher year to the most recent available
-  useEffect(() => {
-    if (!voucherYear && voucherYears && voucherYears.length > 0) {
-      setVoucherYear(Math.max(...voucherYears));
+    if (voucherYear !== resolvedVoucherYear) {
+      setVoucherYear(resolvedVoucherYear);
     }
-  }, [voucherYear, voucherYears, setVoucherYear]);
+  }, [resolvedVoucherYear, voucherYear, setVoucherYear]);
 
-  // Auto-fill prices from voucher selection unless user edited manually
+  // Auto-fill from the selected table row unless prices were edited or prefilled.
   useEffect(() => {
-    if (selectedPriceInfo && !pricesManuallyEdited && !preservePrefilledPrices) {
-      if (selectedPriceInfo.fullPrice != null) setFullPrice(String(selectedPriceInfo.fullPrice));
-      if (selectedPriceInfo.grant != null) setGrant(String(selectedPriceInfo.grant));
-      if (selectedPriceInfo.actualPrice != null) setActualPrice(String(selectedPriceInfo.actualPrice));
+    if (!canAutoFillPrices || isPriceLookupPending) return;
+    const row = isPriceError ? null : selectedPriceInfo;
+    const priceFields = [
+      ["fullPrice", setFullPrice],
+      ["grant", setGrant],
+      ["actualPrice", setActualPrice],
+    ] as const;
+    for (const [field, setPrice] of priceFields) {
+      const value = row?.[field];
+      if (value != null) {
+        autoFilledPriceFieldsRef.current.add(field);
+        setPrice(String(value));
+      } else if (autoFilledPriceFieldsRef.current.delete(field)) {
+        setPrice("");
+      }
     }
   }, [
+    canAutoFillPrices,
+    clientSelectionCount,
+    isPriceError,
+    isPriceLookupPending,
     selectedPriceInfo,
-    pricesManuallyEdited,
-    preservePrefilledPrices,
     setFullPrice,
     setGrant,
     setActualPrice,
   ]);
 
+  // The form store outlives this page, while the ownership of table prices does not.
+  useEffect(() => {
+    isMountedRef.current = true;
+    const autoFilledFields = autoFilledPriceFieldsRef.current;
+    return () => {
+      isMountedRef.current = false;
+      // Keep the submitted amounts visible while the progress modal is open.
+      const awaitingConfirmation = clientDiffResolverRef.current !== null || confirmationResolverRef.current !== null;
+      // Leaving before the first write is leaving without submitting, so typed amounts stay.
+      const clearSubmittedPrices = submissionWriteStartedRef.current
+        && (submissionFinishedRef.current || (submissionInFlightRef.current && !awaitingConfirmation));
+      if (clearSubmittedPrices || autoFilledFields.has("fullPrice")) setFullPrice("");
+      if (clearSubmittedPrices || autoFilledFields.has("grant")) setGrant("");
+      if (clearSubmittedPrices || autoFilledFields.has("actualPrice")) setActualPrice("");
+      autoFilledFields.clear();
+      if (clearSubmittedPrices) setPricesManuallyEdited(false);
+    };
+  }, [setFullPrice, setGrant, setActualPrice, setPricesManuallyEdited]);
+
   // Business-day end date auto-calc from startDate + duration, on the branch
-  // calendar. It runs when the start date or duration changes; a run skipped
-  // while the calendar was loading happens once when it becomes ready, and a
-  // new calendar object/version alone never recomputes (or overwrites a manual end date).
+  // calendar. It runs on start/duration changes and selections without a stored
+  // end date. If the calendar is loading, the skipped calculation runs once
+  // when it is ready. A calendar version change alone preserves the end date.
   useEffect(() => {
     const previousInputs = endDateCalcInputsRef.current;
     endDateCalcInputsRef.current = { startDate, voucherDuration };
@@ -641,6 +685,8 @@ export default function ContractCreationPage() {
       }
       keptEndDateInputsRef.current = null;
     }
+    // From here the present end date no longer counts as kept, whether or not a new one can be calculated yet.
+    setKeptEndDateInputs(null);
     if (!startDate || !voucherDuration) {
       endDateCalcSkippedRef.current = false;
       setEndDateUnsupported(false);
@@ -670,7 +716,73 @@ export default function ContractCreationPage() {
       setEndDate("");
       setEndDateUnsupported(true);
     }
-  }, [calendarReady, startDate, voucherDuration, setEndDate]);
+  }, [calendarReady, clientSelectionCount, startDate, voucherDuration, setEndDate, setKeptEndDateInputs]);
+
+  // A send that finishes after staff left ends the kept end date in the store only, so the page
+  // opened since then drops its own mark and calculates.
+  useEffect(() => {
+    if (keptEndDateInputs !== null || keptEndDateInputsRef.current === null) return;
+    keptEndDateInputsRef.current = null;
+    endDateCalcInputsRef.current = null;
+    setClientSelectionCount((count) => count + 1);
+  }, [keptEndDateInputs]);
+
+  // Declared after the end-date effect, which has to see the current inputs before the kept duration advances.
+  useEffect(() => {
+    if (hasSelectableVoucherType || !fullPrice || !grant || !actualPrice) return;
+
+    const normalizedFullPrice = normalizeAmount(fullPrice);
+    const normalizedGrant = normalizeAmount(grant);
+    const normalizedActualPrice = normalizeAmount(actualPrice);
+    if (!normalizedFullPrice || !normalizedGrant || !normalizedActualPrice) return;
+
+    const matches = (allVoucherPrices ?? []).filter((priceInfo) =>
+      normalizeAmount(priceInfo.fullPrice) === normalizedFullPrice &&
+      normalizeAmount(priceInfo.grant) === normalizedGrant &&
+      normalizeAmount(priceInfo.actualPrice) === normalizedActualPrice,
+    );
+    const matchedPrice =
+      matches.find((priceInfo) => String(priceInfo.duration) === voucherDuration) ??
+      matches[0];
+    const matchedType = matchedPrice?.type?.trim();
+
+    if (!matchedPrice || !matchedType) return;
+
+    // As with the only available duration below, the client's stored end date stays.
+    const kept = keptEndDateInputsRef.current;
+    if (kept?.startDate === startDate && kept.voucherDuration === voucherDuration) {
+      kept.voucherDuration = String(matchedPrice.duration);
+      setKeptEndDateInputs({ ...kept });
+    }
+    setVoucherType(matchedType);
+    setVoucherDuration(String(matchedPrice.duration));
+    setPricesManuallyEdited(true);
+  }, [
+    actualPrice,
+    allVoucherPrices,
+    fullPrice,
+    grant,
+    setKeptEndDateInputs,
+    setPricesManuallyEdited,
+    setVoucherDuration,
+    setVoucherType,
+    hasSelectableVoucherType,
+    startDate,
+    voucherDuration,
+  ]);
+
+  useEffect(() => {
+    if (!voucherType || voucherDuration || !voucherPriceInfos || voucherPriceInfos.length !== 1) return;
+    const onlyDuration = String(voucherPriceInfos[0]?.duration ?? "");
+    if (!onlyDuration) return;
+    // Let the end-date effect see the current inputs before advancing the kept duration.
+    const kept = keptEndDateInputsRef.current;
+    if (kept?.startDate === startDate && kept.voucherDuration === voucherDuration) {
+      kept.voucherDuration = onlyDuration;
+      setKeptEndDateInputs({ ...kept });
+    }
+    setVoucherDuration(onlyDuration);
+  }, [setKeptEndDateInputs, setVoucherDuration, startDate, voucherDuration, voucherPriceInfos, voucherType]);
 
   const showErrorToast = (message: string) => {
     // Locally authored validation copy renders verbatim — the legacy
@@ -678,14 +790,27 @@ export default function ContractCreationPage() {
     toast({ variant: "destructive", description: message });
   };
 
+  // The toaster outlives this page: staff who have left still learn that the submission failed.
+  const toastAfterLeaving = (title: string) => {
+    toast({ variant: "destructive", title });
+  };
+
   const showSubmissionFailure = (
     error: unknown,
     fallbackOutcome: ProblemOutcome = "UNKNOWN",
+    hint?: string,
   ): ContractSubmissionAlert => {
-    const alert = buildContractSubmissionAlert(error, fallbackOutcome);
+    const alert: PageSubmissionAlert = { ...buildContractSubmissionAlert(error, fallbackOutcome), hint };
+    if (!isMountedRef.current) {
+      toastAfterLeaving(alert.title);
+      return alert;
+    }
+    // The progress window covers the whole page and has no close button, so the alert needs it gone.
+    setIsProgressModalOpen(false);
     setSubmissionAlert(alert);
     focusContractValidationErrors(alert.errors, setActiveStep);
     if (alert.locked) {
+      submissionFinishedRef.current = true;
       submissionLockRef.current = alert;
       setSubmissionLock(alert);
     }
@@ -728,12 +853,22 @@ export default function ContractCreationPage() {
     setRegisteredBaseline(loadedClientBaselineRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 고객이 바뀌거나 목록이 도착했을 때만 저장값을 만들어요.
   }, [allClients, clientId]);
+  // 제출 실패 안내는 그 초안의 것이라 고객 칸에서 고객이 바뀌면 함께 지워요. 잠긴 동안에는 버튼이 막힌 이유라서 남겨요.
+  const clearDraftFeedback = () => {
+    if (submissionLockRef.current) return;
+    setSubmissionAlert(null);
+    setProgressErrorHint(null);
+    setCalendarSaveMessage(null);
+  };
   const resetPaymentDate = (nextPaymentDate: string) => {
     paymentDateInputTouchedRef.current = false;
     setPaymentDate(nextPaymentDate);
     setPaymentDateInput(nextPaymentDate);
   };
   const handleClientSelect = (selectedClientId: number | null, client: Client | null) => {
+    clearDraftFeedback();
+    pickedVoucherYearRef.current = false;
+    setClientSelectionCount((count) => count + 1);
     if (selectedClientId !== clientId) {
       resetPaymentDate(client?.copaymentReceivedDate || todayIsoDate());
     } else if (!paymentDateInputTouchedRef.current && !historicalPaymentDate) {
@@ -761,26 +896,27 @@ export default function ContractCreationPage() {
       setDueDate(normalizeIsoDate(client.dueDate));
       // 이전 고객의 유형은 버리고 새 고객의 저장된 유형만 골라요. 템플릿이 아직 없으면 위 effect가 나중에 채워요.
       setArea(resolveStoredAreaId(client.areaId, areaTemplates));
-      if (client.type) setVoucherType(client.type);
-      if (client.duration) setVoucherDuration(client.duration.toString());
-      if (client.fullPrice) setFullPrice(client.fullPrice);
-      if (client.grant) setGrant(client.grant);
-      if (client.actualPrice) setActualPrice(client.actualPrice);
-      if (client.startDate) {
-        const startNorm = normalizeIsoDate(client.startDate);
-        setStartDate(startNorm);
-      }
-      if (client.endDate) {
-        setEndDate(normalizeIsoDate(client.endDate));
-        setEndDateUnsupported(false);
-        if (client.startDate && client.duration) {
-          // Show the stored end date as-is; only a start/duration edit recalculates it.
-          keptEndDateInputsRef.current = {
-            startDate: normalizeIsoDate(client.startDate),
-            voucherDuration: client.duration.toString(),
-          };
-          endDateCalcSkippedRef.current = false;
-        }
+      setVoucherType(client.type || "");
+      const clientDuration = client.duration ? client.duration.toString() : "";
+      setVoucherDuration(clientDuration);
+      setFullPrice(client.fullPrice ?? "");
+      setGrant(client.grant ?? "");
+      setActualPrice(client.actualPrice ?? "");
+      const clientStartDate = normalizeIsoDate(client.startDate);
+      const clientEndDate = normalizeIsoDate(client.endDate);
+      setStartDate(clientStartDate);
+      setEndDate(clientEndDate);
+      setEndDateUnsupported(false);
+      if (clientEndDate) {
+        // Show the stored end date as-is; only a start/duration edit recalculates it.
+        keptEndDateInputsRef.current = {
+          startDate: clientStartDate,
+          voucherDuration: clientDuration,
+        };
+        setKeptEndDateInputs({ ...keptEndDateInputsRef.current });
+        endDateCalcSkippedRef.current = false;
+      } else {
+        endDateCalcInputsRef.current = null;
       }
       if (client.primaryEmployee && employees) {
         const primaryEmp = employees.find((e) => e.id === client.primaryEmployee?.id);
@@ -808,7 +944,73 @@ export default function ContractCreationPage() {
       setEmployee2Selection(null, "", "");
       setShowEmployee2(false);
     }
+    autoFilledPriceFieldsRef.current.clear();
     setPricesManuallyEdited(false);
+  };
+
+  const clearRegisteredPrices = () => {
+    const baseline = loadedClientBaselineRef.current;
+    if (clientId === null || baseline?.id !== clientId) return;
+
+    const stillRegistered = (amount: string, registered: string | null) => {
+      const value = parsePrice(amount).trim();
+      if (registered === null) return value === "";
+      return value !== "" && Number(value) === Number(registered);
+    };
+    const { snapshot } = baseline;
+    if (!stillRegistered(fullPrice, snapshot.fullPrice.value)
+      || !stillRegistered(grant, snapshot.grant.value)
+      || !stillRegistered(actualPrice, snapshot.actualPrice.value)) return;
+
+    autoFilledPriceFieldsRef.current.clear();
+    setFullPrice("");
+    setGrant("");
+    setActualPrice("");
+    setPricesManuallyEdited(false);
+    setClientSelectionCount((count) => count + 1);
+  };
+
+  // The end date is one stored for the customer the draft holds: in the record as loaded, or in the
+  // client list, which also has what was saved after that. The list is read from the cache, because a
+  // send that finishes late runs with the list of an earlier render.
+  const holdsStoredEndDate = (draftClientId: number | null, draftEndDate: string) => {
+    const baseline = loadedClientBaselineRef.current;
+    if (draftClientId === null || baseline?.id !== draftClientId) return false;
+    const listed = queryClient.getQueryData<Client[]>(clientQueryKeys.all)
+      ?.find((client) => client.id === draftClientId);
+    return draftEndDate === baseline.snapshot.endDate.value
+      || (draftEndDate !== "" && draftEndDate === normalizeIsoDate(listed?.endDate));
+  };
+
+  // The end date stops being kept, and the effect above calculates one as it does for a
+  // selection without a stored end date.
+  const stopKeepingEndDate = () => {
+    keptEndDateInputsRef.current = null;
+    setKeptEndDateInputs(null);
+    endDateCalcInputsRef.current = null;
+    setClientSelectionCount((count) => count + 1);
+  };
+
+  // A sent contract ends what the draft kept for it, so that the next customer typed into the
+  // draft gets neither its end date nor its payment date.
+  const endKeptDatesOfSentContract = (sentClientId: number) => {
+    // A send can finish after staff left and changed the draft, so only a date that is still the sent one ends.
+    // The stored end date of a customer the draft still holds stays theirs. With nothing to end, nothing is written.
+    const draft = useFormStore.getState();
+    // Another stored customer's dates are their own, although one may equal a sent one.
+    if (draft.clientId !== null && draft.clientId !== sentClientId) return;
+    const today = todayIsoDate();
+    if (draft.keptEndDateInputs && toIsoDate(draft.endDate) === effectiveEndDate
+      && !holdsStoredEndDate(draft.clientId, draft.endDate)) stopKeepingEndDate();
+    if (effectivePaymentDate !== today && toIsoDate(draft.paymentDate) === effectivePaymentDate) {
+      resetPaymentDate(today);
+    }
+  };
+
+  // The dropped customer's stored end date goes with them. One that staff typed or emptied
+  // differs from the stored one and stays.
+  const releaseStoredEndDate = () => {
+    if (holdsStoredEndDate(clientId, endDate)) stopKeepingEndDate();
   };
 
   const handleClientNameInputChange = (nextName: string) => {
@@ -823,7 +1025,11 @@ export default function ContractCreationPage() {
     const hasSelectedClientSnapshot = clientId !== null && selectedClientRef.current !== null;
     const willClearSelectedClient = hasSelectedClientSnapshot && !matchesSelectedClient;
     if (willClearSelectedClient) {
+      clearDraftFeedback();
+      pickedVoucherYearRef.current = false;
       resetPaymentDate(todayIsoDate());
+      clearRegisteredPrices();
+      releaseStoredEndDate();
       setClientId(null);
       setLoadedClientBaseline(null);
       selectedClientRef.current = null;
@@ -835,11 +1041,15 @@ export default function ContractCreationPage() {
   };
 
   const handleClientManualEntry = (query: string) => {
+    clearDraftFeedback();
+    pickedVoucherYearRef.current = false;
     persistedClientIdRef.current = null;
     persistedClientSnapshotRef.current = null;
     retryWithPersistedClientRef.current = false;
     contractOnlyChoiceRef.current = null;
     if (clientId !== null) resetPaymentDate(todayIsoDate());
+    clearRegisteredPrices();
+    releaseStoredEndDate();
     setClientId(null);
     setLoadedClientBaseline(null);
     selectedClientRef.current = null;
@@ -876,13 +1086,21 @@ export default function ContractCreationPage() {
   };
 
   const handlePriceChange = (field: "fullPrice" | "grant" | "actualPrice", value: string) => {
+    if (isAutoFillPending) return;
+    autoFilledPriceFieldsRef.current.clear();
     setPricesManuallyEdited(true);
     if (field === "fullPrice") setFullPrice(value);
     else if (field === "grant") setGrant(value);
     else setActualPrice(value);
   };
 
+  const handleVoucherYearChange = (next: string) => {
+    pickedVoucherYearRef.current = next !== "";
+    setVoucherYear(Number(next));
+  };
+
   const handleVoucherTypeChange = (next: string) => {
+    autoFilledPriceFieldsRef.current.clear();
     setVoucherType(next);
     setVoucherDuration("");
     setFullPrice(""); setGrant(""); setActualPrice("");
@@ -893,7 +1111,6 @@ export default function ContractCreationPage() {
     setVoucherDuration(next);
     setPricesManuallyEdited(false);
   };
-
 
   const phoneProblem = getPhoneProblem(phone);
   const birthdayProblem = getBirthdayProblem(birthday, isValidBirthdayIsoDate);
@@ -957,6 +1174,13 @@ export default function ContractCreationPage() {
     const stored = registeredSnapshot?.[key].value;
     return stored ? format(stored) : fallback;
   };
+  // 저장된 금액은 저장된 바우처 유형·기간의 금액이에요. 다른 유형·기간을 고르면 저장 금액을 placeholder로 보여주지 않아요.
+  const registeredPricePlaceholder = (key: "fullPrice" | "grant" | "actualPrice"): string => {
+    const sameVoucher = registeredSnapshot !== null
+      && registeredSnapshot.type.value === (voucherType || null)
+      && registeredSnapshot.duration.value === (voucherDuration || null);
+    return sameVoucher ? registeredPlaceholder(key, "0", formatPrice) : "0";
+  };
 
   const isStepSubmitted = (step: number): boolean => submittedSteps.has(step);
   const revealStepMessages = (step: number) => {
@@ -1009,6 +1233,10 @@ export default function ContractCreationPage() {
     fieldInteractions.getState("paymentDate", effectivePaymentDateInput),
     { required: true, submitted: isStepSubmitted(activeStep) },
   ));
+  // 고른 유형의 요금표를 불러오지 못한 동안에는 기간 칸에 그 이유를 보여줘요. 등록값 다름 힌트보다 먼저예요.
+  const durationMessage = getLabelMessage("duration", voucherType && isPriceError
+    ? { slot: "field-error-message", id: "contracts-new-duration-message", text: PRICE_LOAD_FAILED_MESSAGE }
+    : null);
   const primaryEmployeeMessage = getRegisteredHint("primaryEmployeeId");
   const secondaryEmployeeMessage = getRegisteredHint("secondaryEmployeeId");
   const startDateMessage = getLabelMessage("startDate", startDateFieldMessage);
@@ -1042,6 +1270,8 @@ export default function ContractCreationPage() {
       showErrorToast("고객 목록을 불러온 뒤 다시 시도해 주세요");
       return;
     }
+    // The amounts on screen are pending for the selected year; the values still in the form belong to the previous lookup.
+    if (activeStep === PRICE_STEP_INDEX && isAutoFillPending) return;
     if (!isCurrentStepValid) {
       revealStepMessages(activeStep);
       const selector = getFirstProblemSelector(activeStep);
@@ -1062,7 +1292,8 @@ export default function ContractCreationPage() {
   };
 
   const handlePrev = () => {
-    if (activeStep === 0) return;
+    // 제출 중에 앞 단계에서 다른 고객을 입력하면 늦게 온 결과가 그 초안에 붙어요.
+    if (activeStep === 0 || isSubmitting) return;
     setActiveStep((s) => s - 1);
   };
 
@@ -1083,16 +1314,25 @@ export default function ContractCreationPage() {
         completed: false,
         failed: true,
       }));
-      setProgressErrorHint(CONTRACT_OUTCOME_COPY.UNKNOWN.message);
       showSubmissionFailure(new Error("The signing result was not confirmed"), "UNKNOWN");
     }
     closeEformsignModal();
+  };
+
+  const redirectAfterSuccess = (redirect: () => void) => {
+    if (!isMountedRef.current) return;
+    startNavigation();
+    setTimeout(() => {
+      if (!isMountedRef.current) return;
+      redirect();
+    }, SUCCESS_REDIRECT_DELAY_MS);
   };
 
   const runIframeFallback = async (
     contractData: ContractDataDto,
     finalClientId: number,
     expiry: dayjs.Dayjs,
+    titleIfStaffLeft: string,
   ): Promise<boolean> => {
     if (!isEformsignLoaded) {
       showErrorToast("eformsign SDK를 아직 불러오는 중이에요. 잠시 후 다시 시도해 주세요");
@@ -1102,12 +1342,20 @@ export default function ContractCreationPage() {
       contractData,
       finalClientId,
     );
+    if (!isMountedRef.current) {
+      toastAfterLeaving(titleIfStaffLeft);
+      return false;
+    }
     if (!isRecord(documentOption) || !isRecord(documentOption.mode)) {
       throw new Error("The signing document response was invalid");
     }
     iframeOutcomeConfirmedRef.current = false;
     setIsEformsignModalOpen(true);
     setTimeout(() => {
+      if (!isMountedRef.current) {
+        toastAfterLeaving(titleIfStaffLeft);
+        return;
+      }
       openDocument(documentOption, "eformsign_iframe", {
         onSuccess: async (response) => {
           if (!isValidIframeSuccessResponse(response)) {
@@ -1130,13 +1378,14 @@ export default function ContractCreationPage() {
             return;
           }
           iframeOutcomeConfirmedRef.current = true;
+          submissionFinishedRef.current = true;
+          endKeptDatesOfSentContract(finalClientId);
           queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
           supersedePreviousContract(finalClientId);
-          startNavigation();
-          setTimeout(() => {
+          redirectAfterSuccess(() => {
             closeEformsignModal();
             router.push("/contracts");
-          }, SUCCESS_REDIRECT_DELAY_MS);
+          });
         },
         onError: (response) => {
           iframeOutcomeConfirmedRef.current = true;
@@ -1150,8 +1399,8 @@ export default function ContractCreationPage() {
   };
 
   const handleSubmit = async () => {
-    // The saved end date depends on the branch calendar.
-    if (!calendarReady || endDateUnsupported) return;
+    // The saved end date depends on the branch calendar. Auto-filled prices need the selected year's table.
+    if (!calendarReady || endDateUnsupported || isAutoFillPending) return;
     if (contractDateProblem) {
       setActiveStep(WIZARD_STEPS.length - 1);
       revealStepMessages(WIZARD_STEPS.length - 1);
@@ -1172,7 +1421,14 @@ export default function ContractCreationPage() {
       showErrorToast("등록된 제공인력을 목록에서 선택해 주세요");
       return;
     }
+    const priceValidationMessage = getStepValidationMessage(2);
+    if (priceValidationMessage) {
+      setActiveStep(2);
+      showErrorToast(priceValidationMessage);
+      return;
+    }
     submissionInFlightRef.current = true;
+    submissionWriteStartedRef.current = false;
     setIsSubmitting(true);
     setSubmissionAlert(null);
     setProgressErrorHint(null);
@@ -1180,6 +1436,10 @@ export default function ContractCreationPage() {
     let keepSubmittingUntilIframeCloses = false;
     try {
       const fresh = await refreshForSave();
+      if (!isMountedRef.current) {
+        toastAfterLeaving(CONTRACT_OUTCOME_COPY.NOT_APPLIED.title);
+        return;
+      }
       setCalendarSaveFailed(!fresh.ok);
       if (!fresh.ok) return;
       const kept = keptEndDateInputsRef.current;
@@ -1194,7 +1454,7 @@ export default function ContractCreationPage() {
         }
       }
       if (fresh.changed || recalculatedEnd !== effectiveEndDate) {
-        if (recalculatedEnd !== effectiveEndDate) {
+        if (isMountedRef.current && recalculatedEnd !== effectiveEndDate) {
           autoEndDateRef.current = recalculatedEnd;
           setEndDate(recalculatedEnd);
         }
@@ -1202,9 +1462,13 @@ export default function ContractCreationPage() {
         return;
       }
       setCalendarSaveMessage(null);
-      // 1. Manual-entry client creation. The confirmed id is retained in the
-      // form store so an uncertain dispatch never suggests deleting it.
-      const reusePersistedClient = retryWithPersistedClientRef.current;
+      // 1. Manual-entry client creation. A newly registered client's id is retained in the
+      // form store so an uncertain dispatch never suggests deleting it. A client reused through
+      // the duplicate-phone question was matched by phone, so its id is kept only in the
+      // persisted-client refs: a retry after the draft's phone changed must not write to it.
+      const persistedIdentity = persistedClientIdentityRef.current;
+      const reusePersistedClient = retryWithPersistedClientRef.current
+        && (clientId !== null || (persistedIdentity?.name === name && persistedIdentity.phone === phone));
       retryWithPersistedClientRef.current = false;
       let finalClientId = reusePersistedClient
         ? persistedClientIdRef.current ?? clientId ?? storedClientByIdentity?.id ?? storedClientByPhone?.id ?? null
@@ -1269,7 +1533,7 @@ export default function ContractCreationPage() {
             rows: diffRows,
             showPeriodLockedNote: omitPeriodFields && diffRows.some((row) => CLIENT_PERIOD_DIFF_KEYS.has(row.key)),
           });
-          if (decision === "cancel") return;
+          if (decision === "cancel" || !isMountedRef.current) return;
         }
         if (decision === "contract-only") {
           contractOnlyChoiceRef.current = { clientId: baselineClientId, formKey };
@@ -1281,6 +1545,8 @@ export default function ContractCreationPage() {
         }
       }
 
+      // True when the client registered by this run is no longer the one the open draft describes.
+      let registeredForAnotherDraft = false;
       if (!reusePersistedClient && !finalClientId && isManualEntry) {
         const autoRegistrationPayload = {
           ...clientData,
@@ -1290,6 +1556,8 @@ export default function ContractCreationPage() {
           source: "contract_auto_registration" as const,
         };
         let newClient: unknown;
+        let reusedByPhone = false;
+        submissionWriteStartedRef.current = true;
         try {
           newClient = await createClientMutation.mutateAsync(autoRegistrationPayload);
         } catch (error) {
@@ -1305,10 +1573,16 @@ export default function ContractCreationPage() {
             showSubmissionFailure(error, "NOT_APPLIED");
             return;
           }
+          // A page that is gone cannot ask, so the submission ends here.
+          if (!isMountedRef.current) {
+            toastAfterLeaving(CONTRACT_OUTCOME_COPY.NOT_APPLIED.title);
+            return;
+          }
           const shouldReuse = await requestConfirmation("이미 같은 전화번호의 고객이 있습니다. 기존 고객으로 계약을 진행할까요?");
           if (!shouldReuse) return;
           try {
             newClient = await createClientMutation.mutateAsync({ ...autoRegistrationPayload, reuseExistingClient: true });
+            reusedByPhone = true;
           } catch (reuseError) {
             showSubmissionFailure(reuseError, "UNKNOWN");
             return;
@@ -1319,7 +1593,10 @@ export default function ContractCreationPage() {
           return;
         }
         finalClientId = newClient.id;
-        setClientId(finalClientId);
+        const draft = useFormStore.getState();
+        registeredForAnotherDraft = draft.name !== autoRegistrationPayload.name
+          || draft.phone !== autoRegistrationPayload.phone;
+        if (isMountedRef.current && !registeredForAnotherDraft && !reusedByPhone) setClientId(finalClientId);
       }
       if (!finalClientId) {
         showErrorToast("고객 정보를 먼저 선택하거나 등록해 주세요.");
@@ -1331,6 +1608,7 @@ export default function ContractCreationPage() {
           ? persistedClientSnapshotRef.current !== clientPersistenceSnapshot
           : clientId !== null || storedClientByIdentity || storedClientByPhone;
       if (shouldUpdatePersistedClient) {
+        submissionWriteStartedRef.current = true;
         try {
           await updateClientMutation.mutateAsync({
             id: finalClientId,
@@ -1351,6 +1629,7 @@ export default function ContractCreationPage() {
           // 다시 제출할 때 현재 저장된 종료일을 보여 주고 다시 확인받아요. 그대로 두면 매번 거절돼요.
           if (identityBaseline && isRecord(error) && isRecord(error.response) && error.response.status === 409) {
             await queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
+            await queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
           }
           // 고객 저장은 계약서 발송보다 앞서요. 여기서 실패하면 계약서는 만들어지지 않았으니 다시 제출할 수 있어야 해요.
           showSubmissionFailure(error, "NOT_APPLIED");
@@ -1370,9 +1649,10 @@ export default function ContractCreationPage() {
           setRegisteredBaseline({ ...pickedBaseline, snapshot: persistedSnapshot });
         }
       }
-      if (!reusePersistedClient || shouldUpdatePersistedClient) {
+      if (!registeredForAnotherDraft && (!reusePersistedClient || shouldUpdatePersistedClient)) {
         persistedClientIdRef.current = finalClientId;
         persistedClientSnapshotRef.current = clientPersistenceSnapshot;
+        persistedClientIdentityRef.current = { name, phone };
       }
 
       // Provider identity remains server-owned; this page sends only contract data.
@@ -1412,6 +1692,11 @@ export default function ContractCreationPage() {
         progressSource = await openAuthenticatedEventSource(
           `/api/eformsign-docs/dispatch-headless/progress?progressId=${encodeURIComponent(progressId)}`,
         );
+        // Nothing written yet and the page is gone: stop here. The finally block closes the stream.
+        if (!isMountedRef.current && !submissionWriteStartedRef.current) {
+          toastAfterLeaving(CONTRACT_OUTCOME_COPY.NOT_APPLIED.title);
+          return;
+        }
         progressSourceRef.current = progressSource;
         progressSource.addEventListener("progress", (event) => {
           let data: HeadlessProgressEvent;
@@ -1441,6 +1726,7 @@ export default function ContractCreationPage() {
           );
         });
 
+        submissionWriteStartedRef.current = true;
         const headless: unknown = await eformsignApi.dispatchHeadless(
           contractData,
           finalClientId,
@@ -1448,14 +1734,15 @@ export default function ContractCreationPage() {
         );
 
         if (isHeadlessSuccessResponse(headless)) {
+          submissionFinishedRef.current = true;
+          endKeptDatesOfSentContract(finalClientId);
           supersedePreviousContract(finalClientId);
-          startNavigation();
-          setCreationProgress({ step: "sent", completed: true, failed: false });
-          queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
-          setTimeout(() => {
+          redirectAfterSuccess(() => {
             setIsProgressModalOpen(false);
             router.push("/contracts");
-          }, SUCCESS_REDIRECT_DELAY_MS);
+          });
+          setCreationProgress({ step: "sent", completed: true, failed: false });
+          queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
           return;
         }
 
@@ -1476,19 +1763,17 @@ export default function ContractCreationPage() {
             isRecord(headless) && typeof headless.failedStep === "string" ? headless.failedStep : undefined,
             CONTRACT_CREATION_PROGRESS_STEPS,
           ));
-          setProgressErrorHint(knownHeadlessFailure.message);
           setSubmissionAlert(knownHeadlessFailure);
+          if (!isMountedRef.current) toastAfterLeaving(knownHeadlessFailure.title);
           setIsProgressModalOpen(false);
-          retryWithPersistedClientRef.current = true;
+          retryWithPersistedClientRef.current = !registeredForAnotherDraft;
           return;
         }
         if (normalizedHeadless.verified) {
-          setProgressErrorHint(normalizedHeadless.message);
           showSubmissionFailure(headless, normalizedHeadless.problem?.outcome ?? "UNKNOWN");
           return;
         }
         if (!isRecord(headless) || headless.ok !== false) {
-          setProgressErrorHint(CONTRACT_OUTCOME_COPY.UNKNOWN.message);
           showSubmissionFailure(new Error("The contract dispatch response was invalid"), "UNKNOWN");
           return;
         }
@@ -1503,7 +1788,6 @@ export default function ContractCreationPage() {
         // the 확인 필요 copy and keep the submission locked — no iframe, no
         // retry. Envelopes without the field keep the legacy branches below.
         if (readHeadlessOutcome(headless.outcome) === "UNKNOWN") {
-          setProgressErrorHint(CONTRACT_OUTCOME_COPY.UNKNOWN.message);
           showSubmissionFailure(headless, "UNKNOWN");
           return;
         }
@@ -1522,23 +1806,28 @@ export default function ContractCreationPage() {
                 completed: false,
                 failed: true,
               }));
-              setProgressErrorHint("전자문서와 PDF 동기화가 완료되지 않았습니다. 계약 목록에서 상태를 확인해 주세요.");
-              showSubmissionFailure(adopted, "UNKNOWN");
+              const hint = "전자문서와 PDF 동기화가 완료되지 않았습니다. 계약 목록에서 상태를 확인해 주세요.";
+              showSubmissionFailure(adopted, "UNKNOWN", hint);
               return;
             }
             if (typeof adopted.documentId !== "string" || adopted.documentId.trim().length === 0) {
-              setProgressErrorHint(CONTRACT_OUTCOME_COPY.UNKNOWN.message);
               showSubmissionFailure(new Error("The adopted document response was invalid"), "UNKNOWN");
               return;
             }
+            submissionFinishedRef.current = true;
+            endKeptDatesOfSentContract(finalClientId);
             supersedePreviousContract(finalClientId);
-            startNavigation();
+            redirectAfterSuccess(() => {
+              setIsProgressModalOpen(false);
+              router.push("/contracts");
+            });
             setCreationProgress({ step: "sent", completed: true, failed: false });
             queryClient.invalidateQueries({ queryKey: eformsignQueryKeys.documents() });
-            setTimeout(() => { setIsProgressModalOpen(false); router.push("/contracts"); }, SUCCESS_REDIRECT_DELAY_MS);
-          } catch (error) {
-            setProgressErrorHint("전자문서 등록 상태를 확인할 수 없어 계약 목록에서 확인해 주세요.");
-            showSubmissionFailure(error, "UNKNOWN");
+          } catch {
+            const hint = "전자문서 등록 상태를 확인할 수 없어 계약 목록에서 확인해 주세요.";
+            // The document already exists at the provider, so this stays unknown and locked
+            // whatever the adopt call threw.
+            showSubmissionFailure(new Error("The document could not be adopted"), "UNKNOWN", hint);
           }
           return;
         }
@@ -1547,7 +1836,6 @@ export default function ContractCreationPage() {
           // The verdict says the document exists but could not be adopted here
           // and no remote id was provided to retry the adoption with. Surface
           // the shared check-list copy and keep the submission locked.
-          setProgressErrorHint(CONTRACT_OUTCOME_COPY.PARTIALLY_APPLIED.message);
           showSubmissionFailure(headless, "PARTIALLY_APPLIED");
           return;
         }
@@ -1556,13 +1844,12 @@ export default function ContractCreationPage() {
           || headless.fallbackHint === "manual_check"
           || headless.fallbackHint === "adopt-or-manual"
           || headless.reason === "dispatch_uncertain_manual_reconciliation_required") {
-          setProgressErrorHint(CONTRACT_OUTCOME_COPY.UNKNOWN.message);
           showSubmissionFailure(headless, "UNKNOWN");
           return;
         }
         if (headless.reason === "duplicate_pending_document") {
-          setProgressErrorHint("최근 생성된 진행 중 문서가 있어 계약 목록에서 상태를 확인해 주세요.");
-          showSubmissionFailure(headless, "UNKNOWN");
+          const hint = "최근 생성된 진행 중 문서가 있어 계약 목록에서 상태를 확인해 주세요.";
+          showSubmissionFailure(headless, "UNKNOWN", hint);
           return;
         }
 
@@ -1572,22 +1859,28 @@ export default function ContractCreationPage() {
           reason: headlessFailureReason,
         });
         if (safeFallback) {
-          setProgressErrorHint(getSafeHeadlessFailureMessage(
-            typeof headlessFailureReason === "string" ? headlessFailureReason : undefined,
-          ));
           setIsProgressModalOpen(false);
+          // 서명 창은 발송 전 실패에만 열려요. 다만 발송 단계에서 실패했다고 온 답은 계약서가 만들어졌는지 알 수 없어요.
+          const titleIfStaffLeft = headlessFailureStep === "creating" || headlessFailureStep === "sent"
+            ? CONTRACT_OUTCOME_COPY.UNKNOWN.title
+            : CONTRACT_OUTCOME_COPY.NOT_APPLIED.title;
           try {
-            keepSubmittingUntilIframeCloses = await runIframeFallback(contractData, finalClientId, end);
+            keepSubmittingUntilIframeCloses = await runIframeFallback(
+              contractData,
+              finalClientId,
+              end,
+              titleIfStaffLeft,
+            );
           } catch (error) {
             showSubmissionFailure(error, "UNKNOWN");
           }
           return;
         }
 
-        setProgressErrorHint(getSafeHeadlessFailureMessage(
+        const hint = getLockedHeadlessFailureHint(
           typeof headlessFailureReason === "string" ? headlessFailureReason : undefined,
-        ));
-        showSubmissionFailure(headless, "UNKNOWN");
+        );
+        showSubmissionFailure(headless, "UNKNOWN", hint);
       } catch (headlessError) {
         // A thrown dispatch has no server guarantee that the provider was not
         // reached. Do not open the iframe or permit a blind replay.
@@ -1596,13 +1889,13 @@ export default function ContractCreationPage() {
           undefined,
           CONTRACT_CREATION_PROGRESS_STEPS,
         ));
-        setProgressErrorHint(CONTRACT_OUTCOME_COPY.UNKNOWN.message);
         showSubmissionFailure(headlessError, "UNKNOWN");
         return;
       } finally {
         progressSource?.close();
         progressSourceRef.current = null;
         void queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
+        void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
       }
     } catch (error: unknown) {
       setIsProgressModalOpen(false);
@@ -1616,15 +1909,20 @@ export default function ContractCreationPage() {
   };
 
   const goBack = () => {
-    if (!submissionInFlightRef.current) resetAll();
+    if (!submissionInFlightRef.current) {
+      pickedVoucherYearRef.current = false;
+      autoFilledPriceFieldsRef.current.clear();
+      resetAll();
+    }
     router.push("/contracts");
   };
   const progress = ((activeStep + 1) / WIZARD_STEPS.length) * 100;
   const activeStepMeta = WIZARD_STEPS[activeStep];
   const isFirstStep = activeStep === 0;
-  const isLastStep = isContractInfoStep;
   const isBusy = isSubmitting || isNavigationPending;
-  const isPrimaryDisabled = isBusy || Boolean(submissionLock) || (isLastStep && (!calendarReady || endDateUnsupported));
+  const isPrimaryDisabled = isBusy || Boolean(submissionLock)
+    || (activeStep === PRICE_STEP_INDEX && isAutoFillPending)
+    || (isContractInfoStep && (!calendarReady || endDateUnsupported || isAutoFillPending));
 
   return (
     <>
@@ -1693,6 +1991,11 @@ export default function ContractCreationPage() {
                 </AlertTitle>
                 <AlertDescription data-component="mobile_contracts-new_screen_root_submission-alert_description">
                   <p>{submissionAlert.message}</p>
+                  {submissionAlert.hint ? (
+                    <p data-component="mobile_contracts-new_screen_root_submission-alert_hint">
+                      {submissionAlert.hint}
+                    </p>
+                  ) : null}
                   {submissionAlert.errors?.length ? (
                     <ul>
                       {submissionAlert.errors.map((error, index) => (
@@ -1993,7 +2296,7 @@ export default function ContractCreationPage() {
                             data-component="mobile_contracts-new_screen_root_page_root_form-scroll_selection-card_year-select"
                             className={styles.formInput}
                             value={voucherYear || ""}
-                            onChange={(e) => setVoucherYear(Number(e.target.value))}
+                            onChange={(e) => handleVoucherYearChange(e.target.value)}
                           >
                             <option value="">선택</option>
                             {(voucherYears ?? []).map((y) => (
@@ -2034,7 +2337,7 @@ export default function ContractCreationPage() {
                       dataComponent="mobile_contracts-new_voucher_duration-field"
                       label="기간"
                       required
-                      message={getLabelMessage("duration")}
+                      message={durationMessage}
                     >
                       <div className={cn(styles.selectWrap, isPriceLoading ? styles.loadingSelect : !voucherType && styles.disabledSelect)}>
                         <select
@@ -2043,10 +2346,10 @@ export default function ContractCreationPage() {
                           value={voucherDuration}
                           onChange={(e) => handleDurationChange(e.target.value)}
                           disabled={!voucherType || isPriceLoading}
-                          aria-describedby={getLabelMessage("duration")?.id}
+                          aria-describedby={durationMessage?.id}
                         >
                           <option value="">선택하세요</option>
-                          {availableDurations.map((d) => (
+                          {durationOptions.map((d) => (
                             <option key={d} value={d}>{d}일</option>
                           ))}
                         </select>
@@ -2057,10 +2360,27 @@ export default function ContractCreationPage() {
                   <div className={styles.formCard} data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card">
                     <div className={styles.formCardTitle} data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_price-card-title">
                       요금 정보
-                      {selectedPriceInfo && !pricesManuallyEdited ? (
-                        <span className={styles.autoBadge}>자동입력</span>
+                      {isAutoFillPending || (selectedPriceInfo && !pricesManuallyEdited) ? (
+                        <span
+                          className={cn(styles.autoBadge, isAutoFillPending && styles.autoBadgePending)}
+                          data-slot="auto-badge"
+                          aria-hidden={isAutoFillPending || undefined}
+                        >
+                          자동입력
+                        </span>
                       ) : null}
+                      {isAutoFillPending ? <span role="status" className="sr-only">요금을 불러오는 중</span> : null}
                     </div>
+                    {showsPriceLookupFailure ? (
+                      <QueryErrorState
+                        dataComponent="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_lookup-error"
+                        size="inline"
+                        title="요금표를 불러오지 못했어요"
+                        description="금액을 직접 입력하거나 다시 시도해 주세요."
+                        onRetry={() => void refetchPrices()}
+                        isRetrying={isPriceFetching}
+                      />
+                    ) : null}
                     <ContractFormField
                       dataComponent="mobile_contracts-new_voucher_full-price-field"
                       label="총 서비스 금액"
@@ -2071,12 +2391,15 @@ export default function ContractCreationPage() {
                         <input
                           data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_full-price-input"
                           className={styles.formInput}
-                          value={formatPrice(fullPrice)}
+                          value={isAutoFillPending ? "" : formatPrice(fullPrice)}
+                          disabled={isAutoFillPending}
+                          aria-busy={isAutoFillPending || undefined}
                           onChange={(e) => handlePriceChange("fullPrice", parsePrice(e.target.value))}
                           inputMode="numeric"
-                          placeholder={registeredPlaceholder("fullPrice", "0", formatPrice)}
+                          placeholder={isAutoFillPending ? undefined : registeredPricePlaceholder("fullPrice")}
                           aria-describedby={getLabelMessage("fullPrice")?.id}
                         />
+                        {isAutoFillPending ? <Skeleton aria-hidden="true" data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_full-price-input_skeleton" data-slot="price-value-skeleton" className={styles.priceSkeleton} /> : null}
                         <span>원</span>
                       </div>
                     </ContractFormField>
@@ -2090,12 +2413,15 @@ export default function ContractCreationPage() {
                         <input
                           data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_grant-input"
                           className={styles.formInput}
-                          value={formatPrice(grant)}
+                          value={isAutoFillPending ? "" : formatPrice(grant)}
+                          disabled={isAutoFillPending}
+                          aria-busy={isAutoFillPending || undefined}
                           onChange={(e) => handlePriceChange("grant", parsePrice(e.target.value))}
                           inputMode="numeric"
-                          placeholder={registeredPlaceholder("grant", "0", formatPrice)}
+                          placeholder={isAutoFillPending ? undefined : registeredPricePlaceholder("grant")}
                           aria-describedby={getLabelMessage("grant")?.id}
                         />
+                        {isAutoFillPending ? <Skeleton aria-hidden="true" data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_grant-input_skeleton" data-slot="price-value-skeleton" className={styles.priceSkeleton} /> : null}
                         <span>원</span>
                       </div>
                     </ContractFormField>
@@ -2109,12 +2435,15 @@ export default function ContractCreationPage() {
                         <input
                           data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_actual-price-input"
                           className={styles.formInput}
-                          value={formatPrice(actualPrice)}
+                          value={isAutoFillPending ? "" : formatPrice(actualPrice)}
+                          disabled={isAutoFillPending}
+                          aria-busy={isAutoFillPending || undefined}
                           onChange={(e) => handlePriceChange("actualPrice", parsePrice(e.target.value))}
                           inputMode="numeric"
-                          placeholder={registeredPlaceholder("actualPrice", "0", formatPrice)}
+                          placeholder={isAutoFillPending ? undefined : registeredPricePlaceholder("actualPrice")}
                           aria-describedby={getLabelMessage("actualPrice")?.id}
                         />
+                        {isAutoFillPending ? <Skeleton aria-hidden="true" data-component="mobile_contracts-new_screen_root_page_root_form-scroll_price-card_actual-price-input_skeleton" data-slot="price-value-skeleton" className={styles.priceSkeleton} /> : null}
                         <span>원</span>
                       </div>
                     </ContractFormField>
@@ -2180,6 +2509,12 @@ export default function ContractCreationPage() {
                           setEndDateUnsupported(false);
                           fieldInteractions.onChange("endDate", endDateInput, formatIsoDateInput(e.target.value));
                           handleDateInputChange(setEndDateInput, setEndDate, e.target.value);
+                          // What staff typed or emptied is kept when the page is opened again. After the
+                          // write, which clears the mark.
+                          const typedEndDate = formatIsoDateInput(e.target.value);
+                          if (isRealIsoDate(typedEndDate) || typedEndDate.length === 0) {
+                            setKeptEndDateInputs({ startDate, voucherDuration });
+                          }
                         }}
                         onFocus={() => fieldInteractions.onFocus("endDate")}
                         onBlur={(e) => fieldInteractions.onBlur("endDate", e.currentTarget.value)}
@@ -2266,7 +2601,7 @@ export default function ContractCreationPage() {
                 data-component="mobile_contracts-new_screen_root_page_root_actions_previous-button"
                 type="button"
                 onClick={handlePrev}
-                disabled={isFirstStep}
+                disabled={isFirstStep || isSubmitting}
                 className={cn(styles.wizardButton, styles.secondaryButton)}
               >
                 이전
@@ -2281,7 +2616,7 @@ export default function ContractCreationPage() {
                 className={cn(isBusy && "relative", styles.wizardButton, styles.primaryButton)}
               >
                 <ButtonLoadingContent loading={isBusy} loadingLabel="생성 중">
-                  {isLastStep ? "계약서 생성" : "다음"}
+                  {isContractInfoStep ? "계약서 생성" : "다음"}
                 </ButtonLoadingContent>
               </button>
             </div>
@@ -2300,9 +2635,9 @@ export default function ContractCreationPage() {
 
       <MobileTwoButtonModal
         data-component="mobile_contracts-new_confirmation_submit-modal"
-        open={confirmationMessage !== null}
+        open={confirmation.open}
         title="계약서 생성 확인"
-        description={confirmationMessage ?? ""}
+        description={confirmation.message}
         cancelLabel="취소"
         confirmLabel="확인"
         confirmVariant="default"

@@ -287,6 +287,31 @@ export function smsRetryFamilyLockKey(branchId: string, rootLogId: number): stri
     return `sms_retry_family:${branchId}:${rootLogId}`;
 }
 
+export function messageAutomationBranchLockKey(branchId: string): string {
+    // Mirror the module-private namespace in message-automation-branch-lock.service.ts.
+    return `babyjamjam:message-automation-branch:${branchId.trim()}`;
+}
+
+/** Wait for exactly the expected number of advisory-lock waiters, even under a frozen Date. */
+export async function waitUntilBlockedCount(raw: PrismaClient, statement: RegExp, count: number): Promise<void> {
+    let waiting: string[] = [];
+    for (let poll = 0; poll < 250; poll++) {
+        const rows = await raw.$queryRaw<Array<{ query: string }>>(Prisma.sql`
+            SELECT query
+            FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND pid <> pg_backend_pid()
+              AND wait_event_type = 'Lock'
+              AND wait_event = 'advisory'
+        `);
+        waiting = rows.map(({ query }) => query);
+        if (waiting.filter(query => query.search(statement) !== -1).length === count) return;
+        // The frozen-clock specs leave setTimeout real. Bound attempts, not wall-clock readings.
+        await new Promise<void>(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error(`expected ${count} backends blocked on ${statement}; waiting statements: ${JSON.stringify(waiting)}`);
+}
+
 /**
  * Proves, from `pg_stat_activity`, that another backend is queued on a lock in
  * a statement matching `statement` (the same evidence pattern the merged

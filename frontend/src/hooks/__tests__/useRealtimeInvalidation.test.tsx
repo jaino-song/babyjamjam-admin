@@ -1,9 +1,9 @@
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver, type QueryKey } from "@tanstack/react-query";
 
 import { clientKeys } from "@/features/clients/hooks/keys";
-import { allQueryKeyRoots, queryKeyRootsForKinds } from "@/lib/realtime/entity-query-keys";
+import { queryKeyRootsForKinds } from "@/lib/realtime/entity-query-keys";
 
 import { useRealtimeInvalidation } from "../useRealtimeInvalidation";
 
@@ -74,6 +74,37 @@ function setVisibility(state: "visible" | "hidden") {
 }
 
 const ENDPOINT = "/api/realtime/events";
+const FULL_REFRESH_KEYS = [
+  "clients",
+  "dashboard",
+  "eformsign-client-names",
+  "employees",
+  "data-source",
+  "eformsign-documents",
+  "eformsign-docs",
+  "eformsign-status-counts",
+  "eformsign-document-jobs",
+  "eformsign-client-candidate",
+  "message-triggers",
+  "message-templates",
+  "service-records",
+  "consultation-inquiries",
+  "documents",
+  "document-categories",
+  "holidays",
+  "holiday-settings",
+  "holiday-review-events",
+  "holiday-review-items",
+  "settings",
+  "area-templates",
+  "voucher-price-infos",
+  "all-voucher-price-infos",
+  "out-of-pocket-price-infos",
+  "voucher-years",
+  "bank-account-infos",
+  "system-templates",
+  "notifications",
+].map((root) => [root]);
 
 // A reconnect goes through fetch + a session refresh before it constructs the
 // EventSource; let those promise chains settle (timers stay fake).
@@ -109,8 +140,10 @@ describe("useRealtimeInvalidation", () => {
   const mountStream = (enabled = true) =>
     renderHook(() => useRealtimeInvalidation(enabled), { wrapper });
 
-  const invalidatedKeys = () =>
-    invalidateSpy.mock.calls.map(([filters]) => (filters as { queryKey: unknown[] }).queryKey[0]);
+  const invalidatedQueryKeys = () =>
+    invalidateSpy.mock.calls.map(([filters]) => (filters as { queryKey: QueryKey }).queryKey);
+
+  const invalidatedKeys = () => invalidatedQueryKeys().map(([root]) => root);
 
   // First segment of each root the map assigns to these kinds, in invalidation order.
   const rootNames = (kinds: string[]) => queryKeyRootsForKinds(kinds).map((root) => root[0]);
@@ -216,18 +249,21 @@ describe("useRealtimeInvalidation", () => {
     act(() => source.fireOpen());
 
     emitEntityChanged(source, ["service-record"]);
-    expect(invalidateSpy).toHaveBeenCalledTimes(3);
+    expect(invalidateSpy).toHaveBeenCalledTimes(4);
 
     act(() => {
       jest.advanceTimersByTime(1499);
     });
-    expect(invalidateSpy).toHaveBeenCalledTimes(3);
+    expect(invalidateSpy).toHaveBeenCalledTimes(4);
 
     act(() => {
       jest.advanceTimersByTime(1);
     });
-    expect(invalidateSpy).toHaveBeenCalledTimes(6);
-    expect(invalidatedKeys()).toEqual(["service-records", "employees", "clients", "service-records", "employees", "clients"]);
+    expect(invalidateSpy).toHaveBeenCalledTimes(8);
+    expect(invalidatedKeys()).toEqual([
+      "service-records", "employees", "clients", "eformsign-client-names",
+      "service-records", "employees", "clients", "eformsign-client-names",
+    ]);
   });
 
   test("coalesces events inside the window into one trailing refresh covering the union", () => {
@@ -281,6 +317,290 @@ describe("useRealtimeInvalidation", () => {
       ...rootNames(["message"]),
       ...rootNames(["message"]),
     ]);
+  });
+
+  describe("refetches with active query observers", () => {
+    const missingKey = ["clients", "service-record-missing", { branchId: "branch-a" }] as const;
+    const listKey = ["clients", "list", "all", "branch-a"] as const;
+    const notificationKey = ["notifications", "unread-count"] as const;
+    const disabledKey = ["clients", "service-record-missing", { branchId: "disabled" }] as const;
+    const inactiveKey = ["clients", "service-record-missing", { branchId: "inactive" }] as const;
+    const cached = "cached";
+    const mixedKinds = ["client", "service-record"];
+    let revision: string;
+    let unsubscribes: (() => void)[];
+
+    beforeEach(() => {
+      invalidateSpy.mockRestore();
+      invalidateSpy = jest.spyOn(queryClient, "invalidateQueries");
+      revision = "first response";
+      unsubscribes = [];
+    });
+
+    afterEach(() => {
+      unsubscribes.forEach((unsubscribe) => unsubscribe());
+      queryClient.clear();
+    });
+
+    const observe = (queryKey: QueryKey, initialData?: string, enabled = true) => {
+      const queryFn = jest.fn(async () => revision);
+      const observer = new QueryObserver(queryClient, {
+        queryKey,
+        queryFn,
+        initialData,
+        enabled,
+        staleTime: Infinity,
+      });
+      unsubscribes.push(observer.subscribe(() => {}));
+      return {
+        data: () => observer.getCurrentResult().data,
+        fetches: () => queryFn.mock.calls.length,
+        isStale: () => observer.getCurrentResult().isStale,
+      };
+    };
+
+    const openStream = () => {
+      mountStream();
+      const source = MockEventSource.instances[0];
+      act(() => source.fireOpen());
+      return source;
+    };
+
+    const reopenWithCursor = async () => {
+      const source = openStream();
+      act(() => {
+        source.emit("ready", { resumed: false }, "20-1");
+        source.emit("error");
+      });
+      await advance(3000);
+      const reopened = MockEventSource.instances[1];
+      act(() => reopened.fireOpen());
+      expect(reopened.url).toBe(`${ENDPOINT}?since=20-1`);
+      return reopened;
+    };
+
+    test.each([
+      {
+        label: "client first",
+        kinds: ["client", "service-record", "employee", "client", "future-kind"],
+        visibility: "visible" as const,
+        roots: [["clients"], ["dashboard"], ["eformsign-client-names"], ["service-records"], ["employees"], ["data-source"]],
+      },
+      {
+        label: "service-record first",
+        kinds: ["service-record", "client", "employee", "service-record", "future-kind"],
+        visibility: "visible" as const,
+        roots: [["service-records"], ["employees"], ["eformsign-client-names"], ["clients"], ["dashboard"], ["data-source"]],
+      },
+      {
+        label: "open hidden tab",
+        kinds: mixedKinds,
+        visibility: "hidden" as const,
+        roots: [["clients"], ["dashboard"], ["eformsign-client-names"], ["service-records"], ["employees"]],
+      },
+    ])("refreshes warm queries once per mixed live batch ($label)", async ({ kinds, visibility, roots }) => {
+      const missing = observe(missingKey, cached);
+      const list = observe(listKey, cached);
+      const notification = observe(notificationKey, cached);
+      const disabled = observe(disabledKey, cached, false);
+      queryClient.setQueryData(inactiveKey, cached);
+      const source = openStream();
+      act(() => setVisibility(visibility));
+      expect([missing.fetches(), list.fetches()]).toEqual([0, 0]);
+
+      emitEntityChanged(source, kinds);
+      await flush();
+      const fast = [missing.fetches(), list.fetches()];
+      expect([missing.data(), list.data()]).toEqual(["first response", "first response"]);
+
+      revision = "trailing response";
+      await advance(1499);
+      expect([missing.fetches(), list.fetches()]).toEqual(fast);
+      await advance(1);
+      expect([missing.data(), list.data()]).toEqual(["trailing response", "trailing response"]);
+
+      expect([notification.fetches(), disabled.fetches()]).toEqual([0, 0]);
+      expect([notification.data(), disabled.data(), queryClient.getQueryData(inactiveKey)]).toEqual([
+        cached, cached, cached,
+      ]);
+      expect(notification.isStale()).toBe(false);
+      expect(queryClient.getQueryState(disabledKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(inactiveKey)?.isInvalidated).toBe(true);
+      act(() => setVisibility("visible"));
+      expect(MockEventSource.instances).toEqual([source]);
+      expect(source.readyState).toBe(MockEventSource.OPEN);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      expect({ fast, trailing: [missing.fetches() - fast[0], list.fetches() - fast[1]] }).toEqual({
+        fast: [1, 1], trailing: [1, 1],
+      });
+      expect(invalidateSpy.mock.calls).toEqual([...roots, ...roots].map((queryKey) => [{ queryKey }]));
+    });
+
+    test.each([
+      { label: "cold service-record only", kinds: ["service-record"], warm: false, listFetches: 0 },
+      { label: "warm service-record only", kinds: ["service-record"], warm: true, listFetches: 0 },
+      { label: "cold mixed", kinds: mixedKinds, warm: false, listFetches: 1 },
+    ])("keeps missing-alert data current ($label)", async ({ kinds, warm, listFetches }) => {
+      const missing = observe(missingKey, warm ? cached : undefined);
+      const list = observe(listKey, cached);
+      const source = openStream();
+      expect(missing.data()).toBe(warm ? cached : undefined);
+      const initial = missing.fetches();
+      expect(initial).toBe(warm ? 0 : 1);
+
+      emitEntityChanged(source, kinds);
+      await flush();
+      expect([missing.fetches() - initial, list.fetches()]).toEqual([warm ? 1 : 0, listFetches]);
+      expect(missing.data()).toBe("first response");
+      expect(list.data()).toBe(listFetches ? "first response" : cached);
+      expect(list.isStale()).toBe(false);
+    });
+
+    test("refreshes a successful mixed cursor replay immediately and on its trailing timer", async () => {
+      const missing = observe(missingKey, cached);
+      const list = observe(listKey, cached);
+      const notification = observe(notificationKey, cached);
+      const source = await reopenWithCursor();
+      act(() => source.emit("ready", { resumed: true }, "20-1"));
+      expect([missing.fetches(), list.fetches(), notification.fetches()]).toEqual([0, 0, 0]);
+
+      act(() => source.emit("entity-changed", { entities: mixedKinds }, "20-2"));
+      await flush();
+      const fast = [missing.fetches(), list.fetches()];
+      expect([missing.data(), list.data()]).toEqual(["first response", "first response"]);
+      revision = "trailing replay response";
+      await advance(1500);
+      expect([missing.data(), list.data(), notification.data()]).toEqual([
+        "trailing replay response", "trailing replay response", cached,
+      ]);
+      expect(notification.fetches()).toBe(0);
+      expect({ fast, trailing: [missing.fetches() - fast[0], list.fetches() - fast[1]] }).toEqual({
+        fast: [1, 1], trailing: [1, 1],
+      });
+    });
+
+    test.each(["expired cursor", "mid-stream reset"])("refreshes all roots once after %s", async (reason) => {
+      const missing = observe(missingKey, cached);
+      const list = observe(listKey, cached);
+      const notification = observe(notificationKey, cached);
+      const source = reason === "expired cursor" ? await reopenWithCursor() : openStream();
+      expect([missing.fetches(), list.fetches(), notification.fetches()]).toEqual([0, 0, 0]);
+
+      act(() => {
+        if (reason === "expired cursor") source.emit("ready", { resumed: false }, "30-1");
+        else source.emit("reset", {}, "30-1");
+      });
+      await flush();
+      const full = [missing.fetches(), list.fetches(), notification.fetches()];
+      expect([missing.data(), list.data(), notification.data()]).toEqual([
+        "first response", "first response", "first response",
+      ]);
+      await advance(5000);
+      expect([missing.fetches(), list.fetches(), notification.fetches()]).toEqual(full);
+      expect(full).toEqual([1, 1, 1]);
+    });
+
+    test("refreshes separate live events immediately and their shared trailing union once", async () => {
+      const missing = observe(missingKey, cached);
+      const list = observe(listKey, cached);
+      const source = openStream();
+
+      emitEntityChanged(source, ["service-record"]);
+      await flush();
+      expect([missing.fetches(), list.fetches()]).toEqual([1, 0]);
+      expect([missing.data(), list.data()]).toEqual(["first response", cached]);
+
+      await advance(1000);
+      revision = "client response";
+      emitEntityChanged(source, ["client"]);
+      await flush();
+      expect([missing.fetches(), list.fetches()]).toEqual([2, 1]);
+      expect([missing.data(), list.data()]).toEqual(["client response", "client response"]);
+
+      revision = "trailing union response";
+      await advance(499);
+      expect([missing.fetches(), list.fetches()]).toEqual([2, 1]);
+      await advance(1);
+      expect([missing.data(), list.data()]).toEqual(["trailing union response", "trailing union response"]);
+      const trailing = [missing.fetches() - 2, list.fetches() - 1];
+      await advance(1500);
+      expect([missing.fetches() - 2, list.fetches() - 1]).toEqual(trailing);
+      expect(trailing).toEqual([1, 1]);
+      expect(invalidateSpy.mock.calls).toEqual([
+        [{ queryKey: ["service-records"] }],
+        [{ queryKey: ["employees"] }],
+        [{ queryKey: ["clients", "service-record-missing"] }],
+        [{ queryKey: ["eformsign-client-names"] }],
+        [{ queryKey: ["clients"] }],
+        [{ queryKey: ["dashboard"] }],
+        [{ queryKey: ["eformsign-client-names"] }],
+        [{ queryKey: ["service-records"] }],
+        [{ queryKey: ["employees"] }],
+        [{ queryKey: ["eformsign-client-names"] }],
+        [{ queryKey: ["clients"] }],
+        [{ queryKey: ["dashboard"] }],
+      ]);
+    });
+
+    test("refreshes only missing alerts immediately on a service-record event after a client event", async () => {
+      const missing = observe(missingKey, cached);
+      const list = observe(listKey, cached);
+      const source = openStream();
+      expect([missing.fetches(), list.fetches()]).toEqual([0, 0]);
+
+      emitEntityChanged(source, ["client"]);
+      await flush();
+      expect([missing.fetches(), list.fetches()]).toEqual([1, 1]);
+      expect([missing.data(), list.data()]).toEqual(["first response", "first response"]);
+
+      await advance(1000);
+      revision = "service-record response";
+      emitEntityChanged(source, ["service-record"]);
+      await flush();
+      expect([missing.fetches(), list.fetches()]).toEqual([2, 1]);
+      expect([missing.data(), list.data()]).toEqual(["service-record response", "first response"]);
+
+      revision = "trailing union response";
+      await advance(499);
+      expect([missing.fetches(), list.fetches()]).toEqual([2, 1]);
+      await advance(1);
+      expect([missing.fetches(), list.fetches()]).toEqual([3, 2]);
+      expect([missing.data(), list.data()]).toEqual(["trailing union response", "trailing union response"]);
+      await advance(1500);
+      expect([missing.fetches(), list.fetches()]).toEqual([3, 2]);
+      expect(MockEventSource.instances).toEqual([source]);
+    });
+
+    test("ignores the previous identity's late mixed hint and clears its pending refresh", async () => {
+      const missing = observe(missingKey, cached);
+      const list = observe(listKey, cached);
+      const { rerender } = renderHook(
+        ({ identity }: { identity: string }) => useRealtimeInvalidation(true, identity),
+        { wrapper, initialProps: { identity: "user-1:branch-a" } },
+      );
+      const first = MockEventSource.instances[0];
+      act(() => first.fireOpen());
+      emitEntityChanged(first, ["service-record"]);
+      await flush();
+      expect([missing.fetches(), list.fetches()]).toEqual([1, 0]);
+      rerender({ identity: "user-1:branch-b" });
+      const current = MockEventSource.instances[1];
+      act(() => current.fireOpen());
+
+      revision = "late response";
+      emitEntityChanged(first, mixedKinds);
+      await advance(1500);
+      expect(first.closed).toBe(true);
+      expect([missing.fetches(), list.fetches()]).toEqual([1, 0]);
+      expect([missing.data(), list.data()]).toEqual(["first response", cached]);
+
+      revision = "current response";
+      emitEntityChanged(current, mixedKinds);
+      await flush();
+      expect([missing.data(), list.data()]).toEqual(["current response", "current response"]);
+      expect([missing.fetches() - 1, list.fetches()]).toEqual([1, 1]);
+    });
   });
 
   test("reconnects once after an error; old source closed, exactly one new source", async () => {
@@ -338,7 +658,7 @@ describe("useRealtimeInvalidation", () => {
     const second = MockEventSource.instances[1];
     act(() => second.fireOpen());
 
-    expect(invalidatedKeys()).toEqual(allQueryKeyRoots().map((root) => root[0]));
+    expect(invalidatedQueryKeys()).toEqual(FULL_REFRESH_KEYS);
     // Never an unfiltered invalidate.
     expect(invalidateSpy.mock.calls.every(([filters]) => Boolean(filters?.queryKey))).toBe(true);
   });
@@ -452,7 +772,6 @@ describe("useRealtimeInvalidation", () => {
 
   describe("resume cursor (reconnect without a full refetch)", () => {
     const READY_TIMEOUT = 5000;
-    const allRootNames = () => allQueryKeyRoots().map((root) => root[0]);
     const ready = (source: MockEventSource, resumed: boolean, id = "") =>
       act(() => source.emit("ready", { resumed }, id));
     const ping = (source: MockEventSource, id = "") => act(() => source.emit("ping", { at: 1 }, id));
@@ -547,7 +866,7 @@ describe("useRealtimeInvalidation", () => {
       changed(second, ["employee"], "5-1");
 
       expect(invalidatedKeys()).toEqual(rootNames(["employee"]));
-      expect(invalidatedKeys()).not.toEqual(allRootNames());
+      expect(invalidatedQueryKeys()).not.toEqual(FULL_REFRESH_KEYS);
     });
 
     test("ready{resumed:false} on a resuming reconnect refetches every root exactly once", async () => {
@@ -561,7 +880,7 @@ describe("useRealtimeInvalidation", () => {
       ready(second, false, "9-9");
       await advance(READY_TIMEOUT * 2);
 
-      expect(invalidatedKeys()).toEqual(allRootNames());
+      expect(invalidatedQueryKeys()).toEqual(FULL_REFRESH_KEYS);
     });
 
     test("a resuming reconnect whose first message is not ready refetches once", async () => {
@@ -575,7 +894,7 @@ describe("useRealtimeInvalidation", () => {
       ping(second, "2");
       await advance(READY_TIMEOUT * 2);
 
-      expect(invalidatedKeys()).toEqual(allRootNames());
+      expect(invalidatedQueryKeys()).toEqual(FULL_REFRESH_KEYS);
     });
 
     test("no ready within 5 s of open refetches once, and not a moment earlier", async () => {
@@ -588,11 +907,11 @@ describe("useRealtimeInvalidation", () => {
       await advance(READY_TIMEOUT - 1);
       expect(invalidateSpy).not.toHaveBeenCalled();
       await advance(1);
-      expect(invalidatedKeys()).toEqual(allRootNames());
+      expect(invalidatedQueryKeys()).toEqual(FULL_REFRESH_KEYS);
 
       await advance(READY_TIMEOUT * 2); // keepalive pings only; nothing more
       ping(second);
-      expect(invalidatedKeys()).toEqual(allRootNames());
+      expect(invalidatedQueryKeys()).toEqual(FULL_REFRESH_KEYS);
     });
 
     test("an old backend (no ready, Nest auto ids) never sends since and refetches once per reopen", async () => {
@@ -607,14 +926,14 @@ describe("useRealtimeInvalidation", () => {
 
       const second = await reconnect(first);
       expect(second.url).toBe(ENDPOINT);
-      expect(invalidatedKeys()).toEqual(allRootNames());
+      expect(invalidatedQueryKeys()).toEqual(FULL_REFRESH_KEYS);
       ping(second, "1");
 
       const third = await reconnect(second);
       expect(third.url).toBe(ENDPOINT);
       await advance(READY_TIMEOUT * 2);
 
-      expect(invalidatedKeys()).toEqual([...allRootNames(), ...allRootNames()]);
+      expect(invalidatedQueryKeys()).toEqual([...FULL_REFRESH_KEYS, ...FULL_REFRESH_KEYS]);
     });
 
     test("empty and malformed ids are never remembered", async () => {
@@ -641,7 +960,7 @@ describe("useRealtimeInvalidation", () => {
 
       act(() => first.emit("reset", {}, "5-7"));
 
-      expect(invalidatedKeys()).toEqual(allRootNames());
+      expect(invalidatedQueryKeys()).toEqual(FULL_REFRESH_KEYS);
     });
 
     test("a reset as the first message of a resuming reconnect still refetches only once", async () => {
@@ -654,7 +973,7 @@ describe("useRealtimeInvalidation", () => {
       act(() => second.emit("reset", {}, "6-0"));
       await advance(READY_TIMEOUT * 2);
 
-      expect(invalidatedKeys()).toEqual(allRootNames());
+      expect(invalidatedQueryKeys()).toEqual(FULL_REFRESH_KEYS);
     });
 
     test("an identity change clears the cursor: the next reconnect has no since and refetches", async () => {
@@ -674,7 +993,7 @@ describe("useRealtimeInvalidation", () => {
       const next = await reconnect(direct);
 
       expect(next.url).toBe(ENDPOINT);
-      expect(invalidatedKeys()).toEqual(allRootNames());
+      expect(invalidatedQueryKeys()).toEqual(FULL_REFRESH_KEYS);
     });
 
     test("an unresolved resume survives another drop: the cursor is sent again", async () => {
@@ -861,7 +1180,6 @@ describe("useRealtimeInvalidation", () => {
       fetchMock.mockResolvedValue({ status: 200 });
       await advance(60_000);
       const reopened = MockEventSource.instances[1];
-      expect(reopened).toBeDefined();
 
       // It errors without ever opening, so the failure run (and its 60 s cap) continues.
       act(() => reopened.emit("error"));
@@ -889,7 +1207,6 @@ describe("useRealtimeInvalidation", () => {
       await advance(70_000); // watchdog → immediate reconnect, no wait
       await advance(1);
       const second = MockEventSource.instances[1];
-      expect(second).toBeDefined();
       expect(fetchMock).toHaveBeenCalledTimes(1);
 
       // The source never opens, so the backoff is still at its base after a real error.
@@ -972,7 +1289,7 @@ describe("useRealtimeInvalidation", () => {
       expect(invalidateSpy).not.toHaveBeenCalled(); // nothing until the stream is really back
       act(() => second.fireOpen());
 
-      expect(invalidatedKeys()).toEqual(allQueryKeyRoots().map((root) => root[0]));
+      expect(invalidatedQueryKeys()).toEqual(FULL_REFRESH_KEYS);
     });
 
     test("catches up on the reopen even when the first connection never opened", async () => {
@@ -983,7 +1300,7 @@ describe("useRealtimeInvalidation", () => {
       const second = await errorAndReconnect(first);
       act(() => second.fireOpen());
 
-      expect(invalidatedKeys()).toEqual(allQueryKeyRoots().map((root) => root[0]));
+      expect(invalidatedQueryKeys()).toEqual(FULL_REFRESH_KEYS);
     });
   });
 });

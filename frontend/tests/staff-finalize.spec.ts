@@ -196,7 +196,7 @@ const FINALIZE_FAILED_TITLE = "최종 확인을 마치지 못했어요";
 const FINALIZE_JOB_LEFT_BEHIND_DESCRIPTION = "이 계약서의 검토완료 작업이 처리중 목록에 남아 있어요. 처리중 목록에서 확인해 주세요.";
 // contracts/page.tsx:1535
 const FINALIZE_RETRY_LATER_DESCRIPTION = "잠시 후 다시 시도해 주세요";
-const REVIEW_TRIGGER = '[data-component="desktop_contracts_sections_section-content_maternity-section_split-layout_detail-panel-document_header_review-trigger"]';
+const REVIEW_TRIGGER = '[data-component="desktop_contracts_sections_section-content_maternity-section_split-layout_detail-panel-document_header-action_actions_review-trigger"]';
 
 async function openFinalizeDialog(page: Page) {
   await gotoContractsPage(page);
@@ -254,7 +254,7 @@ test.describe("Staff finalize queue + prefill flow", () => {
     await expect(reviewItem).toBeVisible();
     await reviewItem.click();
 
-    const previewTrigger = page.locator('[data-component="desktop_contracts_sections_section-content_maternity-section_split-layout_detail-panel-document_header_preview-trigger"]');
+    const previewTrigger = page.locator('[data-component="desktop_contracts_sections_section-content_maternity-section_split-layout_detail-panel-document_header-action_actions_preview-trigger"]');
     await expect(previewTrigger).toHaveRole("button");
     await expect(previewTrigger).toHaveAccessibleName("문서 보기");
     await previewTrigger.click();

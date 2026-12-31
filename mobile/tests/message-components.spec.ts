@@ -189,7 +189,7 @@ test.describe("Mobile merged message record screen", () => {
     // regression this protects is that the modal appears here at all: this
     // route used to be exempt from the approval check entirely, so typing the
     // URL walked straight past a nav item that looked disabled.
-    await expect(page.getByText("메시지 전송 권한이 필요합니다.")).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "메시지 전송 권한이 필요합니다." })).toBeVisible();
   });
 
   test("shows upcoming and past sends together once approved", async ({ page }) => {
@@ -197,7 +197,7 @@ test.describe("Mobile merged message record screen", () => {
     await page.goto("/messages/history");
 
     await expect(page.locator(".list-card .list-title-text")).toContainText("발송 기록");
-    await expect(page.getByText("메시지 전송 권한이 필요합니다.")).not.toBeVisible();
+    await expect(page.getByRole("dialog", { name: "메시지 전송 권한이 필요합니다." })).not.toBeVisible();
 
     // Scoped to the row, not matched by text: 발송 취소 is the canceled status
     // label AND the cancel button's label AND the confirm dialog's button, so a

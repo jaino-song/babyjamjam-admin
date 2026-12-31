@@ -60,11 +60,13 @@ describe.each(["dialog", "panel"] as const)("ClientForm %s real duration select"
   it.each(["create", "edit"] as const)("refreshes literal labels and numeric values in %s mode", async (mode) => {
     const props = { open: true, onClose: jest.fn(), client: mode === "edit" ? savedClient : undefined };
     render(<QueryClientProvider client={queryClient}>
-      {surface === "dialog" ? <ClientFormDialog {...props} /> : <ClientFormPanel {...props} activeStep={2} />}
+      {surface === "dialog" ? <ClientFormDialog {...props} /> : <ClientFormPanel {...props} activeStep={1} />}
     </QueryClientProvider>);
     await screen.findByLabelText("서비스 기간");
     if (mode === "create") {
-      fireEvent.click(screen.getByRole("tab", { name: "바우처 고객" }));
+      const voucherTab = screen.getByRole("tab", { name: "바우처 고객" });
+      expect(voucherTab).toHaveAttribute("aria-selected", String(surface === "panel"));
+      if (surface === "dialog") fireEvent.click(voucherTab);
       fireEvent.change(screen.getByLabelText("바우처 연도"), { target: { value: "2025" } });
       fireEvent.change(screen.getByLabelText("바우처 유형"), { target: { value: "A가1형" } });
     }

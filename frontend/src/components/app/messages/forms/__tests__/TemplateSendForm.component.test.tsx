@@ -17,10 +17,12 @@ import { serviceRecordsApi } from "@/features/service-records/api/service-record
 import { useToast } from "@/hooks/use-toast";
 import type { Client } from "@/lib/client/types";
 import { eformsignApi, messageDeliveryApi } from "@/services/api";
-import { useFormStore } from "@/stores/form-store";
+import { useMessageFormStore } from "@/stores/message-form-store";
 import { syncMessageDraftScope } from "@/stores/message-draft-scope";
 
 import { TemplateSendForm } from "../TemplateSendForm";
+
+const MUTATION_FAILURE_MESSAGE = "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.";
 
 // ---------------------------------------------------------------------------
 // Module mocks
@@ -67,6 +69,12 @@ jest.mock("@/components/app/clients/ClientAutocomplete", () => ({
 jest.mock("@tanstack/react-query", () => ({
   useQuery: jest.fn(),
   useQueryClient: jest.fn(),
+}));
+
+// The voucher hooks read through the query mock above, which answers every query alike.
+jest.mock("@/hooks", () => ({
+  useVoucherYears: () => ({ data: [] }),
+  useVoucherPriceInfos: () => ({ data: undefined }),
 }));
 
 jest.mock("@/hooks/use-toast", () => ({
@@ -278,7 +286,7 @@ function renderReceiptForm(
  */
 async function queueRecipient(phone: string, name = "") {
   await act(async () => {
-    useFormStore.setState({ phone, name });
+    useMessageFormStore.setState({ phone, name });
   });
 }
 
@@ -314,7 +322,7 @@ beforeEach(() => {
     toast: jest.fn(),
   } as unknown as ReturnType<typeof useToast>);
   // Reset Zustand store to blank state between tests.
-  useFormStore.setState({
+  useMessageFormStore.setState({
     clientId: null,
     name: "",
     phone: "",
@@ -322,7 +330,6 @@ beforeEach(() => {
     employeeName: "",
     employeePhone: "",
     birthday: "",
-    dueDate: "",
     address: "",
     startDate: "",
     endDate: "",
@@ -392,7 +399,7 @@ describe("recipient phone input layout", () => {
   });
 
   it("uses the service-record backend path when the selected employee id is zero", async () => {
-    useFormStore.setState({
+    useMessageFormStore.setState({
       clientId: 20,
       name: "김산모",
       employeeId: 0,
@@ -484,7 +491,7 @@ describe("recipient phone input layout", () => {
   it.each(["processing", "dispatching"] as const)(
     "reports a %s service-record link as being sent, not as a failure",
     async (status) => {
-      useFormStore.setState({
+      useMessageFormStore.setState({
         clientId: 20,
         name: "김산모",
         employeeId: 0,
@@ -539,7 +546,7 @@ describe("recipient phone input layout", () => {
   );
 
   it("explains why a service-record link could not be sent without exposing error codes", async () => {
-    useFormStore.setState({
+    useMessageFormStore.setState({
       clientId: 20,
       name: "김산모",
       employeeId: 30,
@@ -619,7 +626,7 @@ describe("recipient phone input layout", () => {
 
 describe("receipt-link delivery", () => {
   beforeEach(() => {
-    useFormStore.setState({
+    useMessageFormStore.setState({
       clientId: 20,
       name: "김산모",
       phone: "010-1234-5678",
@@ -763,7 +770,8 @@ describe("A: partial-failure send keeps only failed recipients in queue", () => 
     );
 
     expect(feedback?.textContent).toContain("메시지 발송 요청 1건을 접수했어요");
-    expect(feedback?.textContent).toContain("작업 상태를 확인해 주세요");
+    expect(feedback).toHaveTextContent(MUTATION_FAILURE_MESSAGE);
+    expect(feedback).not.toHaveTextContent("작업 상태를 확인해 주세요");
     expect(submitButton).toBeDisabled();
 
     // Only the FAILED recipient (010-2222-2222) must remain in the queue.
@@ -814,7 +822,7 @@ describe("A: partial-failure send keeps only failed recipients in queue", () => 
       '[data-component="desktop_messages_sections_template-send-form_feedback"]',
     );
     expect(feedback?.textContent).toContain("메시지 발송 요청 1건을 접수했어요");
-    expect(feedback?.textContent).toContain("작업 상태를 확인해 주세요");
+    expect(feedback).toHaveTextContent(MUTATION_FAILURE_MESSAGE);
     expect(screen.getByRole("button", { name: /즉시 발송/ })).toBeDisabled();
 
     const remainingPills = document.querySelectorAll(
@@ -1250,7 +1258,7 @@ describe("D: editing the message body updates the active recipient snapshot", ()
 });
 
 describe("Phase2a SMS outcome state machine", () => {
-  it("locks malformed, transport, and legacy errors with safe status guidance", async () => {
+  it("locks malformed, transport, and legacy errors without duplicating status guidance", async () => {
     const cases: Array<{ error?: unknown; response?: unknown }> = [
       { response: { result: { resultCode: 1, successCount: 2, errorCount: 0 } } },
       { error: new Error("Bearer secret; SELECT * FROM provider_tokens") },
@@ -1260,7 +1268,7 @@ describe("Phase2a SMS outcome state machine", () => {
       cleanup();
       jest.clearAllMocks();
       mockEmptyPreflight();
-      useFormStore.setState({ clientId: null, name: "", phone: "" });
+      useMessageFormStore.setState({ clientId: null, name: "", phone: "" });
       renderInfoForm();
       await queueRecipient("01011111111");
       const submitButton = screen.getByRole("button", { name: /즉시 발송/ });
@@ -1270,7 +1278,8 @@ describe("Phase2a SMS outcome state machine", () => {
       fireEvent.click(submitButton);
       // Disabled also describes preflight/sending; wait for the terminal outcome itself.
       const feedback = await screen.findByRole("status");
-      await waitFor(() => expect(feedback).toHaveTextContent("작업 상태를 확인해 주세요"));
+      await waitFor(() => expect(feedback).toHaveTextContent(MUTATION_FAILURE_MESSAGE));
+      expect(feedback).not.toHaveTextContent("작업 상태를 확인해 주세요");
       expect(submitButton).toBeDisabled();
       expect(feedback).not.toHaveTextContent("Bearer");
       expect(feedback).not.toHaveTextContent("SELECT");
@@ -1278,7 +1287,7 @@ describe("Phase2a SMS outcome state machine", () => {
       fireEvent.change(screen.getByTestId("autocomplete-휴대 전화번호"), {
         target: { value: "01022222222" },
       });
-      expect(feedback).toHaveTextContent("작업 상태를 확인해 주세요");
+      expect(feedback).toHaveTextContent(MUTATION_FAILURE_MESSAGE);
       expect(mockedSendSms).toHaveBeenCalledTimes(1);
     }
   });
@@ -1413,7 +1422,7 @@ describe("Phase2a SMS outcome state machine", () => {
     expect(screen.getByTestId("autocomplete-휴대 전화번호")).toHaveValue("01033333333");
     await waitFor(() => expect(
       document.querySelector('[data-component="desktop_messages_sections_template-send-form_feedback"]'),
-    ).toHaveTextContent("작업 상태를 확인해 주세요"));
+    ).toHaveTextContent(MUTATION_FAILURE_MESSAGE));
     expect(mockedSendSms).toHaveBeenCalledTimes(2);
   });
 
@@ -1479,7 +1488,7 @@ describe("Phase2a SMS outcome state machine", () => {
     await waitFor(() => expect(mockedSendSms).toHaveBeenCalledTimes(1));
 
     await act(async () => {
-      useFormStore.setState({
+      useMessageFormStore.setState({
         clientId: 20,
         name: "김산모",
         phone: "010-1111-1111",
@@ -1500,7 +1509,7 @@ describe("Phase2a SMS outcome state machine", () => {
     expect(screen.getByTestId("service-draft")).toBeInTheDocument();
     expect(document.querySelector('[data-component="desktop_messages_sections_template-send-form_feedback"]'))
       .not.toBeInTheDocument();
-    expect(useFormStore.getState()).toEqual(expect.objectContaining({
+    expect(useMessageFormStore.getState()).toEqual(expect.objectContaining({
       clientId: 20,
       name: "김산모",
       phone: "010-1111-1111",
@@ -1524,7 +1533,7 @@ describe("Phase2a SMS outcome state machine", () => {
   it("keeps a definitive service result after a mode roundtrip", async () => {
     let finish!: (value: unknown) => void;
     mockedSendServiceRecordLink.mockReturnValue(new Promise((resolve) => { finish = resolve; }) as never);
-    useFormStore.setState({ clientId: 20, name: "김산모", phone: "01011111111", employeeId: 30, employeeName: "홍제공", employeePhone: "01011112222" });
+    useMessageFormStore.setState({ clientId: 20, name: "김산모", phone: "01011111111", employeeId: 30, employeeName: "홍제공", employeePhone: "01011112222" });
     const view = render(modeForm("service-feedback-link"));
     fireEvent.click(screen.getByRole("button", { name: /즉시 발송/ }));
     await waitFor(() => expect(mockedSendServiceRecordLink).toHaveBeenCalledTimes(1));
@@ -1532,7 +1541,7 @@ describe("Phase2a SMS outcome state machine", () => {
     view.rerender(modeForm("service-feedback-link"));
     await act(async () => finish({ data: { status: "sent" } }));
     expect(screen.getByRole("status")).toHaveTextContent("제공기록지 링크를 바로 보냈어요");
-    expect(useFormStore.getState().clientId).toBeNull();
+    expect(useMessageFormStore.getState().clientId).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /즉시 발송/ }));
     expect(mockedSendServiceRecordLink).toHaveBeenCalledTimes(1);
   });
@@ -1561,7 +1570,7 @@ describe("Phase2a SMS outcome state machine", () => {
     expect(screen.getByTestId("autocomplete-휴대 전화번호")).toHaveValue("01011111111");
     await act(async () => finish(buildSendSuccess()));
     expect(screen.getByRole("status")).toHaveTextContent("메시지 발송 요청 1건을 접수했어요");
-    expect(useFormStore.getState().phone).toBe("");
+    expect(useMessageFormStore.getState().phone).toBe("");
     expect(mockedSendSms).toHaveBeenCalledTimes(1);
   });
 
@@ -1623,9 +1632,9 @@ describe("D4 server preflight, draft keys, and queue outcomes", () => {
     else if (edit === "identity") {
       // An asynchronous identity update can complete while the modal owns focus.
       await act(async () => {
-        useFormStore.setState({ clientId: 42, name: "검수고객" });
+        useMessageFormStore.setState({ clientId: 42, name: "검수고객" });
       });
-      expect(useFormStore.getState()).toEqual(expect.objectContaining({ clientId: 42, name: "검수고객" }));
+      expect(useMessageFormStore.getState()).toEqual(expect.objectContaining({ clientId: 42, name: "검수고객" }));
     }
     else fireEvent.change(screen.getByTestId("autocomplete-휴대 전화번호"), { target: { value: "01022222222" } });
     await waitFor(() => expect(screen.queryByRole("button", { name: "전송" })).not.toBeInTheDocument());
@@ -1735,7 +1744,7 @@ describe("D4 server preflight, draft keys, and queue outcomes", () => {
     renderInfoForm();
     await queueRecipient("01011111111");
     fireEvent.click(screen.getByRole("button", { name: /즉시 발송/ }));
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("작업 상태를 확인해 주세요"));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(MUTATION_FAILURE_MESSAGE));
     expect(screen.getByRole("button", { name: /즉시 발송/ })).toBeDisabled();
   });
 });

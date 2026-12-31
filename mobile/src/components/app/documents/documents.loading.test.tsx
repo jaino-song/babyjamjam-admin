@@ -112,10 +112,15 @@ it("uses the delete button spinner in DocumentsTable and prevents duplicate dele
   await user.click(screen.getByText(doc.name));
   await user.click(within(screen.getByRole("dialog")).getByRole("button", { expanded: false }));
   await user.click(screen.getByRole("menuitem", { name: "삭제" }));
-  await user.click(screen.getByRole("button", { name: "삭제" }));
+  const dialog = screen.getByRole("dialog", { name: "문서 삭제" });
+  expect(dialog).toHaveAccessibleDescription("이 문서를 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.");
+  expect(within(dialog).getByText("이 문서를 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.")).toHaveClass("text-balance");
+  await user.click(within(dialog).getByRole("button", { name: "삭제" }));
   mockDeleting = true;
   rerender(<DocumentsTable />);
   fireEvent.click(expectBusy("삭제 중", "삭제"));
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(dialog).toBeInTheDocument();
   expect(mockDelete).toHaveBeenCalledTimes(1);
   expect(mockDelete).toHaveBeenCalledWith(doc.id);
   await act(async () => { finish(); });

@@ -11,6 +11,7 @@ import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n/translations";
 import { useFormStore } from "@/stores/form-store";
+import { useActiveBranchId } from "@/features/system-templates/branch-context";
 import { useLocale } from "@/providers/LocaleProvider";
 import { Button } from "@/components/ui/button";
 import { Input, V3_INPUT_CONTROL_CLASS_NAME } from "@/components/ui/input";
@@ -36,13 +37,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useCallback, useState, useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useState, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { useEnqueueEformsignDocumentCreation } from "@/hooks/useEformsignDocumentJobs";
 import type { ContractDataDto } from "@/backend/application/dto/contract.dto";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
-import { CalendarLoadNotice } from "@/components/app/holidays/CalendarLoadNotice";
+import {
+  CALENDAR_LOAD_FAILED_NOTICE_TEXT,
+  CalendarLoadNotice,
+  UNSUPPORTED_YEAR_NOTICE_TEXT,
+} from "@/components/app/holidays/CalendarLoadNotice";
 import {
   HeadlessProgressStepper,
   type HeadlessProgressState,
@@ -50,6 +55,7 @@ import {
 } from "@/components/app/eformsign/HeadlessProgressStepper";
 
 import { formatIsoDateInput } from "@/lib/date/format-iso-input";
+import { resolveVoucherLookupYear } from "@/lib/voucher-year";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
 import { useFieldInputStates } from "@/hooks/useFieldInputStates";
 import {
@@ -119,6 +125,8 @@ const EMPLOYEE_REQUIRED_MESSAGE = "제공인력을 선택해 주세요";
 const VOUCHER_TYPE_REQUIRED_MESSAGE = "바우처 유형을 선택해 주세요";
 const VOUCHER_DURATION_REQUIRED_MESSAGE = "기간을 선택해 주세요";
 const PRICE_REQUIRED_MESSAGE = "금액을 입력해 주세요";
+const PRICE_LOAD_FAILED_MESSAGE_KEY = "price-info-msg.load-failed";
+const CREATION_FAILED_MESSAGE = "계약서 생성 중 오류가 발생했어요.";
 
 function getAreaTemplateDisplayLabel(areaId: string, templateName?: string | null): string {
   const mappedLabel = AREA_TEMPLATE_DISPLAY_LABELS[areaId];
@@ -158,6 +166,13 @@ const parsePrice = (value: string | null | undefined): string => {
   if (!value) return "";
   return value.replace(/,/g, "");
 };
+
+function pricesMatch(value: string, tableValue: string | null): boolean {
+  const amount = parsePrice(value).trim();
+  const tableAmount = parsePrice(tableValue?.toString()).trim();
+  return amount !== "" && tableAmount !== ""
+    && Number.isFinite(Number(amount)) && Number(amount) === Number(tableAmount);
+}
 
 const COMPLETED_PILL =
   "inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-v3-green-light border-[1.5px] border-[hsl(137,40%,85%)] text-[0.85rem] font-semibold text-v3-dark";
@@ -444,6 +459,14 @@ function buildClientDiffSnapshotFromForm(form: ClientDiffFormValues): ClientDiff
   };
 }
 
+function buildLoadedClientBaseline(client: Client): LoadedClientBaseline {
+  return {
+    id: client.id,
+    snapshot: buildClientDiffSnapshotFromClient(client),
+    periodLocked: client.serviceRecordPeriodLocked === true,
+  };
+}
+
 function diffClientSnapshots(
   locale: Parameters<typeof t>[0],
   stored: ClientDiffSnapshot,
@@ -506,6 +529,31 @@ function getVoucherTypeLabel(type: string): string {
   return type;
 }
 
+// 제출을 시작한 초안이 이미 다른 초안으로 바뀌었는지. 바뀌었으면 늦게 온 응답으로 화면과 store를 건드리지 않아요.
+function isDraftReplaced(draftToken: number): boolean {
+  return useFormStore.getState().draftToken !== draftToken;
+}
+
+// 그 초안을 직원이 직접 버렸는지. 화면 초기화처럼 다른 이유로 바뀐 초안과 구분해요.
+function isDraftDiscarded(draftToken: number): boolean {
+  return useFormStore.getState().discardedDraftTokens.includes(draftToken);
+}
+
+// 지금 초안의 고객 이름·연락처가 그때 보낸 것과 같은지. 비교 방식은 buildClientDiffSnapshotFromForm과 같아요.
+function draftStillNamesCustomer(sent: { name: string; phone: string }): boolean {
+  const draft = useFormStore.getState();
+  return diffText(draft.name) === diffText(sent.name)
+    && draft.phone.replace(/\D/g, "") === sent.phone.replace(/\D/g, "");
+}
+
+// 지금 초안의 고객이 이 실행이 맡은 고객과 다른지. 고객 없이 시작한 실행에게, 같은 초안의 다른 제출이 등록하거나 다시 써서 붙인 고객은 다른 고객이 아니에요.
+// 직원이 setClientId로 고객을 다시 쓰면, 같은 id여도 formAttachedClientId가 지워져요.
+function draftHoldsOtherClient(runClientId: number | null): boolean {
+  const { clientId, formAttachedClientId } = useFormStore.getState();
+  if (clientId === runClientId) return false;
+  return runClientId !== null || clientId !== formAttachedClientId;
+}
+
 // 영업일 달력에 미리 받아 둘 연도예요. 시작일·종료일이 속한 해와, 시작일 다음 해(종료일이 해를 넘길 수 있어요)를 포함해요.
 function getContractCalendarYears(startDate: string, endDate: string): number[] {
   const years = new Set<number>();
@@ -518,7 +566,7 @@ function getContractCalendarYears(startDate: string, endDate: string): number[] 
   return [...years];
 }
 
-export const ContractCreationForm = ({
+const ContractCreationFormBody = ({
   onClose,
   onSuccess,
   onSessionStateChange,
@@ -584,6 +632,26 @@ export const ContractCreationForm = ({
   const contractOnlyChoiceRef = useRef<{ clientId: number; formKey: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
+  // 직원이 폼을 떠난 뒤에도 눌러 둔 제출은 이어져요.
+  const isFormMountedRef = useRef(true);
+  useEffect(() => {
+    isFormMountedRef.current = true;
+    return () => {
+      isFormMountedRef.current = false;
+    };
+  }, []);
+  // 다른 지점의 초안으로 바뀌어 이 화면이 사라졌는지. 그 뒤의 진행 상태는 이 화면을 둔 쪽에 알리지 않아요.
+  const isLeftForOtherBranchRef = useRef(false);
+  const draftBranchIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    isLeftForOtherBranchRef.current = false;
+    return () => {
+      isLeftForOtherBranchRef.current = useFormStore.getState().draftBranchId !== draftBranchIdRef.current;
+    };
+  }, []);
+  const reportSubmissionState = (submitting: boolean) => {
+    if (!isLeftForOtherBranchRef.current) onSubmissionStateChange?.(submitting);
+  };
   const [submitError, setSubmitError] = useState<string | null>(null);
   const creationRequestRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const hadUncertainEnqueueRef = useRef(false);
@@ -592,6 +660,28 @@ export const ContractCreationForm = ({
   const [birthDateInput, setBirthDateInput] = useState("");
   const [startDateInput, setStartDateInput] = useState("");
   const [endDateInput, setEndDateInput] = useState("");
+  const voucherYearPickedRef = useRef(false);
+  const voucherAmountsEditedRef = useRef(false);
+  // 이 화면에서 고객을 골라 불러온 금액인지. 이런 금액은 날짜를 직접 입력한 때에만 다시 계산해요.
+  const voucherAmountsFromClientRef = useRef(false);
+  const editedServiceDateRef = useRef<{ field: "startDate" | "endDate"; value: string } | null>(null);
+  const [voucherRepriceFromYear, updateVoucherRepriceFromYear] = useState<number | null>(null);
+  const voucherRepriceFromYearRef = useRef<number | null>(null);
+  const setVoucherRepriceFromYear = useCallback((year: number | null) => {
+    voucherRepriceFromYearRef.current = year;
+    updateVoucherRepriceFromYear(year);
+  }, []);
+
+  useEffect(() => () => {
+    // 가격표를 기다리다 나가면 이전 연도 금액을 비우고, 다시 열었을 때 새 연도 금액을 채워요.
+    // 이미 버린 초안에는 유형이 없어서 기다림을 남기지 않아요.
+    if (voucherRepriceFromYearRef.current !== null && useFormStore.getState().voucherType) {
+      useFormStore.getState().startAmountFill();
+    }
+  }, []);
+
+  // 제공인력 목록을 받기 전에 고른 고객이에요.
+  const pendingEmployeeFillRef = useRef<{ client: Client; draftToken: number } | null>(null);
   const [paymentDateInput, setPaymentDateInput] = useState("");
   const paymentDateTouchedRef = useRef(false);
   // 필드별 입력 이력(값을 가졌었는지, 떠났는지, 포커스 중인지). 메시지는 이 이력으로 정해져요.
@@ -623,11 +713,15 @@ export const ContractCreationForm = ({
     fullPrice,
     grant,
     actualPrice,
+    amountFillPending,
     voucherType,
     voucherDuration,
     voucherYear,
     area,
+    draftBranchId,
     setClientId,
+    setClientIdKeepingEndDate,
+    setRegisteredClientId,
     setName,
     setPhone,
     setBirthday,
@@ -649,13 +743,18 @@ export const ContractCreationForm = ({
     setFullPrice,
     setGrant,
     setActualPrice,
+    startAmountFill,
     setVoucherType,
     setVoucherDuration,
     setVoucherYear,
     setArea,
+    setClientArea,
+    startNewDraft,
+    discardDraft,
     resetAll,
   } = useFormStore();
-  const { data: clients } = useAllClients();
+  draftBranchIdRef.current = draftBranchId;
+  const { data: clients, isLoading: isClientsLoading } = useAllClients();
   const selectedClient = clients?.find((client) => client.id === clientId);
   const initialClientSelected = Boolean(initialClient && initialClient.id === clientId);
   const historicalPaymentDate = initialClientSelected ? initialPaymentDate : undefined;
@@ -674,8 +773,10 @@ export const ContractCreationForm = ({
   const pendingAutoEndDateRef = useRef(false);
   const autoEndDateOwnedRef = useRef(false);
   const [calendarRefreshFailed, setCalendarRefreshFailed] = useState(false);
-  // 기존 고객을 골라 저장된 종료일을 그대로 채웠을 때의 (시작일, 기간). 이 값이 그대로인 동안에는 종료일을 다시 계산하지 않아요.
-  const keptEndDateInputsRef = useRef<{ startDate: string; voucherDuration: string } | null>(null);
+  const [clientSelectionRevision, setClientSelectionRevision] = useState(0);
+  // 고객 정보의 종료일을 쓰거나 계산에 필요한 정보가 없으면, 시작일 또는 기간을 고칠 때까지 계산하지 않아요.
+  // 폼이 다시 열려도 이어지도록 초안에 남긴 값에서 시작해요.
+  const keptEndDateInputsRef = useRef(useFormStore.getState().keptEndDateInputs);
   // 자동 계산이 달력이 지원하지 않는 연도에 닿아 종료일을 계산하지 못했는지. 이전 종료일을 남기지 않고 비운 채 안내해요.
   const [isEndDateUnsupported, setIsEndDateUnsupported] = useState(false);
 
@@ -714,7 +815,7 @@ export const ContractCreationForm = ({
   }, [birthDateInput, onFieldInputChange, setBirthDate]);
 
   // 시작일과 서비스 기간이 모두 정해지면 평일(주말+지점 공휴일 제외) 기준으로 종료일 자동 계산.
-  // 사용자가 종료일을 수동 편집해도 startDate/voucherDuration이 다시 바뀌어야만 덮어쓴다.
+  // 사용자가 종료일을 수동 편집하면 시작일이나 기간을 바꾸거나 고객을 다시 선택할 때만 덮어써요.
   // 달력이 아직 없으면 건너뛰고, 준비되는 순간 한 번만 다시 계산한다(달력 객체가 바뀌어도 다시 계산하지 않는다).
   const applyAutoEndDate = useCallback(() => {
     if (!startDate || !voucherDuration) return;
@@ -735,7 +836,10 @@ export const ContractCreationForm = ({
   applyAutoEndDateRef.current = applyAutoEndDate;
 
   useEffect(() => {
-    // 저장된 종료일을 채운 직후에는 그 시작일·기간 그대로이므로 계산하지 않아요. 둘 중 하나를 고치면 그때부터 다시 계산해요.
+    // 이 렌더 뒤에 초안의 시작일·기간이 이미 바뀌었으면(StrictMode는 화면을 열 때 effect를 첫 값으로 다시 실행해요),
+    // 바뀐 값의 렌더에서 정해요. 지난 값으로 지키는 종료일을 버리거나 계산하지 않아요.
+    const draft = useFormStore.getState();
+    if (draft.startDate !== startDate || draft.voucherDuration !== voucherDuration) return;
     const kept = keptEndDateInputsRef.current;
     if (kept) {
       if (kept.startDate === startDate && kept.voucherDuration === voucherDuration) {
@@ -746,8 +850,11 @@ export const ContractCreationForm = ({
       }
       keptEndDateInputsRef.current = null;
     }
+    // 여기부터는 지금 종료일을 지키지 않아요. 시작일·기간을 되돌린 뒤 폼을 다시 열어도 같아요.
+    useFormStore.getState().clearKeptEndDateInputs();
     if (!startDate || !voucherDuration) {
       autoEndDateOwnedRef.current = false;
+      pendingAutoEndDateRef.current = false;
       setIsEndDateUnsupported(false);
       return;
     }
@@ -757,9 +864,9 @@ export const ContractCreationForm = ({
     }
     pendingAutoEndDateRef.current = false;
     applyAutoEndDateRef.current();
-    // 입력(시작일·기간)이 바뀔 때만 다시 계산한다. 달력 준비 여부는 아래 effect가 따로 본다.
+    // 시작일·기간 변경과 고객 선택 시 계산해요. 달력 준비 여부는 아래 effect가 따로 봐요.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startDate, voucherDuration]);
+  }, [startDate, voucherDuration, clientSelectionRevision]);
 
   useEffect(() => {
     if (!isCalendarReady || !pendingAutoEndDateRef.current) return;
@@ -780,7 +887,12 @@ export const ContractCreationForm = ({
     onProcessingFailureChange?.(hasProcessingFailure);
   }, [hasProcessingFailure, onProcessingFailureChange]);
 
-  const { data: voucherPriceInfos = [], isLoading: isVoucherPriceInfosLoading } = useVoucherPriceInfos(
+  const {
+    data: voucherPriceInfos = [],
+    isLoading: isVoucherPriceInfosLoading,
+    isPending: isVoucherPriceInfosPending,
+    isError: isVoucherPriceInfosError,
+  } = useVoucherPriceInfos(
     voucherType,
     voucherYear
   );
@@ -802,6 +914,82 @@ export const ContractCreationForm = ({
     !isAreaTemplatesError &&
     areaTemplates.some((template) => template.areaId === area);
   const { data: voucherYears = [], isLoading: isVoucherYearsLoading } = useVoucherYears();
+  const storedVoucherYear = selectedClient?.voucherIssuanceYear
+    ?? (initialClientSelected ? initialClient?.voucherIssuanceYear : null);
+  const automaticVoucherYear = storedVoucherYear ?? resolveVoucherLookupYear({
+    startDate,
+    endDate,
+    availableYears: voucherYears,
+  });
+  // 고른 고객의 저장 연도는 고객 목록을 받아야 알 수 있어요. initialClient로 연 고객은 이미 알고 있어요.
+  const isStoredVoucherYearLoading = clientId !== null && !initialClientSelected && isClientsLoading;
+
+  useEffect(() => {
+    const editedDate = editedServiceDateRef.current;
+    const serviceDateEdited = editedDate !== null && editedDate.value === (
+      editedDate.field === "startDate" ? startDate : endDate
+    );
+    if (voucherYearPickedRef.current) {
+      if (serviceDateEdited) editedServiceDateRef.current = null;
+      return;
+    }
+
+    // 연도 목록이나 고객 목록을 불러오는 중에 계산한 자동 연도로는 아무것도 정하지 않고, 입력한 날짜도 기억해 둬요.
+    if (!isVoucherYearsLoading && !isStoredVoucherYearLoading) {
+      if (automaticVoucherYear !== voucherYear) {
+        if (voucherRepriceFromYear === automaticVoucherYear) {
+          // 계약 기간이 원래 가격 연도로 돌아왔어요. 화면의 금액도 그 연도 값이에요.
+          setVoucherRepriceFromYear(null);
+        } else if (
+          voucherRepriceFromYear === null
+          && !voucherAmountsEditedRef.current
+          && (!voucherAmountsFromClientRef.current || serviceDateEdited)
+          && voucherType && voucherDuration && fullPrice && grant && actualPrice
+        ) {
+          // 화면 연도의 요금표를 받아야 비교할 수 있어요. 그때까지 연도를 바꾸지 않아요.
+          if (isVoucherPriceInfosLoading || isVoucherPriceInfosPending) return;
+          const previousRow = voucherPriceInfos.find((row) => row.duration === voucherDuration);
+          if (previousRow
+            && pricesMatch(fullPrice, previousRow.fullPrice)
+            && pricesMatch(grant, previousRow.grant)
+            && pricesMatch(actualPrice, previousRow.actualPrice)) {
+            setVoucherRepriceFromYear(voucherYear);
+          }
+        }
+        if (serviceDateEdited) editedServiceDateRef.current = null;
+        setVoucherYear(automaticVoucherYear);
+        return;
+      }
+      if (serviceDateEdited) editedServiceDateRef.current = null;
+    }
+
+    if (voucherRepriceFromYear === null || isVoucherPriceInfosLoading || isVoucherPriceInfosPending) return;
+    // 금액을 비우고 채우기를 기다려요. 새 연도 행이 있으면 바로 채우고, 조회가 실패했으면 행을 받는 대로 채워요.
+    startAmountFill();
+    setVoucherRepriceFromYear(null);
+  }, [
+    startDate, endDate, automaticVoucherYear, voucherYear, voucherRepriceFromYear, isVoucherYearsLoading,
+    isStoredVoucherYearLoading,
+    voucherPriceInfos, isVoucherPriceInfosLoading, isVoucherPriceInfosPending,
+    voucherType, voucherDuration, fullPrice, grant, actualPrice,
+    setVoucherYear, startAmountFill, setVoucherRepriceFromYear,
+  ]);
+  // 고객 목록을 기다리거나 자동 연도가 화면 연도와 다른 동안은 연도와 금액이 정해지지 않아 제출하지 않아요.
+  const isVoucherYearUndecided = !voucherYearPickedRef.current
+    && (isStoredVoucherYearLoading || automaticVoucherYear !== voucherYear);
+
+  // 저장된 금액이 없는 고객은 화면 연도의 요금표 행을 받으면 그 금액을 채워요.
+  useEffect(() => {
+    if (!amountFillPending || isVoucherYearUndecided) return;
+    // 조회 중이거나 실패했거나 행이 없으면 아직 채우지 않고 기다려요.
+    const row = voucherPriceInfos.find((price) => price.duration === voucherDuration);
+    if (!row) return;
+    voucherAmountsFromClientRef.current = false;
+    setFullPrice(row.fullPrice?.toString() ?? "");
+    setGrant(row.grant?.toString() ?? "");
+    setActualPrice(row.actualPrice?.toString() ?? "");
+  }, [amountFillPending, isVoucherYearUndecided, voucherPriceInfos, voucherDuration, setFullPrice, setGrant, setActualPrice]);
+
   const { data: employees } = useEmployees();
   const createClientMutation = useCreateClient();
   const deleteClientMutation = useDeleteClient();
@@ -810,6 +998,10 @@ export const ContractCreationForm = ({
   const stepLabels = t(locale, "contract-msg.pagination-steps") as unknown as string[];
 
   const handleVoucherYearChange = (value: number) => {
+    voucherYearPickedRef.current = true;
+    voucherAmountsEditedRef.current = false;
+    voucherAmountsFromClientRef.current = false;
+    setVoucherRepriceFromYear(null);
     setVoucherYear(value);
     setVoucherType("");
     setVoucherDuration("");
@@ -819,6 +1011,9 @@ export const ContractCreationForm = ({
   };
 
   const handleVoucherTypeChange = (value: string) => {
+    voucherAmountsEditedRef.current = false;
+    voucherAmountsFromClientRef.current = false;
+    setVoucherRepriceFromYear(null);
     setVoucherType(value);
     setVoucherDuration("");
     setFullPrice("");
@@ -829,6 +1024,9 @@ export const ContractCreationForm = ({
   const handleDurationChange = (duration: string) => {
     const selectedVoucher = voucherPriceInfos.find((v) => v.duration === duration);
     if (selectedVoucher) {
+      voucherAmountsEditedRef.current = false;
+      voucherAmountsFromClientRef.current = false;
+      setVoucherRepriceFromYear(null);
       setVoucherDuration(duration);
       setFullPrice(selectedVoucher.fullPrice?.toString() ?? "");
       setGrant(selectedVoucher.grant?.toString() ?? "");
@@ -836,7 +1034,22 @@ export const ContractCreationForm = ({
     }
   };
 
+  const handleVoucherAmountChange = (setAmount: (amount: string) => void, value: string) => {
+    if (voucherRepriceFromYearRef.current !== null) return;
+    voucherAmountsEditedRef.current = true;
+    setAmount(parsePrice(value));
+  };
+
+  const resetVoucherYearSelection = () => {
+    voucherYearPickedRef.current = false;
+    voucherAmountsEditedRef.current = false;
+    voucherAmountsFromClientRef.current = false;
+    editedServiceDateRef.current = null;
+    setVoucherRepriceFromYear(null);
+  };
+
   const resetCreationSession = () => {
+    resetVoucherYearSelection();
     paymentDateTouchedRef.current = false;
     setPaymentDateInput("");
     setIsSubmitting(false);
@@ -851,7 +1064,7 @@ export const ContractCreationForm = ({
   };
 
   const handleCancel = () => {
-    resetAll();
+    discardDraft();
     setDueDateInput("");
     resetCreationSession();
     setActiveStep(0);
@@ -861,29 +1074,56 @@ export const ContractCreationForm = ({
   };
 
   const handleStartNewContractCreation = () => {
-    resetAll();
+    discardDraft();
     setDueDateInput("");
     resetCreationSession();
     setActiveStep(0);
     onSessionStateChange?.(false);
   };
 
+  // 고객에게 저장된 제공인력을 채워요. 목록에 없는 사람은 비워 둬요.
+  const fillStoredEmployees = useCallback((client: Client, list: Employee[]) => {
+    if (client.primaryEmployee) {
+      const primaryEmp = list.find((e) => e.id === client.primaryEmployee?.id);
+      if (primaryEmp) {
+        setEmployeeSelection(primaryEmp.id, primaryEmp.name, primaryEmp.phone);
+        setIsEmployeeManualEntry(false);
+      }
+    }
+
+    if (client.secondaryEmployee) {
+      const secondaryEmp = list.find((e) => e.id === client.secondaryEmployee?.id);
+      if (secondaryEmp) {
+        setShowEmployee2(true);
+        setEmployee2Selection(secondaryEmp.id, secondaryEmp.name, secondaryEmp.phone);
+        setIsEmployee2ManualEntry(false);
+      }
+    }
+  }, [
+    setEmployeeSelection, setIsEmployeeManualEntry, setShowEmployee2, setEmployee2Selection, setIsEmployee2ManualEntry,
+  ]);
+
   const handleClientSelect = (selectedClientId: number | null, client: Client | null) => {
+    resetVoucherYearSelection();
     contractOnlyChoiceRef.current = null;
     // 다른 고객의 값으로 바뀌므로 이전 입력 이력과 메시지는 비워요.
     resetFieldStates();
     setAttemptedSteps([]);
-    const nextBaseline: LoadedClientBaseline | null = selectedClientId !== null && client
-      ? {
-        id: selectedClientId,
-        snapshot: buildClientDiffSnapshotFromClient(client),
-        periodLocked: client.serviceRecordPeriodLocked === true,
-      }
-      : null;
+    const nextBaseline = selectedClientId !== null && client ? buildLoadedClientBaseline(client) : null;
     loadedClientBaselineRef.current = nextBaseline;
     keptEndDateInputsRef.current = null;
     setRegisteredBaseline(nextBaseline);
+    // 다른 고객을 고르거나 선택을 해제하면 새 초안이에요. 이전 초안의 실패 안내는 남기지 않아요.
+    if (useFormStore.getState().clientId !== selectedClientId) {
+      startNewDraft();
+      setSubmitError(null);
+      setCalendarRefreshFailed(false);
+      hadUncertainEnqueueRef.current = false;
+      pendingFocusRef.current = null;
+    }
     setClientId(selectedClientId);
+    // 직원이 고른 고객은, 이 폼이 등록했던 고객이어도 이제부터 고른 고객이에요.
+    setRegisteredClientId(null);
     if (selectedClientId !== clientId || !paymentDateTouchedRef.current) {
       paymentDateTouchedRef.current = false;
       const isInitialClient = Boolean(client && initialClient?.id === selectedClientId);
@@ -895,8 +1135,12 @@ export const ContractCreationForm = ({
     }
     resetEmployeeFields();
     resetEmployee2Fields();
+    // 지역은 계약서 템플릿도 정해요. 지역이 없는 고객에게 앞 고객에게서 온 지역은 넘기지 않고, 직원이 고른 지역은 남겨요.
+    if (client?.areaId) setClientArea(client.areaId);
+    else if (useFormStore.getState().isAreaFromClient) setArea("");
 
     if (client) {
+      voucherAmountsFromClientRef.current = true;
       setName(client.name);
       setPhone(client.phone || "");
       setBirthday(normalizeBirthdayIsoDate(client.birthday) ?? client.birthday ?? "");
@@ -906,52 +1150,37 @@ export const ContractCreationForm = ({
       setBirthDate(client.birthDate || "");
       setBirthDateInput(toIsoDateOnly(client.birthDate || ""));
 
-      if (client.type) {
-        setVoucherType(client.type);
-      }
-      if (client.duration) {
-        setVoucherDuration(client.duration.toString());
-      }
-      if (client.fullPrice) {
-        setFullPrice(client.fullPrice);
-      }
-      if (client.grant) {
-        setGrant(client.grant);
-      }
-      if (client.actualPrice) {
-        setActualPrice(client.actualPrice);
+      setVoucherType(client.type ?? "");
+      setVoucherDuration(client.duration ? client.duration.toString() : "");
+      setFullPrice(client.fullPrice ?? "");
+      setGrant(client.grant ?? "");
+      setActualPrice(client.actualPrice ?? "");
+      // 저장된 금액이 하나도 없으면 유형·기간의 요금표 금액으로 채워요.
+      if ([client.fullPrice, client.grant, client.actualPrice].every((amount) => !amount?.trim())) {
+        startAmountFill();
       }
       const clientStartDate = toIsoDateOnly(client.startDate ?? "");
-      if (clientStartDate) {
-        setStartDate(clientStartDate);
-      }
       const clientEndDate = toIsoDateOnly(client.endDate ?? "");
-      if (clientEndDate) {
-        setEndDate(clientEndDate);
-        setIsEndDateUnsupported(false);
-        if (clientStartDate && client.duration) {
-          // 저장된 종료일을 그대로 보여줘요. 시작일이나 기간을 고칠 때만 다시 계산해요.
-          keptEndDateInputsRef.current = { startDate: clientStartDate, voucherDuration: client.duration.toString() };
-          pendingAutoEndDateRef.current = false;
-        }
+      setStartDate(clientStartDate);
+      setStartDateInput(clientStartDate);
+      setEndDate(clientEndDate);
+      setEndDateInput(clientEndDate);
+      setVoucherYear(client.voucherIssuanceYear ?? resolveVoucherLookupYear({
+        startDate: clientStartDate,
+        endDate: clientEndDate,
+        availableYears: voucherYears,
+      }));
+      if (clientEndDate || !client.duration) {
+        keptEndDateInputsRef.current = {
+          startDate: clientStartDate,
+          voucherDuration: useFormStore.getState().voucherDuration,
+        };
+        useFormStore.getState().markEndDateKept();
       }
+      setClientSelectionRevision((revision) => revision + 1);
 
-      if (client.primaryEmployee && employees) {
-        const primaryEmp = employees.find((e) => e.id === client.primaryEmployee?.id);
-        if (primaryEmp) {
-          setEmployeeSelection(primaryEmp.id, primaryEmp.name, primaryEmp.phone);
-          setIsEmployeeManualEntry(false);
-        }
-      }
-
-      if (client.secondaryEmployee && employees) {
-        const secondaryEmp = employees.find((e) => e.id === client.secondaryEmployee?.id);
-        if (secondaryEmp) {
-          setShowEmployee2(true);
-          setEmployee2Selection(secondaryEmp.id, secondaryEmp.name, secondaryEmp.phone);
-          setIsEmployee2ManualEntry(false);
-        }
-      }
+      if (employees) fillStoredEmployees(client, employees);
+      else pendingEmployeeFillRef.current = { client, draftToken: useFormStore.getState().draftToken };
     } else {
       setName("");
       setPhone("");
@@ -973,6 +1202,13 @@ export const ContractCreationForm = ({
     }
   };
 
+  // 고객 id가 있는 초안에서 이름을 바꾸면 직접 입력한 고객이에요. 그 고객이 불러온 목록에 없어도 id를 남기지 않아요.
+  const handleClientNameInput = (nextName: string) => {
+    const draft = useFormStore.getState();
+    if (draft.clientId !== null && nextName !== draft.name) handleClientSelect(null, null);
+    setName(nextName);
+  };
+
   const initialClientAppliedRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -986,7 +1222,6 @@ export const ContractCreationForm = ({
     resetCreationSession();
 
     handleClientSelect(initialClient.id, initialClient);
-    setArea(initialClient.areaId ?? "");
   }, [initialClient]);
 
   useEffect(() => {
@@ -997,43 +1232,17 @@ export const ContractCreationForm = ({
     setPaymentDateInput(nextPaymentDate);
   }, [clientId, historicalPaymentDate, savedPaymentDate, setPaymentDate]);
 
-  const initialClientEmployeePrefillAppliedRef = useRef<number | null>(null);
-
+  // 목록을 받기 전에 고른 고객의 제공인력은 목록을 받으면 채워요. 그사이 초안을 새로 시작했으면 채우지 않아요.
   useEffect(() => {
-    if (!initialClient || !employees || initialClientEmployeePrefillAppliedRef.current === initialClient.id) return;
-    if (employeeId !== null || employeeName || employeePhone) return;
-    initialClientEmployeePrefillAppliedRef.current = initialClient.id;
+    const pending = pendingEmployeeFillRef.current;
+    if (!pending || !employees) return;
+    pendingEmployeeFillRef.current = null;
+    if (pending.draftToken === useFormStore.getState().draftToken) fillStoredEmployees(pending.client, employees);
+  }, [employees, fillStoredEmployees]);
 
-    if (initialClient.primaryEmployee) {
-      const primaryEmp = employees.find((e) => e.id === initialClient.primaryEmployee?.id);
-      if (primaryEmp) {
-        setEmployeeSelection(primaryEmp.id, primaryEmp.name, primaryEmp.phone);
-        setIsEmployeeManualEntry(false);
-      }
-    }
-
-    if (initialClient.secondaryEmployee) {
-      const secondaryEmp = employees.find((e) => e.id === initialClient.secondaryEmployee?.id);
-      if (secondaryEmp) {
-        setShowEmployee2(true);
-        setEmployee2Selection(secondaryEmp.id, secondaryEmp.name, secondaryEmp.phone);
-        setIsEmployee2ManualEntry(false);
-      }
-    }
-  }, [
-    initialClient,
-    employees,
-    employeeId,
-    employeeName,
-    employeePhone,
-    setEmployeeSelection,
-    setIsEmployeeManualEntry,
-    setShowEmployee2,
-    setEmployee2Selection,
-    setIsEmployee2ManualEntry,
-  ]);
-
+  // 직원이 제공인력을 만지면 늦게 온 목록으로 채우지 않아요. 두 번째 제공인력은 토글을 켠 뒤에만 고를 수 있어요.
   const handleEmployeeSelect = (selectedEmployeeId: number | null, employee: Employee | null) => {
+    pendingEmployeeFillRef.current = null;
     if (employee) {
       setEmployeeSelection(selectedEmployeeId, employee.name, employee.phone);
       setIsEmployeeManualEntry(false);
@@ -1054,6 +1263,7 @@ export const ContractCreationForm = ({
   };
 
   const handleToggleShowEmployee2 = () => {
+    pendingEmployeeFillRef.current = null;
     if (showEmployee2) {
       resetEmployee2Fields();
     } else {
@@ -1073,7 +1283,18 @@ export const ContractCreationForm = ({
     setAttemptedSteps((previous) => (previous.includes(step) ? previous : [...previous, step]));
   };
 
-  const handleContractCreation = async () => {
+  // 저장하기 전에 초안이 바뀌어 그만두는 제출이에요. 직원이 직접 버린 게 아니면 실패를 알려요.
+  const reportDroppedSubmission = (draftToken: number) => {
+    if (isDraftDiscarded(draftToken)) return;
+    toast({ variant: "destructive", description: CREATION_FAILED_MESSAGE });
+  };
+
+  // 폼에 보일 실패 문장은, 직원이 폼을 떠난 뒤면 아무도 못 봐서 같은 문장을 토스트로 알려요.
+  const toastIfFormLeft = (description: string) => {
+    if (!isFormMountedRef.current) toast({ variant: "destructive", description });
+  };
+
+  const handleContractCreation = async (draftToken: number) => {
     if (isSubmittingRef.current) return;
     const dateProblem = getFirstProblemTarget(CONTRACT_INFO_STEP_INDEX);
     if (dateProblem) {
@@ -1087,7 +1308,13 @@ export const ContractCreationForm = ({
       return;
     }
     isSubmittingRef.current = true;
-    onSubmissionStateChange?.(true);
+    reportSubmissionState(true);
+    // 이 실행이 보낸 고객과 초안의 고객이 달라졌는지. store의 draftToken은 다시 연 폼의 제출도 함께 쓰므로 여기서만 기억해요.
+    let customerChanged = false;
+    // 이 실행이 맡은 고객 id. 이 실행이 고객을 붙이거나 떼면 따라 바뀌어요.
+    let runClientId = clientId;
+    const isReplaced = (): boolean =>
+      customerChanged || isDraftReplaced(draftToken) || draftHoldsOtherClient(runClientId);
     try {
       if (employeeId === null || (showEmployee2 && employee2Id === null)) {
         // 문제는 제공인력 선택 필드의 라벨 줄 메시지로 보여줘요.
@@ -1111,9 +1338,16 @@ export const ContractCreationForm = ({
         };
         // 기존 고객을 골랐고 입력값이 저장된 고객 정보와 다르면 어떻게 반영할지 먼저 물어봐요.
         // 자동 등록·새로 만든 고객은 이 확인을 거치지 않아요.
-        const loadedBaseline = clientId !== null && loadedClientBaselineRef.current?.id === clientId
+        let loadedBaseline = clientId !== null && loadedClientBaselineRef.current?.id === clientId
           ? loadedClientBaselineRef.current
           : null;
+        // 폼을 닫았다 다시 열면 초안에는 고객이 남고 저장값은 없어요. 불러온 목록의 기록으로 다시 만들어요.
+        // 이 폼이 새로 등록한 고객은 비교하지 않아요.
+        if (!loadedBaseline && selectedClient && selectedClient.id !== useFormStore.getState().registeredClientId) {
+          loadedBaseline = buildLoadedClientBaseline(selectedClient);
+          loadedClientBaselineRef.current = loadedBaseline;
+          setRegisteredBaseline(loadedBaseline);
+        }
         const omitPeriodFields = loadedBaseline?.periodLocked === true;
         let clientUpdateMode: "full" | "assignment-only" | "skip" = "full";
         let formDiffSnapshot: ClientDiffSnapshot | null = null;
@@ -1149,10 +1383,21 @@ export const ContractCreationForm = ({
           } else if (previousChoice?.clientId === clientId && previousChoice.formKey === formKey) {
             decision = "contract-only";
           } else {
+            // 떠난 폼은 물을 수 없어요. 답을 정하지 않고 거절한 것처럼 끝내요.
+            if (!isFormMountedRef.current) {
+              toastIfFormLeft(CREATION_FAILED_MESSAGE);
+              setActiveStep(CONTRACT_INFO_STEP_INDEX);
+              return;
+            }
             decision = await requestClientDiffDecision({
               rows: diffRows,
               showPeriodLockedNote: omitPeriodFields && diffRows.some((row) => CLIENT_PERIOD_DIFF_KEYS.has(row.key)),
             });
+            // 아직 아무것도 저장하지 않았어요. 초안이 바뀌었으면 여기서 그만둬요.
+            if (isReplaced()) {
+              if (decision !== "cancel") reportDroppedSubmission(draftToken);
+              return;
+            }
             if (decision === "cancel") {
               setActiveStep(CONTRACT_INFO_STEP_INDEX);
               return;
@@ -1191,29 +1436,67 @@ export const ContractCreationForm = ({
             areaId: area || null,
             source: "contract_auto_registration" as const,
           };
+          // 등록 요청이 끝났을 때(실패 포함) 초안의 고객이 달라졌으면 이 실행에는 바뀐 초안이에요. 이후 결과는 지금 폼에 반영하지 않아요.
+          const registerClient = async (payload: typeof autoRegistrationPayload & { reuseExistingClient?: boolean }) => {
+            try {
+              return await createClientMutation.mutateAsync(payload);
+            } finally {
+              if (!draftStillNamesCustomer(payload)) customerChanged = true;
+            }
+          };
           let newClient;
           let reusedExistingClient = false;
           try {
-            newClient = await createClientMutation.mutateAsync(autoRegistrationPayload);
+            newClient = await registerClient(autoRegistrationPayload);
           } catch (error) {
             if (!isAxiosError<{ message?: string; error?: string; clientId?: number; code?: string }>(error) || error.response?.status !== 409) throw error;
             const conflict = error.response.data;
             // 중복 판별은 공개 계약 코드로 하고, 배포 전환 구간에는 레거시
             // clientId 페이로드도 받아든다.
             const isDuplicatePhone = conflict.code === "CLIENT_PHONE_ALREADY_REGISTERED" || Boolean(conflict.clientId);
-            if (!isDuplicatePhone) {
+            // 초안이 바뀌었으면 기존 고객으로 진행할지 물을 수 없어서 등록 실패로 끝내요.
+            if (!isDuplicatePhone || isReplaced()) {
               // Locally authored copy — the upstream conflict body is never
               // stringified into the error.
               throw new AuthoredSubmissionError("고객 자동 등록에 실패했어요.");
             }
+            if (!isFormMountedRef.current) {
+              toastIfFormLeft(CREATION_FAILED_MESSAGE);
+              return;
+            }
             const shouldReuse = await requestConfirmation("이미 같은 전화번호의 고객이 있습니다. 기존 고객으로 계약을 진행할까요?");
             if (!shouldReuse) return;
+            if (isReplaced()) {
+              reportDroppedSubmission(draftToken);
+              return;
+            }
             reusedExistingClient = true;
-            newClient = await createClientMutation.mutateAsync({ ...autoRegistrationPayload, reuseExistingClient: true });
+            newClient = await registerClient({ ...autoRegistrationPayload, reuseExistingClient: true });
           }
           finalClientId = newClient.id;
           if (!reusedExistingClient) autoRegisteredClientId = newClient.id;
-          setClientId(newClient.id);
+          if (!isReplaced()) {
+            setClientIdKeepingEndDate(newClient.id);
+            runClientId = newClient.id;
+            if (!reusedExistingClient) setRegisteredClientId(newClient.id);
+            // 다시 쓴 고객은 이미 저장된 고객이라, 다음 제출부터는 고른 고객처럼 저장값과 비교해요.
+            if (reusedExistingClient) {
+              const reusedBaseline: LoadedClientBaseline = {
+                id: newClient.id,
+                // 응답에는 담당 인력이 없어서 방금 보낸 배정을 써요.
+                snapshot: buildClientDiffSnapshotFromClient({
+                  ...newClient,
+                  primaryEmployee: { id: employeeId, name: employeeName, phone: employeePhone },
+                  secondaryEmployee: assignment.secondaryEmployeeId === null
+                    ? null
+                    : { id: assignment.secondaryEmployeeId, name: employee2Name, phone: employee2Phone },
+                }),
+                periodLocked: clients?.find((client) => client.id === newClient.id)?.serviceRecordPeriodLocked === true,
+              };
+              loadedClientBaselineRef.current = reusedBaseline;
+              setRegisteredBaseline(reusedBaseline);
+            }
+          }
         }
         const shouldUpdatePersistedClient = clientUpdateMode !== "skip" && clientId !== null;
         if (shouldUpdatePersistedClient) {
@@ -1249,7 +1532,7 @@ export const ContractCreationForm = ({
               },
           });
           // 저장된 값이 바뀌었으니 다음 비교는 방금 저장한 값을 기준으로 해요.
-          if (loadedBaseline && formDiffSnapshot) {
+          if (loadedBaseline && formDiffSnapshot && !isReplaced()) {
             const persistedSnapshot: ClientDiffSnapshot = { ...loadedBaseline.snapshot };
             for (const key of CLIENT_DIFF_KEYS) {
               const isAssignmentKey = key === "primaryEmployeeId" || key === "secondaryEmployeeId";
@@ -1318,21 +1601,26 @@ export const ContractCreationForm = ({
           // An earlier uncertain enqueue remains unsafe even if a later request is rejected.
           const status = isAxiosError(error) ? error.response?.status : undefined;
           const wasRejected = status !== undefined && ((status >= 400 && status < 500) || status === 503);
-          if (!wasRejected) hadUncertainEnqueueRef.current = true;
-          if (hadUncertainEnqueueRef.current) {
+          // 바뀐 초안의 불확실한 전송은 지금 초안의 다음 실패 안내로 이어지지 않아요.
+          if (!wasRejected && !isReplaced()) hadUncertainEnqueueRef.current = true;
+          if (!wasRejected || hadUncertainEnqueueRef.current) {
             throw new AuthoredSubmissionError("전송 여부를 확인하지 못했어요. 처리중 목록에서 이 고객의 작업을 확인해 주세요.");
           }
           throw error;
         }
-        if (accepted.existing && !isRetry) {
+        if (!isReplaced()) {
           creationRequestRef.current = null;
-          throw new AuthoredSubmissionError("이 고객의 전자문서 작업이 이미 진행 중이에요. 처리중 목록에서 확인해 주세요.");
+          hadUncertainEnqueueRef.current = false;
         }
-        if (accepted.existing && (accepted.status === "failed" || accepted.status === "requires_attention")) {
+        if (accepted.status === "failed" || accepted.status === "requires_attention") {
           throw new AuthoredSubmissionError("전자문서 작업을 완료하지 못했어요. 처리중 목록에서 확인해 주세요.");
         }
-        creationRequestRef.current = null;
+        if (accepted.existing && !isRetry && ["queued", "processing", "reconciling"].includes(accepted.status)) {
+          throw new AuthoredSubmissionError("이 고객의 전자문서 작업이 이미 진행 중이에요. 처리중 목록에서 확인해 주세요.");
+        }
         toast({ description: supersedeDocumentId ? "계약서 재발행을 시작했어요" : "전자문서 생성을 시작했어요" });
+        if (isReplaced()) return;
+        handleVoucherTypeChange("");
         if (onSuccess) onSuccess();
         else onClose?.();
       } catch (error) {
@@ -1342,22 +1630,42 @@ export const ContractCreationForm = ({
         const normalized = normalizeApiError(error, { locale: "ko-KR", operation: "mutation" });
         const creationFailureCopy = error instanceof AuthoredSubmissionError
           ? error.message
-          : normalized.verified ? normalized.message : "계약서 생성 중 오류가 발생했어요.";
-        if (autoRegisteredClientId) {
-          setSubmitError(`${creationFailureCopy} 방금 자동 등록된 고객이 남아 있어요.`);
+          : normalized.verified ? normalized.message : CREATION_FAILED_MESSAGE;
+        const remainingClientCopy = `${creationFailureCopy} 방금 자동 등록된 고객이 남아 있어요.`;
+        console.error("Error creating contract:", summarizeErrorForLog(error));
+        // 초안이 바뀐 뒤의 실패는 지금 폼에 표시하지 않고 토스트로만 알려요.
+        if (isReplaced()) {
+          toast({
+            variant: "destructive",
+            description: autoRegisteredClientId ? remainingClientCopy : creationFailureCopy,
+          });
+          return;
+        }
+        toastIfFormLeft(autoRegisteredClientId ? remainingClientCopy : creationFailureCopy);
+        // 떠난 폼은 삭제할지 물을 수 없어요. 고객이 남아 있다는 것은 위 토스트가 알려요.
+        if (autoRegisteredClientId && isFormMountedRef.current) {
+          setSubmitError(remainingClientCopy);
           if (await requestConfirmation("방금 자동 등록된 고객이 남아 있습니다. 고객을 삭제할까요?")) {
             try {
               await deleteClientMutation.mutateAsync(autoRegisteredClientId);
-              setClientId(null);
+              if (!isReplaced()) {
+                setClientIdKeepingEndDate(null);
+                runClientId = null;
+              }
             } catch (deleteError) {
               if (isAxiosError(deleteError)) {
                 const normalizedDelete = normalizeApiError(deleteError, { locale: "ko-KR", operation: "mutation" });
-                setSubmitError(normalizedDelete.verified ? normalizedDelete.message : "고객 삭제에 실패했어요.");
+                const deleteFailureCopy = normalizedDelete.verified ? normalizedDelete.message : "고객 삭제에 실패했어요.";
+                if (isReplaced()) toast({ variant: "destructive", description: deleteFailureCopy });
+                else {
+                  setSubmitError(deleteFailureCopy);
+                  toastIfFormLeft(deleteFailureCopy);
+                }
               }
             }
           }
+          if (isReplaced()) return;
         }
-        console.error("Error creating contract:", summarizeErrorForLog(error));
         setActiveStep(CONTRACT_INFO_STEP_INDEX);
         markCreationProgressFailed();
         if (!autoRegisteredClientId) {
@@ -1368,7 +1676,7 @@ export const ContractCreationForm = ({
       }
     } finally {
       isSubmittingRef.current = false;
-      onSubmissionStateChange?.(false);
+      reportSubmissionState(false);
     }
   };
 
@@ -1397,6 +1705,14 @@ export const ContractCreationForm = ({
   }개 입력됨`;
   const canSelectVoucherDuration = Boolean(voucherType && voucherPriceInfos.length > 0);
   const hasVoucherPricingSelection = Boolean(voucherType && voucherDuration);
+  const canEditVoucherAmounts = hasVoucherPricingSelection && voucherRepriceFromYear === null;
+  const voucherDurationOptions = voucherPriceInfos.map((price) => ({
+    value: String(price.duration),
+    label: `${price.duration}일`,
+  }));
+  if (voucherDuration && !voucherDurationOptions.some(({ value }) => value === voucherDuration)) {
+    voucherDurationOptions.push({ value: voucherDuration, label: `${voucherDuration}일` });
+  }
 
   // 기존 고객을 골라 저장값이 있을 때만 필드별 힌트와 저장값 placeholder를 보여줘요. 새 고객·자동 등록 고객·고객 미선택이면 없어요.
   const registeredSnapshot = clientId !== null && registeredBaseline?.id === clientId
@@ -1499,7 +1815,13 @@ export const ContractCreationForm = ({
   const employeeMessage = getRequiredMessage(1, employeeId === null, EMPLOYEE_REQUIRED_MESSAGE);
   const employee2Message = getRequiredMessage(1, showEmployee2 && employee2Id === null, EMPLOYEE_REQUIRED_MESSAGE);
   const voucherTypeMessage = getRequiredMessage(2, !voucherType, VOUCHER_TYPE_REQUIRED_MESSAGE);
-  const voucherDurationMessage = getRequiredMessage(2, !voucherDuration, VOUCHER_DURATION_REQUIRED_MESSAGE);
+  // 고른 유형의 요금표를 받지 못하면 누를 수 없는 버튼만 남으므로, 누르지 않아도 이유를 보여줘요.
+  const priceLoadFailedMessage: FieldMessageView | null =
+    voucherType && isVoucherPriceInfosError && voucherPriceInfos.length === 0
+      ? { tone: "error", text: t(locale, PRICE_LOAD_FAILED_MESSAGE_KEY) }
+      : null;
+  const voucherDurationMessage = priceLoadFailedMessage
+    ?? getRequiredMessage(2, !voucherDuration, VOUCHER_DURATION_REQUIRED_MESSAGE);
   const fullPriceMessage = getRequiredMessage(2, hasVoucherPricingSelection && !fullPrice, PRICE_REQUIRED_MESSAGE);
   const grantMessage = getRequiredMessage(2, hasVoucherPricingSelection && !grant, PRICE_REQUIRED_MESSAGE);
   const actualPriceMessage = getRequiredMessage(2, hasVoucherPricingSelection && !actualPrice, PRICE_REQUIRED_MESSAGE);
@@ -1539,8 +1861,15 @@ export const ContractCreationForm = ({
   ) as Record<ContractInputField, FieldMessageView | null>;
   const getContractFieldMessageId = (field: ContractInputField) => `${CONTRACT_INPUT_FIELD_CONFIG[field].inputId}-message`;
   // 라벨 줄 오른쪽 자리에는 검증 메시지(빨강/회색) > 등록값 다름 힌트(초록) 중 하나만 보여줘요.
-  const getContractFieldSlotProps = (field: ContractInputField, diffKey: ClientDiffKey | null, dataComponent: string) => {
-    const message = contractFieldMessages[field];
+  // formNotice는 이 입력값의 문제가 아니어서 입력칸을 오류로 표시하지 않고, 필드 메시지가 없을 때만 자리를 써요.
+  const getContractFieldSlotProps = (
+    field: ContractInputField,
+    diffKey: ClientDiffKey | null,
+    dataComponent: string,
+    formNotice: FieldMessageView | null = null,
+  ) => {
+    const fieldMessage = contractFieldMessages[field];
+    const message = fieldMessage ?? formNotice;
     return {
       slot: message ? (
         <FieldMessageText
@@ -1553,8 +1882,8 @@ export const ContractCreationForm = ({
       ) : diffKey ? registeredDiffHint(diffKey) : null,
       inputProps: {
         id: CONTRACT_INPUT_FIELD_CONFIG[field].inputId,
-        error: message?.tone === "error",
-        "aria-invalid": message?.tone === "error" ? true : undefined,
+        error: fieldMessage?.tone === "error",
+        "aria-invalid": fieldMessage?.tone === "error" ? true : undefined,
         "aria-describedby": message
           ? getContractFieldMessageId(field)
           : diffKey ? registeredDiffDescribedBy(diffKey) : undefined,
@@ -1565,7 +1894,13 @@ export const ContractCreationForm = ({
   const birthdaySlot = getContractFieldSlotProps("birthday", "birthday", "desktop_contracts_creation_client-birthday-input");
   const dueDateSlot = getContractFieldSlotProps("dueDate", "dueDate", "desktop_contracts_creation_client-due-date-input");
   const birthDateSlot = getContractFieldSlotProps("birthDate", "birthDate", "desktop_contracts_creation_client-birth-date-input");
-  const startDateSlot = getContractFieldSlotProps("startDate", "startDate", "desktop_contracts_creation_form_start-date-input");
+  // 단계가 하나씩만 보이므로, 요금표를 받지 못해 금액이 빈 경우는 계약 정보 단계의 시작일 자리에도 알려줘요.
+  const startDateSlot = getContractFieldSlotProps(
+    "startDate",
+    "startDate",
+    "desktop_contracts_creation_form_start-date-input",
+    !fullPrice || !grant || !actualPrice ? priceLoadFailedMessage : null,
+  );
   const endDateSlot = getContractFieldSlotProps("endDate", "endDate", "desktop_contracts_creation_form_end-date-input");
   const paymentDateSlot = getContractFieldSlotProps("paymentDate", null, "desktop_contracts_creation_form_payment-date-input");
 
@@ -1625,7 +1960,7 @@ export const ContractCreationForm = ({
     || (step === 2 && !isStep3Valid);
 
   const handleWizardComplete = async () => {
-    if (isSubmittingRef.current || !isCalendarReady || isEndDateUnsupported) return;
+    if (isSubmittingRef.current || !isCalendarReady || isEndDateUnsupported || voucherRepriceFromYear !== null || isVoucherYearUndecided) return;
     const problemTarget = getFirstProblemTarget(CONTRACT_INFO_STEP_INDEX);
     if (problemTarget) {
       requestFieldFocus(problemTarget, CONTRACT_INFO_STEP_INDEX);
@@ -1636,11 +1971,25 @@ export const ContractCreationForm = ({
       return;
     }
     isSubmittingRef.current = true;
-    onSubmissionStateChange?.(true);
+    reportSubmissionState(true);
+    const draftToken = useFormStore.getState().draftToken;
     try {
       const fresh = await refreshForSave();
+      // 달력을 확인하는 동안 초안이 바뀌었으면 아무것도 저장하거나 보내지 않아요.
+      // 고객 id가 달라진 초안과, 이름·연락처가 달라진 새 고객 초안도 다른 초안이에요.
+      if (
+        isDraftReplaced(draftToken)
+        || draftHoldsOtherClient(clientId)
+        || (clientId === null && !draftStillNamesCustomer({ name, phone }))
+      ) {
+        reportDroppedSubmission(draftToken);
+        return;
+      }
       setCalendarRefreshFailed(!fresh.ok);
-      if (!fresh.ok) return;
+      if (!fresh.ok) {
+        toastIfFormLeft(CALENDAR_LOAD_FAILED_NOTICE_TEXT);
+        return;
+      }
       let recalculated = false;
       if (!keptEndDateInputsRef.current && (autoEndDateOwnedRef.current || pendingAutoEndDateRef.current)) {
         try {
@@ -1651,24 +2000,27 @@ export const ContractCreationForm = ({
         } catch {
           setEndDate("");
           setIsEndDateUnsupported(true);
+          toastIfFormLeft(UNSUPPORTED_YEAR_NOTICE_TEXT);
           return;
         }
       }
       if (fresh.changed || recalculated) {
-        setSubmitError(t(locale, "common.calendar-changed-before-save"));
+        const calendarChangedCopy = t(locale, "common.calendar-changed-before-save");
+        setSubmitError(calendarChangedCopy);
+        toastIfFormLeft(calendarChangedCopy);
         return;
       }
     } finally {
       isSubmittingRef.current = false;
-      onSubmissionStateChange?.(false);
+      reportSubmissionState(false);
     }
     setActiveStep(CONTRACT_CREATION_PROCESSING_STEP_INDEX);
-    void handleContractCreation();
+    void handleContractCreation(draftToken);
   };
 
   const handleRetryContractCreation = () => {
     setActiveStep(CONTRACT_CREATION_PROCESSING_STEP_INDEX);
-    void handleContractCreation();
+    void handleContractCreation(useFormStore.getState().draftToken);
   };
 
   const wizardSteps: WizardStep[] = [
@@ -1682,7 +2034,7 @@ export const ContractCreationForm = ({
             label="산모님 성함"
             placeholder="새로 입력 또는 기존 고객 선택"
             manualValue={name}
-            onManualValueChange={setName}
+            onManualValueChange={handleClientNameInput}
             disabled={Boolean(initialClient)}
             required
             labelMessage={clientNameMessage}
@@ -1960,10 +2312,7 @@ export const ContractCreationForm = ({
                 aria-describedby={getSlotDescribedBy(voucherDurationMessage, "contract-creation-voucher-duration-message", "duration")}
                 aria-invalid={voucherDurationMessage ? true : undefined}
                 placeholder={registeredPlaceholder("duration", t(locale, "price-info-msg.duration-label"), (duration) => `${duration}일`)}
-                options={voucherPriceInfos.map((v) => ({
-                  value: String(v.duration),
-                  label: `${v.duration}일`,
-                }))}
+                options={voucherDurationOptions}
               />
             </div>
           </div>
@@ -1979,12 +2328,12 @@ export const ContractCreationForm = ({
               <div className="relative">
                 <Input
                   variant="v3"
-                  value={formatPrice(hasVoucherPricingSelection ? fullPrice : "")}
-                  onChange={(e) => setFullPrice(parsePrice(e.target.value))}
-                  placeholder={registeredPlaceholder("fullPrice", "0", formatPrice)}
+                  value={formatPrice(canEditVoucherAmounts ? fullPrice : "")}
+                  onChange={(e) => handleVoucherAmountChange(setFullPrice, e.target.value)}
+                  placeholder={voucherRepriceFromYear === null ? registeredPlaceholder("fullPrice", "0", formatPrice) : undefined}
                   aria-describedby={getSlotDescribedBy(fullPriceMessage, "contract-creation-full-price-message", "fullPrice")}
                   aria-invalid={fullPriceMessage ? true : undefined}
-                  disabled={!hasVoucherPricingSelection}
+                  disabled={!canEditVoucherAmounts}
                   className={`${INPUT_CLS} pr-12`}
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">원</span>
@@ -1997,12 +2346,12 @@ export const ContractCreationForm = ({
               <div className="relative">
                 <Input
                   variant="v3"
-                  value={formatPrice(hasVoucherPricingSelection ? grant : "")}
-                  onChange={(e) => setGrant(parsePrice(e.target.value))}
-                  placeholder={registeredPlaceholder("grant", "0", formatPrice)}
+                  value={formatPrice(canEditVoucherAmounts ? grant : "")}
+                  onChange={(e) => handleVoucherAmountChange(setGrant, e.target.value)}
+                  placeholder={voucherRepriceFromYear === null ? registeredPlaceholder("grant", "0", formatPrice) : undefined}
                   aria-describedby={getSlotDescribedBy(grantMessage, "contract-creation-grant-message", "grant")}
                   aria-invalid={grantMessage ? true : undefined}
-                  disabled={!hasVoucherPricingSelection}
+                  disabled={!canEditVoucherAmounts}
                   className={`${INPUT_CLS} pr-12`}
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">원</span>
@@ -2015,12 +2364,12 @@ export const ContractCreationForm = ({
               <div className="relative">
                 <Input
                   variant="v3"
-                  value={formatPrice(hasVoucherPricingSelection ? actualPrice : "")}
-                  onChange={(e) => setActualPrice(parsePrice(e.target.value))}
-                  placeholder={registeredPlaceholder("actualPrice", "0", formatPrice)}
+                  value={formatPrice(canEditVoucherAmounts ? actualPrice : "")}
+                  onChange={(e) => handleVoucherAmountChange(setActualPrice, e.target.value)}
+                  placeholder={voucherRepriceFromYear === null ? registeredPlaceholder("actualPrice", "0", formatPrice) : undefined}
                   aria-describedby={getSlotDescribedBy(actualPriceMessage, "contract-creation-actual-price-message", "actualPrice")}
                   aria-invalid={actualPriceMessage ? true : undefined}
-                  disabled={!hasVoucherPricingSelection}
+                  disabled={!canEditVoucherAmounts}
                   className={`${INPUT_CLS} pr-12`}
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">원</span>
@@ -2079,8 +2428,10 @@ export const ContractCreationForm = ({
                   const formatted = formatIsoDateInput(e.target.value);
                   fields.onChange("startDate", startDateInput, formatted);
                   setStartDateInput(formatted);
-                  if (formatted.length === 10) setStartDate(formatted);
-                  else if (formatted.length === 0) setStartDate("");
+                  if (formatted !== startDate && (formatted.length === 10 || formatted.length === 0)) {
+                    editedServiceDateRef.current = { field: "startDate", value: formatted };
+                    setStartDate(formatted);
+                  }
                 }}
                 data-component="desktop_contracts_creation_form_start-date-input"
                 className={INPUT_CLS}
@@ -2110,8 +2461,14 @@ export const ContractCreationForm = ({
                   autoEndDateOwnedRef.current = false;
                   setIsEndDateUnsupported(false);
                   setEndDateInput(formatted);
-                  if (formatted.length === 10) setEndDate(formatted);
-                  else if (formatted.length === 0) setEndDate("");
+                  if (formatted.length === 10 || formatted.length === 0) {
+                    if (formatted !== endDate) {
+                      editedServiceDateRef.current = { field: "endDate", value: formatted };
+                      setEndDate(formatted);
+                    }
+                    // 직원이 적거나 비운 종료일은 폼을 다시 열어도 그대로 둬요.
+                    useFormStore.getState().markEndDateKept();
+                  }
                 }}
                 data-component="desktop_contracts_creation_form_end-date-input"
                 className={INPUT_CLS}
@@ -2261,7 +2618,7 @@ export const ContractCreationForm = ({
               size="sm"
               data-testid="contract-creation-submit"
               onClick={handleWizardComplete}
-              disabled={!isStep1Valid || !isStep2Valid || !isStep3Valid || isSubmitting || !isCalendarReady || isEndDateUnsupported}
+              disabled={!isStep1Valid || !isStep2Valid || !isStep3Valid || isSubmitting || !isCalendarReady || isEndDateUnsupported || voucherRepriceFromYear !== null || isVoucherYearUndecided}
               className="min-w-[calc(132px*var(--glint-ui-scale,1))]"
             >
               {t(locale, "contract-msg.contract-creation")}
@@ -2369,6 +2726,7 @@ export const ContractCreationForm = ({
             <Button
               type="button"
               variant="neutral"
+              className="text-v3-text-secondary"
               data-component="desktop_contracts_creation_client-diff-dialog_contract-only"
               onClick={() => resolveClientDiffDecision("contract-only")}
             >
@@ -2398,4 +2756,28 @@ export const ContractCreationForm = ({
       />
     </>
   );
+};
+
+// 계약 초안은 작성한 지점의 것이에요. 다른 탭에서 지점을 바꾸면 resetAuthorityState 없이 지점이 바뀌어요.
+export const ContractCreationForm = (props: ContractCreationFormProps = {}) => {
+  const branchId = useActiveBranchId();
+  const isOtherBranchDraft = useFormStore((state) => (
+    branchId !== null && state.draftBranchId !== null && state.draftBranchId !== branchId
+  ));
+  // 화면에 있는 동안 지점이 바뀌면, 이전 지점에서 받은 고객은 다시 채우지 않아요.
+  const [openedBranchId, setOpenedBranchId] = useState(branchId);
+  if (openedBranchId === null && branchId !== null) setOpenedBranchId(branchId);
+  const { onActiveStepChange, onSubmissionStateChange } = props;
+  useLayoutEffect(() => {
+    const previousBranchId = useFormStore.getState().draftBranchId;
+    useFormStore.getState().scopeDraftToBranch(branchId);
+    if (previousBranchId === null || useFormStore.getState().draftBranchId === previousBranchId) return;
+    // 이전 지점 초안의 단계와 진행 상태가 이 화면을 둔 쪽에 남지 않게 해요.
+    onActiveStepChange?.(0);
+    onSubmissionStateChange?.(false);
+  }, [branchId, onActiveStepChange, onSubmissionStateChange]);
+  // 다른 지점의 초안을 비우기 전에는 그리지 않아, 화면이 따로 들고 있던 입력값도 함께 사라져요.
+  if (isOtherBranchDraft) return null;
+  const hasLeftBranch = openedBranchId !== null && openedBranchId !== branchId;
+  return <ContractCreationFormBody {...props} initialClient={hasLeftBranch ? undefined : props.initialClient} />;
 };

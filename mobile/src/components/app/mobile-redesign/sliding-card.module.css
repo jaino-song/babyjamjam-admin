@@ -133,6 +133,34 @@
   display: none;
 }
 
+/* chrome="plain": the panes slide inside another surface, which keeps its own look. */
+.plain {
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.plain .listPane {
+  padding: 0;
+  background: transparent;
+}
+
+/* Above the list's sticky tabs, so the whole pane dims. */
+.plain .listDim {
+  z-index: 3;
+}
+
+.plain .detailPane {
+  background: hsl(var(--v3-dim-white));
+}
+
+.plainBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .listPane,
   .listDim,

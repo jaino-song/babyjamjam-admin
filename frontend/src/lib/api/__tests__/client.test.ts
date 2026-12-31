@@ -61,7 +61,7 @@ jest.mock("@/lib/auth/authority-state", () => ({
     resetAuthorityState: jest.fn(),
 }));
 
-import "../client";
+import { refreshAppAuthSession } from "../client";
 
 type RetryableRequestConfig = AxiosRequestConfig & {
     _retry?: boolean;
@@ -88,14 +88,17 @@ function createNetworkError(config: RetryableRequestConfig): AxiosError {
     } as AxiosError;
 }
 
-function createUnauthorizedError(config: RetryableRequestConfig): AxiosError {
+function createUnauthorizedError(
+    config: RetryableRequestConfig,
+    data: { error: string } | { code: string } = { error: "Unauthorized" },
+): AxiosError {
     return {
         name: "AxiosError",
         message: "Request failed with status code 401",
         config,
         response: {
             status: 401,
-            data: { error: "Unauthorized" },
+            data,
         },
         isAxiosError: true,
         toJSON: () => ({}),
@@ -414,6 +417,148 @@ describe("api client app-session refresh", () => {
                 Object.defineProperty(window, "location", originalLocation);
             }
         }
+    });
+});
+
+describe("app session refresh generation", () => {
+    const refreshPost = mockAxios.__mockApi.barePost;
+    const refreshResponse = { data: { success: true } };
+
+    function sentRequest(url: string): AxiosError {
+        const stampRequest = mockAxios.__mockApi.requestInterceptorUse.mock.calls[0][0];
+        const config = stampRequest({ method: "GET", url });
+        return createUnauthorizedError(config, { code: "AUTH_REQUIRED" });
+    }
+
+    beforeEach(() => {
+        mockAxios.mockReset();
+        refreshPost.mockReset().mockResolvedValue(refreshResponse);
+    });
+
+    afterEach(() => {
+        mockAxios.mockReset();
+        jest.useRealTimers();
+    });
+
+    it("replays all three requests once after a single refresh despite staggered 401s", async () => {
+        const errors = ["/clients", "/message-logs", "/notifications"].map(sentRequest);
+        const handle401 = getResponseRejectedHandler();
+
+        for (const error of errors) {
+            const replayResponse = { data: { url: error.config?.url } };
+            mockAxios.mockResolvedValueOnce(replayResponse);
+            await expect(handle401(error)).resolves.toBe(replayResponse);
+        }
+
+        expect(refreshPost.mock.calls).toEqual([["/api/auth/refresh", undefined, { withCredentials: true }]]);
+        expect(mockAxios.mock.calls).toEqual(errors.map((error) => [error.config]));
+    });
+
+    it("starts a new refresh for a request sent after the previous refresh completed", async () => {
+        const handle401 = getResponseRejectedHandler();
+        await handle401(sentRequest("/clients"));
+        await handle401(sentRequest("/message-logs"));
+
+        expect(refreshPost).toHaveBeenCalledTimes(2);
+        expect(mockAxios).toHaveBeenCalledTimes(2);
+    });
+
+    it("waits for a newer in-flight refresh before replaying a late 401", async () => {
+        const handle401 = getResponseRejectedHandler();
+        const lateError = sentRequest("/message-logs");
+        await handle401(sentRequest("/clients"));
+
+        let finishRefresh: (() => void) | undefined;
+        refreshPost.mockImplementationOnce(() => new Promise((resolve) => {
+            finishRefresh = () => resolve(refreshResponse);
+        }));
+        const latestError = sentRequest("/notifications");
+        const latest = handle401(latestError);
+        const late = handle401(lateError);
+        // A late 401 that skips the in-flight refresh would replay on this microtask.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const replaysBeforeRefreshCompleted = mockAxios.mock.calls.length;
+        finishRefresh?.();
+        await Promise.all([latest, late]);
+
+        expect(replaysBeforeRefreshCompleted).toBe(1);
+        expect(refreshPost).toHaveBeenCalledTimes(2);
+        expect(mockAxios).toHaveBeenCalledTimes(3);
+        expect(mockAxios).toHaveBeenCalledWith(latestError.config);
+        expect(mockAxios).toHaveBeenCalledWith(lateError.config);
+    });
+
+    it("does not refresh again for a stale generation during refresh completion", async () => {
+        const stampRequest = mockAxios.__mockApi.requestInterceptorUse.mock.calls[0][0];
+        const { _appAuthGeneration: staleStamp } = stampRequest({ method: "GET", url: "/clients" }) as {
+            _appAuthGeneration?: number;
+        };
+        expect(staleStamp).toEqual(expect.any(Number));
+
+        let finishRefresh!: () => void;
+        refreshPost.mockReturnValueOnce(new Promise((resolve) => {
+            finishRefresh = () => resolve(refreshResponse);
+        }));
+        const refreshes = [refreshAppAuthSession(staleStamp)];
+        finishRefresh();
+
+        for (let i = 0; i < 10; i++) {
+            await Promise.resolve();
+            refreshes.push(refreshAppAuthSession(staleStamp));
+        }
+        await Promise.all(refreshes);
+
+        expect(refreshPost).toHaveBeenCalledTimes(1);
+    });
+
+    it("starts another refresh after a 502 rejects the first request's refresh", async () => {
+        const handle401 = getResponseRejectedHandler();
+        const first = sentRequest("/clients");
+        const late = sentRequest("/message-logs");
+        refreshPost.mockRejectedValueOnce(createResponseError({ url: "/api/auth/refresh" }, 502));
+
+        await expect(handle401(first)).rejects.toBe(first);
+        const replayResponse = { data: { success: true } };
+        mockAxios.mockResolvedValueOnce(replayResponse);
+        await expect(handle401(late)).resolves.toBe(replayResponse);
+
+        expect(refreshPost).toHaveBeenCalledTimes(2);
+        expect(mockAxios.mock.calls).toEqual([[late.config]]);
+    });
+
+    it("replays a late 401 without refreshing again after the concurrent-refresh 409 wait", async () => {
+        jest.useFakeTimers();
+        refreshPost.mockRejectedValueOnce({
+            response: {
+                status: 409,
+                data: { code: "AUTH_REFRESH_REPLAY_CONCURRENT" },
+                headers: { "retry-after": "1" },
+            },
+        });
+        const handle401 = getResponseRejectedHandler();
+        const first = sentRequest("/clients");
+        const late = sentRequest("/message-logs");
+        const firstReplay = handle401(first);
+        await jest.advanceTimersByTimeAsync(1000);
+        await firstReplay;
+
+        const replayResponse = { data: { success: true } };
+        mockAxios.mockResolvedValueOnce(replayResponse);
+        await expect(handle401(late)).resolves.toBe(replayResponse);
+
+        expect(refreshPost).toHaveBeenCalledTimes(1);
+        expect(mockAxios.mock.calls).toEqual([[first.config], [late.config]]);
+    });
+
+    it("starts and joins a refresh without a generation after an earlier refresh completed", async () => {
+        await getResponseRejectedHandler()(sentRequest("/clients"));
+
+        const refresh = refreshAppAuthSession();
+        const joined = refreshAppAuthSession();
+        await Promise.all([refresh, joined]);
+
+        expect(refreshPost).toHaveBeenCalledTimes(2);
+        expect(joined).toBe(refresh);
     });
 });
 

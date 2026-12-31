@@ -15,6 +15,7 @@ jest.mock("@/providers/LocaleProvider", () => ({
 }));
 
 jest.mock("@/features/clients/hooks/use-clients", () => ({
+    useClient: () => ({}),
     useConfirmBooking: () => ({ isPending: false, mutateAsync: jest.fn() }),
     useUpdateClient: () => ({ isPending: false, mutateAsync: jest.fn() }),
 }));
@@ -61,6 +62,13 @@ jest.mock("@/hooks/useBusinessDayCalendar", () => ({
     }),
 }));
 
+const mockUseGetAuthUser = jest.fn();
+jest.mock("@/hooks/useGetAuthUser", () => ({ useGetAuthUser: () => mockUseGetAuthUser() }));
+const BRANCH_MANAGER = { data: { role: "user", branchRole: "manager" } };
+beforeEach(() => {
+    mockUseGetAuthUser.mockReturnValue(BRANCH_MANAGER);
+});
+
 const mockToast = jest.fn();
 jest.mock("@/hooks/use-toast", () => ({
     useToast: () => ({ toast: mockToast }),
@@ -72,6 +80,8 @@ jest.mock("@/services/api", () => ({
         getLinkConfirmations: jest.fn(),
         adoptDocument: jest.fn(),
         voidContractDocument: jest.fn(),
+        getContractReviewEdit: jest.fn(),
+        saveContractReviewEdit: jest.fn(),
     },
 }));
 
@@ -825,5 +835,113 @@ describe("ClientDetailPanel contracts area: 계약 파기 action (BJJ-439 D9)", 
         await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
         expect(voidContractDocument).toHaveBeenCalledTimes(2);
         expect(mockToast).toHaveBeenLastCalledWith({ variant: "success", description: "계약을 파기했습니다." });
+    });
+});
+
+describe("ClientDetailPanel contracts area: 문서 수정 at the review step", () => {
+    const getReviewEdit = eformsignApi.getContractReviewEdit as jest.Mock;
+    const saveReviewEdit = eformsignApi.saveContractReviewEdit as jest.Mock;
+    const reviewDoc = { ...contractDoc, statusType: "001", stepType: "06", displayStatus: "review" };
+
+    const editButton = () => screen.queryByRole("button", { name: "문서 수정" });
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        mockToast.mockReset();
+        getLinkConfirmations.mockReset();
+        getLinkConfirmations.mockResolvedValue([]);
+        getReviewEdit.mockReset();
+        getReviewEdit.mockResolvedValue({ revision: 7, values: { provider1Name: "이전이름" } });
+        saveReviewEdit.mockReset();
+        saveReviewEdit.mockResolvedValue({ ok: true });
+    });
+
+    afterEach(() => {
+        cleanup();
+    });
+
+    it.each([
+        ["a temp-saved reviewer step", reviewDoc],
+        ["the reviewer step", { ...reviewDoc, statusType: "070" }],
+    ])("offers it on %s next to 계약 파기 and 문서 보기", async (_label, doc) => {
+        getDocuments.mockResolvedValue([doc]);
+        openContractsTab();
+
+        const edit = await screen.findByRole("button", { name: "문서 수정" });
+        expect(edit.getAttribute("data-component")).toMatch(/-contracts-card_edit$/);
+        expect(edit).toHaveClass("flex-1", "whitespace-nowrap");
+        expect(screen.getByRole("button", { name: "계약 파기" })).toHaveClass("w-1/4");
+        expect(screen.getByRole("button", { name: "문서 보기" })).toHaveClass("flex-1");
+        expect(getReviewEdit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["waiting for the customer", { ...contractDoc, displayStatus: "pending" }],
+        ["completed", { ...contractDoc, statusType: "003", displayStatus: "completed" }],
+        ["voided", { ...reviewDoc, voidedAt: "2026-10-13T01:02:03.000Z" }],
+        ["not labelled as a contract", { ...reviewDoc, documentKind: null }],
+    ])("does not offer it on a document that is %s", async (_label, doc) => {
+        getDocuments.mockResolvedValue([doc]);
+        openContractsTab();
+
+        await screen.findByRole("button", { name: "문서 보기" });
+        expect(editButton()).not.toBeInTheDocument();
+    });
+
+    // The server lets only the owner and the branch's admin or manager read and save.
+    it.each([
+        ["the owner", { data: { role: "owner" } }],
+        ["a branch admin", { data: { role: "user", branchRole: "admin" } }],
+        ["a branch manager", BRANCH_MANAGER],
+    ])("offers it to %s", async (_label, authQuery) => {
+        mockUseGetAuthUser.mockReturnValue(authQuery);
+        getDocuments.mockResolvedValue([reviewDoc]);
+        openContractsTab();
+
+        expect(await screen.findByRole("button", { name: "문서 수정" })).toBeInTheDocument();
+    });
+
+    it.each([
+        ["a branch member", { data: { role: "user", branchRole: "member" } }],
+        ["a user whose role is still loading", { ...BRANCH_MANAGER, isFetching: true }],
+        ["a user whose role could not be read", { isError: true }],
+    ])("does not offer it to %s", async (_label, authQuery) => {
+        mockUseGetAuthUser.mockReturnValue(authQuery);
+        getDocuments.mockResolvedValue([reviewDoc]);
+        openContractsTab();
+
+        await screen.findByRole("button", { name: "문서 보기" });
+        expect(editButton()).not.toBeInTheDocument();
+    });
+
+    // These cards also read 검토 필요, but the server only edits a document at 070 or 001/06.
+    it.each([
+        ["a participant request", { ...reviewDoc, statusType: "060", stepType: "05", stepName: "제공기관 검토" }],
+        ["another status at step 06", { ...reviewDoc, statusType: "002", stepType: "06" }],
+    ])("does not offer it on %s that reads 검토 필요", async (_label, doc) => {
+        getDocuments.mockResolvedValue([doc]);
+        openContractsTab();
+
+        expect(await screen.findByText("검토 필요")).toBeInTheDocument();
+        expect(editButton()).not.toBeInTheDocument();
+    });
+
+    it("saves from the dialog, then refreshes the client's contracts and the document details", async () => {
+        getDocuments.mockResolvedValue([reviewDoc]);
+        openContractsTab();
+        fireEvent.click(await screen.findByRole("button", { name: "문서 수정" }));
+
+        const name = await screen.findByLabelText("제공인력 1 성명");
+        expect(getReviewEdit).toHaveBeenCalledWith("doc-1");
+        const invalidate = jest.spyOn(queryClient, "invalidateQueries");
+        fireEvent.change(name, { target: { value: "새이름" } });
+        fireEvent.click(screen.getByRole("button", { name: "저장" }));
+
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+        expect(saveReviewEdit).toHaveBeenCalledWith("doc-1", { revision: 7, changes: { provider1Name: "새이름" } });
+        const keys = invalidate.mock.calls.map(([filters]) => (filters as { queryKey: unknown }).queryKey);
+        expect(keys).toEqual(
+            expect.arrayContaining([["eformsign-docs", "client", client.id], ["eformsign-documents"]]),
+        );
     });
 });

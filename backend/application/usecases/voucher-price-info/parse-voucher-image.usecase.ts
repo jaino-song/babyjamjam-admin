@@ -109,12 +109,13 @@ export class ParseVoucherImageUsecase {
       const fullPrice = this.parsePrice(item.fullPrice);
       const grant = this.parsePrice(item.grant);
       const actualPrice = this.parsePrice(item.actualPrice);
+      const hasReadableDuration = !Number.isNaN(item.duration);
 
       // 수학적 정합성 검증: fullPrice = grant + actualPrice
       const expectedSum = grant + actualPrice;
       if (fullPrice !== expectedSum) {
         warnings.push(
-          `행 ${rowNum} (${item.type}, ${item.duration}일): ` +
+          `행 ${rowNum} (${item.type}${hasReadableDuration ? `, ${item.duration}일` : ""}): ` +
             `가격 계산 불일치 - 서비스가격(${fullPrice.toLocaleString()}) ≠ ` +
             `정부지원금(${grant.toLocaleString()}) + 본인부담금(${actualPrice.toLocaleString()}) = ${expectedSum.toLocaleString()}`,
         );
@@ -140,9 +141,10 @@ export class ParseVoucherImageUsecase {
       }
 
       // duration 검증
-      if (item.duration <= 0) {
+      if (!Number.isInteger(item.duration) || item.duration < 1) {
         warnings.push(
-          `행 ${rowNum} (${item.type}): 서비스 기간이 유효하지 않습니다 (${item.duration}일)`,
+          `행 ${rowNum} (${item.type}): 서비스 기간이 유효하지 않습니다` +
+            (hasReadableDuration ? ` (${item.duration}일)` : ""),
         );
       }
 

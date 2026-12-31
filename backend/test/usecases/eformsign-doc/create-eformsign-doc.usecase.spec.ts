@@ -1,10 +1,12 @@
 import { Logger } from "@nestjs/common";
 import { EformsignDocumentSnapshotService } from "application/services/eformsign-document-snapshot.service";
+import { clientAgentTargetVersion } from "application/usecases/client/client-agent-target";
 import { CreateEformsignDocParams, CreateEformsignDocUsecase } from "application/usecases/eformsign-doc/create-eformsign-doc.usecase";
 import { ClientEntity } from "domain/entities/client.entity";
+import type { IClientRepository } from "domain/repositories/client.repository.interface";
 import { EformsignDocOwnershipConflictError } from "domain/repositories/eformsign-doc.repository.interface";
 import { EFORMSIGN_DOCUMENT_KIND, EformsignDocEntity } from "domain/entities/eformsign-doc.entity";
-import { createKrBusinessDayCalendar, KOREAN_HOLIDAY_CALENDAR } from "domain/utils/business-days";
+import { createKrBusinessDayCalendar, KOREAN_HOLIDAY_CALENDAR, KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 import { createHolidayCalendarStub } from "../../utils/holiday-calendar.stub";
 
 /** A branch calendar over the given years: the built-in 2026 holidays plus the given branch-added days off. */
@@ -39,6 +41,28 @@ describe("CreateEformsignDocUsecase", () => {
             null,
         );
 
+    const originalService = {
+        duration: 20,
+        fullPrice: "2000000",
+        grant: "1600000",
+        actualPrice: "400000",
+        startDate: new Date("2026-01-12"),
+        endDate: new Date("2026-02-06"),
+    };
+
+    const cutService = {
+        duration: 18,
+        fullPrice: "1800000",
+        grant: "1440000",
+        actualPrice: "360000",
+        startDate: originalService.startDate,
+        endDate: new Date("2026-02-05"),
+        originalDuration: originalService.duration,
+        originalFullPrice: originalService.fullPrice,
+        originalGrant: originalService.grant,
+        originalActualPrice: originalService.actualPrice,
+    };
+
     const createParams = (overrides: Partial<CreateEformsignDocParams> = {}): CreateEformsignDocParams => ({
         documentId,
         clientId: 7,
@@ -62,6 +86,10 @@ describe("CreateEformsignDocUsecase", () => {
         findById: jest.fn(),
         findByPhone: jest.fn(),
         update: jest.fn(),
+        updateIfTargetVersion: jest.fn<
+            ReturnType<IClientRepository["updateIfTargetVersion"]>,
+            Parameters<IClientRepository["updateIfTargetVersion"]>
+        >(),
     };
     const documentSnapshotService = { bumpVersion: jest.fn() };
 
@@ -70,6 +98,15 @@ describe("CreateEformsignDocUsecase", () => {
     beforeEach(() => {
         jest.clearAllMocks();
         clientRepository.update.mockReset();
+        clientRepository.updateIfTargetVersion.mockReset().mockImplementation(async (branch, id, version, updates, calendar) => {
+            const client: ClientEntity | null = await clientRepository.findById.getMockImplementation()?.(branch, id);
+            if (!client || clientAgentTargetVersion(client) !== version) return null;
+
+            // Reuse configured storage failures without recording a call to the legacy update method.
+            await clientRepository.update.getMockImplementation()?.(branch, client);
+            client.update(updates, calendar);
+            return client;
+        });
         documentSnapshotService.bumpVersion.mockReset().mockResolvedValue(1);
         usecase = new CreateEformsignDocUsecase(
             eformsignDocRepository as never,
@@ -170,8 +207,94 @@ describe("CreateEformsignDocUsecase", () => {
             branchId,
             expect.objectContaining({ clientId: 7, documentId }),
         );
-        expect(client.eDocId).toBe(documentId);
-        expect(clientRepository.update).toHaveBeenCalledWith(branchId, client);
+        expect(clientRepository.updateIfTargetVersion).toHaveBeenCalledTimes(1);
+        expect(clientRepository.updateIfTargetVersion).toHaveBeenCalledWith(
+            branchId, client.id, clientAgentTargetVersion(client), { eDocId: documentId }, KR_BUILTIN_CALENDAR,
+        );
+        expect(clientRepository.update).not.toHaveBeenCalled();
+    });
+
+    it("retries an unversioned link with the version from the second read", async () => {
+        const client = Object.assign(createClient(7, "010-1234-5678"), originalService);
+        const current = Object.assign(createClient(7, "010-1234-5678"), cutService);
+        const firstVersion = clientAgentTargetVersion(client);
+        const currentVersion = clientAgentTargetVersion(current);
+        clientRepository.findById.mockResolvedValueOnce(client).mockResolvedValueOnce(current);
+        clientRepository.updateIfTargetVersion.mockResolvedValueOnce(null).mockResolvedValueOnce(current);
+
+        const result = await usecase.execute(branchId, createParams());
+
+        expect(firstVersion).not.toBe(currentVersion);
+        expect(clientRepository.findById.mock.calls).toEqual([[branchId, client.id], [branchId, client.id]]);
+        expect(clientRepository.updateIfTargetVersion.mock.calls).toEqual([
+            [branchId, client.id, firstVersion, { eDocId: documentId }, KR_BUILTIN_CALENDAR],
+            [branchId, client.id, currentVersion, { eDocId: documentId }, KR_BUILTIN_CALENDAR],
+        ]);
+        expect(result.warnings).toBeUndefined();
+    });
+
+    it.each([true, false])("returns the document with a link warning after a conflict (client still exists: %s)", async (clientStillExists) => {
+        const client = createClient(7, "010-1234-5678");
+        clientRepository.findById.mockResolvedValueOnce(client).mockResolvedValueOnce(clientStillExists ? client : null);
+        clientRepository.updateIfTargetVersion.mockResolvedValue(null);
+
+        const result = await usecase.execute(branchId, createParams());
+
+        expect(result).toBe(await eformsignDocRepository.upsertByDocumentId.mock.results[0]?.value);
+        expect(result.documentId).toBe(documentId);
+        expect(result.warnings).toEqual(["client_link_failed"]);
+        expect(clientRepository.findById.mock.calls).toEqual([[branchId, client.id], [branchId, client.id]]);
+        expect(clientRepository.updateIfTargetVersion).toHaveBeenCalledTimes(clientStillExists ? 2 : 1);
+        expect(clientRepository.update).not.toHaveBeenCalled();
+    });
+
+    it("uses the supplied target version once and does not reread after a conflict", async () => {
+        const client = createClient(7, "010-1234-5678");
+        clientRepository.findById.mockResolvedValue(client);
+        clientRepository.updateIfTargetVersion.mockResolvedValue(null);
+
+        const result = await usecase.execute(branchId, createParams({ clientTargetVersion: "approved-version" }));
+
+        expect(clientRepository.updateIfTargetVersion).toHaveBeenCalledTimes(1);
+        expect(clientRepository.updateIfTargetVersion).toHaveBeenCalledWith(
+            branchId, client.id, "approved-version", { eDocId: documentId }, KR_BUILTIN_CALENDAR,
+        );
+        expect(clientRepository.findById).toHaveBeenCalledTimes(1);
+        expect(result.warnings).toEqual(["client_link_failed"]);
+    });
+
+    it("preserves a session cut committed between reading a client and linking the document", async () => {
+        let stored = Object.assign(createClient(7, "010-1234-5678"), originalService);
+        clientRepository.findById.mockImplementation(async () =>
+            Object.assign(createClient(stored.id, stored.phone), stored),
+        );
+        clientRepository.updateIfTargetVersion.mockImplementation(async (_branch, _id, version, updates, calendar) => {
+            if (clientAgentTargetVersion(stored) !== version) return null;
+            stored.update(updates, calendar);
+            return stored;
+        });
+        clientRepository.update.mockImplementation(async (_branch, client: typeof stored) => {
+            stored = client;
+            return stored;
+        });
+        eformsignDocRepository.upsertByDocumentId.mockImplementationOnce(async (_branch, doc) => {
+            stored = Object.assign(createClient(7, "010-1234-5678"), cutService);
+            return doc;
+        });
+
+        const result = await usecase.execute(branchId, createParams());
+
+        expect(stored).toMatchObject({ ...cutService, eDocId: documentId });
+        expect(result.warnings).toBeUndefined();
+    });
+
+    it("links a cut client whose count is below the business days in its service period", () => {
+        const client = Object.assign(createClient(7, "010-1234-5678"), cutService);
+        expect(KR_BUILTIN_CALENDAR.countBusinessDays("2026-01-12", "2026-02-05")).toBe(19);
+
+        client.update({ eDocId: documentId }, KR_BUILTIN_CALENDAR);
+
+        expect(client).toMatchObject({ ...cutService, eDocId: documentId });
     });
 
     it("always prefers the supplied client id over a recipient phone match", async () => {
@@ -295,7 +418,9 @@ describe("CreateEformsignDocUsecase", () => {
         const result = await usecase.execute(branchId, createParams());
 
         expect(result.clientId).toBe(7);
-        expect(clientRepository.update).toHaveBeenCalledWith(branchId, client);
+        expect(clientRepository.updateIfTargetVersion).toHaveBeenCalledWith(
+            branchId, client.id, clientAgentTargetVersion(client), { eDocId: documentId }, KR_BUILTIN_CALENDAR,
+        );
     });
 
     it.each([true, false])("threads the inferred owner expectation (preserveProjection=%s)", async (preserveExistingMirrorProjection) => {

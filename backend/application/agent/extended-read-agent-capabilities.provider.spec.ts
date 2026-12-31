@@ -15,7 +15,7 @@ describe("ExtendedReadAgentCapabilitiesProvider", () => {
             client_draft: { findMany: jest.fn().mockResolvedValue([{ id: "draft-a", status: "PENDING" }]), findFirst: jest.fn(), updateMany: jest.fn() },
             document: { findMany: jest.fn().mockResolvedValue([{ id: "doc-a", name: "계약.pdf", mimeType: "application/pdf", fileSize: 100, storagePath: "secret/path", storageUrl: "https://signed" }]), findFirst: jest.fn().mockResolvedValue({ id: "doc-a", updatedAt: new Date(), storagePath: "secret/path" }), updateMany: jest.fn(), deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
             service_record_case: { findMany: jest.fn().mockResolvedValue([{ id: "case-a", status: "WAITING", momBirth: "900101", lastError: "secret" }]), findFirst: jest.fn(), updateMany: jest.fn() },
-            client: { count: jest.fn().mockResolvedValueOnce(4).mockResolvedValueOnce(2), groupBy: jest.fn().mockResolvedValue([{ serviceStatus: "active", _count: { _all: 3 } }]) },
+            client: { count: jest.fn().mockResolvedValueOnce(4).mockResolvedValueOnce(2), groupBy: jest.fn().mockResolvedValue([{ serviceStatus: "active", _count: { _all: 3 } }]), findFirst: jest.fn() },
             branch: { findUnique: jest.fn(), create: jest.fn() },
             agent_action: {
                 updateMany: jest.fn().mockImplementation(async ({ data }) => {
@@ -45,8 +45,9 @@ describe("ExtendedReadAgentCapabilitiesProvider", () => {
         };
         const intelligence = { retrievePolicy: jest.fn().mockReturnValue({ catalogVersion: "v2", query: "승인", locale: "ko", retrievedAt: new Date().toISOString(), matches: [] }) };
         const systemAdmin = { createBranch: jest.fn().mockResolvedValue({ id: "branch-created" }) };
-        const provider = new ExtendedReadAgentCapabilitiesProvider(models as never, callInbox as never, settings as never, consultations as never, documents as never, intelligence as never, systemAdmin as never);
-        return { models, callInbox, consultations, documents, intelligence, systemAdmin, settings, capabilities: provider.getCapabilities() };
+        const endDateChangeService = { previewTermination: jest.fn() };
+        const provider = new ExtendedReadAgentCapabilitiesProvider(models as never, callInbox as never, settings as never, consultations as never, documents as never, intelligence as never, systemAdmin as never, endDateChangeService as never);
+        return { models, callInbox, consultations, documents, intelligence, systemAdmin, settings, endDateChangeService, capabilities: provider.getCapabilities() };
     }
 
     it("minimizes consultation, call, draft, file, and service-record outputs", async () => {
@@ -302,6 +303,82 @@ describe("ExtendedReadAgentCapabilitiesProvider", () => {
         await expect(confirm.inspect!(context, { id: "draft-b", changes: { phone: "01012345678" } })).resolves.toEqual(
             expect.objectContaining({ title: "고객 초안 확정" }),
         );
+    });
+
+    describe("draft termination confirmations", () => {
+        const terminationInput = { id: "draft-a", changes: { serviceStatus: "terminated" } };
+        const updateDraft = { id: "draft-a", type: "CLIENT_UPDATE", status: "PENDING", clientId: 1 };
+
+        it("uses the branch client's name and estimate on a termination proposal", async () => {
+            const { models, endDateChangeService, capabilities } = setup();
+            const confirm = capabilities.find((entry) => entry.meta.name === "drafts.confirm")!;
+            models.client_draft.findFirst.mockResolvedValue(updateDraft);
+            models.client.findFirst.mockResolvedValue({ id: 1, name: "홍길동", serviceStatus: "active" });
+            endDateChangeService.previewTermination.mockResolvedValueOnce({
+                state: "estimate", recordWindowClosesAt: "2026-12-17T15:00:00.000Z",
+                endDate: { estimate: null, basis: "NO_RECORD" }, sessionCount: { estimate: null },
+            }).mockRejectedValueOnce(new Error("preview unavailable"));
+
+            const inspection = await confirm.inspect!(context, terminationInput);
+            expect(inspection.title).toBe("산모 홍길동(#1)의 서비스를 중단할까요?");
+            expect(inspection.summary).toContain("오늘 23:59까지: 담당 제공인력이 오늘까지의 제공기록지를 제출할 수 있어요.");
+            expect(inspection.summary).toContain("지금은 제출된 기록이 없어요. 자정까지 기록이 없으면 종료일·일수·금액은 그대로예요.");
+            expect(models.client.findFirst).toHaveBeenCalledWith({
+                where: { branchId: "branch-a", id: 1, deletedAt: null }, select: { id: true, name: true, serviceStatus: true },
+            });
+            expect(endDateChangeService.previewTermination).toHaveBeenCalledWith(
+                "branch-a", 1, { actorUserId: "user-a", now: expect.any(Date) },
+            );
+
+            const fallback = await confirm.inspect!(context, terminationInput);
+            expect(fallback.title).toBe(inspection.title);
+            expect(fallback.targetVersion).toBe(inspection.targetVersion);
+            expect(fallback.summary).not.toMatch(/오늘 23:59까지|지금은 제출된 기록이 없어요/);
+        });
+
+        it("keeps the ordinary title for unassigned and new-client drafts", async () => {
+            const { models, endDateChangeService, capabilities } = setup();
+            const confirm = capabilities.find((entry) => entry.meta.name === "drafts.confirm")!;
+            models.client_draft.findFirst.mockResolvedValueOnce({ ...updateDraft, clientId: null })
+                .mockResolvedValueOnce({ ...updateDraft, type: "NEW_CLIENT" });
+
+            await expect(confirm.inspect!(context, terminationInput)).resolves.toMatchObject({ title: "고객 초안 확정" });
+            await expect(confirm.inspect!(context, { id: "draft-a", fields: { name: "홍길동", serviceStatus: "terminated" } }))
+                .resolves.toMatchObject({ title: "고객 초안 확정" });
+            expect(models.client.findFirst).not.toHaveBeenCalled();
+            expect(endDateChangeService.previewTermination).not.toHaveBeenCalled();
+        });
+
+        it.each([null, { id: 1, name: "홍길동", serviceStatus: "terminated" }])(
+            "keeps the ordinary title when there is no eligible branch client (%j)",
+            async (client) => {
+                const { models, endDateChangeService, capabilities } = setup();
+                const confirm = capabilities.find((entry) => entry.meta.name === "drafts.confirm")!;
+                models.client_draft.findFirst.mockResolvedValue(updateDraft);
+                models.client.findFirst.mockResolvedValue(client);
+
+                await expect(confirm.inspect!(context, terminationInput)).resolves.toMatchObject({ title: "고객 초안 확정" });
+                expect(endDateChangeService.previewTermination).not.toHaveBeenCalled();
+            },
+        );
+
+        it("confirms the termination only when the submitted changes request it", async () => {
+            const { callInbox, capabilities } = setup();
+            const confirm = capabilities.find((entry) => entry.meta.name === "drafts.confirm")!;
+            const dto = { changes: terminationInput.changes, confirmTermination: true, suppressGreetingSms: true };
+            const phoneInput = { id: "draft-a", changes: { phone: "01012345678" } };
+            const phoneDto = { changes: phoneInput.changes, suppressGreetingSms: true };
+
+            await confirm.execute!(context, terminationInput);
+            await confirm.executeApprovedTarget!(context, terminationInput, "draft-version");
+            await confirm.execute!(context, phoneInput);
+            await confirm.executeApprovedTarget!(context, phoneInput, "draft-version");
+
+            expect(callInbox.confirm).toHaveBeenNthCalledWith(1, "branch-a", "user-a", "draft-a", dto);
+            expect(callInbox.confirmApprovedTarget).toHaveBeenNthCalledWith(1, "branch-a", "user-a", "draft-a", dto, "draft-version");
+            expect(callInbox.confirm).toHaveBeenNthCalledWith(2, "branch-a", "user-a", "draft-a", phoneDto);
+            expect(callInbox.confirmApprovedTarget).toHaveBeenNthCalledWith(2, "branch-a", "user-a", "draft-a", phoneDto, "draft-version");
+        });
     });
 
     it("records a confirmation effect receipt and reconciles only with matching proof", async () => {

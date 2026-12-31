@@ -858,3 +858,56 @@ it("uses the shared 16px card radius", () => {
   const cardRule = css.match(/\.slidingCard\s*\{[^}]+\}/)?.[0];
   expect(cardRule).toContain("border-radius: calc(16px*var(--glint-ui-scale, 1))");
 });
+
+describe("SlidingCard with plain chrome", () => {
+  const plain = {
+    "data-component": DATA_COMPONENT,
+    chrome: "plain" as const,
+    list: <button type="button">Open detail</button>,
+  };
+
+  it("draws no header of its own and keeps the pane named by the host's title", () => {
+    const { container } = render(
+      <SlidingCard {...plain} open detailKey="a" detail={<><button type="button">돌아가기</button><h2>문서 수정</h2></>} />,
+    );
+
+    expect(container.querySelector('[data-slot="detail-pane-header"]')).toBeNull();
+    expect(screen.getByRole("region", { name: "문서 수정" })).toHaveFocus();
+    expect(screen.queryByRole("button", { name: /목록으로 돌아가기/ })).toBeNull();
+  });
+
+  it("returns focus to the element the host names, else to the one it came from", () => {
+    const target = document.createElement("button");
+    document.body.append(target);
+    const returnFocus = jest.fn<HTMLElement | null, []>(() => target);
+    const view = (open: boolean) => (
+      <SlidingCard {...plain} returnFocus={returnFocus} open={open} detailKey={open ? "a" : null} detail={open ? <h2>문서 수정</h2> : null} />
+    );
+    const { rerender } = render(view(false));
+    const opener = screen.getByRole("button", { name: "Open detail" });
+    opener.focus();
+
+    rerender(view(true));
+    rerender(view(false));
+    expect(target).toHaveFocus();
+
+    returnFocus.mockReturnValue(null);
+    opener.focus();
+    rerender(view(true));
+    rerender(view(false));
+    expect(opener).toHaveFocus();
+    target.remove();
+  });
+
+  it("does not take an edge drag as back", () => {
+    const { container } = render(<SlidingCard {...plain} open detailKey="a" detail={<input aria-label="값" />} />);
+    const pane = container.querySelector<HTMLElement>('[data-slot="detail-pane"]')!;
+    pane.getBoundingClientRect = () => ({ left: 0, width: 320 }) as DOMRect;
+
+    fireEvent.pointerDown(pane, { isPrimary: true, pointerId: 1, pointerType: "touch", clientX: 5, clientY: 100 });
+    fireEvent.pointerMove(pane, { isPrimary: true, pointerId: 1, pointerType: "touch", clientX: 200, clientY: 100 });
+    fireEvent.pointerUp(pane, { isPrimary: true, pointerId: 1, pointerType: "touch", clientX: 300, clientY: 100 });
+
+    expect(pane.style.transform).toBe("");
+  });
+});

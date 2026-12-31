@@ -228,6 +228,11 @@ export interface EformsignDocClientSummary {
   clientName: string;
   clientPhone: string | null;
   providerName: string | null;
+  /**
+   * 연결된 고객의 종료일(YYYY-MM-DD). 이 문서가 고객의 현재 계약일 때만 값이 있다.
+   * 필드를 보내지 않는 이전 서버와 함께 쓰일 수 있어 선택 필드다.
+   */
+  clientEndDate?: string | null;
 }
 
 /**

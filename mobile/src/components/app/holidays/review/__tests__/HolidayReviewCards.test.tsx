@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { clientKeys } from "@/features/clients/hooks/keys";
-import { dashboardQueryKeys } from "@/hooks/useDashboardAnalytics";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import {
   holidayReviewApi,
   type HolidayReviewEvent,
@@ -160,7 +160,10 @@ describe("HolidayReviewCards", () => {
       fireEvent.click(await screen.findByRole("button", { name: "2명 한 번에 수정" }));
 
       const dialog = await screen.findByRole("dialog");
-      expect(within(dialog).getByText("2명의 종료일을 한 번에 수정할까요?")).toBeInTheDocument();
+      expect(dialog).toHaveAccessibleName("2명의 종료일을 한 번에 수정할까요?");
+      expect(dialog).toHaveAccessibleDescription(
+        "「10/5 대체공휴일(개천절) 추가」 때문에 종료일이 달라지는 고객 중 바로 수정 가능한 2명의 종료일을 새로 계산한 날짜로 바꿔요. 직접 확인이 필요한 고객은 바뀌지 않아요. 2명의 종료일을 한 번에 수정할까요?",
+      );
       expect(api.resolve).not.toHaveBeenCalled();
 
       fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
@@ -185,7 +188,7 @@ describe("HolidayReviewCards", () => {
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ["holiday-review-events", "branch-1"] });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ["holiday-review-items", "branch-1"] });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: clientKeys.all });
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: dashboardQueryKeys.analytics() });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: dashboardQueryKeys.dueAll() });
       });
     });
 
@@ -336,7 +339,7 @@ describe("HolidayReviewCards", () => {
       await waitFor(() => {
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ["holiday-review-items", "branch-1"] });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: clientKeys.all });
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: dashboardQueryKeys.analytics() });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: dashboardQueryKeys.dueAll() });
       });
     });
 

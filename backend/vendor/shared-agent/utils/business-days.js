@@ -8,6 +8,7 @@ exports.createKrBusinessDayCalendar = createKrBusinessDayCalendar;
 exports.isBusinessDayKr = isBusinessDayKr;
 exports.diffBusinessDaysKr = diffBusinessDaysKr;
 exports.calcEndDateBusinessDays = calcEndDateBusinessDays;
+exports.calcStartDateBusinessDays = calcStartDateBusinessDays;
 exports.nextBusinessDayKr = nextBusinessDayKr;
 exports.addBusinessDaysKr = addBusinessDaysKr;
 exports.shiftBusinessDaysKr = shiftBusinessDaysKr;
@@ -383,6 +384,17 @@ function diffBusinessDaysKr(targetISO, baseISO = isoDateInKorea()) {
 // Korean business day becomes day 1.
 function calcEndDateBusinessDays(startISO, numberOfBusinessDays) {
     return exports.KR_BUILTIN_CALENDAR.calcEndDateBusinessDays(startISO, numberOfBusinessDays);
+}
+/** The start date such that `numberOfBusinessDays` service days of `calendar` end exactly on `endISO`. */
+function calcStartDateBusinessDays(calendar, endISO, numberOfBusinessDays) {
+    if (typeof endISO !== "string" || !parseIsoDate(endISO))
+        return "";
+    if (!Number.isInteger(numberOfBusinessDays) || numberOfBusinessDays < 1)
+        return "";
+    if (!calendar.isBusinessDay(endISO))
+        return "";
+    const startISO = calendar.shiftBusinessDays(endISO, -(numberOfBusinessDays - 1));
+    return calendar.calcEndDateBusinessDays(startISO, numberOfBusinessDays) === endISO ? startISO : "";
 }
 function nextBusinessDayKr(iso) {
     return exports.KR_BUILTIN_CALENDAR.nextBusinessDay(iso);

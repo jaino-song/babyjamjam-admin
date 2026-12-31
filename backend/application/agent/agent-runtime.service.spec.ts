@@ -1829,7 +1829,7 @@ describe("AgentRuntimeService", () => {
         async function proposalDataFor(proposalExtras: Record<string, unknown>) {
             const capability = {
                 meta: {
-                    name: "clients.update", domain: "clients", version: "1.0.0", description: "Update client",
+                    name: "clients.update", domain: "clients", version: "1.1.0", description: "Update client",
                     risk: "reversible-write" as const, requiredRoles: ["admin"], renderer: "action-proposal" as const,
                     flagKey: "agent.capability.clients.update", sideEffect: true,
                     approvalPolicy: "structured" as const, idempotencyPolicy: "action-id" as const,

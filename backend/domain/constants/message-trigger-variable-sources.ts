@@ -51,6 +51,23 @@ export const MESSAGE_TRIGGER_AUTOMATIC_VARIABLE_KEYS: Readonly<
         "serviceEndDate",
         "buttonUrl",
         "serviceRecordUrl",
+        "serviceRecordLinks",
+    ],
+    [MessageTriggerTemplateKey.SERVICE_RECORD_REMINDER]: [
+        "employeeName",
+        "clientName",
+        "branchName",
+        "missedDate",
+        "serviceRecordUrl",
+        "serviceRecordLinks",
+    ],
+    [MessageTriggerTemplateKey.SERVICE_RECORD_MISSED_DATES]: [
+        "employeeName",
+        "clientName",
+        "branchName",
+        "missedDates",
+        "serviceRecordUrl",
+        "serviceRecordLinks",
     ],
     [MessageTriggerTemplateKey.CLIENT_GREETING]: ["name", "clientName", "phone"],
     [MessageTriggerTemplateKey.PRICE_INFO]: [

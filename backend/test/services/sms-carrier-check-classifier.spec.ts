@@ -2,6 +2,7 @@ import type { AligoSmsDeliveryDetailRow } from "domain/ports/aligo-sms-api.port"
 import {
     classifyCarrierCheck,
     formatCarrierFailureMessage,
+    isKnownFailure,
 } from "application/services/sms-carrier-check-classifier";
 
 const row = (receiver: string, smsState: string, sendDate: string | null = null): AligoSmsDeliveryDetailRow => ({
@@ -21,8 +22,8 @@ describe("classifyCarrierCheck", () => {
         expect(result.failures).toEqual([]);
         expect(result.unrecognizedStates).toEqual([]);
         expect(result.recipients).toEqual([
-            { receiver: "01011112222", smsState: "발송완료", sendDate: "2026-10-14 10:00:00", verdict: "success" },
-            { receiver: "01033334444", smsState: "성공", sendDate: null, verdict: "success" },
+            { receiver: "01011112222", smsState: "발송완료", sendDate: "2026-10-14 10:00:00", verdict: "success", exclusive: true },
+            { receiver: "01033334444", smsState: "성공", sendDate: null, verdict: "success", exclusive: true },
         ]);
     });
 
@@ -60,6 +61,7 @@ describe("classifyCarrierCheck", () => {
         );
         expect(result.outcome).toBe("failed");
         expect(result.recipients.map((r) => r.verdict)).toEqual(["failure", "missing"]);
+        expect(result.recipients).toMatchObject([{ exclusive: true }, { exclusive: false }]);
     });
 
     it("consumes one row per expected occurrence when the same number appears twice", () => {
@@ -69,6 +71,7 @@ describe("classifyCarrierCheck", () => {
         );
         expect(result.recipients.map((r) => r.verdict)).toEqual(["success", "missing"]);
         expect(result.outcome).toBe("unconfirmed");
+        expect(result.recipients).toMatchObject([{ exclusive: false }, { exclusive: false }]);
 
         const both = classifyCarrierCheck(
             ["01011112222", "01011112222"],
@@ -76,6 +79,62 @@ describe("classifyCarrierCheck", () => {
         );
         expect(both.recipients.map((r) => r.verdict)).toEqual(["success", "failure"]);
         expect(both.outcome).toBe("failed");
+        expect(both.recipients).toMatchObject([{ exclusive: true }, { exclusive: true }]);
+    });
+
+    it("marks a single matching row exclusive", () => {
+        const receiver = "01011112222";
+        const result = classifyCarrierCheck([receiver], [row(receiver, "가입자없음")]);
+        expect(result.recipients).toEqual([
+            { receiver, smsState: "가입자없음", sendDate: null, verdict: "failure", exclusive: true },
+        ]);
+    });
+
+    it.each([
+        { first: "가입자없음", second: "성공", verdict: "failure", outcome: "failed" },
+        { first: "성공", second: "가입자없음", verdict: "success", outcome: "delivered" },
+    ])("keeps the first row ($first) without treating it as exclusive", ({ first, second, verdict, outcome }) => {
+        const receiver = "01011112222";
+        const result = classifyCarrierCheck([receiver], [row(receiver, first, "first-date"), row(receiver, second)]);
+        expect(result).toEqual({
+            outcome,
+            recipients: [{ receiver, smsState: first, sendDate: "first-date", verdict, exclusive: false }],
+            failures: verdict === "failure" ? [{ receiver, smsState: first }] : [],
+            unrecognizedStates: [],
+        });
+    });
+
+    it("marks both occurrences non-exclusive when a twice-expected receiver has a third row", () => {
+        const receiver = "01011112222";
+        const result = classifyCarrierCheck([receiver, receiver], [
+            row(receiver, "발송완료"), row(receiver, "스팸차단"), row(receiver, "미분류"),
+        ]);
+        expect(result).toEqual({
+            outcome: "failed",
+            recipients: [
+                { receiver, smsState: "발송완료", sendDate: null, verdict: "success", exclusive: false },
+                { receiver, smsState: "스팸차단", sendDate: null, verdict: "failure", exclusive: false },
+            ],
+            failures: [{ receiver, smsState: "스팸차단" }],
+            unrecognizedStates: [],
+        });
+    });
+
+    it.each(["01099998888", ""])("invalidates all completeness evidence for an unattributed receiver %j", unexpected => {
+        const failed = "01011112222";
+        const delivered = "01033334444";
+        const result = classifyCarrierCheck([failed, delivered], [
+            row(failed, "가입자없음"), row(unexpected, "미분류"), row(delivered, "성공"),
+        ]);
+        expect(result).toEqual({
+            outcome: "failed",
+            recipients: [
+                { receiver: failed, smsState: "가입자없음", sendDate: null, verdict: "failure", exclusive: false },
+                { receiver: delivered, smsState: "성공", sendDate: null, verdict: "success", exclusive: false },
+            ],
+            failures: [{ receiver: failed, smsState: "가입자없음" }],
+            unrecognizedStates: [],
+        });
     });
 
     it("treats pending-like states as pending (unconfirmed)", () => {
@@ -118,6 +177,19 @@ describe("classifyCarrierCheck", () => {
 
         const reversed = classifyCarrierCheck(["01011112222"], [row("010-1111-2222", "발송완료")]);
         expect(reversed.outcome).toBe("delivered");
+    });
+});
+
+describe("isKnownFailure", () => {
+    it.each([
+        "가입자없음", "결번", "수신거부", "전원꺼짐", "단말기", "스팸", "번호이동",
+        "착신", "음영", "기타", "실패", "오류", "차단", "통신사 기타 원인",
+    ])("recognizes %s", state => {
+        expect(isKnownFailure(state)).toBe(true);
+    });
+
+    it.each(["발송 완료", "발송완료", "발송중", ""])("does not recognize %j as a known failure", state => {
+        expect(isKnownFailure(state)).toBe(false);
     });
 });
 

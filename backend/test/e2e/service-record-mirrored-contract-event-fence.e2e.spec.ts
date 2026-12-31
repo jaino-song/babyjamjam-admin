@@ -21,8 +21,6 @@ const describeE2E = process.env["SERVICE_RECORD_CONFIRM_E2E"] === "1" ? describe
 
 const ORIGINAL_END_DATE = new Date("2026-09-23T00:00:00.000Z");
 const REVISED_END_DATE = new Date("2026-09-29T00:00:00.000Z");
-const STALE_END_DATE = new Date("2026-09-20T00:00:00.000Z");
-const RACE_END_DATE = new Date("2026-09-18T00:00:00.000Z");
 
 type ConfirmFixture = Awaited<ReturnType<typeof createServiceRecordConfirmFixture>>;
 
@@ -36,63 +34,6 @@ type ContractDocumentOverrides = {
     sourceUpdatedDate?: Date;
     syncedAt?: Date;
 };
-
-type QueryBarrier = {
-    entered: Promise<void>;
-    arrive: () => void;
-    released: Promise<void>;
-    release: () => void;
-};
-
-function createQueryBarrier(): QueryBarrier {
-    let arrive!: () => void;
-    let release!: () => void;
-    const entered = new Promise<void>((resolve) => { arrive = resolve; });
-    const released = new Promise<void>((resolve) => { release = resolve; });
-    return { entered, arrive, released, release };
-}
-
-async function waitForBarrier(
-    barrier: Promise<void>,
-    label: string,
-    timeoutMs = 5_000,
-): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        await Promise.race([
-            barrier,
-            new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), timeoutMs);
-            }),
-        ]);
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-    }
-}
-
-function withClientReadBarrier(
-    client: PrismaClient,
-    clientId: number,
-    barrier: QueryBarrier,
-): PrismaClient {
-    let paused = false;
-    return client.$extends({
-        query: {
-            client: {
-                async findUnique({ args, query }) {
-                    const result = await query(args);
-                    const where = args.where as { id?: number } | undefined;
-                    if (!paused && where?.id === clientId) {
-                        paused = true;
-                        barrier.arrive();
-                        await barrier.released;
-                    }
-                    return result;
-                },
-            },
-        },
-    }) as unknown as PrismaClient;
-}
 
 function contractDetail(documentId: string, phone: string): EformsignApiDocumentResponse {
     return {
@@ -220,40 +161,15 @@ async function appendRevision(
     });
 }
 
-function createReconciler(
-    prisma: PrismaClient,
-    fixture: ConfirmFixture,
-    endDate: Date,
-    lifecyclePrisma: PrismaClient = prisma,
-) {
+function createReconciler(prisma: PrismaClient) {
     const mirrorRepository = new SbEformsignDocumentMirrorRepository(
         prisma as unknown as PrismaService,
     );
-    const linkMirroredDocumentByPhoneUsecase = createMirrorLinker(prisma);
-    const syncClientEndDateUsecase = {
-        executeFromDocument: jest.fn(async (
-            _branchId: string,
-            _documentId: string,
-            _detail: EformsignApiDocumentResponse,
-            options: {
-                persist?: (target: { clientId: number; endDate: Date }) => Promise<void>;
-            },
-        ) => {
-            if (!options.persist) throw new Error("Missing mirrored persistence callback");
-            await options.persist({ clientId: fixture.client.id, endDate });
-            return { clientId: fixture.client.id, endDate };
-        }),
-    };
-    const lifecycle = new ServiceRecordLifecycleService(
-        lifecyclePrisma as unknown as PrismaService, createHolidayCalendarStub(),
-    );
-    const reconciler = new ReconcileCompletedMirroredEformsignDocUsecase(
-        linkMirroredDocumentByPhoneUsecase,
-        syncClientEndDateUsecase as never,
+    return new ReconcileCompletedMirroredEformsignDocUsecase(
+        createMirrorLinker(prisma),
         mirrorRepository,
-        lifecycle,
+        new ServiceRecordLifecycleService(prisma as unknown as PrismaService, createHolidayCalendarStub()),
     );
-    return { reconciler, syncClientEndDateUsecase };
 }
 
 describeE2E("mirrored contract completion event ownership fence (real disposable PostgreSQL)", () => {
@@ -299,11 +215,7 @@ describeE2E("mirrored contract completion event ownership fence (real disposable
             data: { eDocId: currentDocument.documentId, endDate: REVISED_END_DATE },
         });
 
-        const { reconciler, syncClientEndDateUsecase } = createReconciler(
-            prisma,
-            fixture,
-            STALE_END_DATE,
-        );
+        const reconciler = createReconciler(prisma);
         // Match normal mirror completion: lifecycle initialization is enabled.
         await expect(reconciler.execute({
             documentId: oldDocument.documentId,
@@ -311,7 +223,6 @@ describeE2E("mirrored contract completion event ownership fence (real disposable
             options: { suppressOutboundAutomation: true },
         })).resolves.toBe("ambiguous");
 
-        expect(syncClientEndDateUsecase.executeFromDocument).toHaveBeenCalledTimes(1);
         await expect(prisma.client.findUniqueOrThrow({ where: { id: fixture.client.id } }))
             .resolves.toMatchObject({
                 eDocId: currentDocument.documentId,
@@ -332,7 +243,7 @@ describeE2E("mirrored contract completion event ownership fence (real disposable
             .resolves.toMatchObject({ clientId: fixture.client.id, revisionId: oldRevision.id });
     });
 
-    it("allows the current legacy mirror to reconcile its period", async () => {
+    it("allows the current legacy mirror to link its client", async () => {
         const fixture = await createServiceRecordConfirmFixture(prisma);
         const phone = `010${String((process.pid * 9_000 + Date.now()) % 100_000_000).padStart(8, "0")}`;
         await prisma.client.update({
@@ -357,7 +268,7 @@ describeE2E("mirrored contract completion event ownership fence (real disposable
             },
         });
 
-        const { reconciler } = createReconciler(prisma, fixture, REVISED_END_DATE);
+        const reconciler = createReconciler(prisma);
         await expect(reconciler.execute({
             documentId: legacyDocument.documentId,
             detail: legacyDocument.detail,
@@ -367,7 +278,6 @@ describeE2E("mirrored contract completion event ownership fence (real disposable
         await expect(prisma.client.findUniqueOrThrow({ where: { id: fixture.client.id } }))
             .resolves.toMatchObject({
                 eDocId: legacyDocument.documentId,
-                endDate: REVISED_END_DATE,
                 duration: 15,
                 fullPrice: "1500000",
                 grant: "900000",
@@ -378,7 +288,6 @@ describeE2E("mirrored contract completion event ownership fence (real disposable
                 currentRevisionId: null,
                 currentUsableRevisionId: null,
                 currentUsableDocumentVersion: null,
-                endDate: REVISED_END_DATE,
             });
     });
 
@@ -396,7 +305,7 @@ describeE2E("mirrored contract completion event ownership fence (real disposable
         });
 
         const beforeCase = await prisma.service_record_case.findUniqueOrThrow({ where: { id: fixture.record.id } });
-        const { reconciler } = createReconciler(prisma, fixture, ORIGINAL_END_DATE);
+        const reconciler = createReconciler(prisma);
         await expect(reconciler.execute({
             documentId: originalDocument.documentId,
             detail: originalDocument.detail,
@@ -459,84 +368,4 @@ describeE2E("mirrored contract completion event ownership fence (real disposable
                 createdDate: new Date("2028-01-01T00:00:00.000Z"),
             });
     });
-
-    it("rejects a stale mirrored completion when the pointer changes after the linker read", async () => {
-        const fixture = await createServiceRecordConfirmFixture(prisma);
-        const currentRevision = await appendRevision(prisma, fixture, "race-current");
-        const oldDocument = await createContractDocument(prisma, fixture, {
-            revisionId: null,
-            createdDate: new Date("2026-09-01T00:00:00.000Z"),
-            updatedDate: new Date("2026-09-01T00:00:00.000Z"),
-        });
-        const currentDocument = await createContractDocument(prisma, fixture, {
-            revisionId: currentRevision.id,
-            createdDate: new Date("2026-09-02T00:00:00.000Z"),
-            updatedDate: new Date("2026-09-02T00:00:00.000Z"),
-        });
-        await prisma.service_record_case.update({
-            where: { id: fixture.record.id },
-            data: {
-                currentRevisionId: null,
-                currentUsableRevisionId: null,
-                currentUsableDocumentVersion: null,
-                endDate: ORIGINAL_END_DATE,
-            },
-        });
-        await prisma.client.update({
-            where: { id: fixture.client.id },
-            data: { eDocId: oldDocument.documentId, endDate: ORIGINAL_END_DATE },
-        });
-
-        const barrier = createQueryBarrier();
-        const lifecyclePrisma = withClientReadBarrier(prisma, fixture.client.id, barrier);
-        const { reconciler } = createReconciler(
-            prisma,
-            fixture,
-            RACE_END_DATE,
-            lifecyclePrisma,
-        );
-        const reconciliation = reconciler.execute({
-            documentId: oldDocument.documentId,
-            detail: oldDocument.detail,
-            options: { suppressOutboundAutomation: true },
-        });
-
-        try {
-            await waitForBarrier(barrier.entered, "mirrored lifecycle client read");
-            await prisma.service_record_case.update({
-                where: { id: fixture.record.id },
-                data: {
-                    currentRevisionId: currentRevision.id,
-                    currentUsableRevisionId: currentRevision.id,
-                    currentUsableDocumentVersion: 2,
-                    endDate: REVISED_END_DATE,
-                },
-            });
-            await prisma.client.update({
-                where: { id: fixture.client.id },
-                data: { eDocId: currentDocument.documentId, endDate: REVISED_END_DATE },
-            });
-            barrier.release();
-            await expect(reconciliation).resolves.toBe("already_linked");
-        } finally {
-            barrier.release();
-            await Promise.allSettled([reconciliation]);
-        }
-
-        await expect(prisma.client.findUniqueOrThrow({ where: { id: fixture.client.id } }))
-            .resolves.toMatchObject({
-                eDocId: currentDocument.documentId,
-                endDate: REVISED_END_DATE,
-            });
-        await expect(prisma.service_record_case.findUniqueOrThrow({ where: { id: fixture.record.id } }))
-            .resolves.toMatchObject({
-                currentRevisionId: currentRevision.id,
-                currentUsableRevisionId: currentRevision.id,
-                currentUsableDocumentVersion: 2,
-                endDate: REVISED_END_DATE,
-            });
-        await expect(prisma.eformsign_doc.findUniqueOrThrow({ where: { id: oldDocument.id } }))
-            .resolves.toMatchObject({ clientId: fixture.client.id, revisionId: null });
-    });
-
 });

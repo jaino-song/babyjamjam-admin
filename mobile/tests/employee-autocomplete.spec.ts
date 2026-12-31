@@ -4,9 +4,9 @@ import { expect, test, type Page } from '@playwright/test';
 // /clients/new wizard — the beforeEach must complete step 0 first.
 
 // Canonical data-component values rendered by the wizard's provider-assignment card.
-// Producers: mobile/src/app/(shell)/clients/new/page.tsx:1034 (card),
-// :1038 / :1052 (primary/secondary EmployeeAutocomplete bases) and
-// mobile/src/components/app/ui/Autocomplete.tsx:209-214 (suffix derivation).
+// The employee card in clients/new/page.tsx passes its data-component base plus
+// _primary-field_autocomplete or _secondary-field_autocomplete to EmployeeAutocomplete.
+// The sub helper in Autocomplete.tsx appends the descendant suffixes.
 const EMPLOYEE_CARD =
   'mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card';
 const PRIMARY_AUTOCOMPLETE = `${EMPLOYEE_CARD}_primary-field_autocomplete`;
@@ -96,8 +96,8 @@ test.describe('EmployeeAutocomplete', () => {
     // Complete step 0 (basic info) to reach step 1 where the autocomplete mounts.
     await page.getByPlaceholder('홍길동').fill('홍테스트 고객');
     await page.getByPlaceholder('010-1234-5678').fill('01011112222');
-    await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-input"]').fill("19950101");
-    await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-input"]').fill("2026-06-15");
+    await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-pending_birthday-input"]').fill("19950101");
+    await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-pending_due-date-input"]').fill("2026-06-15");
     await page.getByPlaceholder('서울시 강남구...').fill('인천광역시 연수구 테스트로 10');
     await expect(
       page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card"] [data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field_helper"]')
@@ -121,7 +121,7 @@ test.describe('EmployeeAutocomplete', () => {
 
     await autocompleteInput.click();
     await expect(page.locator(`[data-component="${PRIMARY_AUTOCOMPLETE}_dropdown"]`)).toBeVisible();
-    await expect(page.locator(`[data-component="${PRIMARY_AUTOCOMPLETE}_toggle"]`)).toBeVisible();
+    await expect(page.locator(`[data-component="${PRIMARY_AUTOCOMPLETE}_add-button"]`)).toBeVisible();
   });
 
   test('keeps the manual-entry action visible while filtering', async ({ page }) => {
@@ -132,7 +132,7 @@ test.describe('EmployeeAutocomplete', () => {
 
     await autocompleteInput.fill('xyz-nonexistent');
     await expect(page.locator(`[data-component="${PRIMARY_AUTOCOMPLETE}_dropdown"]`)).toBeVisible();
-    await expect(page.locator(`[data-component="${PRIMARY_AUTOCOMPLETE}_toggle"]`)).toBeVisible();
+    await expect(page.locator(`[data-component="${PRIMARY_AUTOCOMPLETE}_add-button"]`)).toBeVisible();
   });
 
   test('opens the employee dialog with the typed name prefilled', async ({ page }) => {
@@ -145,7 +145,7 @@ test.describe('EmployeeAutocomplete', () => {
     });
 
     await autocompleteInput.fill(typedName);
-    await page.locator(`[data-component="${PRIMARY_AUTOCOMPLETE}_toggle"]`).click();
+    await page.locator(`[data-component="${PRIMARY_AUTOCOMPLETE}_add-button"]`).click();
 
     const employeeDialog = page.locator('[data-component="employees-form-dialog"]');
     await expect(employeeDialog).toBeVisible({ timeout: 5000 });

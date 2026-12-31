@@ -1,4 +1,6 @@
-import { CreateClientUsecase } from "application/usecases/client/create-client.usecase";
+import { BadRequestException, HttpException } from "@nestjs/common";
+import { CreateClientUsecase, isTerminatedClientCreateRefusal } from "application/usecases/client/create-client.usecase";
+import { codeOnlyProblemException } from "application/utils/problem-bodies";
 import { MockClientRepository } from "../../utils/mocks";
 import { createHolidayCalendarStub } from "../../utils/holiday-calendar.stub";
 import { createKrBusinessDayCalendar, KOREAN_HOLIDAY_CALENDAR } from "domain/utils/business-days";
@@ -12,15 +14,99 @@ const branchCalendar2026 = (extra: string[]) => createKrBusinessDayCalendar(
 describe("CreateClientUsecase", () => {
     let usecase: CreateClientUsecase;
     let mockRepository: MockClientRepository;
+    let holidayCalendar: ReturnType<typeof createHolidayCalendarStub>;
     const branchId = "org-1";
 
     beforeEach(() => {
         mockRepository = new MockClientRepository();
-        usecase = new CreateClientUsecase(mockRepository, createHolidayCalendarStub());
+        holidayCalendar = createHolidayCalendarStub();
+        usecase = new CreateClientUsecase(mockRepository, holidayCalendar);
     });
 
     afterEach(() => {
         mockRepository.reset();
+    });
+
+    describe("initial service status", () => {
+        const schedule = {
+            primaryEmployeeId: 1,
+            secondaryEmployeeId: null,
+            workAddress: "",
+            startDate: new Date("2026-05-04"),
+            endDate: new Date("2026-05-08"),
+        };
+        const params = {
+            name: "테스트 고객",
+            address: null,
+            phone: null,
+            type: null,
+            duration: 4,
+            fullPrice: null,
+            grant: null,
+            actualPrice: null,
+            startDate: schedule.startDate,
+            endDate: schedule.endDate,
+            careCenter: false,
+            voucherClient: false,
+            birthday: null,
+            dueDate: null,
+            birthDate: null,
+            serviceStatus: "terminated",
+            breastPump: false,
+        };
+
+        async function expectTerminatedRefusal(result: Promise<unknown>) {
+            await expect(result).rejects.toBeInstanceOf(HttpException);
+            const error = await result.catch((failure: unknown) => failure) as HttpException;
+            expect(error.getStatus()).toBe(400);
+            expect(error.getResponse()).toMatchObject({
+                code: "CLIENT_SERVICE_STATUS_INVALID",
+                reason: "terminated_on_create",
+            });
+        }
+
+        it("refuses terminated creation before reading the calendar or writing a client", async () => {
+            const create = jest.spyOn(mockRepository, "create");
+
+            await expectTerminatedRefusal(usecase.execute(branchId, params));
+
+            expect(holidayCalendar.forBranch).not.toHaveBeenCalled();
+            expect(create).not.toHaveBeenCalled();
+        });
+
+        it("refuses terminated creation before reading the calendar or writing a client and schedule", async () => {
+            const create = jest.spyOn(mockRepository, "create");
+            const createWithInitialSchedule = jest.spyOn(mockRepository, "createWithInitialSchedule");
+
+            await expectTerminatedRefusal(usecase.executeWithInitialSchedule(branchId, params, schedule));
+
+            expect(holidayCalendar.forBranch).not.toHaveBeenCalled();
+            expect(create).not.toHaveBeenCalled();
+            expect(createWithInitialSchedule).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["active", "pre_booking"],
+            ["replacement_requested", "replacement_requested"],
+        ])("accepts an initial schedule with %s and stores %s for an unconfirmed booking",
+            async (serviceStatus, storedStatus) => {
+                const result = await usecase.executeWithInitialSchedule(branchId, { ...params, serviceStatus }, schedule);
+
+                expect(result.client.serviceStatus).toBe(storedStatus);
+            },
+        );
+
+        it("recognises only the terminated create refusal by code and reason", async () => {
+            const refusal = await usecase.execute(branchId, params).catch((error: unknown) => error);
+
+            expect(isTerminatedClientCreateRefusal(refusal)).toBe(true);
+            expect(isTerminatedClientCreateRefusal(codeOnlyProblemException("REQUEST_CONFLICT", {
+                reason: "terminated_on_create",
+            }))).toBe(false);
+            expect(isTerminatedClientCreateRefusal(new BadRequestException({
+                code: "CLIENT_SERVICE_STATUS_INVALID",
+            }))).toBe(false);
+        });
     });
 
     describe("execute", () => {

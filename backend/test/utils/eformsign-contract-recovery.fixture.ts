@@ -28,6 +28,7 @@ export function runtimeFixture() {
             creationIntentId: null, draftIntentId: null, humanIntentId: null, phase: "reserved", claimEpoch: 0n, claimUserId: null, claimExpiresAt: null }],
         intents: [{ ...intentInput, id: I, providerDocumentId: null, status: "prepared", attemptCount: 0, startedAt: null, providerAcceptedAt: null,
             uncertainAt: null, uncertainReason: null, providerReceipt: null, reconciledAt: null, reconciledOutcome: null, reconciledByUserId: null, reconciliationReason: null, createdAt: now, updatedAt: now }],
+        failureEvents: [] as Array<{ branchId: string; jobId: string; ordinal: number; status: string }>,
         docs: [{ id: 11, documentId: "prior-doc", branchId: B, clientId: 2, statusType: "003", createdDate: new Date(now.getTime() - 1000), updatedDate: now, permanentPurgeRequestedAt: null, voidedAt: null }],
     };
     const flags = { casZero: false, jobZero: false, insertZero: false };
@@ -35,7 +36,10 @@ export function runtimeFixture() {
     const emptyJob = structuredClone(state.jobs[0]);
     const normalize = (value: any) => value === Prisma.DbNull || value === Prisma.JsonNull ? null : value;
     const change = (row: any, values: any) => { for (const [key, value] of Object.entries(values)) row[key] = value && typeof value === "object" && "increment" in value ? row[key] + value.increment : normalize(value); };
-    const rows = (table: string, where: any = {}) => state[table].filter((row: any) => where.branchId_clientId ? row.branchId === where.branchId_clientId.branchId && row.clientId === where.branchId_clientId.clientId : matchesWhere(row, where));
+    const rows = (table: string, where: any = {}) => {
+        if (table === "intents" && where.providerReceipt?.equals === Prisma.AnyNull) where = { ...where, providerReceipt: null };
+        return state[table].filter((row: any) => where.branchId_clientId ? row.branchId === where.branchId_clientId.branchId && row.clientId === where.branchId_clientId.clientId : matchesWhere(row, where));
+    };
     const model = (table: string) => ({
         findUnique: jest.fn(async ({ where }) => structuredClone(rows(table, where)[0] ?? null)),
         findFirst: jest.fn(async ({ where = {} }) => structuredClone(rows(table, where).sort((a: any, b: any) => (b.id ?? 0) - (a.id ?? 0))[0] ?? null)),
@@ -57,7 +61,11 @@ export function runtimeFixture() {
             Object.assign(row, { status: query.values[0], lastErrorCode: query.values[1], completedAt: new Date(), heartbeatAt: null, leaseToken: null });
             events.push("jobs.terminal"); return [snake(row)];
         }
-        if (/INSERT INTO eformsign_document_job/.test(text)) {
+        if (/FROM eformsign_document_job j\s+WHERE j\.id = /.test(text)) {
+            const row = state.jobs.find((job: any) => job.id === query.values[0] && job.branchId === query.values[1]);
+            return row && row.status === query.values[2] && !row.leaseToken && row.source === "staff" ? [{ id: row.id, branch_id: row.branchId, status: row.status }] : [];
+        }
+        if (/INSERT INTO eformsign_document_job\b/.test(text)) {
             if (flags.insertZero) return [];
             const columns = text.match(/eformsign_document_job\s*\(([^)]+)\)/)![1]!.split(",").map(value => value.trim());
             const entries = text.match(/VALUES\s*\(([\s\S]*?)\)\s*ON CONFLICT/)![1]!.split(",").map(value => value.trim());
@@ -93,7 +101,14 @@ export function runtimeFixture() {
         throw new Error(`Unexpected query: ${text}`);
     });
     tx.$executeRaw = jest.fn(async (query: Prisma.Sql) => {
-        sql.push(query); if (!query.text.includes("UPDATE eformsign_contract_authority")) throw new Error("unexpected write");
+        sql.push(query);
+        if (query.text.includes("pg_advisory_xact_lock")) { events.push("failure.lock"); return 1; }
+        if (query.text.includes("INSERT INTO \"eformsign_document_job_failure_events\"")) {
+            const [branchId, jobId, status] = query.values as string[];
+            state.failureEvents.push({ branchId, jobId, status, ordinal: state.failureEvents.filter((row: any) => row.branchId === branchId).length + 1 });
+            events.push("failure.event"); return 1;
+        }
+        if (!query.text.includes("UPDATE eformsign_contract_authority")) throw new Error("unexpected write");
         if (flags.casZero) return 0;
         const value = (column: string) => { const match = query.text.match(new RegExp(`(?:WHERE|AND) ${column} = \\$(\\d+)`)); if (!match) throw new Error(`missing CAS equality ${column}`); return query.values[Number(match[1]) - 1]; };
         const current = state.authorities.find((row: any) => ["branch_id", "client_id", "generation", "creation_job_id", "phase", "claim_epoch"].every(column => row[names[column] ?? column] === value(column)));

@@ -120,7 +120,6 @@ describe("EformsignWebhookService.claimCompletionFromStoredDetail (real reposito
         service = new EformsignWebhookService(
             new UpdateEformsignDocStatusUsecase(repository),
             { execute: jest.fn() } as never,
-            { execute: jest.fn(), executeFromDocument: jest.fn() } as never,
             { emit: jest.fn() } as never,
             { sendToBranchUsers: jest.fn().mockResolvedValue({ sent: 0, failed: 0 }) } as never,
             { getAccessToken: jest.fn(), getDocument: jest.fn() } as never,
