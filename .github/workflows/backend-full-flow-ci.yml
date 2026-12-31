@@ -106,7 +106,7 @@ jobs:
   message-automation-cron:
     needs: full-flow
     if: always() && !cancelled()
-    name: backend message-automation cron e2e · local stubs
+    name: backend message-automation cron and call-inbox e2e · local stubs
     timeout-minutes: 30
     runs-on: ubuntu-latest
     env:
@@ -163,6 +163,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install dependencies
+        id: install
         run: pnpm install --frozen-lockfile
 
       - name: Workflow contract tests
@@ -173,72 +174,10 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=4096
 
-  call-inbox:
-    needs: full-flow
-    if: always() && !cancelled()
-    name: backend call-inbox e2e · local stubs
-    timeout-minutes: 30
-    runs-on: ubuntu-latest
-    env:
-      CI: true
-      NODE_ENV: test
-      E2E_VENDOR_STUBS: '1'
-      EFORMSIGN_SERVICE_RECORD_TEMPLATE_ID: tpl-test
-      JWT_SECRET: e2e-dummy-jwt-signing-key-at-least-32-${{ github.run_id }}
-      AUTH_EMAIL_TOKEN_HMAC_SECRET: e2e-dummy-email-hmac-${{ github.run_id }}
-    services:
-      postgres:
-        image: postgres@sha256:c1b3783309b6499c795eed7c20135a1a4d25cae1b575c3d52c6f536129a1b109 # postgres:16
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
-        env:
-          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
-          GIT_HTTP_LOW_SPEED_TIME: '20'
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        if: steps.checkout.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
-          GIT_HTTP_LOW_SPEED_TIME: '20'
-        with:
-          persist-credentials: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
-        with:
-          run_install: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24'
-          cache: 'pnpm'
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      # scripts/run-call-inbox-e2e.mjs creates and drops its own uniquely-named
-      # disposable database on the service container (createdb/dropdb ship with
-      # the runner's preinstalled postgresql-client), so no DATABASE_URL is set
-      # at the job level — the runner injects its own.
+      # The call-inbox harness creates and drops its own disposable database.
       - name: Run call-inbox E2E against local vendor stubs
-        run: pnpm --filter ./backend run e2e:call-inbox
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: env -u DATABASE_URL -u DIRECT_URL pnpm --filter ./backend run e2e:call-inbox
         env:
           NODE_OPTIONS: --max-old-space-size=4096
 
