@@ -119,12 +119,26 @@ export function runtimeFixture() {
         return 1;
     });
     const prisma: any = { ...tx, $transaction: jest.fn(async (run: any) => { const before = structuredClone(state); try { return await run(tx); } catch (error) { Object.assign(state, before); throw error; } }) };
-    const options: any = { getConfiguredContractIdentity: jest.fn(() => ({ companyId: "company-abc", creatorId: "service@example.test" })), resolveEffectiveTemplateId: jest.fn((template?: string) => template ?? "template_ABC"), generateDocumentOptions: jest.fn((_data, access, refresh, template = "template_ABC") => ({
-        company: { id: "company-abc" }, user: { id: "service@example.test", type: "01", access_token: access, refresh_token: refresh }, mode: { type: "01", template_id: template } })) };
+    const options: any = { getConfiguredContractIdentity: jest.fn(() => ({ companyId: "company-abc", creatorId: "service@example.test" })), resolveEffectiveTemplateId: jest.fn((template?: string) => template ?? "template_ABC"), generateDocumentOptions: jest.fn((contract, access, refresh, template = "template_ABC") => ({
+        company: { id: "company-abc" }, user: { id: "service@example.test", type: "01", access_token: access, refresh_token: refresh }, mode: { type: "01", template_id: template },
+        prefill: {
+            document_name: "계약서",
+            fields: [
+                { id: "이용자 성명", value: contract.customerName, enabled: true, extra: "PRIVATE_FIELD" },
+                { id: "이용자 연락처", value: contract.customerContact },
+                { id: "제공인력 1 연락처", value: contract.caretaker1Contact },
+            ],
+            recipients: [
+                { step_idx: "2", step_type: "05", name: contract.customerName, id: "", sms: contract.customerContact, use_sms: true, extra: "PRIVATE_RECIPIENT" },
+                { step_idx: "3", step_type: "06", name: "제공기관 확인", id: "service@example.test", use_sms: false, use_mail: false },
+            ],
+            extra: "PRIVATE_PREFILL",
+        } })) };
     const workflow = { form_id: "template_ABC", config: { step_settings: [{ seq: 1, type: "write", step_group: 0 }, { seq: 2, type: "participant", step_group: 1 }, { seq: 3, type: "reviewer", step_group: 2 }, { seq: 4, type: "complete", step_group: 3 }] } };
     const remote: any = { id: "bound-doc", template: { id: "template_ABC" }, creator: { id: "service@example.test", recipient_type: "01" }, created_date: Date.now(), updated_date: Date.now(),
         current_status: { status_type: "001", step_type: "00", step_index: "1", step_group: 0, step_name: "write", expired_date: 0 } };
-    const provider: any = { getTemplateWorkflowConfig: jest.fn(async () => structuredClone(workflow)), getDocument: jest.fn(async () => structuredClone(remote)) };
+    const provider: any = { getTemplateWorkflowConfig: jest.fn(async () => structuredClone(workflow)), getDocument: jest.fn(async () => structuredClone(remote)),
+        findDocumentsByTitle: jest.fn().mockResolvedValue([]) };
     const credentials: any = { withCredentials: jest.fn(async (_principal, _capability, run) => run({ accessToken: "PRIVATE_ACCESS", refreshToken: "PRIVATE_REFRESH" })) };
     const draft: any = { dispatchDraft: jest.fn(async (params) => { events.push("draft.beforeOpen"); if (!await params.beforeOpen()) return { ok: false, uncertain: false, reason: "open-denied", durationMs: 0 }; events.push("draft.sdk"); return { ok: true, candidateDocumentId: "bound-doc", durationMs: 1 }; }) };
     const repository = new SbEformsignContractRecoveryRepository(prisma, options);
@@ -135,4 +149,13 @@ export function runtimeFixture() {
     }
     function forward() { Object.assign(remote.current_status, { status_type: "060", step_type: "05", step_index: "2", step_group: 1 }); }
     return { state, tx, prisma, options, repository, service, draft, provider, credentials, remote, events, sql, flags, manual, forward, snapshots };
+}
+
+export function freshManualFixture(customerName = data.customerName) {
+    const f = runtimeFixture();
+    const freshPayload = { ...payload, contractData: { ...data, customerName } };
+    const fingerprint = createHash("sha256").update(canonical(freshPayload)).digest("hex");
+    Object.assign(f.state.jobs[0], { status: "failed", leaseToken: null, completedAt: new Date(), payload: freshPayload, payloadFingerprint: fingerprint });
+    f.state.authorities[0].fingerprint = fingerprint;
+    return f;
 }

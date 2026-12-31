@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { runInNewContext } from "node:vm";
+
 import {
   claimEpochSchema, matchesManualRecoveryClaim, openManualRecoveryRequestSchema, openManualRecoveryResponseSchema,
   sanitizeManualRecoveryError, verifyManualRecoveryRequestSchema, verifyManualRecoveryResponseSchema,
@@ -6,6 +10,59 @@ import {
 const jobId = "abcdefab-1111-4111-8111-111111111111";
 const claim = { jobId, claimEpoch: "42", claimExpiresAt: "2026-12-30T05:40:00.000Z" };
 const document = { companyId: "company-abc", templateId: "template_ABC", documentId: "document012" };
+
+const smsRecipient = {
+  step_idx: "2", step_type: "05", name: "Test customer", id: "", sms: "01000000001", use_sms: true,
+};
+const reviewer = {
+  step_idx: "3", step_type: "06", name: "Test reviewer", id: "reviewer@example.test", use_sms: false, use_mail: true,
+};
+const bridgeSource = readFileSync(resolve(process.cwd(), "public/eformsign-recovery-bridge.js"), "utf8");
+
+it.each([
+  { label: "SMS-only participant", recipients: [smsRecipient, reviewer], accepted: true },
+  { label: "explicit boolean", recipients: [{ ...smsRecipient, use_mail: false }, reviewer], accepted: true },
+  { label: "explicit undefined", recipients: [{ ...smsRecipient, use_mail: undefined }, reviewer], accepted: false },
+  { label: "explicit null", recipients: [{ ...smsRecipient, use_mail: null }, reviewer], accepted: false },
+  { label: "explicit string", recipients: [{ ...smsRecipient, use_mail: "false" }, reviewer], accepted: false },
+  { label: "missing reviewer flag", recipients: [smsRecipient, { ...smsRecipient, step_type: "06" }], accepted: false },
+  { label: "participant with an email ID", recipients: [{ ...smsRecipient, id: reviewer.id }, reviewer], accepted: false },
+  { label: "participant with blank SMS", recipients: [{ ...smsRecipient, sms: " " }, reviewer], accepted: false },
+  { label: "participant with SMS disabled", recipients: [{ ...smsRecipient, use_sms: false }, reviewer], accepted: false },
+])("validates compose recipient shape at both boundaries for $label", ({ recipients, accepted }) => {
+  const draft = {
+    companyId: document.companyId,
+    templateId: document.templateId,
+    prefill: { document_name: `Test contract [${"a".repeat(32)}]`, fields: [], recipients },
+  };
+  const response = { ...claim, kind: "compose", document: draft };
+  const parsed = openManualRecoveryResponseSchema.safeParse(response);
+
+  const origin = "https://mobile.example.test";
+  const nonce = "a".repeat(64);
+  const parent = { postMessage: jest.fn() };
+  const bridgeWindow = { parent, location: { origin, hash: `#${nonce}` }, addEventListener: jest.fn() };
+  const bridgeDocument = window.document.implementation.createHTMLDocument();
+  const providerRoot = bridgeDocument.createElement("main");
+  providerRoot.id = "provider-root";
+  bridgeDocument.body.appendChild(providerRoot);
+  runInNewContext(bridgeSource, { window: bridgeWindow, document: bridgeDocument });
+  const [, onParentMessage] = bridgeWindow.addEventListener.mock.calls[0];
+  onParentMessage({
+    source: parent, origin, stopImmediatePropagation: jest.fn(),
+    data: { channel: "babyjamjam:eformsign-recovery", version: 1, nonce, type: "INIT_COMPOSE", document: draft },
+  });
+
+  expect({
+    response: parsed.success ? parsed.data : null,
+    scripts: bridgeDocument.scripts.length,
+    events: parent.postMessage.mock.calls.map(([message]) => message.type),
+  }).toStrictEqual({
+    response: accepted ? response : null,
+    scripts: accepted ? 1 : 0,
+    events: accepted ? ["READY"] : ["READY", "ERROR"],
+  });
+});
 
 it("accepts only the editable and verify-only claim variants", () => {
   expect(openManualRecoveryResponseSchema.parse({ ...claim, kind: "editable", document })).toHaveProperty("document", document);

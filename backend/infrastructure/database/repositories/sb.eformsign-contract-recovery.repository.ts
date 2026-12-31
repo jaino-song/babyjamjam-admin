@@ -10,7 +10,7 @@ import { normalizePhone } from "application/utils/normalize-phone";
 import { encodeEformsignStepRecipientTypes } from "domain/value-objects/eformsign-step-recipient-types";
 import { buildEformsignDispatchBusinessKey } from "application/services/eformsign-dispatch-boundary.service";
 import { EformsignDispatchIntentEntity, type EformsignDispatchAction, type EformsignDispatchIntentStatus } from "domain/entities/eformsign-dispatch-intent.entity";
-import { ContractRecoveryError, type ContractWorkerContext, type ContractRecoveryClaim, type ContractRecoveryState,
+import { ContractRecoveryError, EMBEDDED_CONTRACT_CREATE_EXPOSED, type ContractWorkerContext, type ContractRecoveryClaim, type ContractRecoveryState,
     type ContractDocumentEvidence, type IEformsignContractRecoveryRepository } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import type { PrepareEformsignDispatchIntentInput } from "domain/repositories/eformsign-dispatch-intent.repository.interface";
 import { lockAuthorityScope, compareAndSetAuthority, type AuthorityState, type AuthorityPatch } from "../utils/eformsign-contract-authority";
@@ -30,6 +30,14 @@ const intentEntity = (row: Intent) => new EformsignDispatchIntentEntity({ ...row
 function resumePayload(value: unknown): Record<string, unknown> {
     const payload = record(value); if (!payload) throw new ContractRecoveryError("RECOVERY_PAYLOAD_EXPIRED", 410, "payload_expired");
     const resume = { ...payload }; delete resume["contractDispatch"]; delete resume["contractDraft"]; return resume;
+}
+function embeddedDraft(state: Locked): ContractRecoveryState["embeddedCreate"] {
+    const draft = record(record(state.job.payload)?.["contractDraft"]);
+    if (draft?.["embeddedCreate"] === undefined) return undefined;
+    const embedded = record(draft["embeddedCreate"]), intentId = embedded?.["intentId"], title = embedded?.["title"];
+    if (typeof intentId !== "string" || intentId !== state.authority.draftIntentId
+        || typeof title !== "string" || !title.endsWith("]") || !/ \[[0-9a-f]{32}\]$/.test(title)) fail();
+    return { intentId, title };
 }
 
 /** Methods own their transactions. open deliberately commits stale-start repair before its separate, TTL-bound claim transaction. */
@@ -94,7 +102,7 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
     private async unresolvedCreation(tx: Prisma.TransactionClient, state: Locked) {
         return tx.eformsign_dispatch_intent.findFirst({ where: { branchId: state.job.branchId, clientId: state.job.clientId, action: "create", status: { in: ["started", "uncertain"] } }, select: { id: true } });
     }
-    private configuration(data: Record<string, unknown>, templateId: string, value: unknown) {
+    private configuration(data: Record<string, unknown>, templateId: string, value: unknown, embeddedTitle?: string) {
         const workflow = record(value);
         if (!workflow || workflow["templateId"] !== templateId || !Array.isArray(workflow["steps"]) || !Array.isArray(workflow["recipients"])) fail();
         const plan = { templateId, steps: workflow["steps"].map(step => { const row = record(step); if (!row) fail(); return { seq: row["seq"], type: row["type"], stepGroup: row["stepGroup"] }; }),
@@ -102,6 +110,12 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
         const options = this.options.generateDocumentOptions(data as unknown as ContractDataDto, "", "", templateId, plan as EformsignTemplateWorkflow);
         const companyId = options.company.id, creatorId = options.user.id;
         if (!companyId || !creatorId) fail();
+        if (embeddedTitle !== undefined) {
+            const prefix = options.prefill.document_name;
+            const qa = typeof data["customerName"] === "string" && data["customerName"].startsWith("QA-");
+            const base = `${qa ? "QA-" : ""}${prefix}`;
+            if (!embeddedTitle.startsWith(base) || !/^ \[[0-9a-f]{32}\]$/.test(embeddedTitle.slice(base.length)) || !embeddedTitle.endsWith("]")) fail();
+        }
         return { companyId, creatorId, workflow: plan };
     }
     private claimed(state: Locked, claim: ContractRecoveryClaim) {
@@ -140,9 +154,11 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
                 ...(frozen?.["workflow"] ? { workflow: frozen["workflow"] } : {}) };
         }
         const payload = settled || expired ? {} : record(state.job.payload)!;
+        const embeddedCreate = settled || expired ? undefined : embeddedDraft(state);
         const read = async (id: string | null) => { const row = id ? await tx.eformsign_dispatch_intent.findUnique({ where: { id } }) : null; return row ? intentEntity(row) : null; };
         return { jobId: state.job.id, branchId: a.branchId, clientId: a.clientId, generation: a.generation, fingerprint: a.fingerprint,
-            payload, ...(verificationOnly ? { verificationOnly } : {}), phase: a.phase, priorDocumentId: a.priorDocumentId, providerDocumentId: a.providerDocumentId,
+            payload, ...(verificationOnly ? { verificationOnly } : {}), ...(embeddedCreate ? { embeddedCreate } : {}),
+            phase: a.phase, priorDocumentId: a.priorDocumentId, providerDocumentId: a.providerDocumentId,
             claimEpoch: a.claimEpoch, claimUserId: a.claimUserId, claimExpiresAt: a.claimExpiresAt,
             creationIntent: await read(a.creationIntentId), draftIntent: await read(a.draftIntentId) };
     }
@@ -296,7 +312,7 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
         });
     }
     async readClaim(claim: ContractRecoveryClaim) { return this.prisma.$transaction(async tx => { const state = await this.load(tx, claim.jobId, claim.branchId); this.claimed(state, claim); return this.snapshot(tx, state); }); }
-    async beginDraft(claim: ContractRecoveryClaim, templateId: string, identity: { companyId: string; creatorId: string; workflow: unknown }) {
+    async beginDraft(claim: ContractRecoveryClaim, templateId: string, identity: { companyId: string; creatorId: string; workflow: unknown }, embeddedTitle?: string) {
         return this.prisma.$transaction(async tx => {
             const state = await this.load(tx, claim.jobId, claim.branchId); this.claimed(state, claim);
             const snapshot = await this.snapshot(tx, state), creation = snapshot.creationIntent;
@@ -304,32 +320,52 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
             if (snapshot.providerDocumentId || snapshot.draftIntent || !["reserved", "creation_pending", "creation_uncertain"].includes(snapshot.phase)
                 || (!this.noCreationEffects(state) && (!creation || creation.status !== "reconciled_not_delivered" || creation.reconciledOutcome !== "not_delivered"
                 || !creation.reconciledAt || !creation.reconciledByUserId || creation.providerDocumentId))) fail("RECOVERY_UNSUPPORTED", "unverified_creation");
+            if (embeddedTitle !== undefined && (!this.noCreationEffects(state) || state.job.leaseToken || state.job.documentId
+                || await tx.eformsign_dispatch_intent.findFirst({ where: { branchId: claim.branchId, clientId: snapshot.clientId,
+                    action: "create_draft", status: { in: ["started", "uncertain"] } }, select: { id: true } }))) fail("RECOVERY_UNSUPPORTED", "unverified_creation");
             const payload = resumePayload(state.job.payload), data = record(payload["contractData"]);
             if (!data || sha256CanonicalJson(payload) !== state.job.payloadFingerprint) fail();
             await this.liveAssignment(tx, state, data);
             const template = typeof data["area"] === "string" && data["area"] ? await tx.doc_template.findFirst({ where: { areaId: data["area"], area: { branchId: claim.branchId } } }) : null;
             if (this.options.resolveEffectiveTemplateId(template?.templateId) !== templateId) fail();
-            const savedIdentity = this.configuration(data, templateId, identity.workflow);
+            const savedIdentity = this.configuration(data, templateId, identity.workflow, embeddedTitle);
             if (identity.companyId !== savedIdentity.companyId || identity.creatorId !== savedIdentity.creatorId) fail();
             const result = await this.startIntent(tx, { branchId: claim.branchId, clientId: snapshot.clientId, action: "create_draft", generation: snapshot.generation,
                 templateId, businessKey: createHash("sha256").update(`contract-draft:${snapshot.generation}`).digest("hex"), fingerprint: snapshot.fingerprint });
-            if (result.disposition !== "claimed") fail("RECOVERY_UNSUPPORTED", "unverified_creation");
+            if (result.disposition !== "claimed" || (embeddedTitle !== undefined && result.intent.attemptCount !== 1)) fail("RECOVERY_UNSUPPORTED", "unverified_creation");
             await this.change(tx, state, { phase: "creation_pending", draftIntentId: result.intent.id });
-            await tx.eformsign_document_job.update({ where: { id: state.job.id }, data: { payload: { ...record(state.job.payload), contractDraft: { templateId, ...savedIdentity } } as Prisma.InputJsonValue } });
+            const embeddedCreate = embeddedTitle === undefined ? {} : { embeddedCreate: { intentId: result.intent.id, title: embeddedTitle } };
+            await tx.eformsign_document_job.update({ where: { id: state.job.id }, data: { payload: {
+                ...record(state.job.payload), contractDraft: { templateId, ...savedIdentity, ...embeddedCreate },
+            } as Prisma.InputJsonValue } });
             return result.intent;
         });
     }
-    async beforeDraftOpen(claim: ContractRecoveryClaim, intentId: string) {
+    async beforeDraftOpen(claim: ContractRecoveryClaim, intentId: string, embeddedTitle?: string) {
         try { return await this.prisma.$transaction(async tx => { const state = await this.load(tx, claim.jobId, claim.branchId); this.claimed(state, claim);
-            const data = record(resumePayload(state.job.payload)["contractData"]); if (!data) fail();
+            const payload = resumePayload(state.job.payload), data = record(payload["contractData"]); if (!data) fail();
             await this.liveAssignment(tx, state, data);
             const intent = await tx.eformsign_dispatch_intent.findUnique({ where: { id: intentId } });
-            return state.authority.phase === "creation_pending" && state.authority.draftIntentId === intentId && intent?.status === "started"; }); } catch { return false; }
+            const a = state.authority;
+            if (a.phase !== "creation_pending" || a.draftIntentId !== intentId || intent?.status !== "started") return false;
+            const embedded = embeddedDraft(state);
+            if (!embedded) return embeddedTitle === undefined;
+            if (embedded.title !== embeddedTitle || a.creationIntentId || a.humanIntentId || a.providerDocumentId || state.job.leaseToken
+                || state.job.documentId || intent.providerDocumentId || intent.attemptCount !== 1
+                || sha256CanonicalJson(payload) !== a.fingerprint) return false;
+            assertLinkedIntent(a, state.job, intent, "create_draft");
+            // Commit the possibility of a provider effect before the editor can be opened.
+            const changed = await tx.eformsign_dispatch_intent.updateMany({ where: intentIdentityWhere(intent),
+                data: { status: "uncertain", uncertainAt: new Date(), uncertainReason: EMBEDDED_CONTRACT_CREATE_EXPOSED } });
+            if (changed.count !== 1) fail();
+            await this.change(tx, state, { phase: "creation_uncertain" });
+            return true;
+        }); } catch { return false; }
     }
     async releaseDraftBeforeOpen(claim: ContractRecoveryClaim, intentId: string) {
         await this.prisma.$transaction(async tx => {
             const state = await this.load(tx, claim.jobId, claim.branchId);
-            if (state.authority.draftIntentId !== intentId || state.authority.phase !== "creation_pending") fail();
+            if (state.authority.draftIntentId !== intentId || state.authority.phase !== "creation_pending" || embeddedDraft(state)) fail();
             const released = await tx.eformsign_dispatch_intent.updateMany({ where: { id: intentId, action: "create_draft", generation: state.authority.generation, status: "started", providerDocumentId: null }, data: { status: "prepared", startedAt: null, reconciliationReason: "draft_released_before_open" } });
             if (released.count !== 1) fail();
             await this.change(tx, state, { draftIntentId: null, phase: "reserved" });
@@ -346,7 +382,7 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
     async recordDraftCandidate(claim: ContractRecoveryClaim, intentId: string, documentId: string) {
         await this.prisma.$transaction(async tx => {
             const state = await this.load(tx, claim.jobId, claim.branchId); this.claimed(state, claim);
-            if (state.authority.draftIntentId !== intentId || state.authority.phase !== "creation_pending") fail();
+            if (state.authority.draftIntentId !== intentId || state.authority.phase !== "creation_pending" || embeddedDraft(state)) fail();
             const result = await tx.eformsign_dispatch_intent.updateMany({ where: { id: intentId, action: "create_draft", generation: state.authority.generation, status: "started" },
                 data: { status: "accepted", providerDocumentId: documentId, providerAcceptedAt: new Date(), providerReceipt: { action: "01", code: "-1", documentId } } });
             if (result.count !== 1) fail();
@@ -503,5 +539,33 @@ export class SbEformsignContractRecoveryRepository implements IEformsignContract
         if (completed.count !== 1) fail();
     }
     async completeAutomatic(worker: ContractWorkerContext, evidence: ContractDocumentEvidence) { await this.prisma.$transaction(async tx => { const state = await this.load(tx, worker.jobId, undefined, evidence.documentId); this.worker(state, worker); await this.complete(tx, state, evidence, true); }); }
-    async completeManual(claim: ContractRecoveryClaim, evidence: ContractDocumentEvidence) { await this.prisma.$transaction(async tx => { const state = await this.load(tx, claim.jobId, claim.branchId, evidence.documentId); this.claimed(state, claim); await this.complete(tx, state, evidence, false); }); }
+    private async recordEmbeddedCandidate(tx: Prisma.TransactionClient, state: Locked, intentId: string, evidence: ContractDocumentEvidence) {
+        const a = state.authority, embedded = embeddedDraft(state);
+        const frozen = record(record(state.job.payload)?.["contractDraft"]);
+        if (!embedded || embedded.intentId !== intentId || !evidence.confirmed || evidence.documentName !== embedded.title
+            || evidence.companyId !== frozen?.["companyId"] || evidence.creatorId !== frozen?.["creatorId"] || evidence.templateId !== frozen?.["templateId"]
+            || a.phase !== "creation_uncertain" || a.creationIntentId || a.humanIntentId || a.providerDocumentId || a.priorDocumentId === evidence.documentId
+            || sha256CanonicalJson(resumePayload(state.job.payload)) !== a.fingerprint) fail();
+        const intent = await tx.eformsign_dispatch_intent.findUnique({ where: { id: intentId } });
+        if (!intent || intent.status !== "uncertain" || intent.uncertainReason !== EMBEDDED_CONTRACT_CREATE_EXPOSED
+            || intent.providerDocumentId || intent.attemptCount !== 1 || !intent.uncertainAt
+            || !(evidence.createdAt >= intent.uncertainAt)) fail();
+        assertLinkedIntent(a, state.job, intent, "create_draft");
+        const result = await tx.eformsign_dispatch_intent.updateMany({ where: intentIdentityWhere(intent), data: {
+            providerDocumentId: evidence.documentId,
+            providerReceipt: { source: "provider_get_document", documentId: evidence.documentId,
+                statusType: evidence.statusType, stepType: evidence.stepType, stepIndex: evidence.stepIndex },
+        } });
+        if (result.count !== 1) fail();
+    }
+    async completeManual(claim: ContractRecoveryClaim, evidence: ContractDocumentEvidence, embeddedIntentId?: string) {
+        await this.prisma.$transaction(async tx => {
+            const state = await this.load(tx, claim.jobId, claim.branchId, evidence.documentId); this.claimed(state, claim);
+            if (state.authority.phase !== "closed") {
+                if (embeddedIntentId !== undefined) await this.recordEmbeddedCandidate(tx, state, embeddedIntentId, evidence);
+                else if (embeddedDraft(state)) fail();
+            }
+            await this.complete(tx, state, evidence, false);
+        });
+    }
 }

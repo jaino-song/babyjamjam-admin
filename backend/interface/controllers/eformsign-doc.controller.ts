@@ -6,6 +6,7 @@ import {
     Body,
     Controller,
     Get,
+    Headers,
     HttpCode,
     HttpStatus,
     ConflictException,
@@ -767,9 +768,11 @@ export class EformsignDocController {
     async openManualDocumentJobRecovery(
         @CurrentTenant() tenant: EformsignProviderPrincipal, @Req() request: { user?: { userId?: string } },
         @Param("jobId", new ParseUUIDPipe()) jobId: string, @Body() body: unknown, @Res() response: Response,
+        @Headers("x-eformsign-editor") editor?: string,
     ) {
         assertEmptyManualRecoveryBody(body);
-        return this.manualRecoveryResponse(tenant, request, response, principal => this.manualRecovery!.open(jobId, principal));
+        return this.manualRecoveryResponse(tenant, request, response, principal =>
+            this.manualRecovery!.open(jobId, principal, editor === "embedded-create-v1"));
     }
 
     @Post("jobs/:jobId/recovery/verify")

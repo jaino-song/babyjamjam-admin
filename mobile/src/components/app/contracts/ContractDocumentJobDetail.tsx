@@ -34,6 +34,10 @@ const CONFIRM = {
 };
 type Command = keyof typeof CONFIRM;
 
+const composeDeadlineFormat = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit", second: "2-digit",
+});
+
 interface Props {
   "data-component": string;
   branchId: string;
@@ -165,7 +169,12 @@ export function ContractDocumentJobDetail({
             <div data-component={`${recoveryBase}_header`} data-slot="header" className="flex shrink-0 items-center justify-between gap-2 border-b px-4 pb-3 pt-[max(env(safe-area-inset-top),0.75rem)]">
               <div>
                 <DialogTitle data-component={`${recoveryBase}_header_title`}>전자문서 수동 전송</DialogTitle>
-                <DialogDescription data-component={`${recoveryBase}_header_description`} className="mt-1">전송 결과가 확인되면 화면이 닫혀요.</DialogDescription>
+                <DialogDescription data-component={`${recoveryBase}_header_description`} className="mt-1"
+                  aria-live={recovery.composeDeadline ? "polite" : undefined}>
+                  {recovery.composeDeadline
+                    ? `${recovery.composeClosingSoon ? "편집 시간이 1분 이하로 남았어요. " : ""}${composeDeadlineFormat.format(new Date(recovery.composeDeadline))}에 편집기가 닫혀요. 전송 전에 닫으면 작성 내용을 잃을 수 있어요.`
+                    : "전송 결과가 확인되면 화면이 닫혀요."}
+                </DialogDescription>
               </div>
               <Button type="button" size="icon" variant="ghost" aria-label="편집기 닫기" data-component={`${recoveryBase}_header_close`} onClick={recovery.close}>
                 <X aria-hidden="true" />

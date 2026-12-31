@@ -22,6 +22,14 @@ const job: ContractJob = {
 };
 const doc = { companyId: "company", templateId: "template", documentId: "same-document" };
 const editable = () => ({ jobId, claimEpoch: "4", claimExpiresAt: new Date(Date.now() + 600_000).toISOString(), kind: "editable", document: doc });
+const compose = (remaining = 600_000) => ({
+  jobId, claimEpoch: "4", claimExpiresAt: new Date(Date.now() + remaining).toISOString(), kind: "compose",
+  document: { companyId: doc.companyId, templateId: doc.templateId, prefill: {
+    document_name: `계약서 [${"a".repeat(32)}]`,
+    fields: [{ id: "이용자 성명", value: "테스트 고객" }],
+    recipients: [{ step_idx: "2", step_type: "05", name: "테스트 고객", id: "", use_sms: true, use_mail: false }],
+  } },
+});
 const verified = { jobId, claimEpoch: "4", kind: "verified" };
 
 function response(data: unknown, status = 200) {
@@ -70,12 +78,13 @@ afterEach(() => {
   document.cookie = "selected_branch_id=; Max-Age=0; path=/";
 });
 
-function mount() {
+function mount(reactStrictMode = false) {
   const onContractsChanged = jest.fn();
   const view = render(
     <QueryClientProvider client={queryClient}>
       <ContractDocumentJobsNotice data-component="mobile_contracts_page_document-jobs" branchId={branchId} onContractsChanged={onContractsChanged} />
     </QueryClientProvider>,
+    { reactStrictMode },
   );
   return { onContractsChanged, ...view };
 }
@@ -191,6 +200,81 @@ it("uses server-only verification for verify_only, including a pending result", 
   fireEvent.click(check);
   await waitFor(() => expect(onContractsChanged).toHaveBeenCalledTimes(1));
   expect(openRecovery).toHaveBeenCalledTimes(1);
+});
+
+it("initializes compose once under Strict Mode and only confirms via the verification epoch", async () => {
+  const claim = compose();
+  openRecovery.mockResolvedValueOnce(response(claim));
+  verifyRecovery.mockResolvedValueOnce(response({ ...verified, kind: "pending" }));
+  const { onContractsChanged } = mount(true);
+  await selectJob();
+  const { frame, nonce, post } = await openEditor();
+  const source = frame.contentWindow;
+  const editor = screen.getByRole("dialog", { name: "전자문서 수동 전송" });
+  expect(editor).toHaveAccessibleDescription(/편집기가 닫혀요.*작성 내용을 잃을 수 있어요/);
+  emit(frame, nonce, "CHANGED");
+  emit(frame, nonce, "READY", { source: window });
+  expect(post).not.toHaveBeenCalled();
+  expect(verifyRecovery).not.toHaveBeenCalled();
+
+  emit(frame, nonce, "READY");
+  emit(frame, nonce, "READY");
+  expect(post.mock.calls).toEqual([[{
+    channel: RECOVERY_BRIDGE_CHANNEL, version: 1, nonce, type: "INIT_COMPOSE", document: claim.document,
+  }, window.location.origin]]);
+  emit(frame, nonce, "CHANGED", { data: { channel: RECOVERY_BRIDGE_CHANNEL, version: 1, nonce, type: "CHANGED", documentId: "discarded" } });
+  expect(verifyRecovery).not.toHaveBeenCalled();
+  emit(frame, nonce, "CHANGED");
+  emit(frame, nonce, "CHANGED", { source });
+  emit(frame, nonce, "READY", { source });
+  expect(openRecovery).toHaveBeenCalledTimes(1);
+  expect(verifyRecovery).toHaveBeenCalledTimes(1);
+  expect(verifyRecovery).toHaveBeenCalledWith(expect.objectContaining({ body: '{"claimEpoch":"4"}' }));
+  expect(onContractsChanged).not.toHaveBeenCalled();
+  expect(screen.queryByTitle("이폼사인 수동 전송")).toBeNull();
+  expect(post.mock.calls).toHaveLength(2);
+  expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ type: "CLOSE" }), window.location.origin);
+  fireEvent.click(await screen.findByRole("button", { name: "전송 결과 다시 확인" }));
+  await waitFor(() => expect(onContractsChanged).toHaveBeenCalledTimes(1));
+});
+
+it("warns before the compose deadline and then closes the editor without issuing verification", async () => {
+  jest.useFakeTimers();
+  try {
+    openRecovery.mockImplementationOnce(() => response(compose(120_000)));
+    mount();
+    await selectJob();
+    const { frame, nonce, post } = await openEditor();
+    emit(frame, nonce, "READY");
+    expect(screen.queryByText(/편집 시간이 1분 이하/)).toBeNull();
+    act(() => jest.advanceTimersByTime(60_000));
+    expect(screen.getByText(/편집 시간이 1분 이하/)).toBeVisible();
+    expect(screen.getByTitle("이폼사인 수동 전송")).toBe(frame);
+    await act(async () => { jest.advanceTimersByTime(60_000); });
+    expect(screen.queryByTitle("이폼사인 수동 전송")).toBeNull();
+    expect(screen.getByText(/사용 시간이 지났어요/)).toBeVisible();
+    expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ type: "CLOSE" }), window.location.origin);
+    expect(verifyRecovery).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it("closes compose before sending without verification or a replay", async () => {
+  openRecovery.mockResolvedValueOnce(response(compose()));
+  const { onContractsChanged } = mount();
+  await selectJob();
+  const { frame, nonce, post } = await openEditor();
+  const source = frame.contentWindow;
+  emit(frame, nonce, "READY");
+  fireEvent.click(screen.getByRole("button", { name: "편집기 닫기" }));
+  emit(frame, nonce, "READY", { source });
+  emit(frame, nonce, "CHANGED", { source });
+  await waitFor(() => expect(screen.queryByTitle("이폼사인 수동 전송")).toBeNull());
+  expect(post.mock.calls.map(([message]) => message.type)).toEqual(["INIT_COMPOSE", "CLOSE"]);
+  expect(openRecovery).toHaveBeenCalledTimes(1);
+  expect(verifyRecovery).not.toHaveBeenCalled();
+  expect(onContractsChanged).not.toHaveBeenCalled();
 });
 
 it.each([

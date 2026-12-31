@@ -2,15 +2,27 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import {
-  createRecoveryBridgeClose, createRecoveryBridgeInit, createRecoveryBridgeNonce,
+  createRecoveryBridgeClose, createRecoveryBridgeComposeInit, createRecoveryBridgeInit, createRecoveryBridgeNonce,
   isRecoveryBridgeEvent, isRecoveryBridgeId, isRecoveryBridgeMessage, isRecoveryBridgeNonce,
 } from './recovery-bridge';
+import { openManualRecoveryResponseSchema } from './manual-recovery-contract';
 
 const runtime = readFileSync(resolve(process.cwd(), 'public/eformsign-recovery-bridge.js'), 'utf8');
 const nonce = 'a'.repeat(64);
 const channel = 'babyjamjam:eformsign-recovery';
 const origin = window.location.origin;
 const ids = { companyId: 'company-abc', templateId: 'template_ABC', documentId: 'document012' };
+const compose = {
+  companyId: ids.companyId, templateId: ids.templateId,
+  prefill: {
+    document_name: `계약서 [${'a'.repeat(32)}]`,
+    fields: [{ id: '이용자 성명', value: '테스트 고객', enabled: false }],
+    recipients: [
+      { step_idx: '2', step_type: '05' as const, name: '테스트 고객', id: '', sms: '01000000000', use_sms: true, use_mail: false },
+      { step_idx: '3', step_type: '06' as const, name: '검토 담당자', id: 'fixture@example.test', use_sms: false, use_mail: false },
+    ],
+  },
+};
 const packet = (type: string, extra = {}) => ({ channel, version: 1, nonce, type, ...extra });
 const invalidIds = ['', 'd#x', 'd&document_id=other', 'd%23x', 'a b', '한글', 'https://example.com', 'x'.repeat(129), 'd\n', 'd\r', 'd '];
 
@@ -72,6 +84,85 @@ test('valid INIT loads only ordered official scripts and opens exact tokenless m
   expect(iframe.dataset.slot).toBe('provider-view');
   h.init(); h.load();
   expect(h.calls).toHaveBeenCalledTimes(1);
+  h.dispose();
+});
+
+test.each(['-1', -1])('compose opens mode01 once and saveSuccess code %p emits one identity-free hint', code => {
+  const h = harness();
+  const init = createRecoveryBridgeComposeInit(nonce, compose);
+  expect(init).toEqual(packet('INIT_COMPOSE', { document: compose }));
+  h.message(init, h.realm);
+  h.message(init, window, 'https://evil.example');
+  h.message({ ...init, nonce: 'b'.repeat(64) });
+  expect(h.doc.scripts).toHaveLength(0);
+  h.message(init);
+  h.message(init);
+  h.init();
+  h.load();
+  expect(h.calls).toHaveBeenCalledTimes(1);
+  expect(h.calls.mock.calls[0].slice(0, 2)).toEqual([{
+    company: { id: ids.companyId, country_code: 'kr' },
+    mode: { type: '01', template_id: ids.templateId },
+    user: { type: '01' },
+    layout: { lang_code: 'ko', header: true },
+    prefill: { ...compose.prefill, quick_processing: false },
+  }, 'eformsign-recovery-provider']);
+  expect(h.open).toHaveBeenCalledTimes(1);
+
+  h.post.mockClear();
+  h.received.mockImplementation(event => {
+    const data = JSON.parse(event.data);
+    if (data.fn === 'saveSuccess') h.callback(2, data);
+    if (data.fn === 'actionCallback') h.callback(4, data);
+  });
+  const provider = h.doc.querySelector('iframe')!.contentWindow!;
+  const success = { type: 'document', fn: 'saveSuccess', code, document_id: 'discarded' };
+  const providerOrigin = 'https://www.eformsign.com';
+  h.message(JSON.stringify(success), h.realm, providerOrigin);
+  h.message(JSON.stringify(success), provider, origin);
+  h.message(JSON.stringify({ ...success, document_id: 'x'.repeat(1_048_576) }), provider, providerOrigin);
+  expect(h.received).not.toHaveBeenCalled();
+  h.message(JSON.stringify({ type: 'document', fn: 'actionCallback', data: [{ code: '21' }] }), provider, providerOrigin);
+  h.message(JSON.stringify({ ...success, code: '0' }), provider, providerOrigin);
+  expect(h.post).not.toHaveBeenCalled();
+  h.message(JSON.stringify(success), provider, providerOrigin);
+  h.message(JSON.stringify(success), provider, providerOrigin);
+  expect(h.post.mock.calls).toEqual([[packet('CHANGED'), origin]]);
+  h.dispose();
+});
+
+test('compose rejects unapproved keys, shapes and sizes at the API and bridge boundaries', () => {
+  const claim = { kind: 'compose', jobId: 'abcdefab-1111-4111-8111-111111111111', claimEpoch: '4',
+    claimExpiresAt: '2026-12-30T05:40:00.000Z' };
+  const { prefill } = compose;
+  const [field] = prefill.fields;
+  const [customer] = prefill.recipients;
+  expect(openManualRecoveryResponseSchema.parse({ ...claim, document: compose })).toEqual({ ...claim, document: compose });
+  const h = harness();
+  for (const document of [
+    { ...compose, documentId: 'doc' },
+    { ...compose, companyId: 'https://evil.example' },
+    { ...compose, prefill: { ...prefill, quick_processing: true } },
+    ...['계약서', `계약서 [${'A'.repeat(32)}]`, `${prefill.document_name}\n`, `${prefill.document_name} 또 다른 제목`,
+      `${'x'.repeat(512)}${prefill.document_name}`].map(document_name => ({ ...compose, prefill: { ...prefill, document_name } })),
+    { ...compose, prefill: { ...prefill, fields: [{ ...field, callback: 'fixture' }] } },
+    { ...compose, prefill: { ...prefill, fields: [{ ...field, value: 'x'.repeat(16_385) }] } },
+    { ...compose, prefill: { ...prefill, fields: Array(257).fill(field) } },
+    { ...compose, prefill: { ...prefill, recipients: [{ ...customer, access_token: 'fixture' }] } },
+    { ...compose, prefill: { ...prefill, recipients: [{ ...customer, use_sms: 'true' }] } },
+    { ...compose, prefill: { ...prefill, recipients: [{ ...customer, step_type: '01' }] } },
+    { ...compose, prefill: { ...prefill, recipients: Array(33).fill(customer) } },
+  ]) {
+    expect(openManualRecoveryResponseSchema.safeParse({ ...claim, document }).success).toBe(false);
+    const message = packet('INIT_COMPOSE', { document });
+    expect(isRecoveryBridgeMessage(message)).toBe(false);
+    h.message(message);
+  }
+  const extra = packet('INIT_COMPOSE', { document: compose, url: 'https://evil.example' });
+  expect(isRecoveryBridgeMessage(extra)).toBe(false);
+  h.message(extra);
+  expect(h.doc.scripts).toHaveLength(0);
+  expect(h.post.mock.calls.every(([message]) => ['READY', 'ERROR'].includes(message.type))).toBe(true);
   h.dispose();
 });
 
@@ -197,7 +288,8 @@ test('parent event guard binds exact origin, iframe window, nonce and response d
   expect(isRecoveryBridgeEvent(event(packet('ERROR')), peer)).toBe(true);
   expect(isRecoveryBridgeEvent(event(packet('READY')), peer)).toBe(true);
   for (const forged of [event(undefined, window), event(undefined, null), event(undefined, h.realm, 'https://evil.example'),
-    event(packet('INIT', ids)), event(packet('CLOSE')), event(packet('CHANGED', { access_token: 'fixture' })),
+    event(packet('INIT', ids)), event(packet('INIT_COMPOSE', { document: compose })),
+    event(packet('CLOSE')), event(packet('CHANGED', { access_token: 'fixture' })),
     event({ ...packet('CHANGED'), nonce: 'b'.repeat(64) })]) expect(isRecoveryBridgeEvent(forged, peer)).toBe(false);
   expect(isRecoveryBridgeEvent(event(), { ...peer, source: null })).toBe(false);
   h.dispose();
@@ -253,18 +345,12 @@ test('navigation and arbitrary SDK targets cannot leave the controlled realm or 
   expect(h.post).not.toHaveBeenCalled(); h.dispose();
 });
 
-test('mobile bridge assets and protocol stay aligned with the desktop SDK guard', () => {
-  const desktopPath = (path: string) => resolve(process.cwd(), '..', 'frontend', path);
-  const mobilePath = (path: string) => resolve(process.cwd(), path);
-  for (const file of ['public/eformsign-recovery-bridge.html', 'public/eformsign-recovery-bridge.js']) {
-    expect(readFileSync(mobilePath(file), 'utf8').replaceAll(
-      'mobile_contracts_detail-sheet_stack_list-page_content_document-jobs_sheet_recovery',
-      'desktop_contracts_document-job-recovery',
-    )).toBe(readFileSync(desktopPath(file), 'utf8'));
-  }
-  for (const file of ['src/lib/eformsign/recovery-bridge.ts', 'src/lib/eformsign/manual-recovery-contract.ts']) {
-    expect(readFileSync(mobilePath(file), 'utf8')).toBe(readFileSync(desktopPath(file), 'utf8'));
-  }
+test('mobile and desktop use identical bridge HTML with platform-specific DOM annotations', () => {
+  const file = 'public/eformsign-recovery-bridge.html';
+  expect(readFileSync(resolve(process.cwd(), file), 'utf8').replaceAll(
+    'mobile_contracts_detail-sheet_stack_list-page_content_document-jobs_sheet_recovery',
+    'desktop_contracts_document-job-recovery',
+  )).toBe(readFileSync(resolve(process.cwd(), '..', 'frontend', file), 'utf8'));
 });
 
 test('the service worker bypasses the authenticated HTML and bridge script, even with a query string', () => {

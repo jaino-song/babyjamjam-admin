@@ -1,7 +1,173 @@
 import { ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { OutboundRecipientBlockedError } from "infrastructure/config/outbound-recipient-policy";
 import { SbEformsignDocumentJobRepository } from "infrastructure/database/repositories/sb.eformsign-document-job.repository";
-import { runtimeFixture, B, U, J, G, I, F, data, worker, principal, intentInput, workflowPlan } from "../utils/eformsign-contract-recovery.fixture";
+import { runtimeFixture, freshManualFixture, B, U, J, G, I, F, data, worker, principal, intentInput, workflowPlan } from "../utils/eformsign-contract-recovery.fixture";
+
+describe("one-shot embedded contract creation", () => {
+    function providerCandidate(f: ReturnType<typeof freshManualFixture>) {
+        const marker = f.state.jobs[0].payload.contractDraft.embeddedCreate;
+        const intent = f.state.intents.find((row: { id: string }) => row.id === marker.intentId);
+        const created = intent.uncertainAt.getTime() + 1;
+        f.forward();
+        Object.assign(f.remote, {
+            document_name: marker.title, created_date: created, updated_date: created,
+            fields: [
+                { id: "이용자 성명", value: data.customerName },
+                { id: "이용자 연락처", value: "+82 10-1234-5678" },
+                { id: "제공인력 1 연락처", value: "010-9876-5432" },
+            ],
+        });
+        f.remote.current_status.step_recipients = [{ recipient_type: "02", name: data.customerName, sms: "010-1234-5678" }];
+        f.provider.findDocumentsByTitle.mockResolvedValue([{ id: f.remote.id, document_name: marker.title }]);
+        return { intent, title: marker.title };
+    }
+
+    it.each(["Fixture", "QA-Fixture"])("persists an uncertain intent before exposing a strict compose response for %s", async customerName => {
+        const f = freshManualFixture(customerName);
+        const result = await f.service.open(J, principal, true);
+        const { intent, title } = providerCandidate(f);
+        expect(title).toMatch(customerName.startsWith("QA-") ? /^QA-계약서 \[[a-f0-9]{32}\]$/ : /^계약서 \[[a-f0-9]{32}\]$/);
+        expect(result).toEqual({
+            kind: "compose", jobId: J, claimEpoch: "1", claimExpiresAt: expect.any(String),
+            document: {
+                companyId: "company-abc", templateId: "template_ABC",
+                prefill: {
+                    document_name: title,
+                    fields: [
+                        { id: "이용자 성명", value: customerName, enabled: true },
+                        { id: "이용자 연락처", value: data.customerContact },
+                        { id: "제공인력 1 연락처", value: data.caretaker1Contact },
+                    ],
+                    recipients: [
+                        { step_idx: "2", step_type: "05", name: customerName, id: "", sms: data.customerContact, use_sms: true },
+                        { step_idx: "3", step_type: "06", name: "제공기관 확인", id: "service@example.test", use_sms: false, use_mail: false },
+                    ],
+                },
+            },
+        });
+        expect(intent).toMatchObject({ status: "uncertain", attemptCount: 1, providerDocumentId: null, providerReceipt: null, uncertainAt: expect.any(Date) });
+        expect(f.state.authorities[0]).toMatchObject({ phase: "creation_uncertain", draftIntentId: intent.id, humanIntentId: null });
+        expect(f.draft.dispatchDraft).not.toHaveBeenCalled();
+        expect(f.provider.getDocument).not.toHaveBeenCalled();
+    });
+
+    it("keeps opted-in opens on the existing path for a reconciled creation intent", async () => {
+        const f = runtimeFixture();
+        f.manual();
+        await expect(f.service.open(J, principal, true)).resolves.toMatchObject({ kind: "editable" });
+        expect(f.draft.dispatchDraft).toHaveBeenCalledTimes(1);
+    });
+
+    it("enforces the creation recipient policy before starting an intent", async () => {
+        const f = freshManualFixture();
+        const env = jest.replaceProperty(process, "env", {
+            ...process.env, OUTBOUND_ALLOWLIST_REQUIRED: "true", SMS_RECIPIENT_ALLOWLIST: "01000000001",
+        });
+        try {
+            await expect(f.service.open(J, principal, true)).rejects.toMatchObject({ reason: "draft_unavailable" });
+        } finally {
+            env.restore();
+        }
+        expect(f.state.authorities[0]).toMatchObject({ phase: "reserved", draftIntentId: null });
+        expect(f.draft.dispatchDraft).not.toHaveBeenCalled();
+    });
+
+    it.each(["before", "after"])("never re-exposes a compose session interrupted %s the exposure commit", async interrupted => {
+        const f = freshManualFixture();
+        const gate = f.repository.beforeDraftOpen.bind(f.repository);
+        jest.spyOn(f.repository, "beforeDraftOpen").mockImplementationOnce(async (...args) => {
+            if (interrupted === "after") expect(await gate(...args)).toBe(true);
+            throw new Error("response interrupted");
+        });
+        await expect(f.service.open(J, principal, true)).rejects.toMatchObject({ code: "RECOVERY_UNAVAILABLE" });
+        const marker = structuredClone(f.state.jobs[0].payload.contractDraft.embeddedCreate);
+        f.state.authorities[0].claimExpiresAt = new Date(0);
+        await expect(f.service.open(J, { ...principal, userId: I }, true)).resolves.toMatchObject({ kind: "verify_only", claimEpoch: "2" });
+        await expect(f.service.open(J, { ...principal, userId: I })).resolves.toMatchObject({ kind: "verify_only", claimEpoch: "3" });
+        expect(f.state.jobs[0].payload.contractDraft.embeddedCreate).toEqual(marker);
+        expect(f.state.intents.filter((row: { action: string }) => row.action === "create_draft")).toEqual([
+            expect.objectContaining({ id: marker.intentId, attemptCount: 1, status: "uncertain", providerDocumentId: null }),
+        ]);
+        expect(f.draft.dispatchDraft).not.toHaveBeenCalled();
+        expect(f.provider.findDocumentsByTitle).not.toHaveBeenCalled();
+    });
+
+    it("keeps a missing candidate or a correlated provider draft pending", async () => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        await expect(f.service.verify(J, principal, 1n)).resolves.toEqual({ kind: "pending", jobId: J, claimEpoch: "1" });
+        expect(f.provider.getDocument).not.toHaveBeenCalled();
+        const { intent } = providerCandidate(f);
+        Object.assign(f.remote.current_status, { status_type: "001", step_type: "00", step_index: "1", step_group: 0 });
+        await expect(f.service.verify(J, principal, 1n)).resolves.toMatchObject({ kind: "pending" });
+        expect(intent).toMatchObject({ status: "uncertain", providerDocumentId: null, providerReceipt: null });
+        expect(f.state.jobs[0].status).toBe("failed");
+        expect(f.state.clients[0].eDocId).toBe("prior-doc");
+    });
+
+    it.each([
+        "multiple", "id", "title", "template", "creator", "too old", "customer name", "customer contact", "caretaker contact",
+        "duplicate field", "recipient name", "recipient sms", "recipient type", "extra recipient", "workflow", "inactive customer",
+    ])("rejects mismatched %s evidence without recording a candidate", async defect => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        const { intent, title } = providerCandidate(f);
+        const status = f.remote.current_status;
+        if (defect === "multiple") f.provider.findDocumentsByTitle.mockResolvedValue([{ id: "bound-doc", document_name: title }, { id: "another", document_name: title }]);
+        if (defect === "id") f.remote.id = "different";
+        if (defect === "title") f.remote.document_name = "different";
+        if (defect === "template") f.remote.template.id = "different";
+        if (defect === "creator") f.remote.creator.id = "different";
+        if (defect === "too old") f.remote.created_date = intent.uncertainAt.getTime() - 1;
+        if (defect === "customer name") f.remote.fields[0].value = "different";
+        if (defect === "customer contact") f.remote.fields[1].value = "01000000002";
+        if (defect === "caretaker contact") f.remote.fields[2].value = "01000000002";
+        if (defect === "duplicate field") f.remote.fields.push(f.remote.fields[0]);
+        if (defect === "recipient name") status.step_recipients[0].name = "different";
+        if (defect === "recipient sms") status.step_recipients[0].sms = "01000000002";
+        if (defect === "recipient type") status.step_recipients[0].recipient_type = "01";
+        if (defect === "extra recipient") status.step_recipients.push(status.step_recipients[0]);
+        if (defect === "workflow") status.step_group = 999;
+        if (defect === "inactive customer") status.status_type = "061";
+        await expect(f.service.verify(J, principal, 1n)).rejects.toMatchObject({ code: "RECOVERY_UNSUPPORTED", reason: "document_mismatch" });
+        expect(f.state.intents.find((row: { id: string }) => row.id === intent.id)).toMatchObject({ status: "uncertain", providerDocumentId: null, providerReceipt: null });
+        expect(f.state.clients[0].eDocId).toBe("prior-doc");
+    });
+
+    it("settles the exact provider candidate after claim rotation and verifies idempotently", async () => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        const { title } = providerCandidate(f);
+        await f.service.open(J, principal, true);
+        await expect(f.service.verify(J, principal, 1n)).rejects.toMatchObject({ code: "RECOVERY_STALE" });
+        await expect(f.service.verify(J, principal, 2n)).resolves.toEqual({ kind: "verified", jobId: J, claimEpoch: "2" });
+        await expect(f.service.verify(J, principal, 2n)).resolves.toMatchObject({ kind: "verified" });
+        expect(f.provider.findDocumentsByTitle).toHaveBeenCalledTimes(1);
+        expect(f.provider.findDocumentsByTitle).toHaveBeenCalledWith("PRIVATE_ACCESS", title);
+        expect(f.provider.getDocument).toHaveBeenCalledTimes(1);
+        expect(f.provider.getDocument).toHaveBeenCalledWith("PRIVATE_ACCESS", "bound-doc");
+        expect(f.state.authorities[0]).toMatchObject({ phase: "closed", providerDocumentId: "bound-doc" });
+        expect(f.state.jobs[0]).toMatchObject({ status: "completed", documentId: "bound-doc", payload: null });
+        expect(f.state.clients[0].eDocId).toBe("bound-doc");
+        expect(f.state.intents[1]).toMatchObject({ status: "reconciled_delivered", providerDocumentId: "bound-doc", attemptCount: 1 });
+        expect(f.state.intents[1].providerReceipt).toEqual({
+            source: "provider_get_document", documentId: "bound-doc", statusType: "060", stepType: "05", stepIndex: "2",
+        });
+        expect(f.snapshots.bumpVersion).toHaveBeenCalledTimes(1);
+    });
+
+    it("rolls back the candidate and receipt if completion loses its job CAS", async () => {
+        const f = freshManualFixture();
+        await f.service.open(J, principal, true);
+        providerCandidate(f);
+        const before = structuredClone(f.state);
+        f.flags.jobZero = true;
+        await expect(f.service.verify(J, principal, 1n)).rejects.toMatchObject({ code: "RECOVERY_STALE" });
+        expect(f.state).toEqual(before);
+        f.flags.jobZero = false;
+        await expect(f.service.verify(J, principal, 1n)).resolves.toMatchObject({ kind: "verified" });
+    });
+});
 
 describe("manual recovery with recipient enforcement", () => {
     const allowed = { sms: "01000000001", use_sms: true };

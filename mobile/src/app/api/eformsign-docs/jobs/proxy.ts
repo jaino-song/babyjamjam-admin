@@ -79,7 +79,8 @@ export async function documentJobPost(
 
   try {
     const response = await serverAPIClient.post<unknown>(`${UPSTREAM_PATH}/${encodeURIComponent(jobId)}/${action}`, body, {
-      headers, maxRedirects: 0, validateStatus: () => true, timeout: 170_000,
+      headers: action === "recovery/open" ? { ...headers, "x-eformsign-editor": "embedded-create-v1" } : headers,
+      maxRedirects: 0, validateStatus: () => true, timeout: 170_000,
     });
     if (response.status !== 200) return refusal(response.status, response.data);
 

@@ -4,13 +4,15 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import type { OpenManualRecoveryResponse } from "@/lib/eformsign/manual-recovery-contract";
 import {
-  createRecoveryBridgeClose, createRecoveryBridgeInit, createRecoveryBridgeNonce, isRecoveryBridgeEvent,
+  createRecoveryBridgeClose, createRecoveryBridgeComposeInit, createRecoveryBridgeInit,
+  createRecoveryBridgeNonce, isRecoveryBridgeEvent,
 } from "@/lib/eformsign/recovery-bridge";
 import { DocumentJobRequestError, documentJobsService, isDocumentJobsBranchCurrent } from "@/services/document-jobs";
 
 import { describeJobError } from "./document-job-display";
 
 const BRIDGE_READY_TIMEOUT_MS = 15_000;
+const COMPOSE_EXPIRY_WARNING_MS = 60_000;
 const MAX_TIMER_MS = 2_147_483_647;
 const CHECK_FAILED = "전송 결과를 확인하지 못했어요. 다시 확인해 주세요.";
 const EXPIRED = "복구 화면의 사용 시간이 지났어요. 목록에서 작업 상태를 확인해 주세요.";
@@ -33,6 +35,8 @@ export function useManualDocumentJobRecovery(
 ) {
   const session = useRef<RecoverySession | null>(null);
   const [nonce, setNonce] = useState<string | null>(null);
+  const [composeDeadline, setComposeDeadline] = useState<string | null>(null);
+  const [composeClosingSoon, setComposeClosingSoon] = useState(false);
   const [status, setStatus] = useState<"idle" | "opening" | "ready" | "checking">("idle");
   const [canCheck, setCanCheck] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,6 +68,8 @@ export function useManualDocumentJobRecovery(
   const terminate = useCallback((message: string | null) => {
     dispose();
     setNonce(null);
+    setComposeDeadline(null);
+    setComposeClosingSoon(false);
     setStatus("idle");
     setCanCheck(false);
     setError(message);
@@ -143,24 +149,37 @@ export function useManualDocumentJobRecovery(
       const attempt = session.current;
       if (!attempt?.nonce || !isCurrent(attempt)) return;
       const { claim, nonce, target } = attempt;
-      if (!target || claim?.kind !== "editable"
+      if (!target || !claim || claim.kind === "verify_only"
         || !isRecoveryBridgeEvent(event, { source: target, origin: window.location.origin, nonce })) return;
       if (Date.parse(claim.claimExpiresAt) <= Date.now()) { expire(attempt); return; }
       if (event.data.type === "READY") {
         if (attempt.initialized) return;
         attempt.initialized = true;
         clearTimeout(attempt.readyTimer);
-        target.postMessage(createRecoveryBridgeInit(nonce, claim.document), window.location.origin);
+        try {
+          const init = claim.kind === "compose"
+            ? createRecoveryBridgeComposeInit(nonce, claim.document)
+            : createRecoveryBridgeInit(nonce, claim.document);
+          target.postMessage(init, window.location.origin);
+        } catch {
+          bridgeFailure(attempt);
+        }
       } else if (attempt.initialized && event.data.type === "CHANGED") {
-        if (attempt.checking) attempt.checkAgain = true;
+        if (claim.kind === "compose") {
+          // The provider hint consumes this editor. Only the server can confirm sending.
+          stopFrame(attempt);
+          setNonce(null);
+          void verify(attempt);
+        } else if (attempt.checking) attempt.checkAgain = true;
         else void verify(attempt);
       } else if (event.data.type === "ERROR") bridgeFailure(attempt);
     };
     const checkContext = () => {
       const attempt = session.current;
-      if (attempt && isCurrent(attempt) && attempt.claim && Date.parse(attempt.claim.claimExpiresAt) <= Date.now()) {
-        expire(attempt);
-      }
+      if (!attempt || !isCurrent(attempt) || !attempt.claim) return;
+      const remaining = Date.parse(attempt.claim.claimExpiresAt) - Date.now();
+      if (remaining <= 0) expire(attempt);
+      else if (attempt.claim.kind === "compose" && remaining <= COMPOSE_EXPIRY_WARNING_MS) setComposeClosingSoon(true);
     };
     const onPageHide = () => terminate(null);
     window.addEventListener("message", receive);
@@ -188,8 +207,11 @@ export function useManualDocumentJobRecovery(
       attempt.claim = claim;
       const scheduleExpiry = () => {
         const remaining = Date.parse(claim.claimExpiresAt) - Date.now();
-        if (remaining <= 0) expire(attempt);
-        else attempt.expiryTimer = setTimeout(scheduleExpiry, Math.min(remaining, MAX_TIMER_MS));
+        if (remaining <= 0) { expire(attempt); return; }
+        const warningIn = remaining - COMPOSE_EXPIRY_WARNING_MS;
+        if (claim.kind === "compose" && warningIn <= 0) setComposeClosingSoon(true);
+        const next = claim.kind === "compose" && warningIn > 0 ? warningIn : remaining;
+        attempt.expiryTimer = setTimeout(scheduleExpiry, Math.min(next, MAX_TIMER_MS));
       };
       scheduleExpiry();
       if (session.current !== attempt) return;
@@ -198,6 +220,7 @@ export function useManualDocumentJobRecovery(
         return;
       }
       attempt.nonce = createRecoveryBridgeNonce();
+      if (claim.kind === "compose") setComposeDeadline(claim.claimExpiresAt);
       setNonce(attempt.nonce);
       setStatus("ready");
       attempt.readyTimer = setTimeout(() => bridgeFailure(attempt), BRIDGE_READY_TIMEOUT_MS);
@@ -210,11 +233,11 @@ export function useManualDocumentJobRecovery(
 
   const bindFrame = useCallback((node: HTMLIFrameElement | null) => {
     const attempt = session.current;
-    if (attempt?.nonce && node?.contentWindow) attempt.target = node.contentWindow;
+    if (attempt?.nonce) attempt.target = node?.contentWindow ?? undefined;
   }, []);
 
   return {
-    nonce, status, error, canCheck, bindFrame, open,
+    nonce, status, error, canCheck, composeDeadline, composeClosingSoon, bindFrame, open,
     verify: () => { if (session.current) void verify(session.current); },
     close: () => { terminate(null); callbacks.current.onRefresh(); },
   };

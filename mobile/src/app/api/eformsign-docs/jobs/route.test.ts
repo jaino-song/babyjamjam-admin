@@ -119,11 +119,36 @@ it.each(["editable", "verify_only"] as const)("opens a bound %s recovery with no
   expect(postBackend).toHaveBeenCalledWith(`/eformsign-docs/jobs/${jobId}/recovery/open`, undefined, expect.objectContaining({ maxRedirects: 0 }));
 });
 
+it("opts in to compose only on the empty upstream open and rejects extra response data", async () => {
+  const data = { ...claim, kind: "compose", document: {
+    companyId: "company", templateId: "template", prefill: {
+      document_name: `계약서 [${"a".repeat(32)}]`,
+      fields: [{ id: "이용자 성명", value: "테스트 고객" }],
+      recipients: [{ step_idx: "2", step_type: "05", name: "테스트 고객", id: "", use_sms: true, use_mail: false }],
+    },
+  } };
+  postBackend.mockResolvedValueOnce({ status: 200, data });
+  const response = await open(post("recovery/open"), context());
+  expect(await response.json()).toEqual(data);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(postBackend).toHaveBeenCalledWith(`/eformsign-docs/jobs/${jobId}/recovery/open`, undefined, expect.objectContaining({
+    headers: { Authorization: "Bearer test-session", "x-eformsign-editor": "embedded-create-v1" },
+  }));
+  postBackend.mockResolvedValueOnce({ status: 200, data: { ...data, document: {
+    ...data.document, prefill: { ...data.document.prefill, quick_processing: true },
+  } } });
+  const invalid = await open(post("recovery/open"), context());
+  expect(invalid.status).toBe(502);
+  expect(await invalid.json()).toEqual({ code: "RECOVERY_UNAVAILABLE" });
+});
+
 it("only forwards the verification epoch and rejects mismatched or extra response data", async () => {
   const req = () => post("recovery/verify", '{"claimEpoch":"3"}');
   postBackend.mockResolvedValueOnce({ status: 200, data: { kind: "verified", jobId, claimEpoch: "3" } });
   expect(await (await verify(req(), context())).json()).toEqual({ kind: "verified", jobId, claimEpoch: "3" });
-  expect(postBackend).toHaveBeenCalledWith(`/eformsign-docs/jobs/${jobId}/recovery/verify`, { claimEpoch: "3" }, expect.anything());
+  expect(postBackend).toHaveBeenCalledWith(`/eformsign-docs/jobs/${jobId}/recovery/verify`, { claimEpoch: "3" }, expect.objectContaining({
+    headers: { Authorization: "Bearer test-session" },
+  }));
   for (const data of [
     { kind: "verified", jobId: replacementId, claimEpoch: "3" },
     { kind: "verified", jobId, claimEpoch: "4" },

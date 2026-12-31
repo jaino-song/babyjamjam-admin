@@ -4,6 +4,7 @@ import type { PrepareEformsignDispatchIntentInput } from "./eformsign-dispatch-i
 
 export const EFORMSIGN_CONTRACT_RECOVERY_REPOSITORY = "EFORMSIGN_CONTRACT_RECOVERY_REPOSITORY";
 export const EFORMSIGN_CONTRACT_DRAFT_DISPATCH = "EFORMSIGN_CONTRACT_DRAFT_DISPATCH";
+export const EMBEDDED_CONTRACT_CREATE_EXPOSED = "embedded_contract_create_exposed";
 export interface ContractWorkerContext { jobId: string; leaseToken: string; contractGeneration: string }
 export interface ContractRecoveryClaim { jobId: string; branchId: string; userId: string; claimEpoch: bigint }
 export interface ContractRecoveryState {
@@ -12,6 +13,7 @@ export interface ContractRecoveryState {
     claimEpoch: bigint; claimUserId: string | null; claimExpiresAt: Date | null;
     /** Internal provider-read context only; never returned in a response DTO. Contains no contact payload. */
     verificationOnly?: { documentId: string; templateId: string; companyId?: string; creatorId?: string; workflow?: unknown };
+    embeddedCreate?: { intentId: string; title: string };
     creationIntent: EformsignDispatchIntentEntity | null; draftIntent: EformsignDispatchIntentEntity | null;
 }
 export interface ContractDocumentEvidence {
@@ -41,13 +43,13 @@ export interface IEformsignContractRecoveryRepository {
     recoverBeforeCreation(worker: ContractWorkerContext, nextAttemptAt: Date | null, errorCode: string): Promise<"retry" | "failed" | null>;
     open(jobId: string, branchId: string, userId: string): Promise<ContractRecoveryState>;
     readClaim(claim: ContractRecoveryClaim): Promise<ContractRecoveryState>;
-    beginDraft(claim: ContractRecoveryClaim, templateId: string, identity: { companyId: string; creatorId: string; workflow: unknown }): Promise<EformsignDispatchIntentEntity>;
-    beforeDraftOpen(claim: ContractRecoveryClaim, intentId: string): Promise<boolean>;
+    beginDraft(claim: ContractRecoveryClaim, templateId: string, identity: { companyId: string; creatorId: string; workflow: unknown }, embeddedTitle?: string): Promise<EformsignDispatchIntentEntity>;
+    beforeDraftOpen(claim: ContractRecoveryClaim, intentId: string, embeddedTitle?: string): Promise<boolean>;
     markDraftUncertain(claim: ContractRecoveryClaim, intentId: string): Promise<void>;
     releaseDraftBeforeOpen(claim: ContractRecoveryClaim, intentId: string): Promise<void>;
     recordDraftCandidate(claim: ContractRecoveryClaim, intentId: string, documentId: string): Promise<void>;
     bindDocument(claim: ContractRecoveryClaim, evidence: ContractDocumentEvidence, draftIntentId?: string): Promise<ContractRecoveryState>;
     expose(claim: ContractRecoveryClaim, evidence: ContractDocumentEvidence): Promise<boolean>;
     reexposeHuman(claim: ContractRecoveryClaim, evidence: ContractDocumentEvidence): Promise<void>;
-    completeManual(claim: ContractRecoveryClaim, evidence: ContractDocumentEvidence): Promise<void>;
+    completeManual(claim: ContractRecoveryClaim, evidence: ContractDocumentEvidence, embeddedIntentId?: string): Promise<void>;
 }
