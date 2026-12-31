@@ -83,23 +83,42 @@ test('unit sharding caps the file-size contribution at 24 KiB and breaks ties de
   ]);
 });
 
-test('database sharding balances the faster replay and record recovery opposite receipt recovery', t => {
-  const other = Array.from({length: 55}, (_, index) => `test/integrity/fixture-${index}.spec.ts`);
-  const names = [phone, receipt, record, ...other];
+test('database sharding balances hosted outliers and covers unfamiliar paths', t => {
+  const expectedSeconds = new Map([
+    [receipt, 108],
+    [phone, 26],
+    ['test/integrity/sms/message-occurrence-admission.real-db.spec.ts', 25],
+    ['test/prisma/standalone-receipt-issue.real-db.spec.ts', 16],
+    [record, 15],
+    ['test/integrity/sms/service-record-bundle.real-db.spec.ts', 10],
+    ['test/integrity/sms/sms-migration.real-db.spec.ts', 9],
+  ]);
+  const other = [
+    'test/prisma/New suite.spec.ts',
+    ...Array.from({length: 56}, (_, index) => `test/integrity/fixture-${index}.spec.ts`),
+  ];
+  const names = [...expectedSeconds.keys(), ...other];
   const root = filesAt(t, []);
   const shards = getShards('real-database', names, root);
-  const expectedSeconds = new Map([[phone, 35], [receipt, 110], [record, 34]]);
-  const weight = name => expectedSeconds.get(name) ?? 3;
-  const [receipts, rest] = shards;
-  assert.ok(receipts.includes(receipt));
-  assert.ok(rest.includes(record) && rest.includes(phone));
-  const [firstLoad, secondLoad] = loads(shards, weight);
-  assert.ok(Math.abs(firstLoad - secondLoad) <= 3);
-  assert.ok(Math.max(firstLoad, secondLoad) < Math.max(...loads(legacyShards(names, 2), weight)));
-  assert.deepEqual(shards.flat().sort(), [...names].sort());
-  assert.deepEqual(getShards('real-database', [...names].reverse(), filesAt(t, [])), shards);
-  assert.deepEqual(getShards('real-database', other, root).flat().sort(), [...other].sort(),
-    'all weighted paths may be absent from Jest discovery');
+  assert.deepEqual(loads(shards, name => expectedSeconds.get(name) ?? 1), [133, 133]);
+  assert.deepEqual(shards[0].filter(name => expectedSeconds.has(name)), [receipt]);
+  // Comparing both lists together catches missing paths and duplicates across either shard.
+  assert.deepEqual(shards.flat().sort(), names.toSorted());
+  assert.deepEqual(getShards('real-database', names.toReversed(), filesAt(t, [])), shards);
+});
+
+test('database sharding handles discovery with no timed paths', t => {
+  const names = [
+    'test/integrity/new.spec.ts',
+    'test/integrity/renamed spec.spec.ts',
+    'test/prisma/b.spec.ts',
+    'test/prisma/c.spec.ts',
+    'test/prisma/d.spec.ts',
+  ];
+  assert.deepEqual(getShards('real-database', names.toReversed(), filesAt(t, [])), [
+    [names[0], names[2], names[4]],
+    [names[1], names[3]],
+  ]);
 });
 
 test('shard selection rejects invalid modes, indices, duplicates and empty assignments', t => {
