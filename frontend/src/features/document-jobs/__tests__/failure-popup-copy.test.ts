@@ -257,3 +257,11 @@ it.each([["manual_send", "수동 전송"], ["verify_result", "결과 확인"]] a
   render(React.createElement(ContractDocumentJobDetail, { job }));
   expect(screen.getByRole("link", { name: actionLabel })).toBeInTheDocument();
 });
+
+it.each([
+  ["END_DATE_BEFORE_CONTRACT_START", "종료일이 계약서에 적힌 시작일보다 빨라서 계약서에 반영하지 않았어요."],
+  ["VALIDATION_FAILED", "바뀐 종료일을 계약서에 반영하지 못했어요."],
+])("an end date sync refused with %s never reads as a failed completion", (lastErrorCode, reason) => {
+  const job = { ...FAILURE_JOB, documentKind: "service_contract" as const, displayOperation: "end_date_sync" as const, lastErrorCode };
+  expect(describeJobFailureDetail(job)).toEqual({ reason, nextAction: "고객 정보와 계약서의 날짜를 확인해 주세요." });
+});

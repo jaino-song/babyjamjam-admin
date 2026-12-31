@@ -567,7 +567,7 @@ const CONTRACT_NOTE = row(
     "계약서 날짜",
     null,
     null,
-    "계약서 날짜는 eformsign에서 수동으로 수정해야 해요. 확정해도 계약서는 자동으로 바뀌지 않아요.",
+    "검토 단계 계약서에는 바뀐 종료일이 자동으로 반영돼요. 시작일이 바뀌었거나 아직 검토 단계가 아닌 계약서는 자동으로 바뀌지 않으니 직접 확인해 주세요.",
 );
 
 function expectValidCard(inspection: { preview?: unknown }) {
